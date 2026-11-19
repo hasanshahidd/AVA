@@ -112,7 +112,10 @@ export default function ScanLauncher({ onClose, onStarted }: {
 }) {
   const { data: invAssets } = useQuery<AssetLite[]>({
     queryKey: ['vuln-scan-launch-assets'],
-    queryFn: async () => ((await assetsApi.getAll({ limit: 1000 })).data as any[] ?? []).map((a) => ({
+    // Owner rule: an uncredentialed (sweep-only) host is not selectable for an inventory scan —
+    // connect it with a login or an agent first. EASM / credentialed / agent / manual stay listed.
+    queryFn: async () => ((await assetsApi.getAll({ limit: 1000 })).data as any[] ?? [])
+      .filter((a) => a.scan_mode !== 'uncredential').map((a) => ({
       id: a.id, label: a.hostname || a.name || a.ip_address || `Asset ${a.id}`, ip: a.ip_address ?? null,
       type: a.asset_type ?? null, fleet_lane: a.fleet_lane ?? null,
     })),

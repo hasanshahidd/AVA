@@ -158,10 +158,12 @@ export default function InventoryRedesign(p: Props) {
   const [fCrit, setFCrit] = useState(['critical', 'high', 'medium', 'low'].includes(initialView) ? initialView : '');
   const [fStatus, setFStatus] = useState('');
   const [fFlag, setFFlag] = useState(['internet', 'cde', 'unowned', 'needcia', 'stale', 'vulns'].includes(initialView) ? initialView : '');
-  // Scan-posture axis — EASM / Credentialed / Agentless / Agent (scan_mode from
-  // the discovery backend; null folds into Credential via modeOf).
-  const [mode, setMode] = useState<'all' | 'easm' | 'credential' | 'uncredential' | 'agent'>(
-    ['easm', 'credential', 'uncredential', 'agent'].includes(initialMode) ? (initialMode as any) : 'all');
+  // Scan-posture axis — EASM / Credentialed / Agentless (login, no agent) / Agent /
+  // Uncredentialed (scan_mode from the discovery backend; null folds into Credential via modeOf).
+  // Owner rule: uncredentialed (sweep-only) hosts are NOT part of the managed inventory view —
+  // 'all' and every headline count exclude them; they show only under the Uncredentialed filter.
+  const [mode, setMode] = useState<'all' | 'easm' | 'credential' | 'agentless' | 'uncredential' | 'agent'>(
+    ['easm', 'credential', 'agentless', 'uncredential', 'agent'].includes(initialMode) ? (initialMode as any) : 'all');
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [openApex, setOpenApex] = useState<Set<string>>(new Set());
 
@@ -199,7 +201,8 @@ export default function InventoryRedesign(p: Props) {
     // (subdomains folded in), internal assets flat — the shared rule every
     // dashboard uses, so these headline counts reconcile with them. `total` is
     // the rolled-up estate size; the flat per-row count still drives the table.
-    const roll = rollupCounts(assets, isExt, dnsName);
+    const managed = assets.filter((a) => modeOf(a) !== 'uncredential');
+    const roll = rollupCounts(managed, isExt, dnsName);
     const total = roll.total;
     const external = roll.external;
     // Count every chip over the SAME rolled-up logical set as `total`, not the
@@ -207,7 +210,7 @@ export default function InventoryRedesign(p: Props) {
     // total ("6") because subdomains are counted per-row while total folds them.
     // `logical` = one row per logical asset, so each facet <= total and the chip
     // count matches the rows the table shows when that filter is applied.
-    const logical = rollupAssets(assets, isExt, dnsName);
+    const logical = rollupAssets(managed, isExt, dnsName);
     return {
       total, external, internal: roll.internal,
       critical: logical.filter((a) => critOf(a) === 'critical').length,
@@ -219,7 +222,8 @@ export default function InventoryRedesign(p: Props) {
       scanned: logical.filter((a) => a.last_seen_at).length,
       easmN: logical.filter((a) => modeOf(a) === 'easm').length,
       credN: logical.filter((a) => modeOf(a) === 'credential').length,
-      uncredN: logical.filter((a) => modeOf(a) === 'uncredential').length,
+      agentlessN: logical.filter((a) => modeOf(a) === 'credential' && !agentManaged(a)).length,
+      uncredN: rollupAssets(assets.filter((a) => modeOf(a) === 'uncredential'), isExt, dnsName).length,
       agentN: logical.filter(agentManaged).length,
       byType: (k: string) => logical.filter((a) => typeKey(a) === k).length,
       byLane: (k: string) => logical.filter((a) => laneOf(a) === k).length,
@@ -244,7 +248,10 @@ export default function InventoryRedesign(p: Props) {
       (!fType || laneOf(a) === fType) &&
       (!fCrit || critOf(a) === fCrit) &&
       (!fStatus || (a.status || '').toLowerCase() === fStatus) &&
-      (mode === 'all' ? true : mode === 'agent' ? agentManaged(a) : modeOf(a) === mode) &&
+      (mode === 'all' ? modeOf(a) !== 'uncredential'
+        : mode === 'agent' ? agentManaged(a)
+        : mode === 'agentless' ? modeOf(a) === 'credential' && !agentManaged(a)
+        : modeOf(a) === mode) &&
       flagOk(a));
     const cmp = SORTERS[sort] || SORTERS.crit;
     return [...r].sort((a, b) => cmp(a, b) * dir);
@@ -404,8 +411,9 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'all', label: `All scans (${c.total})` },
                 { value: 'easm', label: `EASM · external (${c.easmN})` },
                 { value: 'credential', label: `Credentialed (${c.credN})` },
-                { value: 'uncredential', label: `Agentless (${c.uncredN})` },
+                { value: 'agentless', label: `Agentless (${c.agentlessN})` },
                 { value: 'agent', label: `Agent (${c.agentN})` },
+                { value: 'uncredential', label: `Uncredentialed (${c.uncredN})` },
               ]} />
             <button type="button" className={'fchip' + (fFlag === 'internet' ? ' on' : '')} onClick={() => { setFFlag(fFlag === 'internet' ? '' : 'internet'); setTab('reg'); }} title="Internet-facing only">Internet-facing ({c.internet})</button>
             <button type="button" className={'fchip' + (fFlag === 'cde' ? ' on' : '')} onClick={() => { setFFlag(fFlag === 'cde' ? '' : 'cde'); setTab('reg'); }} title="PCI scope only">PCI scope ({c.cde})</button>
