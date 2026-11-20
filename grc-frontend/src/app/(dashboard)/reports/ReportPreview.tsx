@@ -459,7 +459,7 @@ export default function ReportPreview({
 }: { req: PreviewRequest; filterable: Record<string, string>; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [chartMode, setChartMode] = useState<ChartMode>('donut');
-  const [showTable, setShowTable] = useState(true);
+  const [view, setView] = useState<'dashboard' | 'records'>('dashboard');
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['report-preview', req, filterable],
@@ -482,24 +482,27 @@ export default function ReportPreview({
   const when = new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
   return (
-    <div className="space-y-4 border-t border-[var(--color-border)] pt-5">
+    <div className="space-y-3">
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-          <BarChart3 size={14} /> Report preview
-        </span>
+        <div role="tablist" aria-label="Report view" className="inline-flex overflow-hidden rounded-lg border border-slate-200">
+          {([
+            { id: 'dashboard', icon: BarChart3, label: 'Dashboard' },
+            { id: 'records', icon: Table2, label: `Detailed records${data ? ` (${data.total.toLocaleString('en-US')})` : ''}` },
+          ] as const).map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={view === t.id}
+              onClick={() => setView(t.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium"
+              style={view === t.id ? { background: 'var(--color-base)', color: '#fff' } : { color: '#64748b' }}
+            >
+              <t.icon size={14} /> {t.label}
+            </button>
+          ))}
+        </div>
         <div className="flex items-center gap-2">
-          <ModeToggle mode={chartMode} setMode={setChartMode} />
-          <button
-            onClick={() => setShowTable((v) => !v)}
-            aria-pressed={showTable}
-            title={showTable ? 'Hide the data table' : 'Show the data table'}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium"
-            style={showTable
-              ? { borderColor: 'var(--color-base)', color: 'var(--color-base)', background: 'var(--color-base-soft)' }
-              : { borderColor: 'var(--color-border)', color: 'var(--color-text)', background: 'var(--color-surface)' }}
-          >
-            <Table2 size={14} /> Table
-          </button>
+          {view === 'dashboard' && <ModeToggle mode={chartMode} setMode={setChartMode} />}
           <button
             onClick={() => rootRef.current && printReport(rootRef.current, `${req.label} report`)}
             disabled={!data}
@@ -530,15 +533,15 @@ export default function ReportPreview({
         // Reset to 1 for print (see printReport) so the PDF stays full size.
         <div ref={rootRef} className="report-canvas space-y-4 [zoom:0.8]">
           <SummaryBand req={req} total={data.total} noun={noun} when={when} score={score} views={data.cols.length} />
-          <KpiCards kpis={kpis} />
-          {(data.trend || data.cols.length > 0) && (
+          {view === 'dashboard' && <KpiCards kpis={kpis} />}
+          {view === 'dashboard' && (data.trend || data.cols.length > 0) && (
             // Trend + at-a-glance mix share one row; each card grows to fill it.
             <div className="flex flex-wrap items-stretch gap-3">
               {data.trend && <TrendCard trend={data.trend} noun={noun} />}
               {data.cols.length > 0 && <MixCard cols={data.cols} breakdowns={data.breakdowns} />}
             </div>
           )}
-          {data.cols.length > 0 && (
+          {view === 'dashboard' && data.cols.length > 0 && (
             // Cards grow to fill every row, so no row is ever left half empty.
             <div
               className="flex flex-wrap items-stretch gap-3"
@@ -550,8 +553,8 @@ export default function ReportPreview({
               {rankCol && <TopNCard col={rankCol} slices={data.breakdowns[rankCol] ?? []} noun={noun} />}
             </div>
           )}
-          {showTable && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} />}
-          {showTable && data.total > data.rows.length && (
+          {view === 'records' && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} />}
+          {view === 'records' && data.total > data.rows.length && (
             <p className="text-[11px] text-[var(--color-muted)]">
               Showing the first {data.rows.length.toLocaleString('en-US')} of {data.total.toLocaleString('en-US')} rows — export CSV / XLSX for the full set.
             </p>
