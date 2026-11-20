@@ -110,6 +110,19 @@ def _sweep_start(tenant_id: int, total: int, kind: Optional[str]) -> None:
         }
 
 
+def _awaiting_login(db: Session, o: DiscoveryObservation) -> bool:
+    """Can an operator still give this device a login? True while it is unclaimed,
+    OR adopted only as an uncredentialed (unmanaged) asset — the network sweep
+    auto-adopts every live host, and a password is applied AFTERWARDS from
+    Connections. False once a login has made its asset managed."""
+    if o.resolution in ("ignored", "review"):
+        return False
+    if not o.resolved_asset_id:
+        return o.resolution == "unclaimed"
+    a = db.get(ITAsset, o.resolved_asset_id)
+    return a is None or (getattr(a, "discovery_state", None) or "") != "managed"
+
+
 def _sweep_update(tenant_id: int, **fields) -> None:
     with _SWEEP_LOCK:
         s = _SWEEPS.get(tenant_id)
@@ -1136,6 +1149,9 @@ def list_discovered_devices(
             # Present only once the device has been promoted into inventory.
             "asset_id": asset.id if asset else None,
             "in_inventory": bool(asset),
+            # In inventory WITH a working login (credentialed). An adopted-but-uncredentialed
+            # sweep host is in_inventory yet not managed — it still waits for a password.
+            "managed": bool(asset and (getattr(asset, "discovery_state", None) or "") == "managed"),
             # Defensive: if the asset a device was merged/created into has since
             # been deleted, the row is orphaned — report it as 'unclaimed' so it
             # counts as "needs login", never a ghost "in inventory".
@@ -1299,7 +1315,7 @@ def connect_discovered_device(
     ).first()
     if not obs:
         raise HTTPException(404, "Device not found")
-    if obs.resolved_asset_id:
+    if not _awaiting_login(db, obs):
         raise HTTPException(400, "This device is already in inventory — disconnect it first to change its login.")
     ip = obs.ip_address
     if not ip:
@@ -1406,7 +1422,7 @@ def connect_discovered_service(
     ).first()
     if not obs:
         raise HTTPException(404, "Device not found")
-    if obs.resolved_asset_id:
+    if not _awaiting_login(db, obs):
         raise HTTPException(400, "This device is already in inventory.")
     ip = obs.ip_address
     if not ip:
@@ -1861,17 +1877,18 @@ def connect_selected(
             None if method == "auto" else
             {_KIND_TRANSPORT[p.kind] for p in forced_profiles} if forced_profiles else None)
 
-    # Only this tenant's still-unclaimed picks; silently drop anything already
-    # promoted or out of scope rather than erroring the whole batch.
+    # Only this tenant's picks still waiting for a login (unclaimed, or adopted
+    # uncredentialed); silently drop anything already managed or out of scope
+    # rather than erroring the whole batch.
     obs_rows = db.query(DiscoveryObservation).filter(
         DiscoveryObservation.tenant_id == tid,
         DiscoveryObservation.id.in_(body.observation_ids),
-        DiscoveryObservation.resolution == "unclaimed",
-        DiscoveryObservation.resolved_asset_id.is_(None),
     ).all()
     obs_ids: List[int] = []
     skipped_wrong_transport = 0
     for o in obs_rows:
+        if not _awaiting_login(db, o):
+            continue
         # A device is runnable only if a ticked login of its KIND exists.
         if covered is not None and transport_for_observation(o) not in covered:
             skipped_wrong_transport += 1
@@ -1900,7 +1917,7 @@ def connect_selected(
             fps = [p for p in fps if p is not None]
             for oid in obs_ids:
                 o = wdb.get(DiscoveryObservation, oid)
-                if o is None or o.resolved_asset_id:
+                if o is None or not _awaiting_login(wdb, o):
                     _sweep_update(tid, done=1, already=1)
                     continue
                 _sweep_update(tid, current=(o.host_name or o.ip_address))

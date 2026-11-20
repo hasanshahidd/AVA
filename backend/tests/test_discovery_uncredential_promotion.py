@@ -17,6 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import ITAsset, DiscoveryObservation, AssetExternalIdentity
+from grc.models._06_audit_trail import AuditLog
 from grc.modules.asset_discovery.services.resolver import resolve_observation
 from grc.routers.assets_router import _scan_mode, _surface_fields
 
@@ -27,7 +28,7 @@ CIDR = "10.0.0.0/24"
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://")
-    for model in (ITAsset, DiscoveryObservation, AssetExternalIdentity):
+    for model in (ITAsset, DiscoveryObservation, AssetExternalIdentity, AuditLog):
         model.__table__.create(engine)
     session = sessionmaker(bind=engine)()
     yield session
@@ -88,3 +89,28 @@ def test_scan_mode_contract_including_upgrade():
     assert _scan_mode(SimpleNamespace(origin_source="network_sweep", discovery_state="managed")) == "credential"
     # Manual/imported assets are not a discovery mode.
     assert _scan_mode(SimpleNamespace(origin_source="manual", discovery_state=None)) is None
+
+
+def test_adopted_uncredential_host_still_takes_a_login(db):
+    """Connections → tick host + saved login → Connect must work on a host the sweep
+    already adopted uncredentialed, log into THAT asset (no duplicate), and stop
+    offering once the login has made it managed."""
+    from grc.modules.asset_discovery.router import _awaiting_login
+    from grc.modules.asset_discovery.services.deep_collect import _resolve_or_create_asset
+
+    o = _obs(db)
+    resolve_observation(db, o)
+    adopted = db.query(ITAsset).filter(ITAsset.tenant_id == TENANT).one()
+    assert o.resolved_asset_id == adopted.id
+    assert _awaiting_login(db, o) is True                 # uncredentialed → selectable
+
+    asset, created = _resolve_or_create_asset(db, o)
+    assert (asset.id, created) == (adopted.id, False)     # reuses the adopted row
+    assert db.query(ITAsset).filter(ITAsset.tenant_id == TENANT).count() == 1
+
+    adopted.discovery_state = "managed"                   # what a successful login sets
+    assert _awaiting_login(db, o) is False                # credentialed → no longer offered
+
+    for res in ("ignored", "review"):
+        assert _awaiting_login(db, SimpleNamespace(resolution=res, resolved_asset_id=None)) is False
+    assert _awaiting_login(db, SimpleNamespace(resolution="unclaimed", resolved_asset_id=None)) is True

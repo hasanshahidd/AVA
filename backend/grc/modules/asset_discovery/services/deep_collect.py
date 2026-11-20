@@ -331,6 +331,11 @@ def _resolve_or_create_asset(db: Session, obs: DiscoveryObservation) -> Tuple[IT
     from grc.modules.asset_discovery.services.resolver import (
         _create_from, _candidates, _merge_into,
     )
+    # Already adopted (uncredentialed) → log into THAT asset; never fork a duplicate.
+    if obs.resolved_asset_id:
+        adopted = db.get(ITAsset, obs.resolved_asset_id)
+        if adopted is not None:
+            return adopted, False
     _tier, ids = _candidates(db, obs.tenant_id, obs)
     if len(ids) == 1:
         existing = db.get(ITAsset, ids[0])

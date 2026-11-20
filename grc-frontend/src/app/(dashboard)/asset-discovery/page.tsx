@@ -1998,6 +1998,9 @@ function CsDeviceRow({ d, checked, onToggle, onConnect, onAdopt, adopting }: any
   );
 }
 
+// In inventory WITH a working login. `managed` absent (older backend) → old behaviour.
+const credInv = (d: any) => !!d.in_inventory && d.managed !== false;
+
 function DiscoveredQueue({ seg, setSeg, counts }: {
   seg: 'login' | 'adopt' | 'inventory' | 'all' | 'logins';
   setSeg: (v: 'login' | 'adopt' | 'inventory' | 'all' | 'logins') => void;
@@ -2061,9 +2064,12 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   const attemptOf = (d: any) => d.transport === 'windows' || d.transport === 'linux'
     || (d.service_suggestions || []).length > 0;   // typed service door (Postgres/LDAP/K8s…)
   const nonTerminal = (d: any) => !d.in_inventory && d.resolution !== 'review';
+  // Still waiting for a login: not yet adopted, OR adopted uncredentialed by the sweep
+  // (in inventory but not managed). The password is applied here, afterwards.
+  const awaitingLogin = (d: any) => !credInv(d) && d.resolution !== 'review';
   const isIdentified = (d: any) => !attemptOf(d) && (!!d.device_type || !!d.os_guess || !!d.host_name);
   const cConnectable = devices.filter((d) => nonTerminal(d) && connOf(d)).length;   // WinRM/SSH confirmed open
-  const cAttempt = devices.filter((d) => nonTerminal(d) && attemptOf(d)).length;    // Windows/Linux we can try
+  const cAttempt = devices.filter((d) => awaitingLogin(d) && attemptOf(d)).length;  // Windows/Linux we can try
   const cAttemptOnly = devices.filter((d) => nonTerminal(d) && attemptOf(d) && !connOf(d)).length; // tryable, login port NOT confirmed open
   const cIdentified = devices.filter((d) => nonTerminal(d) && isIdentified(d)).length;
   const cSilent = devices.filter((d) => nonTerminal(d) && !attemptOf(d) && !isIdentified(d)).length;
@@ -2125,7 +2131,8 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
     onSuccess: () => { setDhcpOpen(false); qc.invalidateQueries({ queryKey: ['disc-discovered-devices'] }); },
   });
 
-  const qStatus = (d: any) => d.in_inventory ? 'inventory'
+  const qStatus = (d: any) => credInv(d) ? 'inventory'
+    : d.in_inventory ? 'uncred'      // adopted by the sweep, no login yet
     : d.resolution === 'review' ? 'review'
     : connOf(d) ? 'ready'            // WinRM/SSH login port CONFIRMED open at last scan
     : attemptOf(d) ? 'attempt'       // Windows/Linux/service — selectable to try, port NOT confirmed
@@ -2135,7 +2142,7 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   const segMatch = (d: any) => seg === 'all' ? true
     : seg === 'inventory' ? d.in_inventory
     : seg === 'adopt' ? (nonTerminal(d) && !attemptOf(d))
-    : (nonTerminal(d) && attemptOf(d));   // 'login'
+    : (awaitingLogin(d) && attemptOf(d));   // 'login'
   // Type-filter options come from the CURRENT tab's devices only, so a pick can't
   // dead-end (e.g. "Windows host" never appears under Adopt-only).
   const types = Array.from(new Set(devices.filter(segMatch).map(discType))).sort();
@@ -2156,7 +2163,7 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   //  host → attemptable hosts (WinRM/SSH/typed service); wmi → Windows only;
   //  snmp → any device with an IP (SNMP needs no host login — that's the point,
   //  it's for the no-login network gear). So the checkboxes light up accordingly.
-  const connSelectable = (d: any) => !d.connected && !d.in_inventory && d.resolution !== 'review' && !!d.observation_id && (
+  const connSelectable = (d: any) => !d.connected && awaitingLogin(d) && !!d.observation_id && (
     bulkMethod === 'auto' ? ((d.login_methods || []).length > 0)
       : bulkMethod === 'snmp' ? !!d.ip_address
       : bulkMethod === 'wmi' ? d.transport === 'windows'
@@ -2182,7 +2189,7 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   // The device the popup explainer is open for (from the full list, so it
   // survives filter/segment changes while the modal is up).
   const explainDev = explainFor != null ? devices.find((d: any) => d.observation_id === explainFor && !d.in_inventory) : null;
-  const connectDev = openFor != null ? devices.find((d: any) => d.observation_id === openFor && !d.in_inventory) : null;
+  const connectDev = openFor != null ? devices.find((d: any) => d.observation_id === openFor && awaitingLogin(d)) : null;
 
   return (
     <div className="cq-workspace" style={{ flex: '1 1 auto', minHeight: 0, gridTemplateRows: 'minmax(0, 1fr)' }}>
@@ -2325,9 +2332,10 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
             <tbody>
               {shown.map((d) => {
                 const st2 = qStatus(d);
-                const pillCls = st2 === 'inventory' ? 'pill-green' : st2 === 'ready' ? 'pill-blue' : (st2 === 'review' || st2 === 'attempt') ? 'pill-amber' : 'pill-gray';
-                const pillTxt = st2 === 'inventory' ? (d.identity_match ? 'Already an asset' : 'In inventory') : st2 === 'ready' ? 'Ready for login' : st2 === 'attempt' ? 'Login not confirmed' : st2 === 'review' ? 'Needs review' : st2 === 'silent' ? 'Silent · IP only' : 'No login service';
+                const pillCls = st2 === 'inventory' ? 'pill-green' : st2 === 'ready' ? 'pill-blue' : (st2 === 'review' || st2 === 'attempt' || st2 === 'uncred') ? 'pill-amber' : 'pill-gray';
+                const pillTxt = st2 === 'inventory' ? (d.identity_match ? 'Already an asset' : 'In inventory') : st2 === 'uncred' ? 'Uncredentialed' : st2 === 'ready' ? 'Ready for login' : st2 === 'attempt' ? 'Login not confirmed' : st2 === 'review' ? 'Needs review' : st2 === 'silent' ? 'Silent · IP only' : 'No login service';
                 const pillTip = st2 === 'inventory' && d.identity_match ? `This is a machine you already have in inventory (asset #${d.asset_id}) — recognised by its ${d.identity_match === 'mac' ? 'MAC address, which does not change when the IP or name changes' : d.identity_match === 'ip' ? 'known IP' : 'hostname'}. Adopting it again will not create a duplicate.`
+                  : st2 === 'uncred' ? `In inventory as asset #${d.asset_id} WITHOUT a login — not scannable and no CIS rules run. Tick it, pick a saved login and Connect to make it credentialed.`
                   : st2 === 'ready' ? 'A login door (WinRM, SSH, WMI or SNMP) was confirmed open at the last scan.'
                   : st2 === 'attempt' ? 'This looks like a Windows/Linux host, but its login port (WinRM/SSH) was NOT seen open at the last scan. You can still try a saved login — it fast-fails as "unreachable" if the port is closed (never a bad-password lockout). If it keeps failing, enable remote management on that host, then re-scan.'
                   : undefined;
@@ -2384,8 +2392,13 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
                         )}
                       </td>
                       <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                        {d.in_inventory ? <span style={{ fontSize: 11, color: 'var(--faint)' }}>Asset #{d.asset_id}</span>
-                          : (
+                        {(credInv(d) || (d.in_inventory && !canConnect)) ? <span style={{ fontSize: 11, color: 'var(--faint)' }}>Asset #{d.asset_id}</span>
+                          : d.in_inventory ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                            <button className="btn btn-sm btn-primary" onClick={() => setOpenFor(openFor === d.observation_id ? null : d.observation_id)}>Connect</button>
+                            <span style={{ fontSize: 11, color: 'var(--faint)' }}>Asset #{d.asset_id}</span>
+                          </span>
+                          ) : (
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
                             {canConnect ? <button className="btn btn-sm btn-primary" onClick={() => setOpenFor(openFor === d.observation_id ? null : d.observation_id)}>Connect</button>
                               : canAdopt ? <button className="btn btn-sm btn-secondary" disabled={runAdopt.isPending} title="Adopt as a surface asset — no credentials" onClick={() => runAdopt.mutate([d.observation_id])}>Adopt</button>
@@ -2613,7 +2626,7 @@ function ConnectionsTab() {
   const devices = (devQ.data?.devices ?? []) as any[];
   const _att = (d: any) => d.transport === 'windows' || d.transport === 'linux' || (d.service_suggestions || []).length > 0;
   const _nt = (d: any) => !d.in_inventory && d.resolution !== 'review';
-  const cLogin = devices.filter((d) => _nt(d) && _att(d)).length;
+  const cLogin = devices.filter((d) => !credInv(d) && d.resolution !== 'review' && _att(d)).length;
   const cAdopt = devices.filter((d) => _nt(d) && !_att(d)).length;
   const cInv = devices.filter((d) => d.in_inventory).length;
   const savedCount = (credQ.data ?? []).length;
