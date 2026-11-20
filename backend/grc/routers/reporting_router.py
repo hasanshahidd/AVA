@@ -1253,7 +1253,7 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
     try:
         from reportlab.lib.pagesizes import letter, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
         from reportlab.lib import colors
         from reportlab.lib.units import inch
     except ImportError:
@@ -1286,6 +1286,8 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
     head_style = ParagraphStyle("RBHead", parent=cell_style, fontName="Helvetica-Bold", textColor=colors.white)
 
     MAX_PDF_ROWS = 2000
+    MAX_PDF_CELL = 600
+    PDF_BAND_COLS = 10
     shown = rows[:MAX_PDF_ROWS]
 
     def esc(v: Any) -> str:
@@ -1302,24 +1304,38 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
         meta += f" &nbsp;&middot;&nbsp; showing first {MAX_PDF_ROWS} (use CSV/XLSX for the full set)"
     story.append(Paragraph(meta, meta_style))
 
-    data = [[Paragraph(esc(h), head_style) for h in headers]]
-    for r in shown:
-        data.append([Paragraph(esc(c), cell_style) for c in r])
+    def cell(v: Any) -> str:
+        # A row can't split across pages: cap a PDF cell so one row always fits a page
+        # (CSV/XLSX keep the full value).
+        t = "" if v is None else str(v)
+        return esc(t if len(t) <= MAX_PDF_CELL else t[:MAX_PDF_CELL] + "…")
 
+    # Wide datasets (the 52-column SBP return) can't fit one page width: print the
+    # columns in bands of PDF_BAND_COLS, each band repeating the first (identity) column.
     ncols = max(1, len(headers))
+    rest = list(range(1, ncols))
+    bands = ([[0] + rest[i:i + PDF_BAND_COLS - 1] for i in range(0, len(rest), PDF_BAND_COLS - 1)]
+             if ncols > PDF_BAND_COLS else [list(range(ncols))])
     avail = page[0] - 2 * margin
-    table = Table(data, colWidths=[avail / ncols] * ncols, repeatRows=1)
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), DARK),
-        ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ROW_ALT]),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    story.append(table)
+    for bi, band in enumerate(bands):
+        if len(bands) > 1:
+            if bi:
+                story.append(PageBreak())
+            story.append(Paragraph(f"Columns {band[1] + 1}–{band[-1] + 1} of {ncols}", meta_style))
+        data = [[Paragraph(esc(headers[c]), head_style) for c in band]]
+        data += [[Paragraph(cell(r[c]), cell_style) for c in band] for r in shown]
+        table = Table(data, colWidths=[avail / len(band)] * len(band), repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), DARK),
+            ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ROW_ALT]),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        story.append(table)
     doc.build(story)
     buf.seek(0)
     # Non-streamed Response: a StreamingResponse here crashes under the audit

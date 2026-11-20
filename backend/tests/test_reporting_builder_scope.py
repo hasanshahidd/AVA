@@ -27,7 +27,7 @@ def db(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine, tables=[
         ITAsset.__table__, Vulnerability.__table__, VulnerabilityAssetLink.__table__,
-        PentestExploitResult.__table__, SbpAssetInventory.__table__,
+        PentestExploitResult.__table__, SbpAssetInventory.__table__, rr.Tenant.__table__,
     ])
     monkeypatch.setattr(rr, "_user_can", lambda *a, **k: True)
     monkeypatch.setattr(rr, "get_user_tenants", lambda *a, **k: [TID])
@@ -115,3 +115,11 @@ def test_asset_key_columns_per_dataset():
     assert rr._asset_key_col(CompliancePluginRun) is CompliancePluginRun.asset_id
     assert rr._asset_key_col(PentestExploitResult) is PentestExploitResult.asset_id
     assert rr._asset_key_col(CtemScope) is None   # not asset-based: picker hidden, ids ignored
+
+
+def test_sbp_pdf_with_52_columns_and_long_cells_renders(db):
+    # Regression: 52 columns at one page width made each header a page tall -> LayoutError.
+    db.query(ITAsset).first().notes = "x" * 5000
+    db.commit()
+    resp = rr.export_dataset(rr.ExportBody(dataset="sbp_inventory", format="pdf"), db=db, user=USER)
+    assert resp.status_code == 200 and resp.body[:4] == b"%PDF"
