@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from grc.models import GRCUser, ITAsset, Vulnerability, VulnerabilityAssetLink, get_db
 from grc.models._pentest_exploit_results import PentestExploitResult
-from grc.modules.vuln_management._adhoc_filter import exclude_adhoc, inventory_assets_only
+from grc.modules.vuln_management._adhoc_filter import exclude_adhoc, inventory_assets_only, not_uncredentialed
 from grc.modules.vuln_management.routers.dashboard import RESOLVED_STATUSES
 from grc.routers.auth_router import get_user_tenants, require_auth, require_tenant_permission
 
@@ -44,17 +44,17 @@ def summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(requi
     # the Vulnerability dashboard uses; links are restricted to managed assets so a vuln also linked
     # to an ad-hoc target never attributes risk to that target.
     links = db.query(L.vulnerability_id, L.asset_id).join(V, V.id == L.vulnerability_id) \
-        .join(A, A.id == L.asset_id).filter(V.tenant_id.in_(tids), *inventory_assets_only(A)).all()
+        .join(A, A.id == L.asset_id).filter(V.tenant_id.in_(tids), *inventory_assets_only(A), *not_uncredentialed(A)).all()
     ids = {a for _, a in links}
     assets = {i: (n, bool(f1) or bool(f2)) for i, n, f1, f2 in
-              db.query(A.id, A.name, A.internet_facing, A.is_internet_facing).filter(A.id.in_(ids), *inventory_assets_only(A)).all()} if ids else {}
+              db.query(A.id, A.name, A.internet_facing, A.is_internet_facing).filter(A.id.in_(ids), *inventory_assets_only(A), *not_uncredentialed(A)).all()} if ids else {}
     try:
         exploits = [dict(zip(_E_KEYS, r)) for r in db.query(*(getattr(E, k) for k in _E_KEYS))
                     .filter(E.tenant_id.in_(tids),
                             # exploit runs against ad-hoc pentest targets are not inventory evidence
                             or_(E.asset_id.is_(None),
                                 ~E.asset_id.in_(db.query(A.id).filter(A.tenant_id.in_(tids),
-                                                                      ~and_(*inventory_assets_only(A))))))
+                                                                      ~and_(*inventory_assets_only(A), *not_uncredentialed(A))))))
                     .order_by(E.created_at, E.id).all()]
     except Exception:  # noqa: BLE001 — table not provisioned on this tenant yet: report "unknown", not 0
         db.rollback()

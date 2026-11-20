@@ -41,10 +41,12 @@ def score_inventory(db, tids, now=None):
     # are not inventory. Every section below derives from this list / asset_ids (vuln links, CIS
     # runs, assessments, lifecycle), so filtering once here scopes the whole scorecard.
     from sqlalchemy import func
+    from ..vuln_management._adhoc_filter import not_uncredentialed
     assets = db.query(ITAsset).filter(
         ITAsset.tenant_id.in_(tids),
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
+        *not_uncredentialed(),   # sweep hosts never connected are not inventory
     ).all()
     N = len(assets)
     asset_ids = {a.id for a in assets}

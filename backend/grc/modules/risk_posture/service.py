@@ -43,6 +43,7 @@ from grc.modules.it_assets.asset_rollup import (
     is_external as _rollup_is_external,
     unit_key_for as _rollup_unit_key,
 )
+from grc.modules.vuln_management._adhoc_filter import not_uncredentialed
 
 # ─── Tunables ───────────────────────────────────────────────────────────────
 
@@ -1389,6 +1390,9 @@ def compute_tenant_posture(
         # averages and band counts (and the per-day risk snapshots written from these rows).
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
+        # Uncredentialed sweep hosts are not inventory either: keeps "N of N scored"
+        # and the band distribution on the same basis as the inventory dashboard.
+        *not_uncredentialed(),
     )
     if owner_id is not None:
         # Owner-scoped callers (e.g. Banking User) see assets they own PLUS

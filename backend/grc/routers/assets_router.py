@@ -455,10 +455,9 @@ def list_assets(
                 func.coalesce(ITAsset.origin_source, "") != "easm",
             )
         elif scan_mode == "uncredential":
-            query = query.filter(
-                func.coalesce(ITAsset.origin_source, "") == "network_sweep",
-                func.coalesce(ITAsset.discovery_state, "") != "managed",
-            )
+            from sqlalchemy import and_
+            from ..modules.vuln_management._adhoc_filter import not_uncredentialed
+            query = query.filter(~and_(*not_uncredentialed()))
     if stale_only:
         from datetime import timedelta
         cutoff = datetime.utcnow() - timedelta(days=stale_days)
@@ -872,11 +871,14 @@ def get_asset_dashboard(
             assets_needing_assessment=0
         )
     
+    from ..modules.vuln_management._adhoc_filter import not_uncredentialed
     query = db.query(ITAsset).filter(
         ITAsset.tenant_id.in_(user_tenants),
-        # INVENTORY ONLY: transient AI-pentest ad-hoc targets are not inventory.
+        # INVENTORY ONLY: transient AI-pentest ad-hoc targets are not inventory,
+        # nor are uncredentialed sweep hosts (same basis as the inventory dashboard).
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
+        *not_uncredentialed(),
     )
     if tenant_id:
         validate_tenant_access(current_user, tenant_id, db)

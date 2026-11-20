@@ -34,6 +34,23 @@ def inventory_assets_only(A=ITAsset):
     )
 
 
+def not_uncredentialed(A=ITAsset):
+    """Filter conditions (a tuple - splat into ``.filter(*...)``) dropping
+    UNCREDENTIALED sweep hosts: found by a network sweep but never connected
+    (``origin_source == 'network_sweep'`` and ``discovery_state != 'managed'``).
+    Owner rule: such a host is NOT inventory, so headline asset counts, risk
+    bands and "N of N scored" must not count it. EASM, credentialed, agent and
+    manual assets all pass. Mirrors ``assets_router._scan_mode == 'uncredential'``
+    (keep in sync); NULL-safe via coalesce.
+    """
+    return (
+        or_(
+            func.coalesce(A.origin_source, "") != "network_sweep",
+            func.coalesce(A.discovery_state, "") == "managed",
+        ),
+    )
+
+
 def exclude_adhoc(db: Session):
     """A SQLAlchemy filter condition keeping a vulnerability that is EITHER linked to a
     managed inventory asset OR has NO asset link at all (a deliberate MANUAL register
