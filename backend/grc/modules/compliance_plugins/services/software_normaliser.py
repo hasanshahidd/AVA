@@ -296,6 +296,34 @@ def benchmark_for_software_key(db: Session, software_key: str) -> Optional[str]:
     return None
 
 
+def runnable_rule_counts(db: Session, tenant_id, benchmark_names) -> dict[str, int]:
+    """Executable-rule count per benchmark in ONE grouped query — the exact
+    exclusions the detected-software API advertises as ``rule_count`` (enabled,
+    tenant-or-global, non-manual, no TODO stubs, no ``expect.kind: any``).
+    Benchmarks with zero runnable rules are simply absent from the dict."""
+    names = {b for b in benchmark_names if b}
+    if not names:
+        return {}
+    from grc.models import CompliancePlugin
+    from sqlalchemy import cast, String, func
+    cdef = cast(CompliancePlugin.check_definition, String)
+    rows = (
+        db.query(CompliancePlugin.benchmark, func.count(CompliancePlugin.id))
+        .filter(
+            CompliancePlugin.benchmark.in_(names),
+            CompliancePlugin.enabled.is_(True),
+            (CompliancePlugin.tenant_id == tenant_id) | (CompliancePlugin.tenant_id.is_(None)),
+            CompliancePlugin.runner_type != "manual",
+            ~cdef.ilike("%TODO%"),
+            ~cdef.ilike('%"kind": "any"%'),
+            ~cdef.ilike('%"kind":"any"%'),
+        )
+        .group_by(CompliancePlugin.benchmark)
+        .all()
+    )
+    return {b: int(n) for b, n in rows}
+
+
 def all_os_key_tokens(db: Session) -> set[str]:
     """Every token any enabled plugin advertises in os_keys, in ONE query. A
     cheap pre-filter: a host can report 1000+ detected packages, and calling

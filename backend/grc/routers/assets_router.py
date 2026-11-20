@@ -3949,30 +3949,32 @@ def get_detected_software(
     # Enrich each entry with live benchmark + executable rule count (same
     # exclusions as the scanner — never advertise hollow expect:any rules).
     try:
-        from sqlalchemy import cast as _cast, String as _String
-        from ..models import CompliancePlugin
         from ..modules.compliance_plugins.services.software_normaliser import (
-            benchmark_for_software_key,
+            all_os_key_tokens, benchmark_for_software_key, runnable_rule_counts,
+            software_key_could_match,
         )
-        tid = asset.tenant_id
-        enriched = []
+        # One pass, not 2 queries per package (855 packages took ~60s): pre-filter
+        # keys that no plugin advertises, memoise the benchmark lookup per distinct
+        # key, then count runnable rules for every benchmark in one grouped query.
+        all_tokens = all_os_key_tokens(db)
+        bench_by_key: dict = {}
+        rows = []
         for e in inventory:
             row = dict(e) if isinstance(e, dict) else {"name": str(e)}
             key = row.get("software_key")
             bname = row.get("benchmark_name")
             if not bname and key:
-                bname = benchmark_for_software_key(db, key)
-            count = 0
-            if bname:
-                count = db.query(CompliancePlugin).filter(
-                    CompliancePlugin.benchmark == bname,
-                    CompliancePlugin.enabled.is_(True),
-                    (CompliancePlugin.tenant_id == tid) | (CompliancePlugin.tenant_id.is_(None)),
-                    CompliancePlugin.runner_type != "manual",
-                    ~_cast(CompliancePlugin.check_definition, _String).ilike("%TODO%"),
-                    ~_cast(CompliancePlugin.check_definition, _String).ilike('%"kind": "any"%'),
-                    ~_cast(CompliancePlugin.check_definition, _String).ilike('%"kind":"any"%'),
-                ).count()
+                if key not in bench_by_key:
+                    bench_by_key[key] = (
+                        benchmark_for_software_key(db, key)
+                        if software_key_could_match(all_tokens, key) else None
+                    )
+                bname = bench_by_key[key]
+            rows.append((row, bname))
+        counts = runnable_rule_counts(db, asset.tenant_id, {b for _, b in rows})
+        enriched = []
+        for row, bname in rows:
+            count = counts.get(bname, 0) if bname else 0
             # "set up" only when the matched benchmark has runnable rules —
             # hollow / zero-rule hits fall through to track-anyway.
             if bname and count > 0:
