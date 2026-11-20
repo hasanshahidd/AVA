@@ -471,12 +471,14 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
         fam = (body.os_family or "").lower()
         try:
             from grc.modules.compliance_plugins.services.agentless_inventory import (
-                _parse_deep_windows, _parse_deep_linux,
+                _parse_deep_windows, _parse_deep_linux, _parse_deep_mac,
             )
             if fam == "windows":
                 sections = _parse_deep_windows(body.deep)
             elif fam in ("linux", "unix"):
                 sections = _parse_deep_linux(body.deep)
+            elif fam in ("darwin", "macos"):
+                sections = _parse_deep_mac(body.deep)
             else:
                 sections = {}
             for k, v in (sections or {}).items():
@@ -822,13 +824,15 @@ def agent_collect_script(os_family: str, authorization: Optional[str] = Header(d
     line size limit. Token-gated: only an enrolled agent fetches it."""
     _agent_by_api_token(db, authorization)  # authz: must be a valid agent token
     from grc.modules.compliance_plugins.services.agentless_inventory import (
-        _WIN_DEEP_PS, _LINUX_DEEP_SH,
+        _WIN_DEEP_PS, _LINUX_DEEP_SH, _MAC_DEEP_SH,
     )
     fam = (os_family or "").lower()
     if fam == "windows":
         return _WIN_DEEP_PS
     if fam in ("linux", "unix"):
         return _LINUX_DEEP_SH
+    if fam in ("darwin", "macos"):
+        return _MAC_DEEP_SH
     raise HTTPException(404, "No deep probe for this OS")
 
 

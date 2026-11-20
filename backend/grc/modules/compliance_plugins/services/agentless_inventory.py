@@ -759,6 +759,61 @@ sec end
 """
 
 
+# macOS deep probe — runs locally as root via the agent (LaunchDaemon). Uses the
+# same @@SEC:name@@ fence format as the Linux probe; parsed by _parse_deep_mac.
+# All fields are best-effort (|| __NA__), so a tool that is absent just yields a
+# "not collected" card rather than failing the report.
+_MAC_DEEP_SH = r"""
+sec(){ printf '@@SEC:%s@@\n' "$1"; }
+sec identity
+echo "hostname=$(scutil --get ComputerName 2>/dev/null || hostname 2>/dev/null)"
+echo "fqdn=$(hostname -f 2>/dev/null)"
+echo "kernel=$(uname -r 2>/dev/null)"
+echo "arch=$(uname -m 2>/dev/null)"
+echo "os_name=$(sw_vers -productName 2>/dev/null)"
+echo "os_version=$(sw_vers -productVersion 2>/dev/null)"
+echo "os_build=$(sw_vers -buildVersion 2>/dev/null)"
+echo "manufacturer=Apple Inc."
+echo "model=$(sysctl -n hw.model 2>/dev/null)"
+echo "serial=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformSerialNumber/{print $4; exit}')"
+echo "boot_rom=$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': ' '/Boot ROM|System Firmware/{gsub(/^ +/,"",$2); print $2; exit}')"
+echo "uptime_seconds=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*sec = \([0-9]*\).*/\1/p' | awk -v n="$(date +%s)" '{print n-$1}')"
+sec cpu
+echo "model=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+echo "physical_cores=$(sysctl -n hw.physicalcpu 2>/dev/null)"
+echo "logical_processors=$(sysctl -n hw.logicalcpu 2>/dev/null)"
+echo "arch=$(uname -m 2>/dev/null)"
+sec memory
+echo "total_bytes=$(sysctl -n hw.memsize 2>/dev/null)"
+system_profiler SPMemoryDataType 2>/dev/null
+sec gpu
+system_profiler SPDisplaysDataType 2>/dev/null | awk -F': ' '/Chipset Model/{gsub(/^ +/,"",$2); print $2}'
+sec storage
+system_profiler SPNVMeDataType SPSerialATADataType 2>/dev/null | awk -F': ' '/(Capacity|Model|Medium Type):/{gsub(/^ +/,"",$1); gsub(/^ +/,"",$2); print $1"\t"$2}'
+sec network
+ifconfig 2>/dev/null
+sec packages
+pkgutil --pkgs 2>/dev/null
+sec services
+launchctl list 2>/dev/null | awk 'NR>1 && $3!="" {print $3}'
+sec firewall
+echo "state=$(/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null | sed 's/.*= //; s/\.$//')"
+sec filevault
+echo "status=$(fdesetup status 2>/dev/null | head -1)"
+sec sip
+echo "status=$(csrutil status 2>/dev/null | sed 's/.*: //; s/\.$//')"
+sec gatekeeper
+echo "status=$(spctl --status 2>/dev/null)"
+sec scheduled_tasks
+echo "launch_daemons=$(ls /Library/LaunchDaemons 2>/dev/null | wc -l | tr -d ' ')"
+echo "launch_agents=$(ls /Library/LaunchAgents 2>/dev/null | wc -l | tr -d ' ')"
+echo "user_cron=$(crontab -l 2>/dev/null | grep -vcE '^[[:space:]]*#|^[[:space:]]*$')"
+sec shares
+echo "shared_folders=$(sharing -l 2>/dev/null | grep -c 'name:')"
+sec end
+"""
+
+
 def _deep_section(entry: Any) -> dict:
     """Wrap one PowerShell `S {}` result ({data, error}) as a status section."""
     if not isinstance(entry, dict):
@@ -1304,6 +1359,151 @@ def _parse_deep_linux(stdout: str) -> dict[str, dict]:
     result["scheduled_tasks"] = _lin_wrap(sec_map.get("scheduled_tasks", ""), (sched or None))
     shares = {k: v for k, v in _kv_block(sec_map.get("shares", "")).items() if v not in (None, "")}
     result["shares"] = _lin_wrap(sec_map.get("shares", ""), (shares or None))
+
+    return result
+
+
+def _parse_deep_mac(stdout: str) -> dict[str, dict]:
+    """Turn the @@SEC@@-fenced macOS probe output into status sections, in the
+    same shapes the Linux/Windows parsers use so the telemetry cards and the SBP/
+    Assets reports render with no per-OS branching. Best-effort throughout."""
+    sec_map = _split_sections(stdout)
+    result: dict[str, dict] = {}
+
+    idn = _kv_block(sec_map.get("identity", ""))
+    ver = idn.get("os_version") or ""
+    identity = {
+        "hostname": idn.get("hostname"),
+        "fqdn": idn.get("fqdn"),
+        "distribution": " ".join(x for x in (idn.get("os_name"), ver) if x) or None,
+        "distro_id": "macos",
+        "distro_version": ver or None,
+        "kernel": idn.get("kernel"),
+        "architecture": idn.get("arch"),
+        "manufacturer": idn.get("manufacturer"),
+        "model": idn.get("model"),
+        "serial": idn.get("serial"),
+        "boot_rom": idn.get("boot_rom"),
+    }
+    result["identity"] = _lin_wrap(
+        sec_map.get("identity", ""), {k: v for k, v in identity.items() if v},
+    )
+
+    cpu_kv = _kv_block(sec_map.get("cpu", ""))
+    cpu = {
+        "model": cpu_kv.get("model"),
+        "logical_processors": cpu_kv.get("logical_processors"),
+        "physical_cores": cpu_kv.get("physical_cores"),
+        "architecture": cpu_kv.get("arch"),
+    }
+    result["cpu"] = _lin_wrap(sec_map.get("cpu", ""), {k: v for k, v in cpu.items() if v} or None)
+
+    # memory: total_gb from hw.memsize (reliable); DIMMs best-effort from
+    # system_profiler. Apple Silicon reports unified memory with no slots, so when
+    # no "Size:" blocks are present we synthesise a single module from the total.
+    mem_body = sec_map.get("memory", "")
+    total_gb = None
+    mt = re.search(r"total_bytes=(\d+)", mem_body)
+    if mt and int(mt.group(1)) > 0:
+        total_gb = round(int(mt.group(1)) / (1024 ** 3))
+    dimms: list[dict] = []
+    cur: dict[str, str] = {}
+    for line in mem_body.splitlines():
+        s = line.strip()
+        if s.startswith("Size:"):
+            if cur:
+                dimms.append(cur)
+            cur = {"size": s.split(":", 1)[1].strip()}
+        elif cur and ":" in s:
+            k, _, v = s.partition(":")
+            kk = k.strip().lower()
+            if kk in ("type", "speed", "manufacturer", "part number", "serial number"):
+                cur[{"part number": "part_number", "serial number": "serial"}.get(kk, kk)] = v.strip()
+    if cur:
+        dimms.append(cur)
+    dimms = [d for d in dimms if d.get("size") and "Empty" not in d.get("size", "")]
+    if not dimms and total_gb:
+        _mtype = next((l.split(":", 1)[1].strip() for l in mem_body.splitlines()
+                       if l.strip().startswith("Type:")), None)
+        _mfr = next((l.split(":", 1)[1].strip() for l in mem_body.splitlines()
+                     if l.strip().startswith("Manufacturer:")), None)
+        dimms = [{"slot": "Onboard", "size": f"{total_gb} GB", "type": _mtype, "manufacturer": _mfr}]
+    mem_data = {"total_gb": total_gb, "dimms": dimms} if (total_gb or dimms) else None
+    result["memory"] = _lin_wrap(mem_body, mem_data)
+
+    gpus = [{"description": l.strip()} for l in sec_map.get("gpu", "").splitlines()
+            if l.strip() and l.strip() != "__NA__"]
+    result["gpu"] = _lin_wrap(sec_map.get("gpu", ""), gpus or None)
+
+    # firmware (BIOS/Boot ROM) so the Firmware card renders.
+    _bios = {"version": idn.get("boot_rom")} if idn.get("boot_rom") else None
+    result["firmware"] = _lin_wrap(
+        sec_map.get("identity", ""), {"bios": _bios} if _bios else None,
+    )
+
+    # storage: tab-separated "Label\tValue" lines (Capacity / Model / Medium Type).
+    disks: list[dict] = []
+    cur_d: dict[str, str] = {}
+    for line in sec_map.get("storage", "").splitlines():
+        if "\t" not in line:
+            continue
+        lbl, _, val = line.partition("\t")
+        lbl = lbl.strip().lower()
+        if lbl == "model":
+            if cur_d:
+                disks.append(cur_d)
+            cur_d = {"model": val.strip()}
+        elif lbl == "capacity":
+            cur_d["size"] = val.strip()
+        elif lbl == "medium type":
+            cur_d["type"] = val.strip()
+    if cur_d:
+        disks.append(cur_d)
+    result["storage"] = _lin_wrap(
+        sec_map.get("storage", ""), {"physical_disks": disks} if disks else None,
+    )
+
+    # network: ifconfig → interfaces with mac + ipv4 (same shape as Linux net).
+    ifaces: list[dict] = []
+    cur_if: dict[str, Any] = {}
+    for line in sec_map.get("network", "").splitlines():
+        if line and not line[0].isspace():
+            if cur_if:
+                ifaces.append(cur_if)
+            cur_if = {"name": line.split(":", 1)[0].strip()}
+        elif "ether " in line:
+            cur_if["mac"] = line.strip().split("ether ", 1)[1].split()[0]
+        elif line.strip().startswith("inet ") and "inet6" not in line:
+            cur_if.setdefault("ipv4", line.strip().split("inet ", 1)[1].split()[0])
+    if cur_if:
+        ifaces.append(cur_if)
+    ifaces = [i for i in ifaces if i.get("mac") or i.get("ipv4")]
+    result["network"] = _lin_wrap(
+        sec_map.get("network", ""), {"interfaces": ifaces} if ifaces else None,
+    )
+
+    pkgs = [l.strip() for l in sec_map.get("packages", "").splitlines() if l.strip()]
+    result["packages"] = _lin_wrap(
+        sec_map.get("packages", ""),
+        {"count": len(pkgs), "manager": "pkgutil"} if pkgs else None,
+    )
+
+    svcs = [l.strip() for l in sec_map.get("services", "").splitlines() if l.strip()]
+    result["services"] = _lin_wrap(
+        sec_map.get("services", ""), {"count": len(svcs), "manager": "launchd"} if svcs else None,
+    )
+
+    # security: firewall + FileVault + SIP + Gatekeeper.
+    fw = _kv_block(sec_map.get("firewall", "")).get("state")
+    result["firewall"] = _lin_wrap(sec_map.get("firewall", ""), {"state": fw} if fw else None)
+    for key in ("filevault", "sip", "gatekeeper"):
+        st = _kv_block(sec_map.get(key, "")).get("status")
+        result[key] = _lin_wrap(sec_map.get(key, ""), {"status": st} if st else None)
+
+    sched = {k: v for k, v in _kv_block(sec_map.get("scheduled_tasks", "")).items() if v not in (None, "")}
+    result["scheduled_tasks"] = _lin_wrap(sec_map.get("scheduled_tasks", ""), sched or None)
+    shares = {k: v for k, v in _kv_block(sec_map.get("shares", "")).items() if v not in (None, "")}
+    result["shares"] = _lin_wrap(sec_map.get("shares", ""), shares or None)
 
     return result
 

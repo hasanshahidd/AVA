@@ -675,8 +675,8 @@ func report(apiToken string) error {
 // credentials are needed for the hardware/security telemetry. Best-effort: any
 // failure returns "" and the report still carries the basic inventory.
 func deepCollect(apiToken string) string {
-	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
-		return "" // no deep probe for darwin yet
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return "" // unsupported OS
 	}
 	body, code, err := get(base()+"/api/agents/collect-script/"+runtime.GOOS, apiToken)
 	if err != nil || code != 200 || len(body) == 0 {
