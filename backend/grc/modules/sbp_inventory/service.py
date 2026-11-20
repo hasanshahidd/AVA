@@ -46,13 +46,140 @@ def _subnet(ip: Optional[str]) -> str:
     return "E"
 
 
+# Windows build -> the feature release Windows itself shows (Settings > About).
+_WIN_BUILD_RELEASE = {"19044": "21H2", "19045": "22H2", "22000": "21H2", "22621": "22H2",
+                      "22631": "23H2", "26100": "24H2", "26200": "25H2"}
+_WIN_RELEASE_RX = re.compile(r"\b(1809|1903|1909|2004|20h2|21h1|2[0-5]h[12])\b", re.I)
+
+
 def _os(a: ITAsset) -> str:
     v = getattr(a, "os_version", None)
     if v:
-        return str(v)
+        v = str(v)
+        # "Microsoft Windows 11 Pro" + deep-scan build 26200 -> "... 25H2", so the
+        # patch-feed and end-of-support lookups (which key on the release) work.
+        if re.search(r"windows 1[01]\b", v, re.I) and not _WIN_RELEASE_RX.search(v):
+            osd = _pp_data(a, "os")
+            build = str((osd.get("build") if isinstance(osd, dict) else None)
+                        or getattr(a, "os_build", None) or "").split(".")[0]
+            rel = _WIN_BUILD_RELEASE.get(build)
+            if rel:
+                v = f"{v} {rel}"
+            elif build.isdigit():
+                v = f"{v} (build {build})"  # e.g. an Insider / preview build: no public release name
+        return v
     fam = getattr(a, "os_family", None) or ""
     build = getattr(a, "os_build", None) or ""
-    return (f"{fam} {build}").strip()
+    s = f"{fam} {build}".strip()
+    return s[:1].upper() + s[1:]  # "linux" -> "Linux"
+
+
+def _surface(a: ITAsset) -> Dict[str, Any]:
+    """The credential-free network read (open ports, service banners, TLS certs)."""
+    pp = getattr(a, "platform_properties", None) or {}
+    s = pp.get("surface") if isinstance(pp, dict) else None
+    return s if isinstance(s, dict) else {}
+
+
+def _device_kind(a: ITAsset) -> str:
+    """'printer' / 'camera' / … for an embedded network device, else ''."""
+    k = str(getattr(a, "platform_kind", None) or _surface(a).get("device_type") or "").lower()
+    return k if k in _DEVICE_KINDS else ""
+
+
+_DEVICE_KINDS = {"printer": "Network printer", "camera": "IP camera (CCTV)",
+                 "phone": "IP phone", "voip": "IP phone", "router": "Network router",
+                 "switch": "Network switch", "firewall": "Firewall appliance",
+                 "access_point": "Wireless access point", "nas": "Network storage (NAS)",
+                 "ups": "UPS (power) device"}
+_WELL_KNOWN_PORTS = {22: "SSH", 80: "HTTP", 443: "HTTPS", 554: "RTSP video", 515: "LPD print",
+                     631: "IPP print", 9100: "raw print", 3389: "RDP", 445: "SMB", 161: "SNMP"}
+
+
+def _ports(a: ITAsset) -> str:
+    ps = [p for p in (_surface(a).get("open_ports") or []) if isinstance(p, int)]
+    return ", ".join(f"{p} ({_WELL_KNOWN_PORTS[p]})" if p in _WELL_KNOWN_PORTS else str(p) for p in sorted(ps))
+
+
+def _surface_products(a: ITAsset) -> List[str]:
+    """Network-service products the scan saw ('nginx/1.24.0 (Ubuntu)' -> 'nginx 1.24.0 (Ubuntu)')."""
+    out = []
+    for s in (_surface(a).get("services") or []):
+        p = str(s.get("product") or "").strip() if isinstance(s, dict) else ""
+        if p and s.get("service") != "ssh":
+            out.append(re.sub(r"\s*\([^)]*\)\s*$", "", p.replace("/", " ")))  # "nginx/1.24.0 (Ubuntu)" -> "nginx 1.24.0"
+    return list(dict.fromkeys(out))
+
+
+def _tls_names(a: ITAsset) -> List[str]:
+    """Host names the asset's TLS certificates are issued for (IP literals dropped)."""
+    names = []
+    for c in (_surface(a).get("tls_certs") or []):
+        if isinstance(c, dict):
+            names += [c.get("subject_cn")] + list(c.get("sans") or [])
+    return list(dict.fromkeys(n for n in names if n and not re.match(r"^[\d.:]+$", str(n))))
+
+
+def _ssh_distro(a: ITAsset) -> str:
+    """'Ubuntu' / 'Debian' named in an SSH banner ('SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20')."""
+    b = str((_surface(a).get("banners") or {}).get("ssh_banner") or "")
+    m = re.search(r"\b(Ubuntu|Debian|Raspbian|FreeBSD)\b", b, re.I)
+    return m.group(1).title() if m else ""
+
+
+def _firmware(a: ITAsset) -> str:
+    sd = str((_surface(a).get("banners") or {}).get("snmp_sysdescr") or "")
+    m = re.search(r"\bV\d+(\.\d+)+", sd)
+    return m.group(0) if m else ""
+
+
+def _device_model(a: ITAsset) -> str:
+    sd = str((_surface(a).get("banners") or {}).get("snmp_sysdescr") or "")
+    return sd.split(";")[0].strip()
+
+
+# Text a scanner wrote into ITAsset.description (an SSH / HTTP banner, SNMP sysDescr,
+# a bare "webserver") is not the asset's description.
+_BANNER_RX = re.compile(r"^(ssh-\d|[\w.+-]+/\d[\w.()\s+-]*$|(web)?server$)", re.I)
+
+
+def _is_banner(text: str, a: ITAsset) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return True
+    s = _surface(a)
+    seen = {str(v).strip() for v in (s.get("banners") or {}).values() if v}
+    seen |= {str(x.get(k)).strip() for x in (s.get("services") or []) if isinstance(x, dict)
+             for k in ("banner", "product") if x.get(k)}
+    return t in seen or bool(_BANNER_RX.match(t))
+
+
+def _os_display(a: ITAsset) -> str:
+    """Column M: the OS with version, saying plainly what is unknown and why."""
+    kind = _device_kind(a)
+    if kind:
+        fw = _firmware(a)
+        return f"Embedded firmware {fw}" if fw else "Embedded device firmware (version not readable without a login)"
+    osv = _os(a)
+    if osv.lower() in ("linux", "windows") and _surface(a):
+        distro = _ssh_distro(a)
+        return f"{osv}{f' ({distro})' if distro else ''} — exact version needs a credentialed scan"
+    return osv
+
+
+def _is_public(a: ITAsset) -> bool:
+    """Internet-facing: flagged so, or its address is a public (globally routable) IP."""
+    if getattr(a, "internet_facing", False):
+        return True
+    import ipaddress
+    try:
+        return ipaddress.ip_address(str(getattr(a, "ip_address", "") or "").strip()).is_global
+    except ValueError:
+        return False
+
+
+def _is_workstation(a: ITAsset) -> bool:
+    return bool(re.search(r"windows (7|8|8\.1|10|11)\b|mac ?os", _os(a), re.I))
 
 
 def _dbms(a: ITAsset) -> str:
@@ -86,6 +213,9 @@ def _edr(a: ITAsset) -> str:
     sp = getattr(a, "security_posture", None)
     if not isinstance(sp, dict) or "has_edr" not in sp:
         return ""
+    if not sp.get("has_edr") and not (_software(a) or sp.get("software_total")
+                                      or sp.get("security_tools") or sp.get("edr_stopped")):
+        return ""  # a "No" needs a software read behind it (outside-in / uncredentialed -> unknown)
     return _YN(bool(sp.get("has_edr")))
 
 
@@ -110,7 +240,7 @@ _DLP_SIGS = ("forcepoint", "digital guardian", "symantec dlp", "mcafee dlp",
              "gtb inspector", "teramind", "zscaler")
 _SIEM_SIGS = ("splunk", "universalforwarder", "splunkforwarder", "wazuh",
               "winlogbeat", "filebeat", "elastic agent", "elastic-agent", "nxlog",
-              "syslog-ng", "rsyslog", "wincollect", "logrhythm", "arcsight",
+              "wincollect", "logrhythm", "arcsight",
               "fluentd", "fluent-bit", "cribl", "datadog agent",
               "microsoft monitoring agent", "azure monitor agent")
 _DAM_SIGS = ("imperva", "guardium", "datasunrise", "dbprotect", "jsonar",
@@ -184,10 +314,22 @@ def _services(a: ITAsset) -> list:
             if isinstance(s, dict) for k in ("name", "display_name") if s.get(k)]
 
 
+_PKG_VARIANT = re.compile(r"-(common|core|full|light|extras|doc|utils|filesystem|data|bin)$", re.I)
+
+
 def _role_evidence(a: ITAsset, rx) -> list:
-    """Products proving a server role: software names, else service names."""
-    hit = lambda names: list(dict.fromkeys(n for n in names if rx.search(n.lower().strip())))
-    return hit(n for n, _v in _software(a)) or hit(_services(a))
+    """Products proving a server role: software names, else service names, else the
+    products the network scan saw (an uncredentialed host). Package variants of one
+    product ('nginx' + 'nginx-common') count once."""
+    def hit(names):
+        out = []
+        for n in names:
+            base = _PKG_VARIANT.sub("", n.strip())
+            if rx.search(base.lower()) and base not in out:
+                out.append(base)
+        return out
+    return hit(n for n, _v in _software(a)) or hit(_services(a)) or (
+        [] if _device_kind(a) else hit(_surface_products(a)))
 
 
 def _role(a: ITAsset, rx, kind: Optional[str] = None) -> str:
@@ -200,6 +342,8 @@ def _role(a: ITAsset, rx, kind: Optional[str] = None) -> str:
 
 
 def _is_db(a: ITAsset) -> str:
+    if _device_kind(a):
+        return "No"  # an embedded camera / printer is not a database server
     return _role(a, _DB_RX, "database")
 
 
@@ -261,6 +405,8 @@ def _virtual_patching(a: ITAsset) -> str:
 
 
 def _is_web(a: ITAsset) -> str:
+    if _device_kind(a):
+        return "No"  # an embedded device's own management page is not a web/app server
     r = _role(a, _WEB_RX)
     if r == "Yes" or _ext_web(a):   # installed web server, OR it answered HTTP outside-in
         return "Yes"
@@ -274,12 +420,22 @@ _VER_KEYS = ("version", "db_version", "engine_version", "server_version", "dbms_
 def _db_engines(a: ITAsset) -> list:
     """[(name, version)] of the host's database engines: installed software, or
     the engine a typed DB collector connected to."""
-    eng = [(n, v) for n, v in _software(a) if _DB_RX.search(n.lower().strip())]
+    eng = [(n, re.sub(r"^\d+:", "", v or "")) for n, v in _software(a)  # Debian epoch "5:7.0.15" -> "7.0.15"
+           if _DB_RX.search(n.lower().strip())]
     pp = getattr(a, "platform_properties", None) or {}
     if not eng and getattr(a, "platform_kind", None) == "database" and isinstance(pp, dict):
         ver = next((str(pp[k]) for k in _VER_KEYS if pp.get(k)), "")
         eng = [(str(pp.get("engine") or "Database engine"), ver)]
-    return eng
+    # One row per engine + major version: a distro meta-package ('postgresql' 16+257build1)
+    # beside the real server package ('postgresql-16' 16.15-0ubuntu…) is the same engine.
+    best: Dict[tuple, tuple] = {}
+    for n, v in eng:
+        major = (re.findall(r"^\d+", v) or re.findall(r"\d+", n) or [""])[0]
+        key = (vendor_feeds.db_label(n), major)
+        exact = bool(re.match(r"^\d+\.\d+", v))
+        if key not in best or (exact and not best[key][2]):
+            best[key] = (n, v, exact)
+    return [(n, v) for n, v, _e in best.values()]
 
 
 def _product_line(name: str, version: str) -> str:
@@ -318,29 +474,84 @@ def _web_apps(a: ITAsset) -> list:
     return list(out.values())
 
 
+# What an internet host is, from its DNS name ('smtp.example.com' -> mail sending).
+_HOST_ROLES = {"www": "public website", "ftp": "FTP file-transfer service",
+               "sftp": "SFTP file-transfer service", "mail": "email service",
+               "webmail": "webmail service", "smtp": "email (SMTP) sending service",
+               "pop": "email (POP3) mailbox service", "pop3": "email (POP3) mailbox service",
+               "imap": "email (IMAP) mailbox service",
+               "mta-sts": "MTA-STS mail-security policy host",
+               "autodiscover": "email client auto-configuration host",
+               "vpn": "remote-access VPN gateway", "api": "API endpoint", "portal": "web portal"}
+
+
+def _host_role(a: ITAsset) -> tuple:
+    """(role, domain) for an internet host name; ('public website', host) for an apex."""
+    host = str(getattr(a, "name", None) or getattr(a, "fqdn", None) or "").lower().strip(".")
+    labels = host.split(".")
+    if len(labels) < 2 or re.match(r"^[\d.]+$", host):
+        return "", ""
+    if labels[0] in _HOST_ROLES and len(labels) > 2:
+        return _HOST_ROLES[labels[0]], ".".join(labels[1:])
+    return ("public website", host) if len(labels) == 2 else ("", host)
+
+
+def _clean_title(t: str) -> str:
+    """A page title as an application name: decoded, repeated halves dropped
+    ('Liztek - Liztek' -> 'Liztek'; 'Roundcube Webmail :: Welcome to Roundcube Webmail'
+    -> 'Roundcube Webmail'), generic titles dropped."""
+    t = html.unescape(html.unescape(str(t or ""))).strip()
+    parts = [p.strip() for p in re.split(r"\s+(?:-|–|—|\||::)\s+", t) if p.strip()]
+    if not parts:
+        return ""
+    head = parts[0]
+    if head.lower() in _GENERIC_TITLES:
+        return ""
+    return head
+
+
 def _app_desc(a: ITAsset) -> str:
-    """What the asset's APPLICATION is — not its data tier — as a factual draft
-    from the detected server products ('' when nothing is known)."""
-    # external host: the probe's page title IS the application's name. Decoded
-    # twice: titles stored before the probe decoded them, and CMSs that
-    # double-encode ('&amp;#8211;' -> '&#8211;' -> '–').
+    """What the asset's application / role is, as a factual sentence built from what
+    Ava read (installed software, running services, the network scan, the outside-in
+    probe) — '' when nothing is known."""
+    kind = _device_kind(a)
+    if kind:
+        model = _device_model(a)
+        return f"{_DEVICE_KINDS[kind]}{f' ({model})' if model else ''}" + (
+            " — video surveillance camera with an embedded web management page" if kind == "camera" else "")
     ep = _ep(a)
-    title = html.unescape(html.unescape(str(ep.get("title") or ""))).strip()
-    if title and title.lower() not in _GENERIC_TITLES:
-        return title
+    if ep:
+        title = _clean_title(ep.get("title"))
+        role, domain = _host_role(a)
+        if title and role:
+            return f"{title} — {role} for {domain}"
+        if title:
+            return f"{title} — internet-facing web application"
+        if role:
+            srv = str(ep.get("server") or "").strip()
+            return f"{role[:1].upper()}{role[1:]} for {domain}" + (f" (served by {srv})" if srv and role != "public website" else "")
+        if _ext_web(a):
+            srv = str(ep.get("server") or "").strip()
+            return f"Internet-facing web service{f' fronted by {srv}' if srv else ''}"
     apps = _web_apps(a)
-    if apps:
-        return "; ".join(f"{l} — {w}" if w else f"{l} ({r})" for l, r, w in apps)
-    dbs = list(dict.fromkeys(_product_line(n, v) for n, v in _db_engines(a)))
-    if dbs:
-        return f"Database server hosting {', '.join(dbs)}"
-    if _ext_web(a):  # served HTTP but no readable title -> factual generic
-        srv = str(ep.get("server") or "").strip()
-        return f"Internet-facing web service{f' fronted by {srv}' if srv else ''}"
+    app_txt = "; ".join(f"{l} — {w}" if w else f"{l} ({r})" for l, r, w in apps)
+    dbs = ", ".join(dict.fromkeys(_product_line(n, v) for n, v in _db_engines(a)))
     osv = _os(a)
-    if osv and (_software(a) or _services(a)):
-        if re.search(r"windows (7|8|8\.1|10|11)\b|mac ?os", osv.lower()):
+    names = _tls_names(a)
+    serves = f" — serves {', '.join(names[:3])}" if names else ""
+    if _is_workstation(a):
+        if app_txt:
+            return f"{app_txt}, hosted on an end-user workstation ({osv})"  # databases have columns K / R
+        if dbs:
+            return f"End-user workstation ({osv}) with {dbs} installed"
+        if _software(a) or _services(a):
             return f"End-user workstation ({osv}) — no hosted server applications detected"
+        return f"End-user workstation ({osv})" if osv else ""
+    if app_txt:
+        return f"{app_txt}{serves}"
+    if dbs:
+        return f"Database server hosting {dbs}"
+    if osv and (_software(a) or _services(a)):
         return f"{osv} host — no web/application or database server software detected"
     return ""
 
@@ -426,15 +637,35 @@ def _server_desc(a: ITAsset) -> str:
     mk = " ".join(x for x in (mf, model) if x)
     if mk:
         parts.append(mk)
+    cpu, mem, sto = (_pp_data(a, s) for s in ("cpu", "memory", "storage"))
+    cores = getattr(a, "cpu_cores", None) or (cpu.get("logical_processors") or cpu.get("physical_cores")
+                                              if isinstance(cpu, dict) else None)
+    ram = getattr(a, "memory_gb", None) or (mem.get("total_gb") if isinstance(mem, dict) else None)
+    disk = getattr(a, "storage_gb", None) or (
+        sum(d.get("size_gb") or 0 for d in (sto.get("physical_disks") or []) if isinstance(d, dict))
+        if isinstance(sto, dict) else None)
     hw = []
-    if getattr(a, "cpu_cores", None):
-        hw.append(f"{a.cpu_cores} vCPU")
-    if getattr(a, "memory_gb", None):
-        hw.append(f"{a.memory_gb} GB RAM")
-    if getattr(a, "storage_gb", None):
-        hw.append(f"{a.storage_gb} GB disk")
+    if cores:
+        hw.append(f"{cores} vCPU")
+    if ram:
+        hw.append(f"{ram} GB RAM")
+    if disk:
+        hw.append(f"{disk} GB disk")
     if hw:
         parts.append(", ".join(hw))
+    kind = _device_kind(a)
+    if kind:  # embedded device: model + firmware + what it exposes
+        model, fw, ports = _device_model(a), _firmware(a), _ports(a)
+        return " · ".join(x for x in (model or _DEVICE_KINDS[kind], f"firmware {fw}" if fw else "",
+                                      f"open ports {ports}" if ports else "") if x)
+    if parts and not (len(parts) == 1 and parts[0].lower() in ("linux", "windows")):
+        return " · ".join(parts)
+    if _surface(a):  # uncredentialed network read: what the scan could see
+        distro = _ssh_distro(a)
+        osname = (parts[0] if parts else "Host") + (f" ({distro}, from SSH banner)" if distro else "")
+        ports, names = _ports(a), _tls_names(a)
+        return " · ".join(x for x in (osname, f"open ports {ports}" if ports else "",
+                                      f"TLS certificate for {', '.join(names[:3])}" if names else "") if x)
     if parts:
         return " · ".join(parts)
     # external host with no credentialed read: describe it from the probe
@@ -514,8 +745,16 @@ def _vendor_eol(os_s: str) -> Optional[datetime]:
 def _eol(a: ITAsset) -> Optional[datetime]:
     """End of vendor support: the asset's own eol_date when an analyst set one,
     else the vendor date for its detected OS; None when neither is known."""
-    return getattr(a, "eol_date", None) or _vendor_eol(
-        f"{_os(a)} {getattr(a, 'os_build', None) or ''}")
+    osv = f"{_os(a)} {getattr(a, 'os_build', None) or ''}"
+    own = getattr(a, "eol_date", None) or _vendor_eol(osv)
+    if own:
+        return own
+    # a Linux release the static table does not list (Ubuntu 22.04 / 24.04 …): the vendor feed
+    d = vendor_feeds.distro_eol(osv)
+    try:
+        return datetime.strptime(d, "%Y-%m-%d") if d else None
+    except ValueError:
+        return None
 
 
 def _obsolescence_timeline(a: ITAsset) -> str:
@@ -912,8 +1151,11 @@ def _role_reason(a: ITAsset, web: bool) -> str:
             else list(dict.fromkeys(_product_line(n, v) for n, v in _db_engines(a))))
     rx = _WEB_RX if web else _DB_RX
     running = [s for s in _running_services(a) if rx.search(s.lower())]
+    local = ([n for n, _v in _software(a) if rx.search(_PKG_VARIANT.sub("", n.strip()).lower())]
+             + [n for n in _services(a) if rx.search(n.lower().strip())])
     src = ("Ava's database collector connection" if (not web and not _software(a))
-           else "the installed software")
+           else "the installed software" if local
+           else "Ava's network scan (it answered HTTP)")
     return (f"Hosts {', '.join(what)} — found in {src}"
             + (f"; running service{'s' if len(running) > 1 else ''}: {', '.join(running)}"
                if running else "")
@@ -972,7 +1214,7 @@ def _reason_derived(key: str, a: ITAsset, va: Optional[Dict[str, Any]] = None) -
         dam = _detect(a, _DAM_SIGS)  # the gap is its ABSENCE
         return tri({"No": "Yes", "Yes": "No"}.get(dam, ""), _REASON_TEXT[key])
     if key == "reason_public_dmz":
-        return tri(_YN(bool(getattr(a, "internet_facing", False))), _REASON_TEXT[key])
+        return tri(_YN(_is_public(a)), _REASON_TEXT[key])
     control = {"reason_not_bmc": _integrated_bmc,
                "reason_no_virtual_patching": _virtual_patching,
                "reason_dlp": lambda x: _detect(x, _DLP_SIGS),
@@ -990,11 +1232,11 @@ def _base_value(key: str, a: ITAsset, va: Dict[str, Any]) -> Any:
     if key == "application_description":  # the asset's own text wins; else a factual draft
         own = str(getattr(a, "description", None) or "")
         # ...but not the scanner sync's "Auto-synced from vulnerability scanner…" note
-        return own if own and not own.startswith(_SYNC_NOTE) else _app_desc(a)
+        return own if own and not own.startswith(_SYNC_NOTE) and not _is_banner(own, a) else _app_desc(a)
     if key == "environment":       return _environment(a)
     if key == "subnet":            return _subnet(getattr(a, "ip_address", None))
-    if key == "public_facing_dmz": return _YN(bool(getattr(a, "internet_facing", False)))
-    if key == "os_with_version":   return _os(a)
+    if key == "public_facing_dmz": return _YN(_is_public(a))
+    if key == "os_with_version":   return _os_display(a)
     if key == "dbms_version":      return _db_field(a, _dbms(a))
     if key == "xdr_edr":           return _edr(a)
     if key == "server_description": return _server_desc(a)
@@ -1191,7 +1433,7 @@ def _selftest() -> None:
                 "tls_version": "TLSv1.3", "asn_org": "CLOUDFLARENET"}})
     assert _is_web(ext) == "Yes"                                        # it answered HTTP
     assert _base_value("web_app_server", ext, {}) == "Internet-facing web service"
-    assert _base_value("application_description", ext, {}) == "Superior University Alumni Community"
+    assert _base_value("application_description", ext, {}) == "Superior University Alumni Community — internet-facing web application"
     assert _virtual_patching(ext) == "Yes"                             # Cloudflare WAF fronts it
     assert _base_value("virtual_patching", ext, {}) == "Yes"
     assert _reason_value("reason_no_virtual_patching", ext) == _NA     # control present
@@ -1226,7 +1468,7 @@ def _selftest() -> None:
         assert _reason_value(k, extonly) == _EXTERNAL_REASON, (k, _reason_value(k, extonly))
     # probe-derived fields STILL fill, and observable-outside-in reasons are NOT the note
     assert _base_value("web_app_server", extonly, {}) == "Internet-facing web service"
-    assert _base_value("application_description", extonly, {}) == "ADFS Sign-In"
+    assert _base_value("application_description", extonly, {}) == "ADFS Sign-In — internet-facing web application"
     assert _base_value("public_facing_dmz", extonly, {}) == "Yes"
     assert _reason_value("reason_public_dmz", extonly) not in ("", _EXTERNAL_REASON)
     assert _reason_value("reason_web_app", extonly) != _EXTERNAL_REASON
@@ -1493,9 +1735,9 @@ def _selftest() -> None:
     for t in ("Azra Naheed Medical College &#8211; Azra Naheed Medical College",
               "Azra Naheed Medical College &amp;#8211; Azra Naheed Medical College"):
         assert _app_desc(A(platform_properties={"external_probe": {"live": True, "title": t}})) \
-            == "Azra Naheed Medical College – Azra Naheed Medical College", t
+            == "Azra Naheed Medical College — internet-facing web application", t  # repeated half dropped
     assert _app_desc(A(platform_properties={"external_probe": {
-        "live": True, "title": "R&amp;D Portal"}})) == "R&D Portal"
+        "live": True, "title": "R&amp;D Portal"}})) == "R&D Portal — internet-facing web application"
     # C: the maker isn't repeated when the model already names it
     hp = _server_desc(A(manufacturer="HP", model="HP EliteBook 840 G8 Notebook PC"))
     assert hp == "HP EliteBook 840 G8 Notebook PC", hp

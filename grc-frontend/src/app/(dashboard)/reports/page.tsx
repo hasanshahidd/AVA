@@ -56,7 +56,7 @@ export default function ReportsPage() {
           columns: spec.columns ?? [],
           filters: spec.filters ?? [],
           logic: spec.logic === 'OR' ? 'OR' : 'AND',
-          format: spec.format ?? 'csv',
+          format: spec.format ?? 'xlsx',
           assetIds: Array.isArray(spec.asset_ids) ? spec.asset_ids : [],
           assetCategories: Array.isArray(spec.asset_categories) ? spec.asset_categories : [],
         },

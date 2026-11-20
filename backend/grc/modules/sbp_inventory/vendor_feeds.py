@@ -98,6 +98,32 @@ def match_cycle(cycles: List[dict], name: str, version: str) -> Optional[dict]:
     return None
 
 
+# Linux distros whose release end-of-life endoflife.date publishes: (name in the OS
+# string, endoflife.date slug, the release-cycle pattern after the name).
+_DISTROS = (("ubuntu", "ubuntu", r"(\d+\.\d+)"), ("debian", "debian", r"(\d+)"),
+            ("red hat", "rhel", r"(\d+)"), ("rhel", "rhel", r"(\d+)"),
+            ("rocky", "rocky-linux", r"(\d+)"), ("alma", "almalinux", r"(\d+)"),
+            ("centos", "centos", r"(\d+)"))
+
+
+def distro_eol(os_name: str) -> str:
+    """End of standard support (YYYY-MM-DD) for a Linux release named in an OS string
+    ('Ubuntu 24.04.5 LTS' -> cycle '24.04'), from endoflife.date; '' when unknown/offline."""
+    s = (os_name or "").lower()
+    for key, slug, rx in _DISTROS:
+        if key not in s:
+            continue
+        m = re.search(rx, s[s.index(key):])
+        if not m:
+            return ""
+        for c in _get_json(f"https://endoflife.date/api/{slug}.json") or []:
+            if str(c.get("cycle")) == m.group(1):
+                e = c.get("eol")
+                return e if isinstance(e, str) else ""
+        return ""
+    return ""
+
+
 def db_label(name: str) -> str:
     """Engine family for an installed DB product name ('MariaDB 12.3 (x64)' ->
     'MariaDB'); the name itself when it isn't a tracked engine."""

@@ -123,7 +123,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   const [selectedCols, setSelectedCols] = useState<string[]>([]);
   const [filters, setFilters] = useState<DraftFilter[]>([]);
   const [logic, setLogic] = useState<'AND' | 'OR'>('AND');
-  const [format, setFormat] = useState<'csv' | 'xlsx' | 'pdf' | 'html'>('csv');
+  const [format, setFormat] = useState<'csv' | 'xlsx' | 'pdf' | 'html'>('xlsx');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewRequest | null>(null);
