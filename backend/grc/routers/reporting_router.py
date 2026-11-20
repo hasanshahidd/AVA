@@ -53,6 +53,8 @@ from ..models._pentest_scan_jobs import PentestScanJob
 from ..models._52_ctem_scope_models import CtemScope
 from ..models._asset_risk_snapshot import AssetRiskSnapshot
 from ..modules.license_management.models import LicenseEntitlement
+from ..models import VulnerabilityAssetLink
+from ..modules.sbp_inventory.registry import EXPORT_HEADERS as SBP_EXPORT_HEADERS, FIELDS as SBP_FIELDS
 from ..services import metric_catalog, metric_snapshots
 from ..services import report_linkages
 from .auth_router import get_user_primary_tenant, get_user_tenants, require_auth
@@ -78,6 +80,9 @@ class DatasetSpec:
         user_fields: Optional[Dict[str, str]] = None,
         ref_fields: Optional[Dict[str, tuple]] = None,
         computed: Optional[Dict[str, Any]] = None,
+        row_builder: Optional[Any] = None,
+        labels: Optional[Dict[str, str]] = None,
+        export_labels: Optional[Dict[str, str]] = None,
     ) -> None:
         self.model = model
         self.permissions = permissions    # any-of module perms that grant this dataset (same as the frontend)
@@ -96,6 +101,12 @@ class DatasetSpec:
         # out_key -> callable(orm_obj) for a DERIVED (non-column) report cell, e.g.
         # the asset "scan_mode" category computed from origin_source/discovery_state.
         self.computed: Dict[str, Any] = computed or {}
+        # callable(db, orm_rows) -> serialized rows, for a dataset whose cells are
+        # not model columns at all (the SBP return: 52 derived fields per asset).
+        self.row_builder = row_builder
+        # column key -> UI header / file header (default: the key, title-cased).
+        self.labels: Dict[str, str] = labels or {}
+        self.export_labels: Dict[str, str] = export_labels or self.labels
 
 
 # Registry — key MUST match the frontend dataset key so the grid can address it.
@@ -440,18 +451,15 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
     "sbp_inventory": DatasetSpec(
         ITAsset,
         permissions=["assets:asset_inventory:*"],
-        # Approach (ii): the SBP offsite return is 52 DERIVED per-asset fields
-        # (build_row in modules/sbp_inventory, incl. external vendor feeds) — too
-        # divergent/slow for the generic SQL engine. This dataset exposes the asset
-        # identity / OS / classification columns that feed the return; the
-        # authoritative 52-column .xlsx stays at GET /sbp-inventory/export.xlsx
-        # (the SBP card on this page).
-        fields=[
-            "id", "name", "host_name", "ip_address", "asset_type", "criticality",
-            "data_classification", "internet_facing", "network_segment", "environment",
-            "os_family", "os_version", "business_function", "location", "status",
-            "owner_name", "created_at",
-        ],
+        # The SBP offsite return: the template's own 52 columns, in template order,
+        # each cell from the SBP auto-fill (sbp_inventory.service.build_row — the
+        # same values as the asset's SBP tab and GET /sbp-inventory/export.xlsx).
+        # Files carry the bank's verbatim headers. Filters / sort / search /
+        # breakdowns still run in SQL over the asset columns below.
+        fields=[f[0] for f in SBP_FIELDS],
+        row_builder=lambda db, rows: _sbp_rows(db, rows),
+        labels={f[0]: f[2] for f in SBP_FIELDS},
+        export_labels=dict(zip((f[0] for f in SBP_FIELDS), SBP_EXPORT_HEADERS)),
         search=["name", "host_name", "ip_address", "os_version"],
         sortable=[
             "id", "name", "host_name", "ip_address", "asset_type", "criticality",
@@ -718,6 +726,9 @@ class QueryBody(BaseModel):
     # "credential" | "uncredential" | "easm" | "pci" | "adhoc". None/empty = the
     # inventory default (all categories except ad-hoc pentest targets).
     asset_categories: Optional[List[str]] = None
+    # Explicit asset picker: only rows belonging to these ITAsset ids (any
+    # asset-based dataset). None/empty = every asset.
+    asset_ids: Optional[List[int]] = None
 
 
 class AggregateMeasureSpec(BaseModel):
@@ -736,6 +747,7 @@ class AggregateBody(BaseModel):
     group_by: List[str] = Field(default_factory=list)
     measures: List[AggregateMeasureSpec] = Field(default_factory=list)
     asset_categories: Optional[List[str]] = None
+    asset_ids: Optional[List[int]] = None
 
 
 _ALLOWED_AGG_FNS = frozenset({"count", "count_distinct", "sum", "avg", "min", "max"})
@@ -1055,6 +1067,8 @@ def list_server_datasets(user=Depends(require_auth)) -> Dict[str, Any]:
                 "sortable": spec.sortable,
                 "filterable": spec.filterable,
                 "search": spec.search,
+                "labels": spec.labels,
+                "asset_scoped": _asset_key_col(spec.model) is not None,
             }
             for key, spec in SERVER_DATASETS.items()
             if key in AVA_DATASET_ALLOWLIST
@@ -1119,6 +1133,53 @@ def _apply_asset_categories(q, model: Any, categories: Optional[List[str]]):
     return q.filter(or_(*[per_cat[c] for c in cats]))
 
 
+def _asset_key_col(model: Any):
+    """The column that ties a dataset row to an ITAsset id, else None (not asset-based)."""
+    if model is ITAsset:
+        return ITAsset.id
+    if model is DiscoveryObservation:
+        return DiscoveryObservation.resolved_asset_id
+    if model is Vulnerability:
+        return Vulnerability.id  # resolved through VulnerabilityAssetLink in _apply_asset_ids
+    return _col(model, "asset_id")
+
+
+def _apply_asset_ids(q, model: Any, asset_ids: Optional[List[int]]):
+    """The builder's explicit asset picker: keep only rows belonging to the chosen
+    assets. None/empty = no restriction; ignored for datasets with no asset link."""
+    col = _asset_key_col(model)
+    if not asset_ids or col is None:
+        return q
+    if model is Vulnerability:
+        linked = (VulnerabilityAssetLink.__table__.select()
+                  .with_only_columns(VulnerabilityAssetLink.vulnerability_id)
+                  .where(VulnerabilityAssetLink.asset_id.in_(asset_ids)))
+        return q.filter(Vulnerability.id.in_(linked))
+    return q.filter(col.in_(asset_ids))
+
+
+def _scope_assets(q, model: Any, body: Any):
+    """Category scope + explicit asset picker — shared by /query, /export, /aggregate."""
+    q = _apply_asset_categories(q, model, body.asset_categories)
+    return _apply_asset_ids(q, model, body.asset_ids)
+
+
+def _sbp_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
+    """One SBP return row per asset, keyed by the template field keys."""
+    from ..modules.sbp_inventory import service as sbp  # lazy: pulls vendor feeds
+    return [{f["key"]: f["value"] for f in sbp.build_row(db, a.tenant_id, a)} for a in rows]
+
+
+def _serialize_rows(spec: DatasetSpec, rows: List[Any], db: Session) -> List[Dict[str, Any]]:
+    """ORM rows -> report rows (FK names resolved). Shared by /query and /export."""
+    if spec.row_builder is not None:
+        return spec.row_builder(db, rows)
+    serialized = [_serialize(spec, r) for r in rows]
+    _resolve_user_fields(spec, serialized, db)
+    _resolve_ref_fields(spec, rows, serialized, db)
+    return serialized
+
+
 @router.post("/query")
 def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(require_auth)) -> Dict[str, Any]:
     """Run a paginated, filtered, sorted query for one registered dataset."""
@@ -1148,7 +1209,7 @@ def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(r
     model = spec.model
     q = db.query(model)
     q = _tenant_scope(q, model, user, db)
-    q = _apply_asset_categories(q, model, body.asset_categories)
+    q = _scope_assets(q, model, body)
 
     q, skipped_filters = _apply_query_filters(
         q, model, spec, body.filters, body.logic, body.search,
@@ -1163,11 +1224,7 @@ def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(r
     limit = max(1, min(body.limit, MAX_LIMIT))
     rows = q.offset(skip).limit(limit).all()
 
-    serialized = [_serialize(spec, r) for r in rows]
-
-    # Resolve user FKs to display names in one batch query per dataset.
-    _resolve_user_fields(spec, serialized, db)
-    _resolve_ref_fields(spec, rows, serialized, db)
+    serialized = _serialize_rows(spec, rows, db)
 
     result: Dict[str, Any] = {
         "rows": serialized,
@@ -1374,20 +1431,18 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     model = spec.model
     q = db.query(model)
     q = _tenant_scope(q, model, user, db)
-    q = _apply_asset_categories(q, model, body.asset_categories)
+    q = _scope_assets(q, model, body)
     q, _ = _apply_query_filters(q, model, spec, body.filters, body.logic, body.search)
     q = _apply_sort(q, model, spec, body.sorts)
     # ponytail: hard row cap so one export can't OOM the worker; raise if a tenant
     # legitimately needs a bigger single file.
     rows = q.limit(MAX_EXPORT_ROWS).all()
 
-    serialized = [_serialize(spec, r) for r in rows]
-    _resolve_user_fields(spec, serialized, db)
-    _resolve_ref_fields(spec, rows, serialized, db)
+    serialized = _serialize_rows(spec, rows, db)
 
     valid = set(spec.fields) | set(spec.user_fields.values())
     chosen = [c for c in body.columns if c in valid] or _report_columns(spec)
-    headers = [_col_label(c) for c in chosen]
+    headers = [spec.export_labels.get(c) or _col_label(c) for c in chosen]
     out_rows = [[row.get(c) for c in chosen] for row in serialized]
 
     fmt = (body.format or "csv").lower()
@@ -1499,7 +1554,7 @@ def aggregate_dataset(body: AggregateBody, db: Session = Depends(get_db), user=D
 
     q = db.query(*select_exprs).select_from(model)
     q = _tenant_scope(q, model, user, db)
-    q = _apply_asset_categories(q, model, body.asset_categories)
+    q = _scope_assets(q, model, body)
     q, skipped_filters = _apply_query_filters(
         q, model, spec, body.filters, body.logic, body.search,
     )
@@ -1539,6 +1594,7 @@ def aggregate_dataset(body: AggregateBody, db: Session = Depends(get_db), user=D
             g_exprs.append(_agg_sql(mm["fn"], col).label(mm["alias"]))
         gq = db.query(*g_exprs).select_from(model)
         gq = _tenant_scope(gq, model, user, db)
+        gq = _scope_assets(gq, model, body)
         gq, _ = _apply_query_filters(gq, model, spec, body.filters, body.logic, body.search)
         g_row = gq.one()
         g_map = g_row._mapping if hasattr(g_row, "_mapping") else None

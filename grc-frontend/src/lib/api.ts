@@ -3379,6 +3379,8 @@ export interface ReportDatasetMeta {
   sortable: string[];
   filterable: Record<string, ReportFilterType>;
   search: string[];
+  labels?: Record<string, string>; // column key -> header (e.g. the SBP template's own column names)
+  asset_scoped?: boolean; // rows belong to assets -> the builder offers the asset picker
 }
 
 export interface ReportFilter {
@@ -3397,16 +3399,17 @@ export const reportingApi = {
     search?: string;
     format: 'csv' | 'xlsx' | 'pdf' | 'html';
     asset_categories?: string[];
+    asset_ids?: number[];
   }) => apiClient.post('/reporting/export', body, { responseType: 'blob' }),
   /** Preview rows (first page) + the exact filtered total, through the same engine as export. */
   query: (body: {
     dataset: string; filters?: ReportFilter[]; logic?: 'AND' | 'OR'; limit?: number;
-    asset_categories?: string[];
+    asset_categories?: string[]; asset_ids?: number[];
   }) => apiClient.post<{ rows: Record<string, unknown>[]; total: number }>('/reporting/query', body),
   /** Grouped row counts over the whole filtered set (not just the preview page). */
   countBy: (body: {
     dataset: string; group_by: string[]; filters?: ReportFilter[]; logic?: 'AND' | 'OR';
-    asset_categories?: string[];
+    asset_categories?: string[]; asset_ids?: number[];
   }) =>
     apiClient.post<{ rows: Record<string, unknown>[]; warnings?: { skipped_group_by?: string[] } }>(
       '/reporting/aggregate',

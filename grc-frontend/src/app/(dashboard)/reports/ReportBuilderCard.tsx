@@ -9,7 +9,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query';
 import { Table2, Download, Loader2, AlertCircle, Plus, X, BarChart3 } from 'lucide-react';
 import { MultiSelectDropdown } from '@/components/ui';
-import { reportingApi, type ReportDatasetMeta, type ReportFilter, type ReportFilterType } from '@/lib/api';
+import { assetsApi, reportingApi, type ReportDatasetMeta, type ReportFilter, type ReportFilterType } from '@/lib/api';
+import type { ITAsset } from '@/types';
 import type { BuilderLoadRequest, BuilderSnapshot } from '@/lib/reportingExtrasApi';
 import ReportPreview, { type PreviewRequest } from './ReportPreview';
 
@@ -113,12 +114,31 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
 
   const meta = useMemo(() => datasets.find((d) => d.key === dataset), [datasets, dataset]);
 
+  // Explicit asset picker for every asset-based dataset; none picked = every asset. Kept
+  // across dataset switches so one asset's SBP row, vulns, CIS results… can be pulled in turn.
+  const showAssets = !!meta?.asset_scoped;
+  const [assetIds, setAssetIds] = useState<string[]>([]);
+  const { data: assetList, isLoading: assetsLoading } = useQuery({
+    queryKey: ['sbp-report-assets'], // same list (and cache) as the SBP card below
+    queryFn: async () => (await assetsApi.getAll({ limit: 2000 })).data,
+    enabled: showAssets,
+  });
+  const assetOptions = useMemo(
+    () =>
+      (assetList ?? []).map((a: ITAsset) => ({
+        value: String(a.id),
+        label: [a.name || `Asset ${a.id}`, a.ip_address || a.host_name].filter(Boolean).join(' · '),
+      })),
+    [assetList],
+  );
+  const pickedAssets = showAssets && assetIds.length ? assetIds.map(Number) : undefined;
+
   // Column options: each projected field, user-FK ids shown as their resolved name.
   const columnOptions = useMemo(() => {
     if (!meta) return [] as { value: string; label: string }[];
     return meta.fields.map((f) => {
       const key = meta.user_fields[f] ?? f;
-      return { value: key, label: labelize(key) };
+      return { value: key, label: meta.labels?.[key] ?? labelize(key) };
     });
   }, [meta]);
 
@@ -191,6 +211,8 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
       logic: 'AND',
       assetCategories:
         meta.key === 'assets' || meta.key === 'sbp_inventory' ? assetCategories : undefined,
+      assetIds: pickedAssets,
+      labels: meta.labels,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta?.key]);
@@ -248,6 +270,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
         logic,
         format,
         asset_categories: showScope ? assetCategories : undefined,
+        asset_ids: pickedAssets,
       });
       const today = new Date().toISOString().slice(0, 10);
       const url = URL.createObjectURL(res.data as Blob);
@@ -347,6 +370,26 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
                   items={ASSET_CATEGORY_OPTIONS}
                   selectedValues={assetCategories}
                   onApply={setAssetCategories}
+                  triggerClassName="w-full"
+                />
+              </div>
+            )}
+
+            {/* Assets — pick one, a few, or leave empty for all */}
+            {showAssets && (
+              <div>
+                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                  Assets ({assetIds.length ? `${assetIds.length} selected` : 'all'})
+                </span>
+                <MultiSelectDropdown
+                  title="Assets"
+                  triggerVariant="input"
+                  placeholder={assetsLoading ? 'Loading assets…' : 'All assets'}
+                  searchPlaceholder="Search name or IP"
+                  items={assetOptions}
+                  selectedValues={assetIds}
+                  onApply={setAssetIds}
+                  forceSearch
                   triggerClassName="w-full"
                 />
               </div>
@@ -474,6 +517,8 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
                     filters: filterPayload,
                     logic,
                     assetCategories: showScope ? assetCategories : undefined,
+                    assetIds: pickedAssets,
+                    labels: meta?.labels,
                     nonce: ++previewNonce.current,
                   })
                 }

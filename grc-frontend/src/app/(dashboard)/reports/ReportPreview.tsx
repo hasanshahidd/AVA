@@ -48,6 +48,8 @@ export interface PreviewRequest {
   filters: ReportFilter[];
   logic: 'AND' | 'OR';
   assetCategories?: string[];
+  assetIds?: number[]; // explicit asset picker; empty/undefined = every asset
+  labels?: Record<string, string>; // column key -> header (dataset's own column names)
   // Bumped by "Update report" so an identical config still forces a fresh fetch after an
   // error (otherwise react-query serves the cached failure and the preview can't recover).
   nonce?: number;
@@ -59,6 +61,7 @@ async function loadPreview(req: PreviewRequest, filterable: Record<string, strin
   const cols = breakdownColumns(req.dataset, filterable);
   const base = {
     dataset: req.dataset, filters: req.filters, logic: req.logic, asset_categories: req.assetCategories,
+    asset_ids: req.assetIds,
   };
   const [q, ...counts] = await Promise.all([
     reportingApi.query({ ...base, limit: PREVIEW_ROWS }),
@@ -85,9 +88,11 @@ function cellText(v: unknown): string {
 }
 
 function filterSummary(req: PreviewRequest): string {
-  if (!req.filters.length) return 'No filters — every row';
+  const n = req.assetIds?.length ?? 0;
+  const picked = n ? `${n} selected asset${n === 1 ? '' : 's'}` : '';
+  if (!req.filters.length) return picked || 'No filters — every row';
   const parts = req.filters.map((f) => `${labelize(f.col)} ${f.op} ${f.value ?? ''}`.trim());
-  return parts.join(req.logic === 'OR' ? '  OR  ' : '  AND  ');
+  return [picked, parts.join(req.logic === 'OR' ? '  OR  ' : '  AND  ')].filter(Boolean).join(' · ');
 }
 
 // ── Executive summary band — bordered-left accent, with an honest headline ScoreRing where the
@@ -264,7 +269,7 @@ function TopNCard({ col, slices, noun }: { col: string; slices: Slice[]; noun: s
   );
 }
 
-function PreviewTable({ columns, rows }: { columns: string[]; rows: Record<string, unknown>[] }) {
+function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Record<string, unknown>[]; labels?: Record<string, string> }) {
   return (
     <div className={`overflow-hidden ${CARD}`}>
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
@@ -276,7 +281,7 @@ function PreviewTable({ columns, rows }: { columns: string[]; rows: Record<strin
           <thead>
             <tr>
               {columns.map((c) => (
-                <th key={c} className="whitespace-nowrap border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-left font-semibold text-slate-600">{labelize(c)}</th>
+                <th key={c} className="whitespace-nowrap border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-left font-semibold text-slate-600">{labels?.[c] ?? labelize(c)}</th>
               ))}
             </tr>
           </thead>
@@ -433,7 +438,7 @@ export default function ReportPreview({
               {rankCol && <TopNCard col={rankCol} slices={data.breakdowns[rankCol] ?? []} noun={noun} />}
             </div>
           )}
-          {showTable && <PreviewTable columns={req.columns} rows={data.rows} />}
+          {showTable && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} />}
           {showTable && data.total > data.rows.length && (
             <p className="text-[11px] text-[var(--color-muted)]">
               Showing the first {data.rows.length.toLocaleString('en-US')} of {data.total.toLocaleString('en-US')} rows — export CSV / XLSX for the full set.
