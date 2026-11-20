@@ -11,7 +11,8 @@ def test_discovery_filling_empty_fields_is_not_a_change():
     fill = _row("discovery", [{"field": "host_name", "old": None, "new": "web01"},
                               {"field": "os_version", "old": "", "new": "Ubuntu 24.04"}])
     link = _row("discovery", [{"field": "credential_profile_id", "old": None, "new": 2}])
-    assert _is_first_fill(fill) and _is_first_fill(link)
+    easm = _row("discovery", [{"field": "internet_facing", "old": False, "new": True}])
+    assert _is_first_fill(fill) and _is_first_fill(link) and _is_first_fill(easm)
     assert _is_first_fill(adopt)              # onboarding state flip, not a change
 
 

@@ -356,8 +356,10 @@ def _is_first_fill(changes: Any) -> bool:
     fields = changes.get("fields") or []
     # discovery_state flips (discovered → unmanaged → managed) are the onboarding
     # itself, not a change to the asset.
+    def _unset(v: Any) -> bool:   # a default (None / "" / False / empty) is not a prior value
+        return v is None or v is False or v == "" or v == [] or v == {}
     return not any(isinstance(f, dict) and f.get("field") != "discovery_state"
-                   and f.get("old") not in (None, "", [], {}) for f in fields)
+                   and not _unset(f.get("old")) for f in fields)
 
 
 def _is_churn_only(changes: Any) -> bool:
