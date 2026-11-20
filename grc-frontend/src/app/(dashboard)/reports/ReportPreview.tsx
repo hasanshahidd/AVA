@@ -11,14 +11,16 @@
 //     dataset has one — CIS pass rate today; skipped, never fabricated, otherwise.
 //
 // Counts come from /reporting/aggregate (exact, whole filtered set); the table is the first
-// PREVIEW_ROWS rows from /reporting/query. "Print" prints just this block. A global Auto/Donut/
-// Bars control overrides each card's chart type; the default (Auto) picks by slice count.
+// PREVIEW_ROWS rows from /reporting/query. "Print" prints just this block. A global Donut/Bars
+// control sets every card's chart type (Donut by default).
 import React, { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Loader2, AlertCircle, Printer, X, BarChart3, PieChart as PieIcon, Sparkles, Table2,
+  Loader2, AlertCircle, Printer, X, BarChart3, PieChart as PieIcon, Table2,
 } from 'lucide-react';
-import { PieChart, Pie, Cell, Tooltip as RTooltip, ResponsiveContainer } from 'recharts';
+import {
+  PieChart, Pie, Cell, Tooltip as RTooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid,
+} from 'recharts';
 import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
@@ -39,7 +41,11 @@ const NAMED_COLORS: Record<string, string> = {
 const TONE_COLOR: Record<NonNullable<Kpi['tone']>, string> = {
   danger: '#B91C1C', warn: '#B45309', good: '#047857',
 };
-type ChartMode = 'auto' | 'donut' | 'bars';
+type ChartMode = 'donut' | 'bars';
+// A breakdown card's share of a row: --per-row cards per line (set on the row from the card
+// count, so rows come out even), growing to fill; narrow screens wrap to fewer per line.
+const FILL_CARD = 'min-w-[300px] grow basis-[calc(100%/var(--per-row,3)_-_12px)]';
+const perRow = (n: number) => (n <= 3 ? n : n % 4 === 0 ? 4 : 3);
 
 export interface PreviewRequest {
   dataset: string;
@@ -55,7 +61,11 @@ export interface PreviewRequest {
   nonce?: number;
 }
 
-interface PreviewData { total: number; rows: Record<string, unknown>[]; breakdowns: Breakdowns; cols: string[] }
+interface TrendPoint { month: string; count: number }
+interface PreviewData {
+  total: number; rows: Record<string, unknown>[]; breakdowns: Breakdowns; cols: string[];
+  trend: { column: string; points: TrendPoint[] } | null;
+}
 
 async function loadPreview(req: PreviewRequest, filterable: Record<string, string>): Promise<PreviewData> {
   const cols = breakdownColumns(req.dataset, filterable);
@@ -63,8 +73,10 @@ async function loadPreview(req: PreviewRequest, filterable: Record<string, strin
     dataset: req.dataset, filters: req.filters, logic: req.logic, asset_categories: req.assetCategories,
     asset_ids: req.assetIds,
   };
-  const [q, ...counts] = await Promise.all([
+  const [q, tl, ...counts] = await Promise.all([
     reportingApi.query({ ...base, limit: PREVIEW_ROWS }),
+    // The month-by-month trend is garnish too: no time axis or a failure just hides the card.
+    reportingApi.timeline(base).catch(() => null),
     // A failed breakdown just drops that card; it must not blank the whole preview.
     ...cols.map((c) => reportingApi.countBy({ ...base, group_by: [c] }).catch(() => null)),
   ]);
@@ -74,7 +86,9 @@ async function loadPreview(req: PreviewRequest, filterable: Record<string, strin
     if (!res || res.warnings?.skipped_group_by?.includes(c)) return;
     breakdowns[c] = res.rows.map((r) => ({ name: sliceName(r[c]), value: Number(r.m_n) || 0 }));
   });
-  return { total: q.data.total, rows: q.data.rows, breakdowns, cols: cols.filter((c) => c in breakdowns) };
+  const t = tl?.data;
+  const trend = t?.column && t.points.some((p) => p.count > 0) ? { column: t.column, points: t.points } : null;
+  return { total: q.data.total, rows: q.data.rows, breakdowns, cols: cols.filter((c) => c in breakdowns), trend };
 }
 
 const sliceColor = (s: Slice, i: number) => NAMED_COLORS[s.name.toLowerCase()] ?? PALETTE[i % PALETTE.length];
@@ -221,14 +235,14 @@ function BarsList({ data, total }: { data: Slice[]; total: number }) {
   );
 }
 
-// One breakdown dimension: title + C-level blurb + donut (<=6 slices) or share-list (else),
-// overridable by the global Auto/Donut/Bars control.
+// One breakdown dimension: title + C-level blurb + donut or share-list, per the global
+// Donut/Bars control.
 function BreakdownCard({ col, slices, noun, mode }: { col: string; slices: Slice[]; noun: string; mode: ChartMode }) {
   const data = topSlices(slices);
   const total = sumOf(data);
-  const type = mode === 'auto' ? (data.length <= 6 ? 'donut' : 'bars') : mode;
+  const type = mode;
   return (
-    <div className={`flex flex-col p-4 break-inside-avoid ${CARD}`}>
+    <div className={`${FILL_CARD} flex flex-col p-4 break-inside-avoid ${CARD}`}>
       <div className="mb-3">
         <h3 className="text-sm font-semibold text-slate-800">By {labelize(col)}</h3>
         <p className="mt-0.5 text-[11px] leading-snug text-slate-500">{columnBlurb(col, noun)}</p>
@@ -247,7 +261,7 @@ function TopNCard({ col, slices, noun }: { col: string; slices: Slice[]; noun: s
   const ranked = [...slices].filter((s) => s.value > 0).sort((a, b) => b.value - a.value).slice(0, 10);
   const max = Math.max(1, ...ranked.map((s) => s.value));
   return (
-    <div className={`flex flex-col p-4 break-inside-avoid ${CARD}`}>
+    <div className={`${FILL_CARD} flex flex-col p-4 break-inside-avoid ${CARD}`}>
       <div className="mb-3">
         <h3 className="text-sm font-semibold text-slate-800">Top {ranked.length} — By {labelize(col)}</h3>
         <p className="mt-0.5 text-[11px] leading-snug text-slate-500">The most frequent {labelize(col).toLowerCase()} values across the {noun}.</p>
@@ -265,6 +279,94 @@ function TopNCard({ col, slices, noun }: { col: string; slices: Slice[]; noun: s
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+// Month-by-month trend: how many records were added each month on the dataset's own date.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1] ?? ym} ${ym.slice(2, 4)}`;
+
+function TrendCard({ trend, noun }: { trend: { column: string; points: TrendPoint[] }; noun: string }) {
+  const pts = trend.points.map((p) => ({ ...p, label: monthLabel(p.month) }));
+  const inPeriod = pts.reduce((s, p) => s + p.count, 0);
+  const last = pts[pts.length - 1]?.count ?? 0;
+  const prev = pts[pts.length - 2]?.count ?? 0;
+  const delta = last - prev;
+  return (
+    <div className={`flex min-w-[320px] flex-[2_1_560px] flex-col p-4 break-inside-avoid ${CARD}`}>
+      <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-800">Trend: new {noun} per month</h3>
+          <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+            Last {pts.length} months, by {labelize(trend.column).toLowerCase()}.
+          </p>
+        </div>
+        <div className="flex gap-5 text-right">
+          <div>
+            <div className="text-[18px] font-bold leading-none tabular-nums text-slate-800">{inPeriod.toLocaleString('en-US')}</div>
+            <div className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">in period</div>
+          </div>
+          <div>
+            <div className="text-[18px] font-bold leading-none tabular-nums" style={{ color: delta > 0 ? '#B45309' : delta < 0 ? '#047857' : '#0F172A' }}>
+              {delta > 0 ? '+' : ''}{delta.toLocaleString('en-US')}
+            </div>
+            <div className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">vs last month</div>
+          </div>
+        </div>
+      </div>
+      <div className="h-48 w-full flex-1">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={pts} margin={{ top: 6, right: 4, bottom: 0, left: -18 }}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+            <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} tickLine={false} axisLine={{ stroke: '#E2E8F0' }} />
+            <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} tickLine={false} axisLine={false} />
+            <RTooltip cursor={{ fill: 'rgba(0,91,150,.06)' }} formatter={(v) => [Number(v).toLocaleString('en-US'), `New ${noun}`]} />
+            <Bar dataKey="count" fill="#005B96" radius={[4, 4, 0, 0]} maxBarSize={36} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+// "At a glance": every breakdown as one 100% stacked bar, so the whole mix reads in one card.
+function MixCard({ cols, breakdowns }: { cols: string[]; breakdowns: Breakdowns }) {
+  return (
+    <div className={`flex min-w-[300px] flex-[1_1_340px] flex-col p-4 break-inside-avoid ${CARD}`}>
+      <div className="mb-3">
+        <h3 className="text-sm font-semibold text-slate-800">At a glance</h3>
+        <p className="mt-0.5 text-[11px] leading-snug text-slate-500">Each breakdown as one bar: how the records split.</p>
+      </div>
+      <ul className="flex flex-1 flex-col justify-around gap-3">
+        {cols.map((c) => {
+          const data = topSlices(breakdowns[c] ?? []).filter((s) => s.value > 0);
+          const total = sumOf(data);
+          if (!total) return null;
+          const lead = [...data].sort((a, b) => b.value - a.value).slice(0, 3);
+          return (
+            <li key={c}>
+              <div className="mb-1 text-[11.5px] font-semibold text-slate-700">{labelize(c)}</div>
+              <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                {data.map((s, i) => (
+                  <span
+                    key={s.name}
+                    title={`${s.name}: ${s.value.toLocaleString('en-US')} (${pct(s.value, total)}%)`}
+                    style={{ width: `${(s.value / total) * 100}%`, background: sliceColor(s, i) }}
+                  />
+                ))}
+              </div>
+              <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
+                {lead.map((s) => (
+                  <span key={s.name} className="capitalize">
+                    {s.name} <b className="font-semibold text-slate-700">{pct(s.value, total)}%</b>
+                  </span>
+                ))}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -333,10 +435,9 @@ function printReport(el: HTMLElement, title: string) {
   doc.close();
 }
 
-// Global chart-type control (Auto / Donut / Bars). Auto picks per-card by slice count.
+// Global chart-type control (Donut / Bars).
 function ModeToggle({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) => void }) {
   const opts: { id: ChartMode; icon: typeof PieIcon; label: string }[] = [
-    { id: 'auto', icon: Sparkles, label: 'Auto' },
     { id: 'donut', icon: PieIcon, label: 'Donut' },
     { id: 'bars', icon: BarChart3, label: 'Bars' },
   ];
@@ -357,7 +458,7 @@ export default function ReportPreview({
   req, filterable, onClose,
 }: { req: PreviewRequest; filterable: Record<string, string>; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [chartMode, setChartMode] = useState<ChartMode>('auto');
+  const [chartMode, setChartMode] = useState<ChartMode>('donut');
   const [showTable, setShowTable] = useState(true);
 
   const { data, isLoading, isError } = useQuery({
@@ -430,8 +531,19 @@ export default function ReportPreview({
         <div ref={rootRef} className="report-canvas space-y-4 [zoom:0.8]">
           <SummaryBand req={req} total={data.total} noun={noun} when={when} score={score} views={data.cols.length} />
           <KpiCards kpis={kpis} />
+          {(data.trend || data.cols.length > 0) && (
+            // Trend + at-a-glance mix share one row; each card grows to fill it.
+            <div className="flex flex-wrap items-stretch gap-3">
+              {data.trend && <TrendCard trend={data.trend} noun={noun} />}
+              {data.cols.length > 0 && <MixCard cols={data.cols} breakdowns={data.breakdowns} />}
+            </div>
+          )}
           {data.cols.length > 0 && (
-            <div className="grid items-stretch gap-3 md:grid-cols-2">
+            // Cards grow to fill every row, so no row is ever left half empty.
+            <div
+              className="flex flex-wrap items-stretch gap-3"
+              style={{ '--per-row': perRow(gridCols.length + (rankCol ? 1 : 0)) } as React.CSSProperties}
+            >
               {gridCols.map((c) => (
                 <BreakdownCard key={c} col={c} slices={data.breakdowns[c] ?? []} noun={noun} mode={chartMode} />
               ))}

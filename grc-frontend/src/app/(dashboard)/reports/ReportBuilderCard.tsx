@@ -24,20 +24,29 @@ const ACCENT = 'var(--color-base)';
 // governance docs); AVA_DATASETS below hides everything not listed here so GRC data
 // can never leak into CAIVA's dataset picker.
 const DATASET_LABELS: Record<string, string> = {
-  assets: 'Assets',
+  assets: 'IT Asset Inventory',
   vulnerabilities: 'Vulnerabilities',
-  discovery: 'Discovered Devices',
+  discovery: 'IT Asset Discovery',
   software_inventory: 'Software Inventory',
   cis_results: 'CIS Benchmark Results',
-  risk_posture: 'Risk Posture',
-  pentest_findings: 'Pentest Findings',
-  pentest_scans: 'Pentest Scans',
+  risk_posture: 'Assets Risk Posture',
+  pentest_findings: 'AI Pentest Findings',
+  pentest_scans: 'AI Pentest Scans',
   ctem_scopes: 'CTEM Scopes',
-  sbp_inventory: 'SBP Offsite IT-Asset Inventory',
+  sbp_inventory: 'SBP Offsite IT Asset Inventory',
   helpdesk_tickets: 'Help Desk Tickets',
   licenses: 'Licenses',
 };
 const AVA_DATASETS = new Set(Object.keys(DATASET_LABELS));
+
+// Report Builder asset categories, named by how Ava sees the asset.
+const ASSET_CATEGORIES: { value: string; label: string }[] = [
+  { value: 'credential', label: 'Credentialed: agent or login' },
+  { value: 'uncredential', label: 'Uncredentialed: found on network, no login' },
+  { value: 'easm', label: 'Internet-facing (EASM)' },
+  { value: 'pci', label: 'PCI scope (cardholder data)' },
+  { value: 'adhoc', label: 'AI Pentest targets (ad-hoc)' },
+];
 
 
 // Operators offered per filter UI-type — a safe subset of what the backend
@@ -81,7 +90,7 @@ export interface ReportBuilderCardProps {
   load?: BuilderLoadRequest | null;
   /** Called with the builder's current definition whenever it changes (null until the catalog loads). */
   onSnapshot?: (snapshot: BuilderSnapshot | null) => void;
-  /** Extra footer controls (Save / Schedule), rendered next to "Generate report". */
+  /** Extra controls (Save / Schedule), rendered in the bar next to "Download". */
   footerExtras?: React.ReactNode;
 }
 
@@ -95,15 +104,22 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   const datasets = useMemo<ReportDatasetMeta[]>(() => (data ?? []).filter((d) => AVA_DATASETS.has(d.key)), [data]);
 
   const [dataset, setDataset] = useState('');
-  const ASSET_CATEGORY_OPTIONS: { value: string; label: string }[] = [
-    { value: 'credential', label: 'Credentialed' },
-    { value: 'uncredential', label: 'Uncredentialed' },
-    { value: 'easm', label: 'EASM' },
-    { value: 'pci', label: 'PCI (CDE)' },
-    { value: 'adhoc', label: 'Ad-hoc (pentest)' },
-  ];
   const [assetCategories, setAssetCategories] = useState<string[]>(['credential', 'uncredential', 'easm', 'pci']);
   const showScope = dataset === 'assets' || dataset === 'sbp_inventory';
+  // How Ava sees each asset, with the live count the report would include for it.
+  const { data: categoryCounts } = useQuery({
+    queryKey: ['report-asset-category-counts'],
+    queryFn: async () => (await reportingApi.assetCategoryCounts()).data.counts,
+    enabled: showScope,
+  });
+  const ASSET_CATEGORY_OPTIONS = useMemo(
+    () =>
+      ASSET_CATEGORIES.map(({ value, label }) => ({
+        value,
+        label: categoryCounts ? `${label} (${categoryCounts[value] ?? 0})` : label,
+      })),
+    [categoryCounts],
+  );
   const [selectedCols, setSelectedCols] = useState<string[]>([]);
   const [filters, setFilters] = useState<DraftFilter[]>([]);
   const [logic, setLogic] = useState<'AND' | 'OR'>('AND');
@@ -120,7 +136,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   const showAssets = !!meta?.asset_scoped;
   const [assetIds, setAssetIds] = useState<string[]>([]);
   const { data: assetList, isLoading: assetsLoading } = useQuery({
-    queryKey: ['sbp-report-assets'], // same list (and cache) as the SBP card below
+    queryKey: ['report-assets'],
     queryFn: async () => (await assetsApi.getAll({ limit: 2000 })).data,
     enabled: showAssets,
   });
@@ -168,6 +184,8 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
     );
     setLogic(s.logic === 'OR' ? 'OR' : 'AND');
     setFormat(s.format);
+    setAssetIds((s.assetIds ?? []).map(String));
+    if (s.assetCategories?.length) setAssetCategories(s.assetCategories);
     setErr(null);
   }, []);
 
@@ -234,10 +252,18 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   // Tell the page what is configured right now (powers Save / Schedule).
   useEffect(() => {
     if (!onSnapshot) return;
-    onSnapshot(meta ? { dataset, columns: selectedCols, filters: filterPayload, logic, format } : null);
+    onSnapshot(
+      meta
+        ? {
+            dataset, columns: selectedCols, filters: filterPayload, logic, format,
+            assetIds: pickedAssets ?? [],
+            assetCategories: showScope ? assetCategories : [],
+          }
+        : null,
+    );
     // onSnapshot is a state setter on the page; the definition inputs are the real dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meta, dataset, selectedCols, filterPayload, logic, format]);
+  }, [meta, dataset, selectedCols, filterPayload, logic, format, assetIds, assetCategories, showScope]);
 
   const addFilter = () => {
     if (!meta || !filterCols.length) return;
@@ -299,246 +325,238 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
     }
   };
 
+  // One labelled control in the top bar. Every field grows to share the row, so the bar is
+  // always one full row (no ragged gap), whatever controls the dataset shows.
+  const field = (label: React.ReactNode, control: React.ReactNode, hint?: string) => (
+    <div className="min-w-[160px] flex-1 basis-[160px]" title={hint}>
+      <span className="mb-1 block truncate text-[11px] font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+        {label}
+      </span>
+      {control}
+    </div>
+  );
+
+  const updatePreview = () =>
+    setPreview({
+      dataset,
+      label: DATASET_LABELS[dataset] ?? labelize(dataset),
+      columns: selectedCols,
+      filters: filterPayload,
+      logic,
+      assetCategories: showScope ? assetCategories : undefined,
+      assetIds: pickedAssets,
+      labels: meta?.labels,
+      nonce: ++previewNonce.current,
+    });
+
   return (
-    <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-      {/* ── Controls rail: dataset, columns, filters, format and actions ── */}
-      <aside className="w-full flex-none rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-sm lg:sticky lg:top-4 lg:w-[320px] lg:max-h-[calc(100vh-6.5rem)] lg:overflow-y-auto scrollbar-thin">
-        <div className="flex items-center gap-2.5">
-          <div
-            className="flex h-9 w-9 flex-none items-center justify-center rounded-lg"
-            style={{ background: 'var(--color-base-soft)', color: ACCENT }}
-          >
-            <Table2 size={18} />
+    <div className="space-y-4">
+      {/* ── Controls bar: one slim full-width strip above the dashboard ── */}
+      <section className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-sm">
+        {/* Header: title + every action on one line */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border)] px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex h-8 w-8 flex-none items-center justify-center rounded-lg"
+              style={{ background: 'var(--color-base-soft)', color: ACCENT }}
+            >
+              <Table2 size={16} />
+            </div>
+            <h2 className="text-[14px] font-semibold text-[var(--color-text)]">Report Builder</h2>
           </div>
-          <h2 className="text-[14px] font-semibold text-[var(--color-text)]">Report Builder</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {err && (
+              <span className="flex items-center gap-1 text-[12px] text-[var(--color-danger)]">
+                <AlertCircle size={13} /> {err}
+              </span>
+            )}
+            <div
+              className="inline-flex overflow-hidden rounded-lg border border-[var(--color-border)]"
+              role="group"
+              aria-label="Download format"
+            >
+              {(['csv', 'xlsx', 'pdf', 'html'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  onClick={() => setFormat(fmt)}
+                  aria-pressed={format === fmt}
+                  className="px-2.5 py-1.5 text-[12.5px] font-medium"
+                  style={format === fmt ? { background: ACCENT, color: 'var(--color-on-base)' } : { color: 'var(--color-muted)' }}
+                >
+                  {fmt.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={updatePreview}
+              disabled={!selectedCols.length}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text)] hover:bg-[var(--color-subtle)] disabled:opacity-60"
+            >
+              <BarChart3 size={15} /> Update report
+            </button>
+            <button
+              onClick={runExport}
+              disabled={busy || !selectedCols.length}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold text-[var(--color-on-base)] disabled:opacity-60"
+              style={{ background: ACCENT }}
+            >
+              {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+              Download {format.toUpperCase()}
+            </button>
+            {footerExtras}
+          </div>
         </div>
 
         {isLoading ? (
-          <div className="mt-4 flex items-center gap-2 text-sm text-[var(--color-muted)]">
+          <div className="flex items-center gap-2 px-4 py-3 text-sm text-[var(--color-muted)]">
             <Loader2 size={15} className="animate-spin" /> Loading datasets…
           </div>
         ) : isError || !datasets.length ? (
-          <div className="mt-4 flex items-center gap-2 text-sm text-[var(--color-danger)]">
+          <div className="flex items-center gap-2 px-4 py-3 text-sm text-[var(--color-danger)]">
             <AlertCircle size={15} /> Could not load the report catalog.
           </div>
         ) : (
-          <div className="mt-4 space-y-4">
-            {/* Dataset */}
-            <div>
-              <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                Dataset
-              </span>
-              <DatasetPicker
-                value={dataset}
-                onChange={setDataset}
-                options={datasets.map((d) => ({ value: d.key, label: DATASET_LABELS[d.key] ?? labelize(d.key) }))}
-              />
-            </div>
-
-            {/* Columns */}
-            <div>
-              <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                Columns ({selectedCols.length}/{columnOptions.length})
-              </span>
-              <MultiSelectDropdown
-                title="Columns"
-                triggerVariant="input"
-                placeholder="Select columns…"
-                items={columnOptions}
-                selectedValues={selectedCols}
-                onApply={setSelectedCols}
-                forceSearch
-                triggerClassName="w-full"
-              />
-            </div>
-
-            {/* Asset categories */}
-            {showScope && (
-              <div>
-                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                  Asset categories ({assetCategories.length}/{ASSET_CATEGORY_OPTIONS.length})
-                </span>
+          <>
+            {/* Fields: dataset, columns, scope, assets, filters — they share the row evenly */}
+            <div className="flex flex-wrap gap-3 px-4 py-3">
+              {field(
+                'Dataset',
+                <DatasetPicker
+                  value={dataset}
+                  onChange={setDataset}
+                  options={datasets.map((d) => ({ value: d.key, label: DATASET_LABELS[d.key] ?? labelize(d.key) }))}
+                />,
+              )}
+              {field(
+                `Columns (${selectedCols.length}/${columnOptions.length})`,
                 <MultiSelectDropdown
-                  title="Asset categories"
+                  title="Columns"
                   triggerVariant="input"
-                  placeholder="Select categories…"
-                  items={ASSET_CATEGORY_OPTIONS}
-                  selectedValues={assetCategories}
-                  onApply={setAssetCategories}
-                  triggerClassName="w-full"
-                />
-              </div>
-            )}
-
-            {/* Assets — pick one, a few, or leave empty for all */}
-            {showAssets && (
-              <div>
-                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                  Assets ({assetIds.length ? `${assetIds.length} selected` : 'all'})
-                </span>
-                <MultiSelectDropdown
-                  title="Assets"
-                  triggerVariant="input"
-                  placeholder={assetsLoading ? 'Loading assets…' : 'All assets'}
-                  searchPlaceholder="Search name or IP"
-                  items={assetOptions}
-                  selectedValues={assetIds}
-                  onApply={setAssetIds}
+                  placeholder="Select columns…"
+                  items={columnOptions}
+                  selectedValues={selectedCols}
+                  onApply={setSelectedCols}
                   forceSearch
                   triggerClassName="w-full"
-                />
-              </div>
-            )}
-
-            {/* Filters */}
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                  Filters
-                </span>
+                />,
+              )}
+              {showScope &&
+                field(
+                  `Asset categories (${assetCategories.length}/${ASSET_CATEGORY_OPTIONS.length})`,
+                  <MultiSelectDropdown
+                    title="Asset categories"
+                    triggerVariant="input"
+                    placeholder="Select categories…"
+                    items={ASSET_CATEGORY_OPTIONS}
+                    selectedValues={assetCategories}
+                    onApply={setAssetCategories}
+                    triggerClassName="w-full"
+                  />,
+                  'How Ava sees each asset. Only ticked kinds are in the report; the number is how many assets each has.',
+                )}
+              {showAssets &&
+                field(
+                  `Assets (${assetIds.length ? `${assetIds.length} selected` : 'all'})`,
+                  <MultiSelectDropdown
+                    title="Assets"
+                    triggerVariant="input"
+                    placeholder={assetsLoading ? 'Loading assets…' : 'All assets'}
+                    searchPlaceholder="Search name or IP"
+                    items={assetOptions}
+                    selectedValues={assetIds}
+                    onApply={setAssetIds}
+                    forceSearch
+                    triggerClassName="w-full"
+                  />,
+                )}
+              {field(
+                `Filters (${filters.length})`,
                 <button
                   onClick={addFilter}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-2 py-1 text-[13px] font-medium text-[var(--color-text)] hover:bg-[var(--color-subtle)]"
+                  disabled={!filterCols.length}
+                  className={`${selectCls} inline-flex w-full items-center justify-between gap-2 disabled:opacity-60`}
                 >
-                  <Plus size={13} /> Add
-                </button>
-              </div>
-
-              {filters.length > 1 && (
-                <select
-                  value={logic}
-                  onChange={(e) => setLogic(e.target.value as 'AND' | 'OR')}
-                  className={`${selectCls} mb-2 w-full`}
-                  aria-label="Combine filters with AND or OR"
-                >
-                  <option value="AND">Match all (AND)</option>
-                  <option value="OR">Match any (OR)</option>
-                </select>
-              )}
-
-              {filters.length === 0 ? (
-                <p className="text-[12px] text-[var(--color-muted)]">
-                  No filters — every row is included.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {filters.map((f) => {
-                    const type: ReportFilterType = meta?.filterable[f.col] ?? 'text';
-                    return (
-                      <div key={f.id} className="rounded-lg border border-[var(--color-border)] p-2">
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={f.col}
-                            onChange={(e) => patchFilter(f.id, { col: e.target.value })}
-                            className={`${selectCls} min-w-0 flex-1`}
-                          >
-                            {filterCols.map((c) => (
-                              <option key={c} value={c}>
-                                {labelize(c)}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            onClick={() => removeFilter(f.id)}
-                            className="flex-none rounded-lg p-1 text-[var(--color-muted)] hover:bg-[var(--color-subtle)] hover:text-[var(--color-text)]"
-                            aria-label="Remove filter"
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5">
-                          <select
-                            value={f.op}
-                            onChange={(e) => patchFilter(f.id, { op: e.target.value })}
-                            className={selectCls}
-                          >
-                            {OPS[type].map((o) => (
-                              <option key={o.value} value={o.value}>
-                                {o.label}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type={type === 'number' ? 'number' : type === 'date' ? 'date' : 'text'}
-                            value={f.value}
-                            onChange={(e) => patchFilter(f.id, { value: e.target.value })}
-                            placeholder="value"
-                            className={`${selectCls} min-w-0 flex-1`}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                  <span className="truncate text-[var(--color-muted)]">
+                    {filters.length ? `${filters.length} filter${filters.length === 1 ? '' : 's'} below` : 'Every row'}
+                  </span>
+                  <span className="inline-flex flex-none items-center gap-1 font-medium text-[var(--color-text)]">
+                    <Plus size={13} /> Add
+                  </span>
+                </button>,
               )}
             </div>
 
-            {/* Download format */}
-            <div>
-              <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                Download format
-              </span>
-              <div className="grid grid-cols-4 overflow-hidden rounded-lg border border-[var(--color-border)]">
-                {(['csv', 'xlsx', 'pdf', 'html'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    onClick={() => setFormat(fmt)}
-                    className="py-1.5 text-[13px] font-medium"
-                    style={
-                      format === fmt
-                        ? { background: ACCENT, color: 'var(--color-on-base)' }
-                        : { color: 'var(--color-muted)' }
-                    }
+            {/* Filters, laid across the bar — only when there are some */}
+            {filters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] px-4 py-2.5">
+                {filters.length > 1 && (
+                  <select
+                    value={logic}
+                    onChange={(e) => setLogic(e.target.value as 'AND' | 'OR')}
+                    className={selectCls}
+                    aria-label="Combine filters with AND or OR"
                   >
-                    {fmt.toUpperCase()}
-                  </button>
-                ))}
+                    <option value="AND">Match all (AND)</option>
+                    <option value="OR">Match any (OR)</option>
+                  </select>
+                )}
+                {filters.map((f) => {
+                  const type: ReportFilterType = meta?.filterable[f.col] ?? 'text';
+                  return (
+                    <div
+                      key={f.id}
+                      className="flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] p-1.5"
+                    >
+                      <select
+                        value={f.col}
+                        onChange={(e) => patchFilter(f.id, { col: e.target.value })}
+                        className={selectCls}
+                        aria-label="Filter column"
+                      >
+                        {filterCols.map((c) => (
+                          <option key={c} value={c}>
+                            {labelize(c)}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={f.op}
+                        onChange={(e) => patchFilter(f.id, { op: e.target.value })}
+                        className={selectCls}
+                        aria-label="Filter operator"
+                      >
+                        {OPS[type].map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type={type === 'number' ? 'number' : type === 'date' ? 'date' : 'text'}
+                        value={f.value}
+                        onChange={(e) => patchFilter(f.id, { value: e.target.value })}
+                        placeholder="value"
+                        aria-label="Filter value"
+                        className={`${selectCls} w-36`}
+                      />
+                      <button
+                        onClick={() => removeFilter(f.id)}
+                        className="flex-none rounded-lg p-1 text-[var(--color-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-text)]"
+                        aria-label="Remove filter"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
-
-            {/* Actions */}
-            <div className="space-y-2 border-t border-[var(--color-border)] pt-3">
-              {err && (
-                <span className="flex items-center gap-1 text-[12px] text-[var(--color-danger)]">
-                  <AlertCircle size={13} /> {err}
-                </span>
-              )}
-              <button
-                onClick={() =>
-                  setPreview({
-                    dataset,
-                    label: DATASET_LABELS[dataset] ?? labelize(dataset),
-                    columns: selectedCols,
-                    filters: filterPayload,
-                    logic,
-                    assetCategories: showScope ? assetCategories : undefined,
-                    assetIds: pickedAssets,
-                    labels: meta?.labels,
-                    nonce: ++previewNonce.current,
-                  })
-                }
-                disabled={!selectedCols.length}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-sm font-semibold text-[var(--color-text)] hover:bg-[var(--color-subtle)] disabled:opacity-60"
-              >
-                <BarChart3 size={15} /> Update report
-              </button>
-              <button
-                onClick={runExport}
-                disabled={busy || !selectedCols.length}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold text-[var(--color-on-base)] disabled:opacity-60"
-                style={{ background: ACCENT }}
-              >
-                {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-                Download {format.toUpperCase()}
-              </button>
-              {footerExtras && <div className="flex flex-wrap gap-2 pt-1">{footerExtras}</div>}
-            </div>
-          </div>
+            )}
+          </>
         )}
-      </aside>
+      </section>
 
-      {/* ── Dashboard canvas: the visual report, front and centre ── */}
-      <section className="min-w-0 flex-1">
+      {/* ── Dashboard canvas: the visual report, full width ── */}
+      <section className="min-w-0">
         {preview && meta ? (
           <ReportPreview req={preview} filterable={meta.filterable} onClose={() => setPreview(null)} />
         ) : (
@@ -546,7 +564,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
             <BarChart3 size={30} className="text-[var(--color-muted)]" />
             <p className="mt-3 text-sm font-medium text-[var(--color-text)]">Your report dashboard appears here</p>
             <p className="mt-1 text-[13px] text-[var(--color-muted)]">
-              Pick a dataset and filters on the left, then click <span className="font-medium">Update report</span>.
+              Pick a dataset and filters above, then click <span className="font-medium">Update report</span>.
             </p>
           </div>
         )}

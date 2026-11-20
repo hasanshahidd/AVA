@@ -224,9 +224,19 @@ def _norm_logic(value: Any) -> str:
     return "OR" if str(value or "AND").strip().upper() == "OR" else "AND"
 
 
+def _norm_scope(src: Any) -> Dict[str, Any]:
+    """The Report Builder's asset scope from a saved spec / schedule row:
+    {asset_ids: [int], asset_categories: [str]}; anything malformed is dropped."""
+    src = src if isinstance(src, dict) else {}
+    ids = [int(i) for i in (src.get("asset_ids") or []) if isinstance(i, int) or str(i).isdigit()]
+    cats = [str(c) for c in (src.get("asset_categories") or []) if isinstance(c, str)]
+    return {"asset_ids": ids, "asset_categories": cats}
+
+
 def _norm_spec(spec: Any) -> Dict[str, Any]:
     """Read a saved report's open-JSON `spec` tolerantly: {columns, filters, logic,
-    search, sorts}; anything else (incl. the builder's `format`) is ignored."""
+    search, sorts, asset_ids, asset_categories}; anything else (incl. the builder's
+    `format`) is ignored."""
     spec = spec if isinstance(spec, dict) else {}
     sorts = []
     for s in spec.get("sorts") or []:
@@ -239,6 +249,7 @@ def _norm_spec(spec: Any) -> Dict[str, Any]:
         "logic": _norm_logic(spec.get("logic")),
         "search": search.strip() if isinstance(search, str) and search.strip() else None,
         "sorts": sorts,
+        **_norm_scope(spec),
     }
 
 
@@ -330,6 +341,7 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         row.saved_report_slug = d.slug
         row.dataset = d.dataset
         row.columns, row.filters, row.logic = [], [], "AND"
+        row.scope = None  # a linked saved report carries its own scope
     elif data.get("dataset"):
         dataset = _one_line(data["dataset"])
         ds = _dataset_spec(db, user, dataset)
@@ -345,9 +357,10 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         row.saved_report_slug = None
         row.dataset = dataset
         row.columns, row.filters, row.logic = columns, filters, logic
+        row.scope = _norm_scope(data)
     elif creating:
         raise ScheduleError("Choose a saved report, or a dataset to report on.")
-    elif any(k in data for k in ("columns", "filters", "logic")) and row.saved_report_id is None and row.dataset:
+    elif any(k in data for k in ("columns", "filters", "logic", "asset_ids", "asset_categories"))             and row.saved_report_id is None and row.dataset:
         # editing the inline definition in place
         ds = _dataset_spec(db, user, row.dataset)
         columns = [str(c) for c in (data["columns"] if "columns" in data else row.columns or [])]
@@ -359,6 +372,9 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         logic = _norm_logic(data["logic"] if "logic" in data else row.logic)
         _validate_filters(rr, db, ds, filters, logic, None)
         row.columns, row.filters, row.logic = columns, filters, logic
+        if "asset_ids" in data or "asset_categories" in data:
+            row.scope = _norm_scope({**_norm_scope(row.scope), **{k: data[k] for k in
+                                     ("asset_ids", "asset_categories") if k in data}})
 
     # ---- how often / to whom / format ---------------------------------------------
     if creating or "frequency" in data:
@@ -474,6 +490,7 @@ def serialize(db: Session, rows: List[ScheduledReport], viewer_id: Optional[int]
             "columns": list(r.columns or []),
             "filters": list(r.filters or []),
             "logic": r.logic or "AND",
+            **_norm_scope(r.scope),
             "frequency": r.frequency,
             "recipients": list(r.recipients or []),
             "format": r.format,
@@ -551,6 +568,7 @@ def resolve_run_spec(db: Session, row: ScheduledReport) -> Dict[str, Any]:
         "search": None,
         "sorts": [],
         "source_label": None,
+        **_norm_scope(row.scope),
     }
 
 
@@ -558,12 +576,20 @@ def _count_rows(rr: Any, db: Session, user: Any, ds: Any, spec: Dict[str, Any]) 
     try:
         q = db.query(ds.model)
         q = rr._tenant_scope(q, ds.model, user, db)
+        q = rr._scope_assets(q, ds.model, _scope_body(spec))
         flt = [rr.FilterSpec(col=f["col"], op=f["op"], value=f.get("value")) for f in spec["filters"]]
         q, _ = rr._apply_query_filters(q, ds.model, ds, flt, spec["logic"], spec.get("search"))
         return int(q.count())
     except Exception:  # noqa: BLE001 - a count is garnish; never fail the report over it
         db.rollback()
         return None
+
+
+def _scope_body(spec: Dict[str, Any]) -> Any:
+    """The asset scope in the shape the builder's engine reads (body.asset_ids / asset_categories)."""
+    from types import SimpleNamespace
+    return SimpleNamespace(asset_ids=spec.get("asset_ids") or None,
+                           asset_categories=spec.get("asset_categories") or None)
 
 
 def generate_report_file(db: Session, user: Any, spec: Dict[str, Any], fmt: str, *,
@@ -578,6 +604,8 @@ def generate_report_file(db: Session, user: Any, spec: Dict[str, Any], fmt: str,
         logic=spec["logic"],
         search=spec.get("search"),
         sorts=[rr.SortSpec(key=s["key"], dir=s["dir"]) for s in spec.get("sorts", [])],
+        asset_ids=spec.get("asset_ids") or None,
+        asset_categories=spec.get("asset_categories") or None,
         format=fmt,
     )
     try:

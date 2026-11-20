@@ -170,7 +170,7 @@ def test_recipients_rejected(bad):
 def test_create_inline_schedule(env):
     row = make(env, name="Active <weekly>", frequency="weekly")
     s = S.serialize(env.db, [row], env.admin.id)[0]
-    assert s["dataset_label"] == "Software Licenses" and s["is_mine"] is True
+    assert s["dataset_label"] == "Licenses" and s["is_mine"] is True
     assert row.created_by == env.admin.id and row.created_by_name == "Alice Admin"
     assert row.next_run == NOW + timedelta(hours=2) and s["next_run"].endswith("Z")
 
@@ -318,7 +318,7 @@ def test_run_emails_the_report_as_an_attachment(env, smtp):
     html = [p for p in parts if p.get_content_type() == "text/html"][0].get_payload(decode=True).decode("utf-8")
     assert "&lt;weekly&gt;" in html and "<weekly>" not in html                   # user text is escaped
     assert "&lt;b&gt;licence&lt;/b&gt;" in html and "<b>licence" not in html
-    assert "Software Licenses" in html and "Acme Corp" in html
+    assert "Licenses" in html and "Acme Corp" in html
     plain = [p for p in parts if p.get_content_type() == "text/plain"][0].get_payload(decode=True).decode("utf-8")
     assert "Sent on demand by Alice Admin." in plain
     env.db.refresh(row)

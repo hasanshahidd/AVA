@@ -127,16 +127,26 @@ def test_xlsx_is_styled_and_keeps_bank_headers_verbatim(db):
     assert ws["A1"].font.bold and ws["A1"].fill.fgColor.rgb.endswith("005B96")
     assert ws.freeze_panes == "B2" and ws.auto_filter.ref == "A1:AZ2"
     assert ws.column_dimensions["A"].width >= 10
-    info = wb["Report info"]
-    assert info["A1"].value == "SBP Offsite IT-Asset Inventory"
+    assert wb.sheetnames == [ws.title]                               # SBP return: one sheet only
+    other = rr.ExportBody(dataset="assets", format="xlsx", asset_ids=[ids["alpha"]])
+    info = openpyxl.load_workbook(io.BytesIO(rr.export_dataset(other, db=db, user=USER).body))["Report info"]
+    assert info["A1"].value == "IT Asset Inventory"
     assert any(r[1].value and "alpha" in str(r[1].value) for r in info.iter_rows(min_row=3))
+
+
+def test_asset_category_counts_match_the_report_filter(db):
+    counts = rr.asset_category_counts(db=db, user=USER)["counts"]
+    assert set(counts) == {"credential", "uncredential", "easm", "pci", "adhoc"}
+    for cat, n in counts.items():
+        q = rr.QueryBody(dataset="assets", asset_categories=[cat])
+        assert rr.query_dataset(q, db=db, user=USER)["total"] == n
 
 
 def test_pdf_and_html_carry_title_and_scope(db):
     ids = _ids(db)
     html = rr.export_dataset(rr.ExportBody(dataset="assets", format="html", asset_ids=[ids["bravo"]]),
                              db=db, user=USER).body.decode()
-    assert "<h1>Assets</h1>" in html and "Assets (1): bravo" in html and "#005B96" in html
+    assert "<h1>IT Asset Inventory</h1>" in html and "Assets (1): bravo" in html and "#005B96" in html
     pdf = rr.export_dataset(rr.ExportBody(dataset="assets", format="pdf"), db=db, user=USER)
     assert pdf.status_code == 200 and pdf.body[:4] == b"%PDF"
 
@@ -147,3 +157,34 @@ def test_sbp_pdf_with_52_columns_and_long_cells_renders(db):
     db.commit()
     resp = rr.export_dataset(rr.ExportBody(dataset="sbp_inventory", format="pdf"), db=db, user=USER)
     assert resp.status_code == 200 and resp.body[:4] == b"%PDF"
+
+
+# ── saved / scheduled reports keep the asset scope ─────────────────────────
+
+def test_saved_spec_and_inline_schedule_carry_asset_scope_into_the_file(db):
+    from grc.modules.report_scheduler import service as S
+    from grc.modules.report_scheduler.models import ScheduledReport
+    ids = _ids(db)
+    spec = S._norm_spec({"columns": ["name"], "asset_ids": [ids["charlie"]],
+                         "asset_categories": ["credential", 7]})
+    assert spec["asset_ids"] == [ids["charlie"]] and spec["asset_categories"] == ["credential"]
+    row = ScheduledReport(dataset="assets", columns=["name"], filters=[], logic="AND",
+                          scope={"asset_ids": [ids["alpha"], ids["bravo"]]})
+    run = S.resolve_run_spec(db, row)
+    assert run["asset_ids"] == [ids["alpha"], ids["bravo"]]
+    out = S.generate_report_file(db, USER, run, "csv", name="Two assets", now=__import__("datetime").datetime(2026, 11, 20, 9, 0))
+    lines = out.data.decode("utf-8-sig").strip().splitlines()
+    assert lines[0] == "Name" and sorted(lines[1:]) == ["alpha", "bravo"]
+
+
+def test_timeline_counts_rows_per_month_with_the_report_scope(db):
+    from datetime import datetime as dt
+    ids = _ids(db)
+    now = dt.utcnow()
+    for a in db.query(ITAsset).all():
+        a.created_at = now
+    db.commit()
+    res = rr.timeline_dataset(rr.TimelineBody(dataset="assets", months=3, asset_ids=[ids["alpha"]]), db=db, user=USER)
+    assert res["column"] == "created_at"
+    assert [p["count"] for p in res["points"]] == [0, 0, 1]   # oldest first, picker honoured
+    assert res["points"][-1]["month"] == now.strftime("%Y-%m")

@@ -642,18 +642,18 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
 # Human labels for the dataset keys — used for the PDF report header and as a
 # fallback label. (The FE keeps its own copy for the dropdown.)
 DATASET_LABELS: Dict[str, str] = {
-    "assets": "Assets",
+    "assets": "IT Asset Inventory",
     "vulnerabilities": "Vulnerabilities",
     "cis_results": "CIS Benchmark Results",
     "helpdesk_tickets": "Help Desk Tickets",
-    "sbp_inventory": "SBP Offsite IT-Asset Inventory",
-    "discovery": "Discovered Devices",
-    "pentest_findings": "Pentest Findings",
+    "sbp_inventory": "SBP Offsite IT Asset Inventory",
+    "discovery": "IT Asset Discovery",
+    "pentest_findings": "AI Pentest Findings",
     "software_inventory": "Software Inventory",
-    "pentest_scans": "Pentest Scans",
+    "pentest_scans": "AI Pentest Scans",
     "ctem_scopes": "CTEM Scopes",
-    "risk_posture": "Risk Posture",
-    "licenses": "Software Licenses",
+    "risk_posture": "Assets Risk Posture",
+    "licenses": "Licenses",
 }
 
 
@@ -1159,6 +1159,17 @@ def _apply_asset_categories(q, model: Any, categories: Optional[List[str]]):
     return q.filter(or_(*[per_cat[c] for c in cats]))
 
 
+@router.get("/asset-categories")
+def asset_category_counts(db: Session = Depends(get_db), user=Depends(require_auth)) -> Dict[str, Any]:
+    """How many of the tenant's assets fall in each Report Builder asset category:
+    the counts shown beside each category, using the exact filter the report applies."""
+    if not _user_can(user, db, SERVER_DATASETS["assets"].permissions):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to asset reports.")
+    base = _tenant_scope(db.query(func.count(ITAsset.id)), ITAsset, user, db)
+    return {"counts": {c: _apply_asset_categories(base, ITAsset, [c]).scalar() or 0
+                       for c in _ASSET_CATEGORIES}}
+
+
 def _asset_key_col(model: Any):
     """The column that ties a dataset row to an ITAsset id, else None (not asset-based)."""
     if model is ITAsset:
@@ -1539,6 +1550,8 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     info = [("Report", label), ("Generated", datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")),
             ("Tenant", tenant_name or "—"), ("Rows", len(out_rows)), ("Columns", len(headers)),
             ("Scope", scope)]
+    if body.dataset == "sbp_inventory":
+        info = None  # the bank's return stays a single-sheet workbook
     return _report_export(body.dataset, headers, out_rows, fmt, title=label, info=info)
 
 
@@ -1562,6 +1575,62 @@ def _scope_line(db: Session, user: Any, body: Any) -> str:
     if body.search:
         parts.append(f"Search: {body.search}")
     return " · ".join(parts) or "All rows"
+
+
+TIMELINE_MONTHS = 12
+
+
+class TimelineBody(QueryBody):
+    """A /query scope (filters, asset picker, categories) for the month-by-month trend."""
+    months: int = TIMELINE_MONTHS
+
+
+_TIME_COLUMNS = ("created_at", "discovered_at", "observed_at", "started_at", "opening_date")
+
+
+def _timeline_column(spec: DatasetSpec):
+    """The dataset's own time axis: its default sort column when that is a date/time,
+    else the first date/time column of _TIME_COLUMNS it has."""
+    for name in (spec.default_order[0],) + _TIME_COLUMNS:
+        col = _col(spec.model, name)
+        try:
+            if col is not None and col.type.python_type in (datetime, date):
+                return col
+        except NotImplementedError:
+            continue
+    return None
+
+
+@router.post("/timeline")
+def timeline_dataset(body: TimelineBody, db: Session = Depends(get_db), user=Depends(require_auth)) -> Dict[str, Any]:
+    """Rows per calendar month over the last `months` months (oldest first, empty
+    months included), on the dataset's own date column, with the same scope as
+    /query. {"column": None} when the dataset has no time axis."""
+    spec = SERVER_DATASETS.get(body.dataset)
+    if spec is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dataset '{body.dataset}' is not available.")
+    if not _user_can(user, db, spec.permissions):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"You do not have permission to report on '{body.dataset}'.")
+    col = _timeline_column(spec)
+    if col is None:
+        return {"column": None, "points": []}
+    months = max(1, min(int(body.months or TIMELINE_MONTHS), 36))
+    now = datetime.utcnow()
+    keys = []
+    y, m = now.year, now.month
+    for _ in range(months):
+        keys.append(f"{y:04d}-{m:02d}")
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    keys.reverse()
+    start = datetime(int(keys[0][:4]), int(keys[0][5:]), 1)
+    bucket = (func.strftime("%Y-%m", col) if db.get_bind().dialect.name == "sqlite"
+              else func.to_char(col, "YYYY-MM"))
+    q = db.query(bucket.label("month"), func.count().label("n")).select_from(spec.model)
+    q = _tenant_scope(q, spec.model, user, db)
+    q = _scope_assets(q, spec.model, body)
+    q, _ = _apply_query_filters(q, spec.model, spec, body.filters, body.logic, body.search)
+    counts = {m_: int(n) for m_, n in q.filter(col >= start).group_by(bucket).all() if m_}
+    return {"column": col.key, "points": [{"month": k, "count": counts.get(k, 0)} for k in keys]}
 
 
 @router.post("/aggregate")

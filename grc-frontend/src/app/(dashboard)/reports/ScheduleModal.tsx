@@ -134,11 +134,11 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
     if (!shown) return '';
     if (shown.mode === 'new' && shown.source?.kind === 'inline') {
       const s = shown.source.snapshot;
-      return `${labelize(s.dataset)} · ${s.columns.length} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}`;
+      return `${labelize(s.dataset)} · ${s.columns.length} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.assetIds?.length ? ` · ${s.assetIds.length} asset${s.assetIds.length === 1 ? '' : 's'}` : '');
     }
     if (shown.mode === 'edit' && !shown.schedule.saved_report_slug) {
       const s = shown.schedule;
-      return `${s.dataset_label ?? labelize(s.dataset ?? '')} · ${s.columns.length || 'all'} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}`;
+      return `${s.dataset_label ?? labelize(s.dataset ?? '')} · ${s.columns.length || 'all'} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.asset_ids?.length ? ` · ${s.asset_ids.length} asset${s.asset_ids.length === 1 ? '' : 's'}` : '');
     }
     return '';
   })();
@@ -165,6 +165,8 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
         body.columns = s.columns;
         body.filters = s.filters;
         body.logic = s.logic;
+        body.asset_ids = s.assetIds ?? [];
+        body.asset_categories = s.assetCategories ?? [];
       } // editing an inline schedule without switching source: leave its definition untouched
       if (startTouched && startLocal) body.start_at = new Date(startLocal).toISOString();
       if (shown.mode === 'edit') {

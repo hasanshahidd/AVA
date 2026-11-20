@@ -417,6 +417,22 @@ def _ensure_tenant_risk_weight_columns(engine: Engine) -> None:
             ))
 
 
+def _ensure_scheduled_report_scope(engine: Engine) -> None:
+    """Additive nullable `scope` JSON on grc_scheduled_reports: the Report Builder's
+    picked assets / asset categories for an inline schedule. NULL = every asset
+    (the inventory default), so no backfill."""
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import inspect as sa_inspect
+    inspector = sa_inspect(engine)
+    if not inspector.has_table("grc_scheduled_reports"):
+        return
+    if any(c["name"] == "scope" for c in inspector.get_columns("grc_scheduled_reports")):
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE grc_scheduled_reports ADD COLUMN IF NOT EXISTS scope JSON"))
+
+
 def _ensure_statutory_audit_tables(engine: Engine) -> None:
     """Focused IF NOT EXISTS / checkfirst ensure for statutory-audit tables.
 
@@ -571,6 +587,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_tenant_risk_weight_columns(engine)
         except Exception:
             logger.exception("tenant_risk_weight EASM columns ensure failed for slug=%s", slug)
+        try:
+            _ensure_scheduled_report_scope(engine)
+        except Exception:
+            logger.exception("scheduled_report scope ensure failed for slug=%s", slug)
         # Ava: compliance schema self-heal removed with the compliance module.
         try:
             from .modules.identity.schema_migrations import (

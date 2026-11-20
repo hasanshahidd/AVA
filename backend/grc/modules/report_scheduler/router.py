@@ -75,6 +75,8 @@ class ScheduleBody(BaseModel):
     columns: Optional[List[str]] = None
     filters: Optional[List[FilterBody]] = None
     logic: Optional[str] = None
+    asset_ids: Optional[List[int]] = None            # Report Builder asset picker ([] = every asset)
+    asset_categories: Optional[List[str]] = None     # Report Builder asset categories ([] = default)
     frequency: Optional[str] = None          # daily | weekly | monthly
     recipients: Optional[Any] = None         # ["a@b.com", ...] or a comma/space separated string
     format: Optional[str] = None             # csv | xlsx | pdf

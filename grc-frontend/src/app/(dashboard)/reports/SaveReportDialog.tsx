@@ -60,6 +60,8 @@ export default function SaveReportDialog({
           filters: snapshot.filters,
           logic: snapshot.logic,
           format: snapshot.format,
+          asset_ids: snapshot.assetIds ?? [],
+          asset_categories: snapshot.assetCategories ?? [],
         },
         is_shared: shared,
       });
@@ -78,7 +80,8 @@ export default function SaveReportDialog({
   const nameOk = name.trim().length > 0;
   const summary = snapshot
     ? `${labelize(snapshot.dataset)} · ${snapshot.columns.length} column${snapshot.columns.length === 1 ? '' : 's'} · ` +
-      `${snapshot.filters.length} filter${snapshot.filters.length === 1 ? '' : 's'}`
+      `${snapshot.filters.length} filter${snapshot.filters.length === 1 ? '' : 's'}` +
+      (snapshot.assetIds?.length ? ` · ${snapshot.assetIds.length} asset${snapshot.assetIds.length === 1 ? '' : 's'}` : '')
     : '';
 
   return (

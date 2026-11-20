@@ -3391,6 +3391,14 @@ export interface ReportFilter {
 
 export const reportingApi = {
   datasets: () => apiClient.get<{ datasets: ReportDatasetMeta[] }>('/reporting/datasets'),
+  /** Rows per month (last 12, oldest first) on the dataset's own date column, same scope as query. */
+  timeline: (body: {
+    dataset: string; filters?: ReportFilter[]; logic?: 'AND' | 'OR';
+    asset_categories?: string[]; asset_ids?: number[]; months?: number;
+  }) =>
+    apiClient.post<{ column: string | null; points: { month: string; count: number }[] }>('/reporting/timeline', body),
+  /** Assets per Report Builder asset category (credential, uncredential, easm, pci, adhoc). */
+  assetCategoryCounts: () => apiClient.get<{ counts: Record<string, number> }>('/reporting/asset-categories'),
   exportReport: (body: {
     dataset: string;
     columns: string[];

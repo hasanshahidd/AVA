@@ -46,6 +46,7 @@ class ScheduledReport(Base):
     columns = Column(JSON, nullable=False, default=list)           # inline: [] = every column
     filters = Column(JSON, nullable=False, default=list)           # inline: [{col, op, value}]
     logic = Column(String(3), nullable=False, default="AND")       # inline: AND | OR
+    scope = Column(JSON, nullable=True)                            # inline: {asset_ids, asset_categories}
 
     # --- when / to whom / in what -----------------------------------------------
     frequency = Column(String(10), nullable=False, default="weekly")   # daily | weekly | monthly

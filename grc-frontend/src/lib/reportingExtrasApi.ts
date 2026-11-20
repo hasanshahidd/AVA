@@ -34,6 +34,10 @@ export interface BuilderSnapshot {
   filters: SavedFilter[];
   logic: FilterLogic;
   format: ExportFormat;
+  /** Report Builder asset picker; empty/undefined = every asset */
+  assetIds?: number[];
+  /** Report Builder asset categories (assets / SBP datasets); empty/undefined = the default set */
+  assetCategories?: string[];
 }
 
 /** Ask the builder to adopt a definition. `nonce` changes on every request so loading the
@@ -52,6 +56,8 @@ export interface SavedReportSpec {
   logic?: FilterLogic;
   format?: ExportFormat;
   search?: string;
+  asset_ids?: number[];
+  asset_categories?: string[];
   [key: string]: unknown;
 }
 
@@ -204,6 +210,8 @@ export interface ReportSchedule {
   columns: string[];
   filters: SavedFilter[];
   logic: FilterLogic;
+  asset_ids: number[];
+  asset_categories: string[];
   frequency: ScheduleFrequency;
   recipients: string[];
   format: MailFormat;
@@ -238,6 +246,8 @@ export interface ReportScheduleIn {
   columns?: string[];
   filters?: SavedFilter[];
   logic?: FilterLogic;
+  asset_ids?: number[];
+  asset_categories?: string[];
   frequency?: ScheduleFrequency;
   recipients?: string[];
   format?: MailFormat;

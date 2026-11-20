@@ -124,6 +124,8 @@ export default function SavedReportsPanel({
         columns: r.spec.columns ?? [],
         filters: r.spec.filters ?? [],
         logic: r.spec.logic ?? 'AND',
+        asset_ids: r.spec.asset_ids?.length ? r.spec.asset_ids : undefined,
+        asset_categories: r.spec.asset_categories?.length ? r.spec.asset_categories : undefined,
         format: fmt,
       });
       saveBlob(res.data as Blob, `${fileStem(r.name)}-${today()}.${fmt}`);
@@ -205,6 +207,7 @@ export default function SavedReportsPanel({
               const rb = busy === rowKey(r);
               const nCols = r.spec.columns?.length ?? 0;
               const nFilters = r.spec.filters?.length ?? 0;
+              const nAssets = r.spec.asset_ids?.length ?? 0;
               const nSched = r.is_mine ? followers.get(r.slug) ?? 0 : 0;
               return (
                 <li
@@ -229,6 +232,7 @@ export default function SavedReportsPanel({
                     <div className="mt-0.5 text-[13px] text-[var(--color-muted)]">
                       {labelize(r.dataset)} · {nCols ? `${nCols} column${nCols === 1 ? '' : 's'}` : 'all columns'} ·{' '}
                       {nFilters} filter{nFilters === 1 ? '' : 's'}
+                      {nAssets > 0 && ` · ${nAssets} asset${nAssets === 1 ? '' : 's'}`}
                     </div>
                   </div>
                   <div className="text-[13px] text-[var(--color-muted)]">Updated {fmtDate(r.updated_at)}</div>
