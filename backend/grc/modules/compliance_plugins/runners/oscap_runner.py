@@ -34,6 +34,7 @@ Target resolution:
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -52,6 +53,21 @@ _CACHE_TTL_SECONDS = 300  # a fresh scan after this re-runs oscap
 # oscap xccdf eval exit codes: 0 = all pass, 1 = error, 2 = some rules failed.
 # 0 and 2 are both "the scan ran"; only 1 is a real failure.
 _OK_EXIT = {0, 2}
+
+# oscap-ssh does not pre-check the target: it just runs `oscap` there, so a host
+# without OpenSCAP surfaces as the remote shell's "command not found" (exit 127).
+# Turn that into an actionable message instead of a raw shell error.
+_OSCAP_MISSING_RE = re.compile(r"oscap: (command )?not found|oscap: No such file", re.IGNORECASE)
+OSCAP_MISSING_MSG = (
+    "OpenSCAP is not installed on this host. Install the 'openscap-scanner' package "
+    "(Debian/Ubuntu: apt-get install openscap-scanner; RHEL/Alma/Rocky: dnf install "
+    "openscap-scanner) or deploy the CAIVA agent, which installs it automatically, "
+    "then re-run the scan."
+)
+
+
+def _oscap_missing(returncode: int, output: str) -> bool:
+    return returncode == 127 or bool(_OSCAP_MISSING_RE.search(output or ""))
 
 # XCCDF <result> value → our RunnerResult.status
 _STATUS_MAP = {
@@ -181,6 +197,9 @@ def _run_oscap(host: Optional[str], creds: Dict[str, Any],
             cmd, capture_output=True, text=True, timeout=900, env=env,
         )
         if proc.returncode not in _OK_EXIT:
+            if not _is_local_target(host) and _oscap_missing(
+                    proc.returncode, f"{proc.stderr or ''}\n{proc.stdout or ''}"):
+                return {"verdicts": {}, "error": OSCAP_MISSING_MSG}
             return {
                 "verdicts": {},
                 "error": f"oscap exited {proc.returncode}: "

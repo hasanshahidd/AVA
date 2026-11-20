@@ -859,7 +859,7 @@ export default function AssetDetailPage() {
   // EASM/outside-only hosts are excluded: they DO carry rich outside-in probe
   // telemetry (DNS/TLS/HTTP/email + health breakdown), rendered by the design's
   // own A.external path — the surface card would hide all of it.
-  const isSurface = !outsideOnly && (asset?.scan_depth ?? (asset?.discovery_state === 'unmanaged' ? 'surface' : 'credentialed')) === 'surface';
+  const isSurface = !outsideOnly && !asset?.platform_properties?.agent && (asset?.scan_depth ?? (asset?.discovery_state === 'unmanaged' ? 'surface' : 'credentialed')) === 'surface';
   const _fp = (asset?.platform_properties?.fingerprint || {}) as Record<string, any>;
   const surfaceFacts = isSurface && asset ? {
     ip: asset.ip_address || null,

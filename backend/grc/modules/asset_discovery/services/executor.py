@@ -382,16 +382,28 @@ def _sweep_targets(
     rate_limit_per_min: Optional[int] = None,
     fingerprinter: FingerprintFn = noop_fingerprint,
     cancelled: Optional[Callable[[], bool]] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> List[Dict[str, Any]]:
     """Probe a list of hosts concurrently and return the reachable ones.
 
     When rate_limit_per_min is set the hosts are processed in per-minute batches
     of that size — never more than N hosts touched in any rolling minute. In a
     bank's network an unthrottled sweep is a career-limiting incident, so this
-    is a hard cap, not a hint. Unlimited (None/<=0) keeps the fast path."""
+    is a hard cap, not a hint. Unlimited (None/<=0) keeps the fast path.
+
+    on_progress(found, scanned) is called as each host completes so a running
+    sweep can report a LIVE count; it must be cheap and never raise."""
     findings: List[Dict[str, Any]] = []
     if not targets:
         return findings
+    scanned = [0]
+
+    def _tick() -> None:
+        if on_progress is not None:
+            try:
+                on_progress(len(findings), scanned[0])
+            except Exception:  # noqa: BLE001 — progress is best-effort, never sink a sweep
+                pass
 
     def _probe_batch(batch: List[str]) -> None:
         if cancelled is not None and cancelled():
@@ -400,8 +412,10 @@ def _sweep_targets(
             futs = {pool.submit(_sweep_host, ip, probe, timeout_s, fingerprinter, cancelled=cancelled): ip for ip in batch}
             for fut in as_completed(futs):
                 res = fut.result()
+                scanned[0] += 1
                 if res:
                     findings.append(res)
+                _tick()
 
     if not rate_limit_per_min or rate_limit_per_min <= 0:
         _probe_batch(targets)
@@ -458,6 +472,18 @@ def request_cancel(run_id: int) -> bool:
         ev.set()
         return True
     return False
+
+
+# In-process LIVE sweep progress, keyed by run_id — so the campaign card can show
+# "N hosts found · M/total scanned" WHILE the sweep runs, instead of a bare
+# "Scanning…" that sits at 0 for minutes. Same single-process assumption as the
+# cancel events above: the /discovery/runs reader and the sweep share the process.
+_LIVE_PROGRESS: "Dict[int, Dict[str, int]]" = {}
+
+
+def live_progress(run_id: int) -> "Optional[Dict[str, int]]":
+    """The current {found, scanned, total} for a running sweep, or None."""
+    return _LIVE_PROGRESS.get(run_id)
 
 
 def _flag_firewall_artifacts(
@@ -524,10 +550,22 @@ def _run_job(
             f"max {MAX_HOSTS} per job"
         )
 
+    # Publish a LIVE "found · scanned/total" that the campaign card polls while
+    # the sweep runs (so it shows real progress instead of a 0-stuck bar). The
+    # counters ACCUMULATE across a run's jobs; the /discovery/runs reader clears
+    # the entry once the run is no longer 'running'.
+    _lp = _LIVE_PROGRESS.setdefault(run.id, {"found": 0, "scanned": 0, "total": 0})
+    _base_found, _base_scanned = _lp["found"], _lp["scanned"]
+    _lp["total"] += len(targets)
+
+    def _on_progress(found: int, scanned: int) -> None:
+        _lp["found"] = _base_found + found
+        _lp["scanned"] = _base_scanned + scanned
+
     findings = _sweep_targets(
         targets, probe=probe, timeout_s=timeout_s, max_workers=max_workers,
         rate_limit_per_min=rate_limit_per_min, fingerprinter=fingerprinter,
-        cancelled=cancelled,
+        cancelled=cancelled, on_progress=_on_progress,
     )
     # A SIP/IPS/LB that SYN-proxies a port for the whole subnet ghosts every
     # address; discount range-wide artifact ports and relabel the echoes (kept,

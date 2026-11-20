@@ -645,6 +645,7 @@ def list_runs(
             DiscoveryObservation.run_id.in_(run_ids),
         ).group_by(DiscoveryObservation.run_id, DiscoveryObservation.resolution).all():
             by_state.setdefault(rid, {})[res] = cnt
+    from .services.executor import live_progress as _live_progress, _LIVE_PROGRESS as _LP
     out = []
     for r in rows:
         d = _run_dict(r)
@@ -654,6 +655,18 @@ def list_runs(
         d["matched_existing"] = st.get("merged", 0)
         d["needs_review"] = st.get("review", 0)
         d["dismissed"] = st.get("ignored", 0)
+        # LIVE sweep progress while running — "N found · M/total scanned" — so the
+        # campaign card moves instead of sitting at 0. Drop the stale in-process
+        # entry once the run is no longer running.
+        _status = getattr(r.status, "value", r.status)
+        if _status == "running":
+            lp = _live_progress(r.id)
+            if lp:
+                d["live_found"] = lp.get("found", 0)
+                d["live_scanned"] = lp.get("scanned", 0)
+                d["live_total"] = lp.get("total", 0)
+        else:
+            _LP.pop(r.id, None)
         out.append(d)
     return {"runs": out}
 

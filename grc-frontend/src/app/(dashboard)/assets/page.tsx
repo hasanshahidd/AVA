@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import apiClient from '@/lib/api';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { usePermissions } from '@/hooks/usePermissions';
 import { assetsApi } from '@/lib/api';
@@ -90,17 +90,24 @@ export default function AssetsPage() {
   const [expandedAsset, setExpandedAsset] = useState<number | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: assets, isLoading, error } = useQuery({
+  const { data: assets, isLoading, error, isFetching } = useQuery({
     queryKey: ['assets'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       // Load the WHOLE register, not the backend's default first page (limit=100).
       // The register rolls external subdomains up under their apex and shows a
       // "N subs" badge + a total; capped at 100 rows it under-counted both (e.g.
       // superior.edu.pk read ~90 subs instead of 234, total read "100"). A large
       // explicit limit returns every managed asset so the roll-up is accurate.
-      const response = await assetsApi.getAll({ limit: 100000 });
+      // Bounded 45s timeout (NOT the global 15-min default): while a pentest scan
+      // saturates the backend process this endpoint can stall for tens of seconds;
+      // a hard cap + react-query retry turns an indefinite spinner into a quick
+      // retry, and keepPreviousData keeps the last-known table on screen meanwhile.
+      const response = await apiClient.get('/assets', { params: { limit: 100000 }, timeout: 45000, signal });
       return response.data;
     },
+    placeholderData: keepPreviousData,
+    retry: 3,
+    retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 10000),
   });
 
   // Faceted filter counts for the toolbar (Critical (7), Production (4), …).
