@@ -910,15 +910,29 @@ def per_asset_coverage(
     if not asset:
         raise HTTPException(404, "Asset not found")
 
-    plugins = (
-        db.query(CompliancePlugin)
-        .filter(
-            (CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
-            CompliancePlugin.review_status.in_(["approved", "auto_approved"]),
-            CompliancePlugin.enabled.is_(True),
+    # Scope to the rules that actually apply to THIS asset's OS (strict matcher,
+    # automated runners only) — the same denominator the /compliance-overview
+    # card uses. Counting the whole multi-OS library here was the bug behind
+    # "1.1% of 19883 rules": 19475 Windows/RHEL/etc. rules an Ubuntu host can
+    # never run were dragging the pass rate and never_run count. Fall back to the
+    # full approved library only when the asset has no OS classification to match.
+    from .services.strict_matcher import applicable_plugins_for_asset
+    matched_benchmark: Optional[str] = None
+    plugins: list = []
+    if getattr(asset, "os_normalized", None):
+        plugins, matched_benchmark = applicable_plugins_for_asset(
+            db, tenant_id, asset.os_normalized,
         )
-        .all()
-    )
+    if not plugins:
+        plugins = (
+            db.query(CompliancePlugin)
+            .filter(
+                (CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
+                CompliancePlugin.review_status.in_(["approved", "auto_approved"]),
+                CompliancePlugin.enabled.is_(True),
+            )
+            .all()
+        )
 
     runs = (
         db.query(CompliancePluginRun)
@@ -943,7 +957,7 @@ def per_asset_coverage(
     # Previously we hard-coded {passed, failed, error, never_run} which
     # silently dropped stale 'running' rows (left over from a killed
     # scan) — totals didn't reconcile with rules.length.
-    counts = {"passed": 0, "failed": 0, "error": 0, "running": 0, "never_run": 0}
+    counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0, "running": 0, "never_run": 0}
     last_scan: Any = None
     for p in plugins:
         r = latest_by_plugin.get(p.id)
@@ -965,7 +979,11 @@ def per_asset_coverage(
         })
 
     total = len(plugins)
-    pass_rate = round(counts["passed"] / total * 100, 1) if total else 0.0
+    # Pass rate over the asset's applicable rules, with skipped/not-applicable
+    # dropped from the denominator — identical rule to the /compliance-overview
+    # card and inventory scoring (passed / (applicable - skipped)).
+    denom = max(total - counts["skipped"], 0)
+    pass_rate = round(counts["passed"] / denom * 100, 1) if denom else 0.0
 
     # Asset os classification (reuse the same helper)
     connections = (
@@ -998,10 +1016,12 @@ def per_asset_coverage(
             "passed": counts["passed"],
             "failed": counts["failed"],
             "error": counts["error"],
+            "skipped": counts["skipped"],
             "running": counts["running"],
             "never_run": counts["never_run"],
             "pass_rate": pass_rate,
             "last_scan_at": last_scan.isoformat() if last_scan else None,
+            "matched_benchmark": matched_benchmark,
         },
         "rules": rule_rows,
     }

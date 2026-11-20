@@ -45,10 +45,12 @@ type Coverage = {
     passed: number;
     failed: number;
     error: number;
+    skipped?: number;
     running?: number;
     never_run: number;
     pass_rate: number;
     last_scan_at?: string | null;
+    matched_benchmark?: string | null;
   };
   rules: RuleRow[];
 };
@@ -303,7 +305,7 @@ export default function ComplianceAssetDashboardPage() {
       </div>
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Pass Rate</div>
           <div className="mt-1 text-2xl font-semibold text-blue-700">
@@ -330,6 +332,13 @@ export default function ComplianceAssetDashboardPage() {
           <div className="mt-1 text-2xl font-semibold text-gray-700">
             {totals.error}
           </div>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+          <div className="text-xs uppercase tracking-wide text-gray-500">Skipped</div>
+          <div className="mt-1 text-2xl font-semibold text-gray-500">
+            {totals.skipped ?? 0}
+          </div>
+          <div className="text-xs text-gray-500 mt-0.5">not applicable</div>
         </div>
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Last Scan</div>
