@@ -30,6 +30,8 @@ const btn: React.CSSProperties = { border: `1px solid #E4E8EC`, background: '#ff
 const btnGreen: React.CSSProperties = { ...btn, background: AC, borderColor: AC, color: '#fff', fontWeight: 600 };
 
 type Filter = 'all' | 'inventory' | 'adhoc';
+// backend _finding_category() names for the repo lane (service.py _CATEGORY_BY_TOOL)
+const REPO_CATS = ['Code (SAST)', 'Secret', 'Dependency CVE', 'IaC / Config', 'CI/CD'];
 const TERMINAL = new Set(['done', 'failed', 'complete', 'completed', 'error', 'none', 'cancelled', 'canceled']);
 const FAILED = new Set(['failed', 'error']);
 const CANCELLED = new Set(['cancelled', 'canceled']);
@@ -203,6 +205,12 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
     (catFilter === 'all' || v.category === catFilter));
   const routing = plan?.routing ?? {}; const creds = plan?.credentials ?? {}; const summary = plan?.summary ?? {};
   const selMeta = sidebarAssets.find((a) => a.id === selected);
+  // a filter picked on one asset must not silently empty another asset's list
+  useEffect(() => { setSevFilter('all'); setCatFilter('all'); }, [selected]);
+  // Repos (inventory repo, ad-hoc git URL or uploaded folder) always show all five category boxes, zeros
+  // included, so "0 secrets" is visible; other lanes show the categories their findings actually have.
+  const isRepo = /repo/i.test(`${routing.lane || ''} ${plan?.asset?.asset_type || ''}`) || planCats.some((c) => REPO_CATS.includes(c));
+  const catBoxes = isRepo ? [...REPO_CATS, ...planCats.filter((c) => !REPO_CATS.includes(c))] : planCats;
 
   const header = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -353,23 +361,27 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                       );
                     })}
                   </div>
-                  {planCats.length > 1 && (
-                    <>
-                      <span style={{ width: 1, alignSelf: 'stretch', background: BORDER, margin: '0 2px' }} />
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {['all', ...planCats].map((cName) => {
-                          const n = cName === 'all' ? planVulns.length : planVulns.filter((v) => v.category === cName).length;
-                          const on = catFilter === cName;
-                          return (
-                            <button key={cName} type="button" onClick={() => setCatFilter(cName)}
-                              style={{ border: `1px solid ${on ? AC : '#E4E8EC'}`, background: on ? ACSOFT : '#fff', color: on ? AC : SEC, borderRadius: 999, padding: '4px 11px', fontSize: 11.5, fontWeight: on ? 700 : 500, cursor: 'pointer', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-                              {cName === 'all' ? 'All categories' : cName}<span style={{ fontVariantNumeric: 'tabular-nums', color: on ? AC : MUTED, fontWeight: 600 }}>{n}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
+                </div>
+              )}
+              {/* category boxes — how many findings fall in each category (SAST / Secret / Dependency CVE / IaC /
+                  CI/CD for repos); click a box to filter the list, click it again (or "All") to clear. */}
+              {!scanning && planVulns.length > 0 && (isRepo || catBoxes.length > 1) && (
+                <div style={{ display: 'grid', gridTemplateColumns: `repeat(${catBoxes.length + 1}, minmax(0, 1fr))`, gap: 8, padding: '10px 16px', borderBottom: `1px solid ${BORDER}` }}>
+                  {['all', ...catBoxes].map((cName) => {
+                    const inCat = cName === 'all' ? planVulns : planVulns.filter((v) => v.category === cName);
+                    const n = inCat.length;
+                    const ch = inCat.filter((v) => ['critical', 'high'].includes((v.severity || '').toLowerCase())).length;
+                    const on = catFilter === cName;
+                    return (
+                      <button key={cName} type="button" disabled={n === 0} aria-pressed={on}
+                        onClick={() => setCatFilter(on && cName !== 'all' ? 'all' : cName)}
+                        style={{ textAlign: 'left', border: `1px solid ${on ? AC : BORDER}`, background: on ? ACSOFT : '#fff', borderRadius: 10, padding: '8px 10px', cursor: n === 0 ? 'default' : 'pointer', opacity: n === 0 ? 0.5 : 1, minWidth: 0, fontFamily: 'inherit' }}>
+                        <div style={{ fontSize: 10.5, fontWeight: 600, color: on ? AC : MUTED, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{cName === 'all' ? 'All categories' : cName}</div>
+                        <div style={{ fontSize: 18, fontWeight: 700, color: on ? ACS : INK, fontVariantNumeric: 'tabular-nums', lineHeight: 1.3 }}>{n}</div>
+                        <div style={{ fontSize: 10, color: ch ? SEVC.high.c : FAINT }}>{ch ? `${ch} critical/high` : 'no critical/high'}</div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               {/* While a scan runs, DON'T show the asset's earlier findings — they're from a previous scan
