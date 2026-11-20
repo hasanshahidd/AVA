@@ -543,7 +543,9 @@ def _credentials_dict(profile: CredentialProfile, ip: str, transport: str) -> Di
         "ssh_password": secret if profile.secret_kind == "password" else None,
         "ssh_private_key": secret if profile.secret_kind == "ssh_key" else None,
         "ssh_port": profile.port or 22,
-        "ssh_accept_unknown_hosts": "1" if profile.ssh_accept_unknown_hosts else "0",
+        # Trust-on-first-use, like typed connects and CIS oscap-ssh: no UI ever sets the
+        # profile flag, so every first SSH connect died with "not found in known_hosts".
+        "ssh_accept_unknown_hosts": "1",
     }
 
 
