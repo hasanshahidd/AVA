@@ -74,6 +74,64 @@ def _os(a: ITAsset) -> str:
     return s[:1].upper() + s[1:]  # "linux" -> "Linux"
 
 
+_SIZE_RX = re.compile(r"([\d.]+)\s*([KMGT])i?B?", re.I)
+_SIZE_TO_GB = {"K": 1 / 1024 / 1024, "M": 1 / 1024, "G": 1, "T": 1024}
+
+
+def _gb(v: Any) -> Optional[float]:
+    """8, '8 GB', '100G', '1.8T' -> GB; None when unreadable."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    m = _SIZE_RX.search(str(v or ""))
+    return float(m.group(1)) * _SIZE_TO_GB[m.group(2).upper()] if m else None
+
+
+def _num(v: Any) -> Optional[int]:
+    try:
+        return int(float(str(v)))
+    except (TypeError, ValueError):
+        return None
+
+
+def hardware_facts(a: ITAsset) -> Dict[str, Any]:
+    """Hardware / identity facts from the asset's own columns, else from what the agent or
+    credentialed deep scan collected (platform_properties), in the shapes both Windows
+    (numbers) and Linux (strings like '8 GB', '100G') collectors write. Shared by the SBP
+    return and the Assets report so the two never disagree. Missing -> None."""
+    cpu, mem, sto, osd, ident, net = (_pp_data(a, s) for s in ("cpu", "memory", "storage", "os", "identity", "network"))
+    cores = None
+    if isinstance(cpu, dict):
+        cores = _num(cpu.get("logical_processors") or cpu.get("cpus") or cpu.get("physical_cores"))
+    ram = None
+    if isinstance(mem, dict):
+        ram = _gb(mem.get("total_gb")) or (_gb(mem["total_mb"]) / 1024 if _gb(mem.get("total_mb")) else None)
+    elif isinstance(mem, list):  # one entry per DIMM
+        ram = sum(_gb(d.get("size") or d.get("capacity_gb")) or 0 for d in mem if isinstance(d, dict)) or None
+    disk = None
+    if isinstance(sto, dict):
+        disk = sum(_gb(d.get("size_gb") if d.get("size_gb") is not None else d.get("size")) or 0
+                   for d in (sto.get("physical_disks") or []) if isinstance(d, dict)) or None
+    ifaces = net.get("interfaces") if isinstance(net, dict) else net
+    ip = str(getattr(a, "ip_address", "") or "")
+    mac = next((str(i.get("mac")) for i in (ifaces or []) if isinstance(i, dict) and i.get("mac")
+                and any(str(x).split("/")[0] == ip for x in (i.get("ipv4") or []))), None)
+    ident = ident if isinstance(ident, dict) else {}
+    osd = osd if isinstance(osd, dict) else {}
+    pick = lambda col, alt: getattr(a, col, None) or alt  # the asset's own value wins
+    return {
+        "cpu_cores": pick("cpu_cores", cores),
+        "memory_gb": pick("memory_gb", round(ram) if ram else None),
+        "storage_gb": pick("storage_gb", round(disk) if disk else None),
+        "os_edition": pick("os_edition", osd.get("edition")),
+        "primary_mac": pick("primary_mac", mac),
+        "serial_number": pick("serial_number", ident.get("serial") or ident.get("bios_serial")),
+        "manufacturer": pick("manufacturer", ident.get("manufacturer")),
+        "model": pick("model", ident.get("model")),
+        "host_name": pick("host_name", ident.get("hostname")),
+        "fqdn": pick("fqdn", ident.get("fqdn")),
+    }
+
+
 def _surface(a: ITAsset) -> Dict[str, Any]:
     """The credential-free network read (open ports, service banners, TLS certs)."""
     pp = getattr(a, "platform_properties", None) or {}
@@ -637,13 +695,8 @@ def _server_desc(a: ITAsset) -> str:
     mk = " ".join(x for x in (mf, model) if x)
     if mk:
         parts.append(mk)
-    cpu, mem, sto = (_pp_data(a, s) for s in ("cpu", "memory", "storage"))
-    cores = getattr(a, "cpu_cores", None) or (cpu.get("logical_processors") or cpu.get("physical_cores")
-                                              if isinstance(cpu, dict) else None)
-    ram = getattr(a, "memory_gb", None) or (mem.get("total_gb") if isinstance(mem, dict) else None)
-    disk = getattr(a, "storage_gb", None) or (
-        sum(d.get("size_gb") or 0 for d in (sto.get("physical_disks") or []) if isinstance(d, dict))
-        if isinstance(sto, dict) else None)
+    hwf = hardware_facts(a)
+    cores, ram, disk = hwf["cpu_cores"], hwf["memory_gb"], hwf["storage_gb"]
     hw = []
     if cores:
         hw.append(f"{cores} vCPU")

@@ -111,6 +111,23 @@ class DatasetSpec:
 
 
 # Registry — key MUST match the frontend dataset key so the grid can address it.
+_ASSET_HW_KEYS = ("cpu_cores", "memory_gb", "storage_gb", "os_edition", "primary_mac",
+                  "serial_number", "manufacturer", "model", "host_name", "fqdn")
+
+
+def _asset_hw(o: Any) -> Dict[str, Any]:
+    """Per-row cache of sbp_inventory.hardware_facts (one parse per asset, not per column)."""
+    hit = getattr(o, "_report_hw", None)
+    if hit is None:
+        from ..modules.sbp_inventory.service import hardware_facts  # lazy: no load-time coupling
+        hit = hardware_facts(o)
+        try:
+            o._report_hw = hit
+        except AttributeError:
+            pass
+    return hit
+
+
 SERVER_DATASETS: Dict[str, DatasetSpec] = {
     "vulnerabilities": DatasetSpec(
         Vulnerability,
@@ -173,7 +190,10 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
     "assets": DatasetSpec(
         ITAsset,
         permissions=["assets:asset_inventory:*"],
-        computed={"scan_mode": lambda o: _asset_scan_mode(o)},
+        computed={"scan_mode": lambda o: _asset_scan_mode(o),
+                  # empty hardware / identity columns fall back to what the agent or
+                  # deep scan collected (the asset's own value always wins)
+                  **{k: (lambda o, k=k: _asset_hw(o).get(k)) for k in _ASSET_HW_KEYS}},
         # Full ITAM-parity projection — identity, ownership, CIA/criticality,
         # exposure & business-impact (the live risk-posture inputs), lifecycle,
         # OS, hardware, procurement and discovery provenance. JSON blobs

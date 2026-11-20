@@ -36,7 +36,6 @@ const FREQUENCIES: { value: ScheduleFrequency; label: string }[] = [
 
 const FORMATS: { value: MailFormat; label: string }[] = [
   { value: 'xlsx', label: 'Excel' },
-  { value: 'csv', label: 'CSV' },
   { value: 'pdf', label: 'PDF' },
 ];
 
@@ -106,7 +105,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       setFrequency(s.frequency);
       setStartLocal(toLocalInput(new Date(s.next_run ?? s.start_at)));
       setStartTouched(false);
-      setFormat(s.format);
+      setFormat(s.format === 'csv' ? 'xlsx' : s.format);
       setRecipientsText(s.recipients.join(', '));
       setMessage(s.message ?? '');
       setActive(s.active);
@@ -118,7 +117,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       setFrequency('weekly');
       setStartLocal(defaultFirstSend());
       setStartTouched(true);
-      setFormat(src?.kind === 'inline' && src.snapshot.format !== 'html' ? src.snapshot.format : 'xlsx');
+      setFormat(src?.kind === 'inline' && src.snapshot.format === 'pdf' ? 'pdf' : 'xlsx');
       setRecipientsText('');
       setMessage('');
       setActive(true);

@@ -69,6 +69,9 @@ const STANDARD: StandardReport[] = [
   },
 ];
 
+// Download label for a saved definition's format; CSV ones download as Excel.
+const dlLabel = (f?: string) => (f === 'pdf' ? 'PDF' : f === 'html' ? 'HTML' : 'Excel');
+
 export default function SavedReportsPanel({
   onLoad,
   onSchedule,
@@ -116,7 +119,7 @@ export default function SavedReportsPanel({
   const rowKey = (r: SavedReport) => `${r.slug}:${r.is_mine ? 'm' : 's'}`;
 
   const download = async (r: SavedReport) => {
-    const fmt = r.spec.format ?? 'xlsx';
+    const fmt = r.spec.format && r.spec.format !== 'csv' ? r.spec.format : 'xlsx'; // no CSV downloads
     setBusy(rowKey(r));
     try {
       const res = await reportingApi.exportReport({
@@ -244,10 +247,10 @@ export default function SavedReportsPanel({
                       onClick={() => download(r)}
                       disabled={!runnable || rb}
                       className={btnRow}
-                      title={`Download as ${(r.spec.format ?? 'xlsx').toUpperCase()}`}
+                      title={`Download as ${dlLabel(r.spec.format)}`}
                     >
                       {rb ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}{' '}
-                      {(r.spec.format ?? 'xlsx').toUpperCase()}
+                      {dlLabel(r.spec.format)}
                     </button>
                     <button onClick={() => onSchedule(r)} disabled={!runnable} className={btnRow} title="Email this report on a schedule">
                       <CalendarClock size={13} /> Schedule
@@ -312,12 +315,12 @@ export default function SavedReportsPanel({
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 lg:justify-end">
-                  {(['csv', 'xlsx'] as const).map((fmt) => {
+                  {(['xlsx'] as const).map((fmt) => {
                     const k = `${s.key}:${fmt}`;
                     return (
                       <button key={fmt} onClick={() => downloadStandard(s, fmt)} disabled={busy === k} className={btnRow}>
                         {busy === k ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}{' '}
-                        {fmt === 'csv' ? 'CSV' : 'Excel'}
+                        Excel
                       </button>
                     );
                   })}

@@ -39,6 +39,17 @@ const DATASET_LABELS: Record<string, string> = {
 };
 const AVA_DATASETS = new Set(Object.keys(DATASET_LABELS));
 
+// Download formats: only formatted files (owner, Nov 20: no CSV; a .csv can't carry
+// bold / colours / column widths). An older saved CSV definition downloads as Excel.
+const FORMATS = ['xlsx', 'pdf', 'html'] as const;
+type BuilderFormat = (typeof FORMATS)[number];
+const FORMAT_LABEL: Record<BuilderFormat, string> = { xlsx: 'Excel', pdf: 'PDF', html: 'HTML' };
+const FORMAT_HINT: Record<BuilderFormat, string> = {
+  xlsx: 'Spreadsheet: bold blue header, borders, sized columns, filters',
+  pdf: 'Printable report',
+  html: 'Report that opens in any browser',
+};
+
 // Report Builder asset categories, named by how Ava sees the asset.
 const ASSET_CATEGORIES: { value: string; label: string }[] = [
   { value: 'credential', label: 'Credentialed: agent or login' },
@@ -123,7 +134,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   const [selectedCols, setSelectedCols] = useState<string[]>([]);
   const [filters, setFilters] = useState<DraftFilter[]>([]);
   const [logic, setLogic] = useState<'AND' | 'OR'>('AND');
-  const [format, setFormat] = useState<'csv' | 'xlsx' | 'pdf' | 'html'>('xlsx');
+  const [format, setFormat] = useState<BuilderFormat>('xlsx');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewRequest | null>(null);
@@ -183,7 +194,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
         .map((f, i) => ({ id: Date.now() + i, col: f.col, op: f.op, value: f.value == null ? '' : String(f.value) })),
     );
     setLogic(s.logic === 'OR' ? 'OR' : 'AND');
-    setFormat(s.format);
+    setFormat(s.format === 'csv' ? 'xlsx' : s.format);
     setAssetIds((s.assetIds ?? []).map(String));
     if (s.assetCategories?.length) setAssetCategories(s.assetCategories);
     setErr(null);
@@ -375,15 +386,16 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
               role="group"
               aria-label="Download format"
             >
-              {(['csv', 'xlsx', 'pdf', 'html'] as const).map((fmt) => (
+              {FORMATS.map((fmt) => (
                 <button
                   key={fmt}
                   onClick={() => setFormat(fmt)}
                   aria-pressed={format === fmt}
+                  title={FORMAT_HINT[fmt]}
                   className="px-2.5 py-1.5 text-[12.5px] font-medium"
                   style={format === fmt ? { background: ACCENT, color: 'var(--color-on-base)' } : { color: 'var(--color-muted)' }}
                 >
-                  {fmt.toUpperCase()}
+                  {FORMAT_LABEL[fmt]}
                 </button>
               ))}
             </div>
@@ -401,7 +413,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
               style={{ background: ACCENT }}
             >
               {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-              Download {format.toUpperCase()}
+              Download {FORMAT_LABEL[format]}
             </button>
             {footerExtras}
           </div>

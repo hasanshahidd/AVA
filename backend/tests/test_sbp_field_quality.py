@@ -126,3 +126,23 @@ def test_distro_eol_reads_the_release_cycle(monkeypatch):
     assert V.distro_eol("Ubuntu 24.04.5 LTS") == "2029-05-31"
     assert V.distro_eol("Ubuntu 99.04 LTS") == ""
     assert V.distro_eol("Microsoft Windows 11 Pro") == ""
+
+
+def test_hardware_facts_read_windows_and_linux_collector_shapes():
+    win = A(ip_address="192.168.1.11", platform_properties={
+        "cpu": {"data": {"logical_processors": 8}}, "memory": {"data": {"total_gb": 32}},
+        "storage": {"data": {"physical_disks": [{"size_gb": 238}]}},
+        "os": {"data": {"edition": "Microsoft Windows 11 Pro"}},
+        "identity": {"data": {"serial": "5CG10780M0", "hostname": "DESKTOP-X"}},
+        "network": {"data": [{"mac": "AA:BB", "ipv4": ["192.168.1.11"]}, {"mac": "CC:DD", "ipv4": []}]}})
+    hw = S.hardware_facts(win)
+    assert (hw["cpu_cores"], hw["memory_gb"], hw["storage_gb"]) == (8, 32, 238)
+    assert hw["primary_mac"] == "AA:BB" and hw["serial_number"] == "5CG10780M0" and hw["host_name"] == "DESKTOP-X"
+    lin = A(ip_address="68.183.198.54", platform_properties={
+        "cpu": {"data": {"cpus": "4"}}, "memory": {"data": [{"size": "8 GB"}, {"size": "8 GB"}]},
+        "storage": {"data": {"physical_disks": [{"size": "100G"}, {"size": "240G"}, {"size": "488K"}]}},
+        "network": {"data": {"interfaces": [{"mac": "5e:3b", "ipv4": ["68.183.198.54/20"]}]}}})
+    hw = S.hardware_facts(lin)
+    assert (hw["cpu_cores"], hw["memory_gb"], hw["storage_gb"], hw["primary_mac"]) == (4, 16, 340, "5e:3b")
+    own = A(cpu_cores=2, platform_properties={"cpu": {"data": {"cpus": "4"}}})
+    assert S.hardware_facts(own)["cpu_cores"] == 2          # a value someone entered wins

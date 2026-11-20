@@ -11,11 +11,13 @@ from __future__ import annotations
 from typing import Any, List, Optional, Sequence, Tuple
 
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 BRAND = "005B96"      # the app shell's --color-base
 BAND = "EEF3F8"       # every other data row
+GRID = "BFC9D6"       # thin cell borders, so the sheet reads as a table
+HEAD_EDGE = "003F6B"  # darker line under / between header cells
 MIN_WIDTH, MAX_WIDTH = 10, 50
 SIZE_SAMPLE = 500     # rows scanned to size a column
 FREEZE_FIRST_COL_FROM = 7  # wide sheets also keep the identity column in view
@@ -51,12 +53,14 @@ def style_table_sheet(ws, headers: Sequence[Any], rows: Sequence[Sequence[Any]])
     ncols = len(headers)
     if not ncols:
         return
-    head_font = Font(bold=True, color="FFFFFF")
+    head_font = Font(bold=True, color="FFFFFF", size=11)
     head_fill = PatternFill("solid", fgColor=BRAND)
-    head_align = Alignment(wrap_text=True, vertical="center")
+    head_align = Alignment(wrap_text=True, vertical="center", horizontal="center")
+    edge = Side(style="thin", color=HEAD_EDGE)
+    head_border = Border(left=edge, right=edge, top=edge, bottom=Side(style="medium", color=HEAD_EDGE))
     for c in range(1, ncols + 1):
         cell = ws.cell(row=1, column=c)
-        cell.font, cell.fill, cell.alignment = head_font, head_fill, head_align
+        cell.font, cell.fill, cell.alignment, cell.border = head_font, head_fill, head_align, head_border
 
     widths = _column_widths(headers, rows)
     for i, w in enumerate(widths, start=1):
@@ -75,9 +79,11 @@ def style_table_sheet(ws, headers: Sequence[Any], rows: Sequence[Sequence[Any]])
         FormulaRule(formula=["MOD(ROW(),2)=0"], fill=PatternFill("solid", bgColor=BAND)),
     )
     body_align = Alignment(vertical="top", wrap_text=True)
+    line = Side(style="thin", color=GRID)
+    body_border = Border(left=line, right=line, top=line, bottom=line)
     for row in ws.iter_rows(min_row=2, max_row=last_row, max_col=ncols):
         for cell in row:
-            cell.alignment = body_align
+            cell.alignment, cell.border = body_align, body_border
 
 
 def add_info_sheet(wb, title: str, details: List[Tuple[str, Any]]) -> None:

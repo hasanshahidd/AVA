@@ -556,7 +556,7 @@ export default function ReportPreview({
           {view === 'records' && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} />}
           {view === 'records' && data.total > data.rows.length && (
             <p className="text-[11px] text-[var(--color-muted)]">
-              Showing the first {data.rows.length.toLocaleString('en-US')} of {data.total.toLocaleString('en-US')} rows — export CSV / XLSX for the full set.
+              Showing the first {data.rows.length.toLocaleString('en-US')} of {data.total.toLocaleString('en-US')} rows — download Excel for the full set.
             </p>
           )}
         </div>

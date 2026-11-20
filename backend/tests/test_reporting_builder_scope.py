@@ -188,3 +188,11 @@ def test_timeline_counts_rows_per_month_with_the_report_scope(db):
     assert res["column"] == "created_at"
     assert [p["count"] for p in res["points"]] == [0, 0, 1]   # oldest first, picker honoured
     assert res["points"][-1]["month"] == now.strftime("%Y-%m")
+
+
+def test_xlsx_cells_have_borders_and_centred_bold_header(db):
+    import openpyxl
+    r = rr.export_dataset(rr.ExportBody(dataset="assets", format="xlsx"), db=db, user=USER)
+    ws = openpyxl.load_workbook(io.BytesIO(r.body)).worksheets[0]
+    assert ws["A1"].font.bold and ws["A1"].alignment.horizontal == "center"
+    assert ws["A1"].border.bottom.style == "medium" and ws["B2"].border.left.style == "thin"
