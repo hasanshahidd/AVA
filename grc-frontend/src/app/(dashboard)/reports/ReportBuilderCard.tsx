@@ -13,6 +13,8 @@ import { assetsApi, reportingApi, type ReportDatasetMeta, type ReportFilter, typ
 import type { ITAsset } from '@/types';
 import type { BuilderLoadRequest, BuilderSnapshot } from '@/lib/reportingExtrasApi';
 import ReportPreview, { type PreviewRequest } from './ReportPreview';
+import { labelize } from './shared';
+import DatasetPicker from './DatasetPicker';
 
 const ACCENT = 'var(--color-base)';
 
@@ -37,7 +39,6 @@ const DATASET_LABELS: Record<string, string> = {
 };
 const AVA_DATASETS = new Set(Object.keys(DATASET_LABELS));
 
-const labelize = (k: string) => k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
 // Operators offered per filter UI-type — a safe subset of what the backend
 // (_build_condition) accepts for each column kind.
@@ -323,22 +324,16 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
         ) : (
           <div className="mt-4 space-y-4">
             {/* Dataset */}
-            <label className="block">
+            <div>
               <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
                 Dataset
               </span>
-              <select
+              <DatasetPicker
                 value={dataset}
-                onChange={(e) => setDataset(e.target.value)}
-                className={`${selectCls} w-full`}
-              >
-                {datasets.map((d) => (
-                  <option key={d.key} value={d.key}>
-                    {DATASET_LABELS[d.key] ?? labelize(d.key)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={setDataset}
+                options={datasets.map((d) => ({ value: d.key, label: DATASET_LABELS[d.key] ?? labelize(d.key) }))}
+              />
+            </div>
 
             {/* Columns */}
             <div>

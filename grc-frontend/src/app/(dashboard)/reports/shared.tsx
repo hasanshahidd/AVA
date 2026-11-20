@@ -8,7 +8,19 @@ import type { LucideIcon } from 'lucide-react';
 
 export const ACCENT = 'var(--color-base)';
 
-export const labelize = (k: string) => k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+// Short forms read as capitals ("cve_id" -> "CVE ID"); same list as the backend's file headers.
+const ACRONYMS = new Set([
+  'id', 'ip', 'os', 'cve', 'cvss', 'cwe', 'kev', 'epss', 'cpe', 'url', 'mac', 'eol',
+  'pci', 'cde', 'cis', 'db', 'dns', 'ssl', 'tls', 'sla', 'fqdn', 'api', 'edr', 'xdr',
+  'dlp', 'siem', 'bmc', 'kb', 'easm', 'ctem', 'hd', 'it', 'uat', 'dr',
+]);
+
+export const labelize = (k: string) =>
+  k
+    .split('_')
+    .filter(Boolean)
+    .map((w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
 
 export const inputCls =
   'w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-base)] focus:outline-none';

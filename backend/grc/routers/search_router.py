@@ -21,7 +21,7 @@ import io
 import logging
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse, Response
@@ -712,7 +712,9 @@ def vendor_risk(
 def _csv_response(filename: str, headers: List[str], rows: List[List[Any]]) -> Response:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(headers)
+    # A CSV holds no formatting; at least keep every header on one line (the SBP
+    # template's headers carry line breaks that split the header row apart).
+    writer.writerow([" ".join(str(h).split()) for h in headers])
     for r in rows:
         writer.writerow(r)
     # Full in-memory Response, NOT StreamingResponse: the audit BaseHTTPMiddleware
@@ -728,17 +730,25 @@ def _csv_response(filename: str, headers: List[str], rows: List[List[Any]]) -> R
     )
 
 
-def _xlsx_response(filename: str, headers: List[str], rows: List[List[Any]]) -> Response:
+def _xlsx_response(filename: str, headers: List[str], rows: List[List[Any]],
+                   title: Optional[str] = None,
+                   info: Optional[List[Tuple[str, Any]]] = None) -> Response:
     try:
         from openpyxl import Workbook
+        from ..services.xlsx_report_style import add_info_sheet, safe_sheet_title, style_table_sheet
     except Exception:
         # openpyxl is in requirements, but degrade to CSV if somehow missing.
         return _csv_response(filename.replace(".xlsx", ".csv"), headers, rows)
     wb = Workbook()
     ws = wb.active
+    ws.title = safe_sheet_title(title)
     ws.append(headers)
-    for r in rows:
-        ws.append([_xlsx_safe(c) for c in r])
+    safe_rows = [[_xlsx_safe(c) for c in r] for r in rows]
+    for r in safe_rows:
+        ws.append(r)
+    style_table_sheet(ws, headers, safe_rows)
+    if info:
+        add_info_sheet(wb, title or "Report", info)
     buf = io.BytesIO()
     wb.save(buf)
     # Non-streamed Response (see _csv_response): streaming + the audit middleware
@@ -773,11 +783,13 @@ def _xlsx_safe(value: Any) -> Any:
 
 def _report_export(
     filename_stem: str, headers: List[str], rows: List[List[Any]],
-    fmt: Optional[str],
+    fmt: Optional[str], title: Optional[str] = None,
+    info: Optional[List[Tuple[str, Any]]] = None,
 ) -> Response:
     fmt = (fmt or "csv").lower()
     if fmt == "xlsx":
-        return _xlsx_response(f"{filename_stem}.xlsx", headers, rows)
+        return _xlsx_response(f"{filename_stem}.xlsx", headers, rows,
+                              title=title or filename_stem.replace("_", " ").title(), info=info)
     return _csv_response(f"{filename_stem}.csv", headers, rows)
 
 

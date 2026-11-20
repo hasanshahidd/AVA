@@ -65,7 +65,7 @@ def test_sbp_export_has_bank_headers_and_respects_asset_picker(db):
     ids = _ids(db)
     body = rr.ExportBody(dataset="sbp_inventory", format="csv", asset_ids=[ids["bravo"]])
     rows = _csv(rr.export_dataset(body, db=db, user=USER))
-    assert rows[0] == [h.replace("\r\n", "\n") for h in R.EXPORT_HEADERS]
+    assert rows[0] == [" ".join(h.split()) for h in R.EXPORT_HEADERS]  # CSV: one line per header
     assert len(rows) == 2                       # header + the one picked asset
     assert rows[1][0] == "bravo"                # A = Asset/ Application Name
     assert rows[1][4] == "10.0.0.5"             # E = IP Address
@@ -115,6 +115,30 @@ def test_asset_key_columns_per_dataset():
     assert rr._asset_key_col(CompliancePluginRun) is CompliancePluginRun.asset_id
     assert rr._asset_key_col(PentestExploitResult) is PentestExploitResult.asset_id
     assert rr._asset_key_col(CtemScope) is None   # not asset-based: picker hidden, ids ignored
+
+
+def test_xlsx_is_styled_and_keeps_bank_headers_verbatim(db):
+    import openpyxl
+    ids = _ids(db)
+    body = rr.ExportBody(dataset="sbp_inventory", format="xlsx", asset_ids=[ids["alpha"]])
+    wb = openpyxl.load_workbook(io.BytesIO(rr.export_dataset(body, db=db, user=USER).body))
+    ws = wb.worksheets[0]
+    assert [c.value for c in ws[1]] == R.EXPORT_HEADERS          # bank ingestion: row 1 exact
+    assert ws["A1"].font.bold and ws["A1"].fill.fgColor.rgb.endswith("005B96")
+    assert ws.freeze_panes == "B2" and ws.auto_filter.ref == "A1:AZ2"
+    assert ws.column_dimensions["A"].width >= 10
+    info = wb["Report info"]
+    assert info["A1"].value == "SBP Offsite IT-Asset Inventory"
+    assert any(r[1].value and "alpha" in str(r[1].value) for r in info.iter_rows(min_row=3))
+
+
+def test_pdf_and_html_carry_title_and_scope(db):
+    ids = _ids(db)
+    html = rr.export_dataset(rr.ExportBody(dataset="assets", format="html", asset_ids=[ids["bravo"]]),
+                             db=db, user=USER).body.decode()
+    assert "<h1>Assets</h1>" in html and "Assets (1): bravo" in html and "#005B96" in html
+    pdf = rr.export_dataset(rr.ExportBody(dataset="assets", format="pdf"), db=db, user=USER)
+    assert pdf.status_code == 200 and pdf.body[:4] == b"%PDF"
 
 
 def test_sbp_pdf_with_52_columns_and_long_cells_renders(db):

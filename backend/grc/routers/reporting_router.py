@@ -27,6 +27,7 @@ frontend dataset).
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -931,9 +932,34 @@ def _report_columns(spec: DatasetSpec) -> List[str]:
     return [spec.user_fields.get(f, f) for f in spec.fields]
 
 
+# Short forms that read as capitals in a header ("cve_id" -> "CVE ID", not "Cve Id").
+_ACRONYMS = frozenset({
+    "id", "ip", "os", "cve", "cvss", "cwe", "kev", "epss", "cpe", "url", "mac", "eol",
+    "pci", "cde", "cis", "db", "dns", "ssl", "tls", "sla", "fqdn", "api", "edr", "xdr",
+    "dlp", "siem", "bmc", "kb", "easm", "ctem", "hd", "it", "uat", "dr",
+})
+
+
 def _col_label(key: str) -> str:
     """snake_case column key -> human header (matches /aggregate's labelling)."""
-    return key.replace("_", " ").title()
+    return " ".join(w.upper() if w in _ACRONYMS else w.capitalize() for w in key.split("_") if w)
+
+
+_ISO_DT = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")
+
+
+def _cell_text(v: Any) -> Any:
+    """A file cell as a person reads it: Yes/No, not True/False; '2026-09-24 22:39',
+    not '2026-09-24T22:39:57.027399' (a midnight timestamp shows as the date)."""
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    if isinstance(v, datetime):
+        v = v.isoformat()
+    if isinstance(v, str):
+        m = _ISO_DT.match(v)
+        if m:
+            return m.group(1) if m.group(2) == "00:00" and not (m.group(3) or "").strip(":0.") else f"{m.group(1)} {m.group(2)}"
+    return v
 
 
 def _apply_sort(q, model: Any, spec: DatasetSpec, sorts: List[SortSpec]):
@@ -1247,9 +1273,10 @@ class ExportBody(QueryBody):
 
 
 def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[str],
-                  headers: List[str], rows: List[List[Any]]):
-    """Clean, unbranded PDF: a text header (title + dataset + generated + tenant),
-    then the selected columns/rows as a paginated table (landscape when wide)."""
+                  headers: List[str], rows: List[List[Any]], scope: str = ""):
+    """Clean, unbranded PDF: the dataset as title, a meta line (generated, tenant,
+    rows, scope), then the selected columns as a paginated table (landscape when
+    wide), columns sized to their content, page numbers in the footer."""
     try:
         from reportlab.lib.pagesizes import letter, landscape
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -1272,14 +1299,13 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
                             topMargin=margin, bottomMargin=margin, title=dataset_label)
     styles = getSampleStyleSheet()
     DARK = colors.HexColor("#0f172a")
+    BRAND = colors.HexColor("#005B96")  # the app shell's --color-base
     MUTED = colors.HexColor("#64748b")
     BORDER = colors.HexColor("#e2e8f0")
     ROW_ALT = colors.HexColor("#f8fafc")
 
     title_style = ParagraphStyle("RBTitle", parent=styles["Title"], fontSize=18, leading=22,
-                                 textColor=DARK, alignment=0, spaceAfter=2)
-    sub_style = ParagraphStyle("RBSub", parent=styles["Heading2"], fontSize=12, leading=15,
-                               textColor=DARK, fontName="Helvetica", spaceAfter=2)
+                                 textColor=BRAND, alignment=0, spaceAfter=4)
     meta_style = ParagraphStyle("RBMeta", parent=styles["BodyText"], fontSize=9,
                                 textColor=MUTED, spaceAfter=12)
     cell_style = ParagraphStyle("RBCell", parent=styles["BodyText"], fontSize=7, leading=9, textColor=DARK)
@@ -1287,22 +1313,47 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
 
     MAX_PDF_ROWS = 2000
     MAX_PDF_CELL = 600
+    HEAD_CHAR_PT = 4.6  # ~width of one 7pt bold Helvetica character
     PDF_BAND_COLS = 10
     shown = rows[:MAX_PDF_ROWS]
 
     def esc(v: Any) -> str:
         return _html.escape("" if v is None else str(v))
 
-    story: List[Any] = [
-        Paragraph("Custom Report", title_style),
-        Paragraph(esc(dataset_label), sub_style),
-    ]
+    story: List[Any] = [Paragraph(esc(dataset_label), title_style)]
     gen = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
     meta = (f"Generated: {esc(gen)} &nbsp;&middot;&nbsp; Tenant: {esc(tenant_name or '—')}"
             f" &nbsp;&middot;&nbsp; {len(rows)} row(s)")
     if len(rows) > MAX_PDF_ROWS:
         meta += f" &nbsp;&middot;&nbsp; showing first {MAX_PDF_ROWS} (use CSV/XLSX for the full set)"
+    if scope:
+        meta += f"<br/>{esc(scope)}"
     story.append(Paragraph(meta, meta_style))
+
+    def weight(c: int) -> float:
+        # a column's share of the page: its longest header word vs its typical value
+        word = max((len(w) for w in str(headers[c]).split()), default=4)
+        sample = [len("" if r[c] is None else str(r[c])) for r in shown[:200]]
+        typical = sum(sample) / len(sample) if sample else 0
+        return min(40.0, max(6.0, float(word), typical))
+
+    def band_widths(band: List[int]) -> List[float]:
+        # every column first gets room for its longest header word (no "Subn-et"
+        # splits), then the rest of the page is shared by typical value length
+        mins = [max((len(x) for x in str(headers[c]).split()), default=4) * HEAD_CHAR_PT + 10
+                for c in band]
+        w = [weight(c) for c in band]
+        widths = [m + max(0.0, avail - sum(mins)) * x / sum(w) for m, x in zip(mins, w)]
+        scale = min(1.0, avail / sum(widths))
+        return [x * scale for x in widths]
+
+    def footer(canvas, doc_) -> None:
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(margin, margin / 2, f"{dataset_label} · {gen}")
+        canvas.drawRightString(page[0] - margin, margin / 2, f"Page {doc_.page}")
+        canvas.restoreState()
 
     def cell(v: Any) -> str:
         # A row can't split across pages: cap a PDF cell so one row always fits a page
@@ -1321,12 +1372,14 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
         if len(bands) > 1:
             if bi:
                 story.append(PageBreak())
-            story.append(Paragraph(f"Columns {band[1] + 1}–{band[-1] + 1} of {ncols}", meta_style))
-        data = [[Paragraph(esc(headers[c]), head_style) for c in band]]
+            first = 1 if bi == 0 else band[1] + 1
+            story.append(Paragraph(f"Part {bi + 1} of {len(bands)} · columns {first}–{band[-1] + 1} of {ncols}",
+                                   meta_style))
+        data = [[Paragraph(esc(headers[c]).replace("\n", "<br/>"), head_style) for c in band]]
         data += [[Paragraph(cell(r[c]), cell_style) for c in band] for r in shown]
-        table = Table(data, colWidths=[avail / len(band)] * len(band), repeatRows=1)
+        table = Table(data, colWidths=band_widths(band), repeatRows=1)
         table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), DARK),
+            ("BACKGROUND", (0, 0), (-1, 0), BRAND),
             ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ROW_ALT]),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -1336,7 +1389,7 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ]))
         story.append(table)
-    doc.build(story)
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
     buf.seek(0)
     # Non-streamed Response: a StreamingResponse here crashes under the audit
     # BaseHTTPMiddleware ("Unexpected message received: http.request"). The PDF is
@@ -1350,15 +1403,16 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
 
 
 def _html_response(filename_stem: str, dataset_label: str, tenant_name: Optional[str],
-                   headers: List[str], rows: List[List[Any]]):
+                   headers: List[str], rows: List[List[Any]], scope: str = ""):
     """Clean, unbranded standalone HTML report: a title + meta header, then the
-    selected columns/rows as a styled table. Downloads as .html (self-contained,
-    openable in any browser)."""
+    selected columns/rows as a styled table (sticky header + first column, wraps
+    long text, prints landscape). Downloads as .html (self-contained, openable in
+    any browser)."""
     import html as _html
     from datetime import datetime as _dt
     esc = lambda v: _html.escape("" if v is None else str(v))
     gen = _dt.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    thead = "".join(f"<th>{esc(h)}</th>" for h in headers)
+    thead = "".join(f"<th>{esc(h).replace(chr(10), '<br>')}</th>" for h in headers)
     body_rows = "".join("<tr>" + "".join(f"<td>{esc(c)}</td>" for c in r) + "</tr>" for r in rows)
     if not body_rows:
         body_rows = f'<tr><td colspan="{max(1, len(headers))}" class="empty">No rows match the selected filters.</td></tr>'
@@ -1366,18 +1420,27 @@ def _html_response(filename_stem: str, dataset_label: str, tenant_name: Optional
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f"<title>{esc(dataset_label)} report</title><style>"
         ":root{color-scheme:light}"
-        "body{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;margin:28px}"
-        "h1{font-size:20px;margin:0 0 4px}"
-        ".meta{color:#64748b;font-size:12.5px;margin-bottom:18px}"
-        "table{border-collapse:collapse;width:100%;font-size:12.5px}"
-        "th,td{border:1px solid #e2e8f0;padding:6px 9px;text-align:left;vertical-align:top}"
-        "thead th{background:#0f172a;color:#fff;position:sticky;top:0;font-weight:600}"
-        "tbody tr:nth-child(even){background:#f8fafc}"
+        "body{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;margin:28px;background:#fff}"
+        "h1{font-size:22px;margin:0 0 6px;color:#005B96}"
+        ".meta{color:#64748b;font-size:12.5px;margin-bottom:4px}"
+        ".scope{color:#334155;font-size:12.5px;margin-bottom:18px}"
+        ".wrap{overflow:auto;max-height:80vh;border:1px solid #cbd5e1;border-radius:8px}"
+        "table{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px}"
+        "th,td{border-bottom:1px solid #e2e8f0;border-right:1px solid #e2e8f0;padding:7px 10px;text-align:left;vertical-align:top}"
+        "th{min-width:110px;max-width:260px}"
+        "td{max-width:380px;overflow-wrap:anywhere;background:#fff}"
+        "thead th{background:#005B96;color:#fff;position:sticky;top:0;z-index:2;font-weight:600;vertical-align:middle}"
+        "tbody tr:nth-child(even) td{background:#eef3f8}"
+        "th:first-child,td:first-child{position:sticky;left:0;z-index:1;font-weight:600}"
+        "thead th:first-child{z-index:3}"
         "td.empty{text-align:center;color:#64748b;padding:22px}"
+        "@media print{@page{size:landscape;margin:12mm}body{margin:0}.wrap{overflow:visible;max-height:none;border:0}"
+        "thead{display:table-header-group}th,td{position:static!important}tr{break-inside:avoid}}"
         "</style></head><body>"
         f"<h1>{esc(dataset_label)}</h1>"
         f'<div class="meta">Generated: {esc(gen)} &middot; Tenant: {esc(tenant_name or "—")} &middot; {len(rows)} row(s)</div>'
-        f"<table><thead><tr>{thead}</tr></thead><tbody>{body_rows}</tbody></table>"
+        f'<div class="scope">{esc(scope or "All rows")}</div>'
+        f'<div class="wrap"><table><thead><tr>{thead}</tr></thead><tbody>{body_rows}</tbody></table></div>'
         "</body></html>"
     )
     from fastapi.responses import HTMLResponse
@@ -1459,19 +1522,46 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     valid = set(spec.fields) | set(spec.user_fields.values())
     chosen = [c for c in body.columns if c in valid] or _report_columns(spec)
     headers = [spec.export_labels.get(c) or _col_label(c) for c in chosen]
-    out_rows = [[row.get(c) for c in chosen] for row in serialized]
+    out_rows = [[_cell_text(row.get(c)) for c in chosen] for row in serialized]
 
     fmt = (body.format or "csv").lower()
-    if fmt in ("pdf", "html"):
-        tenant = db.query(Tenant).first()
-        tenant_name = (getattr(tenant, "name", None) or getattr(tenant, "display_name", None)
-                       or getattr(tenant, "slug", None))
-        if fmt == "pdf":
-            return _pdf_response(body.dataset, _dataset_label(body.dataset), tenant_name, headers, out_rows)
-        return _html_response(body.dataset, _dataset_label(body.dataset), tenant_name, headers, out_rows)
+    label = _dataset_label(body.dataset)
+    scope = _scope_line(db, user, body)
+    tenant = db.query(Tenant).first()
+    tenant_name = (getattr(tenant, "name", None) or getattr(tenant, "display_name", None)
+                   or getattr(tenant, "slug", None))
+    if fmt == "pdf":
+        return _pdf_response(body.dataset, label, tenant_name, headers, out_rows, scope)
+    if fmt == "html":
+        return _html_response(body.dataset, label, tenant_name, headers, out_rows, scope)
 
     from .search_router import _report_export  # lazy import: no load-time coupling
-    return _report_export(body.dataset, headers, out_rows, fmt)
+    info = [("Report", label), ("Generated", datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")),
+            ("Tenant", tenant_name or "—"), ("Rows", len(out_rows)), ("Columns", len(headers)),
+            ("Scope", scope)]
+    return _report_export(body.dataset, headers, out_rows, fmt, title=label, info=info)
+
+
+SCOPE_NAMES_SHOWN = 8
+
+
+def _scope_line(db: Session, user: Any, body: Any) -> str:
+    """What the file covers, in words: picked assets (by name), filters, search."""
+    parts: List[str] = []
+    ids = body.asset_ids or []
+    if ids:
+        q = db.query(ITAsset.name).filter(ITAsset.id.in_(ids[:SCOPE_NAMES_SHOWN]))
+        q = _tenant_scope(q, ITAsset, user, db)
+        names = [n or "(unnamed)" for (n,) in q.all()]
+        more = len(ids) - len(names)
+        parts.append(f"Assets ({len(ids)}): " + ", ".join(names) + (f" +{more} more" if more > 0 else ""))
+    if body.filters:
+        joiner = f" {'OR' if str(body.logic).upper() == 'OR' else 'AND'} "
+        parts.append("Filters: " + joiner.join(
+            f"{_col_label(f.col)} {f.op} {'' if f.value is None else f.value}".strip() for f in body.filters))
+    if body.search:
+        parts.append(f"Search: {body.search}")
+    return " · ".join(parts) or "All rows"
 
 
 @router.post("/aggregate")

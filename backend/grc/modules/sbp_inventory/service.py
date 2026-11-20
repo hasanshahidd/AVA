@@ -1131,10 +1131,13 @@ def export_rows(db: Session, tenant_id: int, asset_id: Optional[int] = None) -> 
 
 def export_xlsx(db: Session, tenant_id: int, asset_id: Optional[int] = None) -> bytes:
     from openpyxl import Workbook
+    from ...services.xlsx_report_style import style_table_sheet
     wb = Workbook(); ws = wb.active; ws.title = "Asset Inventory"
     ws.append(R.EXPORT_HEADERS)  # bank's EXACT headers, verbatim (not the clean UI labels)
-    for r in export_rows(db, tenant_id, asset_id):
+    rows = export_rows(db, tenant_id, asset_id)
+    for r in rows:
         ws.append(r)
+    style_table_sheet(ws, R.EXPORT_HEADERS, rows)  # look only; header row stays row 1
     buf = io.BytesIO(); wb.save(buf); return buf.getvalue()
 
 
