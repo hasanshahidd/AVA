@@ -220,7 +220,7 @@ const LINUX_GROUPS: { title: string; keys: string[] }[] = [
 ];
 
 const HIDDEN = new Set(['fingerprint', 'discovery_classification']);
-const isLinux = (asset: any) => (asset?.os_family || '').toLowerCase().startsWith('linux');
+export const isLinux = (asset: any) => (asset?.os_family || '').toLowerCase().startsWith('linux');
 
 /** platform_properties -> the design's `deep` groups, grouped per kind. */
 function buildDeep(pp: any, kind: string, linux = false): { groups: any[]; notes: { denied: string[]; absent: string[] } } {

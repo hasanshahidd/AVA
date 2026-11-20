@@ -15,6 +15,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { MONO, CARD, TONE, Card, Row, Muted, Sub, SectionCards, ProvenanceCard, HardwareCards, SoftwareCards, SecurityCards, securityReview, claimedKeys } from './_telemetry-cards';
+import { isLinux } from './_overview-map';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -66,7 +67,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
   const pp = A.raw?.pp || {};
   const hostCurated = !!A.server && !surface;
   const review = useMemo(() => securityReview(pp), [pp]);
-  const claimed = useMemo(() => (hostCurated ? claimedKeys(pp) : new Set<string>()), [pp, hostCurated]);
+  const claimed = useMemo(() => (hostCurated ? claimedKeys(pp, isLinux(A.raw?.asset)) : new Set<string>()), [pp, hostCurated, A.raw?.asset]);
 
   // Generic sections per host domain — whatever the curated cards don't claim.
   const hostDoms = useMemo(() => {

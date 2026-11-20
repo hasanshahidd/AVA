@@ -10,7 +10,7 @@
  */
 
 import React, { useState } from 'react';
-import { toItems, blocksFor } from './_overview-map';
+import { toItems, blocksFor, isLinux } from './_overview-map';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -549,6 +549,7 @@ export function securityReview(pp: any) {
   }
   const fwl = dataOf(pp, 'firewall');
   if (Array.isArray(fwl)) fwl.forEach((p: any) => { if (p?.enabled === false) out.firewall.push(`${p.profile} profile off`); });
+  else if (isObj(fwl) && fwl.status && !/^(active|running)/i.test(String(fwl.status))) out.firewall.push(`${fwl.tool || 'Firewall'} ${String(fwl.status).toLowerCase()}`);   // Linux: ufw/firewalld
   const bl = dataOf(pp, 'bitlocker');
   (Array.isArray(bl) ? bl : isObj(bl) ? [bl] : []).forEach((v: any) => {
     if (v?.volume_status && v.volume_status !== 'FullyEncrypted') out.disk.push(`${v.mount_point || 'Volume'} ${words(v.volume_status).toLowerCase()}`);
@@ -558,6 +559,111 @@ export function securityReview(pp: any) {
 }
 
 const onOff = (v: any, warnOff = false) => (v == null ? <span className="text-[#aeb8c2] italic text-[12px]">not collected</span> : <Pill on={!!v} warn={warnOff && !v}>{v ? 'On' : 'Off'}</Pill>);
+
+function WhatRunsHere({ posture, className }: { posture: any; className?: string }) {
+  const cats = isObj(posture?.categories) ? Object.entries(posture.categories).filter(([, n]) => (n as number) > 0) : [];
+  return (
+    <Card title="What runs here" className={className} meta={cats.length ? 'from installed packages' : undefined}>
+      {cats.length ? (
+        <div className="flex flex-wrap gap-1.5">
+          {cats.map(([k, n]) => <span key={k} className="text-[11.5px] font-semibold rounded-md border border-[#9cc0dd] bg-[#EFF5FA] text-[#014A81] px-2 py-[2px]">{words(k).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())} <span className={MONO + ' font-normal text-[#5f7a91]'}>{n as number}</span></span>)}
+        </div>
+      ) : <Muted>No package categories yet</Muted>}
+      {Array.isArray(posture?.security_tools) && posture.security_tools.length > 0 && <div className="text-[10.5px] text-[#8a95a1] mt-2">Security tools: {posture.security_tools.join(', ')}</div>}
+    </Card>
+  );
+}
+
+// Linux hosts: the SSH collector's sections (ufw/firewalld, AppArmor / SELinux,
+// sshd -T, sudoers.d, pending security updates, /etc/passwd users). No Defender,
+// BitLocker or firewall-profile cards — those are Windows shapes.
+function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, string[]> }) {
+  const { pp, posture } = A.raw;
+  const fw = dataOf(pp, 'firewall');
+  const aa = dataOf(pp, 'apparmor');
+  const se = dataOf(pp, 'selinux');
+  const ssh = dataOf(pp, 'ssh_config') || dataOf(pp, 'sshd');
+  const sudo = dataOf(pp, 'sudoers');
+  const su = dataOf(pp, 'security_updates') || dataOf(pp, 'sec_updates');
+  const users = dataOf(pp, 'users');
+  const sp = dataOf(pp, 'security_products');
+  const hasAv = isObj(sp) || !!posture?.has_antivirus || !!posture?.has_edr;
+  const aaText = typeof aa === 'string' ? aa : null;
+  const aaLoaded = !!aaText && /module is loaded/i.test(aaText);
+  const aaDenied = !!aaText && /privilege|permission/i.test(aaText);
+  const fwActive = isObj(fw) && fw.status != null ? /^(active|running)/i.test(String(fw.status)) : null;
+  const seMode = isObj(se) ? se.mode : typeof se === 'string' ? se : null;
+  const sudoCount = isObj(sudo) ? (sudo.sudoers_d_files ?? sudo.count) : typeof sudo === 'number' ? sudo : null;
+  const pending = isObj(su) ? (su.pending_security_updates ?? su.count) : null;
+  const manager = isObj(su) ? (su.update_manager || su.manager) : null;
+  const RL = ({ k }: { k: string }) => (review[k].length ? <div className="flex flex-wrap gap-1 mt-2">{review[k].map((t, i) => <Pill key={i} on={false} warn>{t}</Pill>)}</div> : null);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+      <div className="flex flex-col gap-2.5">
+        <Card title="Firewall" warn={review.firewall.length > 0} meta={isObj(fw) ? fw.tool : undefined}>
+          {isObj(fw) ? (
+            <>
+              <Row label="Tool" value={fw.tool} mono />
+              <Row label="Status" value={fwActive != null ? <Pill on={fwActive} warn={!fwActive}>{words(fw.status)}</Pill> : null} emptyText="not readable without root" />
+              <Rest data={fw} used={['tool', 'status']} />
+            </>
+          ) : <Muted>No firewall tool detected</Muted>}
+          <RL k="firewall" />
+        </Card>
+        <Card title="AppArmor / SELinux" className="flex-1" meta={aaLoaded ? 'AppArmor loaded' : seMode ? `SELinux ${seMode}` : undefined}>
+          <Row label="AppArmor" value={aaText != null ? <Pill on={aaLoaded} warn={!aaLoaded}>{aaLoaded ? 'Module loaded' : 'Not loaded'}</Pill> : null} emptyText="not present" />
+          {aaDenied && <div className="text-[10.5px] text-[#9a6410] mt-1 leading-snug">{aaText}</div>}
+          <Row label="SELinux" value={seMode} emptyText="not present" />
+        </Card>
+        {hasAv && (
+          <Card title="Antivirus & EDR" warn={review.av.length > 0} meta={review.av.length ? `${review.av.length} to review` : undefined}>
+            <Row label="Antivirus" value={posture?.has_antivirus ? (posture.antivirus_products || []).join(', ') : null} />
+            <Row label="EDR" value={posture?.has_edr ? (posture.edr_products || []).join(', ') : null} />
+            {isObj(sp) && <Rest data={sp} used={[]} />}
+            <RL k="av" />
+          </Card>
+        )}
+      </div>
+      <div className="flex flex-col gap-2.5">
+        {isObj(ssh) && (
+          <Card title="SSH configuration" meta={`${Object.keys(ssh).length} directives`}>
+            <Row label="Port" value={ssh.port} mono />
+            <Row label="Root login" value={ssh.permitrootlogin != null ? <Pill on={/^no$/i.test(ssh.permitrootlogin)} warn={!/^no$/i.test(ssh.permitrootlogin)}>{ssh.permitrootlogin}</Pill> : null} />
+            <Row label="Password auth" value={ssh.passwordauthentication != null ? <Pill on={/^no$/i.test(ssh.passwordauthentication)} warn={!/^no$/i.test(ssh.passwordauthentication)}>{ssh.passwordauthentication}</Pill> : null} />
+            <Row label="Public-key auth" value={ssh.pubkeyauthentication} />
+            <Row label="X11 forwarding" value={ssh.x11forwarding} />
+            <Row label="Max auth tries" value={ssh.maxauthtries} mono />
+          </Card>
+        )}
+        <Card title="Sudoers">
+          <Row label="sudoers.d files" value={sudoCount} mono emptyText="not readable without root" />
+        </Card>
+        <Card title="Pending security updates" className="flex-1" warn={typeof pending === 'number' && pending > 0} meta={manager || undefined}>
+          <Row label="Package manager" value={manager} mono />
+          <Row label="Pending" value={pending} mono tone={typeof pending === 'number' && pending > 0 ? 'warn' : undefined} />
+          {isObj(su) && <Rest data={su} used={['update_manager', 'manager', 'pending_security_updates', 'count']} />}
+        </Card>
+      </div>
+      <div className="flex flex-col gap-2.5">
+        <Card title="Local users" meta={Array.isArray(users) ? `${users.length} users` : undefined}>
+          {Array.isArray(users) && users.length ? (
+            <SmallTable max="max-h-[260px]" head={<tr><th className={TH}>Name</th><th className={TH}>UID</th><th className={TH}>Shell</th></tr>}>
+              {users.map((u: any, i: number) => (
+                <tr key={i}>
+                  <td className={TD + ' font-semibold text-[#0f1f2b]'}>{u.name}</td>
+                  <td className={TD + ' text-[#3a4653] ' + MONO}>{u.uid}</td>
+                  <td className={TD + ' text-[#3a4653] ' + MONO}>{u.shell}</td>
+                </tr>
+              ))}
+            </SmallTable>
+          ) : <Muted>Local accounts not collected</Muted>}
+        </Card>
+        <WhatRunsHere posture={posture} className="flex-1" />
+      </div>
+    </div>
+  );
+}
 
 export function SecurityCards({ A, review }: { A: any; review: Record<string, string[]> }) {
   const { pp, posture } = A.raw;
@@ -570,8 +676,8 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
   const groups = dataOf(pp, 'local_groups');
   const wu = dataOf(pp, 'windows_update');
   const su = dataOf(pp, 'security_updates') || dataOf(pp, 'sec_updates');
-  const cats = isObj(posture?.categories) ? Object.entries(posture.categories).filter(([, n]) => (n as number) > 0) : [];
   const [showAccounts, setShowAccounts] = useState(false);
+  if (isLinux(A.raw.asset)) return <LinuxSecurityCards A={A} review={review} />;   // after the hook, so hook order is stable
   const RL = ({ k }: { k: string }) => (review[k].length ? <div className="flex flex-wrap gap-1 mt-2">{review[k].map((t, i) => <Pill key={i} on={false} warn>{t}</Pill>)}</div> : null);
   const meta = (k: string, fallback?: string) => (review[k].length ? `${review[k].length} to review` : fallback);
 
@@ -616,14 +722,7 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
             <RL k="disk" />
           </Card>
 
-          <Card title="What runs here" className="flex-1" meta={cats.length ? 'from installed packages' : undefined}>
-            {cats.length ? (
-              <div className="flex flex-wrap gap-1.5">
-                {cats.map(([k, n]) => <span key={k} className="text-[11.5px] font-semibold rounded-md border border-[#9cc0dd] bg-[#EFF5FA] text-[#014A81] px-2 py-[2px]">{words(k).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())} <span className={MONO + ' font-normal text-[#5f7a91]'}>{n as number}</span></span>)}
-              </div>
-            ) : <Muted>No package categories yet</Muted>}
-            {Array.isArray(posture?.security_tools) && posture.security_tools.length > 0 && <div className="text-[10.5px] text-[#8a95a1] mt-2">Security tools: {posture.security_tools.join(', ')}</div>}
-          </Card>
+          <WhatRunsHere posture={posture} className="flex-1" />
         </div>
         <div className="flex flex-col gap-2.5">
           <Card title="Defender" warn={review.defender.length > 0} meta={meta('defender', isObj(df) ? `${Object.keys(df).length} fields` : undefined)}>
@@ -702,9 +801,11 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
 }
 
 // Sections each curated host card owns (only when the data has the shape it renders).
-export function claimedKeys(pp: any): Set<string> {
+export function claimedKeys(pp: any, linux = false): Set<string> {
   const c = new Set<string>();
   const d = (k: string) => dataOf(pp, k);
+  // The Linux security cards own these sections (any data shape they render).
+  if (linux) ['firewall', 'apparmor', 'selinux', 'ssh_config', 'sshd', 'sudoers', 'users'].forEach((k) => has(d(k)) && c.add(k));
   ['cpu', 'memory', 'storage', 'firmware', 'os', 'scheduled_tasks', 'security_products', 'defender', 'windows_update', 'packages', 'pkg', 'security_updates', 'sec_updates'].forEach((k) => isObj(d(k)) && c.add(k));
   if (isObj(d('gpu')) || Array.isArray(d('gpu'))) c.add('gpu');
   if (Array.isArray(d('network')) || (isObj(d('network')) && Array.isArray(d('network').interfaces))) c.add('network');
