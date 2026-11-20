@@ -334,13 +334,30 @@ def asset_change_summary(days: int = 30, db: Session = Depends(get_db),
     )
     items: Dict[str, Dict[str, Any]] = {}
     for rid, ts, changes in rows:
-        if rid is None or _is_churn_only(changes):
+        if rid is None or _is_churn_only(changes) or _is_first_fill(changes):
             continue   # same rows the history page hides, so the counts agree with it
         it = items.setdefault(str(rid), {"count": 0, "last_at": None})
         it["count"] += 1
         if ts and (it["last_at"] is None or ts.isoformat() > it["last_at"]):
             it["last_at"] = ts.isoformat()
     return {"items": items, "days": days}
+
+
+_AUTOMATED_SOURCES = {"discovery", "agent", "scan", "connector", "import"}
+
+
+def _is_first_fill(changes: Any) -> bool:
+    """True for an automated row that only filled empty fields (discovery adopting a
+    host, its first collect, the credential link): the asset was populated, not
+    changed. A row counts when a person edited the asset, or an automated source
+    replaced a value that was already set."""
+    if not isinstance(changes, dict) or changes.get("source") not in _AUTOMATED_SOURCES:
+        return False
+    fields = changes.get("fields") or []
+    # discovery_state flips (discovered → unmanaged → managed) are the onboarding
+    # itself, not a change to the asset.
+    return not any(isinstance(f, dict) and f.get("field") != "discovery_state"
+                   and f.get("old") not in (None, "", [], {}) for f in fields)
 
 
 def _is_churn_only(changes: Any) -> bool:
