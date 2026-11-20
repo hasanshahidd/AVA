@@ -399,7 +399,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
               {/* Scan carries its own header, so a lone Menu keeps the pane nav reachable. */}
               <div style={{ marginBottom: 8, flexShrink: 0 }}>{paneMenu}</div>
-              <div style={{ flex: 1, minHeight: 0 }}><ScanWorkspace vulns={all} assetItems={assetItems} /></div>
+              <div style={{ flex: 1, minHeight: 0 }}><ScanWorkspace vulns={all} assetItems={assetItems.filter((a: any) => a.scan_mode !== 'uncredential')} /></div>
             </div>
           ) : pane === 'ctem' ? (
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

@@ -1091,7 +1091,7 @@ export default function VulnerabilitiesPage() {
           setTacticsFilter={setTacticsFilter}
           assetFilter={assetFilter}
           setAssetFilter={setAssetFilter}
-          assetItems={(assetOptions ?? []).map((a) => ({ value: String(a.id), label: a.name }))}
+          assetItems={(assetOptions ?? []).map((a) => ({ value: String(a.id), label: a.name, scan_mode: (a as any).scan_mode }))}
           canCreate={hasPermission('vulnerabilities:vulnerability_register:create')}
           canEdit={hasPermission('vulnerabilities:vulnerability_register:edit')}
           canDelete={hasPermission('vulnerabilities:vulnerability_register:delete')}
