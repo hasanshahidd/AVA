@@ -1300,7 +1300,7 @@ MAX_EXPORT_ROWS = 10000
 class ExportBody(QueryBody):
     """A /query request plus the chosen output columns and file format."""
     columns: List[str] = Field(default_factory=list)
-    format: str = "csv"
+    format: str = "xlsx"
 
 
 def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[str],
@@ -1340,11 +1340,14 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
     meta_style = ParagraphStyle("RBMeta", parent=styles["BodyText"], fontSize=9,
                                 textColor=MUTED, spaceAfter=12)
     cell_style = ParagraphStyle("RBCell", parent=styles["BodyText"], fontSize=7, leading=9, textColor=DARK)
-    head_style = ParagraphStyle("RBHead", parent=cell_style, fontName="Helvetica-Bold", textColor=colors.white)
+    head_style = ParagraphStyle("RBHead", parent=cell_style, fontName="Helvetica-Bold", textColor=colors.white,
+                                alignment=1)  # centred, same as the Excel header
 
     MAX_PDF_ROWS = 2000
     MAX_PDF_CELL = 600
     HEAD_CHAR_PT = 4.6  # ~width of one 7pt bold Helvetica character
+    CELL_CHAR_PT = 4.1  # ~width of one 7pt Helvetica character (digits, caps)
+    MAX_TOKEN = 18      # IPs, MACs, host names stay on one line; longer tokens may wrap
     PDF_BAND_COLS = 10
     shown = rows[:MAX_PDF_ROWS]
 
@@ -1356,7 +1359,7 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
     meta = (f"Generated: {esc(gen)} &nbsp;&middot;&nbsp; Tenant: {esc(tenant_name or '—')}"
             f" &nbsp;&middot;&nbsp; {len(rows)} row(s)")
     if len(rows) > MAX_PDF_ROWS:
-        meta += f" &nbsp;&middot;&nbsp; showing first {MAX_PDF_ROWS} (use CSV/XLSX for the full set)"
+        meta += f" &nbsp;&middot;&nbsp; showing first {MAX_PDF_ROWS} (download Excel for the full set)"
     if scope:
         meta += f"<br/>{esc(scope)}"
     story.append(Paragraph(meta, meta_style))
@@ -1371,7 +1374,11 @@ def _pdf_response(filename_stem: str, dataset_label: str, tenant_name: Optional[
     def band_widths(band: List[int]) -> List[float]:
         # every column first gets room for its longest header word (no "Subn-et"
         # splits), then the rest of the page is shared by typical value length
-        mins = [max((len(x) for x in str(headers[c]).split()), default=4) * HEAD_CHAR_PT + 10
+        # ...and for its longest unbreakable value (an IP / MAC / host name never splits)
+        def token(c: int) -> int:
+            return min(MAX_TOKEN, max((len(w) for r in shown[:200] for w in str(r[c] or "").split()), default=0))
+        mins = [max(max((len(x) for x in str(headers[c]).split()), default=4) * HEAD_CHAR_PT,
+                    token(c) * CELL_CHAR_PT) + 10
                 for c in band]
         w = [weight(c) for c in band]
         widths = [m + max(0.0, avail - sum(mins)) * x / sum(w) for m, x in zip(mins, w)]
@@ -1460,7 +1467,7 @@ def _html_response(filename_stem: str, dataset_label: str, tenant_name: Optional
         "th,td{border-bottom:1px solid #e2e8f0;border-right:1px solid #e2e8f0;padding:7px 10px;text-align:left;vertical-align:top}"
         "th{min-width:110px;max-width:260px}"
         "td{max-width:380px;overflow-wrap:anywhere;background:#fff}"
-        "thead th{background:#005B96;color:#fff;position:sticky;top:0;z-index:2;font-weight:600;vertical-align:middle}"
+        "thead th{background:#005B96;color:#fff;position:sticky;top:0;z-index:2;font-weight:700;text-align:center;vertical-align:middle}"
         "tbody tr:nth-child(even) td{background:#eef3f8}"
         "th:first-child,td:first-child{position:sticky;left:0;z-index:1;font-weight:600}"
         "thead th:first-child{z-index:3}"
