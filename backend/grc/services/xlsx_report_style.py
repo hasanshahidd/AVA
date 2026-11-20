@@ -18,7 +18,10 @@ BRAND = "005B96"      # the app shell's --color-base
 BAND = "EEF3F8"       # every other data row
 GRID = "BFC9D6"       # thin cell borders, so the sheet reads as a table
 HEAD_EDGE = "003F6B"  # darker line under / between header cells
-MIN_WIDTH, MAX_WIDTH = 10, 50
+MIN_WIDTH, MAX_WIDTH = 10, 40
+FIRST_COL_MAX = 26
+WIDTH_PERCENTILE = 0.9
+HEADER_FIT_LINES = 3
 SIZE_SAMPLE = 500     # rows scanned to size a column
 FREEZE_FIRST_COL_FROM = 7  # wide sheets also keep the identity column in view
 MAX_HEADER_LINES = 6
@@ -36,8 +39,13 @@ def _column_widths(headers: Sequence[Any], rows: Sequence[Sequence[Any]]) -> Lis
     sample = rows[:SIZE_SAMPLE]
     for i, h in enumerate(headers):
         longest_word = max((len(w) for w in str(h).split()), default=0)
-        data = max((_text_len(r[i]) for r in sample if i < len(r)), default=0)
-        widths.append(min(MAX_WIDTH, max(MIN_WIDTH, longest_word + 2, data + 2)))
+        head_fit = -(-len(" ".join(str(h).split())) // HEADER_FIT_LINES) + 2  # header in <= 3 lines
+        lens = sorted(_text_len(r[i]) for r in sample if i < len(r))
+        # size to the 90th-percentile value: one long outlier wraps instead of widening every row
+        data = lens[min(len(lens) - 1, int(len(lens) * WIDTH_PERCENTILE))] if lens else 0
+        widths.append(min(MAX_WIDTH, max(MIN_WIDTH, longest_word + 2, head_fit, data + 2)))
+    if len(widths) >= FREEZE_FIRST_COL_FROM:
+        widths[0] = min(widths[0], FIRST_COL_MAX)  # frozen column must not eat the screen
     return widths
 
 

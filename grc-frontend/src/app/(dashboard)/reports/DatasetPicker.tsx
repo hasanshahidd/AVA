@@ -82,7 +82,7 @@ export default function DatasetPicker({
         }`}
       >
         {selected && <DatasetIcon value={selected.value} />}
-        <span className="flex-1 truncate">{selected?.label ?? 'Choose a dataset'}</span>
+        <span className="flex-1 truncate" title={selected?.label}>{selected?.label ?? 'Choose a dataset'}</span>
         <ChevronDown
           size={16}
           className={`shrink-0 text-[var(--color-muted)] transition-transform ${open ? 'rotate-180' : ''}`}
@@ -94,7 +94,7 @@ export default function DatasetPicker({
         <ul
           role="listbox"
           aria-label="Dataset"
-          className="absolute left-0 right-0 z-40 mt-1.5 max-h-80 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg"
+          className="absolute left-0 z-40 mt-1.5 w-max min-w-full max-h-80 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg"
         >
           {options.map((o) => {
             const on = o.value === value;
@@ -113,7 +113,7 @@ export default function DatasetPicker({
                   }`}
                 >
                   <DatasetIcon value={o.value} active={on} />
-                  <span className="flex-1 truncate">{o.label}</span>
+                  <span className="flex-1 whitespace-nowrap pr-2">{o.label}</span>
                   {on && <Check size={15} className="shrink-0" aria-hidden />}
                 </button>
               </li>
