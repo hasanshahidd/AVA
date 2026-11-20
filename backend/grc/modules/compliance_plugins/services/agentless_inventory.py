@@ -753,6 +753,8 @@ elif command -v yum >/dev/null 2>&1; then echo "manager=yum"; echo "count=$(yum 
 sec virt; { command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt 2>/dev/null; } || echo '__NA__'
 sec docker; if command -v docker >/dev/null 2>&1; then echo "present=1"; echo "running=$(docker ps -q 2>&1 | grep -c .)"; else echo "present=0"; fi
 sec podman; if command -v podman >/dev/null 2>&1; then echo "present=1"; echo "running=$(podman ps -q 2>&1 | grep -c .)"; else echo "present=0"; fi
+sec scheduled_tasks; { echo "cron_d_entries=$(ls -1 /etc/cron.d 2>/dev/null | wc -l | tr -d ' ')"; echo "periodic_scripts=$(ls -1 /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly 2>/dev/null | grep -c .)"; echo "user_crontabs=$(ls -1 /var/spool/cron/crontabs 2>/dev/null | wc -l | tr -d ' ')"; echo "systemd_timers=$(systemctl list-timers --all 2>/dev/null | grep -c '.timer')"; } || echo '__NA__'
+sec shares; { echo "nfs_exports=$(exportfs 2>/dev/null | grep -c /)"; echo "smb_shares=$(grep -c '^\\[' /etc/samba/smb.conf 2>/dev/null || echo 0)"; } || echo '__NA__'
 sec end
 """
 
@@ -1094,7 +1096,15 @@ def _parse_deep_linux(stdout: str) -> dict[str, dict]:
          "part_number": d.get("Part Number"), "type": d.get("Type")}
         for d in dimms if (d.get("Size") and "No Module" not in d.get("Size", ""))
     ]
-    result["memory"] = _lin_wrap(mem_body, dimms)
+    # Wrap as {total_gb, dimms} — the shape the telemetry card and the SBP/Assets
+    # reports expect. Storing the bare DIMM list left the Memory card blank.
+    _total_gb = 0
+    for d in dimms:
+        m = re.match(r"\s*(\d+)\s*GB", str(d.get("size") or ""), re.I)
+        if m:
+            _total_gb += int(m.group(1))
+    mem_data = {"total_gb": _total_gb or None, "dimms": dimms} if dimms else None
+    result["memory"] = _lin_wrap(mem_body, mem_data)
 
     # gpu (lspci VGA lines)
     gpus = []
@@ -1106,6 +1116,17 @@ def _parse_deep_linux(stdout: str) -> dict[str, dict]:
         desc = line.split(":", 2)[-1].strip() if line.count(":") >= 2 else line
         gpus.append({"description": desc})
     result["gpu"] = _lin_wrap(sec_map.get("gpu", ""), gpus)
+
+    # firmware (BIOS) — surfaced from the DMI bios_* fields collected in identity,
+    # so the Firmware card renders real data instead of "not collected".
+    _bios = {
+        k2: idn.get(k1)
+        for k1, k2 in (("bios_vendor", "vendor"), ("bios_version", "version"), ("bios_date", "date"))
+        if idn.get(k1)
+    }
+    result["firmware"] = _lin_wrap(
+        sec_map.get("identity", ""), {"bios": _bios} if _bios else None,
+    )
 
     # storage disks (lsblk -P key=val pairs) + mounts (df -PT)
     disks = []
@@ -1276,6 +1297,13 @@ def _parse_deep_linux(stdout: str) -> dict[str, dict]:
     if podman.get("present") == "1":
         virt_data["podman"] = {"present": True, "running_containers": podman.get("running")}
     result["virtualization"] = _lin_wrap(sec_map.get("virt", ""), (virt_data or None))
+
+    # scheduled tasks (cron + systemd timers) and network shares (NFS/SMB) —
+    # summary counts so the System-tab cards show real numbers, not "not collected".
+    sched = {k: v for k, v in _kv_block(sec_map.get("scheduled_tasks", "")).items() if v not in (None, "")}
+    result["scheduled_tasks"] = _lin_wrap(sec_map.get("scheduled_tasks", ""), (sched or None))
+    shares = {k: v for k, v in _kv_block(sec_map.get("shares", "")).items() if v not in (None, "")}
+    result["shares"] = _lin_wrap(sec_map.get("shares", ""), (shares or None))
 
     return result
 
