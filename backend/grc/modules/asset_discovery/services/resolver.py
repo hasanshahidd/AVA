@@ -17,9 +17,12 @@ same host from two sources becoming two assets:
     3. MAC address          obs.mac_address == asset.primary_mac   (case-insensitive)
     4. FQDN                 obs.fqdn == asset.fqdn                  (case-insensitive)
     5. hostname             obs.host_name == asset.host_name        (case-insensitive)
-    6. IP (bare)            obs.ip_address == asset.ip_address, only when neither
-                            side has a hostname — the weakest tier, used so a
-                            reverse-DNS-less sweep is still idempotent
+    6. IP (bare)            obs.ip_address == asset.ip_address when the observation has
+                            no hostname — the weakest tier, used so a reverse-DNS-less
+                            sweep is still idempotent. Prefers an asset with no real
+                            hostname; else one that learned its name later (credentialed
+                            connect / agent). A MAC that missed tier 3 only matches an
+                            asset with no MAC on file. Ad-hoc pentest targets never match.
 
 The first tier with any hit decides. If that tier matches >1 asset the
 observation goes to REVIEW rather than merging two real hosts together.
@@ -59,7 +62,9 @@ def _candidates(db: Session, tenant_id: int, obs: DiscoveryObservation) -> Tuple
     def ids(query) -> List[int]:
         return [row[0] for row in query.limit(5).all()]
 
-    base = db.query(ITAsset.id).filter(ITAsset.tenant_id == tenant_id)
+    # Ad-hoc pentest targets (status='adhoc', host_name=IP) are not inventory — never merge a sighting into one.
+    from grc.modules.vuln_management._adhoc_filter import inventory_assets_only
+    base = db.query(ITAsset.id).filter(ITAsset.tenant_id == tenant_id, *inventory_assets_only())
 
     # 1 — external identity (only for sourced observations that carry one)
     src = raw.get("source_system") or obs.source
@@ -125,10 +130,18 @@ def _candidates(db: Session, tenant_id: int, obs: DiscoveryObservation) -> Tuple
     # 6 — bare IP, only when neither the observation nor the asset has a hostname
     if obs.ip_address and not obs.host_name:
         from sqlalchemy import or_ as _or
+        q6 = base.filter(ITAsset.ip_address == obs.ip_address)
+        if obs.mac_address:   # its MAC missed tier 3 -> same box only if the asset has no MAC on file
+            q6 = q6.filter(ITAsset.primary_mac.is_(None))
         # A host_name that is just the IP (connect wizard / manual add store it that way) is not a real
         # hostname — without this, discovery re-created a wizard-connected DB server as a 2nd asset.
-        hit = ids(base.filter(ITAsset.ip_address == obs.ip_address,
-                              _or(ITAsset.host_name.is_(None), ITAsset.host_name == obs.ip_address)))
+        hit = ids(q6.filter(_or(ITAsset.host_name.is_(None), ITAsset.host_name == obs.ip_address)))
+        if hit:
+            return "ip", hit
+        # The asset LEARNED its real hostname later (credentialed connect / agent). A name-less sweep of a
+        # routed subnet (no MAC, no reverse DNS) must still find it — without this every re-sweep duplicated
+        # it (JS Bank test: linux01..linux014 re-created as assets 19-22). >1 match still goes to REVIEW.
+        hit = ids(q6)
         if hit:
             return "ip", hit
 
