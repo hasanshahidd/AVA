@@ -61,7 +61,7 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
   const [showLauncher, setShowLauncher] = useState(false);
   const [sevFilter, setSevFilter] = useState<string>('all');   // scan findings severity filter chip
   const [catFilter, setCatFilter] = useState<string>('all');   // scan findings category filter (SAST/CI-CD/Secret/…)
-  const [job, setJob] = useState<{ status?: string; progress?: number; stage?: string; findings_count?: number; error?: string } | null>(null);
+  const [job, setJob] = useState<{ status?: string; progress?: number; stage?: string; findings_count?: number; error?: string; lane_label?: string; scanner_label?: string } | null>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (pollRef.current) clearTimeout(pollRef.current); }, []);
 
@@ -317,8 +317,8 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10 }}>
-                <Meta icon={<Target size={13} />} label="Routed lane" value={routing.lane_label || routing.lane || '—'} />
-                <Meta icon={<ScanLine size={13} />} label="Scanner (auto)" value={routing.scanner_label || routing.selected_find || '—'} />
+                <Meta icon={<Target size={13} />} label="Routed lane" value={job?.lane_label || routing.lane_label || routing.lane || '—'} />
+                <Meta icon={<ScanLine size={13} />} label="Scanner (auto)" value={job?.scanner_label || routing.scanner_label || routing.selected_find || '—'} />
                 <Meta icon={<KeyRound size={13} />} label="Credentials" value={creds.action === 'reuse' ? `reuse · ${creds.profile_label || 'saved'}` : creds.action === 'available' ? 'available' : creds.action === 'prompt' ? 'none (required)' : creds.action === 'uncredentialed' ? 'uncredentialed' : (creds.mode || '—')} />
                 <Meta icon={<ShieldCheck size={13} />} label="Findings" value={String(summary.total ?? planVulns.length ?? 0)} />
               </div>
