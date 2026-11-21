@@ -907,6 +907,11 @@ def collect_host(db: Session, asset: ITAsset, profile: CredentialProfile,
     # guaranteed. scan_mode (assets_router._scan_mode) and scan_depth both derive
     # from discovery_state=='managed', so both flip together.
     asset.discovery_state = "managed"
+    # Link the login that just authenticated THIS host. Only promote_observation used to set it, so hosts
+    # connected by a credentialed discovery run / reconnect were managed with no login and the scan launcher
+    # scanned them unauthenticated by default (JS Bank test, 10.99.0.15).
+    if getattr(profile, "id", None):
+        asset.credential_profile_id = profile.id
     db.add(asset)
     db.flush()
 
