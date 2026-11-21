@@ -1,4 +1,17 @@
 from ._13_governance_document_management_enhanced import *  # noqa: F401,F403
+from sqlalchemy.orm import validates as _validates
+
+def _strip_nul(v):
+    """Scan banners can carry NUL bytes (0x00). Postgres rejects \\u0000 when a JSON value is read
+    back as text (estate_overview crashed with UntranslatableCharacter), so strip it wherever an
+    asset's JSON is set — recursively, every scan/collector write path routes through the setter."""
+    if isinstance(v, str):
+        return v.replace("\x00", "")
+    if isinstance(v, dict):
+        return {k: _strip_nul(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_strip_nul(x) for x in v]
+    return v
 
 # =============================================================================
 # 11. IT Asset Inventory
@@ -256,6 +269,10 @@ class ITAsset(Base):
     #     dedicated detail card the frontend picks for that kind.
     platform_kind = Column(String(30), nullable=True, index=True)
     platform_properties = Column(JSON, nullable=True)
+
+    @_validates("platform_properties")
+    def _sanitize_platform_properties(self, key, value):
+        return _strip_nul(value)
 
     __table_args__ = (
         Index("ix_it_asset_tenant_type", "tenant_id", "asset_type"),
