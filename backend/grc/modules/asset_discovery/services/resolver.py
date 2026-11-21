@@ -124,8 +124,11 @@ def _candidates(db: Session, tenant_id: int, obs: DiscoveryObservation) -> Tuple
 
     # 6 — bare IP, only when neither the observation nor the asset has a hostname
     if obs.ip_address and not obs.host_name:
+        from sqlalchemy import or_ as _or
+        # A host_name that is just the IP (connect wizard / manual add store it that way) is not a real
+        # hostname — without this, discovery re-created a wizard-connected DB server as a 2nd asset.
         hit = ids(base.filter(ITAsset.ip_address == obs.ip_address,
-                              ITAsset.host_name.is_(None)))
+                              _or(ITAsset.host_name.is_(None), ITAsset.host_name == obs.ip_address)))
         if hit:
             return "ip", hit
 
