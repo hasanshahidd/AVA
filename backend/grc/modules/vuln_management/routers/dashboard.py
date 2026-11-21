@@ -2196,6 +2196,12 @@ def get_threat_intel_dashboard(
         base_query = base_query.filter(Vulnerability.tenant_id == tenant_id)
 
     open_vulns = base_query.all()
+    # BUG-21: fold to DISTINCT findings so every threat-intel number (total_open,
+    # severity x criticality matrix, enrichment coverage) reads the same deduped
+    # truth as the register header — was raw, double-counting multi-asset findings.
+    from ..dedup_count import fold_distinct_vulns as _fold_distinct
+    _threat_groups, _ = _fold_distinct(db, open_vulns, inventory_only=True)
+    open_vulns = [g["rep"] for g in _threat_groups.values()]
     open_ids = [v.id for v in open_vulns]
     total_open = len(open_vulns)
 

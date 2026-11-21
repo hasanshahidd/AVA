@@ -212,6 +212,7 @@ export default function CtemScopesRedesign() {
   });
   const aiRun = (aiRunData as any)?.last_run ?? null;
   const mappingRunning = !!aiRun?.running;
+  const aiFailed = !!aiRun && !aiRun.running && (aiRun.model_errors ?? 0) > 0 && (aiRun.proposals_created ?? 0) === 0;
   useEffect(() => {
     if (aiRun && !aiRun.running) { qc.invalidateQueries({ queryKey: ['ctem-portfolio'] }); qc.invalidateQueries({ queryKey: ['ctem.scope-findings'] }); setActiveStage(4); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -446,7 +447,7 @@ export default function CtemScopesRedesign() {
     if (n === 1) return `${s.assets} machine${s.assets === 1 ? '' : 's'}${scopeAssets ? ` · ${exposedCount} internet-facing` : ''}`;
     if (n === 2) return g.discover ? `${s.findings} findings · ${real} real / ${info} informational` : 'not run this cycle';
     if (n === 3) return g.prioritise ? `${real} prioritised · ${s.dangerous} confirmed reachable` : 'runs after Discover';
-    if (n === 4) return g.validate ? `${s.controls} controls mapped${awaiting ? ` · ${awaiting} awaiting review` : ''}` : 'runs after Prioritise';
+    if (n === 4) return g.validate ? (aiFailed && s.controls === 0 ? `AI unavailable — ${aiRun?.model_errors ?? 0} model errors` : `${s.controls} controls mapped${awaiting ? ` · ${awaiting} awaiting review` : ''}`) : 'runs after Prioritise';
     return g.dispatch ? 'owners on the hook until re-scan' : 'unlocks when Validate dispatches';
   };
   const curStageLabel = (sc: Scope): string | null => {
@@ -965,7 +966,7 @@ export default function CtemScopesRedesign() {
           : /* coverage */ (() => {
             const covered = findingsArr.filter((v: any) => v.severity !== 'info' && Array.isArray(v.linked_control_codes) && v.linked_control_codes.length > 0);
             if (!scopeFindings) return <p style={{ padding: '10px 0', textAlign: 'center', fontSize: 12, color: FAINT }}>Loading…</p>;
-            if (covered.length === 0) return <div style={{ border: '1px solid #BFE9DD', background: '#F0FDF4', borderRadius: 11, padding: 16, textAlign: 'center', fontSize: 12, color: '#065F46' }}>No control links yet — run the mapping, then covered findings and their controls show here.</div>;
+            if (covered.length === 0) return aiFailed ? <div style={{ border: '1px solid #F4C7C7', background: '#FEF2F2', borderRadius: 11, padding: 16, textAlign: 'center', fontSize: 12, color: '#9B1C1C' }}>AI validation could not reach the model — {aiRun?.model_errors ?? 0} findings errored, 0 controls mapped. Set OPENAI_API_KEY and allow egress to the AI provider, then re-run the mapping.</div> : <div style={{ border: '1px solid #BFE9DD', background: '#F0FDF4', borderRadius: 11, padding: 16, textAlign: 'center', fontSize: 12, color: '#065F46' }}>No control links yet — run the mapping, then covered findings and their controls show here.</div>;
             return <>{covered.map((v: any) => (
               <div key={v.id} onClick={() => setPeek(v)} style={{ display: 'flex', alignItems: 'flex-start', gap: 11, borderBottom: `1px solid ${BORDER2}`, padding: '11px 4px', flexWrap: 'wrap', cursor: 'pointer' }}>
                 <div style={{ flex: '1 1 240px', minWidth: 0 }}>
