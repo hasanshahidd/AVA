@@ -207,7 +207,7 @@ export default function CtemScopesRedesign() {
   const { data: aiRunData } = useQuery({
     queryKey: ['ai-run', pollScopeId],
     queryFn: async () => (await vulnManagementApi.vulnerabilities.aiProposalsList({ status: 'proposed', ctem_scope_id: pollScopeId! })).data,
-    enabled: needRunPoll && pollScopeId != null,
+    enabled: pollScopeId != null && (needRunPoll || !!pollScope?.stageProgress?.validate),
     refetchInterval: (q) => ((q.state.data as any)?.last_run?.running ? 2500 : (needRunPoll ? 6000 : false)),
   });
   const aiRun = (aiRunData as any)?.last_run ?? null;
