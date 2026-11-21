@@ -1065,6 +1065,11 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
             )
             db.add(cred_profile)
 
+    # BUG-20: stamp the saved login onto the asset so the scan launcher offers an
+    # authenticated scan for wizard-onboarded hosts/DBs (not a surface fallback).
+    if asset is not None and cred_profile is not None:
+        db.flush()
+        asset.credential_profile_id = cred_profile.id
     db.commit()
     db.refresh(conn)
     if asset:
