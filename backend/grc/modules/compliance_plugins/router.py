@@ -50,7 +50,9 @@ from .services.run_service import execute_plugin
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/compliance-plugins", tags=["Compliance Plugins"])
+# Per-asset results are asset data: same VIEW gate as /assets (a Help Desk-only user can't read them).
+_require_asset_view = require_tenant_permission("assets:asset_inventory:view")
+router = APIRouter(prefix="/compliance-plugins", tags=["Compliance Plugins"], dependencies=[Depends(_require_asset_view)])
 
 
 # ─── Schemas ─────────────────────────────────────────────────────────────────
@@ -958,11 +960,14 @@ def per_asset_coverage(
     # silently dropped stale 'running' rows (left over from a killed
     # scan) — totals didn't reconcile with rules.length.
     counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0, "running": 0, "never_run": 0}
+    error_msgs: dict = {}
     last_scan: Any = None
     for p in plugins:
         r = latest_by_plugin.get(p.id)
         status = r.status if r else "never_run"
         counts[status] = counts.get(status, 0) + 1
+        if status == "error" and r and r.error_message:
+            error_msgs[r.error_message] = error_msgs.get(r.error_message, 0) + 1
         if r and r.started_at and (last_scan is None or r.started_at > last_scan):
             last_scan = r.started_at
         rule_rows.append({
@@ -1022,6 +1027,9 @@ def per_asset_coverage(
             "pass_rate": pass_rate,
             "last_scan_at": last_scan.isoformat() if last_scan else None,
             "matched_benchmark": matched_benchmark,
+            # the reason most errored rules share (e.g. "OpenSCAP is not installed…") so the page can say WHY
+            "top_error": max(error_msgs, key=error_msgs.get) if error_msgs else None,
+            "os_normalized": getattr(asset, "os_normalized", None),
         },
         "rules": rule_rows,
     }

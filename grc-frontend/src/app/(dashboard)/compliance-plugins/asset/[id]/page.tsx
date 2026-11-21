@@ -51,6 +51,8 @@ type Coverage = {
     pass_rate: number;
     last_scan_at?: string | null;
     matched_benchmark?: string | null;
+    top_error?: string | null;
+    os_normalized?: string | null;
   };
   rules: RuleRow[];
 };
@@ -303,6 +305,24 @@ export default function ComplianceAssetDashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* WHY the numbers look the way they do — a scan that errored, or a benchmark that doesn't fit this
+          OS version, must never read as a clean result. */}
+      {totals.error > 0 && totals.top_error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <span className="font-semibold">{totals.error} rule{totals.error === 1 ? '' : 's'} could not be checked: </span>
+          {totals.top_error}
+        </div>
+      )}
+      {totals.total_rules > 0 && (totals.skipped ?? 0) > 0 &&
+        totals.passed + totals.failed + totals.error === 0 && (totals.running ?? 0) === 0 && totals.last_scan_at && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span className="font-semibold">No rule applies to this host — this is not a pass. </span>
+          None of the {totals.total_rules} rules in {totals.matched_benchmark || 'the matched benchmark'} apply to
+          {' '}{totals.os_normalized || 'this OS version'}: the library has no CIS benchmark for this exact OS
+          version, so the host was checked against a different one.
+        </div>
+      )}
 
       {/* KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">

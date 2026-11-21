@@ -48,7 +48,12 @@ def _probe_one(host: str, port: int, timeout_s: float = 1.0) -> Dict[str, Any]:
         with socket.create_connection((host, port), timeout=timeout_s) as s:
             out["rtt_ms"] = int((time.monotonic() - start) * 1000)
             out["status"] = "reachable"
-    except (socket.timeout, ConnectionRefusedError, OSError):
+    except ConnectionRefusedError:
+        # A TCP RST means the HOST is up and only this port is closed — the sweep uses it as proof of
+        # life to go on and probe the service-only ports (a DB/K8s box with no SSH/RDP/web).
+        out["alive"] = True
+        return out
+    except (socket.timeout, OSError):
         return out
     # Reverse DNS (best-effort; some networks lack it). Store the SHORT label,
     # not the FQDN — every other naming path (NetBIOS/mDNS/fingerprint.reverse_dns)

@@ -98,6 +98,7 @@ NETWORK_SWEEP_PORTS: tuple = (
     # turns an otherwise "Unknown" box into "MongoDB / Redis / Elasticsearch host",
     # which is the honest identification the operator asked for.
     27017, 6379, 9200,              # MongoDB / Redis / Elasticsearch
+    3000, 8000, 8888,               # app/web servers on non-standard ports (Node, Django, Jupyter…)
 )
 # Ports that mean "an agentless credential can actually be used here".
 WINRM_PORTS = (5985, 5986)
@@ -114,7 +115,8 @@ SSH_PORT = 22
 # ponytail: heuristic gate — a box exposing ONLY a raw DB port and no
 # SSH/RDP/SMB/web/SNMP would be missed; if that ever appears, drop it back into
 # the presence tuple. One runnable check lives in the module self-test.
-_SERVICE_ONLY_PORTS = frozenset({5432, 3306, 1433, 1521, 6443, 389, 636, 27017, 6379, 9200})
+_SERVICE_ONLY_PORTS = frozenset({5432, 3306, 1433, 1521, 6443, 389, 636, 27017, 6379, 9200,
+                                 3000, 8000, 8888})
 _PRESENCE_PORTS: tuple = tuple(p for p in NETWORK_SWEEP_PORTS if p not in _SERVICE_ONLY_PORTS)
 _SERVICE_PORTS_ORDERED: tuple = tuple(p for p in NETWORK_SWEEP_PORTS if p in _SERVICE_ONLY_PORTS)
 
@@ -323,6 +325,7 @@ def _sweep_host(
         return None
     open_ports: List[int] = []
     meta: Dict[str, Any] = {}   # first hostname / rtt seen, across both phases
+    alive: List[bool] = []      # a port answered RST (closed) -> the host itself is up
 
     def _scan(ports) -> bool:
         """Probe each port, recording opens. Returns True if cancelled mid-scan."""
@@ -333,6 +336,8 @@ def _sweep_host(
                 res = probe(ip, port, timeout_s)
             except Exception:  # noqa: BLE001 — a probe error is a non-answer
                 continue
+            if res.get("alive"):
+                alive.append(True)
             if res.get("status") == "reachable":
                 open_ports.append(port)
                 if res.get("hostname") and not meta.get("hostname"):
@@ -347,7 +352,9 @@ def _sweep_host(
     # Phase 2 — raw DB/service ports ONLY if a REAL presence port answered. A lone
     # 5060 (the firewall SIP echo) does not count, so ghost addresses skip these
     # 10 extra timeouts — the bulk of the speedup on a mostly-empty /24.
-    if any(p != 5060 for p in open_ports) and _scan(_SERVICE_PORTS_ORDERED):
+    # Also when no presence port is OPEN but the host answered RST on one: it is up, just exposes only
+    # a service port (a locked-down DB / K8s API / app server) — the gap the old heuristic left open.
+    if (any(p != 5060 for p in open_ports) or alive) and _scan(_SERVICE_PORTS_ORDERED):
         return None
     hostname = meta.get("hostname")
     rtt = meta.get("rtt_ms")

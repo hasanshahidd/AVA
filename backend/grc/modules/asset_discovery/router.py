@@ -57,7 +57,11 @@ logger = logging.getLogger(__name__)
 # the live CIDR/AD probes are gated.
 _require_discover = require_tenant_permission("compliance:discover:execute")
 
-router = APIRouter(prefix="/discovery", tags=["Asset Discovery"])
+# Reading discovery output (devices, topology, saved-login names, runs) is asset data: same VIEW gate as
+# /assets, so a Help Desk-only (or role-less) user cannot enumerate the network map.
+_require_view = require_tenant_permission("assets:asset_inventory:view")
+
+router = APIRouter(prefix="/discovery", tags=["Asset Discovery"], dependencies=[Depends(_require_view)])
 
 # Per-campaign run guard. A campaign must not have two runs executing at once —
 # overlapping sweeps double the network load and race on the same observations.
@@ -1313,6 +1317,7 @@ def connect_discovered_device(
     body: DeviceConnectBody,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
 ):
     """Give ONE discovered device a login, and promote it if the login works.
 
@@ -1419,6 +1424,7 @@ def connect_discovered_service(
     body: ServiceConnectBody,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
 ):
     """Discovery→kind bridge: connect a discovered device AS the service the
     sweep detected on it (PostgreSQL on 5432, LDAP on 389/636, …) using that
@@ -1536,6 +1542,7 @@ def reconnect_asset(
     body: DeviceConnectBody,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
 ):
     """Re-apply a login to a device that is ALREADY in inventory.
 
@@ -1591,6 +1598,7 @@ def disconnect_discovered_device(
     asset_id: int,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
 ):
     """Undo a device connection so a different login can be tried.
 
@@ -1676,6 +1684,7 @@ def connect_all_discovered(
                           "whole backlog. Matches the queue's run filter."),
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
 ):
     """Try the saved login(s) against the devices discovery found, and promote
     the ones that accept.
@@ -1842,6 +1851,7 @@ def connect_selected(
     body: ConnectSelectedIn,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
 ):
     """Run the ticked saved login(s) against the specific devices the operator
     ticked, and promote the ones that accept a login.

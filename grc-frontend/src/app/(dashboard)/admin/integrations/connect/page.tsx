@@ -502,7 +502,15 @@ export default function ConnectWizardPage({
           />
         )}
 
-        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'snmp'].includes(picked) && (
+        {tokenData && status?.state !== 'ready' && picked === 'k8s' && (
+          <K8sKubeconfigForm
+            initialHostname={prefillHostname}
+            initialLabel={prefillLabel}
+            onCancel={() => { setTokenData(null); setPicked(null); setStatus(null); }}
+          />
+        )}
+
+        {tokenData && status?.state !== 'ready' && picked && !['windows', 'linux', 'digitalocean', 'digitalocean_api', 'aws', 'postgres', 'mssql', 'mysql', 'oracle', 'snmp', 'k8s'].includes(picked) && (
           <div className="bg-white rounded-xl shadow-md p-8 border border-amber-200 max-w-3xl mx-auto text-center">
             <div className="text-5xl mb-3">🚧</div>
             <h2 className="text-xl font-bold text-slate-900 mb-2">
@@ -517,9 +525,10 @@ export default function ConnectWizardPage({
                 'platform-specific credentials'}) is in the next drop.
             </p>
             <p className="text-xs text-slate-500 mb-4">
-              In the meantime, you can create the connection manually via the
-              {' '}<a href="/integrations/connections" className="underline">Integrations → Connections</a> page —
-              the same backend endpoint accepts a fully-specified payload.
+              {picked === 'ad'
+                ? <>To import users from Active Directory / LDAP now, use{' '}
+                    <a href="/admin?tab=connectors" className="underline">Administration → Connectors → Directory</a>.</>
+                : <>Until then, scan this platform without a login from Vulnerabilities → Scan.</>}
             </p>
             <button
               onClick={() => { setTokenData(null); setPicked(null); setStatus(null); }}
@@ -1449,6 +1458,85 @@ function BulkCredsForm({
             {errCount > 0 && ' Hover the ✗ rows for the per-asset error — fix on the target host then click Connect on each failed row individually from /assets.'}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// Kubernetes: the scan lane authenticates with a KUBECONFIG saved as a discovery login (kind k8s, scoped to
+// the cluster's API address) — the same store every other scan credential uses. Saving it also registers the
+// cluster as a Kubernetes asset so the scan launcher routes it to the Kubernetes lane (ava-k8s-scan tools).
+function K8sKubeconfigForm({ onCancel, initialHostname = '', initialLabel = '' }: { onCancel: () => void; initialHostname?: string; initialLabel?: string }) {
+  const [label, setLabel] = useState(initialLabel);
+  const [server, setServer] = useState(initialHostname);
+  const [kubeconfig, setKubeconfig] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const host = server.trim().replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  const valid = label.trim() && host && /apiVersion:|clusters:/.test(kubeconfig);
+
+  const save = async () => {
+    if (!valid || busy) return;
+    setBusy(true); setErr(null);
+    try {
+      await apiClient.post('/discovery/credentials', {
+        name: label.trim(), kind: 'k8s', secret: kubeconfig,
+        applies_to_cidrs: isIp ? [`${host}/32`] : null,
+      });
+      await apiClient.post('/assets', {
+        name: label.trim(), asset_type: 'infrastructure', os_family: 'kubernetes',
+        ...(isIp ? { ip_address: host } : { host_name: host }),
+        description: `Kubernetes cluster API (${server.trim()})`,
+      });
+      setDone(`${label.trim()} saved — scan it from Vulnerabilities → Scan (Container / K8s lane).`);
+    } catch (e: any) {
+      setErr(e?.response?.data?.detail ? String(e.response.data.detail) : 'Could not save the cluster connection.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const box = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm';
+  if (done) {
+    return (
+      <div className="bg-white rounded-xl shadow-md p-8 border border-green-200 max-w-3xl mx-auto text-center">
+        <div className="text-4xl mb-2">✅</div>
+        <p className="text-sm text-slate-700">{done}</p>
+        <button onClick={onCancel} className="mt-4 text-sm text-primary-600 hover:underline">← Add another connection</button>
+      </div>
+    );
+  }
+  return (
+    <div className="bg-white rounded-xl shadow-md p-8 border border-slate-200 max-w-3xl mx-auto space-y-4">
+      <div>
+        <h2 className="text-lg font-bold text-slate-900">☸️ Kubernetes cluster — kubeconfig</h2>
+        <p className="text-sm text-slate-600 mt-1">
+          Paste a kubeconfig for a <b>read-only</b> service account (view + get secrets/RBAC). It is encrypted on save,
+          used only by the Kubernetes scan tools (kubescape, kubeaudit, trivy k8s, kubectl checks) and never shown again.
+        </p>
+      </div>
+      <label className="block text-sm font-medium text-slate-700">Friendly label
+        <input className={box} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Prod cluster · core-banking" />
+      </label>
+      <label className="block text-sm font-medium text-slate-700">API server address (IP or hostname)
+        <input className={box} value={server} onChange={(e) => setServer(e.target.value)} placeholder="10.20.0.50 or k8s-api.bank.local" />
+      </label>
+      <label className="block text-sm font-medium text-slate-700">Kubeconfig (YAML)
+        <textarea className={`${box} font-mono h-48`} value={kubeconfig} onChange={(e) => setKubeconfig(e.target.value)}
+          placeholder={'apiVersion: v1\nclusters:\n- cluster:\n    server: https://…:6443'} autoComplete="off" spellCheck={false} />
+      </label>
+      {kubeconfig && !/apiVersion:|clusters:/.test(kubeconfig) && (
+        <p className="text-xs text-amber-700">This doesn't look like a kubeconfig (no apiVersion / clusters section).</p>
+      )}
+      {err && <p className="text-sm text-red-700">{err}</p>}
+      <div className="flex items-center justify-between">
+        <button onClick={onCancel} className="text-sm text-slate-600 hover:underline">← Pick a different platform</button>
+        <button onClick={save} disabled={!valid || busy}
+          className="px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium disabled:opacity-50">
+          {busy ? 'Saving…' : 'Save cluster'}
+        </button>
       </div>
     </div>
   );

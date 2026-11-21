@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from ...models import GRCUser, get_db, ITAsset, Vulnerability, VulnerabilityAssetLink
 from ...routers.auth_router import (
     require_auth,
+    require_tenant_permission,
     get_user_primary_tenant,
     get_user_tenants,
 )
@@ -37,7 +38,9 @@ from .pipeline import pipeline_view
 from .events import record_event, history_for
 from .regions import classify_region, normalize_region, CANONICAL_REGIONS, UNCLASSIFIED
 
-router = APIRouter(prefix="/advisories", tags=["Advisories"])
+# Per-asset results are asset data: same VIEW gate as /assets (a Help Desk-only user can't read them).
+_require_asset_view = require_tenant_permission("assets:asset_inventory:view")
+router = APIRouter(prefix="/advisories", tags=["Advisories"], dependencies=[Depends(_require_asset_view)])
 logger = logging.getLogger(__name__)
 
 

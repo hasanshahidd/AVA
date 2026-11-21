@@ -49,6 +49,7 @@ from .registry import register, RunnerResult
 _CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_TTL_SECONDS = 300  # a fresh scan after this re-runs oscap
+_ERROR_CACHE_TTL_SECONDS = 30
 
 # oscap xccdf eval exit codes: 0 = all pass, 1 = error, 2 = some rules failed.
 # 0 and 2 are both "the scan ran"; only 1 is a real failure.
@@ -59,10 +60,10 @@ _OK_EXIT = {0, 2}
 # Turn that into an actionable message instead of a raw shell error.
 _OSCAP_MISSING_RE = re.compile(r"oscap: (command )?not found|oscap: No such file", re.IGNORECASE)
 OSCAP_MISSING_MSG = (
-    "OpenSCAP is not installed on this host. Install the 'openscap-scanner' package "
-    "(Debian/Ubuntu: apt-get install openscap-scanner; RHEL/Alma/Rocky: dnf install "
-    "openscap-scanner) or deploy the CAIVA agent, which installs it automatically, "
-    "then re-run the scan."
+    "OpenSCAP is not installed on this host. Install it (Ubuntu 24.04 / Debian 12: "
+    "apt-get install openscap-scanner; Ubuntu 20.04 / 22.04: apt-get install libopenscap8; "
+    "RHEL / Alma / Rocky: dnf install openscap-scanner) or deploy the CAIVA agent, which "
+    "installs it automatically, then re-run the scan."
 )
 
 
@@ -227,7 +228,10 @@ def _get_scan_verdicts(host: Optional[str], creds: Dict[str, Any],
     now = time.time()
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
-        if hit and (now - hit["ts"]) < _CACHE_TTL_SECONDS:
+        # A failed run is cached only briefly: long enough to serve every rule of the SAME scan,
+        # short enough that installing OpenSCAP and re-scanning does not replay the old error.
+        ttl = _ERROR_CACHE_TTL_SECONDS if (hit and hit.get("error")) else _CACHE_TTL_SECONDS
+        if hit and (now - hit["ts"]) < ttl:
             return hit
         entry = _run_oscap(host, creds, datastream, profile)
         entry["ts"] = now
