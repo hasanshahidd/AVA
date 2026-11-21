@@ -1151,6 +1151,44 @@ def start_run(
     return execute_run(db, run.id, probe=probe, timeout_s=timeout_s, max_workers=max_workers)
 
 
+def reconcile_inflight_discovery_runs(slug: str) -> int:
+    """Fail any DiscoveryRun left 'queued'/'running' when the backend last stopped - called on
+    startup, mirroring pentest.service.resume_inflight_scans. A run executes in an in-process thread
+    (manual) or a worker task (scheduled); neither survives a process restart, so without this the
+    run stays stuck 'running' forever and the campaign in-flight guard then blocks every new run. A
+    freshly-booted backend holds no live run, so any in-flight row is definitively orphaned: flip it
+    to 'failed'. Best-effort + non-fatal; returns how many runs were reconciled."""
+    from grc.db import open_tenant_session
+    try:
+        db = open_tenant_session(slug)
+    except Exception:  # noqa: BLE001
+        logger.debug("reconcile_inflight_discovery_runs: no tenant session for %r", slug, exc_info=True)
+        return 0
+    handled = 0
+    try:
+        runs = db.query(DiscoveryRun).filter(
+            DiscoveryRun.status.in_(("queued", "running")),
+        ).all()
+        for run in runs:
+            run.status = "failed"
+            run.finished_at = datetime.utcnow()
+            run.error = ("Interrupted by a backend restart - this discovery run could not resume. "
+                         "Re-run the discovery.")[:2000]
+            handled += 1
+        if handled:
+            db.commit()
+            logger.info("reconcile_inflight_discovery_runs(%s): failed %d orphaned run(s)", slug, handled)
+    except Exception:  # noqa: BLE001 - the reconciler must never break startup
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    finally:
+        db.close()
+    return handled
+
+
 if __name__ == "__main__":  # pragma: no cover — quick self-check for the ghost filter
     # SIP-proxy ghost: 5060 "open" on the whole /24; only two hosts have real ports.
     _n = 254

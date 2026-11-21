@@ -69,6 +69,26 @@ def on_startup():
     except Exception:  # noqa: BLE001
         import logging
         logging.getLogger("grc.main").warning("helpdesk boot heal invocation failed", exc_info=True)
+    # Fail any discovery run left in-flight when we last stopped - the run executes in a thread/
+    # worker that dies on restart, leaving it stuck 'running' and blocking the campaign in-flight
+    # guard. Mirrors the pentest resume. Per active tenant; best-effort, never blocks startup.
+    try:
+        from grc.db import MasterSession
+        from grc.models import Tenant
+        _m = MasterSession()
+        try:
+            _disc_slugs = [t.slug for t in _m.query(Tenant).filter(Tenant.is_active.is_(True)).all() if t.slug]
+        finally:
+            _m.close()
+    except Exception:  # noqa: BLE001
+        _disc_slugs = [os.getenv("AVA_TENANT_SLUG", "ava")]
+    for _ts in _disc_slugs:
+        try:
+            from grc.modules.asset_discovery.services.executor import reconcile_inflight_discovery_runs
+            reconcile_inflight_discovery_runs(_ts)
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger("grc.main").warning("discovery reconcile-on-startup skipped for %s", _ts, exc_info=True)
     if os.getenv("DISABLE_EMBEDDED_WORKFLOW_RUNTIME", "").strip().lower() not in ("1", "true", "yes", "on"):
         start_workflow_engine_runtime()
 
