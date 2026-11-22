@@ -23,6 +23,8 @@ class Tenant(Base):
     primary_contact_name = Column(String(255), nullable=True)
     primary_contact_email = Column(String(255), nullable=True)
     primary_contact_phone = Column(String(50), nullable=True)
+    address = Column(Text, nullable=True)
+    website = Column(String(255), nullable=True)
     
     tenant_users = relationship("TenantUser", back_populates="tenant", cascade="all, delete-orphan")
     business_units = relationship("BusinessUnit", back_populates="tenant", cascade="all, delete-orphan")

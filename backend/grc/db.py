@@ -417,6 +417,24 @@ def _ensure_tenant_risk_weight_columns(engine: Engine) -> None:
             ))
 
 
+def _ensure_tenant_profile_columns(engine: Engine) -> None:
+    """Company-profile address/website on grc_tenants (Administration > Organization
+    shows and saves them). create_all only makes tables, so older DBs need the
+    columns or the profile save silently drops them. Nullable, no backfill."""
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import inspect as sa_inspect
+    inspector = sa_inspect(engine)
+    if not inspector.has_table("grc_tenants"):
+        return
+    have = {c["name"] for c in inspector.get_columns("grc_tenants")}
+    if {"address", "website"} <= have:
+        return  # skip the ALTER: even a no-op ADD COLUMN takes an ACCESS EXCLUSIVE lock
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE grc_tenants ADD COLUMN IF NOT EXISTS address TEXT"))
+        conn.execute(text("ALTER TABLE grc_tenants ADD COLUMN IF NOT EXISTS website VARCHAR(255)"))
+
+
 def _ensure_scheduled_report_scope(engine: Engine) -> None:
     """Additive nullable `scope` JSON on grc_scheduled_reports: the Report Builder's
     picked assets / asset categories for an inline schedule. NULL = every asset
@@ -591,6 +609,10 @@ def _init_tenant_schema(engine: Engine, slug: str) -> None:
             _ensure_scheduled_report_scope(engine)
         except Exception:
             logger.exception("scheduled_report scope ensure failed for slug=%s", slug)
+        try:
+            _ensure_tenant_profile_columns(engine)
+        except Exception:
+            logger.exception("tenant profile columns ensure failed for slug=%s", slug)
         # Ava: compliance schema self-heal removed with the compliance module.
         try:
             from .modules.identity.schema_migrations import (
