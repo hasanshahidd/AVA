@@ -59,10 +59,14 @@ def transport_for_observation(obs: DiscoveryObservation) -> Optional[str]:
     if guess.startswith(("linux", "ubuntu", "debian", "rhel", "centos")):
         return "linux"
     ports = raw.get("open_ports") or []
-    if 445 in ports or 3389 in ports or 5985 in ports or 5986 in ports:
+    # RDP / WinRM / RPC are Windows-only doors. SMB (445) alone is not: Linux file
+    # servers run Samba, so an SSH box with 445 open is a Linux host, not Windows.
+    if 3389 in ports or 5985 in ports or 5986 in ports or 135 in ports:
         return "windows"
     if 22 in ports:
         return "linux"
+    if 445 in ports:
+        return "windows"
     return None
 
 
