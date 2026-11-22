@@ -1469,6 +1469,10 @@ def connect_discovered_service(
         if not prof:
             raise HTTPException(404, "Saved login not found.")
         username = prof.username or (body.username or "")
+        # AD/LDAP: a saved login keeps its domain separately; a bare sAMAccountName
+        # (no @, \ or DN) cannot bind, so bind as user@domain.
+        if kind == "ldap" and prof.domain and not any(c in username for c in ("@", "\\", "=")):
+            username = f"{username}@{prof.domain}"
         pw = decrypt_secret(prof.secret_encrypted) or ""
         db_name = body.database or (prof.extra_json or {}).get(f"{kind}_database")
         creds = typed_credentials_dict(kind, ip, port, username, pw, db_name)
