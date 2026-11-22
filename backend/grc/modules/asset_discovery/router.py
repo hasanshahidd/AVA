@@ -1412,7 +1412,7 @@ def explain_nameless_devices(
 class ServiceConnectBody(BaseModel):
     kind: str                      # postgres | mysql | mssql | oracle | k8s | ldap | cisco
     username: Optional[str] = None # k8s uses token-only (password field)
-    password: str
+    password: Optional[str] = None  # optional when credential_id reuses a saved login
     port: Optional[int] = None
     database: Optional[str] = None # DB kinds: initial database (defaults per engine)
     credential_id: Optional[int] = None  # reuse a saved typed credential instead
