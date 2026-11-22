@@ -611,7 +611,8 @@ def _ensure_integration_connection(db: Session, asset: ITAsset,
 @change_source("discovery")
 def promote_observation_typed(db: Session, obs: DiscoveryObservation,
                               kind: str, integration_type: str,
-                              creds: Dict[str, Any]) -> ITAsset:
+                              creds: Dict[str, Any],
+                              credential_profile_id: Optional[int] = None) -> ITAsset:
     """Discovery→kind bridge: authenticate to a discovered device AS its detected
     service (Postgres / MySQL / MSSQL / Oracle / K8s / LDAP / network device) and,
     ONLY on success, promote it to a typed asset carrying that kind's OWN deep
@@ -647,6 +648,10 @@ def promote_observation_typed(db: Session, obs: DiscoveryObservation,
         # ⇒ scan_mode='credential' (uncredential→credential when re-connecting an
         # already-swept db/cloud device).
         asset.discovery_state = "managed"
+        # Link the saved login that just authenticated, so scans of this DB / cluster /
+        # directory run credentialed instead of falling back to surface (as BUG-20 for hosts).
+        if credential_profile_id:
+            asset.credential_profile_id = credential_profile_id
     except Exception:
         if created:
             db.delete(asset)

@@ -1516,7 +1516,7 @@ def connect_discovered_service(
         db.refresh(prof)
     result: Dict[str, Any] = {"collected": False, "kind": kind, "credential_id": prof.id}
     try:
-        asset = promote_observation_typed(db, obs, kind, itype, creds)
+        asset = promote_observation_typed(db, obs, kind, itype, creds, credential_profile_id=prof.id)
         db.commit()
         result.update({"collected": True, "asset_id": asset.id, "platform_kind": asset.platform_kind})
     except Exception as exc:  # noqa: BLE001
