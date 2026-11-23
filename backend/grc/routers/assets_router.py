@@ -372,7 +372,10 @@ def _fleet_lane(asset):
     asset_type here so a web asset lands on the web lane, not network. Lazy import avoids a circular
     import at module load. Never raises."""
     try:
-        from grc.modules.pentest.service import _lane_for_target
+        from grc.modules.pentest.service import _lane_for_target, _stored_brain_pick, _asset_type_to_lane
+        _ai = _asset_type_to_lane(_stored_brain_pick(asset))   # AI FIRST: brain #1's saved verdict
+        if _ai:
+            return _ai
         at = (getattr(asset, "asset_type", "") or "").lower()
         if at in ("web", "website", "url", "webapp"):
             return "web"
@@ -474,6 +477,11 @@ def list_assets(
         a.scan_depth, a.open_ports, a.device_type = _surface_fields(a)
         a.scan_mode = _scan_mode(a)
         a.fleet_lane = _fleet_lane(a)
+    try:   # assets with no AI lane yet get one in the background (next load shows it); never blocks the list
+        from grc.modules.pentest.service import ai_label_unclassified
+        ai_label_unclassified(db, assets)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("asset AI labelling not started: %s", e)
     return assets
 
 
