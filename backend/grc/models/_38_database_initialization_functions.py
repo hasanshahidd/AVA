@@ -40,7 +40,10 @@ def init_grc_db():
 from fastapi import HTTPException as _HTTPException, Request as _Request, status as _status
 
 
-def get_db(request: _Request):
+async def get_db(request: _Request):
+    # ASYNC on purpose: a sync yield-dependency never closes its session when the client abandons the
+    # request (CancelledError skips FastAPI's threadpool __exit__) -> leaked 'idle in transaction'
+    # connections exhaust the pool. An async generator's finally always runs.
     slug = getattr(request.state, "tenant_slug", None) if request else None
     if not slug:
         raise _HTTPException(
@@ -48,6 +51,8 @@ def get_db(request: _Request):
             detail="Tenant context required. Provide X-Tenant-Slug header or access via tenant subdomain.",
         )
     db = open_tenant_session(slug)
+    from ..db import release_after_endpoint
+    release_after_endpoint(request, db)
     try:
         try:
             from ..services.ai_usage import bind_tenant
