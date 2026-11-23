@@ -319,3 +319,26 @@ def _task_failure(sender=None, task_id=None, exception=None, args=None, kwargs=N
 
 
 __all__ = ["celery_app"]
+
+# -- Beat schedule store ------------------------------------------------------
+# This Python has no _gdbm, so shelve falls back to ndbm, which cannot store a value
+# over ~1 KB. The beat schedule entry is larger, so after the first restart every sync
+# failed (_dbm.error) and no periodic task was sent again. dbm.dumb has no size limit
+# and needs no extra package.
+from celery.beat import PersistentScheduler as _PersistentScheduler  # noqa: E402
+
+
+class _DumbShelve:
+    @staticmethod
+    def open(filename, writeback=False):
+        import dbm.dumb
+        import shelve
+        return shelve.Shelf(dbm.dumb.open(filename, "c"), writeback=writeback)
+
+
+class DumbShelveScheduler(_PersistentScheduler):
+    persistence = _DumbShelve
+
+
+celery_app.conf.beat_scheduler = "grc.celery_app:DumbShelveScheduler"
+celery_app.conf.beat_schedule_filename = "celerybeat-schedule-v2"
