@@ -197,9 +197,12 @@ def _validate_scope(kind: str, value: str) -> None:
         raise HTTPException(400, f"Invalid scope kind '{kind}'. One of: {', '.join(SCOPE_KINDS)}")
     if kind == "cidr":
         try:
-            ipaddress.ip_network(value, strict=False)
+            _net = ipaddress.ip_network(value, strict=False)
         except ValueError:
             raise HTTPException(400, f"'{value}' is not a valid CIDR (e.g. 10.0.0.0/24).")
+        _MAX_SWEEP = 65536  # /16; larger ranges are split into their own campaigns
+        if _net.num_addresses > _MAX_SWEEP:
+            raise HTTPException(400, f"'{value}' covers {_net.num_addresses:,} addresses — too large to sweep in one campaign. Use /16 or smaller (max {_MAX_SWEEP:,} addresses), split into separate campaigns.")
     elif kind == "ip_range":
         parts = value.split("-")
         if len(parts) != 2:
