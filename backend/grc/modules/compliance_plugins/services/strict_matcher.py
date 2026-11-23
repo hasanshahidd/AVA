@@ -127,6 +127,15 @@ def pick_benchmark_for_os(
         if os_lower == pat or os_lower.startswith(pat + "-"):
             matches.append(m)
 
+    # Owner rule (23 Nov 2026): never check an OS against another version's
+    # benchmark — a family catch-all like 'ubuntu' must not hand 18.04 the 22.04 rules.
+    from .software_normaliser import versions_compatible
+    refused = [m for m in matches if not versions_compatible(os_lower, m.benchmark_name)]
+    if refused:
+        logger.info("strict_matcher: os=%s refused other-version benchmark(s) %s",
+                    os_normalized, [m.benchmark_name for m in refused])
+    matches = [m for m in matches if m not in refused]
+
     if not matches:
         logger.debug(
             "strict_matcher: no benchmark for tenant_id=%s os=%s",

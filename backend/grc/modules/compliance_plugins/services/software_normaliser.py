@@ -211,6 +211,49 @@ def _version_parent(software_key: str) -> Optional[str]:
     return stem
 
 
+# ── Version guard (owner rule, 23 Nov 2026) ──────────────────────────────────
+# An asset is NEVER checked against a different version's benchmark: Ubuntu
+# 18.04 must not borrow the 22.04 rules, Windows 10 must not borrow Windows 11,
+# PostgreSQL 13 must not borrow 16. No exact benchmark => no benchmark.
+# Unknown versions (either side) are allowed; only a KNOWN mismatch is refused.
+_DOC_VERSION = re.compile(r"[ _]v\d+(?:\.\d+)*", re.I)          # benchmark doc version (_v3.0.0)
+_FIRST_NUMBER = re.compile(r"(?<![a-z0-9.])(\d+(?:\.\d+)*)", re.I)
+
+
+def _norm_version(v: Optional[str]) -> Optional[str]:
+    if not v:
+        return None
+    v = re.sub(r"[a-z]+$", "", v.lower())          # 19c -> 19
+    while v.endswith(".0"):                        # 14.0 -> 14, 8.0 -> 8
+        v = v[:-2]
+    return v or None
+
+
+def _key_version(key: Optional[str]) -> Optional[str]:
+    """First numeric segment of a normalized key: ubuntu-18.04 -> 18.04, windows-11-25h2 -> 11."""
+    for seg in (key or "").lower().split("-"):
+        if seg[:1].isdigit():
+            return _norm_version(re.match(r"\d+(?:\.\d+)*[a-z]*", seg).group(0))
+    return None
+
+
+def _benchmark_version(name: Optional[str]) -> Optional[str]:
+    """Product version a benchmark is written for: CIS_Ubuntu_Linux_22.04_LTS_Benchmark_v3.0.0 -> 22.04."""
+    s = (name or "").lower().replace("-", "_")
+    s = _DOC_VERSION.sub(" ", s)
+    s = re.sub(r"(\d)_(?=\d)", lambda m: m.group(1) + ".", s)  # CIS_UBUNTU_22_04 -> 22.04
+    m = _FIRST_NUMBER.search(s)
+    return _norm_version(m.group(1)) if m else None
+
+
+def versions_compatible(key: Optional[str], benchmark_name: Optional[str]) -> bool:
+    """False only when both versions are known and differ (18.04 vs 22.04)."""
+    kv, bv = _key_version(key), _benchmark_version(benchmark_name)
+    if not kv or not bv:
+        return True
+    return kv == bv or kv.startswith(bv + ".") or bv.startswith(kv + ".")
+
+
 def _is_runnable_check(check_definition) -> bool:
     """Same exclusions the detected-software API uses for rule_count."""
     if not isinstance(check_definition, dict):
@@ -279,7 +322,8 @@ def benchmark_for_software_key(db: Session, software_key: str) -> Optional[str]:
             if not _is_runnable_check(cdef if isinstance(cdef, dict) else {}):
                 continue
             counts[bench] = counts.get(bench, 0) + 1
-        usable = [(b, n) for b, n in counts.items() if n > 0]
+        # never a different version's benchmark (versions_compatible)
+        usable = [(b, n) for b, n in counts.items() if n > 0 and versions_compatible(software_key, b)]
         if not usable:
             return None
         ranked = _rank_benchmarks(usable)
