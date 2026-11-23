@@ -134,7 +134,7 @@ async def audit_log_middleware(request: Request, call_next):
 
     import time
     import json as _json
-    from starlette.concurrency import iterate_in_threadpool
+    from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
     started_at = time.time()
 
     # Start ORM-level before/after field-diff capture for this request. The
@@ -188,10 +188,11 @@ async def audit_log_middleware(request: Request, call_next):
         except Exception:
             response_error = None
 
-        write_audit_log(request, response, started_at, request_payload, response_error)
+        # in a worker thread: a pool checkout on the event loop deadlocks the API under load
+        await run_in_threadpool(write_audit_log, request, response, started_at, request_payload, response_error)
         return response
     except Exception:
-        write_audit_log(request, Response(status_code=500), started_at, request_payload)
+        await run_in_threadpool(write_audit_log, request, Response(status_code=500), started_at, request_payload)
         raise
 
 # NCA routers MUST register BEFORE risks_router and vuln_management_router

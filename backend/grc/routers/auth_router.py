@@ -1,4 +1,5 @@
 
+import logging
 import os
 import re
 from datetime import datetime, timedelta
@@ -408,10 +409,9 @@ def login(
     """
     is_email_login = bool(request.username and "@" in request.username)
 
-    # ---- TEMP DIAG (login 401 on docker) — remove once root-caused ----
-    import sys as _diag_sys
+    # Login diagnostics at DEBUG only — at INFO they wrote every user's email into the API log.
     def _dlog(msg):
-        print(f"[LOGIN-DIAG] {msg}", flush=True, file=_diag_sys.stderr)
+        logging.getLogger(__name__).debug("[LOGIN-DIAG] %s", msg)
     _dlog(f"username={request.username!r} is_email_login={is_email_login} x_tenant_slug={x_tenant_slug!r}")
     _dlog(f"middleware-resolved tenant_slug on request.state = {getattr(http_request.state, 'tenant_slug', None)!r}")
     # -------------------------------------------------------------------
