@@ -661,7 +661,7 @@ def get_tenant_engine(slug: str) -> Engine:
                 future=True,
                 pool_size=20,
                 max_overflow=20,
-                pool_timeout=10,       # fail-fast: 30 s timeout was hiding the real problem
+                pool_timeout=30,       # queue a load peak instead of failing it (the leak this once hid is fixed)
                 pool_recycle=3600,     # recycle every hour to avoid stale-connection edge cases
             )
             _tenant_engines[slug] = engine

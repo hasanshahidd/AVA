@@ -545,3 +545,21 @@ def list_proposals(db: Session, tenant_id: int, *, status: Optional[str] = None,
     except Exception:
         logger.exception("list_proposals: satisfies tags unavailable (non-fatal)")
     return out
+
+
+def close_interrupted_runs(slug: str) -> int:
+    """At API start, close every CTEM Validate run still marked running: the run executes in an
+    in-process thread, so any unfinished row at startup belongs to a worker that died with the old
+    process. Without this a dead run blocks Validate (single-flight) until the age-based expiry."""
+    from datetime import datetime
+    from ..db import open_tenant_session
+    from ..models import AiControlProposalRun
+    db = open_tenant_session(slug)
+    try:
+        n = db.query(AiControlProposalRun).filter(AiControlProposalRun.finished_at.is_(None)).update(
+            {"finished_at": datetime.utcnow(), "error": "interrupted: the server restarted during this run"},
+            synchronize_session=False)
+        db.commit()
+        return n
+    finally:
+        db.close()

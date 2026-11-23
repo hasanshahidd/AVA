@@ -89,6 +89,12 @@ def on_startup():
         except Exception:  # noqa: BLE001
             import logging
             logging.getLogger("grc.main").warning("discovery reconcile-on-startup skipped for %s", _ts, exc_info=True)
+        try:  # same for CTEM Validate runs (in-process thread, dies with the old process)
+            from grc.services.ai_control_proposals import close_interrupted_runs
+            close_interrupted_runs(_ts)
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger("grc.main").warning("CTEM validate reconcile-on-startup skipped for %s", _ts, exc_info=True)
     if os.getenv("DISABLE_EMBEDDED_WORKFLOW_RUNTIME", "").strip().lower() not in ("1", "true", "yes", "on"):
         start_workflow_engine_runtime()
 
