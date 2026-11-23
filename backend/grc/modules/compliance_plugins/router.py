@@ -3631,12 +3631,48 @@ def scan_all(
         worker_db = Sess()
         try:
             actor = worker_db.query(_GRCUser).filter(_GRCUser.id == actor_user_id).first()
-            _do_scan_all(
-                worker_db, tenant_id, asset_id, actor,
-                benchmark=benchmark, runner_type=runner_type,
-                connection_id=connection_id,
-                include_peer_asset_ids=validated_peer_ids,
-            )
+            if asset_id is None and connection_id is None:
+                # Tenant-wide Scan All: scan EVERY connected host through the per-asset path
+                # (own connection + the benchmark for its own OS version). The single pass
+                # resolved ONE connection per runner type, so every rule ran against one host
+                # and the other connected hosts were never scanned. One host failing must not
+                # stop the rest.
+                from .services.connection_matcher import build_index, candidates_for_asset
+                _conns = worker_db.query(IntegrationConnection).filter(
+                    IntegrationConnection.tenant_id == tenant_id,
+                    IntegrationConnection.is_active.is_(True),
+                ).all()
+                _idx = build_index(_conns)
+                _targets, _mapped = [], set()
+                for _a in worker_db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id).order_by(ITAsset.id).all():
+                    _cands = candidates_for_asset(_a, _idx)
+                    if _cands:
+                        _targets.append(_a.id)
+                        _mapped.update(c.id for c in _cands)
+                for _aid in _targets:
+                    try:
+                        _do_scan_all(
+                            worker_db, tenant_id, _aid, actor,
+                            benchmark=benchmark, runner_type=runner_type,
+                            connection_id=None, include_peer_asset_ids=[],
+                        )
+                    except Exception:
+                        worker_db.rollback()
+                        logger.exception("scan-all: host asset %s failed; continuing with the next host", _aid)
+                if any(c.id not in _mapped for c in _conns):
+                    # connections with no inventory asset (e.g. a cloud account) keep the tenant-wide pass
+                    _do_scan_all(
+                        worker_db, tenant_id, None, actor,
+                        benchmark=benchmark, runner_type=runner_type,
+                        connection_id=None, include_peer_asset_ids=validated_peer_ids,
+                    )
+            else:
+                _do_scan_all(
+                    worker_db, tenant_id, asset_id, actor,
+                    benchmark=benchmark, runner_type=runner_type,
+                    connection_id=connection_id,
+                    include_peer_asset_ids=validated_peer_ids,
+                )
         except Exception:
             logger.exception("scan-all background worker failed")
         finally:
