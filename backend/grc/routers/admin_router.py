@@ -285,7 +285,7 @@ def get_tenant_from_request(
     )
 
 
-def get_tenant_db(
+async def get_tenant_db(
     request: Request,
     token: Optional[str] = Cookie(None, alias="grc_auth_token"),
     db: Session = Depends(get_db),
@@ -294,9 +294,12 @@ def get_tenant_db(
 
     Per-database-per-tenant: the tenant slug routes us to a dedicated DB.
     """
-    tenant = get_tenant_from_request(request, token, db)
+    from starlette.concurrency import run_in_threadpool
+    tenant = await run_in_threadpool(get_tenant_from_request, request, token, db)
     tenant_db = open_tenant_session(tenant.slug)
     tenant_db.info['tenant_schema'] = tenant.slug
+    from ..db import release_after_endpoint
+    release_after_endpoint(request, tenant_db)
     try:
         yield tenant_db
     finally:
