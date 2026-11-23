@@ -130,7 +130,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if subdomain or chosen_slug:
             db = MasterSession()
             try:
-                tenant = _lookup_tenant(
+                # in a worker thread: a pool checkout on the event loop deadlocks the API under load
+                from starlette.concurrency import run_in_threadpool
+                tenant = await run_in_threadpool(
+                    _lookup_tenant,
                     db,
                     subdomain=None if cookie_slug else subdomain,
                     slug=chosen_slug or subdomain,
