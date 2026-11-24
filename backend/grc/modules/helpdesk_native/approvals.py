@@ -287,18 +287,21 @@ def _exposure_escalation_reason(flags: dict) -> str:
     return "CAB required: CI is " + " + ".join(bits)
 
 
-def approval_detail(db: Session, tid: int, ticket_id: int) -> Optional[dict]:
+def approval_detail(db: Session, tid: int, ticket_id: int,
+                    kind: Optional[str] = None) -> Optional[dict]:
     """Full approval + vote tally for a ticket — the agent CAB read surface.
 
     Returns None when the ticket has no approval. Unlike the portal's
     `_approval_summary` (which hides voter identities from the requester), this
     lists every vote (who, decision, role, comment) plus quorum progress and the
     required CAB roles, so the agent ticket-detail view can show the board's
-    state instead of just Approve/Reject buttons (flow #4)."""
-    ap = (db.query(HDApproval)
-          .filter(HDApproval.tenant_id == tid, HDApproval.ticket_id == ticket_id)
-          .order_by(HDApproval.id.desc())
-          .first())
+    state instead of just Approve/Reject buttons (flow #4).
+
+    kind=None → the latest GATING approval (a change's closure sign-off is
+    excluded so it never hides the CAB record); kind='closure' → that sign-off."""
+    q = db.query(HDApproval).filter(HDApproval.tenant_id == tid, HDApproval.ticket_id == ticket_id)
+    q = q.filter(HDApproval.kind == kind) if kind else q.filter(HDApproval.kind != "closure")
+    ap = q.order_by(HDApproval.id.desc()).first()
     if ap is None:
         return None
     votes = db.query(HDApprovalVote).filter_by(approval_id=ap.id).all()

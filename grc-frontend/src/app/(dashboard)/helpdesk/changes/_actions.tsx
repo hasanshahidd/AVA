@@ -2,29 +2,46 @@
 
 /**
  * Change approval-workflow controls: the approval_state badge, and a per-row
- * action menu that drives the §5 transition POSTs. `schedule` needs a planned
- * window so it opens a small modal; every other transition is a direct POST.
+ * action menu that drives the §5 transition POSTs. `schedule`, the PIR and the
+ * closure sign-off open a small modal; every other transition is a direct POST.
  *   POST /helpdesk/changes/{id}/{action}
  *   schedule body: {planned_start, planned_end}
+ *   pir body: {outcome, objectives_met, incidents_caused, lessons_learned}
+ *   complete body: {comment}  (recorded as the governance closure sign-off)
+ * The menu is the shared portaled RowActionsMenu, so the table's overflow can
+ * never clip it (a one-row table used to hide it).
  */
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ShieldAlert } from "lucide-react";
-import { Modal, Field, Input, Btn, FormError, hdCall } from "../_admin";
+import { useState, type ElementType } from "react";
+import { Ban, CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, Play, Send, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
+import { Modal, Field, Input, Textarea, Select, Toggle, Btn, FormError, hdCall } from "../_admin";
+import { RowActionsMenu, type RowAction } from "../../assets/_workspace/RowActionsMenu";
 
 // approval_state → the transitions allowed from it (mirrors change.py's map).
-type Step = { action: string; label: string; schedule?: boolean; danger?: boolean };
+type ChangeModal = "schedule" | "pir" | "complete";
+type Step = { action: string; label: string; icon: ElementType; modal?: ChangeModal; danger?: boolean };
 export const NEXT_STEPS: Record<string, Step[]> = {
-  draft: [{ action: "submit", label: "Submit for approval" }],
+  draft: [{ action: "submit", label: "Submit for approval", icon: Send }],
   pending_approval: [
-    { action: "approve", label: "Approve" },
-    { action: "reject", label: "Reject", danger: true },
+    { action: "approve", label: "Approve", icon: CheckCircle2 },
+    { action: "reject", label: "Reject", icon: XCircle, danger: true },
   ],
-  approved: [{ action: "schedule", label: "Schedule…", schedule: true }],
-  scheduled: [{ action: "start", label: "Start implementation" }],
-  in_progress: [{ action: "review", label: "Move to review" }],
-  review: [{ action: "complete", label: "Complete & close" }],
+  approved: [{ action: "schedule", label: "Schedule…", icon: CalendarClock, modal: "schedule" }],
+  scheduled: [{ action: "start", label: "Start implementation", icon: Play }],
+  in_progress: [{ action: "review", label: "Move to review", icon: ClipboardList }],
+  review: [
+    { action: "pir", label: "Post-implementation review…", icon: ClipboardCheck, modal: "pir" },
+    { action: "complete", label: "Complete & close…", icon: ShieldCheck, modal: "complete" },
+  ],
 };
 const TERMINAL = new Set(["closed", "cancelled", "rejected"]);
+
+// B25 PIR outcomes (mirrors change.PirBody.outcome).
+export const PIR_OUTCOMES: Record<string, string> = {
+  successful: "Successful",
+  successful_with_issues: "Successful with issues",
+  failed: "Failed",
+  rolled_back: "Rolled back",
+};
 
 const STATE_CHIP: Record<string, string> = {
   draft: "bg-slate-100 text-slate-600",
@@ -45,20 +62,19 @@ export function ApprovalBadge({ state }: { state?: string | null }) {
   return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${STATE_CHIP[key] || "bg-slate-100 text-slate-600"}`}>{titleize(state)}</span>;
 }
 
+/** hdCall + the 200 {ok:false, error} logical-rejection shape → one error string or null. */
+async function post(path: string, body: unknown, fallback: string): Promise<{ error: string | null; data?: any }> {
+  const r = await hdCall("post", path, body);
+  if (!r.ok) return { error: r.error || fallback };
+  if (r.data?.ok === false) return { error: r.data.error || fallback };
+  return { error: null, data: r.data };
+}
+
 export function ChangeActions({ change, onChanged }: { change: any; onChanged: () => void }) {
-  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [scheduling, setScheduling] = useState(false);
+  const [modal, setModal] = useState<ChangeModal | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null); // e.g. "CAB required: …" after submit
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onClick = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
-  }, [open]);
 
   const id = encodeURIComponent(change.name);
   const state = String(change.approval_state || "draft").toLowerCase();
@@ -66,10 +82,10 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
   const canCancel = !TERMINAL.has(state);
 
   const run = async (action: string) => {
-    setOpen(false); setBusy(true); setErr(null); setNotice(null);
-    const r = await hdCall("post", `/helpdesk/changes/${id}/${action}`);
+    setBusy(true); setErr(null); setNotice(null);
+    const r = await post(`/helpdesk/changes/${id}/${action}`, undefined, `Could not ${action} this change.`);
     setBusy(false);
-    if (!r.ok) { setErr(r.error || `Could not ${action} this change.`); return; }
+    if (r.error) { setErr(r.error); return; }
     // The backend escalates an exposure-sensitive Standard change to CAB on submit.
     const reason = r.data?.escalation_reason;
     if (reason) setNotice(reason);  // reason already reads "CAB required: …"
@@ -78,45 +94,27 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
 
   if (steps.length === 0 && !canCancel) return <span className="text-[11.5px] text-[#94A3B8]">No actions</span>;
 
+  const actions: RowAction[] = [
+    ...steps.map((s): RowAction => ({
+      key: s.action, label: s.label, icon: s.icon, variant: s.danger ? "danger" : "default",
+      onClick: () => { setErr(null); if (s.modal) setModal(s.modal); else run(s.action); },
+    })),
+    { key: "cancel", label: "Cancel change", icon: Ban, variant: "danger", hidden: !canCancel, onClick: () => run("cancel") },
+  ];
+  const done = () => { setModal(null); onChanged(); };
+
   return (
-    <div className="relative inline-block text-left" ref={ref}>
-      <Btn variant="ghost" busy={busy} onClick={() => setOpen((o) => !o)}>
-        Actions <ChevronDown size={13} className="ml-0.5" />
-      </Btn>
-      {open && (
-        <div className="absolute right-0 z-20 mt-1 min-w-[190px] rounded-[10px] border border-[#E2E5EC] bg-white py-1 shadow-xl">
-          {steps.map((s) => (
-            <button
-              key={s.action}
-              onClick={() => (s.schedule ? (setOpen(false), setScheduling(true)) : run(s.action))}
-              className={`block w-full px-3 py-1.5 text-left text-[12.5px] hover:bg-[#F6F7FB] ${s.danger ? "text-rose-600" : "text-[#334155]"}`}
-            >
-              {s.label}
-            </button>
-          ))}
-          {canCancel && (
-            <>
-              {steps.length > 0 && <div className="my-1 border-t border-[#EEF1F5]" />}
-              <button onClick={() => run("cancel")} className="block w-full px-3 py-1.5 text-left text-[12.5px] text-rose-600 hover:bg-rose-50">
-                Cancel change
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {err && <p className="absolute right-0 mt-1 whitespace-nowrap text-[11px] text-rose-600">{err}</p>}
+    <div className="inline-block text-left">
+      {busy ? <Btn variant="ghost" busy>Actions</Btn> : <RowActionsMenu actions={actions} label="Actions" title="Change actions" />}
+      {err && <p className="mt-1 max-w-[220px] text-[11px] text-rose-600">{err}</p>}
       {notice && (
-        <div className="absolute right-0 z-10 mt-1 inline-flex max-w-xs items-start gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-left text-[11px] font-medium text-amber-800 shadow-sm">
+        <div className="mt-1 inline-flex max-w-xs items-start gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-left text-[11px] font-medium text-amber-800">
           <ShieldAlert size={12} className="mt-0.5 shrink-0" /> {notice}
         </div>
       )}
-      {scheduling && (
-        <ScheduleModal
-          change={change}
-          onClose={() => setScheduling(false)}
-          onDone={() => { setScheduling(false); onChanged(); }}
-        />
-      )}
+      {modal === "schedule" && <ScheduleModal change={change} onClose={() => setModal(null)} onDone={done} />}
+      {modal === "pir" && <PirModal change={change} onClose={() => setModal(null)} onDone={done} />}
+      {modal === "complete" && <CompleteModal change={change} onClose={() => setModal(null)} onDone={done} />}
     </div>
   );
 }
@@ -145,12 +143,12 @@ function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () =
     if (!start || !end) { setErr("Both a planned start and end are required."); return; }
     if (new Date(end) <= new Date(start)) { setErr("The planned end must be after the start."); return; }
     setBusy(true); setErr(null);
-    const r = await hdCall("post", `/helpdesk/changes/${encodeURIComponent(change.name)}/schedule`, {
+    const r = await post(`/helpdesk/changes/${encodeURIComponent(change.name)}/schedule`, {
       planned_start: toIso(start),
       planned_end: toIso(end),
-    });
+    }, "Could not schedule this change.");
     setBusy(false);
-    if (!r.ok) { setErr(r.error || "Could not schedule this change."); return; }
+    if (r.error) { setErr(r.error); return; }
     onDone();
   };
 
@@ -172,6 +170,107 @@ function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () =
         <Field label="Planned start" required><Input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
         <Field label="Planned end" required><Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
       </div>
+    </Modal>
+  );
+}
+
+/** B25 — structured Post-Implementation Review, recorded in the Review stage.
+ * Reviewed-by/at are stamped server-side from the signed-in user + clock. */
+function PirModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
+  const prev = change.pir || {};
+  const [outcome, setOutcome] = useState<string>(prev.outcome || "successful");
+  const [objectivesMet, setObjectivesMet] = useState<boolean>(prev.objectives_met ?? true);
+  const [incidents, setIncidents] = useState<string>(String(prev.incidents_caused ?? 0));
+  const [lessons, setLessons] = useState<string>(prev.lessons_learned || "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const submit = async () => {
+    const n = Number(incidents);
+    if (!Number.isInteger(n) || n < 0) { setErr("Incidents caused must be a whole number (0 or more)."); return; }
+    setBusy(true); setErr(null);
+    const r = await post(`/helpdesk/changes/${encodeURIComponent(change.name)}/pir`, {
+      outcome, objectives_met: objectivesMet, incidents_caused: n, lessons_learned: lessons,
+    }, "Could not save the review.");
+    setBusy(false);
+    if (r.error) { setErr(r.error); return; }
+    onDone();
+  };
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      title={`Post-implementation review · #${change.name}`}
+      subtitle="Record how the change went before it is closed"
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} disabled={busy}>Cancel</Btn>
+          <Btn variant="primary" onClick={submit} busy={busy}>Save review</Btn>
+        </>
+      }
+    >
+      <FormError msg={err} />
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <Field label="Outcome" required>
+          <Select value={outcome} onChange={(e) => setOutcome(e.target.value)}>
+            {Object.entries(PIR_OUTCOMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </Select>
+        </Field>
+        <Field label="Incidents caused" hint="How many incidents this change caused">
+          <Input type="number" min={0} step={1} value={incidents} onChange={(e) => setIncidents(e.target.value)} />
+        </Field>
+        <Field label="Objectives met">
+          <Toggle checked={objectivesMet} onChange={setObjectivesMet} label={objectivesMet ? "Yes" : "No"} />
+        </Field>
+      </div>
+      <div className="mt-3.5">
+        <Field label="Lessons learned">
+          <Textarea value={lessons} maxLength={10000} onChange={(e) => setLessons(e.target.value)} placeholder="What went well, what to do differently next time" />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+/** B22 — "Complete & close" is a recorded governance sign-off: the closer, time
+ * and comment land on the change's approval trail as a 'closure' approval. */
+function CompleteModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const pir = change.pir;
+
+  const submit = async () => {
+    setBusy(true); setErr(null);
+    const r = await post(`/helpdesk/changes/${encodeURIComponent(change.name)}/complete`, { comment }, "Could not close this change.");
+    setBusy(false);
+    if (r.error) { setErr(r.error); return; }
+    onDone();
+  };
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      title={`Complete & close change #${change.name}`}
+      subtitle="Your governance sign-off is recorded on the change's approval trail"
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} disabled={busy}>Cancel</Btn>
+          <Btn variant="primary" onClick={submit} busy={busy}>Sign off &amp; close</Btn>
+        </>
+      }
+    >
+      <FormError msg={err} />
+      <p className={`mb-3 rounded-lg border px-3 py-2 text-[12.5px] ${pir ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
+        {pir
+          ? `Post-implementation review: ${PIR_OUTCOMES[pir.outcome] || pir.outcome}, objectives ${pir.objectives_met ? "met" : "not met"}.`
+          : "No post-implementation review has been recorded for this change yet."}
+      </p>
+      <Field label="Sign-off comment">
+        <Textarea value={comment} maxLength={2000} onChange={(e) => setComment(e.target.value)} placeholder="e.g. PIR reviewed, change accepted" />
+      </Field>
     </Modal>
   );
 }

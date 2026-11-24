@@ -85,6 +85,7 @@ _ALTER_COLUMNS = [
     ("approved_by", "VARCHAR(255)"),
     ("approved_at", "TIMESTAMP"),
     ("escalation_reason", "TEXT"),
+    ("pir", "TEXT"),  # B25 change post-implementation review (JSON object)
     ("root_cause", "TEXT"),
     ("workaround", "TEXT"),
     ("known_error", "BOOLEAN DEFAULT false"),
