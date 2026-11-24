@@ -138,7 +138,11 @@ export default function Header() {
   // Real workflow in-app notifications
   const { data: notifData, refetch: refetchNotifs } = useQuery({
     queryKey: ['workflow-notifications'],
-    queryFn: () => apiClient.get('/workflow-engine/notifications/in-app?limit=20').then((r) => r.data),
+    queryFn: () => apiClient.get('/workflows/notifications?limit=20').then((r) => ({
+      items: (r.data?.items ?? []).map((n: { id: number; title: string; message: string | null; level: string; read: boolean; created_at: string }) => ({
+        id: n.id, subject: n.title, message: n.message ?? '', notification_type: n.level, is_read: n.read, created_at: n.created_at,
+      })),
+    })),
     refetchInterval: 30000, // poll every 30s
     enabled: !!currentUser,
   });
@@ -149,14 +153,14 @@ export default function Header() {
 
   const markAllRead = async () => {
     try {
-      await apiClient.post('/workflow-engine/notifications/in-app/read-all');
+      await apiClient.post('/workflows/notifications/read-all');
       refetchNotifs();
     } catch {/* ignore */}
   };
 
   const markOneRead = async (id: number) => {
     try {
-      await apiClient.post(`/workflow-engine/notifications/in-app/${id}/read`);
+      await apiClient.post(`/workflows/notifications/${id}/read`);
       refetchNotifs();
     } catch {/* ignore */}
   };

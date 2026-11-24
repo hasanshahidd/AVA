@@ -1305,7 +1305,7 @@ def run_boot_heal() -> None:
         logger.info("helpdesk boot heal: schema sync AND data seed both disabled by env; skipping")
         return
     try:
-        from grc.modules.workflow_engine.services.trigger_dispatcher import iter_tenant_sessions
+        from grc.db import iter_tenant_sessions
     except Exception:  # noqa: BLE001
         logger.warning("helpdesk boot heal skipped (setup failed)", exc_info=True)
         return

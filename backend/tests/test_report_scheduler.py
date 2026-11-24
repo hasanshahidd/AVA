@@ -35,7 +35,7 @@ def env(monkeypatch):
     permissions); `viewer` has no roles (no dataset permission)."""
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     for cls in (m.Tenant, m.GRCUser, m.Role, m.UserRole, m.Permission, m.RolePermission,
-                m.ReportDefinition, ScheduledReport, m.WorkflowEmailConfiguration, LicenseEntitlement):
+                m.ReportDefinition, ScheduledReport, LicenseEntitlement):
         cls.__table__.create(bind=engine, checkfirst=True)
     for k in SMTP_ENV:
         monkeypatch.delenv(k, raising=False)
@@ -275,19 +275,8 @@ def test_smtp_resolution_order(env, monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "envpw")
     monkeypatch.setenv("SMTP_PORT", "465")
     sm = mailer.resolve_smtp(env.db, env.tid)
-    assert sm.source == "env" and sm.use_tls is False            # 465 -> implicit SSL, like workflow's send_email
+    assert sm.source == "env" and sm.use_tls is False            # 465 -> implicit SSL
 
-    env.db.add(m.WorkflowEmailConfiguration(tenant_id=env.tid, config_name="primary", smtp_host="smtp.tenant.test",
-                                            smtp_port=2525, smtp_username="t", smtp_password="tpw",
-                                            from_email="noreply@tenant.test", from_name="Tenant", use_tls=True,
-                                            is_active=True))
-    env.db.commit()
-    sm = mailer.resolve_smtp(env.db, env.tid)
-    assert (sm.source, sm.host, sm.port, sm.from_name) == ("tenant", "smtp.tenant.test", 2525, "Tenant")
-
-    env.db.query(m.WorkflowEmailConfiguration).update({"is_active": False})
-    env.db.commit()
-    assert mailer.resolve_smtp(env.db, env.tid).source == "env"  # inactive tenant config is ignored
 
 
 # ── running: the email, and every way it can fail ───────────────────────────

@@ -1,4 +1,4 @@
-from ._34_workflow_automation_engine_standalone_config_driven import *  # noqa: F401,F403
+from ._33_integrations_module_vulnerability_scanner_integration import *  # noqa: F401,F403
 
 # =============================================================================
 # 27. Vendor Risk Management Models

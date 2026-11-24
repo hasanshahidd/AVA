@@ -33,6 +33,19 @@ def _dev_startup():
         logging.getLogger(__name__).warning("dev hosted-scan resume-on-startup skipped", exc_info=True)
 
 
+@application.on_event("startup")
+def _dev_workflows_startup():
+    # Same mounted-sub-app caveat: start the workflows runtime from the root app.
+    from grc.modules.workflows import start_runtime
+    start_runtime()
+
+
+@application.on_event("shutdown")
+def _dev_workflows_shutdown():
+    from grc.modules.workflows import stop_runtime
+    stop_runtime()
+
+
 @application.get("/health")
 def _health():
     return {"status": "ok", "mounted": "/grc"}

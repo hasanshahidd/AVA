@@ -10,10 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from grc.main import app as grc_app
 from grc.models import init_master_db
 from grc.startup_seed import ensure_startup_seed_data
-from grc.modules.workflow_engine import (
-    start_workflow_engine_runtime,
-    stop_workflow_engine_runtime,
-)
+from grc.modules.workflows import start_runtime as start_workflows_runtime, stop_runtime as stop_workflows_runtime
 
 app = FastAPI(title="ComplyVerse GRC Platform API", version="1.0.0")
 
@@ -89,13 +86,12 @@ def on_startup():
         except Exception:  # noqa: BLE001
             import logging
             logging.getLogger("grc.main").warning("discovery reconcile-on-startup skipped for %s", _ts, exc_info=True)
-    if os.getenv("DISABLE_EMBEDDED_WORKFLOW_RUNTIME", "").strip().lower() not in ("1", "true", "yes", "on"):
-        start_workflow_engine_runtime()
+    start_workflows_runtime()  # honours DISABLE_WORKFLOWS_RUNTIME
 
 
 @app.on_event("shutdown")
 def on_shutdown():
-    stop_workflow_engine_runtime()
+    stop_workflows_runtime()
 
 
 @app.get("/")
