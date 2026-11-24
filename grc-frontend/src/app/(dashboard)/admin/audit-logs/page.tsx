@@ -701,7 +701,7 @@ export default function AuditLogsPage() {
 
       {/* Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <DataTable data={logs} columns={columns} />
+        <DataTable data={logs} columns={columns} pageSize={limit} hidePagination />
         {loading && logs.length > 0 && (
           <div className="flex justify-center py-3 border-t border-slate-100">
             <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-primary-400" />
