@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import ast
 import json
-from datetime import date, datetime, time as dtime, timedelta
+import os
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -83,7 +85,43 @@ def _priority_row(sla, priority_id):
     return None
 
 
-def _calc_time(start_at, target_seconds, holidays, workdays, hold_time=0):
+# Business hours / holidays are local wall-clock (e.g. 09:00-17:30 PKT) while every
+# stored timestamp is naive UTC. Convert into the SLA timezone for the calendar
+# walk and back to UTC for the deadline. No schema change: HD_SLA_TIMEZONE env,
+# default Asia/Karachi.
+SLA_TIMEZONE_DEFAULT = "Asia/Karachi"
+
+
+def _sla_tz():
+    name = os.environ.get("HD_SLA_TIMEZONE") or SLA_TIMEZONE_DEFAULT
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 — bad name: fall back to PKT (UTC+5, no DST)
+        return timezone(timedelta(hours=5))
+
+
+def _to_local(dt, tz):
+    """naive UTC -> naive local wall-clock in `tz` (None tz = unchanged)."""
+    if dt is None or tz is None:
+        return dt
+    return dt.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
+
+
+def _to_utc(dt, tz):
+    """naive local wall-clock in `tz` -> naive UTC (None tz = unchanged)."""
+    if dt is None or tz is None:
+        return dt
+    return dt.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _calc_time(start_at, target_seconds, holidays, workdays, hold_time=0, tz=None):
+    """Timezone-aware wrapper: `start_at` is naive UTC when `tz` is given; the
+    calendar walk runs in local time and the deadline comes back as naive UTC."""
+    return _to_utc(_calc_time_local(_to_local(start_at, tz), target_seconds,
+                                    holidays, workdays, hold_time), tz)
+
+
+def _calc_time_local(start_at, target_seconds, holidays, workdays, hold_time=0):
     """hd_service_level_agreement.py:calc_time — walk business time forward from
     `start_at` by `target_seconds` (+`hold_time` for resolution), skipping
     holidays and non-working days and clamping each day to its workday window.
@@ -123,10 +161,12 @@ def _calc_time(start_at, target_seconds, holidays, workdays, hold_time=0):
     return result
 
 
-def _calc_elapsed_time(start_time, end_time, holidays, workdays):
+def _calc_elapsed_time(start_time, end_time, holidays, workdays, tz=None):
     """hd_service_level_agreement.py:calc_elapsed_time — working seconds between
     two datetimes, skipping holidays/non-work-days and clamping the first day's
-    lower bound and the last day's upper bound to the workday window."""
+    lower bound and the last day's upper bound to the workday window. With `tz`,
+    inputs are naive UTC and are read as local wall-clock first."""
+    start_time, end_time = _to_local(start_time, tz), _to_local(end_time, tz)
     if not start_time or not end_time or start_time >= end_time:
         return 0
     total = 0
@@ -347,18 +387,18 @@ def _get_sla(db: Session, ticket):
 
 
 # ─── apply() sub-steps (hd_service_level_agreement.py) ────────────────────────
-def _set_first_response_time(ticket, start, holidays, workdays):
+def _set_first_response_time(ticket, start, holidays, workdays, tz=None):
     """set_first_response_time (:212)."""
     if not start or not ticket.first_responded_on:
         return
     ticket.first_response_time = _calc_elapsed_time(
-        start, ticket.first_responded_on, holidays, workdays)
+        start, ticket.first_responded_on, holidays, workdays, tz)
     if ticket.response_by and ticket.first_responded_on > ticket.response_by:
         ticket.first_response_failed_by = _calc_elapsed_time(
-            ticket.response_by, ticket.first_responded_on, holidays, workdays)
+            ticket.response_by, ticket.first_responded_on, holidays, workdays, tz)
 
 
-def _set_hold_time(ticket, prev_status_category, now, holidays, workdays):
+def _set_hold_time(ticket, prev_status_category, now, holidays, workdays, tz=None):
     """set_hold_time (:242). "Paused" is driven by status CATEGORY. Entering
     pause parks the deadlines + stamps on_hold_since; resuming nulls it and
     accrues the business-seconds held into total_hold_time."""
@@ -382,19 +422,19 @@ def _set_hold_time(ticket, prev_status_category, now, holidays, workdays):
         return
     ticket.on_hold_since = None
     ticket.total_hold_time = (ticket.total_hold_time or 0) + max(
-        _calc_elapsed_time(paused_since, now, holidays, workdays), 0)
+        _calc_elapsed_time(paused_since, now, holidays, workdays, tz), 0)
 
 
-def _set_resolution_time(ticket, start, holidays, workdays):
+def _set_resolution_time(ticket, start, holidays, workdays, tz=None):
     """set_resolution_time (:225) — effective business-seconds to resolve
     (hold time subtracted); resolution_failed_by if past the deadline."""
     if not ticket.resolution_date:
         return
-    time_took = _calc_elapsed_time(start, ticket.resolution_date, holidays, workdays)
+    time_took = _calc_elapsed_time(start, ticket.resolution_date, holidays, workdays, tz)
     ticket.resolution_time = max(time_took - (ticket.total_hold_time or 0), 0)
     if ticket.resolution_by and ticket.resolution_date > ticket.resolution_by:
         ticket.resolution_failed_by = _calc_elapsed_time(
-            ticket.resolution_by, ticket.resolution_date, holidays, workdays)
+            ticket.resolution_by, ticket.resolution_date, holidays, workdays, tz)
 
 
 def _handle_agreement_status(ticket, sla, now):
@@ -583,6 +623,7 @@ def recompute(db: Session, ticket, *, prev_status_category: Optional[str] = None
     ticket.sla_id = sla.id
     holidays = _holidays(sla)
     workdays = _workdays(sla)
+    tz = _sla_tz()
 
     # 1. set_default_priority
     if not ticket.priority_id and sla.default_priority_id:
@@ -592,16 +633,16 @@ def recompute(db: Session, ticket, *, prev_status_category: Optional[str] = None
         ticket.service_level_agreement_creation = now
     start = ticket.service_level_agreement_creation
     # 3. handle_doc_status (order matters: reads the previous deadlines)
-    _set_first_response_time(ticket, start, holidays, workdays)
-    _set_hold_time(ticket, prev_status_category, now, holidays, workdays)
-    _set_resolution_time(ticket, start, holidays, workdays)
+    _set_first_response_time(ticket, start, holidays, workdays, tz)
+    _set_hold_time(ticket, prev_status_category, now, holidays, workdays, tz)
+    _set_resolution_time(ticket, start, holidays, workdays, tz)
     # 4. handle_targets — (re)compute response_by / resolution_by
     prow = _priority_row(sla, ticket.priority_id)
     resp_secs = (prow.response_time if prow else 0) or 0
     reso_secs = (prow.resolution_time if prow else 0) or 0
-    ticket.response_by = _calc_time(start, resp_secs, holidays, workdays)
+    ticket.response_by = _calc_time(start, resp_secs, holidays, workdays, tz=tz)
     ticket.resolution_by = _calc_time(
-        start, reso_secs, holidays, workdays, hold_time=ticket.total_hold_time or 0)
+        start, reso_secs, holidays, workdays, hold_time=ticket.total_hold_time or 0, tz=tz)
     # 5. handle_agreement_status
     _handle_agreement_status(ticket, sla, now)
 

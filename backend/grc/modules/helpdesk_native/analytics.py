@@ -341,7 +341,7 @@ def _working_seconds_fn(db: Session, ticket: HDTicket):
     def working_seconds(start, end):
         if not start or not end:
             return None
-        return max(0, int(sla_mod._calc_elapsed_time(start, end, holidays, workdays)))
+        return max(0, int(sla_mod._calc_elapsed_time(start, end, holidays, workdays, sla_mod._sla_tz())))
 
     return working_seconds
 
