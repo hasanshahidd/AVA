@@ -80,7 +80,9 @@ const STATUS: Record<string, { c: string; label: string }> = {
   auto_closed_decommissioned: { c: '#AEB8C2', label: 'Closed · retired' },
 };
 const RESOLVED = new Set(['resolved', 'remediated', 'verified', 'closed', 'accepted', 'false_positive', 'auto_closed_decommissioned', 'auto_closed_fixed']);
-const CLOSED_LIKE = new Set(['remediated', 'verified', 'closed', 'accepted', 'false_positive', 'auto_closed_decommissioned', 'auto_closed_fixed']);
+// "Resolved" = real remediations only: a false positive is not a finding (the server drops it from by_status /
+// totals) and a retired-asset closure ('Closed · retired') is shown in the bar but is not a fix.
+const CLOSED_LIKE = new Set(['remediated', 'verified', 'closed', 'accepted', 'auto_closed_fixed']);
 
 // Contextual-priority tiers (composite_priority is 0–10; shown ×10 → 0–100).
 const PRIO: { k: 'critical' | 'high' | 'medium' | 'low' | 'unscored'; label: string; c: string; hint: string }[] = [
@@ -272,7 +274,7 @@ export default function VulnCommandCenter({
 
     // ── Remediation posture — full lifecycle (server by_status over ALL) ──
     const byStatusRaw = dashboard?.by_status ?? all.reduce<Record<string, number>>((a, v) => { const s = (v.status || 'open').toLowerCase(); a[s] = (a[s] || 0) + 1; return a; }, {});
-    const statusDist = Object.entries(byStatusRaw).filter(([, n]) => n > 0).map(([k, n]) => ({ k, n, c: STATUS[k]?.c || '#CBD3DA', label: STATUS[k]?.label || k.replace(/_/g, ' ') })).sort((a, b) => b.n - a.n);
+    const statusDist = Object.entries(byStatusRaw).filter(([k, n]) => n > 0 && k !== 'false_positive').map(([k, n]) => ({ k, n, c: STATUS[k]?.c || '#CBD3DA', label: STATUS[k]?.label || k.replace(/_/g, ' ') })).sort((a, b) => b.n - a.n);
     const statusTotal = statusDist.reduce((s, x) => s + x.n, 0);
     const registerTotal = dashboard?.total_vulnerabilities ?? (statusTotal || all.length);
     const closedCount = Object.entries(byStatusRaw).reduce((s, [k, n]) => s + (CLOSED_LIKE.has(k) ? n : 0), 0);

@@ -18,7 +18,7 @@ from ....schemas import (
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant
 from .._adhoc_filter import exclude_adhoc, inventory_assets_only
 # Single source of truth: RESOLVED_STATUSES + the shared deduped-distinct count helper.
-from ..dedup_count import RESOLVED_STATUSES, distinct_vuln_count  # noqa: F401 (re-exported for callers)
+from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, distinct_vuln_count, real_findings_only  # noqa: F401 (re-exported for callers)
 
 router = APIRouter(prefix="/dashboard", tags=["Vulnerability Dashboard"])
 
@@ -65,8 +65,9 @@ def get_dashboard(
             contextual_priority={"urgent": 0, "moderate": 0, "low": 0},
         )
     
+    # False positives are not findings: out of every total / status bar (open count unaffected).
     query = db.query(Vulnerability).filter(
-        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db))
+        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), real_findings_only())
 
     if tenant_id:
         validate_tenant_access(current_user, tenant_id, db)
@@ -1308,6 +1309,7 @@ def get_dashboard_trends(
     discovered_rows = db.query(Vulnerability.created_at, Vulnerability.discovered_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
+        real_findings_only(),  # a false positive was never a discovery
         or_(
             and_(
                 Vulnerability.discovered_at != None,
@@ -1326,6 +1328,8 @@ def get_dashboard_trends(
     resolved_rows = db.query(Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
+        real_findings_only(),  # FP / retired closures are not remediations
+        or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
         Vulnerability.resolved_at != None,
         Vulnerability.resolved_at >= start,
         Vulnerability.resolved_at <= end_dt,
@@ -1372,6 +1376,8 @@ def get_dashboard_trends(
     mttr_rows = db.query(Vulnerability.discovered_at, Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
+        real_findings_only(),
+        or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
         Vulnerability.resolved_at != None,
         Vulnerability.resolved_at >= start,
         Vulnerability.resolved_at <= end_dt,
