@@ -1840,6 +1840,63 @@ def _exception_fsm_response(vuln, summary: dict) -> dict:
     }
 
 
+def _exception_ticket_open(db, vuln, user, body) -> None:
+    """A risk-acceptance request must reach an approver: open a Help Desk service request
+    (Security dept) that points to the finding's Exception tab. Non-fatal."""
+    import logging
+    try:
+        from ...helpdesk_native import tickets as hd_tickets
+        from ....models import HDDepartment
+        deps = db.query(HDDepartment).filter(HDDepartment.tenant_id == vuln.tenant_id,
+                                             HDDepartment.enabled.is_(True)).all()
+        dep = next((d for d in deps if any(k in (d.name or "").lower() for k in ("security", "infosec", "cyber"))), None)
+        who = getattr(user, "display_name", None) or getattr(user, "username", None) or "a user"
+        nl2 = chr(10)
+        ctrls = nl2.join(f"- {c}" for c in (body.compensating_controls or [])) or "- none stated"
+        exp = body.expires_at.date() if body.expires_at else "not set"
+        desc = nl2.join([
+            f"{who} requests a risk exception for VULN-{vuln.id} ({vuln.cve_id or vuln.title}).",
+            "",
+            "**Justification**",
+            body.justification or "",
+            "",
+            "**Compensating controls**",
+            ctrls,
+            "",
+            f"**Expires**: {exp}",
+            "",
+            f"Approve or deny on the finding's Exception tab: /vulnerabilities/{vuln.id} "
+            "(separation of duties: the requester cannot approve). This ticket closes with the decision.",
+        ])
+        payload = {"subject": f"Risk exception approval: {(vuln.title or vuln.cve_id or 'finding')}"[:255],
+                   "description": desc, "process": "service_request"}
+        if dep:
+            payload["department_id"] = dep.id
+        res = hd_tickets.create_ticket(db, vuln.tenant_id, payload, raised_by=getattr(user, "email", None))
+        name = str(res.get("name") or res.get("id") or "")
+        if name:
+            vuln.exception_metadata = {**(vuln.exception_metadata or {}), "hd_ticket": name}
+            db.commit()
+    except Exception:  # noqa: BLE001 — the exception request itself already succeeded
+        db.rollback()
+        logging.getLogger(__name__).exception("exception approval ticket not created for vuln %s", vuln.id)
+
+
+def _exception_ticket_close(db, vuln, user, decision: str) -> None:
+    """Resolve the approval ticket with the decision (approved / denied). Non-fatal."""
+    import logging
+    name = (vuln.exception_metadata or {}).get("hd_ticket") if isinstance(vuln.exception_metadata, dict) else None
+    if not name:
+        return
+    try:
+        from ...helpdesk_native import tickets as hd_tickets
+        hd_tickets.set_status(db, vuln.tenant_id, name, "Resolved", actor_email=getattr(user, "email", None))
+        logging.getLogger(__name__).info("exception ticket %s resolved: %s", name, decision)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logging.getLogger(__name__).exception("exception approval ticket %s not resolved", name)
+
+
 @router.post("/vulnerabilities/{vuln_id}/exception/request")
 def request_vuln_exception(
     vuln_id: int,
@@ -1871,6 +1928,7 @@ def request_vuln_exception(
         ) from exc
 
     db.commit()
+    _exception_ticket_open(db, vuln, current_user, body)
     db.refresh(vuln)
     return _exception_fsm_response(vuln, summary)
 
@@ -1909,6 +1967,7 @@ def approve_vuln_exception(
         ) from exc
 
     db.commit()
+    _exception_ticket_close(db, vuln, current_user, "approved")
     db.refresh(vuln)
     return _exception_fsm_response(vuln, summary)
 
@@ -1942,6 +2001,7 @@ def deny_vuln_exception(
         ) from exc
 
     db.commit()
+    _exception_ticket_close(db, vuln, current_user, "denied")
     db.refresh(vuln)
     return _exception_fsm_response(vuln, summary)
 
