@@ -12,6 +12,7 @@ from ....models import (
     VulnerabilityAssetLink, VulnerabilityControlLink, VulnerabilityDependency, GRCUser,
     GRCVulnerabilityDepartmentAssignment, get_db
 )
+from ....models import ITAsset as _ITAsset
 from ....schemas import (
     VulnerabilityCreate, VulnerabilityUpdate, VulnerabilityResponse,
     VulnerabilityAssign, VulnerabilityStatusChange, MessageResponse
@@ -324,7 +325,10 @@ def list_vulnerabilities(
     query = db.query(Vulnerability).options(
         joinedload(Vulnerability.assignee),
         joinedload(Vulnerability.verifier),
-        selectinload(Vulnerability.asset_links).joinedload(VulnerabilityAssetLink.asset),
+        # Asset once per distinct asset, only the columns the row uses: joinedload decoded every
+        # asset JSON column (installed-software blobs) once PER LINK — ~10 s on the full register.
+        selectinload(Vulnerability.asset_links).selectinload(VulnerabilityAssetLink.asset)
+            .load_only(_ITAsset.id, _ITAsset.name, _ITAsset.internet_facing, _ITAsset.is_internet_facing),
         selectinload(Vulnerability.department_assignments).joinedload(GRCVulnerabilityDepartmentAssignment.department),
         selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.framework_control),
         selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.normalized_control),
