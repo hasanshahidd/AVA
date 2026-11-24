@@ -341,7 +341,7 @@ export default function AdvisoriesPage() {
   }
 
   const summary = data?.summary ?? {};
-  const affectedTotal = advisories.reduce((n, a) => n + (a.asset_affected_count || 0), 0);
+  const affectedTotal = summary.assets_affected ?? 0; // distinct assets (server-side)
   const apiSources = sourcesData?.sources ?? [];
   const sourceCount = apiSources.length;
   const uploadedDocs = advisories.filter((a) => a.origin === 'upload');

@@ -44,6 +44,7 @@ from .dashboard import (
     _bar,
     _is_manager,
     _status_ids_by_category,
+    sla_verdict,
     pct_change,
 )
 
@@ -203,6 +204,9 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
     previous_to = today - timedelta(days=days)
     customer_id = _resolve_customer_id(db, tid, value) if scope == "customer" else None
 
+    resolved_ids = _status_ids_by_category(db, tid).get("Resolved", set())
+    now = datetime.utcnow()
+
     def _failed_dates(lo_d, hi_d):
         lo = datetime.combine(lo_d, datetime.min.time())
         hi = datetime.combine(hi_d + timedelta(days=1), datetime.min.time())
@@ -210,7 +214,8 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
         for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid).all():
             if t.created_at is None or not (lo <= t.created_at < hi):
                 continue
-            if t.agreement_status != "Failed":
+            # same breach rule as the dashboard's SLA card (Failed or open past due)
+            if sla_verdict(t, resolved_ids, now) != "breached":
                 continue
             if not _scope_match(t, scope, value, customer_id):
                 continue

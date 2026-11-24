@@ -23,6 +23,18 @@ from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, distinct_vuln_cou
 router = APIRouter(prefix="/dashboard", tags=["Vulnerability Dashboard"])
 
 
+def _register_open_counts(db: Session, tenant_ids: list, asset_ids: Optional[list] = None) -> Dict[int, int]:
+    """{asset_id: DISTINCT open findings} on the asset register's exact basis, so a per-host
+    tile always equals the register's open_findings (resolved/false-positive rows excluded)."""
+    from sqlalchemy.orm import load_only
+    from ....routers.assets_router import _open_findings_by_asset  # lazy: avoid router import cycle
+    q = db.query(ITAsset).options(load_only(ITAsset.id, ITAsset.asset_type)).filter(
+        ITAsset.tenant_id.in_(tenant_ids), *inventory_assets_only(ITAsset),
+        ITAsset.id.in_(asset_ids if asset_ids is not None else db.query(VulnerabilityAssetLink.asset_id)),
+    )
+    return _open_findings_by_asset(db, q.all(), tenant_ids)
+
+
 def validate_tenant_access(user: GRCUser, tenant_id: int, db: Session) -> None:
     user_tenants = get_user_tenants(user, db)
     if tenant_id not in user_tenants:
@@ -242,18 +254,10 @@ def get_dashboard(
                 "compliance_rate": round((on_time / total_resolved * 100) if total_resolved > 0 else 0, 1)
             }
     
-    asset_vuln_counts = db.query(
-        VulnerabilityAssetLink.asset_id,
-        func.count(VulnerabilityAssetLink.vulnerability_id).label("vuln_count")
-    ).join(Vulnerability).join(
-        ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id
-    ).filter(
-        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db),
-        *inventory_assets_only(ITAsset),  # rank inventory assets only, never an ad-hoc pentest target
-    ).group_by(VulnerabilityAssetLink.asset_id).order_by(
-        func.count(VulnerabilityAssetLink.vulnerability_id).desc()
-    ).limit(5).all()
-    
+    # OPEN distinct findings per inventory asset — same basis as the register's open_findings
+    # (was a raw count of every linked row incl. closed / false-positive).
+    asset_vuln_counts = sorted(_register_open_counts(db, user_tenants).items(), key=lambda kv: -kv[1])[:5]
+
     top_assets = []
     for asset_id, count in asset_vuln_counts:
         asset = db.query(ITAsset).filter(ITAsset.id == asset_id).first()
@@ -2408,7 +2412,7 @@ def get_asset_risk_heatmap(
         .filter(
             Vulnerability.tenant_id.in_(filter_tenants),
             exclude_adhoc(db),
-            ~Vulnerability.status.in_(RESOLVED_STATUSES),
+            or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)),
         )
     )
     open_vulns = open_vulns_q.all()
@@ -2439,6 +2443,9 @@ def get_asset_risk_heatmap(
         .filter(ITAsset.id.in_(asset_ids))
         .all()
     )
+
+    # Tile count = the register's per-asset DISTINCT open findings (tile == register).
+    open_counts = _register_open_counts(db, filter_tenants, asset_ids)
 
     # Index vulns by id, build asset→vuln mapping.
     vulns_by_id = {v.id: v for v in open_vulns}
@@ -2518,7 +2525,7 @@ def get_asset_risk_heatmap(
             "internet_facing": bool(inet) if inet is not None else None,
             "data_classification": dclass,
             "business_function": bfunc,
-            "open_vuln_count": len(asset_vulns),
+            "open_vuln_count": open_counts.get(asset_id, 0),
             "kev_count": kev_count,
             "total_priority_sum": round(total_priority_sum, 2),
             "max_priority": round(max_priority, 2),
@@ -2539,7 +2546,8 @@ def get_asset_risk_heatmap(
         "assets": out_rows,
         "summary": {
             "total_assets": len(out_rows),
-            "total_open_vulns": len(open_vuln_ids),
+            # Sum of per-host distinct open findings (pre-limit) — the base for "top N hosts carry X%".
+            "total_open_vulns": sum(open_counts.values()),
             "assets_with_kev": sum(1 for r in out_rows if r["kev_count"] > 0),
         },
     }

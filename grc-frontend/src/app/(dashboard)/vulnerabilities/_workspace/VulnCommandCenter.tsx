@@ -235,7 +235,8 @@ export default function VulnCommandCenter({
       assetRows = dashboard.top_affected_assets.map((a) => ({ asset_id: a.asset_id, asset_name: a.asset_name, criticality: null, open_vuln_count: a.vulnerability_count, kev_count: 0, total_priority_sum: 0 }));
     }
     const topAssets = [...assetRows].sort((a, b) => (b.open_vuln_count - a.open_vuln_count) || (b.total_priority_sum - a.total_priority_sum)).slice(0, 10);
-    const assetOpenTotal = heatmap?.summary?.total_open_vulns ?? assetRows.reduce((s, a) => s + a.open_vuln_count, 0);
+    // No heatmap → the fallback is only the top 5 hosts, so a share would always read 100%; 0 shows the neutral line.
+    const assetOpenTotal = heatmap?.summary?.total_open_vulns ?? 0;
     const topShare = pct(topAssets.reduce((s, a) => s + a.open_vuln_count, 0), assetOpenTotal);
     const assetMax = Math.max(1, ...topAssets.map((a) => a.open_vuln_count));
     const top1 = topAssets[0];

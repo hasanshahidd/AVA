@@ -65,6 +65,8 @@ export function Kpi({ icon, label, value, sub, href, delta }: {
     : <div className={cls}>{body}</div>;
 }
 
+// Time deltas use the same formatter as the KPI value beside them (no "22.0d" next to "652.6hrs").
+const fmtDelta = (n: number, unit: string) => (unit === "hrs" ? fmtH(n) : unit === "days" ? fmtD(n) : `${n}${unit}`);
 /** Period-over-period change. `negativeIsBetter` flips the colour (fewer tickets / faster = good). */
 export function DeltaBadge({ delta, suffix = "%", negativeIsBetter, caption }: DeltaInfo) {
   if (delta == null) return <span className="text-[10.5px] font-medium text-[#94A3B8]" title={caption}>new</span>;
@@ -74,7 +76,7 @@ export function DeltaBadge({ delta, suffix = "%", negativeIsBetter, caption }: D
   const Icon = flat ? Minus : delta > 0 ? ArrowUpRight : ArrowDownRight;
   return (
     <span className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold tabular-nums" style={{ color }} title={caption}>
-      <Icon size={13} aria-hidden />{Math.abs(delta)}{suffix.trim()}
+      <Icon size={13} aria-hidden />{fmtDelta(Math.abs(delta), suffix.trim())}
     </span>
   );
 }
@@ -156,6 +158,8 @@ export function slaBuckets(tickets: any[], now = Date.now()) {
     if (t.agreement_status === "Failed") { breached++; continue; }
     if (t.agreement_status === "Fulfilled") { fulfilled++; continue; }
     if (!isOpenStatus(t.status)) continue; // resolved w/o verdict → ignore
+    const res = t.resolution_by ? new Date(t.resolution_by).getTime() : NaN;
+    if (!Number.isNaN(res) && res < now) { breached++; continue; } // past due, verdict not stamped yet
     const due = [t.response_by, t.resolution_by]
       .map((d) => (d ? new Date(d).getTime() : NaN))
       .filter((ms) => !Number.isNaN(ms));
@@ -164,9 +168,11 @@ export function slaBuckets(tickets: any[], now = Date.now()) {
   return { breached, atRisk, fulfilled, onTrack };
 }
 
-export function SlaPanel({ tickets, pct, href }: { tickets: any[]; pct: number | null; href?: string }) {
+export function SlaPanel({ tickets, href }: { tickets: any[]; href?: string }) {
   const b = useMemo(() => slaBuckets(tickets), [tickets]);
   const total = b.breached + b.atRisk + b.fulfilled + b.onTrack;
+  const decided = b.fulfilled + b.breached;
+  const pct = decided ? (b.fulfilled / decided) * 100 : null;
   const parts: Part[] = [
     { key: "breached", label: "Breached", n: b.breached, c: T.danger },
     { key: "atRisk", label: "At risk (≤24h)", n: b.atRisk, c: "#B45309" },
@@ -174,11 +180,11 @@ export function SlaPanel({ tickets, pct, href }: { tickets: any[]; pct: number |
     { key: "fulfilled", label: "Met SLA", n: b.fulfilled, c: T.success },
   ];
   return (
-    <Card title="SLA health" sub="Across all tickets · fulfilled vs breached vs at risk" href={href} cta="View tickets" ctaIcon>
+    <Card title="SLA health" sub="All tickets, all time · breached = SLA failed or open past due" href={href} cta="View tickets" ctaIcon>
       <div className="mb-3 flex items-end gap-3">
         <div>
           <p className="m-0 text-[28px] font-semibold leading-none text-[#0F172A]">{pct == null ? "—" : `${Math.round(pct)}%`}</p>
-          <p className="m-0 mt-1 text-[11px] text-[#64748B]">resolved within SLA</p>
+          <p className="m-0 mt-1 text-[11px] text-[#64748B]">met ÷ (met + breached) · {nfmt(b.fulfilled)} of {nfmt(decided)}</p>
         </div>
         <div className="ml-auto flex gap-4 text-right">
           <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.danger }}>{nfmt(b.breached)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">breached</p></div>
@@ -232,13 +238,13 @@ export function execStats(tickets: any[], now = Date.now()) {
     if (!isOpenS(t.status)) continue;
     open++;
     const res = t.resolution_by ? new Date(t.resolution_by).getTime() : NaN;
-    if (t.agreement_status === "Failed" || (!Number.isNaN(res) && res < now)) overdue++;
+    if (!changeSlaWaiting(t) && (t.agreement_status === "Failed" || (!Number.isNaN(res) && res < now))) overdue++;
     if (!t.agent) unassigned++;
   }
   return { open, overdue, unassigned, total: tickets.length };
 }
-export function ExecSummaryBar({ tickets, slaPct, periodLabel, updatedLabel }: {
-  tickets: any[]; slaPct: number | null; periodLabel: string; updatedLabel?: string;
+export function ExecSummaryBar({ tickets, slaPct, periodLabel, updatedLabel, loading, error }: {
+  tickets: any[]; slaPct: number | null; periodLabel: string; updatedLabel?: string; loading?: boolean; error?: string | null;
 }) {
   const s = useMemo(() => execStats(tickets), [tickets]);
   const B = ({ children }: { children: ReactNode }) => <b className="font-semibold text-[#0F172A]">{children}</b>;
@@ -247,13 +253,13 @@ export function ExecSummaryBar({ tickets, slaPct, periodLabel, updatedLabel }: {
       className={`flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[14px] border border-[#E2E5EC] bg-white px-4 py-3 ${CARD_SHADOW}`}
       style={{ borderLeft: `3px solid ${T.base}` }}>
       <div className="min-w-0 flex-1 basis-[260px]">
-        <Eyebrow>Service desk · last {periodLabel}</Eyebrow>
+        <Eyebrow>Service desk · right now</Eyebrow>
         <p className="m-0 mt-0.5 text-[13.5px] leading-[1.5] text-[#0F172A]" aria-live="polite">
-          {s.total === 0 ? "No tickets in this tenant yet — new tickets will appear here as they come in." : (
+          {loading && s.total === 0 ? "Loading tickets…" : error && s.total === 0 ? error : s.total === 0 ? "No tickets in this tenant yet — new tickets will appear here as they come in." : (
             <><B>{nfmt(s.open)}</B> {s.open === 1 ? "ticket is" : "tickets are"} open
-              {s.overdue > 0 ? <>, <span style={{ color: T.danger }}><B>{nfmt(s.overdue)}</B> overdue</span></> : ", none overdue"}
+              {s.overdue > 0 ? <>, <span style={{ color: T.danger }}><B>{nfmt(s.overdue)}</B> past SLA due</span></> : ", none past SLA due"}
               {s.unassigned > 0 ? <>, <span style={{ color: T.warning }}><B>{nfmt(s.unassigned)}</B> unassigned</span></> : ""}
-              {slaPct != null ? <>. SLA compliance <B>{Math.round(slaPct)}%</B>.</> : "."}</>
+              {slaPct != null ? <>. SLA compliance <B>{Math.round(slaPct)}%</B> (last {periodLabel}).</> : "."}</>
           )}
         </p>
       </div>
@@ -274,7 +280,7 @@ export function ComplianceGauge({ value, size = 200 }: { value: number | null; s
   const arc = (a: number, b: number, rad: number) => `M ${pt(a, rad)} A ${rad} ${rad} 0 0 1 ${pt(b, rad)}`;
   const v = value == null ? null : Math.max(0, Math.min(100, value));
   const col = v == null ? T.faint : v >= 90 ? T.success : v >= 75 ? T.base : v >= 50 ? "#B45309" : T.danger;
-  const band = v == null ? "No data" : v >= 90 ? "Excellent" : v >= 75 ? "Healthy" : v >= 50 ? "At risk" : "Breaching";
+  const band = v == null ? "No data" : v >= 90 ? "Excellent" : v >= 75 ? "Healthy" : v >= 50 ? "At risk" : "Below target";
   return (
     <div className="relative inline-block max-w-full">
       <svg width={size} height={h} viewBox={`0 0 ${size} ${h}`} role="img"
@@ -429,7 +435,7 @@ export function BreachTrend({ series, periodLabel, href }: { series: ViolationSe
   const total = series?.total ?? 0;
   const max = Math.max(1, ...data.map((d) => d.count));
   return (
-    <Card title="SLA breaches over time" sub={`Tickets that missed SLA · last ${periodLabel}`} href={href} cta="View tickets" ctaIcon>
+    <Card title="SLA breaches over time" sub={`Created in the last ${periodLabel} · SLA failed or open past due`} href={href} cta="View tickets" ctaIcon>
       <div className="mb-3 flex items-center gap-2">
         <p className="m-0 text-[28px] font-semibold leading-none" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</p>
         <p className="m-0 text-[11px] text-[#64748B]">breached</p>
