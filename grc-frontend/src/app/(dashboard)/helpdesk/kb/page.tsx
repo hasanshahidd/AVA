@@ -10,13 +10,14 @@
  * the HTML RichComposer used for ticket replies.
  */
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil } from "lucide-react";
+import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X } from "lucide-react";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd } from "../_ui";
 import { Modal, Field, Input, Textarea, Select, Btn, NewBtn, hdCall } from "../_admin";
 import { apiClient } from "@/lib/api";
+import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFile } from "../_kbfiles";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -28,7 +29,10 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const editing = !!articleId;
+  // id of the saved article — starts as the edited one; set after a create so
+  // queued files can be uploaded and a retry saves (PUT) instead of re-creating.
+  const [savedId, setSavedId] = useState<string | null>(articleId);
+  const editing = !!savedId;
   const [title, setTitle] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [status, setStatus] = useState("Draft");
@@ -37,11 +41,15 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
   const [newCat, setNewCat] = useState("");
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(editing);
+  const [loading, setLoading] = useState(!!articleId);
   const [err, setErr] = useState<string | null>(null);
+  const [files, setFiles] = useState<KbFile[]>([]);     // stored on the article
+  const [pending, setPending] = useState<File[]>([]);   // picked before the first save
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!editing) return;
+    if (!articleId) return;
     (async () => {
       try {
         const res = await apiClient.get(`/helpdesk/articles/${encodeURIComponent(articleId!)}`);
@@ -50,13 +58,14 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
         setContent(a.content || "");
         setStatus(a.status || "Draft");
         setCategoryId(a.category_id ? String(a.category_id) : "");
+        setFiles(Array.isArray(a.attachments) ? a.attachments : []);
       } catch {
         setErr("Couldn't load the article to edit.");
       } finally {
         setLoading(false);
       }
     })();
-  }, [editing, articleId]);
+  }, [articleId]);
 
   const addCategory = async () => {
     const name = newCat.trim();
@@ -71,6 +80,32 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
     setNewCat("");
   };
 
+  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-selecting the same file
+    if (!file) return;
+    const ext = file.name.toLowerCase().slice(file.name.lastIndexOf("."));
+    if (!KB_FILE_ACCEPT.split(",").includes(ext)) { setErr(`File type not allowed. Permitted: ${KB_FILE_ACCEPT}`); return; }
+    if (file.size > KB_FILE_MAX_BYTES) { setErr("File exceeds the 10 MB limit."); return; }
+    setErr(null);
+    if (!savedId) { setPending((p) => [...p, file]); return; } // uploaded right after Create
+    setUploading(true);
+    const r = await uploadKbFile(savedId, file);
+    setUploading(false);
+    if (r.ok && r.file) setFiles((f) => [...f, r.file!]); else setErr(r.error || "Couldn't attach that file.");
+  };
+
+  const removeFile = async (f: KbFile) => {
+    if (!savedId) return;
+    setErr(null);
+    const r = await hdCall("delete", `/helpdesk/articles/${encodeURIComponent(savedId)}/attachments/${f.id}`);
+    if (r.ok) setFiles((list) => list.filter((x) => x.id !== f.id));
+    else setErr(r.error || "Couldn't remove that file.");
+  };
+
+  // An article created here (but kept open by a failed upload) must still refresh the list.
+  const close = () => (savedId && savedId !== articleId ? onSaved() : onClose());
+
   const save = async () => {
     if (!title.trim()) { setErr("Give the article a title."); return; }
     if (status === "Published" && !content.trim()) { setErr("Published articles need content."); return; }
@@ -78,17 +113,27 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
     const body: any = { title: title.trim(), status, content };
     if (categoryId) body.category_id = Number(categoryId);
     const r = editing
-      ? await hdCall("put", `/helpdesk/articles/${encodeURIComponent(articleId!)}`, body)
+      ? await hdCall("put", `/helpdesk/articles/${encodeURIComponent(savedId!)}`, body)
       : await hdCall("post", "/helpdesk/articles", body);
+    if (!r.ok) { setBusy(false); setErr(r.error || "Couldn't save the article."); return; }
+    const id = savedId || String(r.data?.article || "");
+    setSavedId(id);
+    // Upload files queued before the article existed; keep the dialog open on a failure.
+    const failed: string[] = [];
+    for (const file of pending) {
+      const u = await uploadKbFile(id, file);
+      if (u.ok && u.file) setFiles((f) => [...f, u.file!]); else failed.push(u.error || file.name);
+    }
+    setPending([]);
     setBusy(false);
-    if (!r.ok) { setErr(r.error || "Couldn't save the article."); return; }
+    if (failed.length) { setErr(`Article saved, but some files weren't attached: ${failed.join("; ")}`); return; }
     onSaved();
   };
 
   return (
-    <Modal open wide onClose={() => !busy && onClose()} title={editing ? "Edit article" : "New article"}
+    <Modal open wide onClose={() => !busy && close()} title={editing ? "Edit article" : "New article"}
       footer={<>
-        <Btn variant="ghost" onClick={onClose} disabled={busy}>Cancel</Btn>
+        <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
         <Btn variant="primary" onClick={save} busy={busy} disabled={loading}>{editing ? "Save" : "Create"}</Btn>
       </>}>
       {loading ? <Loading what="the article" /> : (
@@ -133,6 +178,34 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
                 placeholder={"## Symptom\nWhat the user sees.\n\n## Cause\nWhy it happens.\n\n## Resolution\nStep-by-step fix."} />
             )}
           </Field>
+          {/* not <Field>: it is a <label>, and clicking its caption would fire the first file chip */}
+          <div>
+            <span className="mb-1 block text-[11.5px] font-semibold text-[#475569]">Attachments</span>
+            <div className="flex flex-col gap-2">
+              <KbFileChips files={files} onRemove={removeFile} onError={setErr} />
+              {pending.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {pending.map((f, i) => (
+                    <span key={`${f.name}-${i}`} className="inline-flex max-w-[18rem] items-center gap-1.5 rounded-md border border-dashed border-slate-300 bg-white px-2 py-1 text-xs text-slate-600">
+                      <Paperclip size={12} className="shrink-0" />
+                      <span className="truncate">{f.name}</span>
+                      <span className="shrink-0 text-slate-400">uploads on save</span>
+                      <button type="button" onClick={() => setPending((p) => p.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}
+                        className="grid h-5 w-5 shrink-0 place-items-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"><X size={12} /></button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div>
+                <input ref={fileRef} type="file" className="hidden" accept={KB_FILE_ACCEPT} onChange={onPickFile} />
+                <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading || busy}
+                  className="flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-50 disabled:opacity-40">
+                  <Paperclip size={13} /> {uploading ? "Uploading…" : "Attach file"}
+                </button>
+              </div>
+            </div>
+            <span className="mt-1 block text-[11px] text-[#94A3B8]">PDF, image, text, CSV, Word or Excel · 10 MB max each</span>
+          </div>
         </div>
       )}
     </Modal>

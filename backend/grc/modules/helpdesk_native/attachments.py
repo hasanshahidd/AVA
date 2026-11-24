@@ -21,6 +21,11 @@ SAFE STORAGE (no path traversal):
   * the client `filename` is stored for DISPLAY / Content-Disposition only, and
     is sanitized (basename + control-char strip) before it is echoed back.
 
+KB ARTICLE attachments reuse the same storage + validation: upload/delete gated
+helpdesk:kb:author; the list rides on the article read (kb.get_article); download
+re-runs the article gate (kb:view or requests:view_own, and a non-agent only ever
+gets a Published article's files).
+
 Auth: every endpoint depends on `require_auth` (which performs the is_active +
 idle-timeout recheck), then authorizes per-ticket via admin_router.check_permission
 (admin / primary-contact bypass + role-permission lookup) plus an ownership test
@@ -136,6 +141,40 @@ def _gate_ticket(db: Session, tid: int, user: GRCUser, name: str, *, write: bool
     raise HTTPException(status_code=403, detail="not permitted")
 
 
+def _gate_article(db: Session, tid: int, user: GRCUser, name: str, *, write: bool):
+    """Resolve the KB article (tenant-scoped) and authorize the caller:
+      * write — helpdesk:kb:author (same gate as article create/edit).
+      * read  — helpdesk:kb:view (agent console) OR helpdesk:requests:view_own
+        (portal), and the same visibility rule as kb.get_article: a non-agent
+        only ever sees a Published article's files (Draft/Archived → 403)."""
+    from . import kb  # lazy: kb imports this module for article_attachments()
+    article = kb._get_article(db, tid, name)
+    if not article:
+        raise HTTPException(status_code=404, detail="article not found")
+    if write:
+        if _has_perm(db, user, "helpdesk:kb:author"):
+            return article
+        raise HTTPException(status_code=403, detail="not permitted")
+    if not (_has_perm(db, user, "helpdesk:kb:view")
+            or _has_perm(db, user, "helpdesk:requests:view_own")):
+        raise HTTPException(status_code=403, detail="not permitted")
+    if article.status != "Published" and not kb._is_agent(db, tid, user.email):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return article
+
+
+def article_attachments(db: Session, tid: int, article_id: int) -> list:
+    """Metadata of a KB article's files — embedded in kb.get_article, so the
+    agent and portal article reads inherit its auth + Published gate."""
+    rows = (
+        db.query(HDAttachment)
+        .filter(HDAttachment.tenant_id == tid, HDAttachment.article_id == article_id)
+        .order_by(HDAttachment.created_at.asc())
+        .all()
+    )
+    return [_row_dict(a) for a in rows]
+
+
 def _storage_dir(tid: int) -> str:
     """Tenant-scoped upload dir. int(tid) coercion is the traversal guard on the
     tenant component; the file component is always a validated storage_key."""
@@ -157,20 +196,11 @@ def _row_dict(a: HDAttachment) -> dict:
 
 
 # ─── endpoints ────────────────────────────────────────────────────────────────
-@router.post("/tickets/{name}/attachments")
-async def upload_attachment(
-    name: str,
-    file: UploadFile = File(...),
-    reply_id: Optional[int] = Form(None),
-    db: Session = Depends(get_db),
-    user: GRCUser = Depends(require_auth),
-):
-    """Upload + persist one attachment on a ticket (agent) or own request
-    (requester). Validates type + size BEFORE writing to a random, tenant-scoped
-    path; the client filename never becomes a path component."""
-    tid = tenant_id(db)
-    ticket = _gate_ticket(db, tid, user, name, write=True)
-
+async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
+                        **owner) -> dict:
+    """Validate type + size BEFORE writing to a random, tenant-scoped path, then
+    persist the row. `owner` is ticket_id(+reply_id) or article_id. The client
+    filename never becomes a path component."""
     _validate_file(file.filename, file.content_type)
 
     # Read with a hard ceiling so an oversized upload can't exhaust memory:
@@ -191,18 +221,32 @@ async def upload_attachment(
 
     row = HDAttachment(
         tenant_id=tid,
-        ticket_id=ticket.id,
-        reply_id=reply_id,
         filename=_safe_filename(file.filename),
         content_type=(file.content_type or None),
         size_bytes=len(contents),
         storage_key=storage_key,
         uploaded_by=user.email,
+        **owner,
     )
     db.add(row)
     db.commit()
     db.refresh(row)
     return {"ok": True, "attachment": _row_dict(row)}
+
+
+@router.post("/tickets/{name}/attachments")
+async def upload_attachment(
+    name: str,
+    file: UploadFile = File(...),
+    reply_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+    user: GRCUser = Depends(require_auth),
+):
+    """Upload + persist one attachment on a ticket (agent) or own request
+    (requester)."""
+    tid = tenant_id(db)
+    ticket = _gate_ticket(db, tid, user, name, write=True)
+    return await _store_upload(db, tid, user, file, ticket_id=ticket.id, reply_id=reply_id)
 
 
 @router.get("/tickets/{name}/attachments")
@@ -240,8 +284,11 @@ def download_attachment(
     if not row:
         raise HTTPException(status_code=404, detail="attachment not found")
 
-    # Gate on the owning ticket (re-runs the agent/requester authorization).
-    _gate_ticket(db, tid, user, str(row.ticket_id), write=False)
+    # Gate on the owner (re-runs the ticket agent/requester or KB-article auth).
+    if row.article_id is not None:
+        _gate_article(db, tid, user, str(row.article_id), write=False)
+    else:
+        _gate_ticket(db, tid, user, str(row.ticket_id), write=False)
 
     # Re-validate the stored key: 32 lowercase hex, no separators → the joined
     # path is provably inside the tenant dir (defence-in-depth vs a tampered row).
@@ -257,6 +304,48 @@ def download_attachment(
         media_type=(row.content_type or "application/octet-stream"),
         filename=_safe_filename(row.filename),  # FastAPI → Content-Disposition: attachment
     )
+
+
+@router.post("/articles/{name}/attachments")
+async def upload_article_attachment(
+    name: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: GRCUser = Depends(require_auth),
+):
+    """Attach one file to a KB article (helpdesk:kb:author). Same allowlist,
+    size cap and tenant-scoped random-key storage as ticket attachments."""
+    tid = tenant_id(db)
+    article = _gate_article(db, tid, user, name, write=True)
+    return await _store_upload(db, tid, user, file, article_id=article.id)
+
+
+@router.delete("/articles/{name}/attachments/{attachment_id}")
+def delete_article_attachment(
+    name: str,
+    attachment_id: int,
+    db: Session = Depends(get_db),
+    user: GRCUser = Depends(require_auth),
+):
+    """Remove a file from a KB article (helpdesk:kb:author) — lets an author
+    undo a wrong upload. Ticket attachments stay append-only (audit trail)."""
+    tid = tenant_id(db)
+    article = _gate_article(db, tid, user, name, write=True)
+    row = (
+        db.query(HDAttachment)
+        .filter(HDAttachment.id == attachment_id, HDAttachment.tenant_id == tid,
+                HDAttachment.article_id == article.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="attachment not found")
+    if row.storage_key and _STORAGE_KEY_RE.match(row.storage_key):
+        on_disk = os.path.join(_storage_dir(tid), row.storage_key)
+        if os.path.isfile(on_disk):
+            os.remove(on_disk)
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
 
 
 if __name__ == "__main__":

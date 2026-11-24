@@ -16,6 +16,7 @@
  *   /helpdesk/tickets                                  SLA health · backlog aging · agent leaderboard · exec summary · at-risk
  * Every tenant-wide number comes from an ungated endpoint, so a plain agent sees
  * the full dashboard. Empty tenant → zeros/empty, never crash.
+ * The "My performance" toggle swaps in the technician's own KPIs (_mykpi.tsx).
  */
 import Link from "next/link";
 import { useMemo, useState } from "react";
@@ -27,6 +28,10 @@ import {
   SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
+import { MyPerformance } from "../_mykpi";
+
+const VIEWS = [{ id: "desk", label: "Service desk" }, { id: "mine", label: "My performance" }] as const;
+type View = (typeof VIEWS)[number]["id"];
 
 interface Analytics {
   total: number; sla_fulfilled_pct: number | null; avg_first_response_hours: number | null;
@@ -43,6 +48,8 @@ const deltaOf = (c?: NumberCard): DeltaInfo | null =>
 
 export default function HelpDeskDashboard() {
   const [period, setPeriod] = useState<Period>(30);
+  const [view, setView] = useState<View>("desk");
+  const [refreshNonce, setRefreshNonce] = useState(0); // remounts My performance so Refresh refetches it
   const range = periodRange(period);
   const q = `from_date=${range.from_date}&to_date=${range.to_date}`;
   const periodLabel = PERIODS.find((p) => p.days === period)!.label;
@@ -88,7 +95,7 @@ export default function HelpDeskDashboard() {
     { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? "—" : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "no ratings yet", delta: deltaOf(nc[4]) },
   ];
 
-  const refreshAll = () => { A.reload(); cards.reload(); master.reload(); trendX.reload(); breaches.reload(); feedback.reload(); base.reload(); tix.reload(); };
+  const refreshAll = () => { setRefreshNonce((n) => n + 1); A.reload(); cards.reload(); master.reload(); trendX.reload(); breaches.reload(); feedback.reload(); base.reload(); tix.reload(); };
   const busy = A.loading || cards.loading || master.loading || trendX.loading || base.loading || tix.loading;
 
   return (
@@ -99,10 +106,18 @@ export default function HelpDeskDashboard() {
           <div className="grid h-10 w-10 place-items-center rounded-[12px]" style={{ background: "rgba(0,91,150,.10)", color: T.base }}><LifeBuoy size={22} strokeWidth={1.75} /></div>
           <div>
             <h1 className="m-0 text-[20px] font-semibold leading-tight text-[#0F172A]">Help Desk</h1>
-            <p className="m-0 text-[12.5px] text-[#64748B]">Service-desk analytics · last {periodLabel}</p>
+            <p className="m-0 text-[12.5px] text-[#64748B]">{view === "mine" ? "My performance" : "Service-desk analytics"} · last {periodLabel}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div role="radiogroup" aria-label="Dashboard view" className="inline-flex rounded-[9px] border border-[#E2E5EC] bg-white p-0.5">
+            {VIEWS.map((v) => (
+              <button key={v.id} type="button" role="radio" aria-checked={view === v.id} onClick={() => setView(v.id)}
+                className={`rounded-[7px] px-2.5 py-1 text-[12px] font-semibold transition ${view === v.id ? "bg-[#005B96] text-white" : "text-[#334155] hover:bg-[#F6F7FB]"}`}>
+                {v.label}
+              </button>
+            ))}
+          </div>
           <PeriodSelect value={period} onChange={setPeriod} />
           <Link href="/helpdesk" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ShieldAlert size={14} /> Remediation board</Link>
           <button onClick={refreshAll} disabled={busy} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB] disabled:opacity-70">
@@ -111,7 +126,9 @@ export default function HelpDeskDashboard() {
         </div>
       </div>
 
-      {!A.loading && !a ? (
+      {view === "mine" ? (
+        <MyPerformance key={refreshNonce} q={q} periodLabel={periodLabel} tickets={tickets} ticketsLoading={tix.loading} />
+      ) : !A.loading && !a ? (
         <Card title="Help Desk analytics"><Empty icon={<Inbox size={16} />} title="Analytics unavailable" body="The Help Desk engine didn't respond — try refreshing in a moment." /></Card>
       ) : (
         <>

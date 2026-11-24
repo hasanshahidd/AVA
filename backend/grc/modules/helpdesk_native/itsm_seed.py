@@ -628,6 +628,7 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_article_category", _ARTICLE_CATEGORY_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS))
     _ensure_itsm_indexes(db)
+    ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
     return added
 
 
@@ -669,6 +670,14 @@ def ensure_attachment_table(db: Session) -> bool:
         db.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_hd_attachment_storage_key "
             "ON grc_hd_attachment (storage_key)"))
+        # KB-article attachments: a row is owned by a ticket OR an article.
+        db.execute(text(
+            "ALTER TABLE grc_hd_attachment ADD COLUMN IF NOT EXISTS article_id INTEGER "
+            "REFERENCES grc_hd_article(id) ON DELETE CASCADE"))
+        db.execute(text("ALTER TABLE grc_hd_attachment ALTER COLUMN ticket_id DROP NOT NULL"))
+        db.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_grc_hd_attachment_article_id "
+            "ON grc_hd_attachment (article_id)"))
         db.commit()
         return True
     except Exception:  # noqa: BLE001 — a pre-existing/variant table is non-fatal
