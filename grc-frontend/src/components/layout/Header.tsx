@@ -104,6 +104,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle?: string; section?: 
   '/scan-flows/hosted': { title: 'Scan', subtitle: 'CAIVA drives your Nessus against IT inventory assets' },
   '/tasks': { title: 'Task Board' },
   '/reports': { title: 'Reports', subtitle: 'Explore datasets, build and share reports' },
+  '/workflows': { title: 'Workflows', subtitle: 'Automate CAIVA: triggers, steps, approvals and run history' },
   '/reports/saved': { title: 'Saved Reports', subtitle: 'Manage, share and organize your report library' },
   '/admin': { title: 'Administration' },
   '/is-projects': { title: 'IS Projects', subtitle: 'Track and manage information security projects across the organization' },

@@ -1,0 +1,667 @@
+'use client';
+
+// Workflow builder: canvas (React Flow) + inspector. The graph is saved as
+// {nodes, edges}; an edge's label is the output it leaves from (true/false,
+// approved/rejected, each/done, error, a switch case, or '' for the normal path).
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState,
+  type Connection, type Edge, type Node, type NodeProps,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import {
+  ArrowLeft, CheckCircle2, Clock, Flag, GitBranch, GitFork, KeyRound, Loader2, Play, Repeat, Save, ShieldCheck, Split, Trash2, UserCheck, Zap,
+  type LucideIcon,
+} from 'lucide-react';
+import { useToast } from '@/components/ui';
+import {
+  workflowsApi, wfError, type ActionDef, type Catalog, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
+  type WfGraph, type WfNode, type WfUser, type Workflow,
+} from '@/lib/workflowsApi';
+import { ACCENT, btnGhost, btnPrimary, btnRow, fieldLabel, inputCls } from '../../reports/shared';
+import RunDetail from '../_components/RunDetail';
+import { RunsTable } from '../_components/RunsTable';
+
+// ── node look & outputs ────────────────────────────────────────────────────
+
+const META: Record<NodeType, { icon: LucideIcon; color: string; title: string; hint: string }> = {
+  trigger: { icon: Zap, color: '#7c3aed', title: 'Trigger', hint: 'What starts the workflow' },
+  action: { icon: Play, color: '#2563eb', title: 'Action', hint: 'Do something in CAIVA' },
+  condition: { icon: GitBranch, color: '#d97706', title: 'Condition', hint: 'If / else' },
+  switch: { icon: Split, color: '#d97706', title: 'Switch', hint: 'Branch on a value' },
+  wait: { icon: Clock, color: '#0891b2', title: 'Wait', hint: 'Pause for a while' },
+  approval: { icon: UserCheck, color: '#db2777', title: 'Approval', hint: 'Ask a person to decide' },
+  for_each: { icon: Repeat, color: '#059669', title: 'For each', hint: 'Repeat for every item in a list' },
+  end: { icon: Flag, color: '#64748b', title: 'End', hint: 'Finish the run' },
+};
+const ADDABLE: NodeType[] = ['action', 'condition', 'switch', 'wait', 'approval', 'for_each', 'end'];
+
+const NEXT = 'next'; // handle id for the '' (normal) edge label
+
+function outputsOf(n: WfNode): string[] {
+  switch (n.type) {
+    case 'trigger': case 'wait': return [NEXT];
+    case 'action': return [NEXT, 'error'];
+    case 'condition': return ['true', 'false'];
+    case 'approval': return ['approved', 'rejected'];
+    case 'for_each': return ['each', 'done'];
+    case 'switch': return [...((n.config.cases as string[]) ?? []).filter(Boolean), 'default'];
+    default: return [];
+  }
+}
+
+type StepData = { node: WfNode; summary: string; invalid: boolean };
+
+function StepNode({ data, selected }: NodeProps<Node<StepData>>) {
+  const n = data.node;
+  const m = META[n.type];
+  const outs = outputsOf(n);
+  return (
+    <div className="min-w-[190px] max-w-[240px] rounded-lg border bg-[var(--color-surface)] shadow-sm"
+      style={{ borderColor: selected ? ACCENT : data.invalid ? 'var(--color-danger)' : 'var(--color-border)', borderWidth: selected ? 2 : 1 }}>
+      {n.type !== 'trigger' && <Handle type="target" position={Position.Top} style={{ background: m.color }} />}
+      <div className="flex items-center gap-2 rounded-t-lg px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-white" style={{ background: m.color }}>
+        <m.icon size={12} /> {m.title}
+      </div>
+      <div className="px-2.5 py-2">
+        <div className="text-[13px] font-medium text-[var(--color-text)]">{n.label || m.title}</div>
+        {data.summary && <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--color-muted)]">{data.summary}</div>}
+      </div>
+      {outs.length > 0 && (
+        <div className="flex justify-around border-t border-[var(--color-border)] px-1 pb-1.5 pt-1">
+          {outs.map((o) => (
+            <div key={o} className="relative flex flex-col items-center px-1">
+              <span className="text-[10px] text-[var(--color-muted)]" style={o === 'error' ? { color: 'var(--color-danger)' } : undefined}>
+                {o === NEXT ? '' : o}
+              </span>
+              <Handle id={o} type="source" position={Position.Bottom}
+                style={{ position: 'relative', left: 'auto', transform: 'none', marginTop: 2, background: o === 'error' ? 'var(--color-danger)' : m.color }} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+const nodeTypes = { step: StepNode };
+
+// ── graph <-> React Flow ───────────────────────────────────────────────────
+
+function edgeId(s: string, h: string, t: string) { return `${s}__${h}__${t}`; }
+
+function toFlowEdges(g: WfGraph): Edge[] {
+  return (g.edges ?? []).map((e) => {
+    const h = e.label ? e.label : NEXT;
+    return { id: edgeId(e.source, h, e.target), source: e.source, target: e.target, sourceHandle: h,
+      label: e.label || undefined, markerEnd: { type: MarkerType.ArrowClosed },
+      style: e.label === 'error' ? { stroke: 'var(--color-danger)' } : undefined };
+  });
+}
+
+function fromFlow(nodes: Node<StepData>[], edges: Edge[]): WfGraph {
+  return {
+    nodes: nodes.map((n) => ({ ...n.data.node, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } })),
+    edges: edges.map((e) => ({ source: e.source, target: e.target, label: !e.sourceHandle || e.sourceHandle === NEXT ? '' : e.sourceHandle })),
+  };
+}
+
+function summarize(n: WfNode, catalog?: Catalog, wf?: Pick<Workflow, 'trigger_type' | 'trigger_event' | 'schedule_cron'>): string {
+  const c = n.config;
+  switch (n.type) {
+    case 'trigger':
+      if (!wf) return '';
+      if (wf.trigger_type === 'event') return catalog?.triggers.find((t) => t.event === wf.trigger_event)?.label ?? 'Pick an event';
+      if (wf.trigger_type === 'schedule') return `Cron ${wf.schedule_cron ?? '—'} (UTC)`;
+      return wf.trigger_type === 'webhook' ? 'Incoming webhook' : 'Manual run';
+    case 'action': return catalog?.actions.find((a) => a.key === c.action)?.label ?? 'Pick an action';
+    case 'condition': return ((c.rules as Rule[]) ?? []).map((r) => `${r.field} ${r.op} ${r.value ?? ''}`).join(c.match === 'any' ? ' OR ' : ' AND ');
+    case 'switch': return `on ${c.value ?? '?'}`;
+    case 'wait': return c.amount ? `${c.amount} ${c.unit ?? 'minutes'}` : '';
+    case 'approval': return (c.title as string) ?? '';
+    case 'for_each': return `items: ${c.items ?? '?'}`;
+    default: return '';
+  }
+}
+
+// ── small form pieces ──────────────────────────────────────────────────────
+
+function Field({ label, children, help }: { label: string; children: React.ReactNode; help?: string }) {
+  return (
+    <label className="mb-3 block">
+      <span className={fieldLabel}>{label}</span>
+      {children}
+      {help && <span className="mt-1 block text-[11px] text-[var(--color-muted)]">{help}</span>}
+    </label>
+  );
+}
+
+function UsersPicker({ users, value, onChange, single }: { users: WfUser[]; value: unknown; onChange: (v: unknown) => void; single?: boolean }) {
+  const isTemplate = typeof value === 'string' && value.includes('{{');
+  const ids = Array.isArray(value) ? (value as number[]) : typeof value === 'number' ? [value] : [];
+  if (isTemplate) {
+    return (
+      <div>
+        <input className={inputCls} value={value as string} onChange={(e) => onChange(e.target.value)} />
+        <button type="button" className="mt-1 text-[11px] underline text-[var(--color-muted)]" onClick={() => onChange(single ? '' : [])}>Pick users instead</button>
+      </div>
+    );
+  }
+  return (
+    <div>
+      {single ? (
+        <select className={inputCls} value={ids[0] ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')}>
+          <option value="">Choose…</option>
+          {users.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.email})</option>)}
+        </select>
+      ) : (
+        <div className="max-h-36 overflow-y-auto rounded-lg border border-[var(--color-border)] p-1.5">
+          {users.map((u) => (
+            <label key={u.id} className="flex items-center gap-2 px-1 py-0.5 text-xs">
+              <input type="checkbox" checked={ids.includes(u.id)}
+                onChange={(e) => onChange(e.target.checked ? [...ids, u.id] : ids.filter((x) => x !== u.id))} />
+              {u.name} <span className="text-[var(--color-muted)]">{u.email}</span>
+            </label>
+          ))}
+        </div>
+      )}
+      <button type="button" className="mt-1 text-[11px] underline text-[var(--color-muted)]" onClick={() => onChange('{{payload.}}')}>Use a field from the data instead</button>
+    </div>
+  );
+}
+
+function ParamInput({ p, value, onChange, users }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; users: WfUser[] }) {
+  const v = value ?? p.default ?? '';
+  switch (p.type) {
+    case 'text': return <textarea className={`${inputCls} min-h-[70px]`} value={String(v)} onChange={(e) => onChange(e.target.value)} />;
+    case 'select': return (
+      <select className={inputCls} value={String(v)} onChange={(e) => onChange(e.target.value)}>
+        {!p.required && <option value="">—</option>}
+        {(p.options ?? []).filter(Boolean).map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    );
+    case 'bool': return (
+      <input type="checkbox" checked={v === true || v === 'true'} onChange={(e) => onChange(e.target.checked)} />
+    );
+    case 'user': return <UsersPicker users={users} value={value} onChange={onChange} single />;
+    case 'users': return <UsersPicker users={users} value={value} onChange={onChange} />;
+    default: return <input className={inputCls} value={String(v)} onChange={(e) => onChange(e.target.value)} />;
+  }
+}
+
+function RulesEditor({ value, onChange, fields, ops }: { value: RuleSet; onChange: (v: RuleSet) => void; fields: string[]; ops: string[] }) {
+  const rules = value.rules ?? [];
+  const set = (i: number, patch: Partial<Rule>) => onChange({ ...value, rules: rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
+  return (
+    <div>
+      <datalist id="wf-fields">{fields.map((f) => <option key={f} value={f} />)}</datalist>
+      {rules.length > 1 && (
+        <select className={`${inputCls} mb-2`} value={value.match ?? 'all'} onChange={(e) => onChange({ ...value, match: e.target.value as 'all' | 'any' })}>
+          <option value="all">All rules must match</option><option value="any">Any rule may match</option>
+        </select>
+      )}
+      {rules.map((r, i) => (
+        <div key={i} className="mb-2 rounded-lg border border-[var(--color-border)] p-2">
+          <input list="wf-fields" className={`${inputCls} mb-1`} placeholder="field e.g. payload.severity" value={r.field}
+            onChange={(e) => set(i, { field: e.target.value })} />
+          <div className="flex gap-1">
+            <select className={inputCls} value={r.op} onChange={(e) => set(i, { op: e.target.value as Rule['op'] })}>
+              {ops.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+            {!['exists', 'not_exists'].includes(r.op) && (
+              <input className={inputCls} placeholder="value" value={String(r.value ?? '')} onChange={(e) => set(i, { value: e.target.value })} />
+            )}
+            <button type="button" className={btnRow} onClick={() => onChange({ ...value, rules: rules.filter((_, j) => j !== i) })} aria-label="Remove rule"><Trash2 size={12} /></button>
+          </div>
+        </div>
+      ))}
+      <button type="button" className={btnRow} onClick={() => onChange({ ...value, rules: [...rules, { field: '', op: 'eq', value: '' }] })}>+ Add rule</button>
+    </div>
+  );
+}
+
+// ── the page ───────────────────────────────────────────────────────────────
+
+type WfMeta = Pick<Workflow, 'name' | 'description' | 'trigger_type' | 'trigger_event' | 'schedule_cron'> & { trigger_filter: RuleSet };
+
+function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users: WfUser[] }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const readOnly = wf.system;
+  const [meta, setMeta] = useState<WfMeta>({
+    name: wf.name, description: wf.description, trigger_type: wf.trigger_type, trigger_event: wf.trigger_event,
+    schedule_cron: wf.schedule_cron,
+    trigger_filter: { match: (wf.trigger_filter as RuleSet)?.match ?? 'all', rules: (wf.trigger_filter as RuleSet)?.rules ?? [] },
+  });
+  const graph = wf.graph ?? { nodes: [], edges: [] };
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<StepData>>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(toFlowEdges(graph));
+  const [selected, setSelected] = useState<string>(graph.nodes.find((n) => n.type === 'trigger')?.id ?? '');
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [runId, setRunId] = useState<number | null>(null);
+  const [sample, setSample] = useState('');
+  const [secret, setSecret] = useState<string | null>(null);
+
+  const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
+
+  // build RF nodes once from the saved graph
+  useEffect(() => {
+    setNodes(graph.nodes.map((n, i) => ({
+      id: n.id, type: 'step', position: n.position ?? { x: 0, y: i * 140 }, deletable: n.type !== 'trigger',
+      data: { node: { ...n, config: n.config ?? {} }, summary: '', invalid: false },
+    })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wf.id]);
+
+  // keep node summaries current
+  useEffect(() => {
+    setNodes((ns) => ns.map((n) => ({ ...n, data: { ...n.data, summary: summarize(n.data.node, catalog, meta) } })));
+  }, [catalog, meta, setNodes]);
+
+  const selNode = nodes.find((n) => n.id === selected)?.data.node;
+
+  const updateNode = (id: string, patch: Partial<WfNode>) => {
+    setNodes((ns) => ns.map((n) => (n.id === id
+      ? { ...n, data: { ...n.data, node: { ...n.data.node, ...patch, config: { ...n.data.node.config, ...(patch.config ?? {}) } } } }
+      : n)));
+    setDirty(true);
+  };
+  const setConfig = (id: string, config: Record<string, unknown>) => {
+    setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, data: { ...n.data, node: { ...n.data.node, config } } } : n)));
+    setDirty(true);
+  };
+
+  const addNode = (type: NodeType) => {
+    const id = `${type}_${Date.now().toString(36)}`;
+    const base = nodes.find((n) => n.id === selected) ?? nodes[nodes.length - 1];
+    const defaults: Record<string, Record<string, unknown>> = {
+      condition: { match: 'all', rules: [{ field: 'payload.severity', op: 'eq', value: 'critical' }] },
+      switch: { value: '{{payload.severity}}', cases: ['critical', 'high'] },
+      wait: { amount: 1, unit: 'hours' }, approval: { approver_user_ids: [], title: 'Approval needed', on_timeout: 'reject' },
+      for_each: { items: '{{payload.ids}}' }, action: {}, end: {},
+    };
+    const node: WfNode = { id, type, label: META[type].title, config: defaults[type] ?? {} };
+    setNodes((ns) => [...ns, { id, type: 'step', position: { x: (base?.position.x ?? 0) + 40, y: (base?.position.y ?? 0) + 160 },
+      data: { node, summary: '', invalid: false } }]);
+    if (base && outputsOf(base.data.node).includes(NEXT) && !edges.some((e) => e.source === base.id && e.sourceHandle === NEXT)) {
+      setEdges((es) => [...es, { id: edgeId(base.id, NEXT, id), source: base.id, target: id, sourceHandle: NEXT, markerEnd: { type: MarkerType.ArrowClosed } }]);
+    }
+    setSelected(id);
+    setDirty(true);
+  };
+
+  const onConnect = useCallback((c: Connection) => {
+    const h = c.sourceHandle ?? NEXT;
+    setEdges((es) => addEdge({ ...c, id: edgeId(c.source!, h, c.target!), label: h === NEXT ? undefined : h,
+      markerEnd: { type: MarkerType.ArrowClosed }, style: h === 'error' ? { stroke: 'var(--color-danger)' } : undefined },
+    // one edge per output handle: replace an existing one
+    es.filter((e) => !(e.source === c.source && (e.sourceHandle ?? NEXT) === h))));
+    setDirty(true);
+  }, [setEdges]);
+
+  const body = (): Partial<Workflow> => ({ ...meta, graph: fromFlow(nodes, edges) });
+
+  const save = async (): Promise<boolean> => {
+    setBusy('save');
+    try {
+      await workflowsApi.update(wf.id, body());
+      const v = await workflowsApi.validate(wf.id);
+      setErrors(v.errors);
+      setDirty(false);
+      qc.invalidateQueries({ queryKey: ['wf', wf.id] });
+      qc.invalidateQueries({ queryKey: ['wf-list'] });
+      toast({ title: 'Saved', message: v.errors.length ? `${v.errors.length} thing(s) to fix before it can be enabled` : 'Ready to enable', type: v.errors.length ? 'warning' : 'success' });
+      return true;
+    } catch (e) {
+      toast({ title: 'Could not save', message: wfError(e), type: 'error', duration: 10000 });
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleEnabled = async () => {
+    if (dirty && !(await save())) return;
+    setBusy('enable');
+    try {
+      await workflowsApi.update(wf.id, { enabled: !wf.enabled });
+      qc.invalidateQueries({ queryKey: ['wf', wf.id] });
+      qc.invalidateQueries({ queryKey: ['wf-list'] });
+    } catch (e) {
+      toast({ title: 'Cannot enable yet', message: wfError(e), type: 'error', duration: 12000 });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const testRun = async () => {
+    if (dirty && !(await save())) return;
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = sample.trim() ? JSON.parse(sample) : {};
+    } catch {
+      toast({ title: 'Sample data is not valid JSON', type: 'error' });
+      return;
+    }
+    setBusy('run');
+    try {
+      const r = await workflowsApi.run(wf.id, payload);
+      setRunId(r.id);
+    } catch (e) {
+      toast({ title: 'Could not run', message: wfError(e), type: 'error', duration: 10000 });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const rotate = async () => {
+    try {
+      const r = await workflowsApi.rotateSecret(wf.id);
+      setSecret(r.secret);
+      qc.invalidateQueries({ queryKey: ['wf', wf.id] });
+    } catch (e) {
+      toast({ title: 'Could not create a secret', message: wfError(e), type: 'error' });
+    }
+  };
+
+  // fields offered for templates / conditions: trigger payload + outputs of action steps
+  const fields = useMemo(() => {
+    const f = (triggerDef?.fields ?? []).map((x) => `payload.${x}`);
+    if (meta.trigger_type === 'schedule') f.push('payload.fired_at');
+    for (const n of nodes) {
+      const node = n.data.node;
+      if (node.type === 'action') {
+        const a = catalog.actions.find((x) => x.key === node.config.action);
+        (a?.outputs ?? []).forEach((o) => f.push(`vars.${node.id}.${o}`));
+      }
+      if (node.type === 'approval') f.push(`vars.${node.id}.decision`, `vars.${node.id}.decided_by_id`, `vars.${node.id}.comment`);
+      if (node.type === 'for_each') f.push('item');
+    }
+    return f;
+  }, [triggerDef, meta.trigger_type, nodes, catalog.actions]);
+
+  const actionsByModule = useMemo(() => {
+    const m: Record<string, ActionDef[]> = {};
+    catalog.actions.forEach((a) => { (m[a.module] ??= []).push(a); });
+    return m;
+  }, [catalog.actions]);
+  const triggersByModule = useMemo(() => {
+    const m: Record<string, typeof catalog.triggers> = {};
+    catalog.triggers.forEach((t) => { (m[t.module] ??= []).push(t); });
+    return m;
+  }, [catalog]);
+
+  useEffect(() => {
+    if (!sample && triggerDef) setSample(JSON.stringify(Object.fromEntries(triggerDef.fields.map((f) => [f, null])), null, 2));
+  }, [triggerDef, sample]);
+
+  const setMetaD = (patch: Partial<WfMeta>) => { setMeta((m) => ({ ...m, ...patch })); setDirty(true); };
+
+  return (
+    <div className="space-y-3">
+      {/* header */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+        <Link href="/workflows" className={btnRow}><ArrowLeft size={13} /> Workflows</Link>
+        <input className="min-w-[240px] flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-base font-semibold text-[var(--color-text)] hover:border-[var(--color-border)] focus:border-[var(--color-base)] focus:outline-none"
+          value={meta.name} disabled={readOnly} onChange={(e) => setMetaD({ name: e.target.value })} aria-label="Workflow name" />
+        {dirty && <span className="text-xs text-[var(--color-warning)]">Unsaved changes</span>}
+        <button role="switch" aria-checked={wf.enabled} onClick={toggleEnabled} disabled={busy !== null}
+          className={btnGhost} style={{ color: wf.enabled ? 'var(--color-success)' : undefined }}>
+          {busy === 'enable' ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} {wf.enabled ? 'Enabled' : 'Disabled'}
+        </button>
+        {!readOnly && (
+          <button className={btnPrimary} style={{ background: ACCENT }} onClick={save} disabled={busy !== null}>
+            {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
+          </button>
+        )}
+      </div>
+      {readOnly && (
+        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] p-3 text-sm text-[var(--color-muted)]">
+          Built-in workflow used by CAIVA (CTEM &ldquo;Assign fix&rdquo;). You can view it and turn it off, but not edit it.
+        </div>
+      )}
+      {errors.length > 0 && (
+        <div className="rounded-lg border border-[var(--color-warning)] bg-[var(--color-warning-soft-light)] p-3 text-sm">
+          <b>Before it can be enabled:</b>
+          <ul className="ml-5 list-disc">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
+        </div>
+      )}
+
+      <div className="grid gap-3 lg:grid-cols-[180px_1fr_340px]">
+        {/* palette */}
+        <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+          <div className={fieldLabel}>Add a step</div>
+          {ADDABLE.map((t) => {
+            const m = META[t];
+            return (
+              <button key={t} disabled={readOnly} onClick={() => addNode(t)} title={m.hint}
+                className="mb-1.5 flex w-full items-center gap-2 rounded-lg border border-[var(--color-border)] px-2 py-1.5 text-left text-sm hover:bg-[var(--color-subtle)] disabled:opacity-50">
+                <span className="flex h-6 w-6 items-center justify-center rounded text-white" style={{ background: m.color }}><m.icon size={13} /></span>
+                {m.title}
+              </button>
+            );
+          })}
+          <p className="mt-2 text-[11px] leading-relaxed text-[var(--color-muted)]">
+            Drag from a step&rsquo;s bottom dot to another step to connect it. Select a step or arrow and press Delete to remove it.
+          </p>
+        </div>
+
+        {/* canvas */}
+        <div className="h-[68vh] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
+          <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }}
+            onNodesChange={readOnly ? undefined : (c) => { onNodesChange(c); if (c.some((x) => x.type !== 'select' && x.type !== 'dimensions')) setDirty(true); }}
+            onEdgesChange={readOnly ? undefined : (c) => { onEdgesChange(c); if (c.some((x) => x.type === 'remove')) setDirty(true); }}
+            onConnect={readOnly ? undefined : onConnect}
+            onNodeClick={(_, n) => setSelected(n.id)}
+            nodesDraggable={!readOnly} nodesConnectable={!readOnly} deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
+            proOptions={{ hideAttribution: true }}>
+            <Background gap={18} />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+        </div>
+
+        {/* inspector */}
+        <div className="max-h-[68vh] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+          {!selNode ? (
+            <p className="text-sm text-[var(--color-muted)]">Select a step to edit it.</p>
+          ) : (
+            <fieldset disabled={readOnly}>
+              <div className="mb-3 flex items-center gap-2">
+                {React.createElement(META[selNode.type].icon, { size: 16, style: { color: META[selNode.type].color } })}
+                <span className="text-sm font-semibold text-[var(--color-text)]">{META[selNode.type].title}</span>
+                <span className="ml-auto font-mono text-[10px] text-[var(--color-muted)]">{selNode.id}</span>
+              </div>
+              {selNode.type !== 'trigger' && (
+                <Field label="Step name">
+                  <input className={inputCls} value={selNode.label ?? ''} onChange={(e) => updateNode(selNode.id, { label: e.target.value })} />
+                </Field>
+              )}
+
+              {selNode.type === 'trigger' && (
+                <>
+                  <Field label="Starts">
+                    <select className={inputCls} value={meta.trigger_type} onChange={(e) => setMetaD({ trigger_type: e.target.value as TriggerType })}>
+                      <option value="event">When something happens in CAIVA</option>
+                      <option value="schedule">On a schedule</option>
+                      <option value="webhook">From an external system (webhook)</option>
+                      <option value="manual">Only when run by hand</option>
+                    </select>
+                  </Field>
+                  {meta.trigger_type === 'event' && (
+                    <>
+                      <Field label="Event">
+                        <select className={inputCls} value={meta.trigger_event ?? ''} onChange={(e) => setMetaD({ trigger_event: e.target.value })}>
+                          <option value="">Choose…</option>
+                          {Object.entries(triggersByModule).map(([mod, ts]) => (
+                            <optgroup key={mod} label={mod}>{ts.map((t) => <option key={t.event} value={t.event}>{t.label}</option>)}</optgroup>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field label="Only when (optional)" help="Leave empty to run for every event of this kind.">
+                        <RulesEditor value={meta.trigger_filter} onChange={(v) => setMetaD({ trigger_filter: v })} fields={fields.filter((f) => f.startsWith('payload.'))} ops={catalog.operators} />
+                      </Field>
+                    </>
+                  )}
+                  {meta.trigger_type === 'schedule' && (
+                    <Field label="Cron (UTC)" help="minute hour day month weekday — e.g. 0 8 * * 1 = Mondays 08:00 UTC">
+                      <input className={inputCls} value={meta.schedule_cron ?? ''} onChange={(e) => setMetaD({ schedule_cron: e.target.value })} placeholder="0 8 * * 1" />
+                    </Field>
+                  )}
+                  {meta.trigger_type === 'webhook' && (
+                    <div className="mb-3 rounded-lg border border-[var(--color-border)] p-2 text-xs">
+                      <p className="mb-1">POST JSON to <code className="break-all">/api/workflows/hooks/&lt;workspace&gt;/{wf.id}</code></p>
+                      <p className="mb-2 text-[var(--color-muted)]">Sign each request: header <code>X-Caiva-Timestamp</code> (unix seconds) and <code>X-Caiva-Signature: sha256=HMAC_SHA256(secret, timestamp + &quot;.&quot; + body)</code>.</p>
+                      {secret ? (
+                        <div className="rounded bg-[var(--color-subtle)] p-2">
+                          <div className="font-semibold">Copy this secret now — it is shown once:</div>
+                          <code className="break-all">{secret}</code>
+                        </div>
+                      ) : (
+                        <button type="button" className={btnRow} onClick={rotate}><KeyRound size={12} /> {wf.has_webhook_secret ? 'Rotate secret' : 'Create secret'}</button>
+                      )}
+                    </div>
+                  )}
+                  <Field label="Description">
+                    <textarea className={`${inputCls} min-h-[60px]`} value={meta.description ?? ''} onChange={(e) => setMetaD({ description: e.target.value })} />
+                  </Field>
+                </>
+              )}
+
+              {selNode.type === 'action' && (() => {
+                const a = catalog.actions.find((x) => x.key === selNode.config.action);
+                const params = (selNode.config.params as Record<string, unknown>) ?? {};
+                return (
+                  <>
+                    <Field label="Action">
+                      <select className={inputCls} value={(selNode.config.action as string) ?? ''}
+                        onChange={(e) => setConfig(selNode.id, { action: e.target.value, params: {} })}>
+                        <option value="">Choose…</option>
+                        {Object.entries(actionsByModule).map(([mod, as]) => (
+                          <optgroup key={mod} label={mod}>{as.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}</optgroup>
+                        ))}
+                      </select>
+                    </Field>
+                    {a && <p className="mb-3 text-xs text-[var(--color-muted)]">{a.description}</p>}
+                    {a?.params.map((p) => (
+                      <Field key={p.key} label={`${p.label}${p.required ? ' *' : ''}`} help={p.help}>
+                        <ParamInput p={p} value={params[p.key]} users={users}
+                          onChange={(v) => setConfig(selNode.id, { ...selNode.config, params: { ...params, [p.key]: v } })} />
+                      </Field>
+                    ))}
+                    {a && a.outputs.length > 0 && (
+                      <p className="text-[11px] text-[var(--color-muted)]">Later steps can use: {a.outputs.map((o) => <code key={o} className="mr-1">{`{{vars.${selNode.id}.${o}}}`}</code>)}</p>
+                    )}
+                  </>
+                );
+              })()}
+
+              {selNode.type === 'condition' && (
+                <RulesEditor value={{ match: (selNode.config.match as 'all' | 'any') ?? 'all', rules: (selNode.config.rules as Rule[]) ?? [] }}
+                  onChange={(v) => setConfig(selNode.id, { ...v })} fields={fields} ops={catalog.operators} />
+              )}
+
+              {selNode.type === 'switch' && (
+                <>
+                  <Field label="Value to check" help="A template, e.g. {{payload.severity}}">
+                    <input className={inputCls} value={(selNode.config.value as string) ?? ''} onChange={(e) => setConfig(selNode.id, { ...selNode.config, value: e.target.value })} />
+                  </Field>
+                  <Field label="Cases (comma separated)" help="Each case becomes an output; anything else goes to 'default'.">
+                    <input className={inputCls} value={((selNode.config.cases as string[]) ?? []).join(', ')}
+                      onChange={(e) => setConfig(selNode.id, { ...selNode.config, cases: e.target.value.split(',').map((s) => s.trim()) })} />
+                  </Field>
+                </>
+              )}
+
+              {selNode.type === 'wait' && (
+                <div className="flex gap-2">
+                  <Field label="Amount"><input type="number" min={0} step="any" className={inputCls} value={String(selNode.config.amount ?? '')}
+                    onChange={(e) => setConfig(selNode.id, { ...selNode.config, amount: Number(e.target.value) })} /></Field>
+                  <Field label="Unit">
+                    <select className={inputCls} value={(selNode.config.unit as string) ?? 'minutes'} onChange={(e) => setConfig(selNode.id, { ...selNode.config, unit: e.target.value })}>
+                      <option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option>
+                    </select>
+                  </Field>
+                </div>
+              )}
+
+              {selNode.type === 'approval' && (
+                <>
+                  <Field label="Approvers *"><UsersPicker users={users} value={selNode.config.approver_user_ids} onChange={(v) => setConfig(selNode.id, { ...selNode.config, approver_user_ids: v })} /></Field>
+                  <Field label="Title *"><input className={inputCls} value={(selNode.config.title as string) ?? ''} onChange={(e) => setConfig(selNode.id, { ...selNode.config, title: e.target.value })} /></Field>
+                  <Field label="Message"><textarea className={`${inputCls} min-h-[60px]`} value={(selNode.config.message as string) ?? ''} onChange={(e) => setConfig(selNode.id, { ...selNode.config, message: e.target.value })} /></Field>
+                  <div className="flex gap-2">
+                    <Field label="Timeout (hours)"><input type="number" min={0} className={inputCls} value={String(selNode.config.timeout_hours ?? '')}
+                      onChange={(e) => setConfig(selNode.id, { ...selNode.config, timeout_hours: e.target.value ? Number(e.target.value) : undefined })} /></Field>
+                    <Field label="If nobody decides">
+                      <select className={inputCls} value={(selNode.config.on_timeout as string) ?? 'reject'} onChange={(e) => setConfig(selNode.id, { ...selNode.config, on_timeout: e.target.value })}>
+                        <option value="reject">Reject</option><option value="approve">Approve</option>
+                      </select>
+                    </Field>
+                  </div>
+                </>
+              )}
+
+              {selNode.type === 'for_each' && (
+                <Field label="List to loop over" help="A template that gives a list, e.g. {{payload.asset_ids}}; inside the loop use {{item}}.">
+                  <input className={inputCls} value={(selNode.config.items as string) ?? ''} onChange={(e) => setConfig(selNode.id, { ...selNode.config, items: e.target.value })} />
+                </Field>
+              )}
+
+              {selNode.type !== 'trigger' && (
+                <button type="button" className={`${btnRow} mt-2`} style={{ color: 'var(--color-danger)' }}
+                  onClick={() => { setNodes((ns) => ns.filter((n) => n.id !== selNode.id)); setEdges((es) => es.filter((e) => e.source !== selNode.id && e.target !== selNode.id)); setSelected(''); setDirty(true); }}>
+                  <Trash2 size={12} /> Remove step
+                </button>
+              )}
+
+              {fields.length > 0 && selNode.type !== 'trigger' && (
+                <details className="mt-4 text-[11px] text-[var(--color-muted)]">
+                  <summary className="cursor-pointer">Data you can use in text fields</summary>
+                  <div className="mt-1 flex flex-wrap gap-1">{fields.map((f) => <code key={f} className="rounded bg-[var(--color-subtle)] px-1">{`{{${f}}}`}</code>)}</div>
+                </details>
+              )}
+            </fieldset>
+          )}
+        </div>
+      </div>
+
+      {/* test + history */}
+      <div className="grid gap-3 lg:grid-cols-[380px_1fr]">
+        <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+          <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[var(--color-text)]"><GitFork size={15} /> Test run</div>
+          <p className="mb-2 text-xs text-[var(--color-muted)]">Runs the steps now with this sample trigger data (real actions are performed).</p>
+          <textarea className={`${inputCls} min-h-[140px] font-mono text-xs`} value={sample} onChange={(e) => setSample(e.target.value)} />
+          <button className={`${btnPrimary} mt-2`} style={{ background: ACCENT }} onClick={testRun} disabled={busy !== null || readOnly}>
+            {busy === 'run' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} Run now
+          </button>
+        </div>
+        <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text)]"><CheckCircle2 size={15} /> Runs of this workflow</div>
+          <RunsTable workflowId={wf.id} onOpenRun={setRunId} />
+        </div>
+      </div>
+      {runId != null && <RunDetail runId={runId} onClose={() => setRunId(null)} />}
+    </div>
+  );
+}
+
+export default function WorkflowBuilderPage() {
+  const { id } = useParams<{ id: string }>();
+  const wfId = Number(id);
+  const { data: wf, isLoading, isError } = useQuery({ queryKey: ['wf', wfId], queryFn: () => workflowsApi.get(wfId), enabled: Number.isFinite(wfId) });
+  const { data: catalog } = useQuery({ queryKey: ['wf-catalog'], queryFn: workflowsApi.catalog, staleTime: 300000 });
+  const { data: users } = useQuery({ queryKey: ['wf-users'], queryFn: workflowsApi.users, staleTime: 300000 });
+  if (isError) return <div className="p-6 text-sm text-[var(--color-danger)]">Workflow not found.</div>;
+  if (isLoading || !wf || !catalog || !users) {
+    return <div className="flex items-center gap-2 p-6 text-sm text-[var(--color-muted)]"><Loader2 size={16} className="animate-spin" /> Loading builder…</div>;
+  }
+  return (
+    <ReactFlowProvider>
+      <Builder key={wf.id} wf={wf} catalog={catalog} users={users} />
+    </ReactFlowProvider>
+  );
+}
