@@ -4,7 +4,7 @@
  * Problem process panel — root-cause / workaround / resolution editing, the
  * known-error flag, and incident linking. The conversation lives on the shared
  * ticket detail; this panel owns only the ITIL problem-management fields.
- *   PUT  /helpdesk/problems/{id}            root_cause / workaround / problem_resolution
+ *   PUT  /helpdesk/problems/{id}            symptom / root_cause / workaround / problem_resolution / impact / urgency
  *   POST /helpdesk/problems/{id}/known-error  {known_error:bool}
  *   POST /helpdesk/problems/{id}/link-incident   {incident_id:int}
  *   POST /helpdesk/problems/{id}/unlink-incident {incident_id:int}
@@ -14,6 +14,10 @@ import Link from "next/link";
 import { Link2, Unlink } from "lucide-react";
 import { useHd } from "../_ui";
 import { Modal, Field, Textarea, Select, Btn, Toggle, FormError, hdCall } from "../_admin";
+
+const LEVEL_OPTIONS = ["", "low", "medium", "high"].map((l) => (
+  <option key={l} value={l}>{l ? l[0].toUpperCase() + l.slice(1) : "— Select —"}</option>
+));
 
 /** linked_incident_ids is a JSON string ("[12,15]") or an array — tolerate both. */
 export function linkedIds(v: unknown): number[] {
@@ -31,6 +35,9 @@ export function linkedIds(v: unknown): number[] {
 
 export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; onClose: () => void; onChanged: () => void }) {
   const incidents = useHd<{ tickets: any[] }>("/helpdesk/incidents");
+  const [symptom, setSymptom] = useState(problem.symptom || "");
+  const [impact, setImpact] = useState(problem.impact || "");
+  const [urgency, setUrgency] = useState(problem.urgency || "");
   const [rootCause, setRootCause] = useState(problem.root_cause || "");
   const [workaround, setWorkaround] = useState(problem.workaround || "");
   const [resolution, setResolution] = useState(problem.problem_resolution || "");
@@ -57,6 +64,9 @@ export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; on
   const save = async () => {
     setBusy(true); setErr(null);
     const upd = await hdCall("put", `/helpdesk/problems/${id}`, {
+      symptom: symptom.trim() || null,
+      impact: impact || null,
+      urgency: urgency || null,
       root_cause: rootCause.trim() || null,
       workaround: workaround.trim() || null,
       problem_resolution: resolution.trim() || null,
@@ -113,6 +123,16 @@ export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; on
           <Toggle checked={knownError} onChange={setKnownError} />
         </div>
 
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          <Field label="Impact" hint="Priority is re-derived from impact × urgency.">
+            <Select value={impact} onChange={(e) => setImpact(e.target.value)}>{LEVEL_OPTIONS}</Select>
+          </Field>
+          <Field label="Urgency">
+            <Select value={urgency} onChange={(e) => setUrgency(e.target.value)}>{LEVEL_OPTIONS}</Select>
+          </Field>
+        </div>
+
+        <Field label="Symptom"><Textarea value={symptom} onChange={(e) => setSymptom(e.target.value)} placeholder="What users observe — errors, behaviour, affected services." /></Field>
         <Field label="Root cause"><Textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} placeholder="What is actually causing this?" /></Field>
         <Field label="Workaround"><Textarea value={workaround} onChange={(e) => setWorkaround(e.target.value)} placeholder="Temporary mitigation while the fix is pending." /></Field>
         <Field label="Resolution"><Textarea value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="Permanent fix / RCA outcome." /></Field>

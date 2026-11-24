@@ -58,6 +58,10 @@ class ProblemUpdate(BaseModel):
     root_cause: Optional[str] = None
     workaround: Optional[str] = None
     problem_resolution: Optional[str] = None
+    symptom: Optional[str] = None
+    # B16: impact/urgency re-derive priority from the matrix in update_ticket.
+    impact: Optional[str] = None
+    urgency: Optional[str] = None
 
 
 @router.get("")

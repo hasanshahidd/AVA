@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
+import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
-import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, UserPlus, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, Download, ExternalLink, ChevronDown } from "lucide-react";
+import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, UserPlus, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, Download, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
@@ -69,6 +70,26 @@ export default function TicketDetail() {
   const [savedReply, setSavedReply] = useState("");
   const [composerOpen, setComposerOpen] = useState(false); // on-demand reply/note composer
   const [showMore, setShowMore] = useState(false); // Customer/Contact popover in the toolbar
+
+  // B13/B19 one-click convert — same permissions the backend endpoint enforces.
+  const router = useRouter();
+  const { hasPermission } = usePermissions();
+  const canConvert = hasPermission("helpdesk:tickets:edit") && hasPermission("helpdesk:processes:manage");
+  const [converting, setConverting] = useState(false);
+  const convert = async (target: "problem" | "change") => {
+    setConverting(true); setNote(null);
+    let msg = "Couldn't convert this ticket.";
+    try {
+      const res = await apiClient.post(`${base}/convert`, { target });
+      if (res?.data?.ok && res.data.name) {
+        setConverting(false);
+        router.push(`/helpdesk/tickets/${encodeURIComponent(res.data.name)}`);
+        return;
+      }
+      msg = res?.data?.error || msg;
+    } catch (e: any) { msg = e?.response?.data?.detail || msg; }
+    setConverting(false); setNote(msg);
+  };
 
   const { data: canned } = useHd<any>("/helpdesk/canned-responses");
   const { data: attachData, reload: reloadAttachments } = useHd<any>(`${base}/attachments`);
@@ -210,6 +231,12 @@ export default function TicketDetail() {
               <button onClick={() => act("status", { status: "Resolved" }, "Ticket resolved.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
             )}
             <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>
+            {canConvert && ["incident", "service_request", "question"].includes(t.process || "incident") && (
+              <button onClick={() => convert("problem")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><Bug size={14} /> Convert to Problem</button>
+            )}
+            {canConvert && ["incident", "problem"].includes(t.process || "incident") && (
+              <button onClick={() => convert("change")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><GitPullRequest size={14} /> Raise Change Request</button>
+            )}
             <button onClick={() => setShowAssign((v) => !v)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><UserPlus size={14} /> Assign</button>
             {showAssign && (
               <div className="absolute right-0 top-11 z-10 w-64 space-y-3 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">

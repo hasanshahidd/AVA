@@ -162,6 +162,7 @@ export function NewTicketDialog({
   const [subcatId, setSubcatId] = useState("");
   // problem
   const [rootCause, setRootCause] = useState("");
+  const [symptom, setSymptom] = useState("");
   const [linkedIncs, setLinkedIncs] = useState<number[]>([]);
   // change
   const [changeType, setChangeType] = useState("normal");
@@ -258,7 +259,7 @@ export function NewTicketDialog({
     setImpact(""); setUrgency("");
     setCategory(""); setSubcategory("");
     setCatId(""); setSubcatId("");
-    setRootCause(""); setLinkedIncs([]);
+    setRootCause(""); setSymptom(""); setLinkedIncs([]);
     setChangeType("normal"); setChangeRisk("medium");
     setPlannedStart(""); setPlannedEnd(""); setImplPlan(""); setBackoutPlan("");
     setOriginProblem("");
@@ -285,7 +286,7 @@ export function NewTicketDialog({
     if (supportGroup) payload.support_group_code = supportGroup; // routes to the group's mapped team
     if (ci) payload.ci_id = ci.id; // affected configuration item
 
-    if (process === "incident" || process === "service_request") {
+    if (process === "incident" || process === "service_request" || process === "problem") {
       if (impact) payload.impact = impact;
       if (urgency) payload.urgency = urgency;
     }
@@ -295,6 +296,7 @@ export function NewTicketDialog({
     }
     if (process === "problem") {
       if (rootCause.trim()) payload.root_cause = rootCause.trim();
+      if (symptom.trim()) payload.symptom = symptom.trim();
       if (linkedIncs.length) payload.linked_incident_ids = linkedIncs;
     }
     if (process === "change") {
@@ -514,8 +516,8 @@ export function NewTicketDialog({
           </div>
         )}
 
-        {/* Incident */}
-        {process === "incident" && (
+        {/* Incident / Problem — impact × urgency drive the priority matrix */}
+        {(process === "incident" || process === "problem") && (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
             <Field label="Impact">
               <ComboBoxInput ariaLabel="Impact" value={impact} onChange={setImpact}
@@ -574,6 +576,9 @@ export function NewTicketDialog({
         {/* Problem */}
         {process === "problem" && (
           <>
+            <Field label="Symptom" hint="Optional — what users observe when this problem occurs.">
+              <Textarea value={symptom} onChange={(e) => setSymptom(e.target.value)} placeholder="Observed symptoms / error messages…" />
+            </Field>
             <Field label="Root cause" hint="Optional — the suspected or confirmed cause behind these incidents.">
               <Textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} placeholder="Suspected or confirmed root cause…" />
             </Field>
