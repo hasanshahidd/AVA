@@ -57,7 +57,7 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
   const qc = useQueryClient();
   const router = useRouter();
   const [selected, setSelected] = useState<number | null>(null);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useState<Filter>('inventory');
   const [showLauncher, setShowLauncher] = useState(false);
   const [sevFilter, setSevFilter] = useState<string>('all');   // scan findings severity filter chip
   const [catFilter, setCatFilter] = useState<string>('all');   // scan findings category filter (SAST/CI-CD/Secret/…)

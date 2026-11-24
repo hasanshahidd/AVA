@@ -182,7 +182,20 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   // Overview ("Command") is the default landing pane — the act-now worklist —
   // with the register one click away. When scoped to a CTEM scope the register
   // itself is the point, so land there instead (the Overview reads the whole list).
-  const [pane, setPane] = useState<Pane>(scoped ? 'reg' : 'cmd');
+  // The pane lives in the URL (?pane=reg) so "Back" from a finding returns to the register, not Overview.
+  const [pane, setPaneState] = useState<Pane>(scoped ? 'reg' : 'cmd');
+  useEffect(() => {  // after mount (no SSR/hydration mismatch)
+    const fromUrl = new URLSearchParams(window.location.search).get('pane');
+    if (PANE_META.some((m) => m.key === fromUrl)) setPaneState(fromUrl as Pane);
+  }, []);
+  const setPane = (p: Pane) => {
+    setPaneState(p);
+    if (typeof window !== 'undefined') {
+      const u = new URL(window.location.href);
+      u.searchParams.set('pane', p);
+      window.history.replaceState(window.history.state, '', u.toString());
+    }
+  };
   const [sort, setSort] = useState('after');
   const [dir, setDir] = useState<1 | -1>(-1); // -1 = desc (highest priority / newest first)
   const [sortOpen, setSortOpen] = useState(false); // sort field/direction menu

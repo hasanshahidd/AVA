@@ -256,7 +256,16 @@ def list_advisories(
     )
     dicts = [_advisory_to_dict(a) for a in advisories]
     _annotate_sources(dicts, advisories, db, tenant_id)
-    return {"advisories": dicts, "summary": _summary(advisories)}
+    summary = _summary(advisories)
+    # Distinct assets — summing per-advisory asset_affected_count double-counts
+    # an asset hit by several advisories.
+    summary["assets_affected"] = (
+        db.query(func.count(func.distinct(AdvisoryAssetApplicability.asset_id)))
+        .filter(AdvisoryAssetApplicability.tenant_id == tenant_id,
+                AdvisoryAssetApplicability.verdict == "affected")
+        .scalar() or 0
+    )
+    return {"advisories": dicts, "summary": summary}
 
 
 @router.post("")

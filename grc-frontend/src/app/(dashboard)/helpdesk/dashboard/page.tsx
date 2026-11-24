@@ -24,7 +24,7 @@ import { AlertTriangle, Clock, Gauge, Inbox, Layers, LifeBuoy, RefreshCw, Shield
 import { Card, Empty, Eyebrow, Loading, T, nfmt } from "../../dashboard/_components/kit";
 import {
   AgentLeaderboard, BacklogAging, Breakdown, BreachTrend, ComplianceGauge, CsatDistribution,
-  DeltaInfo, ExecSummaryBar, type FeedbackDist, Kpi, type Period, PERIODS, PeriodSelect,
+  DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, type Period, PERIODS, PeriodSelect,
   SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
@@ -34,7 +34,7 @@ const VIEWS = [{ id: "desk", label: "Service desk" }, { id: "mine", label: "My p
 type View = (typeof VIEWS)[number]["id"];
 
 interface Analytics {
-  total: number; sla_fulfilled_pct: number | null; avg_first_response_hours: number | null;
+  total: number; sla_fulfilled_pct: number | null; sla_met?: number; sla_breached?: number; avg_first_response_hours: number | null;
   avg_resolution_days: number | null; avg_feedback_rating: number | null; feedback_count: number;
   trend: TrendRow[];
   by_team: Record<string, number>; by_priority: Record<string, number>;
@@ -70,6 +70,12 @@ export default function HelpDeskDashboard() {
   const tickets: any[] = Array.isArray(tix.data?.tickets) ? tix.data.tickets : [];
   const atRisk = useMemo(() => atRiskTickets(tickets).slice(0, 8), [tickets]);
   const slab = useMemo(() => slaBuckets(tickets), [tickets]);
+  const pastDue = useMemo(() => execStats(tickets).overdue, [tickets]);
+  // Ticket-list panels are a live snapshot; until the list arrives show loading/error, never "no tickets".
+  const ticketsReady = tickets.length > 0 || (!tix.loading && !tix.error);
+  const ticketsPending = (title: string) => (
+    <Card title={title}>{tix.error ? <Empty icon={<Inbox size={16} />} title="Tickets unavailable" body={tix.error} compact /> : <Loading rows={5} />}</Card>
+  );
 
   // SLA-fulfilled % per day from the trend payload → attach to the trend chart.
   const slaByDate = useMemo(() => {
@@ -89,7 +95,7 @@ export default function HelpDeskDashboard() {
 
   const kpis = [
     { icon: <Layers size={15} />, label: "Tickets", value: nfmt(a?.total ?? 0), sub: `created · last ${periodLabel}`, delta: deltaOf(nc[0]) },
-    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? "—" : `${a.sla_fulfilled_pct}%`, sub: "resolved within SLA", delta: deltaOf(nc[1]) },
+    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? "—" : `${a.sla_fulfilled_pct}%`, sub: "met ÷ (met + breached)", delta: deltaOf(nc[1]) },
     { icon: <Clock size={15} />, label: "Avg first response", value: fmtH(a?.avg_first_response_hours), sub: "time to first reply", delta: deltaOf(nc[2]) },
     { icon: <Timer size={15} />, label: "Avg resolution", value: fmtD(a?.avg_resolution_days), sub: "time to resolve", delta: deltaOf(nc[3]) },
     { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? "—" : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "no ratings yet", delta: deltaOf(nc[4]) },
@@ -133,19 +139,23 @@ export default function HelpDeskDashboard() {
       ) : (
         <>
           {/* Executive summary */}
-          <ExecSummaryBar tickets={tickets} slaPct={a?.sla_fulfilled_pct ?? null} periodLabel={periodLabel} />
+          <ExecSummaryBar tickets={tickets} slaPct={a?.sla_fulfilled_pct ?? null} periodLabel={periodLabel} loading={tix.loading} error={tix.error} />
 
           {/* Hero: SLA-compliance dial · created-vs-resolved trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-            <Card title="SLA compliance" sub="Resolved within SLA · this window">
+            <Card title="SLA compliance" sub={`Tickets created in the last ${periodLabel} · met ÷ (met + breached)`}>
               {A.loading && !a ? <Loading rows={5} /> : (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-1">
                   <ComplianceGauge value={a?.sla_fulfilled_pct ?? null} />
+                  {/* the two counts the % is computed from — same window, same definition */}
                   <div className="flex w-full items-center justify-center gap-6 text-center">
-                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.danger }}>{nfmt(slab.breached)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">breached</p></div>
-                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.warning }}>{nfmt(slab.atRisk)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">at risk ≤24h</p></div>
-                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.success }}>{nfmt(slab.fulfilled)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">met</p></div>
+                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.success }}>{nfmt(a?.sla_met ?? 0)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">met</p></div>
+                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.danger }}>{nfmt(a?.sla_breached ?? 0)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">breached</p></div>
                   </div>
+                  <p className="m-0 text-center text-[11px] text-[#64748B]">
+                    {!ticketsReady ? (tix.error ? "Open-ticket counts unavailable" : "Loading open tickets…")
+                      : <>Open now (any age): <b style={{ color: T.danger }}>{nfmt(pastDue)}</b> past due · <b style={{ color: T.warning }}>{nfmt(slab.atRisk)}</b> due ≤24h</>}
+                  </p>
                 </div>
               )}
             </Card>
@@ -163,16 +173,16 @@ export default function HelpDeskDashboard() {
 
           {/* Operations: backlog aging · agent leaderboard · CSAT distribution */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            <BacklogAging tickets={tickets} href="/helpdesk/tickets" />
-            <AgentLeaderboard tickets={tickets} href="/helpdesk/agents" />
+            {ticketsReady ? <BacklogAging tickets={tickets} href="/helpdesk/tickets" /> : ticketsPending("Backlog aging")}
+            {ticketsReady ? <AgentLeaderboard tickets={tickets} href="/helpdesk/agents" /> : ticketsPending("Agent leaderboard")}
             <CsatDistribution fb={feedback.data} href="/helpdesk/tickets" />
           </div>
 
           {/* SLA health · SLA-breach trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            {tix.loading && !tickets.length
-              ? <Card title="SLA health"><Loading rows={5} /></Card>
-              : <SlaPanel tickets={tickets} pct={a?.sla_fulfilled_pct ?? null} href="/helpdesk/tickets" />}
+            {!ticketsReady
+              ? ticketsPending("SLA health")
+              : <SlaPanel tickets={tickets} href="/helpdesk/tickets" />}
             <BreachTrend series={breaches.data} periodLabel={periodLabel} href="/helpdesk/tickets" />
           </div>
 
@@ -211,7 +221,7 @@ export default function HelpDeskDashboard() {
             </Card>
 
             <Card title="At-risk tickets" sub="Open · breached or due within 24h" href="/helpdesk/tickets" cta="All tickets">
-              {tix.loading && !tickets.length ? <Loading rows={5} /> : atRisk.length === 0 ? (
+              {!ticketsReady ? (tix.error ? <Empty icon={<Inbox size={16} />} title="Tickets unavailable" body={tix.error} compact /> : <Loading rows={5} />) : atRisk.length === 0 ? (
                 <Empty icon={<AlertTriangle size={16} />} title="Nothing at risk" body="No open ticket is breaching or due within 24 hours." compact />
               ) : (
                 <ul className="m-0 flex list-none flex-col divide-y divide-[#F1F3F7] p-0">

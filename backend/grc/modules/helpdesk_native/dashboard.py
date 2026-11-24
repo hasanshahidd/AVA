@@ -8,7 +8,6 @@ no string parsing is needed. Empty tenant → zeros/None/empty, never 4xx (§E).
 """
 from __future__ import annotations
 
-import math
 from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import List, Optional
@@ -30,6 +29,7 @@ from ...models import (
 )
 from ...routers.auth_router import require_auth
 from .common import iso, require_view, tenant_id
+from .sla import CHANGE_PRE_IMPLEMENTATION
 
 
 def _mean(xs: List[float]) -> Optional[float]:
@@ -82,10 +82,11 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
         span = 30
     total = len(rows)
 
-    # SLA: % Fulfilled among tickets that actually carry an SLA verdict.
-    with_sla = [t for t in rows if t.agreement_status]
-    fulfilled = sum(1 for t in with_sla if t.agreement_status == "Fulfilled")
-    sla_pct = round(fulfilled / len(with_sla) * 100, 1) if with_sla else None
+    # SLA compliance = met / (met + breached) over the window (sla_verdict).
+    resolved_ids = _status_ids_by_category(db, tid).get(RESOLVED, set())
+    verdicts = Counter(sla_verdict(t, resolved_ids, now) for t in rows)
+    sla_met, sla_breached = verdicts["met"], verdicts["breached"]
+    sla_pct = round(sla_met / (sla_met + sla_breached) * 100, 1) if sla_met + sla_breached else None
 
     # Avg first response (hours) and resolution (days), from timestamp deltas.
     resp_hrs, res_days = [], []
@@ -121,6 +122,8 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     return {
         "total": total,
         "sla_fulfilled_pct": sla_pct,
+        "sla_met": sla_met,
+        "sla_breached": sla_breached,
         "avg_first_response_hours": _mean(resp_hrs),
         "avg_resolution_days": _mean(res_days),
         "avg_feedback_rating": avg_feedback,
@@ -195,6 +198,21 @@ def _status_ids_by_category(db: Session, tid: int) -> dict:
     for s in db.query(HDTicketStatus).filter(HDTicketStatus.tenant_id == tid).all():
         out.setdefault(s.category, set()).add(s.id)
     return out
+
+
+def sla_verdict(t, resolved_ids, now: datetime) -> Optional[str]:
+    """The ONE SLA definition every dashboard figure uses (mirrors _dash.tsx
+    slaBuckets): 'met' = Fulfilled; 'breached' = Failed, or still open past its
+    resolution due; None = no verdict yet (in progress / change clock not started)."""
+    if (t.process or "") == "change" and (t.approval_state or "draft") in CHANGE_PRE_IMPLEMENTATION:
+        return None
+    if t.agreement_status == "Fulfilled":
+        return "met"
+    if t.agreement_status == "Failed":
+        return "breached"
+    if t.status_id not in resolved_ids and t.resolution_by and t.resolution_by < now:
+        return "breached"
+    return None
 
 
 def _to_date(value, default: date) -> date:
@@ -322,15 +340,11 @@ class NativeDashboard:
                 "tooltip": "Total number of tickets created"}
 
     def _sla_pct(self, window):
-        """(% fulfilled, total) over resolved-status tickets carrying an SLA."""
-        total = fulfilled = 0
-        for t in self._scoped(window):
-            if t.sla_id is None or t.status_id not in self.resolved_ids:
-                continue
-            total += 1
-            if t.agreement_status == "Fulfilled":
-                fulfilled += 1
-        return (fulfilled / total * 100 if total else None), total
+        """(% met, met+breached) — same sla_verdict definition as analytics()."""
+        now = datetime.utcnow()
+        v = Counter(sla_verdict(t, self.resolved_ids, now) for t in self._scoped(window))
+        total = v["met"] + v["breached"]
+        return (v["met"] / total * 100 if total else None), total
 
     def _card_sla_fulfilled(self) -> dict:
         cur_pct, _ = self._sla_pct(self._cur)
@@ -341,9 +355,11 @@ class NativeDashboard:
                 "tooltip": "% of tickets created that were resolved within SLA"}
 
     def _avg_first_response(self, window):
-        vals = [t.first_response_time / 3600 for t in self._scoped(window)
-                if t.sla_id is not None and t.first_responded_on is not None
-                and t.first_response_time is not None]
+        # Same definition as analytics() (the KPI value the delta sits next to):
+        # wall-clock hours created→first response, every ticket in the window.
+        vals = [(t.first_responded_on - t.created_at).total_seconds() / 3600
+                for t in self._scoped(window)
+                if t.first_responded_on and t.first_responded_on >= t.created_at]
         return sum(vals) / len(vals) if vals else None
 
     def _card_avg_first_response(self) -> dict:
@@ -355,9 +371,10 @@ class NativeDashboard:
                 "tooltip": "Avg. time taken to first respond to a ticket"}
 
     def _avg_resolution(self, window):
-        vals = [math.ceil(t.resolution_time / 86400) for t in self._scoped(window)
-                if t.sla_id is not None and t.status_id in self.resolved_ids
-                and t.resolution_time is not None]
+        # Same definition as analytics(): wall-clock days created→resolved.
+        vals = [(t.resolution_date - t.created_at).total_seconds() / 86400
+                for t in self._scoped(window)
+                if t.resolution_date and t.resolution_date >= t.created_at]
         return sum(vals) / len(vals) if vals else None
 
     def _card_avg_resolution(self) -> dict:

@@ -52,7 +52,8 @@ export function AssetCveSidebar({
   groupByDomain?: boolean;   // roll subdomains up under their registrable apex (collapsible)
 }) {
   const [q, setQ] = useState('');
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Domain groups start collapsed (a long rail of subdomains buried the hosts); a search opens them.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const list = useMemo(() => {
     const t = q.trim().toLowerCase();
     if (!t) return assets;
@@ -127,12 +128,12 @@ export function AssetCveSidebar({
         ) : (
           <>
             {groups.map(([apex, arr]) => {
-              const open = !collapsed.has(apex);
+              const open = expanded.has(apex) || q.trim() !== '';
               const total = arr.reduce((s, x) => s + (x.findingCount ?? 0), 0);
               const Chevron = open ? ChevronDown : ChevronRight;
               return (
                 <div key={apex} style={{ marginBottom: 2 }}>
-                  <button onClick={() => setCollapsed((c) => { const n = new Set(c); n.has(apex) ? n.delete(apex) : n.add(apex); return n; })}
+                  <button onClick={() => setExpanded((c) => { const n = new Set(c); n.has(apex) ? n.delete(apex) : n.add(apex); return n; })}
                     style={{ display: 'flex', alignItems: 'center', gap: 7, width: '100%', textAlign: 'left', border: '1px solid transparent', background: '#F6F8FA', borderRadius: 9, padding: '7px 9px', cursor: 'pointer', fontFamily: 'inherit' }}>
                     <Chevron size={14} color={MUTED} />
                     <span style={{ fontSize: 12, fontWeight: 700, color: INK, flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{apex}</span>
