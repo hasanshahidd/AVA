@@ -32,7 +32,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
     masters, agent_status, contacts, tags, views, settings, analytics, department, mail,
     incident, problem, change, service_request, itsm_seed, request_templates,
     portal, attachments, catalogue_admin, cmdb_admin, cmdb_sync, governance_admin,
-    approvals, relations, ticket_cis, ticket_kb,
+    approvals, relations, ticket_cis, ticket_kb, convert,
 )
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
@@ -109,6 +109,7 @@ class TicketCreate(BaseModel):
     backout_plan: Optional[str] = None
     root_cause: Optional[str] = None
     workaround: Optional[str] = None
+    symptom: Optional[str] = None
     known_error: Optional[Any] = None
     linked_incident_ids: Optional[Any] = None
     origin_ticket_id: Optional[int] = None
@@ -322,6 +323,7 @@ helpdesk_native_router.include_router(request_templates.router)             # /h
 helpdesk_native_router.include_router(portal.router)                        # /helpdesk/portal/* (end-user requester surface)
 helpdesk_native_router.include_router(attachments.router)                   # /helpdesk/tickets/{id}/attachments + download (persisted files)
 helpdesk_native_router.include_router(ticket_cis.router)                     # /helpdesk/tickets/{id}/impacted-cis (Batch 4 linkage B)
+helpdesk_native_router.include_router(convert.router)                        # /helpdesk/tickets/{id}/convert (B13/B19 → problem/change)
 helpdesk_native_router.include_router(ticket_kb.router)                      # /helpdesk/tickets/{id}/kb-links + kb-suggestions (Batch 4 linkage C)
 helpdesk_native_router.include_router(catalogue_admin.router)                # /helpdesk/admin/catalogue (service catalogue CRUD)
 helpdesk_native_router.include_router(cmdb_admin.router)                     # /helpdesk/admin/cmdb (CMDB CRUD + graph)

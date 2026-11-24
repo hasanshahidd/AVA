@@ -89,6 +89,7 @@ _ALTER_COLUMNS = [
     ("workaround", "TEXT"),
     ("known_error", "BOOLEAN DEFAULT false"),
     ("problem_resolution", "TEXT"),
+    ("symptom", "TEXT"),
     ("linked_incident_ids", "TEXT"),
     # Batch 4 linkage A — a change's originating incident/problem (soft self-link).
     ("origin_ticket_id", "INTEGER"),

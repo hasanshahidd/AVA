@@ -256,6 +256,7 @@ class HDTicket(Base):
     workaround = Column(Text, nullable=True)
     known_error = Column(Boolean, server_default=text("false"))
     problem_resolution = Column(Text, nullable=True)
+    symptom = Column(Text, nullable=True)                  # what users observe (B15); itsm_seed ALTERs it in
     # ponytail: JSON list of incident ids; add a link table only if reverse-lookup/perf ever matters.
     linked_incident_ids = Column(Text, nullable=True)      # JSON array of HDTicket ids, e.g. "[12,15]"
     # ITIL cross-process origin (Batch 4 linkage A): a change's originating
