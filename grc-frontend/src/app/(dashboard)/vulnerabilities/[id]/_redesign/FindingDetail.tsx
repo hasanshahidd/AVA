@@ -198,9 +198,13 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
     mutationFn: (status: string) => vulnManagementApi.vulnerabilities.changeStatus(vulnId, status),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['vulnerability', vulnId] }),
   });
-  // Cycle the working statuses (the mock's "Change status" button); Accept risk is separate.
-  const STATUS_CYCLE = ['open', 'in_progress', 'remediated', 'verified'];
-  const cycleStatus = () => statusMut.mutate(STATUS_CYCLE[(STATUS_CYCLE.indexOf(v?.status || 'open') + 1) % STATUS_CYCLE.length]);
+  // Explicit status choice. "Fixed" is never set by hand — it comes from a re-scan that no longer
+  // detects the finding; accepting the risk goes through the Exception tab (reason, approver, expiry).
+  const setStatus = (next: string) => {
+    if (!next || next === (v?.status || 'open')) return;
+    if (next === 'false_positive' && !window.confirm('Mark this finding as a false positive? It will leave the open register.')) return;
+    statusMut.mutate(next);
+  };
 
   if (isLoading || !v) {
     return <div className="inv2" style={{ margin: '-16px', minHeight: '100vh', background: '#F4F6F7', display: 'grid', placeItems: 'center' }}><span style={{ color: MUTED, fontSize: 13 }}>Loading finding…</span></div>;
@@ -237,9 +241,15 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
           </div>
           <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ ...pill('#B23A3A', '#fff'), border: '1px solid #F3D3DA', textTransform: 'capitalize' }}>{status}</span>
-            <button style={{ ...btn, background: AC, borderColor: AC, color: '#06342B', fontWeight: 600 }} onClick={() => setTab('rm')}>Start remediation</button>
-            <button style={btn} onClick={() => statusMut.mutate('accepted')} disabled={statusMut.isPending}>Accept risk</button>
-            <button style={btn} onClick={cycleStatus} disabled={statusMut.isPending}>Change status</button>
+            <button style={btn} onClick={() => setTab('xc')} title="Request a risk acceptance with a reason, approver and expiry">Accept risk</button>
+            <select value="" onChange={(e) => setStatus(e.target.value)} disabled={statusMut.isPending}
+              title="Fixed is set by a re-scan, not by hand"
+              style={{ ...btn, paddingRight: 8 }}>
+              <option value="">Change status…</option>
+              <option value="open">Open</option>
+              <option value="in_progress">In progress</option>
+              <option value="false_positive">False positive</option>
+            </select>
           </div>
         </div>
       </div>
