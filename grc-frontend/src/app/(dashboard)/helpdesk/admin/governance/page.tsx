@@ -1033,7 +1033,7 @@ export default function GovernancePage() {
   return (
     <div className="space-y-5 p-6">
       <PageHeader icon={ShieldCheck} title="Governance & Org Mapping" subtitle="ITSM rules, lifecycle and the mapping of Help Desk roles, groups and departments to CAIVA" />
-      <div role="tablist" aria-label="Governance sections" className="flex items-end gap-1 overflow-x-auto border-b border-slate-200">
+      <div role="tablist" aria-label="Governance sections" className="flex flex-wrap items-end gap-1 border-b border-slate-200">
         {TABS.map((t, idx) => {
           const Icon = t.icon;
           const on = t.id === tab;
