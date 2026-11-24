@@ -134,11 +134,16 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
   });
   const assetOptions = useMemo(
     () =>
-      (assetList ?? []).map((a: ITAsset) => ({
+      (assetList ?? [])
+        // CIS benchmarks run only on hosts we can log into (credentialed) or that run our agent —
+        // never on sweep-only devices or EASM web names, so don't offer them for the CIS dataset.
+        .filter((a: ITAsset) => dataset !== 'cis_results'
+          || !['uncredential', 'easm'].includes(String((a as any).scan_mode || '')))
+        .map((a: ITAsset) => ({
         value: String(a.id),
         label: [a.name || `Asset ${a.id}`, a.ip_address || a.host_name].filter(Boolean).join(' · '),
       })),
-    [assetList],
+    [assetList, dataset],
   );
   const pickedAssets = showAssets && assetIds.length ? assetIds.map(Number) : undefined;
 
