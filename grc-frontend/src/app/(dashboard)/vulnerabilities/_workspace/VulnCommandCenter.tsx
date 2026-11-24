@@ -138,6 +138,7 @@ interface OverviewDashboard {
   total_vulnerabilities?: number;
   open_vulnerabilities?: number;              // deduped-distinct OPEN count (shared metric)
   by_severity?: Record<string, number>;
+  open_by_severity?: Record<string, number>;   // OPEN distinct findings only — sums to open_vulnerabilities
   by_status?: Record<string, number>;
   contextual_priority?: { urgent?: number; moderate?: number; low?: number };
   aging_buckets?: Record<string, number>;
@@ -187,7 +188,7 @@ export default function VulnCommandCenter({
     // ── Severity composition of open findings (the lead story) ──
     // Severity counts come from the server dashboard's deduped by_severity (whole register), NOT the
     // newest-500 list sample — a recent info-heavy scan can flood that window and zero out the donut.
-    const sevDist = SEV_ORDER.map((k) => ({ k, label: SEV[k].label, c: SEV[k].c, n: dashboard?.by_severity?.[k] ?? open.filter((v) => normSev(v.severity) === k).length }));
+    const sevDist = SEV_ORDER.map((k) => ({ k, label: SEV[k].label, c: SEV[k].c, n: (dashboard?.open_by_severity ?? dashboard?.by_severity)?.[k] ?? open.filter((v) => normSev(v.severity) === k).length }));
     const critHigh = sevDist[0].n + sevDist[1].n;
     const sevMax = Math.max(1, ...sevDist.map((x) => x.n));
 
