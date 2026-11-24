@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from ...models import (GRCUser, HDAgent, HDArticle, HDArticleCategory,
                        HDArticleFeedback, get_db)
 from ...routers.auth_router import require_auth
+from .attachments import article_attachments
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
 
 GENERAL = "General"
@@ -185,6 +186,9 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
         "category_name": a.category.category_name if a.category else None,
         "category_id": str(a.category_id) if a.category_id else None,
         "feedback": int(feedback),
+        # file metadata only — bytes go through /helpdesk/attachments/{id}/download,
+        # which re-checks this same Published/agent gate.
+        "attachments": article_attachments(db, tid, a.id),
     }
 
 

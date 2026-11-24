@@ -14,6 +14,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen } from "lucide-react";
 import { ErrorBanner, Loading, useHd } from "../../../_ui";
+import { KbAttachments } from "../../../_kbfiles";
 
 const fmtDate = (v?: string | null) =>
   v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
@@ -52,6 +53,7 @@ export default function PortalKbArticle() {
       <article className="prose prose-sm max-w-none rounded-2xl border border-[#EEF1F5] bg-white p-6">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
       </article>
+      <KbAttachments files={a.attachments} />
       <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-[#F9FAFC] p-4">
         <span className="text-sm text-slate-600">Didn't solve it?</span>
         <Link href="/helpdesk/portal/report" className="text-sm font-medium text-[#005B96] hover:underline">Report an issue</Link>

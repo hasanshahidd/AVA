@@ -1014,8 +1014,12 @@ class HDAttachment(Base):
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
 
+    # Exactly one owner: a ticket OR a KB article (article_id added for KB
+    # attachments; itsm_seed ALTERs both changes onto existing tenant DBs).
     ticket_id = Column(Integer, ForeignKey("grc_hd_ticket.id", ondelete="CASCADE"),
-                       nullable=False, index=True)
+                       nullable=True, index=True)
+    article_id = Column(Integer, ForeignKey("grc_hd_article.id", ondelete="CASCADE"),
+                        nullable=True, index=True)
     # Optional link to the specific reply (HDCommunication) the file rode in on.
     reply_id = Column(Integer, ForeignKey("grc_hd_communication.id", ondelete="SET NULL"),
                       nullable=True, index=True)

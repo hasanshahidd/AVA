@@ -13,6 +13,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen, Eye } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
+import { KbAttachments } from "../../_kbfiles";
 
 const fmtDate = (v?: string | null) =>
   v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
@@ -60,6 +61,7 @@ export default function KbArticle() {
       <article className="prose prose-sm max-w-none rounded-2xl border border-slate-200 bg-white p-6">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
       </article>
+      <KbAttachments files={a.attachments} />
     </div>
   );
 }
