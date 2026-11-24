@@ -705,6 +705,9 @@ def _auto_vuln_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
                      name=f"agent-vuln-autoscan-t{tenant_id}-a{asset_id}").start()
 
 
+_EPHEMERAL_PORT_MIN = 49152  # IANA dynamic/private port range start
+
+
 def _recon_rows(asset_id: int, host: str, ports: list) -> list:
     """Normalized finding rows (the pentest _lrow shape) from recon open ports —
     one info row per port, affected_component = service + version (what the
@@ -722,6 +725,10 @@ def _recon_rows(asset_id: int, host: str, ports: list) -> list:
         if port <= 0:
             continue
         proto = str(p.get("proto") or "tcp").lower()[:8]
+        # UDP in the dynamic range is a transient client socket (browser QUIC/WebRTC, svchost),
+        # not a listening service; a new random port each report used to pile up as new findings.
+        if proto == "udp" and port >= _EPHEMERAL_PORT_MIN:
+            continue
         service = str(p.get("service") or "").strip()
         version = str(p.get("version") or "").strip()
         component = (f"{service} {version}".strip() or service)[:120] or None
@@ -1339,6 +1346,7 @@ if __name__ == "__main__":  # self-check — pure logic, no DB
         {"port": 80, "proto": "tcp", "service": "nginx", "version": ""},
         {"port": 0, "proto": "tcp", "service": "bad"},   # dropped: port <= 0
         {"port": "nope"},                                 # dropped: non-int
+        {"port": 51972, "proto": "udp", "service": "chrome"},  # dropped: ephemeral UDP client socket
         "not-a-dict",                                     # dropped: not a mapping
     ])
     assert len(rr) == 2, rr
@@ -1351,4 +1359,7 @@ if __name__ == "__main__":  # self-check — pure logic, no DB
     assert rr[1]["affected_component"] == "nginx" and rr[1]["fields"]["title"] == "Open port 80/tcp: nginx"
     # Stable vid: re-reporting the same port upserts (does not duplicate).
     assert _recon_rows(7, "10.0.0.5", [{"port": 22, "proto": "tcp", "service": "sshd", "version": "OpenSSH 8.9"}])[0]["vid"] == r0["vid"]
+    # Low UDP (a real service like DNS) and high TCP listeners are kept.
+    assert len(_recon_rows(7, "h", [{"port": 53, "proto": "udp", "service": "dns"},
+                                   {"port": 49664, "proto": "tcp", "service": "lsass"}])) == 2
     print("agents_router self-check PASSED")
