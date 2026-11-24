@@ -242,7 +242,7 @@ export function AffectedCiPicker({ value, onChange, disabled }: {
                 );
               })
             ) : (
-              <p className="px-2 py-3 text-[12px] text-slate-400">No configuration items yet. Sync the CMDB from the AVA inventory first.</p>
+              <p className="px-2 py-3 text-[12px] text-slate-400">No configuration items yet. Sync the CMDB from the CAIVA inventory first.</p>
             )}
           </div>
         </div>

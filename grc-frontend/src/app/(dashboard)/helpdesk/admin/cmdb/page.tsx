@@ -353,7 +353,7 @@ function SyncStatusCard({ status, available, loading, onPreview, previewBusy, su
         <div className="flex items-center gap-3">
           <div className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--color-base)]/10 text-[var(--color-base)]"><Boxes size={20} /></div>
           <div>
-            <div className="text-sm font-semibold text-[var(--color-text)]">Linked to AVA inventory</div>
+            <div className="text-sm font-semibold text-[var(--color-text)]">Linked to CAIVA inventory</div>
             <div className="text-xs text-slate-500">The CMDB mirrors the real IT-asset inventory — categories, exposure, compliance and installed software.</div>
           </div>
         </div>
@@ -411,7 +411,7 @@ function SyncModal({ preview, onClose, onSynced }: { preview: any; onClose: () =
   return (
     <Modal open wide onClose={onClose}
       title={done ? "Inventory sync complete" : "Preview inventory sync"}
-      subtitle={done ? "The CMDB now mirrors the AVA inventory." : "Dry run — nothing has been written yet."}
+      subtitle={done ? "The CMDB now mirrors the CAIVA inventory." : "Dry run — nothing has been written yet."}
       footer={done ? <Btn variant="primary" onClick={onClose}>Done</Btn> : (
         confirming ? (
           <>
@@ -605,7 +605,7 @@ function CisTab() {
               <div className="flex items-center gap-1.5">
                 <span className="truncate font-medium text-[var(--color-text)]">{c.name || <span className="text-slate-300">—</span>}</span>
                 {c.ci_kind === "software" && c.attributes?.version && <span className="shrink-0 font-mono text-[11px] text-slate-400">{c.attributes.version}</span>}
-                {invUrl && <Link href={invUrl} title="Open in AVA inventory" aria-label="Open in AVA inventory" className="shrink-0 text-slate-400 hover:text-[var(--color-base)]"><ExternalLink size={13} /></Link>}
+                {invUrl && <Link href={invUrl} title="Open in CAIVA inventory" aria-label="Open in CAIVA inventory" className="shrink-0 text-slate-400 hover:text-[var(--color-base)]"><ExternalLink size={13} /></Link>}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-[11px] text-slate-400">{c.code}</span>
@@ -627,7 +627,7 @@ function CisTab() {
             <Btn icon={<Pencil size={13} />} onClick={() => openEdit(c)}>{c.managed_by_inventory ? "View" : "Edit"}</Btn>
             {c.managed_by_inventory ? (
               // Inventory owns the lifecycle: the sync retires the CI when the asset leaves AVA inventory.
-              <span title="Retired automatically when the asset leaves AVA inventory" aria-label="Retired automatically when the asset leaves AVA inventory"
+              <span title="Retired automatically when the asset leaves CAIVA inventory" aria-label="Retired automatically when the asset leaves CAIVA inventory"
                 className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-[9px] border border-dashed border-slate-200 px-3 text-[12.5px] font-semibold text-slate-300">
                 <Ban size={13} /> Auto
               </span>
@@ -682,7 +682,7 @@ function CisTab() {
       {loading ? <Loading what="configuration items" /> : cis.length === 0 ? (
         anyFilter ? <Empty icon={Server} title="No configuration items match" hint="Try clearing the filters." /> : (
           <EmptyAction icon={Server} title="No configuration items yet — add your first"
-            hint="Create a CI, or sync from the AVA inventory above."
+            hint="Create a CI, or sync from the CAIVA inventory above."
             action={<NewBtn label="New CI" onClick={() => setEdit(blank)} />} />
         )
       ) : (
@@ -857,7 +857,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
   return (
     <Modal open wide onClose={onClose}
       title={managed ? "Configuration item" : isEdit ? "Edit configuration item" : "New configuration item"}
-      subtitle={managed ? "Linked to the AVA inventory" : undefined}
+      subtitle={managed ? "Linked to the CAIVA inventory" : undefined}
       footer={<>
         <Btn onClick={onClose}>{managed ? "Close" : "Cancel"}</Btn>
         <Btn variant="primary" busy={busy} onClick={save}>{isEdit ? "Save changes" : "Create CI"}</Btn>
@@ -867,7 +867,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
         {managed ? (
           <>
             <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/50 p-4">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-sky-900"><Boxes size={14} /> From AVA inventory</div>
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-sky-900"><Boxes size={14} /> From CAIVA inventory</div>
               {ava ? (
                 <div className="space-y-3">
                   <InfoGrid title="Source" rows={[["Category", CATEGORY_LABEL[src.category] || src.category], ["Origin", src.origin_source], ["Last seen", src.last_seen_at ? timeAgo(src.last_seen_at) : null], ["Discovery", src.discovery_state], ["Credentialed", yn(src.credentialed)]]} />
@@ -901,7 +901,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
                 <PropRow label="Environment">{init.disp?.environment || "—"}</PropRow>
                 <PropRow label="Owner">{init.disp?.owner || "—"}</PropRow>
               </div>
-              <Note>Managed by inventory sync — edit it in AVA inventory.</Note>
+              <Note>Managed by inventory sync — edit it in CAIVA inventory.</Note>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Business service ID" hint="Editable"><Input type="number" min={0} value={f.business_service_id ?? ""} onChange={(e) => set({ business_service_id: e.target.value })} /></Field>
