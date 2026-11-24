@@ -183,13 +183,8 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
   const status = (v.status || 'open').replace(/_/g, ' ');
   const score = computeScore(v, riskAsset);
   // The one canonical verdict (pentest exploit_status), shared by both tabs.
-  // A "not-exploitable" stamp is a pre-enrichment classification, not a validation run.
-  // On a CISA-KEV finding it contradicts the header ("KEV · exploited"), so say what we know.
-  const kevUnvalidated = !!v.kev_flag && verdictKeyOf(v) === 'not-exploitable';
-  const verdictKey: ExploitVerdictKey = kevUnvalidated ? 'likely' : verdictKeyOf(v);
-  const vTone = kevUnvalidated
-    ? { ...TONE.likely, verb: 'Exploitable — actively exploited in the wild' }
-    : TONE[verdictKey];
+  const verdictKey = verdictKeyOf(v);
+  const vTone = TONE[verdictKey];
 
   const TABS: [typeof tab, string, boolean?][] = [['an', 'Analysis'], ['rm', 'Remediation'], ['ex', 'Exploit Test', true], ['hi', 'History'], ['no', 'Notes'], ['xc', 'Exception']];
 
@@ -576,9 +571,7 @@ function ExploitTest({ intel, vTone, verdictKey, hasAsset, v, score }: any) {
   const cands: any[] = (Array.isArray(d?.candidates) ? d.candidates : []).filter((c: string) => c && c !== d?.tool);
   const noTool = d?.status === 'no-tool' || (d != null && d.tool == null);
   const notAssessed = verdictKey === 'not-assessed';
-  // "No known exploit" is stale on a KEV finding (stamped before KEV enrichment) — hide it.
-  const clsLabel = v?.kev_flag && v?.exploit_class === 'no-known-exploit' ? null : classLabel(v?.exploit_class);
-  const kevUnvalidated = !!v?.kev_flag && verdictKeyOf(v) === 'not-exploitable';
+  const clsLabel = classLabel(v?.exploit_class);
   const proofCount = (v?.public_exploit_count ?? 0) + (v?.exploitdb_count ?? 0);
   const exploitRefs: any[] = Array.isArray(v?.public_exploit_refs) ? v.public_exploit_refs : [];
 
@@ -593,11 +586,7 @@ function ExploitTest({ intel, vTone, verdictKey, hasAsset, v, score }: any) {
               <b style={{ fontSize: 19, color: vTone.fg }}>{vTone.verb}</b>
               {clsLabel && <span style={{ ...pill(vTone.fg, '#fff'), border: `1px solid ${vTone.bar}`, textTransform: 'capitalize' }}>{clsLabel}</span>}
             </div>
-            <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>
-              {kevUnvalidated
-                ? <>threat-intel verdict · listed on CISA KEV (confirmed attacks in the wild) · not yet proven on <b style={{ color: SEC }}>{d?.asset?.name || 'the affected asset'}</b> by a pentest run</>
-                : <>pentest exploitability verdict · assessed on <b style={{ color: SEC }}>{d?.asset?.name || 'the affected asset'}</b></>}
-            </div>
+            <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>pentest exploitability verdict · assessed on <b style={{ color: SEC }}>{d?.asset?.name || 'the affected asset'}</b></div>
           </div>
           {score?.contextual != null && <div style={{ textAlign: 'right' }}><b className="num" style={{ fontSize: 24, color: vTone.fg }}>{score.contextual}</b>{score.delta !== 0 && <span style={{ fontSize: 11, color: MUTED, marginLeft: 6 }}>{score.delta > 0 ? '↓' : '↑'}{Math.abs(score.delta)} vs raw {score.raw}</span>}</div>}
         </div>
