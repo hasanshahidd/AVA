@@ -108,6 +108,16 @@ def test_map_ci_type_waterfall():
               os_version="Microsoft Windows Server 2022 Datacenter", os_edition="Datacenter")
     assert m.map_ci_type_code(wsrv, "credential") == "CIT-SERVER"
     assert m.map_ci_type_code(_A(platform_kind="server"), "manual") == "CIT-SERVER"
+    # device kind beats the OS: printers/cameras, network gear, ATMs, database assets
+    assert m.map_ci_type_code(_A(platform_kind="printer"), "manual") == "CIT-PERIPHERAL"
+    assert m.map_ci_type_code(_A(platform_kind="camera", os_family="linux"), "manual") == "CIT-PERIPHERAL"
+    assert m.map_ci_type_code(_A(platform_kind="server", platform_properties={"fingerprint": {"device_type": "router"}}), "manual") == "CIT-NETDEV"
+    assert m.map_ci_type_code(_A(device_type="firewall"), "manual") == "CIT-NETDEV"
+    assert m.map_ci_type_code(_A(device_type="firewall_echo", os_family="linux"), "manual") == "CIT-SERVER"
+    atm = _A(os_family="windows", os_version="Windows 10 IoT Enterprise", manufacturer="NCR", model="SelfServ 84")
+    assert m.map_ci_type_code(atm, "manual") == "CIT-ATM"
+    assert m.map_ci_type_code(_A(name="ATM-SWITCH-01", os_family="linux"), "manual") == "CIT-SERVER"
+    assert m.map_ci_type_code(_A(asset_type="database"), "manual") == "CIT-DBINST"
     assert m.map_ci_type_code(_A(platform_kind="cluster"), "manual") == "CIT-K8S"
     assert m.map_ci_type_code(_A(platform_kind="identity"), "manual") == "CIT-APP"
     # 2. asset_role application
