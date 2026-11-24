@@ -2355,7 +2355,10 @@ def get_threat_intel_dashboard(
         })
 
     # ── Enrichment coverage (small stat) ────────────────────────────────
-    enriched_count = sum(1 for v in open_vulns if v.nvd_last_synced_at is not None)
+    # Enriched = any threat-intel signal landed (NVD sync, EPSS, KEV or the exploit feeds). Counting only
+    # nvd_last_synced_at read 0 while the same card showed KEV 51 / EPSS-scored 209.
+    enriched_count = sum(1 for v in open_vulns if v.nvd_last_synced_at is not None or v.epss_score is not None
+                         or bool(v.kev_flag) or getattr(v, 'public_exploit_synced_at', None) is not None)
     epss_count = sum(1 for v in open_vulns if v.epss_score is not None)
 
     return {

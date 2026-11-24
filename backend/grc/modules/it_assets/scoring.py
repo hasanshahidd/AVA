@@ -290,6 +290,28 @@ def score_inventory(db, tids, now=None):
         bucket = per_asset_latest.setdefault(r.asset_id, {})
         if r.plugin_id not in bucket:
             bucket[r.plugin_id] = r.status
+    # Current posture only, the SAME rule as the CIS page (compliance_plugins assets-overview):
+    # results from a benchmark the asset is no longer matched to are dropped, so an asset whose only
+    # results belong to a superseded benchmark reads 'awaiting scan' on both screens.
+    try:
+        from grc.modules.compliance_plugins.services.strict_matcher import applicable_plugins_for_asset
+        _os_by_id = {a.id: (a.os_normalized, a.tenant_id) for a in assets if getattr(a, 'os_normalized', None)}
+        _appl_cache = {}
+        for _aid in list(per_asset_latest):
+            if _aid not in _os_by_id:
+                continue  # no OS mapping: kept as-is, as the CIS page does
+            if _os_by_id[_aid] not in _appl_cache:
+                _pl, _ = applicable_plugins_for_asset(db, _os_by_id[_aid][1], _os_by_id[_aid][0])
+                _appl_cache[_os_by_id[_aid]] = {p.id for p in _pl}
+            _appl = _appl_cache[_os_by_id[_aid]]
+            if _appl:
+                _kept = {pid: st for pid, st in per_asset_latest[_aid].items() if pid in _appl}
+                if _kept:
+                    per_asset_latest[_aid] = _kept
+                else:
+                    del per_asset_latest[_aid]
+    except Exception:  # noqa: BLE001 — never break the inventory score over the CIS filter
+        db.rollback()
     cis_passed = cis_failed = cis_error = 0
     for _pm in per_asset_latest.values():
         for _st in _pm.values():
