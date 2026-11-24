@@ -380,6 +380,9 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
     out = []
     for ap in q.order_by(HDApproval.id.desc()).all():
         t = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
+        # segregation of duties: the server rejects a vote on your own request
+        if t is not None and (t.raised_by or "").strip().lower() == (email or "").strip().lower():
+            continue
         approve_count = (db.query(HDApprovalVote)
                          .filter_by(approval_id=ap.id, decision="approve").count())
         # Enrich with the context an approver needs to decide WITHOUT opening the
