@@ -70,7 +70,11 @@ const LANE_LABEL: Record<string, string> = { web: 'External / Web', host: 'Host'
 const laneLabel = (a: ITAsset): string => {
   const l = laneOf(a);
   if (l !== 'host') return LANE_LABEL[l];
-  if (a.origin_source === 'agent') return 'Host · Windows';
+  // agents run on Windows, Linux and macOS — label from the reported OS, not the agent
+  const os = String((a as any).os_family || '').toLowerCase();
+  if (os.includes('win')) return 'Host · Windows';
+  if (os.includes('linux') || os.includes('ubuntu') || os.includes('rhel')) return 'Host · Linux';
+  if (os.includes('mac') || os.includes('darwin')) return 'Host · macOS';
   if (a.platform_kind === 'server') return 'Host · Server';
   return 'Host';
 };
