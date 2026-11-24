@@ -48,6 +48,8 @@ async function ensureTenantContext(): Promise<boolean> {
   return false;
 }
 
+const RETIRED_MODULES = new Set(['risks', 'controls', 'compliance', 'workflow_engine']);
+
 export default function RolesManagementPage() {
   const [roles, setRoles] = useState<AdminRole[]>([]);
   const [permissionMatrix, setPermissionMatrix] = useState<PermissionModule[]>([]);
@@ -108,7 +110,8 @@ export default function RolesManagementPage() {
         adminApi.getPermissionMatrix(),
       ]);
       setRoles(rolesRes.data);
-      setPermissionMatrix(matrixRes.data);
+      // Retired GRC modules stay in the DB (no data loss) but are not offered here.
+      setPermissionMatrix(matrixRes.data.filter((m) => !RETIRED_MODULES.has(m.module)));
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to load roles');
     } finally {
