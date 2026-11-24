@@ -53,8 +53,9 @@ from ..models._pentest_exploit_results import PentestExploitResult
 from ..models._pentest_scan_jobs import PentestScanJob
 from ..models._52_ctem_scope_models import CtemScope
 from ..models._asset_risk_snapshot import AssetRiskSnapshot
-from ..modules.license_management.models import LicenseEntitlement
+from ..modules.license_management.models import LicenseEntitlement, LicenseAssignment
 from ..models import VulnerabilityAssetLink
+from ..models._pentest_runs import PentestRun
 from ..modules.sbp_inventory.registry import EXPORT_HEADERS as SBP_EXPORT_HEADERS, FIELDS as SBP_FIELDS
 from ..services import metric_catalog, metric_snapshots
 from ..services import report_linkages
@@ -563,21 +564,23 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
         },
     ),
     "software_inventory": DatasetSpec(
-        SoftwareIdentifier,
+        LicenseAssignment,
         permissions=["assets:asset_inventory:*"],
-        # Installed software identifiers (grc_software_identifiers) — CPE/PURL
-        # inventory per asset, populated by the CPE matcher + scanner adapters.
-        # `asset_name` resolves asset_id to the canonical asset name.
-        fields=["id", "asset_name", "vendor", "product", "version",
-                "identifier_type", "identifier", "source", "created_at"],
-        search=["vendor", "product", "identifier"],
-        sortable=["id", "vendor", "product", "version", "identifier_type",
-                  "source", "created_at"],
-        filterable={"identifier_type": "badge", "source": "badge",
-                    "vendor": "text", "product": "text", "version": "text",
-                    "identifier": "text", "created_at": "date"},
-        default_order=("created_at", "desc"),
+        # Installed software per asset — the live install list the agents / credentialed scans
+        # report (grc_license_assignments, the same rows the Licenses page counts). The old
+        # source (grc_software_identifiers) was never populated, so this dataset read 0 rows.
+        fields=["id", "asset_name", "detected_name", "detected_version", "software_key",
+                "licensed", "assignment_source", "assigned_at"],
+        search=["detected_name", "software_key", "detected_version"],
+        sortable=["id", "detected_name", "detected_version", "assignment_source", "assigned_at"],
+        filterable={"detected_name": "text", "detected_version": "text", "software_key": "text",
+                    "assignment_source": "badge", "assigned_at": "date"},
+        default_order=("detected_name", "asc"),
         ref_fields={"asset_name": ("asset_id", ITAsset, "name")},
+        computed={"licensed": lambda o: "Licensed" if getattr(o, "entitlement_id", None) else "Unlicensed"},
+        labels={"asset_name": "Asset", "detected_name": "Software", "detected_version": "Version",
+                "software_key": "Software key", "licensed": "Licence", "assignment_source": "Source",
+                "assigned_at": "Detected"},
     ),
     "pentest_scans": DatasetSpec(
         PentestScanJob,
@@ -1237,8 +1240,77 @@ def _apply_asset_ids(q, model: Any, asset_ids: Optional[List[int]]):
     return q.filter(col.in_(asset_ids))
 
 
+def _default_scope(q, model: Any, body: Any):
+    """What each dataset reads BY DEFAULT = what its own page shows (owner-approved
+    2026-11-25). Everything else stays reachable through filters. Shared by /query,
+    /export and the aggregate endpoints via _scope_assets, so preview, download and
+    breakdown cards always agree."""
+    from sqlalchemy import text as _t
+    db = q.session
+    ds = getattr(body, "dataset", None)
+    has_status_filter = any((getattr(f, "col", None) or "") == "status" for f in (getattr(body, "filters", None) or []))
+    if ds == "vulnerabilities":
+        # Register: inventory findings only (no AI-pentest lab targets), false positives are
+        # not findings; open by default, closed reachable with a Status filter.
+        from ..modules.vuln_management._adhoc_filter import exclude_adhoc
+        from ..modules.vuln_management.dedup_count import real_findings_only, RESOLVED_STATUSES
+        q = q.filter(exclude_adhoc(db), real_findings_only())
+        if not has_status_filter:
+            q = q.filter(or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)))
+        return q
+    if ds == "cis_results":
+        # CIS page: the LATEST result per (asset, rule), only for rules of the asset's CURRENT
+        # benchmark (results from a superseded benchmark are history, not posture).
+        from ..modules.compliance_plugins.services.strict_matcher import applicable_plugins_for_asset
+        latest = db.execute(_t(
+            "select distinct on (asset_id, plugin_id) id, asset_id, plugin_id "
+            "from grc_compliance_plugin_runs where asset_id is not null "
+            "order by asset_id, plugin_id, started_at desc nulls last, id desc")).fetchall()
+        assets = {a.id: a for a in db.query(ITAsset).filter(
+            ITAsset.id.in_({r[1] for r in latest}),
+            func.coalesce(ITAsset.status, "") != "adhoc").all()}
+        cache: Dict[Any, set] = {}
+        keep = []
+        for rid, aid, pid in latest:
+            a = assets.get(aid)
+            if a is None:
+                continue
+            osn = getattr(a, "os_normalized", None)
+            if osn:
+                key = (a.tenant_id, osn)
+                if key not in cache:
+                    plugins, _ = applicable_plugins_for_asset(db, a.tenant_id, osn)
+                    cache[key] = {p.id for p in plugins}
+                if cache[key] and pid not in cache[key]:
+                    continue
+            keep.append(rid)
+        return q.filter(model.id.in_(keep or [-1]))
+    if ds == "discovery":
+        # One row per device: its latest sighting (by IP, else host name).
+        ids = [r[0] for r in db.execute(_t(
+            "select distinct on (coalesce(ip_address, host_name, id::text)) id "
+            "from grc_discovery_observations "
+            "order by coalesce(ip_address, host_name, id::text), observed_at desc nulls last, id desc"))]
+        return q.filter(model.id.in_(ids or [-1]))
+    if ds == "risk_posture":
+        # Risk Posture page: the CURRENT score per scored inventory asset (not the daily history,
+        # not ad-hoc lab targets, not sweep-only devices).
+        ids = [r[0] for r in db.execute(_t(
+            "select distinct on (s.asset_id) s.id from grc_asset_risk_snapshots s "
+            "join grc_it_assets a on a.id = s.asset_id "
+            "where coalesce(a.status,'') <> 'adhoc' "
+            "and not (coalesce(a.origin_source,'') = 'network_sweep' and coalesce(a.discovery_state,'') <> 'managed') "
+            "order by s.asset_id, s.snapshot_date desc, s.computed_at desc nulls last, s.id desc"))]
+        return q.filter(model.id.in_(ids or [-1]))
+    if ds == "pentest_findings":
+        # Exploit page: results that belong to an engagement that still exists.
+        return q.filter(model.run_id.in_(db.query(PentestRun.id)))
+    return q
+
+
 def _scope_assets(q, model: Any, body: Any):
-    """Category scope + explicit asset picker — shared by /query, /export, /aggregate."""
+    """Category scope + explicit asset picker + per-dataset default scope — shared by /query, /export, /aggregate."""
+    q = _default_scope(q, model, body)
     q = _apply_asset_categories(q, model, body.asset_categories)
     return _apply_asset_ids(q, model, body.asset_ids)
 
