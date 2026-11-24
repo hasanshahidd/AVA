@@ -514,7 +514,7 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
           {/* Pentest-AI exploitability verdict — the SAME verdict the Exploit Test tab
               shows (one source), so the enriched view never contradicts it. */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '0 16px 8px' }}>
-            <span style={pill(vTone.fg, vTone.bg)}><vTone.Icon size={12} />{vTone.verb}</span>
+            <span style={{ ...pill(vTone.fg, vTone.bg), whiteSpace: 'nowrap', flex: 'none' }}><vTone.Icon size={12} />{vTone.verb}</span>
             <span style={{ fontSize: 10.5, color: MUTED }}>{v?.exploit_verdict_reason || 'exploitability'} · see <b style={{ color: ACS }}>Exploit Test</b></span>
           </div>
           <div style={{ padding: '0 16px 10px' }}>
