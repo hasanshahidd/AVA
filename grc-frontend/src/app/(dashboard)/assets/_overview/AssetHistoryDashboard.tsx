@@ -13,7 +13,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { entityExtrasApi } from '@/lib/api';
+import { assetsApi, entityExtrasApi } from '@/lib/api';
 import { CARD_STYLE, KpiStrip } from '../[id]/_components/change-history/ChangeHistory';
 import { SourceBadge } from '../[id]/_components/change-history/ChangeEntryCard';
 import {
@@ -358,6 +358,17 @@ export default function AssetHistoryDashboard({ items, days, capped, onCategory 
   const rows = useMemo(() => (catalog.data?.fields ?? []) as FieldRow[], [catalog.data]);
   const totalAssets = catalog.data?.assets;
   const summary = useMemo(() => summarise(items, days), [items, days]);
+  // The journal keeps deleted assets' entries; count only assets that still exist
+  // (same query/cache as the Assets view) so "changed of total" never exceeds total.
+  const live = useQuery({
+    queryKey: ['assets'],
+    queryFn: async () => (await assetsApi.getAll({ limit: 100000 })).data,
+  });
+  const changedAssets = useMemo(() => {
+    const ids = new Set(((live.data ?? []) as Array<{ id: number }>).map((a) => a.id));
+    const changed = new Set(items.map((e) => e.asset_id).filter((id): id is number => !!id && ids.has(id)));
+    return live.data ? changed.size : Math.min(summary.assets, totalAssets ?? summary.assets);
+  }, [live.data, items, summary.assets, totalAssets]);
   const today = useMemo(() => {
     const k = dayKey(new Date().toISOString());
     return items.filter((e) => dayKey(e.created_at) === k).length;
@@ -367,7 +378,7 @@ export default function AssetHistoryDashboard({ items, days, capped, onCategory 
     <div className="space-y-2.5">
       <KpiStrip items={[
         { label: 'Changes', value: summary.entries.toLocaleString(), sub: capped ? `Latest ${items.length.toLocaleString()} shown` : `Last ${days} days` },
-        { label: 'Assets changed', value: summary.assets.toLocaleString(), sub: totalAssets ? `of ${totalAssets.toLocaleString()} assets` : undefined },
+        { label: 'Assets changed', value: changedAssets.toLocaleString(), sub: totalAssets ? `of ${totalAssets.toLocaleString()} assets` : undefined },
         { label: 'Fields changed', value: summary.fieldChanges.toLocaleString(), sub: plural(summary.byCategory.length, 'category', 'categories') },
         { label: 'Changes today', value: today.toLocaleString(), sub: `Since midnight ${TZ_LABEL}` },
         { label: 'Last change', value: relTime(summary.last), sub: summary.last ? `${fmtDate(summary.last)}, ${fmtTime(summary.last)} ${TZ_LABEL}` : undefined },
