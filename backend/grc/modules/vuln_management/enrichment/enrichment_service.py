@@ -232,6 +232,19 @@ def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=No
     return priority
 
 
+def composite_priority_breakdown(vuln: Vulnerability, db: Session) -> dict:
+    """Itemised composite priority for one finding from the SAME inputs recompute_composite_priority
+    uses (no external calls, no write). The finding page renders this so it equals the register."""
+    from .priority import composite_breakdown
+    return composite_breakdown(
+        cvss_score=vuln.cvss_score, epss_score=vuln.epss_score, kev_flag=vuln.kev_flag,
+        asset_criticality=_resolve_asset_criticality(db, vuln),
+        asset_criticality_score=_resolve_asset_criticality_score(db, vuln),
+        exploit_maturity=_maturity_from_exploits(vuln), attack_vector=_vector_from_cvss(vuln),
+        internet_exposed=_internet_exposed(db, vuln),
+    )
+
+
 def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000) -> int:
     """Score every finding that never got a ``composite_priority`` — from its already
     stored fields, no external calls.

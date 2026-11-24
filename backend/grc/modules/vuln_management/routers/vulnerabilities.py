@@ -19,7 +19,47 @@ from ....schemas import (
 )
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant, require_tenant_permission
 from .._adhoc_filter import exclude_adhoc
-from ...pentest.verdict import exploit_verdict
+from ...pentest.verdict import exploit_assessment
+
+
+def _pub_exploits(v) -> int:
+    return int(getattr(v, "public_exploit_count", 0) or 0) + int(getattr(v, "exploitdb_count", 0) or 0)
+
+
+def _exploit_ctx(db, ids) -> dict:
+    """{vuln_id: (reachability verdict, its reason, proven-by-pentest)} in two batched queries — the
+    per-asset facts the exploitability tag needs beyond the finding row (see pentest.verdict)."""
+    from sqlalchemy import text as _t
+    ids = [int(i) for i in ids if i is not None]
+    if not ids:
+        return {}
+    out = {i: (None, None, False) for i in ids}
+    try:
+        for vid, verdict, reason in db.execute(_t(
+                "select distinct on (vulnerability_id) vulnerability_id, verdict, verdict_reason "
+                "from grc_reachability_snapshots where vulnerability_id = any(:ids) "
+                "order by vulnerability_id, assessed_at desc"), {"ids": ids}):
+            out[vid] = (verdict, str(reason) if reason else None, False)
+        for (fid,) in db.execute(_t(
+                "select distinct finding_id from grc_pentest_exploit_results "
+                "where finding_id = any(:sids) and (confirmed or access_proven)"), {"sids": [str(i) for i in ids]}):
+            try:
+                k = int(fid)
+            except (TypeError, ValueError):
+                continue
+            if k in out:
+                out[k] = (out[k][0], out[k][1], True)
+    except Exception:  # noqa: BLE001 — the tag degrades to row-only evidence, never breaks the page
+        import logging
+        logging.getLogger(__name__).exception("exploit context lookup failed")
+        db.rollback()
+    return out
+
+
+def _vector_letter(v):
+    import re
+    m = re.search(r"(?:^|/)AV:([NALP])", str(getattr(v, "cvss_vector", None) or getattr(v, "nvd_cvss_vector", None) or ""))
+    return m.group(1) if m else None
 
 router = APIRouter(tags=["Vulnerabilities"])
 
@@ -63,7 +103,16 @@ def generate_vuln_id(tenant_id: int, db: Session) -> str:
     return f"VULN-{count + 1:05d}"
 
 
-def _build_vulnerability_response(v: Vulnerability, solution_count=None) -> VulnerabilityResponse:
+def _build_vulnerability_response(v: Vulnerability, solution_count=None, ctx=None) -> VulnerabilityResponse:
+    if ctx is None:  # single-row callers: look the per-asset facts up for this one finding
+        from sqlalchemy.orm import object_session
+        _s = object_session(v)
+        ctx = _exploit_ctx(_s, [v.id]).get(v.id) if _s is not None else None
+    _reach, _reach_reason, _proven = ctx or (None, None, False)
+    _xa = exploit_assessment(getattr(v, "exploit_status", None), getattr(v, "exploit_class", None),
+                             kev=bool(getattr(v, "kev_flag", False)), public_exploits=_pub_exploits(v),
+                             attack_vector=_vector_letter(v), reach=_reach, reach_reason=_reach_reason,
+                             proven=_proven)
     linked_assets = []
     # True iff any linked asset is internet-facing — mirrors the dashboard's
     # internet_exposed_count (same two exposure columns), so the register's
@@ -180,7 +229,10 @@ def _build_vulnerability_response(v: Vulnerability, solution_count=None) -> Vuln
         # "Attack path" modal so the two surfaces can never disagree.
         exploit_status=getattr(v, "exploit_status", None),
         exploit_class=getattr(v, "exploit_class", None),
-        exploit_verdict=exploit_verdict(getattr(v, "exploit_status", None)),
+        # Evidence first: KEV / public exploit => exploitable (see pentest.verdict).
+        exploit_verdict=_xa["verdict"],
+        exploit_verdict_label=_xa["label"],
+        exploit_verdict_reason=_xa["reason"],
         # Populated only by the detail endpoint (a query); None on list rows.
         solution_count=solution_count,
         # Phase 6 — vendor patch intelligence.
@@ -438,11 +490,13 @@ def list_vulnerabilities(
             if is_high_tactics(v.cwe_id, v.cvss_vector) is high_tactics
         ]
         page = matched[skip: skip + limit]
-        return [_build_vulnerability_response(v) for v in page]
+        _cx = _exploit_ctx(db, [v.id for v in page])
+        return [_build_vulnerability_response(v, ctx=_cx.get(v.id)) for v in page]
 
     vulns = query.order_by(Vulnerability.created_at.desc()).offset(skip).limit(limit).all()
 
-    return [_build_vulnerability_response(v) for v in vulns]
+    _cx = _exploit_ctx(db, [v.id for v in vulns])
+    return [_build_vulnerability_response(v, ctx=_cx.get(v.id)) for v in vulns]
 
 
 @router.get("/vulnerabilities/domains")
@@ -777,7 +831,14 @@ def get_vulnerability(
         VulnerabilitySolution.vulnerability_id == vuln.id
     ).count()
 
-    return _build_vulnerability_response(vuln, solution_count=solution_count)
+    resp = _build_vulnerability_response(vuln, solution_count=solution_count)
+    try:  # the SAME formula as the stored composite_priority, itemised for the Analysis card
+        from ..enrichment.enrichment_service import composite_priority_breakdown
+        resp.priority_breakdown = composite_priority_breakdown(vuln, db)
+    except Exception:  # noqa: BLE001 — the page falls back to the stored score
+        import logging
+        logging.getLogger(__name__).exception("priority breakdown failed")
+    return resp
 
 
 @router.put("/vulnerabilities/{vuln_id:int}", response_model=VulnerabilityResponse)

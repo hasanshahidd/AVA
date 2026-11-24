@@ -42,6 +42,7 @@ const SEVMETA: Record<string, { c: string; bg: string; label: string }> = {
 // exploitVerdict) — not the old CVSS likely/possible/unlikely. One tone map, so
 // the Analysis and Exploit Test tabs render the identical verdict + colour.
 const TONE: Record<ExploitVerdictKey, { fg: string; bar: string; bg: string; soft: string; Icon: any; verb: string }> = {
+  'exploited': { fg: '#9F1D1D', bar: '#B42318', bg: '#FBE4E4', soft: '#FDF1F1', Icon: Biohazard, verb: EXPLOIT_VERDICT_LABEL['exploited'] },
   'exploitable': { fg: '#B23A3A', bar: '#C2453F', bg: '#FBEAEA', soft: '#FDF3F3', Icon: Biohazard, verb: EXPLOIT_VERDICT_LABEL['exploitable'] },
   'likely': { fg: '#9A6410', bar: '#E0AF33', bg: '#FBF2DF', soft: '#FEFBF4', Icon: ShieldAlert, verb: EXPLOIT_VERDICT_LABEL['likely'] },
   'not-exploitable': { fg: '#1F7A54', bar: '#1F7A54', bg: '#E7F5EE', soft: '#F3FBF8', Icon: ShieldCheck, verb: EXPLOIT_VERDICT_LABEL['not-exploitable'] },
@@ -111,8 +112,34 @@ function computeScore(v: any, asset: any) {
       { label: 'Asset criticality', evidence: crit ?? 'assumed medium', pts: critPts, max: 10 },
     ] },
   ];
-  const contextual = Math.round(groups.flatMap((g) => g.rows).reduce((s, r) => s + r.pts, 0));
   const raw = Math.round(cvssEff * 10);
+  // ONE formula: when the server sends its itemised score (the same function that stores
+  // composite_priority for the register list), render exactly that so list == detail.
+  const pb = v?.priority_breakdown;
+  if (pb && Array.isArray(pb.components)) {
+    const c = Object.fromEntries(pb.components.map((x: any) => [x.key, x]));
+    const inp = pb.inputs || {};
+    const row = (k: string, label: string, evidence: string) => ({ label, evidence, pts: +(c[k]?.pts ?? 0), max: +(c[k]?.max ?? 0) });
+    const sgroups: any[] = [
+      { key: 'severity', label: 'Severity — the flaw itself', c: '#6A54C9', rows: [
+        row('cvss', 'CVSS severity', cvss != null ? `CVSS ${cvss} / 10` : 'no CVSS stored'),
+      ] },
+      { key: 'exploit', label: "Exploitability — likelihood it's used", c: '#C0682F', rows: [
+        row('epss', 'Exploit probability', epss != null ? `EPSS ${(epss * 100).toFixed(1)}%` : 'not enriched'),
+        row('maturity', 'Exploit maturity', String(inp.exploit_maturity || 'unknown (moderate default)').replace(/_/g, ' ')),
+        row('kev', 'Known exploited', v?.kev_flag ? 'on CISA KEV' : 'not in KEV'),
+        ...(pb.kev_floor_applied ? [{ label: 'KEV minimum applied', evidence: 'known-exploited findings never score below 80', pts: +(pb.total - pb.subtotal).toFixed(1), max: +(pb.total - pb.subtotal).toFixed(1) }] : []),
+      ] },
+      { key: 'context', label: 'Context & reachability — on this host', c: '#2E63A8', rows: [
+        row('vector', 'Attack vector (reachability)', inp.attack_vector || 'unknown (moderate default)'),
+        row('exposure', 'Internet exposure', inp.internet_exposed ? 'exposed' : 'internal only'),
+        row('asset', 'Asset criticality', inp.asset_criticality ? `${inp.asset_criticality}` : `assumed medium (${inp.asset_score ?? 5}/10)`),
+      ] },
+    ];
+    const contextualS = Math.round(pb.total);
+    return { raw, contextual: contextualS, delta: raw - contextualS, rawEstimated: cvss == null, groups: sgroups, known: [epss != null, !!vector, true, true].filter(Boolean).length };
+  }
+  const contextual = Math.round(groups.flatMap((g) => g.rows).reduce((s, r) => s + r.pts, 0));
   const known = [asset?.internet_facing != null && !!asset, true, true, epss != null].filter(Boolean).length;
   return { raw, contextual, delta: raw - contextual, rawEstimated: cvss == null, groups, known };
 }
@@ -183,8 +210,9 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
   const status = (v.status || 'open').replace(/_/g, ' ');
   const score = computeScore(v, riskAsset);
   // The one canonical verdict (pentest exploit_status), shared by both tabs.
+  // Verdict, label and reason all come from the server (pentest/verdict.py exploit_assessment).
   const verdictKey = verdictKeyOf(v);
-  const vTone = TONE[verdictKey];
+  const vTone = { ...TONE[verdictKey] ?? TONE['not-assessed'], verb: v.exploit_verdict_label || (TONE[verdictKey] ?? TONE['not-assessed']).verb };
 
   const TABS: [typeof tab, string, boolean?][] = [['an', 'Analysis'], ['rm', 'Remediation'], ['ex', 'Exploit Test', true], ['hi', 'History'], ['no', 'Notes'], ['xc', 'Exception']];
 
@@ -487,7 +515,7 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
               shows (one source), so the enriched view never contradicts it. */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '0 16px 8px' }}>
             <span style={pill(vTone.fg, vTone.bg)}><vTone.Icon size={12} />{vTone.verb}</span>
-            <span style={{ fontSize: 10.5, color: MUTED }}>from the pentest engine · see <b style={{ color: ACS }}>Exploit Test</b></span>
+            <span style={{ fontSize: 10.5, color: MUTED }}>{v?.exploit_verdict_reason || 'exploitability'} · see <b style={{ color: ACS }}>Exploit Test</b></span>
           </div>
           <div style={{ padding: '0 16px 10px' }}>
             <div style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: '.05em', color: FAINT, margin: '8px 0 4px' }}>EXPLOITABILITY SIGNALS</div>
@@ -506,7 +534,7 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
           </div>
         </section>
       </div>
-      <p style={{ fontSize: 11, color: MUTED }}>{score.known} of 5 signals known · unknown signals are excluded from the score, not counted as zero — the number isn&apos;t artificially low.</p>
+      <p style={{ fontSize: 11, color: MUTED }}>Same score as the register list (one formula) · unknown signals use a neutral default (moderate vector &amp; maturity, medium asset), not zero.</p>
 
       {/* score groups */}
       {score.groups.map((g: any) => {
@@ -571,7 +599,9 @@ function ExploitTest({ intel, vTone, verdictKey, hasAsset, v, score }: any) {
   const cands: any[] = (Array.isArray(d?.candidates) ? d.candidates : []).filter((c: string) => c && c !== d?.tool);
   const noTool = d?.status === 'no-tool' || (d != null && d.tool == null);
   const notAssessed = verdictKey === 'not-assessed';
-  const clsLabel = classLabel(v?.exploit_class);
+  // Evidence (KEV / public exploit) can make a finding exploitable while the engine's class still
+  // reads "no known exploit" — don't show that contradicting pill; the reason line says why.
+  const clsLabel = v?.exploit_class === 'no-known-exploit' && verdictKey !== 'not-exploitable' ? null : classLabel(v?.exploit_class);
   const proofCount = (v?.public_exploit_count ?? 0) + (v?.exploitdb_count ?? 0);
   const exploitRefs: any[] = Array.isArray(v?.public_exploit_refs) ? v.public_exploit_refs : [];
 
@@ -586,7 +616,7 @@ function ExploitTest({ intel, vTone, verdictKey, hasAsset, v, score }: any) {
               <b style={{ fontSize: 19, color: vTone.fg }}>{vTone.verb}</b>
               {clsLabel && <span style={{ ...pill(vTone.fg, '#fff'), border: `1px solid ${vTone.bar}`, textTransform: 'capitalize' }}>{clsLabel}</span>}
             </div>
-            <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>pentest exploitability verdict · assessed on <b style={{ color: SEC }}>{d?.asset?.name || 'the affected asset'}</b></div>
+            <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>{v?.exploit_verdict_reason || 'exploitability'} · on <b style={{ color: SEC }}>{d?.asset?.name || 'the affected asset'}</b></div>
           </div>
           {score?.contextual != null && <div style={{ textAlign: 'right' }}><b className="num" style={{ fontSize: 24, color: vTone.fg }}>{score.contextual}</b>{score.delta !== 0 && <span style={{ fontSize: 11, color: MUTED, marginLeft: 6 }}>{score.delta > 0 ? '↓' : '↑'}{Math.abs(score.delta)} vs raw {score.raw}</span>}</div>}
         </div>
