@@ -852,16 +852,17 @@ def vuln_linked_ticket(ctx: ActionContext, p: dict) -> dict:
 
 
 @action("vulnerability.recalculate_score", label="Recalculate vulnerability priority", module="Vulnerabilities",
-        description="Recompute the composite risk score (CVSS, EPSS, KEV, asset criticality).",
-        params=[P("vulnerability_id", "Vulnerability ID", "number", True)], outputs=["old_score", "new_score", "new_severity"])
+        description="Recompute CAIVA's composite priority (CVSS, EPSS, KEV, asset criticality, exploit maturity, "
+                    "attack vector, internet exposure).",
+        params=[P("vulnerability_id", "Vulnerability ID", "number", True)], outputs=["old_priority", "new_priority"])
 def vuln_rescore(ctx: ActionContext, p: dict) -> dict:
-    from grc.modules.integrations.services.scoring_service import ScoringService
-    try:
-        r = ScoringService.recalculate_vulnerability_score(ctx.db, _int(p.get("vulnerability_id"), "vulnerability_id"),
-                                                           ctx.tenant_id)
-    except ValueError as e:
-        raise ActionError(str(e))
-    return {"old_score": r.get("old_score"), "new_score": r.get("new_score"), "new_severity": r.get("new_severity")}
+    # CAIVA's current scorer (the one scanner sync and enrichment use).
+    from grc.modules.vuln_management.enrichment.enrichment_service import recompute_composite_priority
+    v = _vuln(ctx, p.get("vulnerability_id"))
+    old = v.composite_priority
+    new = recompute_composite_priority(v, ctx.db)
+    ctx.db.commit()
+    return {"old_priority": old, "new_priority": new}
 
 
 # ── Reporting ──────────────────────────────────────────────────────────────
