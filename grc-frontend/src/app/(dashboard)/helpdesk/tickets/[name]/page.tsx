@@ -13,6 +13,7 @@ import { RelatedTickets } from "./_related";
 import { ImpactedCis } from "./_impacted";
 import { Knowledge } from "./_knowledge";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
+import { ChangePlan, ChangeReview } from "../../changes/_detail";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -472,11 +473,13 @@ export default function TicketDetail() {
             <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
-                <ChangeActions change={data} onChanged={reload} />
+                <ChangeActions change={t} onChanged={reload} />
               </div>
               <PropRow label="Change type"><span className="capitalize">{t.change_type || <span className="text-slate-300">—</span>}</span></PropRow>
               <PropRow label="Risk"><span className="capitalize">{t.change_risk || <span className="text-slate-300">—</span>}</span></PropRow>
               <PropRow label="Approval"><ApprovalBadge state={t.approval_state} /></PropRow>
+              <ChangePlan t={t} onChanged={reload} />
+              <ChangeReview pir={t.pir} closure={data?.closure_approval} />
             </div>
           )}
           {data?.approval && <ApprovalPanel ap={data.approval} />}

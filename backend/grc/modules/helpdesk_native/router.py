@@ -158,6 +158,8 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
     t = tickets._get_ticket(db, tid, name)
     if t is not None:
         detail["approval"] = approvals.approval_detail(db, tid, t.id)
+        # B22: a closed change's governance closure sign-off (who/when/comment).
+        detail["closure_approval"] = approvals.approval_detail(db, tid, t.id, kind="closure")
         # ITIL cross-process links (Batch 4 linkage A), reverse-resolved so an
         # incident shows its parent problem(s), a problem its incidents + changes,
         # and a change its origin.

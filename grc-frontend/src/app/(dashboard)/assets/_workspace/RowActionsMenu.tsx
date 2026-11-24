@@ -23,7 +23,7 @@ export interface RowAction {
 
 // `label` turns the ⋯ icon trigger into a labeled "word" button (current choice +
 // chevron) — used for the top-right view/actions menu. Omit it for the row ⋯.
-export function RowActionsMenu({ actions, label }: { actions: RowAction[]; label?: string }) {
+export function RowActionsMenu({ actions, label, title = 'Switch view or add assets' }: { actions: RowAction[]; label?: string; title?: string }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -72,7 +72,7 @@ export function RowActionsMenu({ actions, label }: { actions: RowAction[]; label
           ref={btnRef}
           onClick={(e) => { e.stopPropagation(); toggle(); }}
           className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:border-slate-300"
-          title="Switch view or add assets"
+          title={title}
           aria-haspopup="menu"
           aria-expanded={open}
         >

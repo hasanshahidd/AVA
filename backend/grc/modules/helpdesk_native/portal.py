@@ -167,7 +167,8 @@ def _approval_summary(db: Session, tid: int, ticket_id: int, viewer: str) -> Opt
     needs to render the approval card (quorum, counts, can-vote). None when the
     ticket has no approval."""
     ap = (db.query(HDApproval)
-          .filter(HDApproval.tenant_id == tid, HDApproval.ticket_id == ticket_id)
+          .filter(HDApproval.tenant_id == tid, HDApproval.ticket_id == ticket_id,
+                  HDApproval.kind != "closure")  # closure sign-off gates nothing
           .order_by(HDApproval.id.desc())
           .first())
     if ap is None:

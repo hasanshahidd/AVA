@@ -1,0 +1,132 @@
+"use client";
+
+/**
+ * Change detail blocks for the ticket side panel: the implementation / backout
+ * plans + planned window (editable via PUT /helpdesk/changes/{id} until the change
+ * is finished), the recorded Post-Implementation Review (B25) and the governance
+ * closure sign-off (B22, data.closure_approval).
+ */
+import { useState } from "react";
+import { Pencil, ShieldCheck } from "lucide-react";
+import { PropRow, utcDate } from "../_ui";
+import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "../_admin";
+import { PIR_OUTCOMES } from "./_actions";
+
+const FINISHED = new Set(["closed", "cancelled", "rejected"]);
+const fmt = (v?: string | null) => { const d = utcDate(v); return v && !isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
+const dash = <span className="text-slate-300">—</span>;
+
+function TextBlock({ label, text }: { label: string; text?: string | null }) {
+  return (
+    <div>
+      <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
+      <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
+        {text?.trim() ? text : dash}
+      </div>
+    </div>
+  );
+}
+
+export function ChangePlan({ t, onChanged }: { t: any; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const editable = !FINISHED.has(String(t.approval_state || "draft").toLowerCase());
+  return (
+    <>
+      <div className="flex items-center justify-between pt-1">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Implementation</span>
+        {editable && (
+          <button onClick={() => setEditing(true)} className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--color-base)] hover:underline">
+            <Pencil size={11} /> Edit
+          </button>
+        )}
+      </div>
+      <PropRow label="Planned window"><span className="text-[12px]">{t.planned_start || t.planned_end ? `${fmt(t.planned_start)} → ${fmt(t.planned_end)}` : dash}</span></PropRow>
+      <TextBlock label="Implementation plan" text={t.implementation_plan} />
+      <TextBlock label="Backout plan" text={t.backout_plan} />
+      {editing && <PlanModal t={t} onClose={() => setEditing(false)} onDone={() => { setEditing(false); onChanged(); }} />}
+    </>
+  );
+}
+
+/** ISO/naive-UTC datetime → datetime-local value, and back. */
+function toLocalInput(v?: string | null): string {
+  const d = utcDate(v);
+  if (!v || isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+const toIso = (local: string) => (local ? new Date(local).toISOString() : null);
+
+function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone: () => void }) {
+  const [impl, setImpl] = useState<string>(t.implementation_plan || "");
+  const [backout, setBackout] = useState<string>(t.backout_plan || "");
+  const [start, setStart] = useState(toLocalInput(t.planned_start));
+  const [end, setEnd] = useState(toLocalInput(t.planned_end));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (start && end && new Date(end) <= new Date(start)) { setErr("The planned end must be after the start."); return; }
+    setBusy(true); setErr(null);
+    const r = await hdCall("put", `/helpdesk/changes/${encodeURIComponent(t.name)}`, {
+      implementation_plan: impl, backout_plan: backout, planned_start: toIso(start), planned_end: toIso(end),
+    });
+    setBusy(false);
+    if (!r.ok || r.data?.ok === false) { setErr(r.error || r.data?.error || "Could not save the plan."); return; }
+    onDone();
+  };
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      title={`Edit change #${t.name}`}
+      subtitle="Implementation details"
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} disabled={busy}>Cancel</Btn>
+          <Btn variant="primary" onClick={submit} busy={busy}>Save</Btn>
+        </>
+      }
+    >
+      <FormError msg={err} />
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <Field label="Planned start"><Input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
+        <Field label="Planned end"><Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
+      </div>
+      <div className="mt-3.5 space-y-3.5">
+        <Field label="Implementation plan"><Textarea value={impl} onChange={(e) => setImpl(e.target.value)} /></Field>
+        <Field label="Backout plan"><Textarea value={backout} onChange={(e) => setBackout(e.target.value)} /></Field>
+      </div>
+    </Modal>
+  );
+}
+
+/** Recorded PIR (B25) + closure sign-off (B22). Renders nothing until either exists. */
+export function ChangeReview({ pir, closure }: { pir?: any; closure?: any }) {
+  const vote = closure?.votes?.[0];
+  if (!pir && !closure) return null;
+  return (
+    <>
+      {pir && (
+        <>
+          <div className="pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Post-implementation review</div>
+          <PropRow label="Outcome">{PIR_OUTCOMES[pir.outcome] || pir.outcome}</PropRow>
+          <div className="grid grid-cols-2 gap-2">
+            <PropRow label="Objectives met">{pir.objectives_met ? "Yes" : "No"}</PropRow>
+            <PropRow label="Incidents caused">{pir.incidents_caused ?? 0}</PropRow>
+          </div>
+          <TextBlock label="Lessons learned" text={pir.lessons_learned} />
+          <p className="text-[11px] text-slate-400">Reviewed by {pir.reviewed_by || "—"} · {fmt(pir.reviewed_at)}</p>
+        </>
+      )}
+      {closure && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11.5px] text-emerald-800">
+          <div className="mb-0.5 inline-flex items-center gap-1.5 font-semibold"><ShieldCheck size={12} /> Closure signed off</div>
+          <div>{vote?.approver || closure.opened_by || "—"} · {fmt(closure.decided_at)}</div>
+          {vote?.comment && <div className="mt-1 whitespace-pre-wrap break-words text-emerald-900">“{vote.comment}”</div>}
+        </div>
+      )}
+    </>
+  );
+}

@@ -251,6 +251,10 @@ class HDTicket(Base):
     # approval_state/approved_by above) so change list/detail rows expose it with no
     # join; create_all can't add it to existing tenant DBs, so itsm_seed ALTERs it in.
     escalation_reason = Column(Text, nullable=True)
+    # B25 Post-Implementation Review recorded in the Review stage — JSON object
+    # {outcome, objectives_met, incidents_caused, lessons_learned, reviewed_by,
+    # reviewed_at} (change.save_pir); itsm_seed ALTERs it in.
+    pir = Column(Text, nullable=True)
     # problem
     root_cause = Column(Text, nullable=True)
     workaround = Column(Text, nullable=True)

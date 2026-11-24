@@ -168,6 +168,14 @@ def _parse_linked_ids(v) -> list:
         return []
 
 
+def _parse_json_obj(v) -> Optional[dict]:
+    try:
+        d = json.loads(v) if v else None
+    except (ValueError, TypeError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
 def _process_fields(ticket: "HDTicket") -> dict:
     """process + all extension fields, serialized (dates → iso, ids → list) so
     every ticket shape carries them (FE picks the ones the process needs, §2)."""
@@ -185,6 +193,7 @@ def _process_fields(ticket: "HDTicket") -> dict:
         "approved_by": ticket.approved_by,
         "approved_at": iso(ticket.approved_at),
         "escalation_reason": ticket.escalation_reason,
+        "pir": _parse_json_obj(ticket.pir),
         "root_cause": ticket.root_cause,
         "workaround": ticket.workaround,
         "known_error": bool(ticket.known_error),

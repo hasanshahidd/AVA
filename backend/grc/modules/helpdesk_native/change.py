@@ -11,14 +11,15 @@ and `approve` stamps the signed-in agent + time.
 """
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Optional
+import json
+from datetime import datetime, timezone
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...models import GRCUser, HDApproval, HDTicket, get_db
+from ...models import GRCUser, HDApproval, HDApprovalVote, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
 from .audit import hd_audit
@@ -238,6 +239,107 @@ def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
     return r
 
 
+TERMINAL_STATES = {"closed", "cancelled", "rejected"}
+
+
+class PlanBody(BaseModel):
+    """Editable implementation details of a change (shown on the change detail)."""
+    implementation_plan: Optional[str] = Field(None, max_length=20000)
+    backout_plan: Optional[str] = Field(None, max_length=20000)
+    planned_start: Optional[datetime] = None
+    planned_end: Optional[datetime] = None
+
+
+def update_plan(db: Session, tid: int, cid: int, payload: dict,
+                actor_email: Optional[str] = None) -> dict:
+    """Edit the plans / planned window of a not-yet-finished change. A closed,
+    cancelled or rejected change is a record and stays read-only."""
+    change = _get_change(db, tid, cid)
+    if not change or (change.process or "") != "change":
+        return {"ok": False, "error": "not found"}
+    if (change.approval_state or DRAFT) in TERMINAL_STATES:
+        raise HTTPException(status_code=400, detail="A finished change can no longer be edited")
+    for k in ("planned_start", "planned_end"):  # stored naive-UTC, like every HD datetime
+        d = payload.get(k)
+        if d is not None and d.tzinfo is not None:
+            payload[k] = d.astimezone(timezone.utc).replace(tzinfo=None)
+    start = payload.get("planned_start", change.planned_start)
+    end = payload.get("planned_end", change.planned_end)
+    if start and end and end <= start:
+        raise HTTPException(status_code=400, detail="The planned end must be after the start")
+    r = tickets.update_ticket(db, tid, cid, payload)
+    if r.get("ok"):
+        # plans are free text → log field NAMES only (as problem.update does).
+        hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.update_plan",
+                 entity="change", entity_id=cid, after={"fields_set": sorted(payload.keys())})
+        db.commit()
+    return r
+
+
+# ─── B25 Post-Implementation Review (structured, recorded in the Review stage) ─
+class PirBody(BaseModel):
+    outcome: Literal["successful", "successful_with_issues", "failed", "rolled_back"]
+    objectives_met: bool
+    incidents_caused: int = Field(0, ge=0, le=100000)
+    lessons_learned: str = Field("", max_length=10000)
+
+
+def save_pir(db: Session, tid: int, cid: int, body: PirBody,
+             actor_email: Optional[str]) -> dict:
+    """Record the PIR on a change in the Review stage. reviewed_by/at are stamped
+    from the signed-in user and the server clock, never taken from the client.
+    Re-saving while still in Review replaces the previous PIR."""
+    change = _get_change(db, tid, cid)
+    if not change or (change.process or "") != "change":
+        return {"ok": False, "error": "not found"}
+    if (change.approval_state or DRAFT) != "review":
+        raise HTTPException(status_code=400,
+                            detail="A post-implementation review can only be recorded in the Review stage")
+    pir = {**body.model_dump(), "lessons_learned": body.lessons_learned.strip(),
+           "reviewed_by": actor_email, "reviewed_at": datetime.utcnow().isoformat()}
+    change.pir = json.dumps(pir)
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.pir",
+             entity="change", entity_id=cid,
+             after={"outcome": pir["outcome"], "objectives_met": pir["objectives_met"],
+                    "incidents_caused": pir["incidents_caused"]})
+    db.commit()
+    return {"ok": True, "pir": pir}
+
+
+# ─── B22 governance sign-off on closure ──────────────────────────────────────
+CLOSURE_KIND = "closure"
+
+
+class CompleteBody(BaseModel):
+    comment: Optional[str] = Field(None, max_length=2000)
+
+
+def complete_with_signoff(db: Session, tid: int, cid: int, actor_email: Optional[str],
+                          comment: Optional[str] = None) -> dict:
+    """Close a reviewed change AND record the closure as an explicit governance
+    approval (HDApproval kind='closure', decided at once, with the closer's vote +
+    comment), so the sign-off who/when/why is on the change's approval trail."""
+    r = _apply(db, tid, cid, "complete", actor_email=actor_email)
+    if not r.get("ok"):
+        return r
+    _sync_terminal_status(db, tid, cid, "Closed")
+    now = datetime.utcnow()
+    ap = HDApproval(tenant_id=tid, ticket_id=cid, kind=CLOSURE_KIND, required_quorum=1,
+                    state="approved", opened_by=actor_email, opened_at=now, decided_at=now)
+    db.add(ap)
+    db.flush()
+    db.add(HDApprovalVote(approval_id=ap.id, approver=actor_email or "unknown",
+                          decision="approve", comment=(comment or "").strip() or None,
+                          voted_at=now))
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.closure_signoff",
+             entity="change", entity_id=cid,
+             after={"approval_id": ap.id, "with_comment": bool((comment or "").strip())})
+    db.commit()
+    return {**r, "closure_approval_id": ap.id}
+
+
 @router.get("")
 def list_changes(db: Session = Depends(get_db), _: bool = Depends(require_processes_view)):
     return tickets.list_tickets(db, tenant_id(db), process="change")
@@ -290,17 +392,28 @@ def review_change(cid: int, db: Session = Depends(get_db),
 
 
 @router.post("/{cid}/complete")
-def complete_change(cid: int, db: Session = Depends(get_db),
+def complete_change(cid: int, body: Optional[CompleteBody] = None, db: Session = Depends(get_db),
                     current_user: GRCUser = Depends(require_auth),
                     _: bool = Depends(require_processes_manage)):
-    # Set approval_state=closed, then ACTUALLY close the ticket via the label path
-    # (tickets.update → _apply_status_change → SLA recompute). update_ticket only
-    # writes extension fields, so the status close must go through update().
-    tid = tenant_id(db)
-    r = _apply(db, tid, cid, "complete", actor_email=current_user.email)
-    if r.get("ok"):
-        _sync_terminal_status(db, tid, cid, "Closed")
-    return r
+    # approval_state=closed, close the ticket status (+SLA), and record the
+    # governance closure sign-off on the approval trail.
+    return complete_with_signoff(db, tenant_id(db), cid, current_user.email,
+                                 body.comment if body else None)
+
+
+@router.put("/{cid}")
+def update_change_plan(cid: int, body: PlanBody, db: Session = Depends(get_db),
+                       current_user: GRCUser = Depends(require_auth),
+                       _: bool = Depends(require_processes_manage)):
+    return update_plan(db, tenant_id(db), cid, body.model_dump(exclude_unset=True),
+                       current_user.email)
+
+
+@router.post("/{cid}/pir")
+def record_pir(cid: int, body: PirBody, db: Session = Depends(get_db),
+               current_user: GRCUser = Depends(require_auth),
+               _: bool = Depends(require_processes_manage)):
+    return save_pir(db, tenant_id(db), cid, body, current_user.email)
 
 
 @router.post("/{cid}/cancel")
