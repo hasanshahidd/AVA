@@ -116,6 +116,11 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
     elif ri is not None and ri.fulfilment_team_id and not data.get("agent_group_id"):
         data["agent_group_id"] = ri.fulfilment_team_id
     res = tickets.create_ticket(db, tid, data, raised_by=email)
+    if res.get("ok"):  # intake channel = Portal (dashboard "By channel", list Source)
+        pt = tickets._get_ticket(db, tid, res["name"])
+        if pt is not None:
+            pt.via_customer_portal = True
+            db.commit()
     # Tag the reported incident's category (validated to this tenant). Report-an-issue
     # sends incident_category_id; service requests never do, so the two paths don't overlap.
     if inc_cat_id is not None and res.get("ok"):

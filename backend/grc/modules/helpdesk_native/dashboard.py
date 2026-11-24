@@ -470,7 +470,17 @@ class NativeDashboard:
         return self._pie_or_bar(rows, None, "priority", "priority", "Priority")
 
     def _by_channel(self) -> dict:
-        rows = self._counts(lambda t: "Portal" if t.via_customer_portal else "Email")
+        from . import tickets as hd_tickets  # lazy: dashboard stays import-light
+        scoped = list(self._scoped(self._cur))
+        try:
+            from grc.services import itsm_service
+            findings = itsm_service.native_ticket_origins(
+                self.db, self.tid, [str(t.id) for t in scoped])
+        except Exception:  # noqa: BLE001 — a failed lookup only loses the finding bucket
+            findings = {}
+        agents = hd_tickets.agent_emails(self.db, self.tid)
+        c = Counter(hd_tickets.ticket_channel(t, str(t.id) in findings, agents) for t in scoped)
+        rows = [{"_k": k, "count": n} for k, n in c.most_common()]
         data = [{"channel": r["_k"], "count": r["count"]} for r in rows]
         return _pie(data, "tickets_by_channel", "Tickets by Channel",
                     "Percentage of total tickets by channel", "channel", "count")
