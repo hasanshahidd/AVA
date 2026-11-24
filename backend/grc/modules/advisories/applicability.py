@@ -23,11 +23,17 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ...models import Vulnerability, VulnerabilityAssetLink
+from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
 from .models import Advisory, AdvisoryAssetApplicability
+
+
+def _still_open():
+    """A closed / false-positive finding no longer makes an asset 'affected'."""
+    return or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES))
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +71,7 @@ def _register_finding_assets(
             func.upper(Vulnerability.cve_id) == cve_id.upper(),
             VulnerabilityAssetLink.link_source != "advisory",
             VulnerabilityAssetLink.asset_id.in_(scope_ids),
+            _still_open(),
         )
         .distinct()
         .all()
@@ -92,6 +99,7 @@ def _register_finding_details(
             func.upper(Vulnerability.cve_id) == cve_id.upper(),
             VulnerabilityAssetLink.link_source != "advisory",
             VulnerabilityAssetLink.asset_id.in_(scope_ids),
+            _still_open(),
         )
         .distinct()
         .all()
