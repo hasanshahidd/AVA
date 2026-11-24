@@ -341,6 +341,19 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
       nonce: ++previewNonce.current,
     });
 
+  // Any change to columns / categories / assets / filters re-runs the preview by itself
+  // (it used to wait for a click, so unticking a category looked like it did nothing).
+  // Debounced so typing a filter value doesn't fire a query per keystroke.
+  const autoKey = JSON.stringify([selectedCols, filterPayload, logic, assetCategories, pickedAssets ?? null]);
+  const firstAuto = useRef(true);
+  useEffect(() => {
+    if (firstAuto.current) { firstAuto.current = false; return; }  // dataset effect already loaded it
+    if (!meta || !selectedCols.length) return;
+    const t = setTimeout(updatePreview, 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoKey]);
+
   return (
     <div className="space-y-4">
       {/* ── Controls bar: one slim full-width strip above the dashboard ── */}
@@ -381,7 +394,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
               ))}
             </div>
             <button
-              onClick={updatePreview}
+              onClick={updatePreview} title="Re-read the latest data from the database"
               disabled={!selectedCols.length}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text)] hover:bg-[var(--color-subtle)] disabled:opacity-60"
             >
@@ -557,7 +570,7 @@ export default function ReportBuilderCard({ load, onSnapshot, footerExtras }: Re
             <BarChart3 size={30} className="text-[var(--color-muted)]" />
             <p className="mt-3 text-sm font-medium text-[var(--color-text)]">Your report dashboard appears here</p>
             <p className="mt-1 text-[13px] text-[var(--color-muted)]">
-              Pick a dataset and filters above, then click <span className="font-medium">Update report</span>.
+              Pick a dataset and filters above — the preview updates as you change them.
             </p>
           </div>
         )}
