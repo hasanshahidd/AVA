@@ -18,7 +18,7 @@ import {
   type ReportScheduleIn,
   type ScheduleFrequency,
 } from '@/lib/reportingExtrasApi';
-import { ACCENT, btnGhost, btnPrimary, fieldLabel, inputCls, labelize } from './shared';
+import { ACCENT, btnGhost, btnPrimary, fieldLabel, datasetLabel, inputCls } from './shared';
 
 export type ScheduleEditor =
   | {
@@ -111,7 +111,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       setActive(s.active);
     } else {
       const src = editor.source;
-      setName(src?.kind === 'inline' ? `${labelize(src.snapshot.dataset)} report` : src?.kind === 'saved' ? src.name ?? '' : '');
+      setName(src?.kind === 'inline' ? `${datasetLabel(src.snapshot.dataset)} report` : src?.kind === 'saved' ? src.name ?? '' : '');
       setUseSaved(src?.kind !== 'inline');
       setSlug(src?.kind === 'saved' ? src.slug : '');
       setFrequency('weekly');
@@ -133,11 +133,11 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
     if (!shown) return '';
     if (shown.mode === 'new' && shown.source?.kind === 'inline') {
       const s = shown.source.snapshot;
-      return `${labelize(s.dataset)} · ${s.columns.length} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.assetIds?.length ? ` · ${s.assetIds.length} asset${s.assetIds.length === 1 ? '' : 's'}` : '');
+      return `${datasetLabel(s.dataset)} · ${s.columns.length} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.assetIds?.length ? ` · ${s.assetIds.length} asset${s.assetIds.length === 1 ? '' : 's'}` : '');
     }
     if (shown.mode === 'edit' && !shown.schedule.saved_report_slug) {
       const s = shown.schedule;
-      return `${s.dataset_label ?? labelize(s.dataset ?? '')} · ${s.columns.length || 'all'} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.asset_ids?.length ? ` · ${s.asset_ids.length} asset${s.asset_ids.length === 1 ? '' : 's'}` : '');
+      return `${s.dataset_label ?? datasetLabel(s.dataset ?? '')} · ${s.columns.length || 'all'} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.asset_ids?.length ? ` · ${s.asset_ids.length} asset${s.asset_ids.length === 1 ? '' : 's'}` : '');
     }
     return '';
   })();
@@ -291,7 +291,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
                 {savedOptions.map((r) => (
                   <option key={`${r.slug}:${r.is_mine}`} value={r.slug}>
                     {r.name}
-                    {r.is_mine ? '' : ' (shared)'} — {labelize(r.dataset)}
+                    {r.is_mine ? '' : ' (shared)'} — {datasetLabel(r.dataset)}
                   </option>
                 ))}
               </select>

@@ -13,30 +13,11 @@ import { assetsApi, reportingApi, type ReportDatasetMeta, type ReportFilter, typ
 import type { ITAsset } from '@/types';
 import type { BuilderLoadRequest, BuilderSnapshot } from '@/lib/reportingExtrasApi';
 import ReportPreview, { type PreviewRequest } from './ReportPreview';
-import { labelize } from './shared';
+import { DATASET_LABELS, labelize } from './shared';
 import DatasetPicker from './DatasetPicker';
 
 const ACCENT = 'var(--color-base)';
 
-// Friendly labels for the server dataset keys (the catalog ships keys only).
-// CAIVA is CYBER-ONLY — these are the only datasets it reports on. The shared backend
-// may also expose GRC datasets (risks, controls, evidence, issues, tasks, vendors,
-// governance docs); AVA_DATASETS below hides everything not listed here so GRC data
-// can never leak into CAIVA's dataset picker.
-const DATASET_LABELS: Record<string, string> = {
-  assets: 'IT Asset Inventory',
-  vulnerabilities: 'Vulnerabilities',
-  discovery: 'IT Asset Discovery',
-  software_inventory: 'Software Inventory',
-  cis_results: 'CIS Benchmark Results',
-  risk_posture: 'Assets Risk Posture',
-  pentest_findings: 'AI Pentest Findings',
-  pentest_scans: 'AI Pentest Scans',
-  ctem_scopes: 'CTEM Scopes',
-  sbp_inventory: 'SBP Offsite IT Asset Inventory',
-  helpdesk_tickets: 'Help Desk Tickets',
-  licenses: 'Licenses',
-};
 const AVA_DATASETS = new Set(Object.keys(DATASET_LABELS));
 
 // Download formats: only formatted files (owner, Nov 20: no CSV; a .csv can't carry
