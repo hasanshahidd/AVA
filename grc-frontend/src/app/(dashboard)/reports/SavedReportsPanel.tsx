@@ -15,7 +15,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import {
   apiErrorMessage, blobErrorMessage, reportSchedulesApi, saveBlob, savedReportsApi, type SavedReport,
 } from '@/lib/reportingExtrasApi';
-import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtDate, inputCls, labelize } from './shared';
+import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, datasetLabel, fmtDate, inputCls } from './shared';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const fileStem = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'report';
@@ -233,7 +233,7 @@ export default function SavedReportsPanel({
                       {!runnable && <Chip tone="warn">Dataset not available</Chip>}
                     </div>
                     <div className="mt-0.5 text-[13px] text-[var(--color-muted)]">
-                      {labelize(r.dataset)} · {nCols ? `${nCols} column${nCols === 1 ? '' : 's'}` : 'all columns'} ·{' '}
+                      {datasetLabel(r.dataset)} · {nCols ? `${nCols} column${nCols === 1 ? '' : 's'}` : 'all columns'} ·{' '}
                       {nFilters} filter{nFilters === 1 ? '' : 's'}
                       {nAssets > 0 && ` · ${nAssets} asset${nAssets === 1 ? '' : 's'}`}
                     </div>

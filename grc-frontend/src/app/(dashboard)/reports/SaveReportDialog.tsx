@@ -14,7 +14,7 @@ import {
   type BuilderSnapshot,
   type SavedReport,
 } from '@/lib/reportingExtrasApi';
-import { ACCENT, btnGhost, btnPrimary, fieldLabel, inputCls, labelize } from './shared';
+import { ACCENT, btnGhost, btnPrimary, fieldLabel, datasetLabel, inputCls } from './shared';
 
 export default function SaveReportDialog({
   open,
@@ -39,7 +39,7 @@ export default function SaveReportDialog({
   // Fresh form every time the dialog opens.
   useEffect(() => {
     if (!open) return;
-    setName(loadedFrom?.name ?? (snapshot ? `${labelize(snapshot.dataset)} report` : ''));
+    setName(loadedFrom?.name ?? (snapshot ? `${datasetLabel(snapshot.dataset)} report` : ''));
     setShared(loadedFrom?.is_shared ?? false);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,7 +79,7 @@ export default function SaveReportDialog({
 
   const nameOk = name.trim().length > 0;
   const summary = snapshot
-    ? `${labelize(snapshot.dataset)} · ${snapshot.columns.length} column${snapshot.columns.length === 1 ? '' : 's'} · ` +
+    ? `${datasetLabel(snapshot.dataset)} · ${snapshot.columns.length} column${snapshot.columns.length === 1 ? '' : 's'} · ` +
       `${snapshot.filters.length} filter${snapshot.filters.length === 1 ? '' : 's'}` +
       (snapshot.assetIds?.length ? ` · ${snapshot.assetIds.length} asset${snapshot.assetIds.length === 1 ? '' : 's'}` : '')
     : '';

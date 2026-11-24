@@ -22,6 +22,28 @@ export const labelize = (k: string) =>
     .map((w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
     .join(' ');
 
+// Friendly labels for the server dataset keys (the catalog ships keys only).
+// CAIVA is CYBER-ONLY — these are the only datasets it reports on. The shared backend
+// may also expose GRC datasets (risks, controls, evidence, issues, tasks, vendors,
+// governance docs); AVA_DATASETS below hides everything not listed here so GRC data
+// can never leak into CAIVA's dataset picker.
+export const DATASET_LABELS: Record<string, string> = {
+  assets: 'IT Asset Inventory',
+  vulnerabilities: 'Vulnerabilities',
+  discovery: 'IT Asset Discovery',
+  software_inventory: 'Software Inventory',
+  cis_results: 'CIS Benchmark Results',
+  risk_posture: 'Assets Risk Posture',
+  pentest_findings: 'AI Pentest Findings',
+  pentest_scans: 'AI Pentest Scans',
+  ctem_scopes: 'CTEM Scopes',
+  sbp_inventory: 'SBP Offsite IT Asset Inventory',
+  helpdesk_tickets: 'Help Desk Tickets',
+  licenses: 'Licenses',
+};
+/** Display label for a dataset key (saved/scheduled report cards). */
+export const datasetLabel = (k: string) => DATASET_LABELS[k] ?? labelize(k);
+
 export const inputCls =
   'w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-base)] focus:outline-none';
 
