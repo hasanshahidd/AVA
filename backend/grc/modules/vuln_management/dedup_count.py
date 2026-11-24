@@ -24,6 +24,18 @@ RESOLVED_STATUSES = [
     "auto_closed_fixed",
 ]
 
+# Not a finding at all (scanner noise closed as false positive) — excluded ENTIRELY from register /
+# exec totals, resolved counts and lifecycle bars. NULL status means open, so it is kept.
+NOT_A_FINDING_STATUSES = ["false_positive"]
+# Closed because the asset was retired — a closure, but NOT a remediation: never counted as "resolved".
+RETIRED_STATUSES = ["auto_closed_decommissioned"]
+
+
+def real_findings_only(model=Vulnerability):
+    """Filter condition dropping NOT_A_FINDING_STATUSES rows (NULL status kept)."""
+    from sqlalchemy import or_
+    return or_(model.status.is_(None), model.status.notin_(NOT_A_FINDING_STATUSES))
+
 
 def fold_distinct_vulns(db: Session, vulns: List[Vulnerability], *, inventory_only: bool = True
                         ) -> Tuple[Dict[Any, dict], set]:
