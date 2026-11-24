@@ -317,16 +317,17 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     # archived Stand-alone v2.0.0). Fall back to Stage 1 family-walk when no
     # runs exist yet.
     from collections import Counter
+    # Column-only selects here and below: full ORM rows decoded every run's JSON (~2 s per dashboard).
     bench_counter = Counter(
-        p.benchmark for p, run in
-        db.query(CompliancePlugin, CompliancePluginRun)
+        bench for (bench,) in
+        db.query(CompliancePlugin.benchmark)
         .join(CompliancePluginRun, CompliancePluginRun.plugin_id == CompliancePlugin.id)
         .filter(
             CompliancePluginRun.asset_id == asset_id,
             CompliancePluginRun.tenant_id == tenant_id,
             CompliancePluginRun.is_leaked.is_(False),
         ).all()
-        if p.benchmark
+        if bench
     )
     picked_benchmark = bench_counter.most_common(1)[0][0] if bench_counter else None
 
@@ -353,7 +354,7 @@ def _cis_gap_self(db: Session, tenant_id: int, asset_id: int) -> Dict[str, Any]:
     total = len(applicable_plugin_ids)
 
     runs = (
-        db.query(CompliancePluginRun)
+        db.query(CompliancePluginRun.plugin_id, CompliancePluginRun.status)
         .filter(
             CompliancePluginRun.tenant_id == tenant_id,
             CompliancePluginRun.asset_id == asset_id,

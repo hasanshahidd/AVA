@@ -12,7 +12,7 @@ the most-severe row as the group representative. `inventory_only` excludes ad-ho
 """
 from typing import Any, Dict, List, Tuple
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from ...models import Vulnerability, VulnerabilityAssetLink, ITAsset
 from ._adhoc_filter import exclude_adhoc, inventory_assets_only
@@ -94,14 +94,22 @@ def distinct_vuln_count(db: Session, user_tenants: list, *,
     """The deduped-distinct finding count for a tenant — the number every "open vulnerabilities"
     surface must show. `inventory_only` excludes ad-hoc pentest targets; `open_only` counts only
     groups with at least one non-resolved member. Returns 0 when there are no tenants."""
+    total, open_ = distinct_vuln_counts(db, user_tenants, inventory_only=inventory_only)
+    return open_ if open_only else total
+
+
+def distinct_vuln_counts(db: Session, user_tenants: list, *, inventory_only: bool = True) -> Tuple[int, int]:
+    """(total, open) distinct counts from ONE load + fold — callers needing both avoid folding twice."""
     if not user_tenants:
-        return 0
-    q = db.query(Vulnerability).filter(Vulnerability.tenant_id.in_(user_tenants))
+        return 0, 0
+    # Only the columns the fold + open test read — full rows decode every JSON column (~4 s on 8k rows).
+    q = db.query(Vulnerability).options(load_only(
+        Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.affected_url,
+        Vulnerability.affected_component, Vulnerability.severity, Vulnerability.status,
+    )).filter(Vulnerability.tenant_id.in_(user_tenants))
     if inventory_only:
         q = q.filter(exclude_adhoc(db))
     vulns = q.all()
     groups, _ = fold_distinct_vulns(db, vulns, inventory_only=inventory_only)
-    if not open_only:
-        return len(groups)
     open_ids = {v.id for v in vulns if (v.status or "") not in RESOLVED_STATUSES}
-    return sum(1 for g in groups.values() if any(i in open_ids for i in g["ids"]))
+    return len(groups), sum(1 for g in groups.values() if any(i in open_ids for i in g["ids"]))

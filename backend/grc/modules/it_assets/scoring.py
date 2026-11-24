@@ -421,9 +421,8 @@ def score_inventory(db, tids, now=None):
     # "open vulns / Needs attention" reconciles exactly with the register Overview and the
     # AI Pentest dashboard (one dedup truth, inventory-scoped, ad-hoc excluded). The per-metric
     # ratios above intentionally keep their raw open_vulns inputs.
-    from ..vuln_management.dedup_count import distinct_vuln_count as _distinct
-    _distinct_total = _distinct(db, tids, inventory_only=True)
-    _distinct_open = _distinct(db, tids, open_only=True, inventory_only=True)
+    from ..vuln_management.dedup_count import distinct_vuln_counts
+    _distinct_total, _distinct_open = distinct_vuln_counts(db, tids, inventory_only=True)
 
     return {
         "as_of": now.isoformat(),

@@ -304,7 +304,10 @@ def get_dashboard(
         contextual_priority=contextual_priority,
         # The ONE deduped-open metric, identical to the IT Asset + AI Pentest surfaces, so the
         # register Overview "Open" tile reconciles instead of counting the raw list.
-        open_vulnerabilities=distinct_vuln_count(db, user_tenants, open_only=True, inventory_only=True),
+        # == distinct_vuln_count(open_only=True): the same fold over the same rows (false positives
+        # are never open, so dropping them cannot change which groups hold an open member) — reused
+        # instead of loading + folding the whole register a second time.
+        open_vulnerabilities=sum(open_by_severity.values()),
         open_by_severity=open_by_severity,
     )
 
