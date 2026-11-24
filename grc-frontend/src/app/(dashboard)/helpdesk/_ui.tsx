@@ -190,6 +190,10 @@ export function PropRow({ label, children }: { label: string; children: React.Re
   );
 }
 
+/** Plain-text bodies (canned replies, email, API) keep their line breaks; markup that
+ *  already has block structure is left alone. */
+const withLineBreaks = (c: string) => (/<(p|br|div|li|pre)\b/i.test(c) ? c : c.replace(/\r?\n/g, "<br>"));
+
 /** Timeline bubble: sent (agent) vs received (customer) vs internal note. */
 export function TimelineItem({ m }: { m: { type?: string; sender?: string; content?: string; date?: string } }) {
   // Activity events render as a compact system line, not a bubble.
@@ -217,7 +221,7 @@ export function TimelineItem({ m }: { m: { type?: string; sender?: string; conte
           </span>
           <span className="ml-auto text-slate-400" title={d}>{timeAgo(m.date)}</span>
         </div>
-        <div className="prose prose-sm max-w-none break-words text-slate-700" dangerouslySetInnerHTML={{ __html: sanitizeHtml(m.content || "") }} />
+        <div className="prose prose-sm max-w-none break-words text-slate-700" dangerouslySetInnerHTML={{ __html: sanitizeHtml(withLineBreaks(m.content || "")) }} />
       </div>
     </div>
   );
