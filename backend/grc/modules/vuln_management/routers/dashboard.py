@@ -1323,27 +1323,32 @@ def get_dashboard_trends(
     if bucket not in ("day", "week", "month"):
         bucket = default_bucket
 
-    # Discovered (created_at within window). Custom end_date bounds the upper
-    # side so a report for "Jan 1–Mar 31" doesn't pick up April activity.
-    discovered_rows = db.query(Vulnerability.created_at, Vulnerability.discovered_at).filter(
+    # Discovered = DISTINCT findings (the register's dedup fold) whose FIRST detection falls in the
+    # window — so "New" ties to the register's open count instead of counting one row per host.
+    # Retired findings (asset deleted) and false positives were never new risk: excluded.
+    from sqlalchemy.orm import load_only as _lo
+    from ..dedup_count import fold_distinct_vulns as _fold
+    _all = db.query(Vulnerability).options(_lo(
+        Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.affected_url,
+        Vulnerability.affected_component, Vulnerability.severity, Vulnerability.status,
+        Vulnerability.discovered_at, Vulnerability.created_at,
+    )).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
-        real_findings_only(),  # a false positive was never a discovery
-        or_(
-            and_(
-                Vulnerability.discovered_at != None,
-                Vulnerability.discovered_at >= start,
-                Vulnerability.discovered_at <= end_dt,
-            ),
-            and_(
-                Vulnerability.discovered_at == None,
-                Vulnerability.created_at >= start,
-                Vulnerability.created_at <= end_dt,
-            ),
-        ),
+        real_findings_only(),
+        or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
     ).all()
-
-    # Resolved (resolved_at within window).
+    _by_id = {v.id: v for v in _all}
+    _groups, _ = _fold(db, _all)
+    discovered_rows = []
+    for _g in _groups.values():
+        _firsts = [(_by_id[i].discovered_at or _by_id[i].created_at) for i in _g["ids"]
+                   if (_by_id[i].discovered_at or _by_id[i].created_at)]
+        if not _firsts:
+            continue
+        _first = min(_firsts)
+        if start <= _first <= end_dt:
+            discovered_rows.append((_first, _first))
     resolved_rows = db.query(Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
