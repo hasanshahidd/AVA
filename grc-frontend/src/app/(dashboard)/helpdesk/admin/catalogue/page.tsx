@@ -406,6 +406,12 @@ export default function CatalogueAdminPage() {
   const reqs = useHd<any>(`${BASE}/requests`);
   // CI types come from the CMDB admin (reused by the request-item form picker).
   const ciTypesRes = useHd<any>(`/helpdesk/admin/cmdb/types`);
+  const teamsRes = useHd<any>("/helpdesk/teams");
+  const teamName = useMemo(() => {
+    const d = teamsRes.data;
+    const list: any[] = Array.isArray(d) ? d : Array.isArray(d?.teams) ? d.teams : [];
+    return new Map(list.map((t) => [t.id, t.team_name || t.name]));
+  }, [teamsRes.data]);
   const [tab, setTab] = useState<TabKey>("categories");
 
   const categories: any[] = Array.isArray(cats.data?.categories) ? cats.data.categories : [];
@@ -486,7 +492,7 @@ export default function CatalogueAdminPage() {
   const technicalCols: ColDef[] = [
     { head: "Name", cell: nameCell },
     { head: "Code", cell: codeCell },
-    { head: "Owner team", cell: (r) => (r.owner_team_id == null ? <Dash /> : `#${r.owner_team_id}`) },
+    { head: "Owner team", cell: (r) => (r.owner_team_id == null ? <Dash /> : teamName.get(r.owner_team_id) || `#${r.owner_team_id}`) },
     { head: "Status", cell: (r) => <Chip value={r.status} /> },
   ];
   const requestCols: ColDef[] = [
