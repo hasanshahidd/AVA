@@ -54,6 +54,8 @@ export interface DataTableProps<T extends { id: string | number }> {
   exportFilename?: string;
   pageSize?: number;
   pageSizeOptions?: number[];
+  /** Hide the built-in pager when the page paginates server-side itself. */
+  hidePagination?: boolean;
   className?: string;
   stickyHeader?: boolean;
   /** 'dark' renders a navy contextual bulk-action bar (teal actions + "Deselect all"). Default 'light'. */
@@ -109,6 +111,7 @@ export function DataTable<T extends { id: string | number }>({
   exportFilename = 'export',
   pageSize: initialPageSize = 15,
   pageSizeOptions = [10, 25, 50, 100],
+  hidePagination = false,
   className,
   stickyHeader = false,
   bulkBarVariant = 'light',
@@ -523,7 +526,7 @@ export function DataTable<T extends { id: string | number }>({
         </table>
       </div>
 
-      {sortedData.length > 0 && (
+      {!hidePagination && sortedData.length > 0 && (
         <div className="flex flex-col items-center justify-between gap-3 border-t border-slate-200 px-3 py-2.5 sm:flex-row">
           <div className="flex items-center gap-2 text-sm text-slate-500">
             <span>Show</span>
