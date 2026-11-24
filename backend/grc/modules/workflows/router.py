@@ -329,6 +329,34 @@ async def webhook(tenant_slug: str, workflow_id: int, request: Request):
         db.close()
 
 
+# ── template library ───────────────────────────────────────────────────────
+
+@router.get("/templates")
+def list_templates(_: bool = Depends(can_view)):
+    from .templates import TEMPLATES
+    return [{k: t[k] for k in ("key", "name", "module", "description", "trigger_type", "trigger_event",
+                               "schedule_cron", "setup")} | {"steps": len(t["graph"]["nodes"]) - 1}
+            for t in TEMPLATES]
+
+
+@router.post("/templates/{key}/use")
+def use_template(key: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                 _: bool = Depends(can_edit)):
+    """Create the caller's own (disabled) workflow from a template."""
+    import copy
+    from .templates import get as get_template
+    t = get_template(key)
+    if not t:
+        raise HTTPException(status_code=404, detail="Template not found")
+    wf = WfWorkflow(tenant_id=_tenant(user, db), name=t["name"], description=t["description"], enabled=False,
+                    trigger_type=t["trigger_type"], trigger_event=t["trigger_event"],
+                    trigger_filter=copy.deepcopy(t["trigger_filter"]), schedule_cron=t["schedule_cron"],
+                    graph=copy.deepcopy(t["graph"]), created_by_id=user.id, updated_by_id=user.id)
+    db.add(wf)
+    db.commit()
+    return _ser_wf(wf)
+
+
 # ── single workflow (keep these after the static paths above) ──────────────
 
 @router.get("/{wf_id}")

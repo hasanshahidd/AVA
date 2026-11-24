@@ -112,18 +112,32 @@ def process_schedules(db: Session) -> int:
     return n
 
 
+PERIODIC_EVENTS = ["vulnerability.sla_breached", "vulnerability.sla_warning", "agent.offline", "asset.stale"]
+
+
 def periodic_checks(db: Session, tenant_id: int) -> int:
     """Vulnerability due-date events, only when some enabled workflow listens for them."""
     from grc.models import Vulnerability
 
     wanted = {r.trigger_event for r in db.query(WfWorkflow.trigger_event).filter(
         WfWorkflow.enabled.is_(True), WfWorkflow.trigger_type == "event",
-        WfWorkflow.trigger_event.in_(["vulnerability.sla_breached", "vulnerability.sla_warning"]))}
+        WfWorkflow.trigger_event.in_(PERIODIC_EVENTS))}
     if not wanted:
         return 0
-    from .hooks import _vuln_payload
+    from .hooks import _agent_payload, _asset_payload, _vuln_payload
     now = datetime.utcnow()
     n = 0
+    if "agent.offline" in wanted:
+        from grc.models import ComplianceAgent
+        for a in db.query(ComplianceAgent).filter(ComplianceAgent.status == "active",
+                                                  ComplianceAgent.last_heartbeat_at.isnot(None),
+                                                  ComplianceAgent.last_heartbeat_at < now - timedelta(minutes=10)).limit(500):
+            n += emit(db, tenant_id, "agent.offline", _agent_payload(a), f"{a.id}:{a.last_heartbeat_at.isoformat()}")
+    if "asset.stale" in wanted:
+        from grc.models import ITAsset
+        for a in db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.last_seen_at.isnot(None),
+                                          ITAsset.last_seen_at < now - timedelta(days=30)).limit(500):
+            n += emit(db, tenant_id, "asset.stale", _asset_payload(a), f"{a.id}:{a.last_seen_at.date().isoformat()}")
     open_q = db.query(Vulnerability).filter(Vulnerability.tenant_id == tenant_id,
                                             Vulnerability.status.in_(["open", "in_progress"]),
                                             Vulnerability.due_date.isnot(None))

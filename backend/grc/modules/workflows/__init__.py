@@ -5,6 +5,7 @@ Importing this package registers the wf_* tables and installs the model event ho
 from .hooks import emit, install_hooks
 from .router import router as workflows_router
 from .runtime import start_runtime, stop_runtime
+from . import templates_library  # noqa: F401  registers the template library
 
 install_hooks()
 

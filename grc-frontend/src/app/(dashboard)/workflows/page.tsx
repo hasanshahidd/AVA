@@ -8,18 +8,20 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, History, Inbox, Loader2, Play, Plus, Trash2, Workflow as WorkflowIcon, XCircle, Zap, type LucideIcon } from 'lucide-react';
+import { CheckCircle2, History, Inbox, Loader2, Play, Plus, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { useTabParam } from '@/lib/useTabParam';
 import { workflowsApi, wfError, type Catalog, type Workflow } from '@/lib/workflowsApi';
 import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from '../reports/shared';
 import RunDetail, { StatusChip } from './_components/RunDetail';
 import { RunsTable, triggerSummary } from './_components/RunsTable';
+import TemplatesTab from './_components/TemplatesTab';
 
-const TAB_IDS = ['workflows', 'runs', 'approvals'] as const;
+const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals'] as const;
 type TabId = (typeof TAB_IDS)[number];
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'workflows', label: 'Workflows', icon: WorkflowIcon },
+  { id: 'templates', label: 'Templates', icon: LayoutTemplate },
   { id: 'runs', label: 'Runs', icon: History },
   { id: 'approvals', label: 'My approvals', icon: Inbox },
 ];
@@ -203,6 +205,7 @@ export default function WorkflowsPage() {
         })}
       </div>
       {tab === 'workflows' && <WorkflowsTab onOpenRun={setRunId} />}
+      {tab === 'templates' && <TemplatesTab />}
       {tab === 'runs' && (
         <PanelShell icon={History} title="Runs" description="Every workflow execution, newest first. Click a run for its step-by-step trace.">
           <RunsTable onOpenRun={setRunId} />

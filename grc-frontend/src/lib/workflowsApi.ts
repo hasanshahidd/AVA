@@ -64,7 +64,14 @@ export interface Approval {
 }
 export interface RunDetail extends Run { payload: Record<string, unknown>; vars: Record<string, unknown>; graph: WfGraph; steps: Step[]; approvals: Approval[] }
 
+export interface Template {
+  key: string; name: string; module: string; description: string; trigger_type: TriggerType;
+  trigger_event: string | null; schedule_cron: string | null; setup: string[]; steps: number;
+}
+
 export const workflowsApi = {
+  templates: () => apiClient.get<Template[]>('/workflows/templates').then((r) => r.data),
+  useTemplate: (key: string) => apiClient.post<Workflow>(`/workflows/templates/${encodeURIComponent(key)}/use`).then((r) => r.data),
   catalog: () => apiClient.get<Catalog>('/workflows/catalog').then((r) => r.data),
   users: () => apiClient.get<WfUser[]>('/workflows/users').then((r) => r.data),
   list: () => apiClient.get<Workflow[]>('/workflows').then((r) => r.data),

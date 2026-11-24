@@ -180,6 +180,24 @@ def validate(wf_fields: dict) -> List[str]:
                 errs.append(f"'{name}': approval needs a title")
         elif t == "for_each" and not c.get("items"):
             errs.append(f"'{name}': set the list to loop over")
+
+    # Steps that need a human go-ahead: they must be unreachable from the trigger
+    # without passing an Approval's "approved" output.
+    gated = {n.get("id") for n in nodes if n.get("type") == "action"
+             and (A.ACTIONS.get((n.get("config") or {}).get("action")) or {}).get("needs_approval")}
+    if gated and roots:
+        seen, stack = set(), [roots[0].get("id")]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for e in g.get("edges") or []:
+                if e.get("source") == cur and not (
+                        (by_id.get(cur) or {}).get("type") == "approval" and e.get("label") == "approved"):
+                    stack.append(e.get("target"))
+        for nid in gated & seen:
+            errs.append(f"'{by_id[nid].get('label') or nid}': must come after an Approval step's 'approved' output")
     return errs
 
 
