@@ -491,6 +491,18 @@ def _itsm_target(db: Session, ticket):
     return rows[0]
 
 
+# A change's SLA clock only runs once implementation starts: draft / CAB /
+# approved / scheduled changes are paused (not overdue) until `start`.
+CHANGE_PRE_IMPLEMENTATION = frozenset({"draft", "pending_approval", "approved", "scheduled"})
+
+
+def _approval_paused(ticket) -> bool:
+    state = ticket.approval_state or ""
+    if state == "pending_approval":
+        return True
+    return (ticket.process or "") == "change" and state in CHANGE_PRE_IMPLEMENTATION
+
+
 def _itsm_agreement_status(ticket, now: datetime) -> None:
     if ticket.status_category == RESOLVED:
         ticket.agreement_status = (
@@ -498,7 +510,7 @@ def _itsm_agreement_status(ticket, now: datetime) -> None:
                          and ticket.resolution_date > ticket.resolution_by)
             else "Fulfilled")
         return
-    if ticket.status_category == PAUSED or (ticket.approval_state or "") == "pending_approval":
+    if ticket.status_category == PAUSED or _approval_paused(ticket):
         ticket.agreement_status = "Paused"
         return
     breached = ((ticket.response_by and not ticket.first_responded_on and now > ticket.response_by)
@@ -522,7 +534,7 @@ def _apply_itsm_target(ticket, tgt, now: datetime,
     # by on_hold_since being set while no longer paused — robust whether the pause
     # came from a status change or an approval, and independent of prev category.
     cat = ticket.status_category
-    paused = (cat == PAUSED) or ((ticket.approval_state or "") == "pending_approval")
+    paused = (cat == PAUSED) or _approval_paused(ticket)
     if paused and ticket.on_hold_since is None:
         ticket.on_hold_since = now
     held = float(ticket.total_hold_time or 0)
@@ -533,7 +545,9 @@ def _apply_itsm_target(ticket, tgt, now: datetime,
 
     resp = int(tgt.response_minutes or 0)
     reso = int(tgt.resolution_minutes or 0)
-    ticket.response_by = (anchor + timedelta(minutes=resp)) if resp else None
+    # a change's response clock also waits for implementation (held covers it)
+    resp_held = held if (ticket.process or "") == "change" else 0.0
+    ticket.response_by = (anchor + timedelta(minutes=resp, seconds=resp_held)) if resp else None
     ticket.resolution_by = (anchor + timedelta(minutes=reso) + timedelta(seconds=held)) if reso else None
     _itsm_agreement_status(ticket, now)
 

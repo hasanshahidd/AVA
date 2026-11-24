@@ -155,8 +155,15 @@ export function useHd<T = any>(path: string) {
 
 export const Loading = ({ what }: { what: string }) => <div className="py-20 text-center text-slate-400">Loading {what}…</div>;
 
+/** A change's SLA clock starts at implementation, so before `start` it is not due
+ *  (mirrors backend sla.CHANGE_PRE_IMPLEMENTATION). */
+const CHANGE_PRE_IMPL = ["draft", "pending_approval", "approved", "scheduled"];
+export const changeSlaWaiting = (t: any) =>
+  t?.process === "change" && CHANGE_PRE_IMPL.includes(t?.approval_state || "draft");
+
 /** SLA indicator: countdown to a due date, red when breached. */
-export function slaState(due?: string | null, done?: boolean): { label: string; cls: string } {
+export function slaState(due?: string | null, done?: boolean, waiting?: boolean): { label: string; cls: string } {
+  if (waiting && !done) return { label: "Not started", cls: "text-slate-400" };
   if (!due) return { label: "—", cls: "text-slate-300" };
   const t = utcDate(due).getTime();
   if (isNaN(t)) return { label: "—", cls: "text-slate-300" };
@@ -168,8 +175,8 @@ export function slaState(due?: string | null, done?: boolean): { label: string; 
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done }: { due?: string | null; done?: boolean }) {
-  const s = slaState(due, done);
+export function SlaBadge({ due, done, waiting }: { due?: string | null; done?: boolean; waiting?: boolean }) {
+  const s = slaState(due, done, waiting);
   return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
 }
 

@@ -16,7 +16,7 @@ import {
 } from "recharts";
 import { CARD_SHADOW, Card, Eyebrow, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
-import { Avatar } from "./_ui";
+import { Avatar, changeSlaWaiting } from "./_ui";
 
 /* ---------- tokens shared with the breakdowns ---------- */
 export const ACCENT = T.base;
@@ -152,6 +152,7 @@ export function slaBuckets(tickets: any[], now = Date.now()) {
   const soon = now + 24 * 3600 * 1000;
   let breached = 0, atRisk = 0, fulfilled = 0, onTrack = 0;
   for (const t of tickets) {
+    if (changeSlaWaiting(t)) { onTrack++; continue; } // clock not started yet
     if (t.agreement_status === "Failed") { breached++; continue; }
     if (t.agreement_status === "Fulfilled") { fulfilled++; continue; }
     if (!isOpenStatus(t.status)) continue; // resolved w/o verdict → ignore
@@ -455,7 +456,7 @@ export function BreachTrend({ series, periodLabel, href }: { series: ViolationSe
 export function atRiskTickets(tickets: any[], now = Date.now()): any[] {
   const soon = now + 24 * 3600 * 1000;
   return tickets.filter((t) => {
-    if (!isOpenS(t.status)) return false;
+    if (!isOpenS(t.status) || changeSlaWaiting(t)) return false;
     if (t.agreement_status === "Failed") return true;
     return [t.response_by, t.resolution_by].some((d) => {
       const ms = d ? new Date(d).getTime() : NaN;

@@ -6,7 +6,7 @@ import os
 
 os.environ.setdefault("SESSION_SECRET", "test-change")  # change.py imports auth_router
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -16,7 +16,7 @@ from grc.models import (
     HDTicket, HDApproval, HDApprovalVote, HDChangeType, HDChangeRiskMatrix,
     HDSLATarget, HDServiceLevelAgreement, HDTicketPriority, HDTicketCI, AuditLog, GRCUser,
 )
-from grc.modules.helpdesk_native import change as change_mod
+from grc.modules.helpdesk_native import change as change_mod, sla
 
 TENANT = 1
 
@@ -85,8 +85,24 @@ def test_cab_quorum_approves_and_resumes_sla(db):
     res = change_mod.vote(db, TENANT, t.id, "te@x.com", "approve", role="ROLE-TECH")
     db.refresh(t)
     assert res["approval_state"] == "approved" and t.approval_state == "approved"
-    # SLA resumed: no longer paused, hold time banked
+    # approved is not implementation: the SLA clock still waits for `start`
+    assert t.agreement_status == "Paused" and t.on_hold_since is not None
+
+
+def test_change_sla_paused_until_implementation_starts(db):
+    t = _mk_change(db, "normal", with_sla=True)
+    tgt = db.query(HDSLATarget).one()
+    created = t.created_at
+    for i, state in enumerate(("draft", "pending_approval", "approved", "scheduled")):
+        t.approval_state = state
+        sla._apply_itsm_target(t, tgt, created + timedelta(days=i))
+        assert t.agreement_status == "Paused"          # never "Overdue" before start
+    start = created + timedelta(days=5)
+    t.approval_state = "in_progress"
+    sla._apply_itsm_target(t, tgt, start)
     assert t.on_hold_since is None
+    assert t.response_by > start and t.resolution_by > start   # clock runs from start
+    assert t.agreement_status != "Failed"
 
 
 def test_raiser_cannot_vote(db):
