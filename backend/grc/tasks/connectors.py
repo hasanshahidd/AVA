@@ -74,7 +74,7 @@ def sync_all_active(self) -> dict:
                     .filter(
                         IntegrationConnection.is_active.is_(True),
                         # the native help desk anchor is in-process, not a pollable provider
-                        IntegrationConnection.integration_type != "native_helpdesk",
+                        IntegrationConnection.integration_type.is_distinct_from("native_helpdesk"),  # keeps NULL types
                         IntegrationConnection.category.in_([
                             "ticketing", "siem", "pentest", "collab", "transcribe",
                         ]),
