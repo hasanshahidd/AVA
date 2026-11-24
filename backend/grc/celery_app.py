@@ -81,6 +81,10 @@ celery_app = Celery(
         # Pen-test scan-job zombie reconciler — beat-driven server-side sweep so a
         # runaway/hung scan is bounded even when nobody opens the Scan sessions page.
         "grc.tasks.pentest_reconcile",
+        # Scheduled report e-mails — beat-driven fan-out of due schedules.
+        "grc.modules.report_scheduler.tasks",
+        # Help Desk SLA-breach auto-escalation (L1 -> L2 -> L3), beat-driven.
+        "grc.tasks.helpdesk_escalation",
     ],
 )
 
@@ -164,6 +168,8 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_cmdb.*": {"queue": "parsing"},
         # Pen-test scan-job zombie reconciler. Light per-tenant DB sweep; shares `parsing`.
         "grc.tasks.pentest_reconcile.*": {"queue": "parsing"},
+        "grc.modules.report_scheduler.tasks.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -241,6 +247,20 @@ celery_app.conf.update(
         # to open the Scan sessions page. Pure DB flip, per tenant, non-fatal.
         "pentest-zombie-scan-sweep": {
             "task": "grc.tasks.pentest_reconcile.reconcile_zombie_scans_sweep",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing"},
+        },
+        # Scheduled reports. Every 5 minutes; claim_due() advances next_run with a
+        # compare-and-set UPDATE, so a due schedule is sent exactly once per slot.
+        "scheduled-reports-fan-out": {
+            "task": "grc.modules.report_scheduler.tasks.scheduled_reports_fan_out",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing"},
+        },
+        # Help Desk SLA-breach auto-escalation. Every 5 minutes; one escalation per
+        # level per ticket (see helpdesk_native/escalation.py).
+        "helpdesk-sla-escalation-sweep": {
+            "task": "grc.tasks.helpdesk_escalation.sla_escalation_sweep",
             "schedule": 5 * 60,
             "options": {"queue": "parsing"},
         },
