@@ -139,14 +139,27 @@ def vulnerability_samples(db: Session, tenant_ids: List[int]) -> List[dict]:
     from ..modules.vuln_management._adhoc_filter import exclude_adhoc
     rows = db.query(Vulnerability).filter(Vulnerability.tenant_id.in_(tenant_ids), exclude_adhoc(db)).all()
     open_rows = [v for v in rows if (v.status or "open") not in _VULN_RESOLVED]
-    out = [_s("vuln_open", len(open_rows))]
+    # DISTINCT findings, same fold as the vuln dashboard (get_dashboard): one per group with an open
+    # member, represented by its most severe open member — so the trend equals the register headline.
+    from ..modules.vuln_management.dedup_count import fold_distinct_vulns
+    from ..modules.pentest.service import _SEV_RANK_DISTINCT
+    open_ids = {v.id for v in open_rows}
+    by_id = {v.id: v for v in rows}
+    groups, _ = fold_distinct_vulns(db, rows)
+    reps = []
+    for g in groups.values():
+        members = [by_id[i] for i in g["ids"] if i in open_ids]
+        if members:
+            reps.append((min(members, key=lambda v: _SEV_RANK_DISTINCT.get((v.severity or "info").strip().lower(), 5)),
+                         members))
+    out = [_s("vuln_open", len(reps))]
     for sev in ("critical", "high", "medium", "low"):
-        out.append(_s("vuln_open", sum(1 for v in open_rows if (v.severity or "").lower() == sev),
+        out.append(_s("vuln_open", sum(1 for r, _ in reps if (r.severity or "").lower() == sev),
                       "severity", sev))
-    out.append(_s("vuln_kev_open", sum(1 for v in open_rows if bool(getattr(v, "kev_flag", False)))))
+    out.append(_s("vuln_kev_open", sum(1 for _, ms in reps if any(getattr(v, "kev_flag", False) for v in ms))))
     now = datetime.utcnow()
-    out.append(_s("vuln_overdue", sum(1 for v in open_rows
-                                       if v.due_date is not None and v.due_date < now)))
+    out.append(_s("vuln_overdue", sum(1 for _, ms in reps
+                                       if any(v.due_date is not None and v.due_date < now for v in ms))))
     resolved = [v for v in rows if v.resolved_at is not None and v.discovered_at is not None]
     if resolved:
         mttr = sum((v.resolved_at - v.discovered_at).days for v in resolved) / len(resolved)
