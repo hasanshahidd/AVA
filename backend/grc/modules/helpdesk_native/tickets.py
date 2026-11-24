@@ -483,6 +483,25 @@ def _apply_status_change(db: Session, tid: int, ticket: HDTicket, new_status: HD
 
 
 # ─── reads ───────────────────────────────────────────────────────────────────
+def agent_emails(db: Session, tid: int) -> set:
+    return {(u or "").strip().lower() for (u,) in
+            db.query(HDAgent.user).filter(HDAgent.tenant_id == tid).all()}
+
+
+def ticket_channel(t, from_finding: bool, agents: set) -> str:
+    """Intake channel: Security finding / Email / Portal / Agent. No schema change:
+    derived from the finding link, the email/portal intake flags, and the raiser."""
+    if from_finding:
+        return "Security finding"
+    if t.email_account:
+        return "Email"
+    if t.via_customer_portal:
+        return "Portal"
+    raiser = (t.raised_by or "").strip().lower()
+    # a non-agent raiser is a requester self-serving (rows from before the portal flag)
+    return "Portal" if raiser and raiser not in agents else "Agent"
+
+
 def _origin_fields(db: Session, tid: int, rows: list) -> dict:
     """Per-ticket {str(id): {department, source, source_kind, source_finding_id}} so
     the list + detail can show WHERE a ticket came from (Hasan's ask). Batched +
@@ -500,6 +519,7 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
         origins = itsm_service.native_ticket_origins(db, tid, [str(t.id) for t in rows])
     except Exception:  # noqa: BLE001 — origin labelling must never break the list
         logger.warning("helpdesk: ticket origin lookup failed (non-fatal)", exc_info=True)
+    agents = agent_emails(db, tid)
     out: dict = {}
     for t in rows:
         dept = dept_names.get(t.department_id)
@@ -509,12 +529,9 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
         elif t.origin_ticket_id and t.origin_process:
             src = f"{(t.origin_process or '').replace('_', ' ').title()} #{t.origin_ticket_id}"
             kind, fid = "linked", None
-        elif dept:
-            src, kind, fid = dept, "department", None
-        elif t.raised_by:
-            src, kind, fid = "Portal", "portal", None
-        else:
-            src, kind, fid = None, None, None
+        else:  # department stays in its own field; Source is the intake channel
+            src, fid = ticket_channel(t, False, agents), None
+            kind = src.lower()
         out[str(t.id)] = {"department": dept, "source": src,
                           "source_kind": kind, "source_finding_id": fid}
     return out

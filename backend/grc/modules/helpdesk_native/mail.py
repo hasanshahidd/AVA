@@ -416,7 +416,7 @@ def _ticket_id_from_subject(subject: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def _ingest_message(db: Session, tid: int, raw: bytes) -> Optional[str]:
+def _ingest_message(db: Session, tid: int, raw: bytes, account: Optional[str] = None) -> Optional[str]:
     """Turn one raw RFC822 message into a ticket or a reply (Frappe InboundMail →
     append_to HD Ticket). Returns the ticket name, or None if skipped."""
     msg = _email.message_from_bytes(raw)
@@ -442,6 +442,10 @@ def _ingest_message(db: Session, tid: int, raw: bytes) -> Optional[str]:
     # no match → a brand-new ticket (its acknowledgement hook fires on create)
     res = tickets.create_ticket(db, tid, {"subject": subject, "description": body},
                                 raised_by=sender)
+    t = tickets._get_ticket(db, tid, res["name"]) if res.get("name") else None
+    if t is not None:  # intake channel = Email (dashboard "By channel", list Source)
+        t.email_account = account or "inbound"
+        db.commit()
     return res.get("name")
 
 
@@ -480,7 +484,7 @@ def poll(db: Session, tid: int) -> dict:
                         continue
                     raw = msg_data[0][1]
                     try:
-                        if _ingest_message(db, tid, raw):
+                        if _ingest_message(db, tid, raw, acc.imap_user):
                             created += 1
                     except Exception as e:  # noqa: BLE001 — skip one bad mail, keep going
                         db.rollback()
