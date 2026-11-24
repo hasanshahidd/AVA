@@ -92,6 +92,17 @@ def get_dashboard(
     # inventory asset (computed here from the groups, replacing the old raw-link SQL).
     internet_exposed_count = sum(
         1 for g in _groups.values() if any(i in _exposed_ids for i in g["ids"]))
+    # Open-only severity mix (the "Severity composition" widget): one bucket per distinct finding with
+    # an open member, keyed by its most severe OPEN member, so the buckets sum to the open headline.
+    from grc.modules.pentest.service import _SEV_RANK_DISTINCT
+    _by_id = {v.id: v for v in vulns}
+    open_by_severity: Dict[str, int] = {}
+    for g in _groups.values():
+        _open = [_by_id[i] for i in g["ids"] if (_by_id[i].status or "") not in RESOLVED_STATUSES]
+        if _open:
+            _r = min(_open, key=lambda v: _SEV_RANK_DISTINCT.get((v.severity or "info").strip().lower(), 5))
+            _k = _r.severity or "unknown"
+            open_by_severity[_k] = open_by_severity.get(_k, 0) + 1
     vulns = [g["rep"] for g in _groups.values()]
     vuln_ids = [v.id for v in vulns]
 
@@ -294,6 +305,7 @@ def get_dashboard(
         # The ONE deduped-open metric, identical to the IT Asset + AI Pentest surfaces, so the
         # register Overview "Open" tile reconciles instead of counting the raw list.
         open_vulnerabilities=distinct_vuln_count(db, user_tenants, open_only=True, inventory_only=True),
+        open_by_severity=open_by_severity,
     )
 
 
