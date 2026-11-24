@@ -931,7 +931,7 @@ function RoleModal({ role, onClose, onSaved }: { role: any; onClose: () => void;
       </>}>
       <FormError msg={err} />
       <div className="space-y-3">
-        <Field label="RBAC preset" hint="The AVA permission preset members of this role receive. Leave blank to clear the mapping.">
+        <Field label="RBAC preset" hint="The CAIVA permission preset members of this role receive. Leave blank to clear the mapping.">
           <Input value={preset} onChange={(e) => setPreset(e.target.value)} placeholder="e.g. helpdesk_agent" />
         </Field>
         <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
@@ -945,7 +945,7 @@ function RolesTab() {
   const [edit, setEdit] = useState<any | null>(null);
   const roles: any[] = toList(hd.data, "roles");
   return (
-    <Section title="Roles" description="Maps each Help Desk role to an AVA RBAC preset."
+    <Section title="Roles" description="Maps each Help Desk role to an CAIVA RBAC preset."
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       <Gate hd={hd} what="roles">
         {roles.length === 0 ? <Empty icon={KeyRound} title="No roles" hint="Roles appear once the ITSM workbook has been imported." /> : (
@@ -981,19 +981,19 @@ function SupportGroupsTab() {
   const groups: any[] = toList(hd.data, "support_groups");
   const teams: any[] = toList(tm.data, "teams");
   return (
-    <Section title="Support groups" description="Maps each Help Desk support group to an AVA Administration team. Changes save immediately."
+    <Section title="Support groups" description="Maps each Help Desk support group to an CAIVA Administration team. Changes save immediately."
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="support groups">
         {groups.length === 0 ? <Empty icon={Users} title="No support groups" hint="Support groups appear once the ITSM workbook has been imported." /> : (
-          <Table head={["Code", "Name", "AVA team"]}>
+          <Table head={["Code", "Name", "CAIVA team"]}>
             {groups.map((g) => (
               <tr key={g.id} className="hover:bg-slate-50/60">
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{g.code}</td>
                 <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{g.name || <Muted>—</Muted>}</td>
                 <td className="w-72 px-4 py-2">
                   <Select value={g.team_id != null ? String(g.team_id) : ""} disabled={busy === `g${g.id}`}
-                    aria-label={`AVA team for ${g.name || g.code}`}
+                    aria-label={`CAIVA team for ${g.name || g.code}`}
                     onChange={(e) => act(`g${g.id}`, () => call("patch", `${G}/support-groups/${g.id}`, { team_id: e.target.value ? Number(e.target.value) : null }))}>
                     <option value="">— unmapped —</option>
                     {teams.map((t) => <option key={t.id} value={String(t.id)}>{t.team_name || t.name}{t.disabled ? " (inactive)" : ""}</option>)}
@@ -1032,7 +1032,7 @@ export default function GovernancePage() {
   const Active = active.Comp;
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={ShieldCheck} title="Governance & Org Mapping" subtitle="ITSM rules, lifecycle and the mapping of Help Desk roles, groups and departments to AVA" />
+      <PageHeader icon={ShieldCheck} title="Governance & Org Mapping" subtitle="ITSM rules, lifecycle and the mapping of Help Desk roles, groups and departments to CAIVA" />
       <div role="tablist" aria-label="Governance sections" className="flex items-end gap-1 overflow-x-auto border-b border-slate-200">
         {TABS.map((t, idx) => {
           const Icon = t.icon;
