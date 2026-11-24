@@ -179,7 +179,7 @@ PERMISSION_MATRIX = [
         # gate:approve / view are declared here for finer-grained role design and
         # appear in the Admin > Roles matrix.
         "module": "pentest",
-        "display_name": "AI Pentest (AVA)",
+        "display_name": "AI Pentest",
         "submodules": [
             {"name": "scan", "display_name": "Run Scans", "actions": ["execute"]},
             {"name": "exploit", "display_name": "Run Exploits", "actions": ["execute"]},
