@@ -9,14 +9,14 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { GitPullRequest, Inbox, Search, ShieldAlert } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, timeAgo, useHd, utcDate } from "../_ui";
 import { Btn } from "../_admin";
 import { ApprovalBadge, ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
 
 const fmt = (v?: string | null) => {
   if (!v) return null;
-  const d = new Date(v);
+  const d = utcDate(v);
   return Number.isNaN(d.getTime()) ? null : d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 function PlannedWindow({ start, end }: { start?: string | null; end?: string | null }) {
@@ -32,7 +32,7 @@ export default function HelpDeskChanges() {
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
+    const needle = q.trim().toLowerCase().replace(/^#/, "");
     if (!needle) return tickets;
     return tickets.filter(
       (t) => String(t.subject || "").toLowerCase().includes(needle) || String(t.name || "").includes(needle),
@@ -85,7 +85,7 @@ export default function HelpDeskChanges() {
               <td className="px-4 py-2.5 text-[12.5px] capitalize text-[#475569]">{t.change_type || "—"}</td>
               <td className="px-4 py-2.5"><PlannedWindow start={t.planned_start} end={t.planned_end} /></td>
               <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
-              <td className="px-4 py-2.5"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} waiting={changeSlaWaiting(t)} /></td>
+              <td className="px-4 py-2.5"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} waiting={changeSlaWaiting(t)} /></td>
               <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
               <td className="px-4 py-2.5 text-right"><ChangeActions change={t} onChanged={reload} /></td>
             </tr>

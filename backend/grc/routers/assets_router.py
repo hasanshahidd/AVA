@@ -392,6 +392,36 @@ def _fleet_lane(asset):
         return None
 
 
+def _fold_open_counts(pairs, type_by_asset: dict) -> dict:
+    """{asset_id: DISTINCT open findings} from (asset_id, finding-row) pairs — the same
+    _fold_distinct per asset the detail page's vuln_count_distinct uses. Pure."""
+    from grc.modules.pentest.service import _fold_distinct
+    rows_by_asset: dict = {}
+    for aid, row in pairs:
+        rows_by_asset.setdefault(aid, []).append(row)
+    return {aid: len(_fold_distinct(rows, type_by_asset.get(aid))) for aid, rows in rows_by_asset.items()}
+
+
+def _open_findings_by_asset(db: Session, assets: list, user_tenants: list) -> dict:
+    """One query over every listed asset's links → per-asset distinct open count (no N+1)."""
+    from sqlalchemy import or_
+    from grc.models import Vulnerability, VulnerabilityAssetLink
+    from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    if not assets:
+        return {}
+    q = (db.query(VulnerabilityAssetLink.asset_id, Vulnerability.id, Vulnerability.cve_id,
+                  Vulnerability.title, Vulnerability.severity, Vulnerability.affected_url,
+                  Vulnerability.affected_component)
+         .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
+         .filter(VulnerabilityAssetLink.asset_id.in_([a.id for a in assets]),
+                 Vulnerability.tenant_id.in_(user_tenants),
+                 or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES))))
+    pairs = [(aid, {"id": vid, "cve_id": cve, "title": title, "severity": sev,
+                    "affected_url": url, "affected_component": comp})
+             for aid, vid, cve, title, sev, url, comp in q.all()]
+    return _fold_open_counts(pairs, {a.id: a.asset_type for a in assets})
+
+
 @router.get("", response_model=List[ITAssetResponse])
 def list_assets(
     tenant_id: Optional[int] = None,
@@ -477,6 +507,12 @@ def list_assets(
         a.scan_depth, a.open_ports, a.device_type = _surface_fields(a)
         a.scan_mode = _scan_mode(a)
         a.fleet_lane = _fleet_lane(a)
+    try:
+        counts = _open_findings_by_asset(db, assets, user_tenants)
+        for a in assets:
+            a.open_findings = counts.get(a.id, 0)
+    except Exception as e:  # noqa: BLE001 — a count failure must never break the register
+        logger.warning("asset open_findings not computed: %s", e)
     try:   # assets with no AI lane yet get one in the background (next load shows it); never blocks the list
         from grc.modules.pentest.service import ai_label_unclassified
         ai_label_unclassified(db, assets)

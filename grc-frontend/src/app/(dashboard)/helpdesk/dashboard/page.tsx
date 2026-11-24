@@ -221,7 +221,7 @@ export default function HelpDeskDashboard() {
                         <span className="font-mono text-[11px] text-[#94A3B8]">#{t.name}</span>
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F172A]">{t.subject || "(no subject)"}</span>
                         <Chip value={t.priority} map={PRIORITY_CHIP} />
-                        <span className="hidden w-24 text-right sm:block"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} /></span>
+                        <span className="hidden w-24 text-right sm:block"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} /></span>
                       </Link>
                     </li>
                   ))}

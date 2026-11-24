@@ -248,7 +248,7 @@ export default function InventoryRedesign(p: Props) {
       : true);
   const rows = useMemo(() => {
     const r = assets.filter((a) =>
-      (!q || (a.name || '').toLowerCase().includes(q.toLowerCase())) &&
+      (!q || [a.name, a.ip_address, a.host_name].some((s) => (s || '').toLowerCase().includes(q.toLowerCase()))) &&
       (!fType || laneOf(a) === fType) &&
       (!fCrit || critOf(a) === fCrit) &&
       (!fStatus || (a.status || '').toLowerCase() === fStatus) &&

@@ -297,7 +297,7 @@ export default function CtemScopesRedesign() {
     enabled: sPeekId != null,
     staleTime: 30_000,
     queryFn: async () => (await vulnManagementApi.vulnerabilities.getAll({
-      ctem_scope_id: sPeekId as number, limit: 500, template_type: '_general',
+      ctem_scope_id: sPeekId as number, limit: 10000, template_type: '_general',
     } as any)).data as any[],
   });
   const { data: scopeFixed } = useQuery({

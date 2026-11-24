@@ -524,8 +524,8 @@ export default function TicketDetail() {
               <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
             )}
           </div>
-          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span><SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} waiting={changeSlaWaiting(t)} /></PropRow>
-          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} waiting={changeSlaWaiting(t)} /></PropRow>
+          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span><SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} /></PropRow>
+          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} /></PropRow>
           {t.feedback_rating ? <PropRow label="CSAT">{"★".repeat(Math.round((t.feedback_rating || 0) * 5))} <span className="ml-1 text-xs text-slate-400">{Math.round((t.feedback_rating || 0) * 5)}/5</span></PropRow> : null}
           <PropRow label="Created">{fmt(t.created || t.creation)}</PropRow>
           {(t.cve_id || t.finding_id) && (

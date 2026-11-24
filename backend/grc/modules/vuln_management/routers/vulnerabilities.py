@@ -4,7 +4,7 @@ import csv
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import func
 
 from ....models import (
@@ -319,15 +319,17 @@ def list_vulnerabilities(
         logging.getLogger(__name__).exception("composite priority backfill failed")
         db.rollback()
 
+    # Collections via selectinload (one IN query each) — joinedload of three sibling
+    # collections multiplies rows per finding, which hurts now the register loads in full.
     query = db.query(Vulnerability).options(
         joinedload(Vulnerability.assignee),
         joinedload(Vulnerability.verifier),
-        joinedload(Vulnerability.asset_links).joinedload(VulnerabilityAssetLink.asset),
-        joinedload(Vulnerability.department_assignments).joinedload(GRCVulnerabilityDepartmentAssignment.department),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.framework_control),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.normalized_control),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.internal_control),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.parsed_framework_control),
+        selectinload(Vulnerability.asset_links).joinedload(VulnerabilityAssetLink.asset),
+        selectinload(Vulnerability.department_assignments).joinedload(GRCVulnerabilityDepartmentAssignment.department),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.framework_control),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.normalized_control),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.internal_control),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.parsed_framework_control),
     ).filter(Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db))
 
     if tenant_id:
@@ -757,30 +759,11 @@ def get_vulnerability(
     if not vuln:
         raise HTTPException(status_code=404, detail="Vulnerability not found")
 
-    # SELF-HEAL: a CVE finding whose run was never (re-)classified has CVSS/EPSS/KEV/CWE still NULL
-    # (enrich only ran inside classify_run). Run the SAME enrichment once on first open so the Analysis
-    # "Before" CVSS vector, score and CWE populate here — every existing un-enriched finding heals when
-    # viewed, no script. Gated on nvd_last_synced_at IS NULL (never re-fetched after) and best-effort
-    # (never 500s the page); the response below is built from the now-enriched row.
-    try:
-        from grc.modules.vuln_management.enrichment import ensure_cve_enriched
-        ensure_cve_enriched(db, vuln)
-    except Exception:
-        db.rollback()
-
-    # Keep the stored contextual score honest on every view: recompute it from the
-    # finding's current signals + linked asset (no external feeds) so the saved
-    # value can never drift stale from the evidence the page shows — the "stored
-    # score is stale (42 vs 37)" case. Best-effort: a scoring hiccup must never
-    # block viewing the finding.
-    try:
-        from grc.modules.vuln_management.enrichment.enrichment_service import recompute_composite_priority
-        _before = vuln.composite_priority
-        recompute_composite_priority(vuln, db)
-        if vuln.composite_priority != _before:
-            db.commit()
-    except Exception:
-        db.rollback()
+    # READ-ONLY: viewing a finding must not change it. The lazy NVD enrich and the
+    # composite_priority recompute that used to run here re-saved the score on every
+    # open, so priorities drifted depending on who clicked what. Enrichment/rescoring
+    # happens on the explicit POST /vulnerabilities/{id}/enrich, on ingest/sync, and
+    # via `python -m grc.modules.vuln_management.enrichment.sweep`.
 
     # Solution count for the Analysis "Patch" tile — so a finding with a synced
     # remediation (e.g. a Nessus solution) reads "Guidance available" instead of the

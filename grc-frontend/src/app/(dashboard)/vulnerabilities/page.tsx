@@ -101,6 +101,10 @@ interface SLAConfig {
   updated_at?: string;
 }
 
+// Row cap for the register list call — high enough to load the whole register
+// (incl. "show closed") so client-side filters/counts cover every finding.
+const REGISTER_LIMIT = 10000;
+
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 
 const SLA_SEVERITY_STYLES: Record<string, { bg: string; text: string }> = {
@@ -360,8 +364,12 @@ export default function VulnerabilitiesPage() {
       // Load the whole register (not the backend's default page of 100) so the triage-rail
       // counts, the click-filters and the table all cover every finding — otherwise the rail
       // tallies only the fetched page (e.g. "KEV 0" while 1 exists, "All findings 100" of 224).
-      const params: Record<string, unknown> = { limit: 500 };
-      if (ctemScopeId) { params.ctem_scope_id = ctemScopeId; params.limit = 500; }
+      // The column filters, search, host drill-down and "Fix these first" all run over
+      // this list, so it must be the WHOLE register — a 500 cap showed only the newest
+      // 500 of ~2.4k open rows (High 68 of 967, 0 KEV, hosts with "0 findings").
+      // shortcut: whole-register load, move filters server-side if it outgrows 10k rows.
+      const params: Record<string, unknown> = { limit: REGISTER_LIMIT };
+      if (ctemScopeId) params.ctem_scope_id = ctemScopeId;
       if (statusFilter !== 'all') params.status = statusFilter;
       if (severityFilter !== 'all') params.severity = severityFilter;
       // Only forward the closed-toggle when no explicit status filter is set;
@@ -381,20 +389,12 @@ export default function VulnerabilitiesPage() {
       if (exploitFilter === 'yes') params.has_exploit = true;
       if (exploitFilter === 'no') params.has_exploit = false;
       if (tacticsFilter === 'high') params.high_tactics = true;
-      // By-asset filter: scope to one asset's findings and widen the page so
-      // an asset with many findings (e.g. the desktop's 207) loads in full.
+      // By-asset filter: scope to one asset's findings.
       if (assetFilter !== 'all') {
         params.asset_id = Number(assetFilter);
-        params.limit = 500;
         params.include_closed = showClosed;
       }
-      if (serverSearch) {
-        params.search = serverSearch;
-        params.limit = 500;
-      } else if (exploitFilter !== 'all' || tacticsFilter !== 'all') {
-        // Exploit / tactics filters need the whole register, not the default page of 100.
-        params.limit = 500;
-      }
+      if (serverSearch) params.search = serverSearch;
       const response = await vulnManagementApi.vulnerabilities.getAll(
         params as {
           status?: string; severity?: string; include_closed?: boolean; template_type?: string;
@@ -657,14 +657,15 @@ export default function VulnerabilitiesPage() {
 
   const filteredVulnerabilities = useMemo(() => {
     if (!vulnerabilities) return [];
-    const filtered = vulnerabilities.filter((vuln) => {
-      const matchesSearch =
-        !searchTerm ||
-        vuln.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        vuln.cve_id?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        vuln.cwe_id?.toLowerCase().includes(searchTerm.toLowerCase());
-      return matchesSearch;
-    });
+    const q = searchTerm.trim().toLowerCase();
+    const filtered = vulnerabilities.filter((vuln) =>
+      !q ||
+      // The register shows the ID as "VULN-{id}", so "VULN-4643" and "4643" must both hit it.
+      `vuln-${vuln.id}`.includes(q) ||
+      vuln.title.toLowerCase().includes(q) ||
+      vuln.cve_id?.toLowerCase().includes(q) ||
+      vuln.cwe_id?.toLowerCase().includes(q) ||
+      vuln.description?.toLowerCase().includes(q));
 
     const SEVERITY_RANK: Record<string, number> = {
       critical: 5, high: 4, medium: 3, low: 2, info: 1,
@@ -1070,7 +1071,8 @@ export default function VulnerabilitiesPage() {
         <VulnsWorkspace
           vulns={vulnerabilities ?? []}
           filteredVulns={filteredVulnerabilities}
-          dashboard={dashboard}
+          // Scoped: the dashboard is tenant-wide, so derive the header from the scoped rows.
+          dashboard={ctemScopeId ? undefined : dashboard}
           scoped={!!ctemScopeId}
           domains={domainsResp?.domains ?? []}
           loading={isLoading}

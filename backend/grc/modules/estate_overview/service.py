@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from grc.modules.sbp_inventory import service as sbp
+from grc.modules.asset_discovery.services.external_probe import fresh_tls
 from grc.modules.sbp_inventory.vendor_feeds import db_label
 
 EXTERNAL = ("Web application", "API", "Remote / admin service", "Domain / subdomain", "Unidentified")
@@ -474,7 +475,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                 roots[_registrable(nm)] += 1
             else:
                 ext["nonfqdn_units"] += 1            # a bare IP / single-label external host = its own unit
-            ep = sbp._ep(a)
+            ep = fresh_tls(sbp._ep(a))
             h = hosting(ep) if ep else "Not yet probed"
             ext_host[h] += 1
             ext_ver[probe_status(a, ports.get(a.id, set()))] += 1

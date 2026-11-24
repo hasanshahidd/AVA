@@ -13,9 +13,9 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Send, MessageSquareText, Paperclip, Download, Server, Users, ShieldCheck } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd } from "../../../_ui";
+import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd, utcDate } from "../../../_ui";
 
-const fmt = (v?: string | null) => (v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleString() : "—");
+const fmt = (v?: string | null) => (v && !isNaN(utcDate(v).getTime()) ? utcDate(v).toLocaleString() : "—");
 const doneRe = /resolved|closed/i;
 
 const FRIENDLY_STATUS: Record<string, string> = {

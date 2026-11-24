@@ -445,9 +445,10 @@ export default function AssetDetailPage() {
         return [] as Array<{ id: number; control_id?: string; name: string; category?: string }>;
       }
     },
-    // Controls now render inside the merged "Risk & Controls" tab.
-    enabled: activeTab === 'risks',
-    retry: false,   // the 404 is expected until the control library ships; don't retry-spam
+    // /erm/internal-controls has no backend route in this build (404 on every load), so don't
+    // call it; the picker stays empty. Re-enable (activeTab === 'risks') once the ERM library ships.
+    enabled: false,
+    retry: false,
   });
 
   const { data: allEvidence, isLoading: evidenceLoading } = useQuery({

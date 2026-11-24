@@ -144,7 +144,9 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
     queryKey: ['pentest', 'exploit-intel', primaryAssetId, vulnId],
     queryFn: async () => (await apiClient.post(`/pentest/exploit-intel/${primaryAssetId}`,
       { finding: { id: vulnId, finding_id: vulnId, title: v?.title, cve_id: v?.cve_id, severity: v?.severity } })).data as any,
-    enabled: !!primaryAssetId && !!v,
+    // Only when the user opens the Exploit Test tab: it is a slow LLM call (16-27 s)
+    // and opening a finding must not fire AI work on its own.
+    enabled: tab === 'ex' && !!primaryAssetId && !!v,
     staleTime: 5 * 60 * 1000,   // backend caches per tenant/asset/finding — don't re-ask on every open
     retry: false,
   });
@@ -181,8 +183,13 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
   const status = (v.status || 'open').replace(/_/g, ' ');
   const score = computeScore(v, riskAsset);
   // The one canonical verdict (pentest exploit_status), shared by both tabs.
-  const verdictKey = verdictKeyOf(v);
-  const vTone = TONE[verdictKey];
+  // A "not-exploitable" stamp is a pre-enrichment classification, not a validation run.
+  // On a CISA-KEV finding it contradicts the header ("KEV · exploited"), so say what we know.
+  const kevUnvalidated = !!v.kev_flag && verdictKeyOf(v) === 'not-exploitable';
+  const verdictKey: ExploitVerdictKey = kevUnvalidated ? 'likely' : verdictKeyOf(v);
+  const vTone = kevUnvalidated
+    ? { ...TONE.likely, verb: 'Not validated — known exploited in the wild (CISA KEV)' }
+    : TONE[verdictKey];
 
   const TABS: [typeof tab, string, boolean?][] = [['an', 'Analysis'], ['rm', 'Remediation'], ['ex', 'Exploit Test', true], ['hi', 'History'], ['no', 'Notes'], ['xc', 'Exception']];
 
@@ -569,7 +576,8 @@ function ExploitTest({ intel, vTone, verdictKey, hasAsset, v, score }: any) {
   const cands: any[] = (Array.isArray(d?.candidates) ? d.candidates : []).filter((c: string) => c && c !== d?.tool);
   const noTool = d?.status === 'no-tool' || (d != null && d.tool == null);
   const notAssessed = verdictKey === 'not-assessed';
-  const clsLabel = classLabel(v?.exploit_class);
+  // "No known exploit" is stale on a KEV finding (stamped before KEV enrichment) — hide it.
+  const clsLabel = v?.kev_flag && v?.exploit_class === 'no-known-exploit' ? null : classLabel(v?.exploit_class);
   const proofCount = (v?.public_exploit_count ?? 0) + (v?.exploitdb_count ?? 0);
   const exploitRefs: any[] = Array.isArray(v?.public_exploit_refs) ? v.public_exploit_refs : [];
 
