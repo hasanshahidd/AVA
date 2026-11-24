@@ -19,7 +19,7 @@ export default function HelpDeskServiceRequests() {
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
+    const needle = q.trim().toLowerCase().replace(/^#/, "");
     if (!needle) return tickets;
     return tickets.filter(
       (t) =>
@@ -72,7 +72,7 @@ export default function HelpDeskServiceRequests() {
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.request_subcategory || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
-              <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} /></td>
+              <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} /></td>
               <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
             </tr>
           ))}

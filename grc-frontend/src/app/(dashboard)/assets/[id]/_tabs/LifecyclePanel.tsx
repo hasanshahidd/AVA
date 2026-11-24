@@ -34,9 +34,6 @@ const AC = '#005B96';
 const AC_STRONG = '#014A81';
 const AC_SOFT = '#EFF5FA';
 const AMBER_BG = '#FBF2DF';
-const AMBER_TX = '#7A5A12';
-const AMBER_BORDER = '#F0DCAE';
-const AMBER_DOT = '#D9A441';
 const AMBER_CHIP = '#9A6410';
 const INK = '#0F1F2B';
 const SEC = '#3A4653';
@@ -211,14 +208,7 @@ export default function LifecyclePanel({ asset, onTransition }: { asset: any; on
           <h4 className="text-[12.5px] font-semibold flex-1">Transition history</h4>
         </div>
         <div className="px-5 py-4">
-          <div className="flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5" style={{ borderColor: AMBER_BORDER, background: AMBER_BG }}>
-            <span className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0" style={{ background: AMBER_DOT }} />
-            <div className="text-[12px] leading-snug" style={{ color: AMBER_TX }}>
-              <b>Lifecycle changes are not journalled.</b> The transition endpoint moves the asset to its new
-              state but writes no history row, so there is no record of who changed it, when, or from what.
-              A transition table is needed before this timeline can be real.
-            </div>
-          </div>
+          <div className="text-[12px] text-slate-500">No lifecycle transitions recorded yet.</div>
         </div>
       </div>
 

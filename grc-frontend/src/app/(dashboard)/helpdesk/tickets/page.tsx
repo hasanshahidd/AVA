@@ -44,7 +44,7 @@ export default function HelpDeskTickets() {
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
+    const needle = q.trim().toLowerCase().replace(/^#/, "");
     if (!needle) return tickets;
     return tickets.filter(
       (t) =>

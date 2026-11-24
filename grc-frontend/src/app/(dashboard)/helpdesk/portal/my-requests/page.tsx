@@ -57,7 +57,7 @@ export default function MyRequests() {
         <Table head={["#", "Issue", "Status", "Approval", "We'll respond by", "Raised"]}>
           {rows.map((t) => {
             const done = doneRe.test(t.status || "");
-            const sla = slaState(t.response_by, done);
+            const sla = slaState(t.response_by, done, false, t.agreement_status === "Failed");
             return (
               <tr key={t.name} className="hover:bg-[#F9FAFC]">
                 <td className="px-4 py-2 font-mono text-[11px] text-[#94A3B8]">

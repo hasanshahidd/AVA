@@ -981,6 +981,8 @@ def _easm_cve_counts(asset: ITAsset, ep: Dict[str, Any], db=None) -> Tuple[int, 
 
 def _compute_easm_risk(asset: ITAsset, ep: Dict[str, Any], db=None, sub_rollup: Optional[Dict[str, Any]] = None, tenant_id: Optional[int] = None) -> Dict[str, Any]:
     """Risk posture for an EXTERNAL asset. Health is an input, not the inverse."""
+    from grc.modules.asset_discovery.services.external_probe import fresh_tls
+    ep = fresh_tls(ep)
     health = ep.get("health") or {}
     hscore = health.get("score")
     cve_n, kev_n = _easm_cve_counts(asset, ep, db=db)

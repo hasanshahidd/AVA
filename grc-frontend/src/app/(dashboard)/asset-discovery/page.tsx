@@ -782,19 +782,21 @@ function InboxView() {
   const rows0 = inbox.data ?? [];
   const [q, setQ] = useState('');
   const [ftype, setFtype] = useState('all');
-  const unclaimed = rows0.filter((o: any) => o.resolution === 'unclaimed').length;
-  const review = rows0.filter((o: any) => o.resolution === 'review').length;
-  const other = Math.max(0, rows0.length - unclaimed - review);
   const excOf = (o: any) => {
     if (o.resolution === 'review') return { label: 'Ambiguous match', cls: 'pill-blue' };
     if ((o.resolution_note || '').toLowerCase().startsWith('login failed')) return { label: 'Connection failed', cls: 'pill-red' };
-    if (o.resolution === 'unclaimed') return { label: 'Needs login', cls: 'pill-amber' };
+    if (o.resolution === 'unclaimed' || o.resolution === 'pending') return { label: 'Needs login', cls: 'pill-amber' };
     return { label: String(o.resolution || '—'), cls: 'pill-gray' };
   };
+  // Count by the same label the rows show, so the header can never disagree with the table.
+  const needsLogin = (o: any) => excOf(o).label === 'Needs login';
+  const unclaimed = rows0.filter(needsLogin).length;
+  const review = rows0.filter((o: any) => o.resolution === 'review').length;
+  const other = Math.max(0, rows0.length - unclaimed - review);
   const recOf = (o: any) => o.resolution === 'review' ? 'Compare then merge' : (o.resolution_note || '').toLowerCase().startsWith('login failed') ? 'Choose another login' : 'Give it a login in Connect';
   const iconOf = (o: any) => o.resolution === 'review' ? '⇄' : (o.resolution_note || '').toLowerCase().startsWith('login failed') ? '!' : '?';
   const rows = rows0.filter((o: any) => {
-    if (ftype === 'unclaimed' && o.resolution !== 'unclaimed') return false;
+    if (ftype === 'unclaimed' && !needsLogin(o)) return false;
     if (ftype === 'review' && o.resolution !== 'review') return false;
     if (q && !(String(o.host_name || '') + ' ' + String(o.ip_address || '') + ' ' + String(o.source || '')).toLowerCase().includes(q.toLowerCase())) return false;
     return true;

@@ -468,7 +468,7 @@ function readPlannedValue(asset: any, pp: any, key: string): any {
   const dot = key.indexOf('.');
   if (dot < 0) return pp?.[key];
   const head = key.slice(0, dot), tail = key.slice(dot + 1);
-  if (head === 'external_probe') return pp?.external_probe?.[tail];
+  if (head === 'external_probe') return freshTls(pp?.external_probe)?.[tail];
   if (head === 'app') return asset?.app_attributes_json?.[tail];
   const s = pp?.[head];
   return sec(s) ? s.data?.[tail] : undefined;
@@ -504,6 +504,11 @@ const _MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oc
 function fmtDay(iso: any): string {
   const p = String(iso ?? '').slice(0, 10).split('-');
   return p.length === 3 && _MON[+p[1] - 1] ? `${+p[2]} ${_MON[+p[1] - 1]}` : String(iso ?? '').slice(0, 10);
+}
+// Stored tls_days_to_expiry is frozen at probe time; recompute it (and tls_expired) from tls_not_after now.
+function freshTls(pr: any): any {
+  const t = pr?.tls_not_after ? Date.parse(pr.tls_not_after) : NaN;
+  return Number.isNaN(t) ? pr : { ...pr, tls_expired: t < Date.now(), tls_days_to_expiry: Math.floor((t - Date.now()) / 86400000) };
 }
 // Services an outside-in probe can actually attest to: HTTPS if 443 answered TLS,
 // plain HTTP only when the host is live over http with no HTTPS, SMTP if it has MX.
@@ -718,7 +723,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
   const date = (s: any) => (s ? String(s).slice(0, 10) : '—');
   const K = o.kpis || {};
 
-  const probe = pp?.external_probe;
+  const probe = freshTls(pp?.external_probe);
   const outside = isOutsideOnly(asset);
   const subCount = Array.isArray(asset?.dns_aliases) ? asset.dns_aliases.filter(Boolean).length : 0;
   const _vulns = Array.isArray(asset?.linked_vulnerabilities) ? asset.linked_vulnerabilities : [];

@@ -461,6 +461,9 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
             "resolution_time": "number", "feedback_rating": "number",
         },
         default_order=("opening_date", "desc"),
+        # opening_date is only set on some write paths; fall back to the ticket's creation day.
+        computed={"opening_date": lambda t: (t.opening_date or t.created_at.date()).isoformat()
+                  if (t.opening_date or t.created_at) else None},
         ref_fields={
             "status_name": ("status_id", HDTicketStatus, "label_agent"),
             "priority": ("priority_id", HDTicketPriority, "level"),
@@ -966,6 +969,25 @@ def _col_label(key: str) -> str:
 
 
 _ISO_DT = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")
+
+
+# Duration columns stored as seconds (helpdesk SLA metrics) -> "2d 3h" in exported files.
+_DURATION_COLUMNS = frozenset({"resolution_time", "first_response_time", "user_resolution_time"})
+
+
+def _fmt_duration(v: Any) -> Any:
+    """Seconds -> a human duration ('45s', '12m', '3h 5m', '2d 4h'); non-numbers pass through."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return v
+    secs = int(round(v))
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m, sec = divmod(rem, 60)
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m}m"
+    return f"{m}m" if m else f"{sec}s"
 
 
 def _cell_text(v: Any) -> Any:
@@ -1560,7 +1582,8 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     valid = set(spec.fields) | set(spec.user_fields.values())
     chosen = [c for c in body.columns if c in valid] or _report_columns(spec)
     headers = [spec.export_labels.get(c) or _col_label(c) for c in chosen]
-    out_rows = [[_cell_text(row.get(c)) for c in chosen] for row in serialized]
+    out_rows = [[_cell_text(_fmt_duration(row.get(c)) if c in _DURATION_COLUMNS else row.get(c)) for c in chosen]
+                for row in serialized]
 
     fmt = (body.format or "csv").lower()
     label = _dataset_label(body.dataset)

@@ -161,13 +161,17 @@ const CHANGE_PRE_IMPL = ["draft", "pending_approval", "approved", "scheduled"];
 export const changeSlaWaiting = (t: any) =>
   t?.process === "change" && CHANGE_PRE_IMPL.includes(t?.approval_state || "draft");
 
-/** SLA indicator: countdown to a due date, red when breached. */
-export function slaState(due?: string | null, done?: boolean, waiting?: boolean): { label: string; cls: string } {
+/** SLA indicator: countdown to a due date, red when breached. A done ticket is "Met" only if
+ *  the agreement didn't fail and it finished (doneAt, when known) by the due date. */
+export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null): { label: string; cls: string } {
   if (waiting && !done) return { label: "Not started", cls: "text-slate-400" };
   if (!due) return { label: "—", cls: "text-slate-300" };
   const t = utcDate(due).getTime();
   if (isNaN(t)) return { label: "—", cls: "text-slate-300" };
-  if (done) return { label: "Met", cls: "text-emerald-600" };
+  if (done) {
+    const late = failed || (!!doneAt && utcDate(doneAt).getTime() > t);
+    return late ? { label: "Breached", cls: "text-red-600" } : { label: "Met", cls: "text-emerald-600" };
+  }
   const m = Math.round((t - Date.now()) / 60000);
   const a = Math.abs(m);
   const span = a < 60 ? `${a}m` : a < 1440 ? `${Math.floor(a / 60)}h` : `${Math.floor(a / 1440)}d`;
@@ -175,8 +179,8 @@ export function slaState(due?: string | null, done?: boolean, waiting?: boolean)
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done, waiting }: { due?: string | null; done?: boolean; waiting?: boolean }) {
-  const s = slaState(due, done, waiting);
+export function SlaBadge({ due, done, waiting, failed, doneAt }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null }) {
+  const s = slaState(due, done, waiting, failed, doneAt);
   return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
 }
 
