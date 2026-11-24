@@ -148,6 +148,10 @@ def test_sla_target_validation_400(db):
             ga.SLATargetCreate(process="bogus", priority_label="P1"))
     _raises(400, ga.create_sla_target, db, TENANT,
             ga.SLATargetCreate(process="incident", priority_label="P1", response_minutes=-5))
+    # service_window is varchar(20): over-long must be a 400, not a DB 500
+    _raises(400, ga.create_sla_target, db, TENANT,
+            ga.SLATargetCreate(process="incident", priority_label="P1",
+                               service_window="Business hours Mon-Sat"))
 
 
 def test_sla_target_patch_and_delete(db):

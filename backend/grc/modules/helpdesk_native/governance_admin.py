@@ -263,7 +263,20 @@ def list_sla_targets(db: Session, tid: int, process: Optional[str] = None) -> di
     return {"targets": [_sla_row(s) for s in rows]}
 
 
+# column widths of grc_hd_sla_target — over-long values would 500 on commit
+_SLA_TEXT_LIMITS = {"priority_label": 60, "priority_code": 10, "service_window": 20}
+
+
+def _check_sla_text_lengths(data: dict) -> None:
+    for field, limit in _SLA_TEXT_LIMITS.items():
+        v = data.get(field)
+        if v is not None and len(str(v)) > limit:
+            raise HTTPException(status_code=400,
+                                detail=f"{field} must be at most {limit} characters")
+
+
 def create_sla_target(db: Session, tid: int, body: SLATargetCreate) -> dict:
+    _check_sla_text_lengths(body.model_dump())
     process = _check_process(body.process)
     label = _req_text(body.priority_label, "priority_label")
     _check_minutes(body.response_minutes, "response_minutes")
@@ -287,6 +300,7 @@ def create_sla_target(db: Session, tid: int, body: SLATargetCreate) -> dict:
 def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate) -> dict:
     row = _get_or_404(db, HDSLATarget, tid, sid, "SLA target")
     data = body.model_dump(exclude_unset=True)
+    _check_sla_text_lengths(data)
     if "process" in data:
         data["process"] = _check_process(data["process"])
     if "priority_label" in data:
