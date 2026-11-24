@@ -36,7 +36,8 @@ function startOfWeek(): number { // Monday 00:00 local
 /** My queue: open / opened today / opened this week / overdue (open, SLA failed or past resolution-by). */
 export function myQueue(tickets: any[], email: string, now = Date.now()) {
   const me = email.toLowerCase();
-  const mine = tickets.filter((t) => (t.agent || "").toLowerCase() === me);
+  // No signed-in email -> empty queue (otherwise unassigned tickets would match "").
+  const mine = me ? tickets.filter((t) => (t.agent || "").toLowerCase() === me) : [];
   const open = mine.filter((t) => isOpen(t.status));
   const since = (ms: number) => mine.filter((t) => utcDate(t.created).getTime() >= ms).length;
   const dueMs = (t: any) => { const ms = utcDate(t.resolution_by).getTime(); return Number.isNaN(ms) ? Infinity : ms; };
@@ -49,11 +50,11 @@ export function myQueue(tickets: any[], email: string, now = Date.now()) {
 export function MyPerformance({ q, periodLabel, tickets, ticketsLoading }: {
   q: string; periodLabel: string; tickets: any[]; ticketsLoading: boolean;
 }) {
-  const me = useHd<{ email?: string }>("/auth/me");
+  const me = useHd<{ email?: string; user?: { email?: string } }>("/auth/me");
   const cards = useHd<NumberCard[]>(`/helpdesk/dashboard-data?type=number_card&agent=${ME}&${q}`);
   const trend = useHd<ChartCfg[]>(`/helpdesk/dashboard-data?type=trend&agent=${ME}&${q}`);
 
-  const email = me.data?.email || "";
+  const email = me.data?.user?.email || me.data?.email || "";
   const queue = useMemo(() => myQueue(tickets, email), [tickets, email]);
   const card = (title: string) => (cards.data || []).find((c) => c.title === title);
   const delta = (c?: NumberCard): DeltaInfo | null =>
