@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { adminApi } from '@/lib/api';
 import { PageLoader } from '@/components/ui';
+import Link from 'next/link';
 
 type PeriodKey = '7d' | '30d' | '90d';
 
@@ -199,14 +200,14 @@ export default function UsageMonitoringPage() {
       {loading && <PageLoader label="Loading usage…" />}
 
       {!loading && overview && !overview.configured && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-900">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-700">
           <div className="flex items-start gap-2">
-            <AlertCircle size={18} className="mt-0.5 shrink-0" />
+            <AlertCircle size={18} className="mt-0.5 shrink-0 text-slate-400" />
             <div>
-              <p className="font-semibold">LangSmith is not configured yet</p>
-              <p className="mt-1 text-amber-800/90">
-                {overview.message ||
-                  'Add LANGSMITH_API_KEY on the backend to start collecting AI usage for this tenant.'}
+              <p className="font-semibold">Detailed AI traces are not enabled for this workspace</p>
+              <p className="mt-1 text-slate-500">
+                Token and cost usage is on the{' '}
+                <Link href="/admin/ai-usage" className="font-medium text-[var(--color-base)] hover:underline">AI usage</Link> page.
               </p>
             </div>
           </div>
