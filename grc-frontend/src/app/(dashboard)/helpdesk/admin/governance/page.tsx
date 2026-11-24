@@ -945,7 +945,7 @@ function RolesTab() {
   const [edit, setEdit] = useState<any | null>(null);
   const roles: any[] = toList(hd.data, "roles");
   return (
-    <Section title="Roles" description="Maps each Help Desk role to an CAIVA RBAC preset."
+    <Section title="Roles" description="Maps each Help Desk role to a CAIVA RBAC preset."
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       <Gate hd={hd} what="roles">
         {roles.length === 0 ? <Empty icon={KeyRound} title="No roles" hint="Roles appear once the ITSM workbook has been imported." /> : (
@@ -981,7 +981,7 @@ function SupportGroupsTab() {
   const groups: any[] = toList(hd.data, "support_groups");
   const teams: any[] = toList(tm.data, "teams");
   return (
-    <Section title="Support groups" description="Maps each Help Desk support group to an CAIVA Administration team. Changes save immediately."
+    <Section title="Support groups" description="Maps each Help Desk support group to a CAIVA Administration team. Changes save immediately."
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="support groups">
