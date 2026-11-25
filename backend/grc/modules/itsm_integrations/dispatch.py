@@ -67,6 +67,11 @@ def list_webhooks(db: Session, tid: int) -> List[dict]:
     return [_view(w) for w in db.query(ItsmWebhook).filter(ItsmWebhook.tenant_id == tid).order_by(ItsmWebhook.id)]
 
 
+def _url_in(data: Dict[str, Any]) -> Optional[str]:
+    # The API field is `secret_url` so the audit trail redacts it (a Teams URL is a bearer secret).
+    return data.get("secret_url") or data.get("url")
+
+
 def create_webhook(db: Session, tid: int, data: Dict[str, Any], user: Optional[str]) -> Tuple[dict, Optional[str]]:
     """Returns (view, secret). The HMAC secret of a generic webhook is shown once."""
     name = (data.get("name") or "").strip()
@@ -76,7 +81,7 @@ def create_webhook(db: Session, tid: int, data: Dict[str, Any], user: Optional[s
     if kind not in KINDS:
         raise ValueError("kind must be generic or teams.")
     secret = None if kind == "teams" else secrets.token_urlsafe(32)
-    w = ItsmWebhook(tenant_id=tid, name=name[:120], kind=kind, url_enc=encrypt_secret(_check_url(data.get("url"))),
+    w = ItsmWebhook(tenant_id=tid, name=name[:120], kind=kind, url_enc=encrypt_secret(_check_url(_url_in(data))),
                     secret_enc=encrypt_secret(secret) if secret else None, events=_check_events(data.get("events")),
                     enabled=bool(data.get("enabled", True)), created_by=user)
     db.add(w)
@@ -88,8 +93,8 @@ def update_webhook(db: Session, tid: int, wid: int, data: Dict[str, Any]) -> dic
     w = _get(db, tid, wid)
     if "name" in data and (data["name"] or "").strip():
         w.name = data["name"].strip()[:120]
-    if data.get("url"):
-        w.url_enc = encrypt_secret(_check_url(data["url"]))
+    if _url_in(data):
+        w.url_enc = encrypt_secret(_check_url(_url_in(data)))
     if "events" in data:
         w.events = _check_events(data["events"])
     if "enabled" in data:

@@ -79,7 +79,8 @@ function HookDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true); setErr(null);
-    const r = await hdCall("post", "/itsm-integrations/webhooks", f);
+    const { url, ...rest } = f;
+    const r = await hdCall("post", "/itsm-integrations/webhooks", { ...rest, secret_url: url });
     setBusy(false);
     if (!r.ok) return setErr(r.error || "Could not save the webhook.");
     onDone();
@@ -108,6 +109,80 @@ function HookDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void
         </div>
       )}
     </Modal>
+  );
+}
+
+const RESULT_LABEL: Record<string, string> = {
+  seen: "People read", contacts_created: "Contacts created", contacts_updated: "Contacts filled in",
+  agents_activated: "Agents activated", agents_deactivated: "Agents deactivated",
+  needs_account: "Agents without a CAIVA account", left_directory: "No longer in the directory", skipped_no_email: "Skipped (no email)",
+};
+
+function DirectorySync() {
+  const dir = useHd<any>("/itsm-integrations/directory");
+  const [group, setGroup] = useState<string | null>(null);
+  const [insecure, setInsecure] = useState<boolean | null>(null);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState<"save" | "preview" | "run" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [result, setResult] = useState<any>(null);
+  const d = dir.data || {};
+  const g = group ?? d.agent_group_dn ?? "";
+  const ins = insecure ?? !!d.allow_insecure;
+
+  const save = async () => {
+    setBusy("save"); setErr(null);
+    const r = await hdCall("put", "/itsm-integrations/directory", { agent_group_dn: g, allow_insecure: ins });
+    setBusy(null);
+    if (r.ok) dir.reload(); else setErr(r.error || "Save failed.");
+  };
+  const run = async (dry: boolean) => {
+    setBusy(dry ? "preview" : "run"); setErr(null); setResult(null);
+    const r = await hdCall("post", "/itsm-integrations/directory/sync", { password, dry_run: dry });
+    setBusy(null);
+    if (r.ok) { setResult(r.data); if (!dry) { setPassword(""); dir.reload(); } } else setErr(r.error || "Sync failed.");
+  };
+
+  return (
+    <Section title="Directory sync" description="Bring people from Active Directory / LDAP into the Help Desk as contacts. Nothing is ever deleted.">
+      {dir.error ? <ErrorBanner msg={dir.error} /> : dir.loading ? <Loading what="directory settings" /> : (
+        <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-5">
+          {!d.ldap_configured && <Note>Set up the LDAP connection first in Administration (server, base DN and bind DN).</Note>}
+          {d.ldap_configured && <p className="m-0 text-[12.5px] text-slate-600">Directory: <code>{d.ldap_server}</code> · <code>{d.ldap_base_dn}</code></p>}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Agent group (optional)" hint="Members of this group become Help Desk agents if they already have a CAIVA account. Blank = contacts only.">
+              <Input value={g} onChange={(e) => setGroup(e.target.value)} placeholder="CN=Service Desk,OU=Groups,DC=bank,DC=local" />
+            </Field>
+            <div className="flex flex-col justify-end gap-2 pb-1">
+              <Toggle checked={ins} onChange={setInsecure} label="Allow an unencrypted ldap:// connection (not recommended)" />
+              <div><Btn variant="ghost" busy={busy === "save"} onClick={save}>Save settings</Btn></div>
+            </div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Bind password" hint="Used for this run only; never stored.">
+              <Input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            <div className="flex items-end gap-2 pb-1">
+              <Btn variant="ghost" busy={busy === "preview"} disabled={!password || !d.ldap_configured} onClick={() => run(true)}>Preview changes</Btn>
+              <Btn variant="primary" busy={busy === "run"} disabled={!password || !d.ldap_configured} onClick={() => run(false)}>Run sync</Btn>
+            </div>
+          </div>
+          <FormError msg={err} />
+          {result && (
+            <div className="rounded-lg border border-[#EEF1F5] bg-[#F6F7FB] p-3 text-[12.5px]">
+              <p className="m-0 mb-2 font-semibold text-[#0F172A]">{result.dry_run ? "Preview: nothing has been changed yet" : "Sync finished"}{result.agents_enabled ? "" : " (contacts only: no agent group set)"}</p>
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
+                {Object.entries(RESULT_LABEL).map(([k, label]) => <div key={k}><span className="text-slate-500">{label}:</span> <b>{result[k] ?? 0}</b></div>)}
+              </div>
+              {(result.needs_account_emails || []).length > 0 && (
+                <p className="m-0 mt-2 text-slate-600">Create CAIVA accounts in Administration for: {result.needs_account_emails.join(", ")}</p>
+              )}
+            </div>
+          )}
+          {d.last_run_at && !result && <p className="m-0 text-[12px] text-slate-500">Last sync: {when(d.last_run_at)}</p>}
+        </div>
+      )}
+    </Section>
   );
 }
 
@@ -188,6 +263,8 @@ export default function IntegrationsPage() {
           </Table>
         )}
       </Section>
+
+      <DirectorySync />
 
       {dialog === "key" && meta.data && <KeyDialog meta={meta.data} onClose={() => setDialog(null)} onDone={keys.reload} />}
       {dialog === "hook" && meta.data && <HookDialog meta={meta.data} onClose={() => setDialog(null)} onDone={hooks.reload} />}
