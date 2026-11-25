@@ -286,6 +286,32 @@ def _event(fn_name: str, db: Session, tid: int, ticket: "HDTicket", **kw) -> Non
     except Exception:  # noqa: BLE001
         db.rollback()
         logger.warning("helpdesk.notify event %s failed", fn_name, exc_info=True)
+    _emit(_EMIT_FOR.get(fn_name, fn_name), db, tid, ticket)
+
+
+# notify event name -> outbound integration event name
+_EMIT_FOR = {"customer_replied": "reply_added"}
+
+
+def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
+    """Hand a committed ticket event to outbound integrations (webhooks / Teams,
+    owned by grc.modules.itsm_integrations). Lazy import; a missing module or any
+    failure is swallowed so it can never break the ticket operation."""
+    try:
+        from grc.modules.itsm_integrations import dispatch
+    except ImportError:
+        return
+    try:
+        dispatch.emit(db, tid, event, ticket)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("itsm_integrations emit %s failed", event, exc_info=True)
+
+
+def _emit_status(db: Session, tid: int, ticket: "HDTicket", old_category: Optional[str]) -> None:
+    _emit("status_changed", db, tid, ticket)
+    if ticket.status_category == RESOLVED and old_category != RESOLVED:
+        _emit("ticket_resolved", db, tid, ticket)
 
 # delete is admin-grade (Frappe `is_admin()` gate) — mapped to AVA RBAC via the
 # shared `require_tickets_delete` gate (helpdesk:tickets:delete). The Administrator
@@ -778,6 +804,7 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
     )
     # acknowledgement email to the raiser (gated by HD Settings.send_acknowledgement_email)
     _notify("notify_acknowledgement", db, tid, ticket)
+    _emit("ticket_created", db, tid, ticket)
     # tell the assignee (or the team lead) a new ticket is theirs
     _event("ticket_assigned", db, tid, ticket, actor=raised_by, created=True)
     return {"ok": True, "name": str(ticket.id)}
@@ -796,6 +823,7 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
     if not ok:
         return {"ok": False, "error": reason}
     old_label = ticket.status.label_agent if ticket.status else None
+    old_category = ticket.status_category
     _apply_status_change(db, tid, ticket, new_status)
     db.commit()
     hd_audit(
@@ -803,6 +831,7 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
         action="ticket.status_change", entity="ticket", entity_id=ticket.id,
         before={"status": old_label}, after={"status": new_status.label_agent},
     )
+    _emit_status(db, tid, ticket, old_category)
     return {"ok": True}
 
 
@@ -831,6 +860,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
     if is_public:
         # reply-via-agent email to the customer (gated by enable_reply_email_via_agent)
         _notify("notify_reply_via_agent", db, tid, ticket, content)
+        _emit("reply_added", db, tid, ticket)
     return {"ok": True}
 
 
@@ -954,10 +984,13 @@ def update(db: Session, tid: int, name: str, payload: dict,
     if "contact" in payload:
         ticket.contact = (payload["contact"] or "").strip() or None
 
+    old_category = ticket.status_category
     if pending_status is not None:
         _apply_status_change(db, tid, ticket, pending_status)
 
     db.commit()
+    if pending_status is not None:
+        _emit_status(db, tid, ticket, old_category)
     _changed = {k: payload[k] for k in ("priority", "ticket_type", "status", "agent_group")
                 if payload.get(k)}
     for k in ("ci_id", "business_service_id", "department_id", "customer_id", "contact"):

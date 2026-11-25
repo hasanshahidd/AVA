@@ -205,5 +205,36 @@ def test_sla_contract_hook_wins_and_never_breaks_selection(monkeypatch):
     s.close()
 
 
+def test_outbound_emit_hook_maps_events_and_never_raises(db, monkeypatch):
+    import sys, types
+    from grc.modules.helpdesk_native import tickets
+    tk = HDTicket(tenant_id=1, subject="x", raised_by="req@x")
+    db.add(tk); db.flush()
+
+    tickets._emit("ticket_created", db, 1, tk)  # integrations module absent -> silent no-op
+
+    seen = []
+    fake = types.ModuleType("grc.modules.itsm_integrations.dispatch")
+    fake.emit = lambda _db, tid, event, t: seen.append((tid, event, t.id))
+    pkg = types.ModuleType("grc.modules.itsm_integrations")
+    pkg.dispatch = fake
+    monkeypatch.setitem(sys.modules, "grc.modules.itsm_integrations", pkg)
+    monkeypatch.setitem(sys.modules, "grc.modules.itsm_integrations.dispatch", fake)
+
+    tickets._event("customer_replied", db, 1, tk, sender="req@x")
+    tk.status_category = "Resolved"
+    tickets._emit_status(db, 1, tk, old_category="Open")
+    assert [e for _, e, _ in seen] == ["reply_added", "status_changed", "ticket_resolved"]
+
+    def boom(*a):
+        raise RuntimeError("webhook down")
+    fake.emit = boom
+    tickets._emit("ticket_created", db, 1, tk)  # a failing integration never breaks the caller
+
+
+def test_send_skips_non_address_recipients(db):
+    assert mail.send(db, 1, ["integration:wazuh"], "s", "<p/>") == {"sent": False, "reason": "no_recipients"}
+
+
 def test_mail_selfcheck_including_threading_guard():
     mail._selfcheck()  # asserts strict [#id] tag + sender-must-be-on-ticket rule

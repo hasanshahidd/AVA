@@ -231,7 +231,8 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
     send failure is caught and returned, never raised, so a notification can never
     break the ticket operation that triggered it.
     """
-    recipients = [r for r in (recipients or []) if r]
+    # machine callers (integration intake) may set raised_by to a non-address label
+    recipients = [r for r in (recipients or []) if r and "@" in r]
     if not recipients:
         return {"sent": False, "reason": "no_recipients"}
 
