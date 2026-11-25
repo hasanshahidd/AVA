@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from grc.models import GRCUser, get_db
 from grc.routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
 
-from . import dispatch, service
+from . import directory_sync, dispatch, service
 
 router = APIRouter(prefix="/itsm-integrations", tags=["Help Desk Integrations"])
 _can_manage = require_tenant_permission("helpdesk:settings:manage")
@@ -82,7 +82,7 @@ class HookBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: Optional[str] = None
     kind: Optional[str] = None
-    url: Optional[str] = None
+    secret_url: Optional[str] = None     # named so the audit trail redacts it
     events: Optional[List[str]] = None
     enabled: Optional[bool] = None
 
@@ -159,3 +159,35 @@ def intake_alert(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db)
                  x_api_key: Optional[str] = Header(None, alias="X-API-Key")):
     key = _machine(db, x_api_key, "alerts:ingest")
     return _call(lambda: service.ingest_alert(db, key.tenant_id, key, body))
+
+
+# ── directory sync (AD/LDAP -> Help Desk contacts, agents only from a mapped group) ──
+
+class DirSettingsBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    agent_group_dn: Optional[str] = None
+    allow_insecure: Optional[bool] = None
+
+
+class DirRunBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    password: Optional[str] = None       # LDAP bind password: used once, never stored; redacted in audit
+    dry_run: bool = True
+
+
+@router.get("/directory", dependencies=[Depends(_can_manage)])
+def directory_settings(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    return directory_sync.settings_view(db, _tenant(current_user, db))
+
+
+@router.put("/directory", dependencies=[Depends(_can_manage)])
+def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db),
+                            current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    return directory_sync.save_settings(db, tid, body.model_dump(exclude_unset=True), _actor(current_user))
+
+
+@router.post("/directory/sync", dependencies=[Depends(_can_manage)])
+def run_directory_sync(body: DirRunBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    return _call(lambda: directory_sync.run(db, tid, body.password or "", body.dry_run, _actor(current_user)))

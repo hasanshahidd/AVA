@@ -47,6 +47,38 @@ class ItsmAlertLink(Base):
     __table_args__ = (UniqueConstraint("tenant_id", "source", "fingerprint", name="uq_itsm_alert_fp"),)
 
 
+class ItsmDirectorySync(Base):
+    """Help Desk directory sync settings (one row per tenant). The LDAP server, base DN,
+    bind DN and filter come from Administration's LDAP connection; the bind password is
+    supplied per run and never stored."""
+    __tablename__ = "grc_itsm_directory_sync"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, unique=True)
+    agent_group_dn = Column(String(500), nullable=True)   # blank = contacts only, no agents
+    allow_insecure = Column(Boolean, nullable=False, default=False)  # plain ldap:// without StartTLS
+    last_run_at = Column(DateTime, nullable=True)
+    last_result = Column(JSON, nullable=True)
+    updated_by = Column(String(255), nullable=True)
+
+
+class ItsmDirectoryPerson(Base):
+    """What the sync knows about each directory person: lets it deactivate only the agents
+    it activated itself, and flag people who left the directory (never deleted)."""
+    __tablename__ = "grc_itsm_directory_people"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    email = Column(String(255), nullable=False)
+    dn = Column(String(500), nullable=True)
+    contact_id = Column(Integer, nullable=True)
+    agent_managed = Column(Boolean, nullable=False, default=False)   # this sync activated the agent row
+    in_directory = Column(Boolean, nullable=False, default=True)
+    last_seen = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_itsm_dir_person"),)
+
+
 class ItsmWebhook(Base):
     __tablename__ = "grc_itsm_webhooks"
 
