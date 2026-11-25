@@ -11,7 +11,7 @@ import { apiClient } from "@/lib/api";
 // ── apiClient mutation wrapper ──────────────────────────────────────────────
 /** POST/PUT/DELETE a helpdesk endpoint; returns {ok,data} or {ok:false,error}. */
 export async function hdCall(
-  method: "post" | "put" | "delete",
+  method: "post" | "put" | "patch" | "delete",
   path: string,
   body?: unknown,
 ): Promise<{ ok: boolean; data?: any; error?: string }> {

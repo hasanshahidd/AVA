@@ -19,6 +19,7 @@ import {
   Modal, Field, Input, Textarea, Select, Toggle, Btn, NewBtn,
   FormError, Note, Section, hdCall, useConfirmDelete,
 } from "../_admin";
+import { SlaTargetsSection } from "./_sla_targets";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
 function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
@@ -673,15 +674,19 @@ function FeedbackForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// SLA POLICIES & BUSINESS HOURS  (list policies + create; holiday lists CRUD)
+// SLA POLICIES & BUSINESS HOURS  (policies CRUD, pre-breach warnings, ITSM process
+// targets, holiday lists). This is the ONE place SLAs are edited; Governance shows a
+// read-only summary that links here.
 // ════════════════════════════════════════════════════════════════════════════
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const hrs = (secs?: number | null) => (secs == null ? "" : String(Math.round((secs / 3600) * 100) / 100));
 
 export function SlaSection() {
   const { data, loading, error, reload } = useHd<{ slas: any[] }>("/helpdesk/sla");
   const holidays = useHd<{ holiday_lists: any[] }>("/helpdesk/holiday-lists");
   const priorities = useHd<{ priorities: any[] }>("/helpdesk/priorities");
-  const [open, setOpen] = useState(false);
+  const [edit, setEdit] = useState<{ row: any | null } | null>(null);
+  const del = useConfirmDelete();
   const slas = data?.slas || [];
 
   // The /helpdesk/priorities catalogue is the source for the SLA priority pickers.
@@ -689,7 +694,7 @@ export function SlaSection() {
 
   return (
     <Section title="SLA policies & business hours" description="Response/resolution targets per priority, the working days they're measured against, and holiday lists."
-      action={<NewBtn label="New SLA policy" onClick={() => setOpen(true)} disabled={priorityMap.length === 0} />}>
+      action={<NewBtn label="New SLA policy" onClick={() => setEdit({ row: null })} disabled={priorityMap.length === 0} />}>
       {error && <ErrorBanner msg={error} />}
       {priorityMap.length === 0 && (
         <Note>Create at least one <b>Priority</b> first — an SLA policy sets a target for each priority to track.</Note>
@@ -698,22 +703,30 @@ export function SlaSection() {
       {loading ? <Loading what="SLA policies" />
         : slas.length === 0 ? <Empty icon={Pencil} title="No SLA policies yet" hint="Define response and resolution targets." />
         : (
-          <Table head={["Policy", "Default", "Priorities", "Working days", "Holiday list", "Enabled"]}>
+          <Table head={["Policy", "Default", "Targets (response / resolution)", "Working days", "Holiday list", "Enabled", ""]}>
             {slas.map((s) => (
               <tr key={s.name} className="hover:bg-[#F9FAFC]">
                 <td className="px-4 py-2.5 font-medium text-[#0F172A]">{s.service_level}</td>
                 <td className="px-4 py-2.5">{yesNo(!!s.default_sla)}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{(s.priorities || []).length}</td>
+                <td className="px-4 py-2.5 text-[12px] text-[#475569]">
+                  {(s.priorities || []).map((p: any) => `${p.priority || "?"} ${hrs(p.response_time)}h / ${p.resolution_time != null ? `${hrs(p.resolution_time)}h` : "—"}`).join(" · ") || "—"}
+                </td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{(s.service_days || []).length}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{s.holiday_list || "—"}</td>
                 <td className="px-4 py-2.5">{yesNo(!!s.enabled)}</td>
+                <td className="px-4 py-2.5">
+                  <RowActions onEdit={() => setEdit({ row: s })} deleting={del.pending === s.name}
+                    onDelete={() => del.run(s.name, s.service_level, () => hdCall("delete", `/helpdesk/sla/${s.name}`), reload)} />
+                </td>
               </tr>
             ))}
           </Table>
         )}
 
-      {open && <SlaForm priorities={priorityMap} holidayLists={holidays.data?.holiday_lists || []} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
+      {edit && <SlaForm row={edit.row} priorities={priorityMap} holidayLists={holidays.data?.holiday_lists || []} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
 
+      <div className="mt-6"><SlaWarningsCard /></div>
+      <div className="mt-6"><SlaTargetsSection /></div>
       <div className="mt-6">
         <HolidayListsSection />
       </div>
@@ -721,25 +734,75 @@ export function SlaSection() {
   );
 }
 
-function SlaForm({ priorities, holidayLists, onClose, onSaved }: { priorities: { id: number; label: string }[]; holidayLists: any[]; onClose: () => void; onSaved: () => void }) {
-  const [serviceLevel, setServiceLevel] = useState("");
-  const [defaultSla, setDefaultSla] = useState(false);
-  const [applyResolution, setApplyResolution] = useState(true);
-  const [holidayListId, setHolidayListId] = useState("");
-  const [rows, setRows] = useState(priorities.map((p, i) => ({ priority_id: p.id, label: p.label, default_priority: i === 0, response_h: "4", resolution_h: "24" })));
-  const [days, setDays] = useState(WEEKDAYS.slice(0, 5).map((d) => ({ workday: d, on: true, start: "09:00", end: "17:00" })));
+function SlaWarningsCard() {
+  const { data, loading, reload } = useHd<any>("/helpdesk/settings");
+  const [draft, setDraft] = useState<{ w1: string; w2: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const v = draft ?? { w1: String(data?.sla_warn1_pct ?? 75), w2: String(data?.sla_warn2_pct ?? 90) };
+
+  const save = async () => {
+    const w1 = Number(v.w1), w2 = Number(v.w2);
+    if (!(Number.isInteger(w1) && Number.isInteger(w2) && w1 >= 1 && w1 < w2 && w2 <= 99)) {
+      setErr("Use whole numbers: 1st warning below 2nd, both between 1 and 99."); return;
+    }
+    setBusy(true); setErr(null); setMsg(null);
+    const r = await hdCall("post", "/helpdesk/settings", { sla_warn1_pct: w1, sla_warn2_pct: w2 });
+    setBusy(false);
+    if (r.ok) { setMsg("Warning thresholds saved."); setDraft(null); reload(); } else setErr(r.error || "Save failed.");
+  };
+
+  return (
+    <Section title="Pre-breach warnings" description="Notify the assignee (or the team lead when unassigned) before a response or resolution deadline is missed. Tickets that got a warning show as “At risk” in the list."
+      action={<Btn variant="primary" busy={busy} onClick={save} disabled={loading}>Save</Btn>}>
+      <FormError msg={err} />
+      {msg && <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
+      <div className="grid max-w-md grid-cols-2 gap-3.5 rounded-xl border border-[#E2E5EC] bg-white p-4">
+        <Field label="1st warning at (% of SLA time used)"><Input type="number" min={1} max={98} value={v.w1} onChange={(e) => setDraft({ ...v, w1: e.target.value })} /></Field>
+        <Field label="2nd warning at (%)"><Input type="number" min={2} max={99} value={v.w2} onChange={(e) => setDraft({ ...v, w2: e.target.value })} /></Field>
+      </div>
+    </Section>
+  );
+}
+
+function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any | null; priorities: { id: number; label: string }[]; holidayLists: any[]; onClose: () => void; onSaved: () => void }) {
+  const existing = new Map<number, any>((row?.priorities || []).map((p: any) => [p.priority_id, p]));
+  const [serviceLevel, setServiceLevel] = useState(row?.service_level || "");
+  const [defaultSla, setDefaultSla] = useState(!!row?.default_sla);
+  const [enabled, setEnabled] = useState(row ? !!row.enabled : true);
+  const [applyResolution, setApplyResolution] = useState(row ? !!row.apply_sla_for_resolution : true);
+  const [holidayListId, setHolidayListId] = useState(row?.holiday_list_id ? String(row.holiday_list_id) : "");
+  const [rows, setRows] = useState(priorities.map((p, i) => {
+    const e = existing.get(p.id);
+    return {
+      priority_id: p.id, label: p.label, on: row ? !!e : true,
+      default_priority: row ? !!e?.default_priority : i === 0,
+      response_h: e ? hrs(e.response_time) : "4", resolution_h: e?.resolution_time != null ? hrs(e.resolution_time) : "24",
+    };
+  }));
+  const [days, setDays] = useState(WEEKDAYS.map((d, i) => {
+    const e = (row?.service_days || []).find((x: any) => x.workday === d);
+    return row
+      ? { workday: d, on: !!e, start: e?.start_time?.slice(0, 5) || "09:00", end: e?.end_time?.slice(0, 5) || "17:00" }
+      : { workday: d, on: i < 5, start: "09:00", end: "17:00" };
+  }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const save = async () => {
     if (!serviceLevel.trim()) { setErr("Policy name is required."); return; }
+    const picked = rows.filter((r) => r.on);
+    if (picked.length === 0) { setErr("Track at least one priority."); return; }
+    if (!picked.some((r) => r.default_priority)) { setErr("Mark one of the tracked priorities as the default."); return; }
     setBusy(true); setErr(null);
     const body = {
       service_level: serviceLevel.trim(),
       default_sla: defaultSla,
+      enabled,
       apply_sla_for_resolution: applyResolution,
       holiday_list_id: holidayListId ? Number(holidayListId) : null,
-      priorities: rows.map((r) => ({
+      priorities: picked.map((r) => ({
         priority_id: r.priority_id,
         default_priority: r.default_priority,
         response_time: Math.round(Number(r.response_h) * 3600),
@@ -747,18 +810,24 @@ function SlaForm({ priorities, holidayLists, onClose, onSaved }: { priorities: {
       })),
       service_days: days.filter((d) => d.on).map((d) => ({ workday: d.workday, start_time: d.start, end_time: d.end })),
     };
-    const r = await hdCall("post", "/helpdesk/sla", body);
+    const r = row ? await hdCall("put", `/helpdesk/sla/${row.name}`, body) : await hdCall("post", "/helpdesk/sla", body);
     setBusy(false);
-    r.ok ? onSaved() : setErr(r.error || "Create failed.");
+    if (!r.ok) { setErr(r.error || "Save failed."); return; }
+    const warns: string[] = r.data?.warnings || [];
+    if (warns.length) window.alert(warns.join("\n"));
+    onSaved();
   };
 
+  const upd = (i: number, patch: any) => setRows(rows.map((x, idx) => (idx === i ? { ...x, ...patch } : x)));
+
   return (
-    <Modal open wide onClose={() => !busy && onClose()} title="New SLA policy"
-      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Create policy</Btn></>}>
+    <Modal open wide onClose={() => !busy && onClose()} title={row ? `Edit SLA policy: ${row.service_level}` : "New SLA policy"}
+      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>{row ? "Save changes" : "Create policy"}</Btn></>}>
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Policy name" required><Input value={serviceLevel} onChange={(e) => setServiceLevel(e.target.value)} placeholder="e.g. Standard" autoFocus /></Field>
         <div className="flex flex-wrap gap-5">
+          <Toggle checked={enabled} onChange={setEnabled} label="Enabled" />
           <Toggle checked={defaultSla} onChange={setDefaultSla} label="Default policy" />
           <Toggle checked={applyResolution} onChange={setApplyResolution} label="Track resolution time" />
         </div>
@@ -767,16 +836,18 @@ function SlaForm({ priorities, holidayLists, onClose, onSaved }: { priorities: {
           <span className="mb-2 block text-[11.5px] font-semibold text-[#475569]">Targets per priority (hours)</span>
           <div className="flex flex-col gap-2">
             {rows.map((r, i) => (
-              <div key={r.priority_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[#EEF1F5] bg-[#FAFBFD] p-2">
-                <span className="w-24 text-[12.5px] font-medium text-[#334155]">{r.label}</span>
+              <div key={r.priority_id} className={`flex flex-wrap items-center gap-2 rounded-lg border border-[#EEF1F5] bg-[#FAFBFD] p-2 ${r.on ? "" : "opacity-60"}`}>
+                <label className="flex w-28 items-center gap-2 text-[12.5px] font-medium text-[#334155]">
+                  <input type="checkbox" checked={r.on} onChange={(e) => upd(i, { on: e.target.checked, default_priority: e.target.checked && r.default_priority })} /> {r.label}
+                </label>
                 <label className="flex items-center gap-1 text-[12px] text-[#64748B]">Response
-                  <Input type="number" value={r.response_h} onChange={(e) => setRows(rows.map((x, idx) => idx === i ? { ...x, response_h: e.target.value } : x))} className="w-20" /></label>
+                  <Input type="number" min={0} step="0.25" disabled={!r.on} value={r.response_h} onChange={(e) => upd(i, { response_h: e.target.value })} className="w-20" /></label>
                 {applyResolution && (
                   <label className="flex items-center gap-1 text-[12px] text-[#64748B]">Resolution
-                    <Input type="number" value={r.resolution_h} onChange={(e) => setRows(rows.map((x, idx) => idx === i ? { ...x, resolution_h: e.target.value } : x))} className="w-20" /></label>
+                    <Input type="number" min={0} step="0.25" disabled={!r.on} value={r.resolution_h} onChange={(e) => upd(i, { resolution_h: e.target.value })} className="w-20" /></label>
                 )}
                 <label className="ml-auto flex items-center gap-1 text-[12px] text-[#64748B]">
-                  <input type="radio" name="defpri" checked={r.default_priority} onChange={() => setRows(rows.map((x, idx) => ({ ...x, default_priority: idx === i })))} /> Default
+                  <input type="radio" name="defpri" disabled={!r.on} checked={r.default_priority} onChange={() => setRows(rows.map((x, idx) => ({ ...x, default_priority: idx === i })))} /> Default
                 </label>
               </div>
             ))}
@@ -910,6 +981,7 @@ export function GeneralSection() {
       allow_anyone_to_create_tickets: !!s.allow_anyone_to_create_tickets,
       default_ticket_status_id: s.default_ticket_status_id ? Number(s.default_ticket_status_id) : null,
       default_agent_status_id: s.default_agent_status_id ? Number(s.default_agent_status_id) : null,
+      assignment_strategy: s.assignment_strategy || "round_robin",
     });
     setBusy(false);
     if (r.ok) { setMsg("Settings saved."); setDraft(null); reload(); } else setErr(r.error || "Save failed.");
@@ -945,6 +1017,12 @@ export function GeneralSection() {
             <Toggle checked={!!s.assign_within_team} onChange={(v) => set({ assign_within_team: v })} label="Assign within team only" />
             <Toggle checked={!!s.prefer_knowledge_base} onChange={(v) => set({ prefer_knowledge_base: v })} label="Prefer knowledge base" />
           </div>
+          <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents.">
+            <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
+              <option value="round_robin">Round robin (take turns)</option>
+              <option value="load_balanced">Load balanced (fewest open tickets first)</option>
+            </Select>
+          </Field>
         </div>
       )}
     </Section>
