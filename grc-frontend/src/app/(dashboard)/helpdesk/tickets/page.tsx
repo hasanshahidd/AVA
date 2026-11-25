@@ -13,9 +13,10 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Ticket, Inbox, Search, X } from "lucide-react";
+import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, utcDate, changeSlaWaiting } from "../_ui";
-import { NewBtn } from "../_admin";
+import { Btn, NewBtn } from "../_admin";
+import { downloadCsv, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
@@ -35,6 +36,7 @@ const SOURCE_LABEL: Record<string, string> = {
 const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "q"] as const;
 const OPEN = "__open", UNASSIGNED = "__none", ME = "__me";
 const DONE_CATEGORIES = ["resolved", "closed"];
+const PAGE_SIZE = 50;
 
 /** "Where did this ticket come from" cell: a finding deep-links to the vuln. */
 function SourceCell({ t }: { t: any }) {
@@ -55,9 +57,10 @@ function readUrl(p: URLSearchParams): Filters {
   return f;
 }
 
-function writeUrl(f: Filters) {
+function writeUrl(f: Filters, page = 1) {
   const p = new URLSearchParams();
   FILTER_KEYS.forEach((k) => f[k] && p.set(k, f[k]));
+  if (page > 1) p.set("page", String(page));
   const qs = p.toString();
   window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
 }
@@ -83,12 +86,16 @@ function HelpDeskTickets() {
   const [showNew, setShowNew] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   // follow the URL (also when a link lands on this same route with a different query)
-  useEffect(() => { setF(readUrl(new URLSearchParams(searchParams.toString()))); }, [searchParams]);
+  useEffect(() => {
+    setF(readUrl(new URLSearchParams(searchParams.toString())));
+    setPage(Math.max(1, Number(searchParams.get("page")) || 1));
+  }, [searchParams]);
   const apply = useCallback((next: Filters) => {
     const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v)) as Filters;
-    setF(clean); writeUrl(clean); setSel(new Set());
+    setF(clean); setPage(1); writeUrl(clean); setSel(new Set());
   }, []);
   const set = (k: string, v: string) => apply({ ...f, [k]: v });
 
@@ -145,8 +152,20 @@ function HelpDeskTickets() {
   const agents = (agentsData?.agents || []).filter((a: any) => a.is_active)
     .map((a: any) => ({ email: a.email, label: a.agent_name || a.email }));
 
-  const allSelected = rows.length > 0 && rows.every((t) => sel.has(t.name));
-  const toggleAll = () => setSel(allSelected ? new Set() : new Set(rows.map((t) => t.name)));
+  // client-side pages; select-all covers the current page only
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const cur = Math.min(page, pages);
+  const pageRows = rows.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
+  const goPage = (n: number) => { setPage(n); writeUrl(f, n); setSel(new Set()); };
+  const allSelected = pageRows.length > 0 && pageRows.every((t) => sel.has(t.name));
+  const toggleAll = () => setSel(allSelected ? new Set() : new Set(pageRows.map((t) => t.name)));
+  const exportCsv = () => downloadCsv(`tickets-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(
+    ["#", "Subject", "Type", "Source", "Department", "Status", "Priority", "Team", "Assignee", "Contact",
+      "SLA status", "Resolution by", "Time spent (min)", "Created", "Modified"],
+    rows.map((t) => [t.name, t.subject, PROCESS_LABEL[t.process] || "Incident", t.source, t.department, t.status,
+      t.priority, t.team, t.agent, t.contact, t.agreement_status, t.resolution_by, t.time_spent_minutes ?? 0,
+      t.created, t.modified]),
+  ));
   const toggle = (n: string) => setSel((s) => { const x = new Set(s); x.has(n) ? x.delete(n) : x.add(n); return x; });
   const active = FILTER_KEYS.some((k) => f[k]);
 
@@ -169,7 +188,10 @@ function HelpDeskTickets() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Ticket} title="Tickets" subtitle="Every request across all processes and departments"
-        actions={<NewBtn label="New ticket" onClick={() => setShowNew(true)} />} />
+        actions={<>
+          <Btn icon={<Download size={14} />} onClick={exportCsv} disabled={!rows.length} title="Download every ticket matching the filters">Export CSV</Btn>
+          <NewBtn label="New ticket" onClick={() => setShowNew(true)} />
+        </>} />
 
       {error && <ErrorBanner msg={error} />}
 
@@ -221,10 +243,10 @@ function HelpDeskTickets() {
         <div className="overflow-x-auto">
           <label className="mb-2 inline-flex items-center gap-2 text-[12.5px] text-[#475569]">
             <input type="checkbox" checked={allSelected} onChange={toggleAll} className="h-4 w-4 accent-[#005B96]" />
-            Select all {rows.length} shown
+            Select all {pageRows.length} on this page
           </label>
           <Table head={["", "#", "Subject", "Type", "Source", "Status", "Priority", "Team", "Assignee", "SLA", "Created"]}>
-            {rows.map((t) => (
+            {pageRows.map((t) => (
               <tr key={t.name} className={sel.has(t.name) ? "bg-[#005B96]/5" : "hover:bg-[#F9FAFC]"}>
                 <td className="w-8 px-4 py-2.5">
                   <input type="checkbox" checked={sel.has(t.name)} onChange={() => toggle(t.name)}
@@ -251,6 +273,16 @@ function HelpDeskTickets() {
               </tr>
             ))}
           </Table>
+          <div className="mt-2 flex items-center justify-between text-[12.5px] text-[#475569]">
+            <span>Showing {(cur - 1) * PAGE_SIZE + 1}–{(cur - 1) * PAGE_SIZE + pageRows.length} of {rows.length}</span>
+            {pages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <Btn icon={<ChevronLeft size={14} />} disabled={cur <= 1} onClick={() => goPage(cur - 1)} aria-label="Previous page">Prev</Btn>
+                <span>Page {cur} of {pages}</span>
+                <Btn disabled={cur >= pages} onClick={() => goPage(cur + 1)} aria-label="Next page">Next <ChevronRight size={14} /></Btn>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
