@@ -1,0 +1,196 @@
+"use client";
+
+// Service Desk Admin > Integrations: API keys for machine callers (ticket and alert
+// intake) and outbound webhooks (signed JSON or a Microsoft Teams channel).
+// Keys and webhook secrets are shown ONCE, right after they are created.
+import { useState } from "react";
+import { Check, Copy, KeyRound, Plug, Send, Trash2, Webhook } from "lucide-react";
+import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Toggle, hdCall, useConfirmDelete } from "../_admin";
+import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
+
+type Meta = { scopes: string[]; events: string[]; kinds: string[] };
+const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts" };
+const EVENT_LABEL: Record<string, string> = {
+  ticket_created: "Ticket created", ticket_assigned: "Ticket assigned", status_changed: "Status changed",
+  ticket_resolved: "Ticket resolved", reply_added: "Reply added", sla_breached: "SLA breached",
+};
+const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : "Never");
+
+function Secret({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="space-y-2">
+      <Note>{label} It is not shown again. Store it somewhere safe now.</Note>
+      <div className="flex items-center gap-2 rounded-lg border border-[#E2E5EC] bg-[#F6F7FB] px-3 py-2">
+        <code className="min-w-0 flex-1 break-all text-[12.5px]">{value}</code>
+        <Btn variant="ghost" icon={copied ? <Check size={14} /> : <Copy size={14} />}
+          onClick={() => { navigator.clipboard?.writeText(value); setCopied(true); }}>{copied ? "Copied" : "Copy"}</Btn>
+      </div>
+    </div>
+  );
+}
+
+function Checks({ options, labels, value, onChange }: { options: string[]; labels: Record<string, string>; value: string[]; onChange: (v: string[]) => void }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-2">
+      {options.map((o) => (
+        <label key={o} className="flex cursor-pointer items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={value.includes(o)}
+            onChange={() => onChange(value.includes(o) ? value.filter((x) => x !== o) : [...value, o])} />
+          {labels[o] || o}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function KeyDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void; onDone: () => void }) {
+  const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<string[]>(["tickets:create"]);
+  const [raw, setRaw] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    const r = await hdCall("post", "/itsm-integrations/api-keys", { name, scopes });
+    setBusy(false);
+    if (r.ok) { setRaw(r.data.key); onDone(); } else setErr(r.error || "Could not create the key.");
+  };
+  return (
+    <Modal open onClose={onClose} title="New API key" subtitle="For a monitoring tool, SIEM or script that raises tickets."
+      footer={raw ? <Btn variant="primary" onClick={onClose}>Done</Btn> : <>
+        <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+        <Btn variant="primary" busy={busy} onClick={save}>Create key</Btn></>}>
+      {raw ? <Secret label="This is the API key." value={raw} /> : (
+        <div className="space-y-4">
+          <Field label="Name" required hint="Who uses it, e.g. “Wazuh manager” or “PRTG”."><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label="Allowed to"><Checks options={meta.scopes} labels={SCOPE_LABEL} value={scopes} onChange={setScopes} /></Field>
+          <FormError msg={err} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function HookDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: "", kind: "generic", url: "", events: ["ticket_created"] as string[] });
+  const [secret, setSecret] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    const r = await hdCall("post", "/itsm-integrations/webhooks", f);
+    setBusy(false);
+    if (!r.ok) return setErr(r.error || "Could not save the webhook.");
+    onDone();
+    if (r.data.secret) setSecret(r.data.secret); else onClose();
+  };
+  return (
+    <Modal open onClose={onClose} title="New webhook" subtitle="Send Help Desk events to another system or a Teams channel."
+      footer={secret ? <Btn variant="primary" onClick={onClose}>Done</Btn> : <>
+        <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+        <Btn variant="primary" busy={busy} onClick={save}>Save webhook</Btn></>}>
+      {secret ? <Secret label="This is the signing secret. The receiver checks the X-CAIVA-Signature header (HMAC-SHA256 of the body) with it." value={secret} /> : (
+        <div className="space-y-4">
+          <Field label="Name" required><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+          <Field label="Type">
+            <Select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
+              <option value="generic">Generic (signed JSON)</option>
+              <option value="teams">Microsoft Teams channel</option>
+            </Select>
+          </Field>
+          <Field label="URL" required hint={f.kind === "teams" ? "The Teams channel's Workflows webhook URL." : "The address that receives a POST for each event."}>
+            <Input value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://" />
+          </Field>
+          <Field label="Send when"><Checks options={meta.events} labels={EVENT_LABEL} value={f.events} onChange={(events) => setF({ ...f, events })} /></Field>
+          {f.events.includes("sla_breached") && <Note>“SLA breached” starts sending once the breach sweep is added to the escalation engine.</Note>}
+          <FormError msg={err} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+export default function IntegrationsPage() {
+  const meta = useHd<Meta>("/itsm-integrations/meta");
+  const keys = useHd<any[]>("/itsm-integrations/api-keys");
+  const hooks = useHd<any[]>("/itsm-integrations/webhooks");
+  const del = useConfirmDelete();
+  const [dialog, setDialog] = useState<"key" | "hook" | null>(null);
+  const [testing, setTesting] = useState<number | null>(null);
+  const [testMsg, setTestMsg] = useState<Record<number, string>>({});
+
+  const keyRows = Array.isArray(keys.data) ? keys.data : [];
+  const hookRows = Array.isArray(hooks.data) ? hooks.data : [];
+  const base = typeof window !== "undefined" ? `${window.location.origin}/api/itsm-integrations` : "/api/itsm-integrations";
+
+  const toggle = async (h: any) => { const r = await hdCall("put", `/itsm-integrations/webhooks/${h.id}`, { enabled: !h.enabled }); if (r.ok) hooks.reload(); };
+  const test = async (h: any) => {
+    setTesting(h.id);
+    const r = await hdCall("post", `/itsm-integrations/webhooks/${h.id}/test`);
+    setTesting(null);
+    setTestMsg((m) => ({ ...m, [h.id]: r.ok ? (r.data.error ? `${r.data.status}: ${r.data.error}` : `Delivered (${r.data.status})`) : (r.error || "Failed") }));
+    hooks.reload();
+  };
+
+  return (
+    <div className="space-y-8 p-6">
+      <PageHeader icon={Plug} title="Integrations" subtitle="API keys for tools that raise tickets or alerts, and webhooks that send Help Desk events out" />
+      {meta.error && <ErrorBanner msg={meta.error} />}
+
+      <Section title="API keys" description="A monitoring tool, SIEM or script sends its key in the X-API-Key header."
+        action={meta.data && <NewBtn label="New API key" onClick={() => setDialog("key")} />}>
+        {keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? <Empty icon={KeyRound} title="No API keys yet" /> : (
+          <Table head={["Name", "Key", "Allowed to", "Last used", ""]}>
+            {keyRows.map((k) => (
+              <tr key={k.id} className={k.revoked ? "opacity-50" : "hover:bg-slate-50"}>
+                <td className="px-4 py-2.5 font-medium">{k.name}{k.revoked && <span className="ml-2 text-xs text-rose-600">revoked</span>}</td>
+                <td className="px-4 py-2.5"><code className="text-[12px]">{k.key_prefix}…</code></td>
+                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).map((s: string) => SCOPE_LABEL[s] || s).join(", ")}</td>
+                <td className="px-4 py-2.5 text-slate-600">{when(k.last_used_at)}</td>
+                <td className="px-4 py-2.5 text-right">{!k.revoked && (
+                  <Btn variant="danger" icon={<Trash2 size={14} />} busy={del.pending === `k${k.id}`}
+                    onClick={() => del.run(`k${k.id}`, k.name, () => hdCall("delete", `/itsm-integrations/api-keys/${k.id}`), keys.reload)}>Revoke</Btn>)}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+        <details className="rounded-lg border border-[#EEF1F5] bg-white px-4 py-3 text-[12.5px] text-slate-600">
+          <summary className="cursor-pointer font-medium text-[#0F172A]">How to send tickets and alerts</summary>
+          <div className="mt-2 space-y-2">
+            <p className="m-0">Send JSON with the headers <code>X-API-Key</code> and <code>X-Tenant-Slug</code> (your tenant ID).</p>
+            <p className="m-0"><b>Ticket:</b> POST <code>{base}/intake/tickets</code> with <code>subject</code> (required), <code>description</code>, <code>process</code>, <code>impact</code>/<code>urgency</code> (high, medium, low), <code>host</code> or <code>ip</code> (links the asset), <code>reporter_email</code>.</p>
+            <p className="m-0"><b>Alert:</b> POST <code>{base}/intake/alerts</code> with a Wazuh or Splunk alert as-is, or <code>source</code>, <code>alert_id</code>, <code>title</code>, <code>severity</code>, <code>host</code>/<code>ip</code>, <code>status</code> (firing or resolved). The same alert again adds a note to its open ticket instead of a new ticket.</p>
+          </div>
+        </details>
+      </Section>
+
+      <Section title="Webhooks" description="Each event is sent once, in the background; the last result is shown here."
+        action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog("hook")} />}>
+        {hooks.loading ? <Loading what="webhooks" /> : hookRows.length === 0 ? <Empty icon={Webhook} title="No webhooks yet" /> : (
+          <Table head={["Name", "Sends to", "Events", "Last result", "On", ""]}>
+            {hookRows.map((h) => (
+              <tr key={h.id} className="hover:bg-slate-50">
+                <td className="px-4 py-2.5 font-medium">{h.name}<div className="text-[12px] font-normal text-slate-500">{h.kind === "teams" ? "Microsoft Teams" : "Generic JSON"}</div></td>
+                <td className="px-4 py-2.5 text-slate-600">{h.target}</td>
+                <td className="px-4 py-2.5 text-slate-600">{(h.events || []).map((e: string) => EVENT_LABEL[e] || e).join(", ")}</td>
+                <td className="px-4 py-2.5 text-slate-600" title={h.last_error || ""}>
+                  {testMsg[h.id] || (h.last_status ? `${h.last_status} · ${when(h.last_sent_at)}` : "Not sent yet")}
+                </td>
+                <td className="px-4 py-2.5"><Toggle checked={!!h.enabled} onChange={() => toggle(h)} /></td>
+                <td className="px-4 py-2.5 text-right"><div className="flex justify-end gap-1">
+                  <Btn variant="subtle" icon={<Send size={14} />} busy={testing === h.id} onClick={() => test(h)}>Test</Btn>
+                  <Btn variant="danger" icon={<Trash2 size={14} />} busy={del.pending === `h${h.id}`}
+                    onClick={() => del.run(`h${h.id}`, h.name, () => hdCall("delete", `/itsm-integrations/webhooks/${h.id}`), hooks.reload)}>Delete</Btn>
+                </div></td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Section>
+
+      {dialog === "key" && meta.data && <KeyDialog meta={meta.data} onClose={() => setDialog(null)} onDone={keys.reload} />}
+      {dialog === "hook" && meta.data && <HookDialog meta={meta.data} onClose={() => setDialog(null)} onDone={hooks.reload} />}
+    </div>
+  );
+}

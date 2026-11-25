@@ -230,6 +230,9 @@ app.include_router(license_management_router)
 # Contract management (customer SLAs, internal OLAs, supplier contracts) — isolated module: grc/modules/contracts
 from grc.modules.contracts.router import router as contracts_router
 app.include_router(contracts_router)
+# Help Desk integrations: machine API keys, ticket/alert intake, outbound webhooks (P5) — grc/modules/itsm_integrations
+from grc.modules.itsm_integrations.router import router as itsm_integrations_router
+app.include_router(itsm_integrations_router)
 # Scheduled & emailed reports — isolated module: grc/modules/report_scheduler (timed send = Celery beat "scheduled-reports-fan-out" in celery_app.py)
 from grc.modules.report_scheduler.router import router as report_scheduler_router
 app.include_router(report_scheduler_router)
