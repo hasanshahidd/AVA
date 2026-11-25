@@ -8,7 +8,9 @@
  * status + a plain-language "we'll respond by…" SLA line; click into own detail.
  */
 import Link from "next/link";
-import { ListTodo, Inbox, Plus } from "lucide-react";
+import { Suspense, useMemo } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ListTodo, Inbox, Plus, Search } from "lucide-react";
 import { Chip, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, slaState, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
 
@@ -30,9 +32,35 @@ const APPROVAL: Record<string, { label: string; cls: string }> = {
 };
 const approval = (s?: string | null) => APPROVAL[(s || "").toLowerCase()] || null;
 
-export default function MyRequests() {
+// Status filter buckets (?status=open|resolved|closed; none = all).
+const STATUS_FILTERS = [
+  { v: "", l: "All" }, { v: "open", l: "Open" }, { v: "resolved", l: "Resolved" }, { v: "closed", l: "Closed" },
+];
+const bucket = (s?: string | null) => (/closed|cancel/i.test(s || "") ? "closed" : /resolved/i.test(s || "") ? "resolved" : "open");
+
+export default function MyRequestsPage() {
+  return <Suspense fallback={<Loading what="your requests" />}><MyRequests /></Suspense>;
+}
+
+function MyRequests() {
   const { data, loading, error } = useHd<{ tickets: any[] }>("/helpdesk/portal/my-requests");
-  const rows = data?.tickets || [];
+  const all = data?.tickets || [];
+  // filters live in the URL so Back/refresh/share keep them
+  const params = useSearchParams();
+  const router = useRouter();
+  const path = usePathname();
+  const status = params.get("status") || "";
+  const q = params.get("q") || "";
+  const setParam = (k: string, v: string) => {
+    const p = new URLSearchParams(params.toString());
+    if (v) p.set(k, v); else p.delete(k);
+    router.replace(`${path}${p.toString() ? `?${p}` : ""}`, { scroll: false });
+  };
+  const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase().replace(/^#/, "");
+    return all.filter((t) => (!status || bucket(t.status) === status)
+      && (!needle || [t.subject, t.name].some((v) => String(v || "").toLowerCase().includes(needle))));
+  }, [all, status, q]);
 
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-3 text-[#0F172A]">
@@ -49,10 +77,26 @@ export default function MyRequests() {
 
       {error && <ErrorBanner msg={error} />}
 
+      <div className="flex flex-wrap items-center gap-2">
+        {STATUS_FILTERS.map((f) => (
+          <button key={f.v || "all"} onClick={() => setParam("status", f.v)} aria-pressed={status === f.v}
+            className={`rounded-full px-3 py-1 text-[12.5px] font-medium ${status === f.v ? "!bg-[#005B96] !text-white" : "bg-[#EEF1F5] text-[#475569] hover:bg-[#E2E5EC]"}`}>
+            {f.l}
+          </button>
+        ))}
+        <div className="relative ml-auto w-full max-w-xs">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
+          <input value={q} onChange={(e) => setParam("q", e.target.value)} aria-label="Search my requests" placeholder="Search subject or #id…"
+            className="h-8 w-full rounded-[9px] border border-[#E2E5EC] bg-white pl-9 pr-3 text-[13px] outline-none focus:border-[#005B96]" />
+        </div>
+      </div>
+
       {loading ? (
         <Loading what="your requests" />
       ) : rows.length === 0 ? (
-        <Empty icon={Inbox} title="No requests yet" hint="Something not working? Use “Report an issue” and we'll help." />
+        all.length
+          ? <Empty icon={Inbox} title="No requests match" hint="Change the filter or search." />
+          : <Empty icon={Inbox} title="No requests yet" hint="Something not working? Use “Report an issue” and we'll help." />
       ) : (
         <Table head={["#", "Issue", "Status", "Approval", "We'll respond by", "Raised"]}>
           {rows.map((t) => {
