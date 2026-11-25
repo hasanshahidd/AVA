@@ -36,6 +36,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
     major_incident, approval_chains,
 )
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
+from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -360,3 +361,4 @@ helpdesk_native_router.include_router(major_incident.router)                 # /
 helpdesk_native_router.include_router(approval_chains.router)                # /helpdesk/admin/approval-chains + /helpdesk/approval-links/* (wave-b)
 helpdesk_native_router.include_router(governance_admin.router)               # /helpdesk/admin/governance (priority/SLA/change/CAB/transitions/categories/org)
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate
+helpdesk_native_router.include_router(channels.router)                       # /helpdesk/channels/whatsapp (config + public provider webhooks)
