@@ -26,6 +26,7 @@ import { ClipboardList, CheckCircle2, ArrowLeft, ArrowRight, Check, Search, Fold
 import { Empty, Loading, PageHeader, useHd } from "../../_ui";
 import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_admin";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
+import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -195,6 +196,8 @@ export default function RequestSomething() {
   const [err, setErr] = useState<string | null>(null);
   const [doneId, setDoneId] = useState<string | null>(null);
   const [needsApproval, setNeedsApproval] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const [attachNote, setAttachNote] = useState<string | null>(null);
 
   const loading = cat.loading || tpl.loading;
 
@@ -335,15 +338,19 @@ export default function RequestSomething() {
     if (item.requestItemId != null) body.request_item_id = item.requestItemId;
     if (asset) body.ci_id = asset.id;
     const r = await hdCall("post", "/helpdesk/portal/requests", body);
+    if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
+    const name = String(r.data.name);
+    const failed = files.length ? await uploadTicketEvidence(name, files) : [];
     setBusy(false);
-    if (!r.ok || !r.data?.name) { setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
+    setAttachNote(failed.length ? evidenceFailureText(name, failed) : null);
     setNeedsApproval(item.approvalRequired);
-    setDoneId(String(r.data.name));
+    setDoneId(name);
   };
 
   const reset = () => {
     setDoneId(null); setStep(0); setCategoryKey(null); setCategoryName(""); setServiceKey(null); setServiceName("");
     setSearch(""); setItem(null); setAnswers({}); setNotes(""); setUrgency("medium"); setAsset(null); setErr(null); setNeedsApproval(false);
+    setFiles([]); setAttachNote(null);
   };
 
   if (doneId) {
@@ -360,6 +367,9 @@ export default function RequestSomething() {
               ? " It needs an approval first — we'll let you know as soon as it's decided."
               : " You can follow its progress and reply from My Requests."}
           </p>
+          {attachNote && (
+            <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{attachNote}</p>
+          )}
         </div>
 
         {item && (
@@ -652,6 +662,10 @@ export default function RequestSomething() {
                     />
                   </Field>
 
+                  <Field label="Attachments" hint="Optional — screenshots or documents that support the request.">
+                    <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
+                  </Field>
+
                   <Field label="Is this about one of your assets?" hint="Optional — link the device or system so the team has its details.">
                     <AssetPicker value={asset} onChange={setAsset} />
                   </Field>
@@ -708,6 +722,7 @@ export default function RequestSomething() {
                     />
                   ))}
                   <ReviewRow label="Details" value={notes.trim() || "—"} onEdit={() => jump(3)} />
+                  <ReviewRow label="Attachments" value={files.length ? files.map((f) => f.name).join(", ") : "—"} onEdit={() => jump(3)} />
                   <ReviewRow label="Urgency" value={urgencyLabel(urgency)} onEdit={() => jump(3)} />
                 </dl>
                 {item.approvalRequired && (

@@ -36,6 +36,8 @@ import {
 import { Chip, PRIORITY_CHIP, useHd } from "./_ui";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "./_admin";
 import { AffectedCiPicker, type CiLite } from "./_ci";
+import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "./_evidence";
+import { useRouter } from "next/navigation";
 
 type Dept = { id: number; name: string; enabled: boolean };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
@@ -177,6 +179,10 @@ export function NewTicketDialog({
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const router = useRouter();
+  const [files, setFiles] = useState<File[]>([]);
+  // Set when the ticket exists but some evidence failed to upload: never offer a second Create.
+  const [createdName, setCreatedName] = useState<string | null>(null);
 
   const deptList = (depts.data?.departments || []).filter((d) => d.enabled);
   const agentList = agentsRes.data?.agents || [];
@@ -265,9 +271,15 @@ export function NewTicketDialog({
     setOriginProblem("");
     setHideTemplates(false);
     setErr(null);
+    setFiles([]); setCreatedName(null);
   };
 
-  const close = () => { if (!busy) { reset(); onClose(); } };
+  const close = () => {
+    if (busy) return;
+    const created = createdName;
+    reset();
+    if (created) onCreated(); else onClose(); // a created ticket must refresh the list
+  };
 
   const submit = async () => {
     if (!subject.trim()) { setErr("Subject is required."); return; }
@@ -318,9 +330,17 @@ export function NewTicketDialog({
     }
 
     const create = await hdCall("post", "/helpdesk/tickets", payload);
-    setBusy(false);
     if (!create.ok || !create.data?.name) {
+      setBusy(false);
       setErr(create.error || "Could not create the ticket.");
+      return;
+    }
+    const name = String(create.data.name);
+    const failed = files.length ? await uploadTicketEvidence(name, files) : [];
+    setBusy(false);
+    if (failed.length) {
+      setCreatedName(name);
+      setErr(evidenceFailureText(name, failed));
       return;
     }
     reset();
@@ -336,18 +356,29 @@ export function NewTicketDialog({
       title={lockProcess ? `New ${PROCESS_BADGE[lockProcess].label.toLowerCase()}` : "New ticket"}
       subtitle={lockProcess ? "Fill in what it needs" : "Pick a process, then fill in what it needs"}
       wide
-      side
+      fullscreen
       footer={
-        <>
-          <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
-          <Btn variant="primary" onClick={submit} busy={busy}>
-            {process === "change" ? "Create draft change" : "Create ticket"}
-          </Btn>
-        </>
+        createdName ? (
+          <>
+            <Btn variant="ghost" onClick={close}>Close</Btn>
+            <Btn variant="primary" onClick={() => router.push(`/helpdesk/tickets/${encodeURIComponent(createdName)}`)}>
+              Open ticket #{createdName}
+            </Btn>
+          </>
+        ) : (
+          <>
+            <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
+            <Btn variant="primary" onClick={submit} busy={busy}>
+              {process === "change" ? "Create draft change" : "Create ticket"}
+            </Btn>
+          </>
+        )
       }
     >
       <FormError msg={err} />
-      <div className="flex flex-col gap-3.5">
+      {/* Locked once the ticket exists: edits could no longer be saved. */}
+      <fieldset disabled={!!createdName}
+        className={`m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0 ${createdName ? "pointer-events-none opacity-60" : ""}`}>
         {/* Step 1 — process (hidden when the dialog is locked to one process,
             e.g. opened from a dedicated Incidents/Problems/Changes page) */}
         {!lockProcess && (
@@ -652,6 +683,10 @@ export function NewTicketDialog({
           <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What's going on? Steps, context, impact…" />
         </Field>
 
+        <Field label="Screenshots & evidence" hint="Optional — attached to the ticket as soon as it's created.">
+          <EvidencePicker files={files} onChange={setFiles} disabled={busy || !!createdName} />
+        </Field>
+
         {/* Affected CI — optional; agents link the configuration item this ticket is about. */}
         <Field label="Affected CI" hint="Optional — the configuration item this ticket is about. Drives exposure-aware change governance.">
           <AffectedCiPicker value={ci} onChange={setCi} />
@@ -686,7 +721,7 @@ export function NewTicketDialog({
             <Input type="email" value={contact} onChange={(e) => setContact(e.target.value)} placeholder="person@company.com" />
           </Field>
         </div>
-      </div>
+      </fieldset>
     </Modal>
   );
 }
