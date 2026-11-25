@@ -1,30 +1,42 @@
 "use client";
 
 /**
- * Help Desk — Tickets list + New-Ticket flow.
+ * Help Desk — the unified ticket list (every process, every department).
  *
- * The list reads GET /helpdesk/tickets. "New ticket" opens a dialog that submits
- * POST /helpdesk/tickets (subject, description, department_id, agent_group_id,
- * customer_id, contact). Department is the headline field: a chosen department
- * routes the ticket to its default team, then the existing assignment+SLA engine
- * runs. Priority / Ticket Type / Assignee are applied in a follow-up
- * /update + /assign call because the create endpoint keys them by id while the
- * only id-free catalogue the API exposes is /meta's label list (resolved by
- * label on the update path).
+ * Reads GET /helpdesk/tickets once and filters client-side. Every filter lives in
+ * the URL query (?process=&status=&priority=&team=&agent=&source=&sla=&q=), so a
+ * filtered list survives Back/refresh and can be shared as a link; saved views
+ * store the same filter object. Rows can be multi-selected for bulk changes.
+ * shortcut: the whole list is loaded and filtered in the browser — fine for a few
+ * thousand tickets; move filtering server-side (list_tickets **filters) beyond that.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import { Ticket, Inbox, Search } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, useHd } from "../_ui";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Ticket, Inbox, Search, X } from "lucide-react";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, utcDate, changeSlaWaiting } from "../_ui";
 import { NewBtn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
+import { BulkBar } from "./_bulk";
+import { ViewsMenu, type Filters } from "./_views";
 
+const PROCESSES: { v: string; l: string }[] = [
+  { v: "incident", l: "Incidents" }, { v: "problem", l: "Problems" }, { v: "change", l: "Changes" },
+  { v: "service_request", l: "Service Requests" }, { v: "question", l: "Questions" },
+];
 const PROCESS_LABEL: Record<string, string> = {
-  incident: "Incident", change: "Change", service_request: "Service Request", problem: "Problem",
+  incident: "Incident", problem: "Problem", change: "Change", service_request: "Service Request", question: "Question",
 };
+// backend _origin_fields source_kind -> filter label
+const SOURCE_LABEL: Record<string, string> = {
+  vulnerability: "Vulnerability finding", linked: "Linked ticket", email: "Email", portal: "Portal",
+  agent: "Agent", integration: "Integration",
+};
+const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "q"] as const;
+const OPEN = "__open", UNASSIGNED = "__none", ME = "__me";
+const DONE_CATEGORIES = ["resolved", "closed"];
 
-/** "Where did this ticket come from" cell: a finding deep-links to the vuln; other
- *  origins (a parent ticket, a department, the portal) render as plain text. */
+/** "Where did this ticket come from" cell: a finding deep-links to the vuln. */
 function SourceCell({ t }: { t: any }) {
   if (t.source_kind === "vulnerability" && t.source_finding_id) {
     return (
@@ -37,87 +49,213 @@ function SourceCell({ t }: { t: any }) {
   return <span className="text-[#475569]">{t.source || <span className="text-[#CBD5E1]">—</span>}</span>;
 }
 
-export default function HelpDeskTickets() {
+function readUrl(p: URLSearchParams): Filters {
+  const f: Filters = {};
+  FILTER_KEYS.forEach((k) => { const v = p.get(k); if (v) f[k] = v; });
+  return f;
+}
+
+function writeUrl(f: Filters) {
+  const p = new URLSearchParams();
+  FILTER_KEYS.forEach((k) => f[k] && p.set(k, f[k]));
+  const qs = p.toString();
+  window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+}
+
+export default function HelpDeskTicketsPage() {
+  return (
+    <Suspense fallback={<Loading what="tickets" />}>
+      <HelpDeskTickets />
+    </Suspense>
+  );
+}
+
+function HelpDeskTickets() {
+  const searchParams = useSearchParams();
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/tickets");
-  const [q, setQ] = useState("");
+  const { data: meta } = useHd<any>("/helpdesk/meta");
+  const { data: teamsData } = useHd<any>("/helpdesk/teams");
+  const { data: agentsData } = useHd<any>("/helpdesk/agents");
+  const { data: meData } = useHd<any>("/auth/me");
+  const me: string | null = meData?.user?.email || null;
+
+  const [f, setF] = useState<Filters>({});
   const [showNew, setShowNew] = useState(false);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // follow the URL (also when a link lands on this same route with a different query)
+  useEffect(() => { setF(readUrl(new URLSearchParams(searchParams.toString()))); }, [searchParams]);
+  const apply = useCallback((next: Filters) => {
+    const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v)) as Filters;
+    setF(clean); writeUrl(clean); setSel(new Set());
+  }, []);
+  const set = (k: string, v: string) => apply({ ...f, [k]: v });
 
   const tickets = data?.tickets || [];
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase().replace(/^#/, "");
-    if (!needle) return tickets;
-    return tickets.filter(
-      (t) =>
-        String(t.subject || "").toLowerCase().includes(needle) ||
-        String(t.name || "").includes(needle) ||
-        String(t.contact || "").toLowerCase().includes(needle),
-    );
-  }, [tickets, q]);
+  const statusCat = useMemo(() => {
+    const m: Record<string, string> = {};
+    (meta?.statuses || []).forEach((s: any) => { m[s.name] = (s.category || "").toLowerCase(); });
+    return m;
+  }, [meta]);
+  const isDone = useCallback(
+    (t: any) => DONE_CATEGORIES.includes(statusCat[t.status] || "") || /resolved|closed/i.test(t.status || ""),
+    [statusCat],
+  );
+  const breached = useCallback((t: any) => {
+    if (t.agreement_status === "Failed") return true;
+    if (isDone(t) || changeSlaWaiting(t) || !t.resolution_by) return false;
+    return utcDate(t.resolution_by).getTime() < Date.now();
+  }, [isDone]);
+
+  // everything but the process filter (so the process tabs can show counts)
+  const base = useMemo(() => {
+    const needle = (f.q || "").trim().toLowerCase().replace(/^#/, "");
+    return tickets.filter((t) => {
+      if (f.status === OPEN ? isDone(t) : f.status && t.status !== f.status) return false;
+      if (f.priority && t.priority !== f.priority) return false;
+      if (f.team && t.team !== f.team) return false;
+      if (f.agent === UNASSIGNED ? !!t.agent
+        : f.agent === ME ? !me || (t.agent || "").toLowerCase() !== me.toLowerCase()
+        : f.agent && t.agent !== f.agent) return false;
+      if (f.source && t.source_kind !== f.source) return false;
+      if (f.sla === "breached" && !breached(t)) return false;
+      if (needle && ![t.subject, t.name, t.contact].some((v) => String(v || "").toLowerCase().includes(needle))) return false;
+      return true;
+    });
+  }, [tickets, f, me, isDone, breached]);
+  const rows = useMemo(
+    () => (f.process ? base.filter((t) => (t.process || "incident") === f.process) : base),
+    [base, f.process],
+  );
+  const countBy = useMemo(() => {
+    const c: Record<string, number> = {};
+    base.forEach((t) => { const p = t.process || "incident"; c[p] = (c[p] || 0) + 1; });
+    return c;
+  }, [base]);
+
+  const sources = useMemo(
+    () => (Array.from(new Set(tickets.map((t) => t.source_kind).filter(Boolean))) as string[]).sort()
+      .map((k) => ({ v: k, l: SOURCE_LABEL[k] || k })),
+    [tickets],
+  );
+  const statuses: string[] = (meta?.statuses || []).map((s: any) => s.name);
+  const priorities: string[] = meta?.priorities || [];
+  const teams: string[] = (teamsData?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name);
+  const agents = (agentsData?.agents || []).filter((a: any) => a.is_active)
+    .map((a: any) => ({ email: a.email, label: a.agent_name || a.email }));
+
+  const allSelected = rows.length > 0 && rows.every((t) => sel.has(t.name));
+  const toggleAll = () => setSel(allSelected ? new Set() : new Set(rows.map((t) => t.name)));
+  const toggle = (n: string) => setSel((s) => { const x = new Set(s); x.has(n) ? x.delete(n) : x.add(n); return x; });
+  const active = FILTER_KEYS.some((k) => f[k]);
+
+  const SEL = "h-8 rounded-[9px] border border-[#E2E5EC] bg-white px-2 text-[12.5px] text-[#334155] outline-none focus:border-[#005B96]";
+  const pick = (k: string, label: string, opts: { v: string; l: string }[]) => (
+    <select aria-label={label} value={f[k] || ""} onChange={(e) => set(k, e.target.value)}
+      className={`${SEL} ${f[k] ? "!border-[#005B96] font-semibold text-[#005B96]" : ""}`}>
+      <option value="">{label}: any</option>
+      {opts.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+    </select>
+  );
+  const plain = (xs: string[]) => xs.map((x) => ({ v: x, l: x }));
+  const tab = (v: string, l: string, n: number) => (
+    <button key={v || "all"} onClick={() => set("process", v)} aria-pressed={(f.process || "") === v}
+      className={`rounded-full px-3 py-1 text-[12.5px] font-medium ${(f.process || "") === v ? "!bg-[#005B96] !text-white" : "bg-[#EEF1F5] text-[#475569] hover:bg-[#E2E5EC]"}`}>
+      {l} <span className="opacity-70">{n}</span>
+    </button>
+  );
 
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
-      <PageHeader
-        icon={Ticket}
-        title="Tickets"
-        subtitle="Every request across all departments"
-        actions={<NewBtn label="New ticket" onClick={() => setShowNew(true)} />}
-      />
+      <PageHeader icon={Ticket} title="Tickets" subtitle="Every request across all processes and departments"
+        actions={<NewBtn label="New ticket" onClick={() => setShowNew(true)} />} />
 
       {error && <ErrorBanner msg={error} />}
 
-      <div className="relative max-w-sm">
-        <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search subject, #id or contact…"
-          className="w-full rounded-[9px] border border-[#E2E5EC] bg-white py-2 pl-9 pr-3 text-[13px] outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15"
-        />
+      <div className="flex flex-wrap items-center gap-1.5">
+        {tab("", "All", base.length)}
+        {PROCESSES.filter((p) => p.v !== "question" || countBy.question || f.process === "question")
+          .map((p) => tab(p.v, p.l, countBy[p.v] || 0))}
       </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-xs">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
+          <input value={f.q || ""} onChange={(e) => set("q", e.target.value)} aria-label="Search tickets"
+            placeholder="Search subject, #id or contact…"
+            className="h-8 w-full rounded-[9px] border border-[#E2E5EC] bg-white pl-9 pr-3 text-[13px] outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15" />
+        </div>
+        {pick("status", "Status", [{ v: OPEN, l: "Open (not resolved/closed)" }, ...plain(statuses)])}
+        {pick("priority", "Priority", plain(priorities))}
+        {pick("team", "Team", plain(teams))}
+        {pick("agent", "Assignee", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))])}
+        {pick("source", "Source", sources)}
+        {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }])}
+        {active && (
+          <button onClick={() => apply({})} className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#475569] hover:text-[#005B96]">
+            <X size={14} /> Clear filters
+          </button>
+        )}
+      </div>
+
+      <ViewsMenu me={me} current={f} onApply={apply} />
+
+      {notice && (
+        <div role="status" className="flex items-start justify-between gap-3 rounded-lg border border-[#E2E5EC] bg-white px-4 py-2.5 text-[12.5px] text-[#334155]">
+          <span>{notice}</span>
+          <button onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14} /></button>
+        </div>
+      )}
+
+      <BulkBar selected={Array.from(sel)} statuses={statuses} priorities={priorities} teams={teams} agents={agents}
+        onClear={() => setSel(new Set())}
+        onDone={(msg) => { setNotice(msg); setSel(new Set()); reload(); }} />
 
       {loading ? (
         <Loading what="tickets" />
-      ) : filtered.length === 0 ? (
-        <Empty
-          icon={Inbox}
-          title={q ? "No tickets match your search" : "No tickets yet"}
-          hint={q ? "Try a different term." : "Create your first ticket with the New ticket button."}
-        />
+      ) : rows.length === 0 ? (
+        <Empty icon={Inbox} title={active ? "No tickets match these filters" : "No tickets yet"}
+          hint={active ? "Change or clear the filters." : "Create your first ticket with the New ticket button."} />
       ) : (
-        <Table head={["#", "Subject", "Type", "Source", "Department", "Status", "Priority", "Team", "Assignee", "Created"]}>
-          {filtered.map((t) => (
-            <tr key={t.name} className="hover:bg-[#F9FAFC]">
-              <td className="px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">
-                <Link href={`/helpdesk/tickets/${encodeURIComponent(t.name)}`} className="hover:text-[#005B96]">
-                  #{t.name}
-                </Link>
-              </td>
-              <td className="px-4 py-2.5">
-                <Link href={`/helpdesk/tickets/${encodeURIComponent(t.name)}`} className="font-medium text-[#0F172A] hover:text-[#005B96]">
-                  {t.subject || "(no subject)"}
-                </Link>
-              </td>
-              <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{PROCESS_LABEL[t.process] || "Incident"}</td>
-              <td className="px-4 py-2.5 text-[12.5px]"><SourceCell t={t} /></td>
-              <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.department || <span className="text-[#CBD5E1]">—</span>}</td>
-              <td className="px-4 py-2.5"><Chip value={t.status} /></td>
-              <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
-              <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
-              <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
-              <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
-            </tr>
-          ))}
-        </Table>
+        <div className="overflow-x-auto">
+          <label className="mb-2 inline-flex items-center gap-2 text-[12.5px] text-[#475569]">
+            <input type="checkbox" checked={allSelected} onChange={toggleAll} className="h-4 w-4 accent-[#005B96]" />
+            Select all {rows.length} shown
+          </label>
+          <Table head={["", "#", "Subject", "Type", "Source", "Status", "Priority", "Team", "Assignee", "SLA", "Created"]}>
+            {rows.map((t) => (
+              <tr key={t.name} className={sel.has(t.name) ? "bg-[#005B96]/5" : "hover:bg-[#F9FAFC]"}>
+                <td className="w-8 px-4 py-2.5">
+                  <input type="checkbox" checked={sel.has(t.name)} onChange={() => toggle(t.name)}
+                    aria-label={`Select ticket ${t.name}`} className="h-4 w-4 accent-[#005B96]" />
+                </td>
+                <td className="px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">
+                  <Link href={`/helpdesk/tickets/${encodeURIComponent(t.name)}`} className="hover:text-[#005B96]">#{t.name}</Link>
+                </td>
+                <td className="px-4 py-2.5">
+                  <Link href={`/helpdesk/tickets/${encodeURIComponent(t.name)}`} className="font-medium text-[#0F172A] hover:text-[#005B96]">
+                    {t.subject || "(no subject)"}
+                  </Link>
+                </td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{PROCESS_LABEL[t.process] || "Incident"}</td>
+                <td className="px-4 py-2.5 text-[12.5px]"><SourceCell t={t} /></td>
+                <td className="px-4 py-2.5"><Chip value={t.status} /></td>
+                <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
+                <td className="px-4 py-2.5">
+                  <SlaBadge due={t.resolution_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} />
+                </td>
+                <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
+              </tr>
+            ))}
+          </Table>
+        </div>
       )}
 
-      <NewTicketDialog
-        open={showNew}
-        onClose={() => setShowNew(false)}
-        onCreated={() => {
-          setShowNew(false);
-          reload();
-        }}
-      />
+      <NewTicketDialog open={showNew} onClose={() => setShowNew(false)}
+        onCreated={() => { setShowNew(false); reload(); }} />
     </div>
   );
 }
