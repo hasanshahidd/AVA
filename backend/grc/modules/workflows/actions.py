@@ -331,7 +331,7 @@ def vulnerability_set_status(ctx: ActionContext, p: dict) -> dict:
         params=[P("vulnerability_id", "Vulnerability ID", "number", True), P("title", "Title"),
                 P("fix_type", "Fix type", "select", options=["patch", "config", "compensating_control", "upgrade"],
                   default="patch"),
-                P("summary", "Summary", "text")],
+                P("summary", "Summary", "text"), P("fix_steps", "Fix steps", "text")],
         outputs=["plan_id", "created"])
 def vulnerability_create_plan(ctx: ActionContext, p: dict) -> dict:
     from grc.models import VulnRemediationPlan
@@ -343,6 +343,7 @@ def vulnerability_create_plan(ctx: ActionContext, p: dict) -> dict:
     plan = VulnRemediationPlan(tenant_id=ctx.tenant_id, vulnerability_id=v.id, fix_type=p.get("fix_type") or "patch",
                                title=p.get("title") or f"Remediate {v.vuln_id or v.id}",
                                summary=p.get("summary") or f"Created by workflow '{ctx.workflow_name}'.",
+                               fix_artifact=p.get("fix_steps") or "Apply the vendor fix for this finding, then retest.",
                                rationale=f"Workflow run #{ctx.run_id}", source="workflow", status="recommended")
     ctx.db.add(plan)
     ctx.db.flush()
