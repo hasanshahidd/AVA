@@ -46,7 +46,7 @@ from email.message import Message
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import parseaddr
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -154,7 +154,7 @@ def _doc(ticket: HDTicket) -> dict:
 
 
 # ─── account store ───────────────────────────────────────────────────────────
-_SECRET_FIELDS = ("smtp_password", "imap_password")
+_SECRET_FIELDS = ("smtp_password", "imap_password", "graph_client_secret")
 
 
 def account_dict(acc: HDEmailAccount) -> dict:
@@ -179,6 +179,10 @@ def account_dict(acc: HDEmailAccount) -> dict:
         "imap_use_ssl": bool(acc.imap_use_ssl),
         "imap_folder": acc.imap_folder,
         "has_imap_password": bool(acc.imap_password),
+        "account_type": acc.account_type or "smtp_imap",
+        "graph_tenant_id": acc.graph_tenant_id,
+        "graph_client_id": acc.graph_client_id,
+        "has_graph_client_secret": bool(acc.graph_client_secret),
         "last_polled_at": acc.last_polled_at.isoformat() if acc.last_polled_at else None,
     }
 
@@ -187,6 +191,7 @@ _WRITABLE = {
     "name", "email_id", "from_name", "enable_incoming", "enable_outgoing",
     "default_outgoing", "smtp_host", "smtp_port", "smtp_user", "smtp_use_tls",
     "imap_host", "imap_port", "imap_user", "imap_use_ssl", "imap_folder",
+    "account_type", "graph_tenant_id", "graph_client_id",
 }
 
 
@@ -237,7 +242,8 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
         return {"sent": False, "reason": "no_recipients"}
 
     acc = _default_outgoing(db, tid)
-    if not acc or not acc.smtp_host:
+    is_graph = acc is not None and acc.account_type == "graph"
+    if not acc or not (acc.smtp_host or is_graph):
         return {"sent": False, "reason": "no_account"}
 
     if ticket_id is not None:
@@ -255,7 +261,10 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
     password = decrypt_secret(acc.smtp_password) or ""
     port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
     try:
-        if acc.smtp_use_tls:
+        if is_graph:  # Microsoft 365: same tagged subject + X- headers, sent via Graph
+            from . import graph_mail
+            graph_mail.send(acc, recipients, subject, html, headers)
+        elif acc.smtp_use_tls:
             with smtplib.SMTP(acc.smtp_host, port, timeout=15) as s:
                 s.ehlo()
                 s.starttls(context=ssl.create_default_context())
@@ -451,17 +460,23 @@ def _may_reply_to(ticket: HDTicket, sender: Optional[str]) -> bool:
 
 
 def _ingest_message(db: Session, tid: int, raw: bytes, account: Optional[str] = None) -> Optional[str]:
-    """Turn one raw RFC822 message into a ticket or a reply (Frappe InboundMail →
-    append_to HD Ticket). Returns the ticket name, or None if skipped."""
+    """Turn one raw RFC822 (IMAP) message into a ticket or a reply."""
     msg = _email.message_from_bytes(raw)
-    reason = auto_generated_reason(msg)
+    return ingest(db, tid, msg, _decode(msg.get("Subject")),
+                  parseaddr(msg.get("From") or "")[1] or None, _body(msg), account)
+
+
+def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Optional[str],
+           body: str, account: Optional[str] = None) -> Optional[str]:
+    """The ONE inbound path for IMAP and Graph (Frappe InboundMail → append_to HD Ticket):
+    loop guard on `headers`, then thread by [#id] + sender role, else a new ticket.
+    Returns the ticket name, or None if skipped."""
+    reason = auto_generated_reason(headers)
     if reason:
         logger.info("helpdesk.mail.skip reason=%s", reason)
         return None
 
-    subject = _decode(msg.get("Subject")) or "(no subject)"
-    sender = parseaddr(msg.get("From") or "")[1] or None
-    body = _body(msg)
+    subject = subject or "(no subject)"
 
     ref_id = _ticket_id_from_subject(subject)
     if ref_id is not None:
@@ -491,59 +506,68 @@ def _ingest_message(db: Session, tid: int, raw: bytes, account: Optional[str] = 
     return res.get("name")
 
 
-def poll(db: Session, tid: int) -> dict:
-    """Fetch UNSEEN mail from every inbound-enabled account and ingest it.
+def _poll_imap(db: Session, tid: int, acc: HDEmailAccount) -> int:
+    """Ingest UNSEEN mail from one IMAP account; raises on a connection/login failure."""
+    created = 0
+    password = decrypt_secret(acc.imap_password) or ""
+    port = acc.imap_port or 993
+    # timeout: a stalled mail server must not hang the shared beat worker
+    if acc.imap_use_ssl:
+        conn = imaplib.IMAP4_SSL(acc.imap_host, port,
+                                 ssl_context=ssl.create_default_context(), timeout=30)
+    else:
+        conn = imaplib.IMAP4(acc.imap_host, port, timeout=30)
+    try:
+        conn.login(acc.imap_user or "", password)
+        conn.select(acc.imap_folder or "INBOX")
+        typ, data = conn.search(None, "UNSEEN")
+        if typ != "OK":
+            return 0
+        for num in (data[0].split() if data and data[0] else []):
+            # PEEK: don't mark \Seen on fetch — only after a successful ingest, so a
+            # mail that fails is retried next poll instead of being silently lost.
+            typ, msg_data = conn.fetch(num, "(BODY.PEEK[])")
+            if typ != "OK" or not msg_data or not msg_data[0]:
+                continue
+            raw = msg_data[0][1]
+            try:
+                if _ingest_message(db, tid, raw, acc.imap_user):
+                    created += 1
+                conn.store(num, "+FLAGS", "\\Seen")  # handled (ticket, reply or skipped loop mail)
+            except Exception as e:  # noqa: BLE001 — skip one bad mail, keep going
+                db.rollback()
+                logger.warning("helpdesk.mail.ingest_failed tenant=%s err=%s", tid, e)
+    finally:
+        try:
+            conn.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    return created
 
-    GUARDED NO-OP: no inbound account (or one missing its IMAP host) ⇒ nothing is
+
+def poll(db: Session, tid: int) -> dict:
+    """Fetch new mail from every inbound-enabled account (IMAP or Microsoft Graph) and
+    ingest it.
+
+    GUARDED NO-OP: no inbound account (or an IMAP one missing its host) ⇒ nothing is
     fetched and no socket opens. Per-message failures are logged and skipped so one
     malformed mail can't abort the batch (Frappe's try/except + log_error)."""
     accounts = db.query(HDEmailAccount).filter(
         HDEmailAccount.tenant_id == tid, HDEmailAccount.enable_incoming == True  # noqa: E712
     ).all()
-    accounts = [a for a in accounts if a.imap_host]
+    accounts = [a for a in accounts if a.imap_host or a.account_type == "graph"]
     if not accounts:
         return {"polled": 0, "created": 0, "reason": "no_account"}
 
+    from datetime import datetime
+    from . import graph_mail
     created = 0
     for acc in accounts:
-        password = decrypt_secret(acc.imap_password) or ""
-        port = acc.imap_port or 993
         try:
-            # timeout: a stalled mail server must not hang the shared beat worker
-            if acc.imap_use_ssl:
-                conn = imaplib.IMAP4_SSL(acc.imap_host, port,
-                                         ssl_context=ssl.create_default_context(), timeout=30)
-            else:
-                conn = imaplib.IMAP4(acc.imap_host, port, timeout=30)
-            try:
-                conn.login(acc.imap_user or "", password)
-                conn.select(acc.imap_folder or "INBOX")
-                typ, data = conn.search(None, "UNSEEN")
-                if typ != "OK":
-                    continue
-                for num in (data[0].split() if data and data[0] else []):
-                    # PEEK: don't mark \Seen on fetch — only after a successful ingest, so a
-                    # mail that fails is retried next poll instead of being silently lost.
-                    typ, msg_data = conn.fetch(num, "(BODY.PEEK[])")
-                    if typ != "OK" or not msg_data or not msg_data[0]:
-                        continue
-                    raw = msg_data[0][1]
-                    try:
-                        if _ingest_message(db, tid, raw, acc.imap_user):
-                            created += 1
-                        conn.store(num, "+FLAGS", "\\Seen")  # handled (ticket, reply or skipped loop mail)
-                    except Exception as e:  # noqa: BLE001 — skip one bad mail, keep going
-                        db.rollback()
-                        logger.warning("helpdesk.mail.ingest_failed tenant=%s err=%s", tid, e)
-            finally:
-                try:
-                    conn.logout()
-                except Exception:  # noqa: BLE001
-                    pass
+            created += (graph_mail.poll_account if acc.account_type == "graph" else _poll_imap)(db, tid, acc)
         except Exception as e:  # noqa: BLE001 — connection/login failure for this account
             logger.warning("helpdesk.mail.poll_failed tenant=%s acc=%s err=%s", tid, acc.id, e)
             continue
-        from datetime import datetime
         acc.last_polled_at = datetime.utcnow()
     db.commit()
     return {"polled": len(accounts), "created": created}
@@ -570,6 +594,10 @@ class EmailAccountBody(BaseModel):
     imap_password: Optional[str] = None   # blank = keep existing
     imap_use_ssl: bool = True
     imap_folder: Optional[str] = "INBOX"
+    account_type: Literal["smtp_imap", "graph"] = "smtp_imap"
+    graph_tenant_id: Optional[str] = Field(None, max_length=64, pattern=r"^[A-Za-z0-9.-]*$")
+    graph_client_id: Optional[str] = Field(None, max_length=64, pattern=r"^[A-Za-z0-9-]*$")
+    graph_client_secret: Optional[str] = Field(None, max_length=512)  # blank = keep existing
 
 
 class FeedbackBody(BaseModel):
@@ -604,8 +632,10 @@ def create_account(body: EmailAccountBody, request: Request, db: Session = Depen
         entity_id=acc.id,
         after={
             "email_id": acc.email_id, "smtp_host": acc.smtp_host, "imap_host": acc.imap_host,
+            "account_type": acc.account_type, "graph_tenant_id": acc.graph_tenant_id,
             "smtp_password_set": bool(data.get("smtp_password")),
             "imap_password_set": bool(data.get("imap_password")),
+            "graph_client_secret_set": bool(data.get("graph_client_secret")),
             "enable_incoming": bool(acc.enable_incoming),
             "enable_outgoing": bool(acc.enable_outgoing),
             "default_outgoing": bool(acc.default_outgoing),
@@ -627,6 +657,7 @@ def update_account(account_id: int, body: EmailAccountBody, request: Request,
         return {"ok": False, "error": "not found"}
     before = {
         "email_id": acc.email_id, "smtp_host": acc.smtp_host, "imap_host": acc.imap_host,
+        "account_type": acc.account_type, "graph_tenant_id": acc.graph_tenant_id,
         "enable_incoming": bool(acc.enable_incoming),
         "enable_outgoing": bool(acc.enable_outgoing),
         "default_outgoing": bool(acc.default_outgoing),
@@ -647,6 +678,8 @@ def update_account(account_id: int, body: EmailAccountBody, request: Request,
             "default_outgoing": bool(acc.default_outgoing),
             "smtp_password_changed": bool(data.get("smtp_password")),
             "imap_password_changed": bool(data.get("imap_password")),
+            "account_type": acc.account_type, "graph_tenant_id": acc.graph_tenant_id,
+            "graph_client_secret_changed": bool(data.get("graph_client_secret")),
         },
         request=request,
     )
@@ -682,7 +715,11 @@ def test_connection(account_id: int, db: Session = Depends(get_db),
     if not acc:
         return {"ok": False, "error": "not found"}
 
-    out: dict = {"smtp": None, "imap": None}
+    out: dict = {"smtp": None, "imap": None, "graph": None}
+    if acc.account_type == "graph":  # Microsoft 365: token → permissions → inbox read
+        from . import graph_mail
+        out["graph"] = graph_mail.test(acc)
+        return {"ok": True, **out}
     if acc.smtp_host:
         try:
             port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
