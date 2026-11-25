@@ -1,0 +1,138 @@
+"use client";
+
+// Help Desk > Contracts: supplier contracts (what vendors owe you), customer SLAs and
+// internal OLAs (what the service desk owes). Every figure comes from /contracts;
+// expired / expiring are worked out on the server from the dates.
+import { useMemo, useState } from "react";
+import { FileSignature, Pencil, Search, Trash2 } from "lucide-react";
+import { usePermissions } from "@/hooks/usePermissions";
+import { Btn, NewBtn, hdCall, useConfirmDelete } from "../_admin";
+import { Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../_ui";
+import { ContractForm, KIND_LABEL, TYPE_LABEL, type Options } from "./_form";
+
+const STATUS: Record<string, { label: string; cls: string }> = {
+  active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
+  expiring_soon: { label: "Expiring soon", cls: "bg-amber-50 text-amber-700" },
+  expired: { label: "Expired", cls: "bg-rose-50 text-rose-700" },
+  pending: { label: "Not started", cls: "bg-sky-50 text-sky-700" },
+  draft: { label: "Draft", cls: "bg-slate-100 text-slate-600" },
+  terminated: { label: "Terminated", cls: "bg-slate-100 text-slate-500" },
+};
+const KIND_CHIP: Record<string, string> = {
+  supplier: "bg-violet-50 text-violet-700", customer: "bg-blue-50 text-blue-700", internal: "bg-teal-50 text-teal-700",
+};
+const TILES = [
+  { key: "active", label: "Active" }, { key: "expiring_soon", label: "Expiring soon" },
+  { key: "expired", label: "Expired" }, { key: "", label: "All contracts" },
+] as const;
+
+const fmtDay = (iso?: string | null) =>
+  iso ? new Date(iso).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" }) : "Open-ended";
+
+export default function ContractsPage() {
+  const { hasPermission } = usePermissions();
+  const canManage = hasPermission("helpdesk:settings:manage");
+  const list = useHd<any[]>("/contracts");
+  const sum = useHd<Record<string, number>>("/contracts/summary");
+  const opts = useHd<Options>("/contracts/options");
+  const del = useConfirmDelete();
+  const [q, setQ] = useState("");
+  const [kind, setKind] = useState("");
+  const [status, setStatus] = useState("");
+  const [editing, setEditing] = useState<{ key: number; row?: any } | null>(null);
+
+  const reload = () => { list.reload(); sum.reload(); };
+  const rows: any[] = Array.isArray(list.data) ? list.data : [];
+  const o = opts.data;
+  const nameOf = (arr: { id: number; name: string }[] | undefined, id: any) => arr?.find((x) => x.id === id)?.name;
+  const party = (c: any) =>
+    c.kind === "supplier" ? c.supplier_name
+      : c.kind === "customer" ? nameOf(o?.customers, c.customer_id) || "Customer"
+        : nameOf(o?.departments, c.department_id) || "Department";
+
+  const shown = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return rows.filter((c) =>
+      (!kind || c.kind === kind) && (!status || c.effective_status === status) &&
+      (!s || [c.reference, c.title, c.supplier_name, c.support_reference].some((v) => (v || "").toLowerCase().includes(s))));
+  }, [rows, q, kind, status]);
+
+  return (
+    <div className="space-y-5 p-6">
+      <PageHeader icon={FileSignature} title="Contracts"
+        subtitle="Supplier contracts, customer SLAs and internal OLAs, with the assets they cover"
+        actions={<>
+          <div className="relative">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search contracts…" aria-label="Search contracts"
+              className="w-56 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
+          </div>
+          <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Filter by kind"
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-sm">
+            <option value="">All kinds</option>
+            {Object.entries(KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          <RefreshBtn onClick={reload} loading={list.loading} />
+          {canManage && <NewBtn label="New contract" onClick={() => setEditing({ key: Date.now() })} />}
+        </>} />
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {TILES.map((t) => {
+          const n = t.key ? sum.data?.[t.key] : sum.data?.total;
+          const on = status === t.key;
+          return (
+            <button key={t.label} onClick={() => setStatus(t.key)} aria-pressed={on}
+              className={`rounded-xl border bg-white px-4 py-3 text-left transition hover:border-[#005B96]/40 ${on ? "border-[#005B96] ring-1 ring-[#005B96]/30" : "border-[#EEF1F5]"}`}>
+              <div className="text-[12px] font-medium text-slate-500">{t.label}</div>
+              <div className="mt-1 text-[22px] font-semibold text-[#0F172A]">{sum.loading ? "…" : n ?? 0}</div>
+            </button>
+          );
+        })}
+      </div>
+
+      {list.error && <ErrorBanner msg={list.error} />}
+      {list.loading ? <Loading what="contracts" /> : shown.length === 0 ? (
+        <Empty icon={FileSignature} title={rows.length ? "No contracts match" : "No contracts yet"}
+          hint={rows.length ? "Change the search or filters." : canManage ? "Add your first supplier contract or customer SLA with “New contract”." : undefined} />
+      ) : (
+        <Table head={["Contract", "Party", "Kind", "Covers", "Ends", "Status", ""]}>
+          {shown.map((c) => {
+            const st = STATUS[c.effective_status] || STATUS.active;
+            return (
+              <tr key={c.id} className="hover:bg-slate-50">
+                <td className="px-4 py-2.5">
+                  <div className="font-medium text-[var(--color-text)]">{c.title}</div>
+                  <div className="text-[12px] text-slate-500">{c.reference} · {TYPE_LABEL[c.contract_type] || c.contract_type}</div>
+                </td>
+                <td className="px-4 py-2.5 text-slate-700">{party(c) || "—"}
+                  {c.kind !== "supplier" && c.sla_id && <div className="text-[12px] text-slate-500">SLA: {nameOf(o?.slas, c.sla_id) || c.sla_id}</div>}
+                </td>
+                <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${KIND_CHIP[c.kind] || ""}`}>{KIND_LABEL[c.kind] || c.kind}</span></td>
+                <td className="px-4 py-2.5 text-slate-600" title={(c.assets || []).map((a: any) => a.name).join(", ")}>
+                  {(c.assets || []).length ? `${c.assets.length} asset${c.assets.length === 1 ? "" : "s"}` : "—"}
+                </td>
+                <td className="px-4 py-2.5 text-slate-600">
+                  {fmtDay(c.next_end_date)}
+                  {c.days_left !== null && c.days_left >= 0 && <div className="text-[12px] text-slate-500">{c.days_left} days{c.auto_renew ? " · auto-renews" : ""}</div>}
+                </td>
+                <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span></td>
+                <td className="px-4 py-2.5 text-right">
+                  {canManage && <div className="flex justify-end gap-1">
+                    <Btn variant="subtle" icon={<Pencil size={14} />} aria-label={`Edit ${c.reference}`} onClick={() => setEditing({ key: Date.now(), row: c })}>Edit</Btn>
+                    <Btn variant="danger" icon={<Trash2 size={14} />} aria-label={`Delete ${c.reference}`} busy={del.pending === String(c.id)}
+                      onClick={() => del.run(String(c.id), c.reference, () => hdCall("delete", `/contracts/${c.id}`), reload)}>Delete</Btn>
+                  </div>}
+                </td>
+              </tr>
+            );
+          })}
+        </Table>
+      )}
+
+      {editing && (
+        <ContractForm key={editing.key} open contract={editing.row} options={o}
+          onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
+      )}
+    </div>
+  );
+}

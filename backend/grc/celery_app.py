@@ -87,6 +87,7 @@ celery_app = Celery(
         "grc.tasks.helpdesk_escalation",
         # Help Desk email -> ticket inbox poll, beat-driven.
         "grc.tasks.helpdesk_mail",
+        "grc.tasks.contracts_renewal",
     ],
 )
 
@@ -173,6 +174,7 @@ celery_app.conf.update(
         "grc.modules.report_scheduler.tasks.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
+        "grc.tasks.contracts_renewal.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -273,6 +275,12 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_mail.poll_inboxes",
             "schedule": 2 * 60,
             "options": {"queue": "parsing", "expires": 110},
+        },
+        # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
+        "contracts-renewal-alerts": {
+            "task": "grc.tasks.contracts_renewal.renewal_alerts",
+            "schedule": 24 * 60 * 60,
+            "options": {"queue": "parsing"},
         },
     },
 
