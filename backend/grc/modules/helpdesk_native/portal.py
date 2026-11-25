@@ -14,10 +14,12 @@ extra layer here is the per-USER filter.
 """
 from __future__ import annotations
 
+import html
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -26,6 +28,7 @@ from ...models import (
     HDApproval,
     HDApprovalVote,
     HDBusinessService,
+    HDCommunication,
     HDCIType,
     HDConfigurationItem,
     HDIncidentCategory,
@@ -35,6 +38,7 @@ from ...models import (
     HDTicketFeedbackOption,
 )
 from . import department, kb, itsm_seed, tickets, approvals, sla
+from .audit import hd_audit
 from .common import (
     current_user_email,
     require_request_create,
@@ -63,6 +67,10 @@ class RequestCreate(BaseModel):
 
 class RequestReply(BaseModel):
     content: str = ""
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field("", max_length=2000)
 
 
 class FeedbackSubmit(BaseModel):
@@ -207,6 +215,8 @@ def request_detail(name: str, db: Session = Depends(get_db),
     ticket = _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
     detail = tickets.get_detail(db, tid, name)
     detail["approval"] = _approval_summary(db, tid, ticket.id, email)
+    until = reopen_deadline(ticket)
+    detail["reopen_until"] = until.isoformat() if until else None
     if detail.get("ticket"):
         detail["ticket"]["feedback_rating"] = ticket.feedback_rating
     return detail
@@ -219,8 +229,104 @@ def reply_request(name: str, body: RequestReply, db: Session = Depends(get_db),
     """The requester replies on their OWN request (customer-reply path: files a
     Received message + reopens per the lifecycle). Ownership-guarded."""
     tid = tenant_id(db)
-    _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
+    ticket = _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
+    if (ticket.status_category or "") == tickets.RESOLVED:
+        _check_reopen_window(ticket)  # a reply reopens it, so the same window applies
     return tickets.receive_customer_reply(db, tid, name, body.content, sender=email)
+
+
+# ─── reopen / cancel (requester, own request only) ─────────────────────────
+REOPEN_DAYS = 7  # shortcut: fixed window; make it an HD Settings field if a tenant asks
+
+
+def reopen_deadline(ticket) -> Optional[datetime]:
+    """Until when a resolved request may be reopened (None = not reopenable)."""
+    if (ticket.status_category or "") != tickets.RESOLVED or ticket.is_merged:
+        return None
+    done = ticket.resolution_date or ticket.updated_at
+    return done + timedelta(days=REOPEN_DAYS) if done else None
+
+
+def _check_reopen_window(ticket) -> None:
+    until = reopen_deadline(ticket)
+    if until is None:
+        raise HTTPException(status_code=400, detail="Only a resolved request can be reopened.")
+    if datetime.utcnow() > until:
+        raise HTTPException(status_code=400, detail=(
+            f"This request was resolved more than {REOPEN_DAYS} days ago. Please raise a new request."))
+
+
+def _requester_message(db: Session, tid: int, ticket, email: str, label: str, reason: str) -> None:
+    db.add(HDCommunication(
+        tenant_id=tid, reference_ticket_id=ticket.id, sent_or_received="Received", sender=email,
+        content=f"<p><strong>{label}</strong></p>" + (f"<p>{html.escape(reason)}</p>" if reason else ""),
+        communication_date=datetime.utcnow()))
+    ticket.last_customer_response = datetime.utcnow()
+
+
+def reopen_request(db: Session, tid: int, ticket, reason: str, email: str) -> dict:
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Please say why you're reopening this request.")
+    _check_reopen_window(ticket)
+    target = tickets._reopen_status(db, tid, ticket) or tickets._default_open_status_for(db, tid, ticket)
+    if target is None:
+        raise HTTPException(status_code=400, detail="No open status is configured for this request.")
+    old_category = ticket.status_category
+    _requester_message(db, tid, ticket, email, "Reopened by the requester", reason)
+    tickets._apply_status_change(db, tid, ticket, target)
+    tickets._activity(db, tid, ticket, "reopened by the requester")
+    hd_audit(db, tenant_id=tid, actor_email=email, action="ticket.reopen", entity="ticket",
+             entity_id=ticket.id, before={"status_category": old_category}, after={"status": target.label_agent})
+    db.commit()  # the audit row rides this commit (hd_audit only flushes)
+    tickets._emit_status(db, tid, ticket, old_category)
+    tickets._event("customer_replied", db, tid, ticket, sender=email)  # bell the assignee / team lead
+    tickets._watchers(db, tid, ticket, "reopened by the requester", email)
+    return {"ok": True, "status": target.label_agent}
+
+
+def cancel_request(db: Session, tid: int, ticket, reason: str, email: str) -> dict:
+    if (ticket.status_category or "") == tickets.RESOLVED:
+        raise HTTPException(status_code=400, detail="This request is already resolved or closed.")
+    target = (tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
+              or tickets._resolved_status(db, tid, ticket.process))
+    if target is None:
+        raise HTTPException(status_code=400, detail="No closed status is configured.")
+    reason = (reason or "").strip()
+    old_category = ticket.status_category
+    _requester_message(db, tid, ticket, email, "Cancelled by the requester", reason)
+    ticket.resolution_code = "Cancelled by requester"
+    ticket.resolution_details = reason or "Cancelled by the requester."
+    # a withdrawn request needs no sign-off: drop it from approvers' queues
+    db.query(HDApproval).filter(HDApproval.tenant_id == tid, HDApproval.ticket_id == ticket.id,
+                                HDApproval.state == "pending").update({"state": "cancelled"},
+                                                                      synchronize_session=False)
+    # The requester may always withdraw their own request, so this skips the agent state machine.
+    tickets._apply_status_change(db, tid, ticket, target)
+    tickets._activity(db, tid, ticket, "cancelled by the requester")
+    hd_audit(db, tenant_id=tid, actor_email=email, action="ticket.cancel", entity="ticket",
+             entity_id=ticket.id, before={"status_category": old_category}, after={"status": target.label_agent})
+    db.commit()
+    tickets._emit_status(db, tid, ticket, old_category)
+    tickets._event("customer_replied", db, tid, ticket, sender=email)
+    tickets._watchers(db, tid, ticket, "cancelled by the requester", email)
+    return {"ok": True, "status": target.label_agent}
+
+
+@router.post("/requests/{name}/reopen")
+def reopen_route(name: str, body: ReasonBody, db: Session = Depends(get_db),
+                 email: str = Depends(current_user_email),
+                 _: bool = Depends(require_request_create)):
+    tid = tenant_id(db)
+    return reopen_request(db, tid, _own_ticket(db, tid, name, email), body.reason, email)
+
+
+@router.post("/requests/{name}/cancel")
+def cancel_route(name: str, body: ReasonBody, db: Session = Depends(get_db),
+                 email: str = Depends(current_user_email),
+                 _: bool = Depends(require_request_create)):
+    tid = tenant_id(db)
+    return cancel_request(db, tid, _own_ticket(db, tid, name, email), body.reason, email)
 
 
 @router.get("/feedback-options")
