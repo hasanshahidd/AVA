@@ -112,13 +112,19 @@ def approver_user_ids(db: Session, tid: int, approval: HDApproval, ticket: HDTic
     def usable(ids) -> List[int]:
         return sorted({i for i in ids if i and i != requester})
 
+    ids = []
+    if approval.stages and approval.current_stage is not None:  # chain stage: its named users too
+        named = {_norm(e) for e in approval.stages[approval.current_stage].get("users") or [] if e}
+        if named:
+            ids += [u for (u,) in db.query(GRCUser.id).filter(func.lower(GRCUser.email).in_(named)).all()]
     codes = list(approval.required_role_codes or [])
     if codes:
         presets = {p for (p,) in db.query(HDRoleMap.rbac_preset)
                    .filter(HDRoleMap.tenant_id == tid, HDRoleMap.code.in_(codes)).all() if p}
-        ids = usable(_users_with_roles(db, tid, presets))
-        if ids:
-            return ids
+        ids += _users_with_roles(db, tid, presets)
+    ids = usable(ids)
+    if ids:
+        return ids
     ids = usable([_team_lead(db, ticket.agent_group_id)])
     if ids:
         return ids
@@ -197,6 +203,28 @@ def approval_requested(db: Session, tid: int, ticket: HDTicket, approval: HDAppr
     msg = (f"{what} #{ticket.id} '{ticket.subject}'"
            + (f" raised by {ticket.raised_by}" if ticket.raised_by else "")
            + " is waiting for your approval.")
+    if approval.stages:
+        return _stage_requested(db, tid, ticket, approval, ids, msg)
     return notify_users(db, tid, subject=f"Approval needed: #{ticket.id} {ticket.subject}"[:200],
                         message=msg, user_ids=ids, exclude=[ticket.raised_by], kind="warning",
                         ticket_id=ticket.id, link_path="/helpdesk/portal/my-approvals")
+
+
+def _stage_requested(db: Session, tid: int, ticket: HDTicket, approval: HDApproval,
+                     ids: List[int], msg: str) -> dict:
+    """A chain stage started: one bell + email per approver, each email carrying that
+    approver's own single-use approve link (token in the URL fragment, so it never
+    reaches server logs or Referer headers)."""
+    from . import approvals  # lazy: approvals imports this module
+    stage = f" (stage {approval.current_stage + 1} of {len(approval.stages)})"
+    sent = 0
+    for uid, email in db.query(GRCUser.id, GRCUser.email).filter(GRCUser.id.in_(ids)).all():
+        if not email or _norm(email) == _norm(ticket.raised_by):
+            continue
+        token = approvals.issue_token(db, tid, approval, email)
+        r = notify_users(db, tid, subject=f"Approval needed: #{ticket.id} {ticket.subject}"[:200],
+                         message=msg[:-1] + stage + ".", user_ids=[uid], exclude=[ticket.raised_by],
+                         kind="warning", ticket_id=ticket.id,
+                         link_path=f"/helpdesk/portal/approve#t={token}")
+        sent += r.get("in_app", 0)
+    return {"in_app": sent}

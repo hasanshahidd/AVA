@@ -33,7 +33,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
     incident, problem, change, service_request, itsm_seed, request_templates,
     portal, attachments, catalogue_admin, cmdb_admin, cmdb_sync, governance_admin,
     approvals, relations, ticket_cis, ticket_kb, convert,
-    major_incident,
+    major_incident, approval_chains,
 )
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
@@ -355,4 +355,5 @@ helpdesk_native_router.include_router(catalogue_admin.router)                # /
 helpdesk_native_router.include_router(cmdb_admin.router)                     # /helpdesk/admin/cmdb (CMDB CRUD + graph)
 helpdesk_native_router.include_router(cmdb_sync.router)                      # /helpdesk/admin/cmdb (inventory sync + sync-status + /cis/{id}/software)
 helpdesk_native_router.include_router(major_incident.router)                 # /helpdesk/tickets/{id}/major/* (wave-b)
+helpdesk_native_router.include_router(approval_chains.router)                # /helpdesk/admin/approval-chains + /helpdesk/approval-links/* (wave-b)
 helpdesk_native_router.include_router(governance_admin.router)               # /helpdesk/admin/governance (priority/SLA/change/CAB/transitions/categories/org)

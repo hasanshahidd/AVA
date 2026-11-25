@@ -15,21 +15,28 @@ module is the engine those endpoints (and the CAB board UI) will call.
 """
 from __future__ import annotations
 
+import hashlib
 import re
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta
 from typing import Optional
 
+from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ...models import (
     GRCUser,
     HDApproval,
+    HDApprovalChain,
+    HDApprovalToken,
     HDApprovalVote,
     HDCABConfig,
     HDChangeType,
     HDChangeRiskMatrix,
+    HDRequestItem,
     HDRoleMap,
+    HDServiceCategory,
     HDStateTransition,
     HDTicket,
     HDTicketStatus,
@@ -44,6 +51,7 @@ DEFAULT_CAB_QUORUM = 3
 DEFAULT_CAB_ROLES = ("ROLE-CHGMGR", "ROLE-SVCOWN")
 
 _DECISIONS = ("approve", "reject", "abstain")
+TOKEN_TTL = timedelta(hours=72)  # approve-from-email link lifetime
 
 
 # ─── governance wiring: CAB config quorum + role-map resolution ──────────────
@@ -91,13 +99,18 @@ def open_approval(db: Session, tid: int, ticket: HDTicket, *, kind: str = "reque
                   required_quorum: int = 1, required_role_codes=None,
                   opened_by: Optional[str] = None) -> HDApproval:
     """Open a pending approval on `ticket` and park it in 'pending_approval'.
-    kind: 'request' (single sign-off) | 'cab' | 'ecab'."""
+    kind: 'request' (single sign-off) | 'cab' | 'ecab'. When an admin-defined
+    approval chain matches the ticket, its stages replace the single stage."""
     ap = HDApproval(
         tenant_id=tid, ticket_id=ticket.id, kind=kind,
         required_quorum=max(1, int(required_quorum or 1)),
         required_role_codes=list(required_role_codes) if required_role_codes else None,
         state="pending", opened_by=opened_by, opened_at=datetime.utcnow(),
     )
+    chain = _match_chain(db, tid, ticket)
+    if chain is not None:
+        ap.stages, ap.current_stage = [dict(st) for st in chain.stages], 0
+        _enter_stage(ap)
     db.add(ap)
     db.flush()
     ticket.approval_state = "pending_approval"
@@ -121,10 +134,16 @@ def cast_vote(db: Session, tid: int, approval_id: int, approver: str, decision: 
     d = (decision or "").strip().lower()
     if d not in _DECISIONS:
         raise ValueError(f"decision must be one of {_DECISIONS}")
+    if ap.stages and (approver or "").strip().lower() not in stage_approver_emails(db, tid, ap):
+        raise HTTPException(status_code=403, detail="You are not an approver for the current stage.")
     vote = db.query(HDApprovalVote).filter_by(approval_id=ap.id, approver=approver).first()
     if vote is None:
-        vote = HDApprovalVote(approval_id=ap.id, approver=approver)
+        vote = HDApprovalVote(approval_id=ap.id, approver=approver, stage=ap.current_stage, decision=d)
         db.add(vote)
+    elif vote.stage != ap.current_stage:
+        # one vote per approver per approval (unique index): a stage-1 approver
+        # can't also sign stage 2, so each stage is signed by different people.
+        raise HTTPException(status_code=400, detail="You already voted at an earlier stage of this approval.")
     # for a role-gated (CAB) approval, stamp the voter's real role resolved from
     # RBAC via the role map when they didn't declare one, so the gate reflects
     # identity, not self-claim. SR sign-offs (no required roles) don't touch it.
@@ -142,6 +161,9 @@ def cast_vote(db: Session, tid: int, approval_id: int, approver: str, decision: 
 def _evaluate(db: Session, ap: HDApproval) -> None:
     """Decide the approval from its votes: any reject fails it; otherwise it passes
     when approve-votes meet the quorum AND every required role has approved."""
+    if ap.stages:
+        _evaluate_stage(db, ap)
+        return
     votes = db.query(HDApprovalVote).filter_by(approval_id=ap.id).all()
     if any((v.decision or "") == "reject" for v in votes):
         _decide(db, ap, "rejected")
@@ -160,6 +182,127 @@ def _evaluate(db: Session, ap: HDApproval) -> None:
         roles_ok = all(r in have for r in ap.required_role_codes)
     if len(approvers) >= (ap.required_quorum or 1) and roles_ok:
         _decide(db, ap, "approved")
+
+
+# ─── multi-step chains (wave-b) ───────────────────────────────────────────────
+def _match_chain(db: Session, tid: int, ticket: HDTicket) -> Optional[HDApprovalChain]:
+    """The most specific enabled chain for the ticket's process: one pinned to its
+    change_type and/or request category beats a process-wide one. None = no chain,
+    so the classic single-stage approval opens exactly as before."""
+    try:
+        with db.begin_nested():  # a missing table must not abort the caller's txn
+            rows = (db.query(HDApprovalChain)
+                    .filter(HDApprovalChain.tenant_id == tid,
+                            HDApprovalChain.process == (ticket.process or "incident"),
+                            HDApprovalChain.enabled.isnot(False)).all())
+            cats = {(ticket.request_category or "").strip().lower()}
+            if rows and ticket.request_item_id:  # a catalogue request matches on its service category
+                name = (db.query(HDServiceCategory.name)
+                        .join(HDRequestItem, HDRequestItem.category_id == HDServiceCategory.id)
+                        .filter(HDRequestItem.id == ticket.request_item_id,
+                                HDRequestItem.tenant_id == tid).scalar())
+                cats.add((name or "").strip().lower())
+    except Exception:  # noqa: BLE001 — no chain table (e.g. unit-test DB) = no chains
+        return None
+    ct = (ticket.change_type or "").strip().lower()
+    fits = [c for c in rows
+            if (not c.change_type or c.change_type.strip().lower() == ct)
+            and (not c.request_category or c.request_category.strip().lower() in cats)
+            and c.stages]
+    if not fits:
+        return None
+    return max(fits, key=lambda c: (bool(c.change_type) + bool(c.request_category), -c.id))
+
+
+def _enter_stage(ap: HDApproval) -> None:
+    """Mirror the active stage onto the classic quorum/role fields, so the existing
+    approver lookup, portal and panel read the stage that is waiting now."""
+    st = ap.stages[ap.current_stage]
+    ap.required_quorum = max(1, int(st.get("quorum") or 1))
+    ap.required_role_codes = list(st.get("role_codes") or []) or None
+
+
+def stage_approver_emails(db: Session, tid: int, ap: HDApproval) -> set:
+    """Who may vote on the active stage = exactly who is asked (its users + role
+    holders, with notify's fallbacks), never the requester."""
+    from . import notify  # lazy, like the other cross-module calls here
+    ticket = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
+    if ticket is None:
+        return set()
+    ids = notify.approver_user_ids(db, tid, ap, ticket)
+    if not ids:
+        return set()
+    return {e.strip().lower() for (e,) in db.query(GRCUser.email).filter(GRCUser.id.in_(ids)).all() if e}
+
+
+def _evaluate_stage(db: Session, ap: HDApproval) -> None:
+    """Chain: a reject at any stage rejects the whole approval; reaching the stage
+    quorum starts the next stage (its approvers are told after commit) or, on the
+    last stage, approves."""
+    votes = db.query(HDApprovalVote).filter_by(approval_id=ap.id, stage=ap.current_stage).all()
+    if any((v.decision or "") == "reject" for v in votes):
+        _decide(db, ap, "rejected")
+        return
+    if sum(1 for v in votes if (v.decision or "") == "approve") < (ap.required_quorum or 1):
+        return
+    if ap.current_stage + 1 >= len(ap.stages):
+        _decide(db, ap, "approved")
+        return
+    ap.current_stage += 1
+    _enter_stage(ap)
+    db.flush()
+    from . import notify
+    notify.approval_requested_after_commit(db, ap.tenant_id, ap.ticket_id, ap.id)
+
+
+# ─── approve-from-email links (wave-b) ────────────────────────────────────────
+def _token_hash(token: str) -> str:
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+
+def issue_token(db: Session, tid: int, ap: HDApproval, email: str) -> str:
+    """A random 256-bit link token for one approver on the active stage; only its
+    hash is stored. Single-use, expires after TOKEN_TTL."""
+    token = secrets.token_urlsafe(32)
+    db.add(HDApprovalToken(tenant_id=tid, approval_id=ap.id, stage=ap.current_stage or 0,
+                           approver_email=email.strip().lower(), token_hash=_token_hash(token),
+                           expires_at=datetime.utcnow() + TOKEN_TTL))
+    db.flush()
+    return token
+
+
+def resolve_token(db: Session, tid: int, token: str, email: str):
+    """(token row, approval) when `token` is a live link for the SIGNED-IN `email`
+    on a still-open stage; else HTTPException. Never an auth bypass: the caller is
+    already authenticated, the token only says which approval."""
+    row = (db.query(HDApprovalToken)
+           .filter(HDApprovalToken.tenant_id == tid,
+                   HDApprovalToken.token_hash == _token_hash(token)).first())
+    if row is None or row.approver_email != (email or "").strip().lower():
+        raise HTTPException(status_code=404, detail="This approval link is not valid for your account.")
+    if row.used_at is not None:
+        raise HTTPException(status_code=410, detail="This approval link has already been used.")
+    if row.expires_at < datetime.utcnow():
+        raise HTTPException(status_code=410, detail="This approval link has expired.")
+    ap = db.query(HDApproval).filter_by(id=row.approval_id, tenant_id=tid).first()
+    if ap is None or ap.state != "pending" or ap.current_stage != row.stage:
+        raise HTTPException(status_code=410, detail="This approval stage is no longer open.")
+    return row, ap
+
+
+def vote_by_token(db: Session, tid: int, token: str, email: str, decision: str,
+                  comment: Optional[str] = None) -> HDApproval:
+    """Cast the signed-in approver's vote via an email link, burning the link
+    atomically (a second concurrent click finds it already used)."""
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be approve or reject")
+    row, ap = resolve_token(db, tid, token, email)
+    burned = (db.query(HDApprovalToken)
+              .filter(HDApprovalToken.id == row.id, HDApprovalToken.used_at.is_(None))
+              .update({HDApprovalToken.used_at: datetime.utcnow()}, synchronize_session=False))
+    if not burned:
+        raise HTTPException(status_code=410, detail="This approval link has already been used.")
+    return cast_vote(db, tid, ap.id, email.strip().lower(), decision, comment=comment)
 
 
 def _decide(db: Session, ap: HDApproval, state: str) -> None:
@@ -308,10 +451,14 @@ def approval_detail(db: Session, tid: int, ticket_id: int,
     if ap is None:
         return None
     votes = db.query(HDApprovalVote).filter_by(approval_id=ap.id).all()
-    approve_count = sum(1 for v in votes if (v.decision or "") == "approve")
-    reject_count = sum(1 for v in votes if (v.decision or "") == "reject")
+    # a chain's headline tally is the ACTIVE stage's (its quorum is mirrored on ap)
+    live = [v for v in votes if not ap.stages or v.stage == ap.current_stage]
+    approve_count = sum(1 for v in live if (v.decision or "") == "approve")
+    reject_count = sum(1 for v in live if (v.decision or "") == "reject")
     return {
         "id": ap.id, "kind": ap.kind, "state": ap.state,
+        "current_stage": ap.current_stage,
+        "stages": _stage_progress(ap, votes) if ap.stages else None,
         "required_quorum": ap.required_quorum,
         "required_role_codes": ap.required_role_codes,
         "approve_count": approve_count, "reject_count": reject_count,
@@ -322,6 +469,25 @@ def approval_detail(db: Session, tid: int, ticket_id: int,
             "role": v.approver_role,
             "decision": v.decision,
             "comment": v.comment,
+            "stage": v.stage,
             "at": v.created_at.isoformat() if getattr(v, "created_at", None) else None,
         } for v in votes],
     }
+
+
+def _stage_progress(ap: HDApproval, votes: list) -> list:
+    """Per-stage status for the panel: approved / pending / rejected / waiting."""
+    cur, out = ap.current_stage or 0, []
+    for i, st in enumerate(ap.stages):
+        if i < cur or (i == cur and ap.state == "approved"):
+            status = "approved"
+        elif i == cur:
+            status = ap.state  # pending | rejected | cancelled
+        else:
+            status = "waiting"
+        out.append({
+            "index": i, "role_codes": st.get("role_codes") or [], "users": st.get("users") or [],
+            "quorum": max(1, int(st.get("quorum") or 1)), "status": status,
+            "approve_count": sum(1 for v in votes if v.stage == i and v.decision == "approve"),
+        })
+    return out
