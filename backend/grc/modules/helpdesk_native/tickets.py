@@ -36,6 +36,7 @@ from ...models import (
     HDTicketComment,
     HDTicketActivity,
     HDTicketFeedbackOption,
+    HDTicketWorklog,
     GRCUser,
     get_db,
 )
@@ -312,6 +313,18 @@ def _emit_status(db: Session, tid: int, ticket: "HDTicket", old_category: Option
     _emit("status_changed", db, tid, ticket)
     if ticket.status_category == RESOLVED and old_category != RESOLVED:
         _emit("ticket_resolved", db, tid, ticket)
+
+
+def _watchers(db: Session, tid: int, ticket: "HDTicket", what: str, actor: Optional[str]) -> None:
+    """Bell + email the ticket's watchers after commit (watchers.py; never raises)."""
+    from . import watchers  # lazy: watchers imports this module
+    watchers.notify_watchers(db, tid, ticket, what, actor)
+
+
+def _status_what(ticket: "HDTicket", old_category: Optional[str]) -> str:
+    if ticket.status_category == RESOLVED and old_category != RESOLVED:
+        return "resolved"
+    return f"status changed to {ticket.status.label_agent if ticket.status else 'unknown'}"
 
 # delete is admin-grade (Frappe `is_admin()` gate) — mapped to AVA RBAC via the
 # shared `require_tickets_delete` gate (helpdesk:tickets:delete). The Administrator
@@ -592,8 +605,13 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
     rows = query.order_by(HDTicket.updated_at.desc()).all()
     ci_map, bs_map = _ci_bs_maps(db, tid, rows)
     origin = _origin_fields(db, tid, rows)
+    # logged time is agent-only: the requester portal (raised_by set) doesn't get it
+    spent = {} if raised_by else dict(
+        db.query(HDTicketWorklog.ticket_id, func.sum(HDTicketWorklog.minutes))
+        .filter(HDTicketWorklog.tenant_id == tid).group_by(HDTicketWorklog.ticket_id).all())
     out = [{**ticket_row(t), **_process_fields(t), **_ci_link_fields(t, ci_map, bs_map),
-            **origin.get(str(t.id), {})}
+            **origin.get(str(t.id), {}),
+            **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0)})}
            for t in rows]
     if process:
         out = [r for r in out if (r.get("process") or "incident") == process]
@@ -620,6 +638,7 @@ def _conversation(db: Session, tid: int, ticket: HDTicket) -> list:
         .all()
     ):
         items.append({
+            "id": c.id,
             "type": "sent" if c.sent_or_received == "Sent" else "received",
             "sender": c.sender,
             "content": c.content,
@@ -631,6 +650,7 @@ def _conversation(db: Session, tid: int, ticket: HDTicket) -> list:
         .all()
     ):
         items.append({
+            "id": n.id,
             "type": "comment",
             "sender": n.commented_by,
             "content": n.content,
@@ -834,6 +854,7 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
         before={"status": old_label}, after={"status": new_status.label_agent},
     )
     _emit_status(db, tid, ticket, old_category)
+    _watchers(db, tid, ticket, _status_what(ticket, old_category), actor_email)
     return {"ok": True}
 
 
@@ -923,6 +944,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         # reply-via-agent email to the customer (gated by enable_reply_email_via_agent)
         _notify("notify_reply_via_agent", db, tid, ticket, content)
         _emit("reply_added", db, tid, ticket)
+        _watchers(db, tid, ticket, "new reply", sender)
     return {"ok": True}
 
 
@@ -1053,6 +1075,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
     db.commit()
     if pending_status is not None:
         _emit_status(db, tid, ticket, old_category)
+        _watchers(db, tid, ticket, _status_what(ticket, old_category), actor_email)
     _changed = {k: payload[k] for k in ("priority", "ticket_type", "status", "agent_group")
                 if payload.get(k)}
     for k in ("ci_id", "business_service_id", "department_id", "customer_id", "contact"):
@@ -1275,6 +1298,7 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
     for t in tickets:
         if str(t.id) not in failed_names:
             _notify("notify_reply_via_agent", db, tid, t, message)
+            _watchers(db, tid, t, "new reply", sender)
     return {"ok": True, "replied": len(tickets) - len(failed), "failed": failed}
 
 
@@ -1428,6 +1452,7 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
     # notify the assigned agent of the customer reply (gated by enable_reply_email_to_agent)
     _notify("notify_reply_to_agents", db, tid, target, content)
     _event("customer_replied", db, tid, target, sender=sender)
+    _watchers(db, tid, target, "customer replied", sender)
     return {"ok": True, "name": str(target.id)}
 
 
