@@ -536,6 +536,8 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     if t.via_customer_portal:
         return "Portal"
     raiser = (t.raised_by or "").strip().lower()
+    if raiser.startswith(("api:", "alert:", "integration:")):  # itsm_integrations intake
+        return "Integration"
     # a non-agent raiser is a requester self-serving (rows from before the portal flag)
     return "Portal" if raiser and raiser not in agents else "Agent"
 

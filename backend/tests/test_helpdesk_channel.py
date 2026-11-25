@@ -22,3 +22,5 @@ def test_channels():
     assert ticket_channel(_t(raised_by="Agent@bank.local"), False, AGENTS) == "Agent"
     assert ticket_channel(_t(raised_by="teller@bank.local"), False, AGENTS) == "Portal"
     assert ticket_channel(_t(), False, AGENTS) == "Agent"
+    for r in ("api:siem-key", "alert:wazuh", "Integration:splunk"):
+        assert ticket_channel(_t(raised_by=r), False, AGENTS) == "Integration"
