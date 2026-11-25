@@ -1,0 +1,146 @@
+"use client";
+
+// Approval chains admin: multi-step approvals per process (+ optional change type
+// / request category). Stages run in order; approvers within a stage vote in
+// parallel until the stage quorum is met; any rejection rejects the request.
+// When no chain matches, the classic single-stage approval runs unchanged.
+// Backend: /helpdesk/admin/approval-chains (approval_chains.py).
+import { useState } from "react";
+import { ShieldCheck, Pencil, Trash2, Plus, X } from "lucide-react";
+import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../../_ui";
+import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Toggle, hdCall, useConfirmDelete } from "../../_admin";
+
+const BASE = "/helpdesk/admin/approval-chains";
+const PROCESS_LABEL: Record<string, string> = { change: "Change", service_request: "Service request" };
+
+type Stage = { role_codes: string; users: string; quorum: number };
+type Draft = { id?: number; name: string; process: string; change_type: string; request_category: string; enabled: boolean; stages: Stage[] };
+
+const split = (s: string) => s.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+const EMPTY_STAGE: Stage = { role_codes: "", users: "", quorum: 1 };
+const toDraft = (c?: any): Draft => c ? {
+  id: c.id, name: c.name, process: c.process, change_type: c.change_type || "", request_category: c.request_category || "",
+  enabled: c.enabled !== false,
+  stages: (c.stages || []).map((s: any) => ({ role_codes: (s.role_codes || []).join(", "), users: (s.users || []).join(", "), quorum: s.quorum || 1 })),
+} : { name: "", process: "change", change_type: "", request_category: "", enabled: true, stages: [{ ...EMPTY_STAGE }] };
+
+export default function ApprovalChainsAdmin() {
+  const { data, loading, error, reload } = useHd<{ chains: any[] }>(BASE);
+  const chains: any[] = data?.chains || [];
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const { pending, run } = useConfirmDelete();
+
+  const setStage = (i: number, patch: Partial<Stage>) =>
+    setDraft((d) => d && { ...d, stages: d.stages.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
+
+  const save = async () => {
+    if (!draft) return;
+    setBusy(true); setErr(null);
+    const body = {
+      name: draft.name, process: draft.process, enabled: draft.enabled,
+      change_type: draft.process === "change" ? draft.change_type || null : null,
+      request_category: draft.process === "service_request" ? draft.request_category || null : null,
+      stages: draft.stages.map((s) => ({ role_codes: split(s.role_codes), users: split(s.users), quorum: Number(s.quorum) || 1 })),
+    };
+    const r = draft.id ? await hdCall("put", `${BASE}/${draft.id}`, body) : await hdCall("post", BASE, body);
+    setBusy(false);
+    if (!r.ok) return setErr(r.error || "Couldn't save the chain.");
+    setDraft(null); reload();
+  };
+
+  return (
+    <div className="flex flex-col gap-4 p-6">
+      <PageHeader icon={ShieldCheck} title="Approval chains"
+        subtitle="Multi-step approvals: stages in order, approvers in a stage in parallel. No match = single-stage approval."
+        actions={<><RefreshBtn onClick={reload} loading={loading} /><NewBtn label="New chain" onClick={() => { setErr(null); setDraft(toDraft()); }} /></>} />
+      {error && <ErrorBanner msg={error} />}
+      {loading ? <Loading what="approval chains" /> : chains.length === 0 ? (
+        <Empty icon={ShieldCheck} title="No approval chains yet" hint="Approvals use the single-stage default until you add one." />
+      ) : (
+        <Table head={["Name", "Applies to", "Stages", "Status", ""]}>
+          {chains.map((c) => (
+            <tr key={c.id} className="hover:bg-[#F9FAFC]">
+              <td className="px-4 py-2.5 font-medium">{c.name}</td>
+              <td className="px-4 py-2.5 text-[12.5px] text-slate-600">
+                {PROCESS_LABEL[c.process] || c.process}
+                {c.change_type ? ` · ${c.change_type}` : ""}{c.request_category ? ` · ${c.request_category}` : ""}
+              </td>
+              <td className="px-4 py-2.5 text-[12px] text-slate-600">
+                {(c.stages || []).map((s: any, i: number) => (
+                  <div key={i}>{i + 1}. {[...(s.role_codes || []), ...(s.users || [])].join(", ")} <span className="text-slate-400">(quorum {s.quorum})</span></div>
+                ))}
+              </td>
+              <td className="px-4 py-2.5"><Chip value={c.enabled ? "Active" : "Disabled"} /></td>
+              <td className="px-4 py-2.5 text-right">
+                <div className="inline-flex gap-1">
+                  <Btn variant="subtle" icon={<Pencil size={13} />} onClick={() => { setErr(null); setDraft(toDraft(c)); }}>Edit</Btn>
+                  <Btn variant="danger" icon={<Trash2 size={13} />} busy={pending === String(c.id)}
+                    onClick={() => run(String(c.id), c.name, () => hdCall("delete", `${BASE}/${c.id}`), reload)}>Delete</Btn>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </Table>
+      )}
+
+      <Modal open={!!draft} onClose={() => setDraft(null)} wide title={draft?.id ? "Edit approval chain" : "New approval chain"}
+        subtitle="Open approvals keep the stages they started with."
+        footer={<><Btn onClick={() => setDraft(null)}>Cancel</Btn><Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} onClick={save}>Save</Btn></>}>
+        {draft && (
+          <div className="flex flex-col gap-3">
+            <FormError msg={err} />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Name" required><Input value={draft.name} maxLength={120} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
+              <Field label="Process" required>
+                <Select value={draft.process} onChange={(e) => setDraft({ ...draft, process: e.target.value })}>
+                  <option value="change">Change</option>
+                  <option value="service_request">Service request</option>
+                </Select>
+              </Field>
+              {draft.process === "change" ? (
+                <Field label="Change type" hint="Blank = every change type">
+                  <Select value={draft.change_type} onChange={(e) => setDraft({ ...draft, change_type: e.target.value })}>
+                    <option value="">Any</option><option value="standard">Standard</option>
+                    <option value="normal">Normal</option><option value="emergency">Emergency</option>
+                  </Select>
+                </Field>
+              ) : (
+                <Field label="Request category" hint="Blank = every request; matches the request's category or its catalogue category">
+                  <Input value={draft.request_category} maxLength={100} onChange={(e) => setDraft({ ...draft, request_category: e.target.value })} />
+                </Field>
+              )}
+              <div className="flex items-end"><Toggle checked={draft.enabled} onChange={(v) => setDraft({ ...draft, enabled: v })} label="Enabled" /></div>
+            </div>
+            {draft.stages.map((s, i) => (
+              <div key={i} className="rounded-lg border border-slate-200 p-3">
+                <div className="mb-2 flex items-center justify-between text-[12px] font-semibold text-slate-600">
+                  Stage {i + 1}
+                  {draft.stages.length > 1 && (
+                    <button aria-label={`Remove stage ${i + 1}`} onClick={() => setDraft({ ...draft, stages: draft.stages.filter((_, j) => j !== i) })}
+                      className="text-slate-400 hover:text-rose-600"><X size={14} /></button>
+                  )}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-[1fr_1fr_110px]">
+                  <Field label="Approver roles" hint="ROLE-* codes from Governance → Roles, comma-separated">
+                    <Input value={s.role_codes} onChange={(e) => setStage(i, { role_codes: e.target.value })} placeholder="ROLE-CHGMGR" />
+                  </Field>
+                  <Field label="Approver users" hint="Emails, comma-separated">
+                    <Input value={s.users} onChange={(e) => setStage(i, { users: e.target.value })} placeholder="manager@company.com" />
+                  </Field>
+                  <Field label="Quorum" hint="Approvals needed">
+                    <Input type="number" min={1} max={50} value={s.quorum} onChange={(e) => setStage(i, { quorum: Number(e.target.value) })} />
+                  </Field>
+                </div>
+              </div>
+            ))}
+            {draft.stages.length < 10 && (
+              <Btn icon={<Plus size={14} />} onClick={() => setDraft({ ...draft, stages: [...draft.stages, { ...EMPTY_STAGE }] })}>Add stage</Btn>
+            )}
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

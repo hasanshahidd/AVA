@@ -20,6 +20,7 @@ import { ChangePlan, ChangeReview } from "../../changes/_detail";
 import { ResolveDialog } from "./_resolve";
 import { ProblemCard } from "./_problem";
 import { MajorIncident } from "./_major";
+import { ApprovalStages } from "./_stages";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -496,6 +497,7 @@ export default function TicketDetail() {
             </div>
           )}
           {data?.approval && <ApprovalPanel ap={data.approval} />}
+          <ApprovalStages ap={data?.approval} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
