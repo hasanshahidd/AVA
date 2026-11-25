@@ -4,7 +4,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
-import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, UserPlus, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
+import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
@@ -17,6 +17,8 @@ import { ImpactedCis } from "./_impacted";
 import { Knowledge } from "./_knowledge";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
 import { ChangePlan, ChangeReview } from "../../changes/_detail";
+import { ResolveDialog } from "./_resolve";
+import { ProblemCard } from "./_problem";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -70,7 +72,7 @@ export default function TicketDetail() {
   const [bcc, setBcc] = useState("");
   const [showCc, setShowCc] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const [showAssign, setShowAssign] = useState(false);
+  const [resolving, setResolving] = useState(false);
   const [savedReply, setSavedReply] = useState("");
   const [composerOpen, setComposerOpen] = useState(false); // on-demand reply/note composer
   const [showMore, setShowMore] = useState(false); // Customer/Contact popover in the toolbar
@@ -167,8 +169,7 @@ export default function TicketDetail() {
     const body: any = {};
     if (agent !== undefined) body.agent = agent;
     if (team !== undefined) body.team = team;
-    const ok = await act("assign", body, "Assignment updated.");
-    if (ok) setShowAssign(false);
+    await act("assign", body, "Assignment updated.");
   };
 
   if (loading) return <div className="p-6"><Loading what="ticket" /></div>;
@@ -210,14 +211,9 @@ export default function TicketDetail() {
           </div>
           <div className="relative flex shrink-0 items-center gap-2">
             <button onClick={() => { setTab("reply"); resetDraft(); setComposerOpen(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 text-[13px] font-medium text-white hover:opacity-90"><MessageSquare size={14} /> Reply</button>
-            {statuses.length > 0 ? (
-              <select value="" onChange={(e) => { if (e.target.value) act("update", { status: e.target.value }, `Status → ${e.target.value}.`); }}
-                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] text-slate-600 hover:bg-slate-50 focus:outline-none">
-                <option value="">Set status…</option>
-                {statuses.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
-              </select>
-            ) : (
-              <button onClick={() => act("status", { status: "Resolved" }, "Ticket resolved.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
+            {/* Status/assignee are edited ONLY in the property toolbar below; the header keeps the outcomes. */}
+            {data?.can_resolve && (
+              <button onClick={() => setResolving(true)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
             )}
             <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>
             {canConvert && ["incident", "service_request", "question"].includes(t.process || "incident") && (
@@ -226,30 +222,14 @@ export default function TicketDetail() {
             {canConvert && ["incident", "problem"].includes(t.process || "incident") && (
               <button onClick={() => convert("change")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><GitPullRequest size={14} /> Raise Change Request</button>
             )}
-            <button onClick={() => setShowAssign((v) => !v)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><UserPlus size={14} /> Assign</button>
-            {showAssign && (
-              <div className="absolute right-0 top-11 z-10 w-64 space-y-3 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
-                <div>
-                  <div className="mb-1 text-[11px] font-medium text-slate-400">Agent</div>
-                  <select defaultValue={t.agent || ""} onChange={(e) => assign(e.target.value || null, undefined)}
-                    className="w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm">
-                    <option value="">Unassigned</option>
-                    {agents.map((a) => <option key={a.name} value={a.email || a.name}>{a.agent_name || a.email}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <div className="mb-1 text-[11px] font-medium text-slate-400">Team</div>
-                  <select defaultValue={t.team || ""} onChange={(e) => assign(undefined, e.target.value || null)}
-                    className="w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm">
-                    <option value="">No team</option>
-                    {teams.map((tm) => <option key={tm.name} value={tm.name}>{tm.team_name || tm.name}</option>)}
-                  </select>
-                </div>
-              </div>
-            )}
           </div>
         </div>
         {note && <div className="mt-2 rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
+        {resolving && (
+          <ResolveDialog t={t} canAuthorKb={hasPermission("helpdesk:kb:author")}
+            onClose={() => setResolving(false)}
+            onResolved={(msg) => { setResolving(false); setNote(msg); reload(); }} />
+        )}
       </div>
 
       {/* Property toolbar — ONE non-scrolling line of quick-edit fields. Weighted
@@ -346,6 +326,17 @@ export default function TicketDetail() {
                 </div>
               </div>
             )}
+
+            {(t.resolution_code || t.resolution_details) && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                  <CheckCircle2 size={13} /> Resolution{t.resolution_code ? ` · ${t.resolution_code}` : ""}
+                </div>
+                <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-700">{t.resolution_details}</p>
+              </div>
+            )}
+
+            {t.process === "problem" && <ProblemCard t={t} onChanged={reload} />}
 
             {/* Evidence attached to the ticket (at creation or later) — always visible, not only in the composer. */}
             {attachments.length > 0 && (
@@ -452,39 +443,19 @@ export default function TicketDetail() {
         </div>
 
         <aside className="w-[280px] shrink-0 space-y-3 overflow-y-auto border-l border-slate-200 bg-white px-4 py-5">
-          {/* Change workflow: surface type/risk + the approval state and the
-              submit→CAB / approve / schedule actions on the detail itself, so a
-              change can be driven (and its CAB resolved from the risk matrix)
-              without going to the Changes list. ApprovalPanel below shows the
-              vote detail once an approval is open. */}
-          {t.process === "change" && (
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
-                <ChangeActions change={t} onChanged={reload} />
-              </div>
-              <PropRow label="Change type"><span className="capitalize">{t.change_type || <span className="text-slate-300">—</span>}</span></PropRow>
-              <PropRow label="Risk"><span className="capitalize">{t.change_risk || <span className="text-slate-300">—</span>}</span></PropRow>
-              <PropRow label="Approval"><ApprovalBadge state={t.approval_state} /></PropRow>
-              <ChangePlan t={t} onChanged={reload} />
-              <ChangeReview pir={t.pir} closure={data?.closure_approval} />
-            </div>
-          )}
-          {data?.approval && <ApprovalPanel ap={data.approval} />}
-          <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
+          {/* Rail order: SLA clock → contract → affected CI → change/approvals → related → knowledge → details. */}
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">SLA{sla.policy ? ` · ${sla.policy}` : ""}</span>
+            {sla.agreement_status && !changeSlaWaiting(t) && (
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
+            )}
+          </div>
+          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span><SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} /></PropRow>
+          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} /></PropRow>
           {/* covering contract(s) — renders nothing when none applies */}
           {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
-          <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
-          <PropRow label="Source">
-            {t.source_kind === "vulnerability" && t.source_finding_id ? (
-              <Link href={`/vulnerabilities/${encodeURIComponent(String(t.source_finding_id))}`} className="font-medium text-[var(--color-base)] hover:underline">
-                {t.source || "Vulnerability finding"}
-              </Link>
-            ) : (t.source || <span className="text-slate-300">—</span>)}
-          </PropRow>
           {/* Affected CI — agents link/change/clear the configuration item this ticket is about. */}
-          <div>
+          <div className="border-t border-slate-100 pt-3">
             <div className="mb-1 text-[11px] font-medium text-slate-400">Affected CI</div>
             <AffectedCiPicker
               value={t.ci || null}
@@ -507,15 +478,32 @@ export default function TicketDetail() {
           {t.process === "change" && (
             <ImpactedCis name={t.name || name} impacted={data?.impacted_cis} onChanged={reload} />
           )}
-          <div className="border-t border-slate-100 pt-1" />
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-slate-400">SLA{sla.policy ? ` · ${sla.policy}` : ""}</span>
-            {sla.agreement_status && !changeSlaWaiting(t) && (
-              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
-            )}
-          </div>
-          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span><SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} /></PropRow>
-          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} /></PropRow>
+          {/* Change workflow: type/risk, approval state and submit→CAB / approve / schedule
+              actions; ApprovalPanel shows the vote detail once an approval is open. */}
+          {t.process === "change" && (
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
+                <ChangeActions change={t} onChanged={reload} />
+              </div>
+              <PropRow label="Change type"><span className="capitalize">{t.change_type || <span className="text-slate-300">—</span>}</span></PropRow>
+              <PropRow label="Risk"><span className="capitalize">{t.change_risk || <span className="text-slate-300">—</span>}</span></PropRow>
+              <PropRow label="Approval"><ApprovalBadge state={t.approval_state} /></PropRow>
+              <ChangePlan t={t} onChanged={reload} />
+              <ChangeReview pir={t.pir} closure={data?.closure_approval} />
+            </div>
+          )}
+          {data?.approval && <ApprovalPanel ap={data.approval} />}
+          <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
+          <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
+          <PropRow label="Source">
+            {t.source_kind === "vulnerability" && t.source_finding_id ? (
+              <Link href={`/vulnerabilities/${encodeURIComponent(String(t.source_finding_id))}`} className="font-medium text-[var(--color-base)] hover:underline">
+                {t.source || "Vulnerability finding"}
+              </Link>
+            ) : (t.source || <span className="text-slate-300">—</span>)}
+          </PropRow>
           {t.feedback_rating ? <PropRow label="CSAT">{"★".repeat(Math.round((t.feedback_rating || 0) * 5))} <span className="ml-1 text-xs text-slate-400">{Math.round((t.feedback_rating || 0) * 5)}/5</span></PropRow> : null}
           <PropRow label="Created">{fmt(t.created || t.creation)}</PropRow>
           {(t.cve_id || t.finding_id) && (

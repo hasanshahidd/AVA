@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDSupportGroupMap, Team, get_db
@@ -169,6 +169,10 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["impacted_cis"] = ticket_cis.list_impacted(db, tid, t)
         # Batch 4 linkage C — KB articles attached to this ticket.
         detail["kb_links"] = ticket_kb.list_links(db, tid, t)
+        # Resolve button only when the process workflow allows moving to Resolved now.
+        target = tickets._resolved_status(db, tid, t.process)
+        detail["can_resolve"] = bool(target) and t.status_category != tickets.RESOLVED \
+            and tickets.transition_allowed(db, tid, t, target)[0]
     return detail
 
 
@@ -196,6 +200,24 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
 def set_ticket_status(name: str, body: StatusUpdate, db: Session = Depends(get_db),
                       current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
     return tickets.set_status(db, tenant_id(db), name, body.status, actor_email=current_user.email)
+
+
+class ResolveBody(BaseModel):
+    resolution_code: str = Field(..., max_length=60)
+    notes: str = Field(..., max_length=10000)
+    notify_requester: bool = False
+
+
+@router.get("/resolution-codes")
+def resolution_codes(_: bool = Depends(require_view)):
+    return {"codes": list(tickets.RESOLUTION_CODES)}
+
+
+@router.post("/tickets/{name}/resolve")
+def resolve_ticket(name: str, body: ResolveBody, db: Session = Depends(get_db),
+                   current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
+    return tickets.resolve(db, tenant_id(db), name, body.resolution_code, body.notes,
+                           body.notify_requester, actor_email=current_user.email)
 
 
 @router.post("/tickets/{name}/reply")

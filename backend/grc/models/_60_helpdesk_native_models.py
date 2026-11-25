@@ -185,6 +185,7 @@ class HDTicket(Base):
     description = Column(Text, nullable=True)
     summary = Column(Text, nullable=True)
     resolution_details = Column(Text, nullable=True)
+    resolution_code = Column(String(60), nullable=True)    # set by the Resolve dialog
 
     # --- SLA ---
     sla_id = Column(Integer, ForeignKey("grc_hd_service_level_agreement.id"), nullable=True, index=True)
