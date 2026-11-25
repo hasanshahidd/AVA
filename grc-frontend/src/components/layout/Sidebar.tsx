@@ -49,6 +49,7 @@ import {
   Home,
   KeyRound,
   type LucideIcon,
+  FileSignature,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
@@ -153,6 +154,7 @@ const navigation: NavEntry[] = [
           { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Agents',           href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Customers',        href: '/helpdesk/customers',  icon: Building2,       requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Contacts',         href: '/helpdesk/contacts',   icon: Contact,         requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Knowledge Base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Canned Responses', href: '/helpdesk/canned',     icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
