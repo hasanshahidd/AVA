@@ -30,7 +30,7 @@ from __future__ import annotations
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ...models import HDAgent, HDTicket
+from ...models import HDAgent, HDSettings, HDTicket
 
 # Status whose label is exactly "Open" — the core assign_condition keys on the
 # status *label* string `status == 'Open'` (hd_team.py:assign_condition), and the
@@ -138,11 +138,16 @@ _STRATEGIES = {
 }
 
 
+_SETTING_STRATEGY = {"round_robin": "Round Robin", "load_balanced": "Load Balancing"}
+
+
 def _select(db: Session, ticket, team, members: list):
-    # No strategy column on the native HDTeam → default to Round Robin (Frappe's
-    # Assignment Rule default). A future HDTeam.assignment_strategy is honoured
-    # here without further change.
-    strategy = getattr(team, "assignment_strategy", None) or "Round Robin"
+    # Strategy: a per-team column if one ever exists, else HD Settings
+    # assignment_strategy (round_robin default | load_balanced).
+    setting = (db.query(HDSettings.assignment_strategy)
+               .filter(HDSettings.tenant_id == ticket.tenant_id).scalar())
+    strategy = (getattr(team, "assignment_strategy", None)
+                or _SETTING_STRATEGY.get(setting or "", "Round Robin"))
     return _STRATEGIES.get(strategy, _round_robin)(db, ticket, team, members)
 
 

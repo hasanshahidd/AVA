@@ -39,6 +39,8 @@ from ...models import (
     HDTicketPriority,
     get_db,
 )
+from ...routers.auth_router import require_auth
+from .audit import hd_audit
 from .common import iso, require_view, require_masterdata_view, tenant_id
 try:  # Agent-1 adds this to common.py; resolves at runtime, fallback pre-merge
     from .common import require_settings_manage
@@ -477,6 +479,16 @@ def _handle_agreement_status(ticket, sla, now):
 
 
 # ─── public entry points ─────────────────────────────────────────────────────
+def refresh_agreement_status(ticket, now: datetime) -> None:
+    """Re-derive ONLY agreement_status from the stored deadlines (no deadline
+    recompute): the beat sweep's breach write. A policy ticket uses the Frappe
+    rule, an ITSM-target ticket the ITSM one; a ticket with no clock is untouched."""
+    if ticket.sla is not None:
+        _handle_agreement_status(ticket, ticket.sla, now)
+    elif ticket.response_by or ticket.resolution_by:
+        _itsm_agreement_status(ticket, now)
+
+
 def compute_sla_block(db: Session, ticket) -> dict:
     """§A4 nested `sla` block from the ticket's persisted SLA fields + policy.
     FE derives badge state from the timestamps, breach colour from `breached`
@@ -1375,6 +1387,26 @@ def clear_holidays(db: Session, tid: int, name: str) -> dict:
     return {"ok": True, "name": str(hl.id)}
 
 
+def delete_sla(db: Session, tid: int, name: str, actor_email: Optional[str] = None) -> dict:
+    """Delete a policy. Refused while open tickets run on it (disable it instead);
+    resolved tickets keep their SLA timestamps and metrics, only the link is dropped."""
+    sla = _get_sla_row(db, tid, name)
+    if not sla:
+        raise HTTPException(status_code=404, detail="not found")
+    n = _open_ticket_count(db, tid, sla.id)
+    if n:
+        raise HTTPException(status_code=409, detail=f"{n} open ticket(s) use this SLA policy. "
+                            "Disable it instead, or resolve/move those tickets first.")
+    (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.sla_id == sla.id)
+     .update({HDTicket.sla_id: None}, synchronize_session=False))
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="sla_policy.delete",
+             entity="sla_policy", entity_id=sla.id,
+             before={"service_level": sla.service_level, "default_sla": bool(sla.default_sla)}, after={})
+    db.delete(sla)
+    db.commit()
+    return {"ok": True}
+
+
 # ─── request bodies + router (main session mounts config_router) ──────────────
 class SLAPriorityIn(BaseModel):
     priority_id: int
@@ -1447,6 +1479,12 @@ def create_sla_ep(body: SLAConfigIn, db: Session = Depends(get_db),
 def update_sla_ep(name: str, body: SLAConfigIn, db: Session = Depends(get_db),
                   _: bool = Depends(require_settings_manage)):
     return update_sla(db, tenant_id(db), name, body.model_dump())
+
+
+@config_router.delete("/sla/{name}")
+def delete_sla_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
+                  _: bool = Depends(require_settings_manage)):
+    return delete_sla(db, tenant_id(db), name, actor_email=current_user.email)
 
 
 @config_router.get("/holiday-lists")
