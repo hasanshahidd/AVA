@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ...models import (
     GRCUser,
+    HDAgent,
     HDTicket,
     HDTicketStatus,
     Team,
@@ -55,6 +56,80 @@ def recent(db: Session, tid: int) -> dict:
     } for t in rows]}
 
 
+def _window_metrics(rows, resolved_ids, now: datetime) -> dict:
+    """SLA / response / resolution / CSAT figures over `rows` — the one
+    definition analytics() and agent_performance() share."""
+    # SLA compliance = met / (met + breached) over the window (sla_verdict).
+    verdicts = Counter(sla_verdict(t, resolved_ids, now) for t in rows)
+    sla_met, sla_breached = verdicts["met"], verdicts["breached"]
+    sla_pct = round(sla_met / (sla_met + sla_breached) * 100, 1) if sla_met + sla_breached else None
+
+    # Avg first response (hours) and resolution (days), from timestamp deltas.
+    resp_hrs, res_days = [], []
+    for t in rows:
+        c = t.created_at
+        if c and t.first_responded_on and t.first_responded_on >= c:
+            resp_hrs.append((t.first_responded_on - c).total_seconds() / 3600)
+        if c and t.resolution_date and t.resolution_date >= c:
+            res_days.append((t.resolution_date - c).total_seconds() / 86400)
+
+    # Avg feedback on a 0–5 scale (stored 0–1); 0/blank ratings excluded.
+    ratings = [float(t.feedback_rating) for t in rows
+               if t.feedback_rating not in (None, 0, "0", "")]
+    return {
+        "sla_fulfilled_pct": sla_pct,
+        "sla_met": sla_met,
+        "sla_breached": sla_breached,
+        "avg_first_response_hours": _mean(resp_hrs),
+        "avg_resolution_days": _mean(res_days),
+        "avg_feedback_rating": round(_mean(ratings) * 5, 2) if ratings else None,
+        "feedback_count": len(ratings),
+    }
+
+
+def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
+                      agent: Optional[str] = None) -> dict:
+    """One row per assignee over the dashboard window (default: last 30 days).
+
+    assigned = tickets assigned to the agent and CREATED in the window (there is
+    no assignment timestamp; same created-window as /dashboard-overview);
+    resolved = their tickets with resolution_date in the window; open_now = their
+    tickets not in a Resolved status, any age. SLA / response / resolution / CSAT
+    come from _window_metrics over the assigned rows — identical to the KPIs.
+    No reopen count: the native model has no reliable reopen signal."""
+    now = datetime.utcnow()
+    to_d = _to_date(to_date, now.date())
+    from_d = _to_date(from_date, to_d - timedelta(days=29))
+    lo = datetime.combine(from_d, datetime.min.time())
+    hi = datetime.combine(to_d + timedelta(days=1), datetime.min.time())
+    resolved_ids = _status_ids_by_category(db, tid).get(RESOLVED, set())
+    q = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.assigned_agent.isnot(None))
+    if agent:
+        q = q.filter(HDTicket.assigned_agent == agent)
+
+    by_agent: dict = {}
+    for t in q.all():
+        by_agent.setdefault(t.assigned_agent, []).append(t)
+    names = {a.user: a.agent_name for a in
+             db.query(HDAgent).filter(HDAgent.tenant_id == tid).all()}
+
+    def _in(dt) -> bool:
+        return bool(dt) and lo <= dt < hi
+
+    out = []
+    for email, tickets in by_agent.items():
+        assigned = [t for t in tickets if _in(t.created_at)]
+        resolved = sum(1 for t in tickets if _in(t.resolution_date))
+        open_now = sum(1 for t in tickets if t.status_id not in resolved_ids)
+        if not (assigned or resolved or open_now):
+            continue
+        out.append({"agent": email, "agent_name": names.get(email) or email,
+                    "assigned": len(assigned), "resolved": resolved, "open_now": open_now,
+                    **_window_metrics(assigned, resolved_ids, now)})
+    out.sort(key=lambda r: (-r["assigned"], r["agent"]))
+    return {"from_date": from_d.isoformat(), "to_date": to_d.isoformat(), "agents": out}
+
+
 def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     """§A2. KPIs + trend + 4 donuts, matching compute_analytics().
 
@@ -81,26 +156,8 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
         start = (now - timedelta(days=29)).date()
         span = 30
     total = len(rows)
-
-    # SLA compliance = met / (met + breached) over the window (sla_verdict).
     resolved_ids = _status_ids_by_category(db, tid).get(RESOLVED, set())
-    verdicts = Counter(sla_verdict(t, resolved_ids, now) for t in rows)
-    sla_met, sla_breached = verdicts["met"], verdicts["breached"]
-    sla_pct = round(sla_met / (sla_met + sla_breached) * 100, 1) if sla_met + sla_breached else None
-
-    # Avg first response (hours) and resolution (days), from timestamp deltas.
-    resp_hrs, res_days = [], []
-    for t in rows:
-        c = t.created_at
-        if c and t.first_responded_on and t.first_responded_on >= c:
-            resp_hrs.append((t.first_responded_on - c).total_seconds() / 3600)
-        if c and t.resolution_date and t.resolution_date >= c:
-            res_days.append((t.resolution_date - c).total_seconds() / 86400)
-
-    # Avg feedback on a 0–5 scale (stored 0–1); 0/blank ratings excluded.
-    ratings = [float(t.feedback_rating) for t in rows
-               if t.feedback_rating not in (None, 0, "0", "")]
-    avg_feedback = round(_mean(ratings) * 5, 2) if ratings else None
+    m = _window_metrics(rows, resolved_ids, now)
 
     # Daily trend: created-per-day vs resolved-per-day across the window. Counted
     # over ALL tickets (membership in the day set) so a ticket resolved in the
@@ -121,13 +178,7 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
 
     return {
         "total": total,
-        "sla_fulfilled_pct": sla_pct,
-        "sla_met": sla_met,
-        "sla_breached": sla_breached,
-        "avg_first_response_hours": _mean(resp_hrs),
-        "avg_resolution_days": _mean(res_days),
-        "avg_feedback_rating": avg_feedback,
-        "feedback_count": len(ratings),
+        **m,
         "trend": trend,
         "by_team": _by(lambda t: t.team.name if t.team else None, "Unassigned"),
         "by_priority": _by(
@@ -558,6 +609,20 @@ def dashboard_overview(
     /dashboard-analytics that backs the UI's 7/30/90-day selector. Same shape;
     KPIs + breakdowns scoped to the window, trend spans it. Ungated read-only."""
     return analytics(db, tenant_id(db), from_date, to_date)
+
+
+@dashboard_router.get("/dashboard-agent-performance")
+def dashboard_agent_performance(
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _: bool = Depends(require_view),
+):
+    """Per-agent performance over the dashboard window. Same gate as
+    /dashboard-data: a manager sees every agent; anyone else only their own row."""
+    agent = None if _is_manager(db, current_user) else current_user.email
+    return agent_performance(db, tenant_id(db), from_date, to_date, agent)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@
  *   /helpdesk/dashboard-data?type=trend&…              SLA-fulfilled % line for the trend
  *   /helpdesk/analytics/sla-violations-overview?period SLA-breach trend over time  (tenant-wide)
  *   /helpdesk/analytics/feedback-overview              1–5 star CSAT distribution   (tenant-wide)
+ *   /helpdesk/dashboard-agent-performance?from_date&to_date  per-agent table (manager: all agents; else own row)
  *   /helpdesk/dashboard                                recent tickets
  *   /helpdesk/tickets                                  SLA health · backlog aging · agent leaderboard · exec summary · at-risk
  * Every tenant-wide number comes from an ungated endpoint, so a plain agent sees
@@ -23,7 +24,7 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, Clock, Gauge, Inbox, Layers, LifeBuoy, RefreshCw, ShieldAlert, Star, Timer } from "lucide-react";
 import { Card, Empty, Eyebrow, Loading, T, nfmt } from "../../dashboard/_components/kit";
 import {
-  AgentLeaderboard, BacklogAging, Breakdown, BreachTrend, ComplianceGauge, CsatDistribution,
+  AgentLeaderboard, AgentPerformance, type AgentPerfRow, BacklogAging, Breakdown, BreachTrend, ComplianceGauge, CsatDistribution,
   DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, type Period, PERIODS, PeriodSelect,
   SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
@@ -61,6 +62,7 @@ export default function HelpDeskDashboard() {
   const trendX = useHd<ChartCfg[]>(`/helpdesk/dashboard-data?type=trend&${q}`);
   const breaches = useHd<ViolationSeries>(`/helpdesk/analytics/sla-violations-overview?period=${encodeURIComponent(periodStat)}`);
   const feedback = useHd<FeedbackDist>("/helpdesk/analytics/feedback-overview");
+  const perf = useHd<{ agents: AgentPerfRow[] }>(`/helpdesk/dashboard-agent-performance?${q}`);
   const base = useHd<any>("/helpdesk/dashboard");
   const tix = useHd<any>("/helpdesk/tickets");
 
@@ -101,8 +103,8 @@ export default function HelpDeskDashboard() {
     { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? "—" : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "no ratings yet", delta: deltaOf(nc[4]) },
   ];
 
-  const refreshAll = () => { setRefreshNonce((n) => n + 1); A.reload(); cards.reload(); master.reload(); trendX.reload(); breaches.reload(); feedback.reload(); base.reload(); tix.reload(); };
-  const busy = A.loading || cards.loading || master.loading || trendX.loading || base.loading || tix.loading;
+  const refreshAll = () => { setRefreshNonce((n) => n + 1); A.reload(); cards.reload(); master.reload(); trendX.reload(); breaches.reload(); feedback.reload(); perf.reload(); base.reload(); tix.reload(); };
+  const busy = A.loading || cards.loading || master.loading || trendX.loading || perf.loading || base.loading || tix.loading;
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 text-[#0F172A]">
@@ -177,6 +179,9 @@ export default function HelpDeskDashboard() {
             {ticketsReady ? <AgentLeaderboard tickets={tickets} href="/helpdesk/agents" /> : ticketsPending("Agent leaderboard")}
             <CsatDistribution fb={feedback.data} href="/helpdesk/tickets" />
           </div>
+
+          {/* Agent performance (windowed, server-computed) */}
+          <AgentPerformance rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} />
 
           {/* SLA health · SLA-breach trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
