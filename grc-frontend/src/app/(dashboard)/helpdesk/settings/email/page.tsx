@@ -130,6 +130,14 @@ export default function HelpDeskEmailSettings() {
     load();
   }, [load]);
 
+  // statuses for "send the CSAT email when a ticket reaches …"
+  const [statuses, setStatuses] = useState<{ name: string; label_agent: string; enabled: boolean }[]>([]);
+  useEffect(() => {
+    apiClient.get<{ ticket_statuses: { name: string; label_agent: string; enabled: boolean }[] }>("/helpdesk/ticket-statuses")
+      .then((r) => setStatuses((r.data.ticket_statuses || []).filter((s) => s.enabled)))
+      .catch(() => setStatuses([]));
+  }, []);
+
   const set = (patch: Partial<AccountForm>) => setForm((f) => ({ ...(f || {}), ...patch }));
 
   const edit = (a: EmailAccount) => {
@@ -247,7 +255,7 @@ export default function HelpDeskEmailSettings() {
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Mailboxes</h2>
-          <button className={`${btn} bg-slate-900 text-white hover:bg-slate-700`} onClick={() => setForm({ ...EMPTY_FORM })} disabled={busy}>
+          <button className={`${btn} !bg-[#005B96] !text-white hover:!bg-[#004a7a]`} onClick={() => setForm({ ...EMPTY_FORM })} disabled={busy}>
             <Plus size={15} /> Add mailbox
           </button>
         </div>
@@ -296,6 +304,25 @@ export default function HelpDeskEmailSettings() {
               </Field>
             </div>
 
+            {/* Gmail / Google Workspace preset: fills servers, ports and security; the
+                person still types the app password (never prefilled or stored client-side). */}
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-[12.5px] text-slate-600">
+              <button type="button" className={`${btn} bg-white text-slate-800 ring-1 ring-slate-200 hover:bg-slate-50`} disabled={busy}
+                onClick={() => set({
+                  name: form.name || "Help Desk",
+                  smtp_host: "smtp.gmail.com", smtp_port: 587, smtp_use_tls: true,
+                  imap_host: "imap.gmail.com", imap_port: 993, imap_use_ssl: true, imap_folder: "INBOX",
+                  smtp_user: form.smtp_user || form.email_id || "", imap_user: form.imap_user || form.email_id || "",
+                  enable_outgoing: true, enable_incoming: true, default_outgoing: true,
+                })}>
+                <Mail size={14} /> Use Gmail settings
+              </button>
+              <span className="min-w-0 flex-1">
+                Gmail / Google Workspace: enter the From address first, then click. Use a Google <b>app password</b> (Google Account → Security →
+                2-Step Verification → App passwords) in both password fields, not the normal password.
+              </span>
+            </div>
+
             <div className="flex flex-wrap gap-4">
               <Toggle checked={!!form.enable_outgoing} onChange={(v) => set({ enable_outgoing: v })} text="Enable outbound (SMTP)" />
               <Toggle checked={!!form.enable_incoming} onChange={(v) => set({ enable_incoming: v })} text="Enable inbound (IMAP)" />
@@ -342,7 +369,7 @@ export default function HelpDeskEmailSettings() {
             </div>
 
             <div className="flex items-center gap-2">
-              <button className={`${btn} bg-slate-900 text-white hover:bg-slate-700`} onClick={saveAccount} disabled={busy}>
+              <button className={`${btn} !bg-[#005B96] !text-white hover:!bg-[#004a7a]`} onClick={saveAccount} disabled={busy}>
                 <Save size={15} /> Save mailbox
               </button>
               <button className={`${btn} bg-slate-100 text-slate-700 hover:bg-slate-200`} onClick={() => setForm(null)} disabled={busy}>
@@ -361,6 +388,17 @@ export default function HelpDeskEmailSettings() {
             {Object.keys(FLAG_LABELS).map((k) => (
               <Toggle key={k} checked={!!settings.flags[k]} onChange={(v) => setFlag(k, v)} text={FLAG_LABELS[k]} />
             ))}
+            <label className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+              Send the CSAT feedback email when a ticket reaches
+              <select
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
+                value={settings.flags.send_email_feedback_on_status_id == null ? "" : String(settings.flags.send_email_feedback_on_status_id)}
+                onChange={(e) => setSettings((s) => (s ? { ...s, flags: { ...s.flags, send_email_feedback_on_status_id: e.target.value ? Number(e.target.value) : null } } : s))}
+              >
+                <option value="">Closed (default)</option>
+                {statuses.map((st) => <option key={st.name} value={st.name}>{st.label_agent}</option>)}
+              </select>
+            </label>
           </div>
 
           {Object.entries(settings.templates).map(([k, t]) => (
@@ -379,7 +417,7 @@ export default function HelpDeskEmailSettings() {
           ))}
 
           <div>
-            <button className={`${btn} bg-slate-900 text-white hover:bg-slate-700`} onClick={saveSettings} disabled={busy}>
+            <button className={`${btn} !bg-[#005B96] !text-white hover:!bg-[#004a7a]`} onClick={saveSettings} disabled={busy}>
               <Save size={15} /> Save notifications
             </button>
           </div>

@@ -49,7 +49,7 @@ from email.utils import parseaddr
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...crypto import decrypt_secret, encrypt_secret
@@ -336,7 +336,20 @@ def notify_feedback(db: Session, tid: int, ticket: HDTicket) -> dict:
     if not ticket.key:
         ticket.key = uuid.uuid4().hex
         db.flush()
-    url = _portal_url(f"/ticket-feedback/new?key={ticket.key}")
+    # The guest page has no login/subdomain to resolve the workspace from, so the link
+    # carries the tenant slug; the uuid key stays the only credential.
+    slug = None
+    try:  # separate master session: a failed lookup can't poison the ticket's transaction
+        from ...db import MasterSession
+        from ...models import Tenant
+        master = MasterSession()
+        try:
+            slug = master.query(Tenant.slug).filter(Tenant.id == tid).scalar()
+        finally:
+            master.close()
+    except Exception:  # noqa: BLE001
+        logger.warning("helpdesk.mail feedback link: tenant slug lookup failed", exc_info=True)
+    url = _portal_url(f"/ticket-feedback/new?key={ticket.key}" + (f"&t={slug}" if slug else ""))
     html = render(st.feedback_email_content, "share_feedback", {"doc": _doc(ticket), "url": url})
     return send(db, tid, [ticket.raised_by], f"Re: {ticket.subject}", html,
                 ticket_id=ticket.id, headers={"X-Auto-Generated": "hd-email-feedback"})
@@ -354,8 +367,9 @@ def feedback_status_matches(db: Session, tid: int, new_status) -> bool:
 
 
 # ─── inbound (imaplib) ───────────────────────────────────────────────────────
-_REF_TOKEN = re.compile(r"\[#(\d+)\]")
-_LOOSE_TOKEN = re.compile(r"#(\d+)")
+# Only the exact "[#123]" tag our outbound mail stamps (see _tag_subject) threads a reply.
+# A loose "#123" (e.g. "Invoice #5") must not attach a stranger's mail to ticket 5.
+_REF_TOKEN = re.compile(r"\[#(\d{1,9})\]")  # capped: a 20-digit id would overflow the integer column
 
 
 def auto_generated_reason(msg: Message) -> Optional[str]:
@@ -412,8 +426,27 @@ def _body(msg: Message) -> str:
 
 
 def _ticket_id_from_subject(subject: str) -> Optional[int]:
-    m = _REF_TOKEN.search(subject) or _LOOSE_TOKEN.search(subject)
+    m = _REF_TOKEN.search(subject)
     return int(m.group(1)) if m else None
+
+
+def _sender_role(ticket: HDTicket, sender: Optional[str]) -> Optional[str]:
+    """Security: a mail threads onto a ticket only when it comes from someone on that
+    ticket — 'customer' (requester / contact) or 'agent' (assigned agent). Anyone else
+    gets a new ticket, so guessing an id can't inject messages into another ticket."""
+    s = (sender or "").strip().lower()
+    if not s:
+        return None
+    norm = lambda x: (x or "").strip().lower()  # noqa: E731
+    if s in {norm(ticket.raised_by), norm(ticket.contact)} - {""}:
+        return "customer"
+    if s == norm(ticket.assigned_agent):
+        return "agent"
+    return None
+
+
+def _may_reply_to(ticket: HDTicket, sender: Optional[str]) -> bool:
+    return _sender_role(ticket, sender) is not None
 
 
 def _ingest_message(db: Session, tid: int, raw: bytes, account: Optional[str] = None) -> Optional[str]:
@@ -434,10 +467,18 @@ def _ingest_message(db: Session, tid: int, raw: bytes, account: Optional[str] = 
         existing = db.query(HDTicket).filter(
             HDTicket.id == ref_id, HDTicket.tenant_id == tid
         ).first()
-        if existing:
+        role = _sender_role(existing, sender) if existing else None
+        if role == "customer":
             # reply to an existing ticket (reopen + Received Communication + notify agents)
             res = tickets.receive_customer_reply(db, tid, str(ref_id), body, sender=sender)
             return res.get("name")
+        if role == "agent":
+            # the agent answered a notification email: keep it as an internal note — it must
+            # not count as a customer reply (that would reopen / flip the ticket's status)
+            from . import replies
+            replies._add_comment(db, tid, existing, f"(by email) {body}", sender)
+            db.commit()
+            return str(existing.id)
 
     # no match → a brand-new ticket (its acknowledgement hook fires on create)
     res = tickets.create_ticket(db, tid, {"subject": subject, "description": body},
@@ -467,11 +508,12 @@ def poll(db: Session, tid: int) -> dict:
         password = decrypt_secret(acc.imap_password) or ""
         port = acc.imap_port or 993
         try:
+            # timeout: a stalled mail server must not hang the shared beat worker
             if acc.imap_use_ssl:
                 conn = imaplib.IMAP4_SSL(acc.imap_host, port,
-                                         ssl_context=ssl.create_default_context())
+                                         ssl_context=ssl.create_default_context(), timeout=30)
             else:
-                conn = imaplib.IMAP4(acc.imap_host, port)
+                conn = imaplib.IMAP4(acc.imap_host, port, timeout=30)
             try:
                 conn.login(acc.imap_user or "", password)
                 conn.select(acc.imap_folder or "INBOX")
@@ -479,13 +521,16 @@ def poll(db: Session, tid: int) -> dict:
                 if typ != "OK":
                     continue
                 for num in (data[0].split() if data and data[0] else []):
-                    typ, msg_data = conn.fetch(num, "(RFC822)")
+                    # PEEK: don't mark \Seen on fetch — only after a successful ingest, so a
+                    # mail that fails is retried next poll instead of being silently lost.
+                    typ, msg_data = conn.fetch(num, "(BODY.PEEK[])")
                     if typ != "OK" or not msg_data or not msg_data[0]:
                         continue
                     raw = msg_data[0][1]
                     try:
                         if _ingest_message(db, tid, raw, acc.imap_user):
                             created += 1
+                        conn.store(num, "+FLAGS", "\\Seen")  # handled (ticket, reply or skipped loop mail)
                     except Exception as e:  # noqa: BLE001 — skip one bad mail, keep going
                         db.rollback()
                         logger.warning("helpdesk.mail.ingest_failed tenant=%s err=%s", tid, e)
@@ -527,9 +572,9 @@ class EmailAccountBody(BaseModel):
 
 
 class FeedbackBody(BaseModel):
-    key: str
+    key: str = Field(..., max_length=64)
     rating: float
-    extra: Optional[str] = None
+    extra: Optional[str] = Field(None, max_length=2000)  # guest input: bounded server-side
 
 
 @router.get("/email-accounts")
@@ -701,17 +746,28 @@ def submit_feedback(body: FeedbackBody, db: Session = Depends(get_db)):
     """hd_email_feedback: validate the key → ticket, reject a second submission,
     write the rating/free-text and close the ticket. Guest-safe (key-authenticated)."""
     tid = tenant_id(db)
+    # row lock: two concurrent submissions can't both pass the "already submitted" check
     ticket = db.query(HDTicket).filter(
-        HDTicket.tenant_id == tid, HDTicket.key == body.key).first() if (tid and body.key) else None
+        HDTicket.tenant_id == tid, HDTicket.key == body.key
+    ).with_for_update().first() if (tid and body.key) else None
     if not ticket:
         return {"ok": False, "error": "invalid key"}
     if ticket.feedback_rating:
         return {"ok": False, "error": "already submitted"}
+    if not (0 < body.rating <= 1):  # guest input: 1–5 stars arrive as 0.2–1.0
+        return {"ok": False, "error": "rating must be between 0 and 1"}
     ticket.feedback_rating = body.rating
     ticket.feedback_extra = body.extra
-    db.flush()
-    tickets.set_status(db, tid, str(ticket.id), "Closed")  # commits
-    return {"ok": True, "name": str(ticket.id)}
+    # Commit the rating on its own first: set_status only commits when the transition is
+    # legal (e.g. an already-Closed ticket can't move to Closed again), and before this the
+    # rating was silently lost whenever closing was refused.
+    db.commit()
+    closed = tickets.set_status(db, tid, str(ticket.id), "Closed")
+    if not closed.get("ok"):
+        db.rollback()
+        logger.info("helpdesk feedback: rating saved, close skipped ticket=%s (%s)",
+                    ticket.id, closed.get("error"))
+    return {"ok": True, "name": str(ticket.id), "closed": bool(closed.get("ok"))}
 
 
 # ─── self-check (ponytail: one runnable check for the non-trivial logic) ─────
@@ -724,8 +780,14 @@ def _selfcheck() -> None:
     # subject token round-trips
     assert _tag_subject("Re: Hello", 42) == "Re: Hello [#42]"
     assert _ticket_id_from_subject("Re: Hello [#42]") == 42
-    assert _ticket_id_from_subject("Ticket #13: got it") == 13
+    assert _ticket_id_from_subject("Invoice #13: due") is None  # loose "#n" never threads
     assert _ticket_id_from_subject("no number here") is None
+    # only people on the ticket may thread onto it
+    from types import SimpleNamespace
+    tk = SimpleNamespace(raised_by="Req@Corp.com", contact=None, assigned_agent="agent@corp.com")
+    assert _sender_role(tk, "req@corp.com") == "customer" and _sender_role(tk, "agent@corp.com") == "agent"
+    assert not _may_reply_to(tk, "stranger@evil.com") and not _may_reply_to(tk, None)
+    assert _ticket_id_from_subject("x [#99999999999999999999]") is None  # no integer overflow
     # loop guard
     ack = _email.message_from_string("X-Auto-Generated: hd-acknowledgement\n\nhi")
     assert auto_generated_reason(ack) == "X-Auto-Generated"

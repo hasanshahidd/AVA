@@ -275,6 +275,18 @@ def _notify(fn_name: str, db: Session, tid: int, ticket: "HDTicket", *args) -> N
     except Exception:  # noqa: BLE001
         logger.warning("helpdesk.mail hook %s failed", fn_name, exc_info=True)
 
+
+def _event(fn_name: str, db: Session, tid: int, ticket: "HDTicket", **kw) -> None:
+    """Fire an agent notification (bell + email, helpdesk_native.notify) AFTER the ticket
+    operation has committed, then commit the bell rows. Never breaks the operation."""
+    try:
+        from . import notify
+        getattr(notify, fn_name)(db, tid, ticket, **kw)
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("helpdesk.notify event %s failed", fn_name, exc_info=True)
+
 # delete is admin-grade (Frappe `is_admin()` gate) — mapped to AVA RBAC via the
 # shared `require_tickets_delete` gate (helpdesk:tickets:delete). The Administrator
 # role and the tenant primary contact pass automatically; any other role needs the
@@ -766,6 +778,8 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
     )
     # acknowledgement email to the raiser (gated by HD Settings.send_acknowledgement_email)
     _notify("notify_acknowledgement", db, tid, ticket)
+    # tell the assignee (or the team lead) a new ticket is theirs
+    _event("ticket_assigned", db, tid, ticket, actor=raised_by, created=True)
     return {"ok": True, "name": str(ticket.id)}
 
 
@@ -1031,6 +1045,10 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
         after={"agent": ticket.assigned_agent,
                "team": ticket.team.name if ticket.team else None},
     )
+    new_team = ticket.team.name if ticket.team else None
+    if (ticket.assigned_agent and ticket.assigned_agent != old_agent) or (
+            not ticket.assigned_agent and new_team and new_team != old_team):
+        _event("ticket_assigned", db, tid, ticket, actor=actor_email)
     return {"ok": True}
 
 
@@ -1199,6 +1217,8 @@ def assign_ticket_to_agent(db: Session, tid: int, name: str,
         action="ticket.assign", entity="ticket", entity_id=ticket.id,
         before={"agent": old_agent}, after={"agent": agent},
     )
+    if agent != old_agent:  # self-assign is excluded inside (actor == assignee)
+        _event("ticket_assigned", db, tid, ticket, actor=current_user_email)
     return {"ok": True, "name": str(ticket.id), "agent": agent}
 
 
@@ -1312,6 +1332,7 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
     )
     # notify the assigned agent of the customer reply (gated by enable_reply_email_to_agent)
     _notify("notify_reply_to_agents", db, tid, target, content)
+    _event("customer_replied", db, tid, target, sender=sender)
     return {"ok": True, "name": str(target.id)}
 
 
