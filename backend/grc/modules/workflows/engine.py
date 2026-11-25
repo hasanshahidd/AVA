@@ -22,6 +22,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from . import actions as A
@@ -204,17 +205,33 @@ def validate(wf_fields: dict) -> List[str]:
 _DOW = ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
+def _dow_names(field: str) -> str:
+    out: List[str] = []
+    for part in field.split(","):
+        m = re.fullmatch(r"([0-7])-([0-7])(?:/(\d+))?", part)
+        if m:
+            a, b, step = int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)
+            if a > b or step < 1:
+                raise ValueError(f"bad day-of-week range '{part}'")
+            out += [_DOW[d] for d in range(a, b + 1, step)]
+        elif re.fullmatch(r"[0-7]", part):
+            out.append(_DOW[int(part)])
+        else:
+            out.append(part)  # *, */2, names
+    return ",".join(dict.fromkeys(out))
+
+
 def next_fire(cron: str, after: datetime) -> datetime:
     """Next fire time (naive UTC) for a standard 5-field crontab, strictly after `after`.
 
     APScheduler numbers weekdays 0=Monday, standard cron 0/7=Sunday, 1=Monday, so the
-    day-of-week digits are rewritten to names first (step values after '/' are kept).
-    ponytail: wrapping ranges like 5-7 (fri-sun) are rejected; write 5,6,0 instead."""
+    day-of-week digits are rewritten to day names first; numeric ranges (0-6, 1-5/2) are
+    expanded to lists, because 'sun-sat' would be a backwards range in APScheduler."""
     from apscheduler.triggers.cron import CronTrigger
     parts = cron.split()
     if len(parts) != 5:
         raise ValueError("cron needs 5 fields")
-    parts[4] = re.sub(r"(?<![/\d])([0-7])(?!\d)", lambda m: _DOW[int(m.group(1))], parts[4])
+    parts[4] = _dow_names(parts[4])
     trig = CronTrigger.from_crontab(" ".join(parts), timezone=timezone.utc)
     nxt = trig.get_next_fire_time(None, after.replace(tzinfo=timezone.utc) + timedelta(seconds=1))
     if nxt is None:
@@ -246,7 +263,8 @@ def start_run(db: Session, wf: WfWorkflow, *, trigger_type: str, payload: Option
     root = next((n for n in graph.get("nodes") or [] if n.get("type") == "trigger"), None)
     run = WfRun(tenant_id=wf.tenant_id, workflow_id=wf.id, workflow_version=wf.version, trigger_type=trigger_type,
                 event_name=event_name, event_id=event_id, payload=payload or {}, vars={}, graph=graph,
-                correlation_id=correlation_id, started_by_id=user_id, status="queued",
+                # run_now: never 'queued', or the runtime could claim and execute it a second time
+                correlation_id=correlation_id, started_by_id=user_id, status="running" if run_now else "queued",
                 current_node_id=_first_after(graph, root["id"]) if root else None)
     db.add(run)
     wf.last_run_at = datetime.utcnow()
@@ -366,9 +384,23 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
 
 
 def advance(db: Session, run: WfRun) -> WfRun:
-    """Execute nodes until the run finishes, waits or fails. Commits after every step."""
+    """Execute nodes until the run finishes, waits or fails. Commits after every step.
+    An unexpected crash outside an action fails the run instead of leaving it stuck."""
     if run.status in ("completed", "failed", "cancelled"):
         return run
+    try:
+        return _advance(db, run)
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        logger.exception("workflows: run %s crashed", run.id)
+        run = db.query(WfRun).filter(WfRun.id == run.id).first()
+        if run and run.status not in ("completed", "failed", "cancelled"):
+            _finish(db, run, "failed", f"Engine error: {type(e).__name__}: {e}")
+            db.commit()
+        return run
+
+
+def _advance(db: Session, run: WfRun) -> WfRun:
     wf = db.query(WfWorkflow).filter(WfWorkflow.id == run.workflow_id).first()
     wf_name = wf.name if wf else f"workflow #{run.workflow_id}"
     if run.started_at is None:
@@ -378,6 +410,8 @@ def advance(db: Session, run: WfRun) -> WfRun:
     graph = run.graph or {}
 
     for _ in range(MAX_STEPS_PER_ADVANCE):
+        if run.status == "cancelled":  # cancelled from another session (attributes reload after each commit)
+            return run
         if not run.current_node_id:
             _finish(db, run, "completed")
             db.commit()
@@ -429,7 +463,10 @@ def advance(db: Session, run: WfRun) -> WfRun:
         run.current_node_id = _first_after(graph, node["id"], edge)
         db.commit()
 
-    db.commit()  # step budget for this pass used up; runtime picks it up again (status stays running)
+    # step budget for this pass used up: hand it back to the runtime, which only claims 'queued'
+    if run.status == "running":
+        run.status = "queued"
+    db.commit()
     return run
 
 
@@ -444,12 +481,14 @@ def resume(db: Session, run: WfRun, edge: str) -> WfRun:
 
 def decide_approval(db: Session, appr: WfApproval, *, approve: bool, user_id: Optional[int],
                     comment: Optional[str] = None) -> WfRun:
-    if appr.status != "pending":
+    # compare-and-set: a decision racing the timeout (or a second click) must not resume twice
+    res = db.execute(update(WfApproval).where(WfApproval.id == appr.id, WfApproval.status == "pending").values(
+        status="approved" if approve else "rejected", decided_by_id=user_id, decided_at=datetime.utcnow(),
+        comment=comment))
+    if res.rowcount != 1:
+        db.rollback()
         raise ValueError("This approval was already decided")
-    appr.status = "approved" if approve else "rejected"
-    appr.decided_by_id = user_id
-    appr.decided_at = datetime.utcnow()
-    appr.comment = comment
+    db.refresh(appr)
     run = db.query(WfRun).filter(WfRun.id == appr.run_id).first()
     run.vars = {**(run.vars or {}), appr.node_id: {"decision": appr.status, "decided_by_id": user_id,
                                                   "comment": comment}}

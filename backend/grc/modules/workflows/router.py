@@ -216,10 +216,13 @@ def cancel_run(run_id: int, db: Session = Depends(get_db), user: GRCUser = Depen
 def list_approvals(status: str = "pending", mine: bool = True, db: Session = Depends(get_db),
                    user: GRCUser = Depends(require_auth)):
     tid = _tenant(user, db)
-    rows = (db.query(WfApproval).filter(WfApproval.tenant_id == tid, WfApproval.status == status)
-            .order_by(WfApproval.id.desc()).limit(200).all())
+    q = db.query(WfApproval).filter(WfApproval.tenant_id == tid, WfApproval.status == status).order_by(WfApproval.id.desc())
     if mine:
-        rows = [a for a in rows if user.id in (a.approver_user_ids or [])]
+        # filter before limiting, or my approvals beyond the newest 200 tenant-wide would vanish.
+        # ponytail: JSON column filtered in Python; use a JSONB containment query if pending approvals grow large.
+        rows = [a for a in q.all() if user.id in (a.approver_user_ids or [])][:200]
+    else:
+        rows = q.limit(200).all()
     return [_ser_appr(a) for a in rows]
 
 
@@ -276,7 +279,7 @@ def read_one(notification_id: int, db: Session = Depends(get_db), user: GRCUser 
 
 # ── webhook (public, signed) ───────────────────────────────────────────────
 
-_hits: Dict[int, deque] = defaultdict(deque)
+_hits: Dict[tuple, deque] = defaultdict(deque)
 WEBHOOK_MAX_BYTES = 256 * 1024
 WEBHOOK_PER_MINUTE = 60
 WEBHOOK_MAX_SKEW = 300
@@ -292,12 +295,6 @@ async def webhook(tenant_slug: str, workflow_id: int, request: Request):
     if len(body) > WEBHOOK_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Payload too large")
     now = time.time()
-    q = _hits[workflow_id]
-    while q and now - q[0] > 60:
-        q.popleft()
-    if len(q) >= WEBHOOK_PER_MINUTE:
-        raise HTTPException(status_code=429, detail="Too many requests")
-    q.append(now)
     ts = request.headers.get("x-caiva-timestamp", "")
     sig = request.headers.get("x-caiva-signature", "").removeprefix("sha256=")
     if not ts.isdigit() or abs(now - int(ts)) > WEBHOOK_MAX_SKEW:
@@ -313,6 +310,18 @@ async def webhook(tenant_slug: str, workflow_id: int, request: Request):
         expected = hmac.new(wf.webhook_secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, sig):
             raise HTTPException(status_code=401, detail="Invalid signature")
+        # Rate limit only signed calls, per tenant+workflow, so unsigned junk can't use up the sender's quota.
+        # ponytail: in-memory per process; move to Redis if several API processes serve webhooks.
+        q = _hits[(tenant_slug, workflow_id)]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= WEBHOOK_PER_MINUTE:
+            raise HTTPException(status_code=429, detail="Too many requests")
+        q.append(now)
+        # Replay guard: a signature is accepted once (the timestamp check bounds how long we must remember).
+        replay_key = f"webhook:{sig}"
+        if db.query(WfRun.id).filter(WfRun.workflow_id == wf.id, WfRun.correlation_id == replay_key).first():
+            raise HTTPException(status_code=409, detail="This request was already received (replay)")
         if not wf.enabled or wf.trigger_type != "webhook":
             raise HTTPException(status_code=409, detail="Workflow is not an enabled webhook workflow")
         try:
@@ -323,7 +332,8 @@ async def webhook(tenant_slug: str, workflow_id: int, request: Request):
             payload = {"data": payload}
         if not engine.eval_rules(wf.trigger_filter, {"payload": payload}):
             return {"accepted": False, "reason": "filtered"}
-        run = engine.start_run(db, wf, trigger_type="webhook", payload=payload, run_now=False)
+        run = engine.start_run(db, wf, trigger_type="webhook", payload=payload, run_now=False,
+                               correlation_id=replay_key)
         return {"accepted": True, "run_id": run.id}
     finally:
         db.close()
@@ -406,7 +416,8 @@ def run_now(wf_id: int, body: RunBody, db: Session = Depends(get_db), user: GRCU
             _: bool = Depends(can_run)):
     """Manual run (works for any trigger type: a test run with sample payload)."""
     wf = _wf(db, _tenant(user, db), wf_id)
-    errs = [e for e in engine.validate(_ser_wf(wf)) if "trigger" not in e.lower() and "schedule" not in e.lower()]
+    # validate as a manual workflow: the trigger's event/schedule settings don't matter for a test run
+    errs = engine.validate({**_ser_wf(wf), "trigger_type": "manual"})
     if errs:
         raise HTTPException(status_code=400, detail={"message": "Fix these before running", "errors": errs})
     run = engine.start_run(db, wf, trigger_type="manual", payload=body.payload or {}, user_id=user.id)

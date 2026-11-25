@@ -79,11 +79,14 @@ def process_due_waits(db: Session, limit: int = 50) -> int:
         if not _claim(db, WfRun, rid, [WfRun.status == "waiting", WfRun.resume_at == resume_at], {"resume_at": None}):
             continue
         run = db.query(WfRun).filter(WfRun.id == rid).first()
-        appr = (db.query(WfApproval).filter(WfApproval.run_id == rid, WfApproval.node_id == node_id,
-                                            WfApproval.status == "pending").first())
-        if appr:  # approval deadline passed
-            appr.status = "expired"
-            appr.decided_at = now
+        node = engine._node(run.graph or {}, node_id) or {}
+        if node.get("type") == "approval":  # approval deadline passed
+            appr = (db.query(WfApproval).filter(WfApproval.run_id == rid, WfApproval.node_id == node_id,
+                                                WfApproval.status == "pending").first())
+            # same compare-and-set as decide_approval: if a person decided first, their decision resumes the run
+            if not appr or not _claim(db, WfApproval, appr.id, [WfApproval.status == "pending"],
+                                      {"status": "expired", "decided_at": now}):
+                continue
             edge = "approved" if appr.on_timeout == "approve" else "rejected"
             run.vars = {**(run.vars or {}), node_id: {"decision": edge, "timed_out": True}}
             db.commit()
