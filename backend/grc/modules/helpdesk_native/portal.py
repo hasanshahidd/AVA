@@ -58,6 +58,7 @@ class RequestCreate(BaseModel):
     incident_category_id: Optional[int] = None  # incident taxonomy tag (report-an-issue)
     request_item_id: Optional[int] = None  # links the ticket to the chosen catalogue item
     ci_id: Optional[int] = None            # the affected asset / CI this request is about (optional)
+    location_id: Optional[int] = None      # wave-e where the requester is (validated in create_ticket)
     fields: Optional[Any] = None           # wizard field answers (already folded into description by the UI)
 
 

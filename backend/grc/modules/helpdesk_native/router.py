@@ -35,6 +35,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
     approvals, relations, ticket_cis, ticket_kb, convert,
     major_incident, approval_chains,
 )
+from . import locations, custom_fields, change_calendar  # wave-e
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
@@ -121,6 +122,8 @@ class TicketCreate(BaseModel):
     incident_category_id: Optional[int] = None
     problem_category_id: Optional[int] = None
     change_category_id: Optional[int] = None
+    location_id: Optional[int] = None      # wave-e site/building/floor (tenant-validated)
+    custom_fields: Optional[dict] = None   # wave-e {field id: value}; required ones enforced here
 
 
 class SavedReplyBody(BaseModel):
@@ -177,6 +180,8 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["can_resolve"] = bool(target) and t.status_category != tickets.RESOLVED \
             and tickets.transition_allowed(db, tid, t, target)[0]
         detail["escalation"] = escalation_rules.detail_block(db, t)  # level/reason for the Escalate button
+        detail["location"] = locations.detail_block(db, tid, t)  # wave-e
+        detail["custom_fields"] = custom_fields.detail_block(db, tid, t)  # wave-e
     return detail
 
 
@@ -197,7 +202,7 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
         team_id = department.resolve_department_team(db, tid, data["department_id"])
         if team_id:
             data["agent_group_id"] = team_id
-    return tickets.create_ticket(db, tid, data, raised_by=current_user.email)
+    return tickets.create_ticket(db, tid, data, raised_by=current_user.email, enforce_required_fields=True)
 
 
 @router.post("/tickets/{name}/status")
@@ -359,4 +364,7 @@ helpdesk_native_router.include_router(cmdb_sync.router)                      # /
 helpdesk_native_router.include_router(major_incident.router)                 # /helpdesk/tickets/{id}/major/* (wave-b)
 helpdesk_native_router.include_router(approval_chains.router)                # /helpdesk/admin/approval-chains + /helpdesk/approval-links/* (wave-b)
 helpdesk_native_router.include_router(governance_admin.router)               # /helpdesk/admin/governance (priority/SLA/change/CAB/transitions/categories/org)
+helpdesk_native_router.include_router(locations.router)                      # /helpdesk/locations + ticket location (wave-e)
+helpdesk_native_router.include_router(custom_fields.router)                  # /helpdesk/custom-fields + ticket values (wave-e)
+helpdesk_native_router.include_router(change_calendar.router)                # /helpdesk/change-calendar + change-freezes (wave-e)
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate

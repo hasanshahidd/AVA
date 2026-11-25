@@ -41,6 +41,7 @@ from ._61_helpdesk_mail_models import *  # noqa: F401,F403 - AVA-native Help Des
 from ._62_helpdesk_itsm_models import *  # noqa: F401,F403 - AVA-native Help Desk ITSM foundation (workbook ingest)
 from ._63_helpdesk_escalation_models import *  # noqa: F401,F403 - Help Desk SLA watch + escalation rules
 from ._64_helpdesk_major_approval_models import *  # noqa: F401,F403 - HD approval chains + email approval tokens
+from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locations, custom fields, change freezes (wave-e)
 
 # Advisory module tables live in their own feature folder (modules/advisories)
 # to stay isolated from other work; register them here so create_all builds them.
