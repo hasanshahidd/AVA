@@ -1,0 +1,65 @@
+"""Help Desk integrations (P5): machine API keys, alert-to-ticket links, outbound webhooks.
+
+  grc_itsm_api_keys      a hashed key a machine caller sends as X-API-Key
+  grc_itsm_alert_links   one row per (source, fingerprint): the ticket an alert opened
+  grc_itsm_webhooks      outbound subscriptions (generic JSON or a Microsoft Teams channel)
+
+New tables only (create_all), in their own grc_itsm_* namespace so the Help Desk's
+grc_hd_* tables stay owned by the Help Desk module.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Text, UniqueConstraint
+
+from grc.models import Base
+
+
+class ItsmApiKey(Base):
+    __tablename__ = "grc_itsm_api_keys"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    key_prefix = Column(String(16), nullable=False)               # shown in the UI to tell keys apart
+    key_hash = Column(String(64), nullable=False, unique=True)    # sha256 hex of the full key
+    scopes = Column(JSON, nullable=False, default=list)           # tickets:create, alerts:ingest
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class ItsmAlertLink(Base):
+    __tablename__ = "grc_itsm_alert_links"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    source = Column(String(60), nullable=False)
+    fingerprint = Column(String(255), nullable=False)
+    ticket_id = Column(Integer, nullable=False, index=True)
+    occurrences = Column(Integer, nullable=False, default=1)
+    last_status = Column(String(20), nullable=True)               # firing | resolved
+    first_seen = Column(DateTime, default=datetime.utcnow)
+    last_seen = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "fingerprint", name="uq_itsm_alert_fp"),)
+
+
+class ItsmWebhook(Base):
+    __tablename__ = "grc_itsm_webhooks"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    kind = Column(String(20), nullable=False, default="generic")  # generic | teams
+    url_enc = Column(Text, nullable=False)                        # encrypted: Teams URLs carry a secret
+    secret_enc = Column(Text, nullable=True)                      # encrypted HMAC secret (generic)
+    events = Column(JSON, nullable=False, default=list)
+    enabled = Column(Boolean, nullable=False, default=True)
+    last_status = Column(String(40), nullable=True)
+    last_error = Column(Text, nullable=True)
+    last_sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    created_by = Column(String(255), nullable=True)

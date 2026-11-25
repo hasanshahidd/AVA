@@ -1,0 +1,161 @@
+"""/itsm-integrations: Help Desk machine intake and outbound webhooks (P5).
+
+Admin (helpdesk:settings:manage):
+  GET/POST /itsm-integrations/api-keys          list / create (raw key returned ONCE)
+  DELETE   /itsm-integrations/api-keys/{id}     revoke
+  GET/POST /itsm-integrations/webhooks          list / create (generic secret returned ONCE)
+  PUT/DELETE /itsm-integrations/webhooks/{id}
+  POST     /itsm-integrations/webhooks/{id}/test
+  GET      /itsm-integrations/meta              scopes, events, kinds
+
+Machine callers (header X-API-Key, plus X-Tenant-Slug unless the tenant host is used):
+  POST /itsm-integrations/intake/tickets        scope tickets:create
+  POST /itsm-integrations/intake/alerts         scope alerts:ingest (generic, Wazuh, Splunk)
+"""
+from __future__ import annotations
+
+import time
+from collections import defaultdict, deque
+from typing import Any, Deque, Dict, List, Optional
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
+
+from grc.models import GRCUser, get_db
+from grc.routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
+
+from . import dispatch, service
+
+router = APIRouter(prefix="/itsm-integrations", tags=["Help Desk Integrations"])
+_can_manage = require_tenant_permission("helpdesk:settings:manage")
+
+# shortcut: per-process, per-key limiter; with several API workers the real limit is N x this. Move to Redis if abused.
+RATE_PER_MIN = 120
+_hits: Dict[int, Deque[float]] = defaultdict(deque)
+
+
+def _tenant(current_user: GRCUser, db: Session) -> int:
+    tid = get_user_primary_tenant(current_user, db)
+    if not tid:
+        raise HTTPException(status_code=400, detail="User is not assigned to any tenant.")
+    return tid
+
+
+def _actor(u: GRCUser) -> Optional[str]:
+    return getattr(u, "email", None) or getattr(u, "username", None)
+
+
+def _rate(key_id: int) -> None:
+    now, q = time.monotonic(), _hits[key_id]
+    while q and now - q[0] > 60:
+        q.popleft()
+    if len(q) >= RATE_PER_MIN:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded for this API key.")
+    q.append(now)
+
+
+def _machine(db: Session, raw: Optional[str], scope: str):
+    key = service.authenticate(db, raw, scope)
+    if not key:
+        raise HTTPException(status_code=401, detail="Missing, invalid or revoked API key for this action.")
+    _rate(key.id)
+    return key
+
+
+def _call(fn):
+    try:
+        return fn()
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class KeyBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = None
+    scopes: Optional[List[str]] = None
+
+
+class HookBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = None
+    kind: Optional[str] = None
+    url: Optional[str] = None
+    events: Optional[List[str]] = None
+    enabled: Optional[bool] = None
+
+
+# ── admin ───────────────────────────────────────────────────────────────────
+
+@router.get("/meta", dependencies=[Depends(_can_manage)])
+def meta(current_user: GRCUser = Depends(require_auth)):
+    return {"scopes": list(service.SCOPES), "events": list(dispatch.EVENTS), "kinds": list(dispatch.KINDS)}
+
+
+@router.get("/api-keys", dependencies=[Depends(_can_manage)])
+def list_keys(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    return service.list_keys(db, _tenant(current_user, db))
+
+
+@router.post("/api-keys", dependencies=[Depends(_can_manage)])
+def create_key(body: KeyBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user)))
+    return {"id": row.id, "key": raw, "note": "Copy this key now. It is not shown again."}
+
+
+@router.delete("/api-keys/{key_id}", dependencies=[Depends(_can_manage)])
+def revoke_key(key_id: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    _call(lambda: service.revoke_key(db, tid, key_id))
+    return {"ok": True}
+
+
+@router.get("/webhooks", dependencies=[Depends(_can_manage)])
+def list_hooks(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    return dispatch.list_webhooks(db, _tenant(current_user, db))
+
+
+@router.post("/webhooks", dependencies=[Depends(_can_manage)])
+def create_hook(body: HookBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    view, secret = _call(lambda: dispatch.create_webhook(db, tid, body.model_dump(exclude_unset=True),
+                                                         _actor(current_user)))
+    return {**view, "secret": secret}
+
+
+@router.put("/webhooks/{wid}", dependencies=[Depends(_can_manage)])
+def update_hook(wid: int, body: HookBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    return _call(lambda: dispatch.update_webhook(db, tid, wid, body.model_dump(exclude_unset=True)))
+
+
+@router.delete("/webhooks/{wid}", dependencies=[Depends(_can_manage)])
+def delete_hook(wid: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    _call(lambda: dispatch.delete_webhook(db, tid, wid))
+    return {"ok": True}
+
+
+@router.post("/webhooks/{wid}/test", dependencies=[Depends(_can_manage)])
+def test_hook(wid: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    return _call(lambda: dispatch.send_test(db, tid, wid))
+
+
+# ── machine intake ──────────────────────────────────────────────────────────
+
+@router.post("/intake/tickets")
+def intake_ticket(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db),
+                  x_api_key: Optional[str] = Header(None, alias="X-API-Key")):
+    key = _machine(db, x_api_key, "tickets:create")
+    return _call(lambda: service.create_ticket(db, key.tenant_id, key, body))
+
+
+@router.post("/intake/alerts")
+def intake_alert(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db),
+                 x_api_key: Optional[str] = Header(None, alias="X-API-Key")):
+    key = _machine(db, x_api_key, "alerts:ingest")
+    return _call(lambda: service.ingest_alert(db, key.tenant_id, key, body))
