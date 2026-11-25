@@ -591,7 +591,7 @@ def create_account(body: EmailAccountBody, request: Request, db: Session = Depen
                    _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     data = body.model_dump()
-    acc = HDEmailAccount(tenant_id=tid)
+    acc = HDEmailAccount(tenant_id=tid, name=body.name)  # name is NOT NULL: set before the flush
     db.add(acc)
     db.flush()
     _apply(db, tid, acc, data)
