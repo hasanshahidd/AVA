@@ -72,7 +72,7 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
   if (!k.total) {
     return frame(
       <Empty icon={<LifeBuoy size={16} />} title="No tickets in the last 30 days" body="Service-desk KPIs appear here once a ticket is raised in this window."
-        href="/helpdesk" cta="Open Help Desk" />,
+        href="/helpdesk/dashboard" cta="Open Help Desk" />,
     );
   }
 
