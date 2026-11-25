@@ -152,6 +152,13 @@ _STATUS_ALTER_COLUMNS = [
 _DEPARTMENT_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
+# Microsoft 365 / Graph mailbox on the existing email-account table.
+_EMAIL_ACCOUNT_ALTER_COLUMNS = [
+    ("account_type", "VARCHAR(20) NOT NULL DEFAULT 'smtp_imap'"),  # wave-d
+    ("graph_tenant_id", "VARCHAR(64)"),  # wave-d
+    ("graph_client_id", "VARCHAR(64)"),  # wave-d
+    ("graph_client_secret", "TEXT"),  # wave-d
+]
 
 # Every table declared in models/_62_helpdesk_itsm_models.py. create_all (with
 # checkfirst) sorts them by FK dependency, so list order is irrelevant.
@@ -627,7 +634,8 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_ticket_status", _STATUS_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_department", _DEPARTMENT_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_article_category", _ARTICLE_CATEGORY_ALTER_COLUMNS)
-             + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS))
+             + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS)
+             + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS))  # wave-d
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
     return added

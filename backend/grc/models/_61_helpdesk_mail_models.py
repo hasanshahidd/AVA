@@ -45,6 +45,12 @@ class HDEmailAccount(Base):
     imap_folder = Column(String(140), default="INBOX")     # Frappe IMAP Folder.folder_name
     last_polled_at = Column(DateTime, nullable=True)       # Frappe last_synced_at (observability only)
 
+    # --- Microsoft 365 via Graph (account_type == "graph"; email_id is the mailbox) ---
+    account_type = Column(String(20), nullable=False, default="smtp_imap", server_default="smtp_imap")  # smtp_imap | graph
+    graph_tenant_id = Column(String(64), nullable=True)    # Entra directory (tenant) id or domain
+    graph_client_id = Column(String(64), nullable=True)    # app registration (client) id
+    graph_client_secret = Column(Text, nullable=True)      # encrypted at rest (crypto.encrypt_secret)
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
