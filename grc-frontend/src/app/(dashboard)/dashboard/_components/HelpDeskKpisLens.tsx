@@ -89,7 +89,7 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
   return frame(
     <div className="flex flex-1 flex-col">
       <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-        <Figure label="Open tickets" value={nfmt(k.open)} sub={`of ${nfmt(k.total)} created`} />
+        <Figure label="Still open" value={nfmt(k.open)} sub={`of ${nfmt(k.total)} created in the last 30 days`} />
         <Figure label="SLA fulfilled" value={k.slaPct == null ? '—' : `${Math.round(k.slaPct)}%`}
           sub={tone ? <span className="inline-flex items-center gap-1.5"><Pill tone={tone} /></span> : 'no SLA-tracked tickets'} />
         <Figure label="Avg first response" value={fmtHours(k.firstResponseHours)} sub="time to first reply" />
