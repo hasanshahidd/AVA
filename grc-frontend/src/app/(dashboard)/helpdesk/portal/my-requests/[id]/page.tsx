@@ -14,6 +14,7 @@ import Link from "next/link";
 import { ArrowLeft, Send, MessageSquareText, Paperclip, Download, Server, Users, ShieldCheck } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd, utcDate } from "../../../_ui";
+import { RequestActions } from "./_actions";
 
 const fmt = (v?: string | null) => (v && !isNaN(utcDate(v).getTime()) ? utcDate(v).toLocaleString() : "—");
 const doneRe = /resolved|closed/i;
@@ -129,6 +130,7 @@ export default function MyRequestDetail() {
       {data?.approval && <ApprovalBanner ap={data.approval} />}
 
       {note && <div className="rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
+      <RequestActions id={id} done={done} reopenUntil={data?.reopen_until} onDone={(m) => { setNote(m); reload(); }} />
 
       <div className="space-y-4 rounded-2xl border border-[#EEF1F5] bg-white p-5">
         {replies.length === 0 ? (
