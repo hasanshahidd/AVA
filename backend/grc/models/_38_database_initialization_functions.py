@@ -11,9 +11,12 @@ def init_master_db():
     inside per-tenant databases. Tables referenced by FKs from `grc_tenants`
     (e.g. through back_populates) are intentionally NOT created here.
     """
-    from ..db import ensure_master_database
+    from ..db import ensure_master_database, _ensure_tenant_profile_columns
     ensure_master_database()
     Tenant.__table__.create(bind=engine, checkfirst=True)
+    # checkfirst skips an existing table, so an older master lacks address/website
+    # and every auth query selecting grc_tenants 500s.
+    _ensure_tenant_profile_columns(engine)
 
 
 def create_tenant_schema(tenant_engine):
