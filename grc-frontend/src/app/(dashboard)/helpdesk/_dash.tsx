@@ -9,12 +9,12 @@
  * genuinely time-series widget: the created-vs-resolved trend.
  */
 import Link from "next/link";
-import { useMemo, type ReactNode } from "react";
-import { ArrowDownRight, ArrowUpRight, Minus, Star } from "lucide-react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowDownRight, ArrowUp, ArrowUpRight, Inbox, Minus, Star } from "lucide-react";
 import {
   Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { CARD_SHADOW, Card, Eyebrow, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
+import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
 import { Avatar, changeSlaWaiting } from "./_ui";
 
@@ -386,6 +386,73 @@ export function AgentLeaderboard({ tickets, href }: { tickets: any[]; href?: str
             })}
           </tbody>
         </table>
+      )}
+    </Card>
+  );
+}
+
+/* ---------- agent performance (server-computed, windowed, sortable) ---------- */
+export type AgentPerfRow = {
+  agent: string; agent_name: string; assigned: number; resolved: number; open_now: number;
+  avg_first_response_hours: number | null; avg_resolution_days: number | null;
+  sla_met: number; sla_breached: number; sla_fulfilled_pct: number | null;
+  avg_feedback_rating: number | null; feedback_count: number;
+};
+type PerfKey = keyof AgentPerfRow;
+const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPerfRow) => ReactNode }[] = [
+  { key: "assigned", label: "Assigned", title: "Assigned tickets created in the window", fmt: (r) => nfmt(r.assigned) },
+  { key: "resolved", label: "Resolved", title: "Resolved in the window", fmt: (r) => nfmt(r.resolved) },
+  { key: "open_now", label: "Open", title: "Currently open, any age", fmt: (r) => nfmt(r.open_now) },
+  { key: "avg_first_response_hours", label: "1st resp.", title: "Avg time to first reply", fmt: (r) => fmtH(r.avg_first_response_hours) },
+  { key: "avg_resolution_days", label: "Resolution", title: "Avg time to resolve", fmt: (r) => fmtD(r.avg_resolution_days) },
+  { key: "sla_fulfilled_pct", label: "SLA", title: "met ÷ (met + breached)", fmt: (r) => (
+    <span title={`${r.sla_met} met · ${r.sla_breached} breached`} style={{ color: r.sla_fulfilled_pct == null ? T.faint : r.sla_fulfilled_pct >= 90 ? T.success : r.sla_fulfilled_pct >= 60 ? T.warning : T.danger }}>
+      {r.sla_fulfilled_pct == null ? "—" : `${r.sla_fulfilled_pct}%`}<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.sla_met}/{r.sla_met + r.sla_breached}</span>
+    </span>) },
+  { key: "avg_feedback_rating", label: "CSAT", title: "Avg rating /5 (rated count)", fmt: (r) => (r.avg_feedback_rating == null ? "—" : <>{r.avg_feedback_rating.toFixed(1)}<span className="ml-1 text-[10.5px] text-[#94A3B8]">({r.feedback_count})</span></>) },
+];
+export function AgentPerformance({ rows, periodLabel, loading, error }: { rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null }) {
+  const [sort, setSort] = useState<{ key: PerfKey; desc: boolean }>({ key: "assigned", desc: true });
+  const sorted = useMemo(() => [...(rows || [])].sort((a, b) => {
+    const x = a[sort.key], y = b[sort.key];
+    if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1; // blanks last either way
+    const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+    return sort.desc ? -c : c;
+  }), [rows, sort]);
+  const th = (key: PerfKey, label: string, title: string, left = false) => (
+    <th scope="col" className={`py-1 font-semibold ${left ? "text-left" : "text-right"}`} title={title}
+      aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"}>
+      <button type="button" onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : !left }))}
+        className="inline-flex items-center gap-0.5 uppercase tracking-[.04em] hover:text-[#334155]">
+        {label}{sort.key === key && (sort.desc ? <ArrowDown size={11} aria-hidden /> : <ArrowUp size={11} aria-hidden />)}
+      </button>
+    </th>
+  );
+  return (
+    <Card title="Agent performance" sub={`Per assignee · last ${periodLabel} · SLA = met ÷ (met + breached)`} href="/helpdesk/agents" cta="Agents" ctaIcon>
+      {loading && !rows ? <Loading rows={5} /> : error && !rows ? (
+        <Empty icon={<Inbox size={16} />} title="Agent performance unavailable" body={error} compact />
+      ) : sorted.length === 0 ? (
+        <Empty icon={<Inbox size={16} />} title="No agent activity in this window" body="Rows appear once tickets are assigned to agents." compact />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] border-collapse text-[12px]">
+            <thead>
+              <tr className="text-[10.5px] text-[#94A3B8]">
+                {th("agent_name", "Agent", "Assignee", true)}
+                {PERF_COLS.map((c) => <Fragment key={c.key}>{th(c.key, c.label, c.title)}</Fragment>)}
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((r) => (
+                <tr key={r.agent} className="border-t border-[#F1F3F7]">
+                  <td className="py-1.5 pr-2"><span className="flex min-w-0 items-center gap-2"><Avatar name={r.agent} size={22} /><span className="min-w-0 truncate text-[#0F172A]" title={r.agent}>{r.agent_name}</span></span></td>
+                  {PERF_COLS.map((c) => <td key={c.key} className="py-1.5 text-right tabular-nums text-[#334155]">{c.fmt(r)}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </Card>
   );
