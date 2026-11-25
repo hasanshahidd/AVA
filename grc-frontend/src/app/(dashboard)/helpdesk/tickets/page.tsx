@@ -32,7 +32,7 @@ const SOURCE_LABEL: Record<string, string> = {
   vulnerability: "Vulnerability finding", linked: "Linked ticket", email: "Email", portal: "Portal",
   agent: "Agent", integration: "Integration",
 };
-const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "q"] as const;
+const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "major", "q"] as const;
 const OPEN = "__open", UNASSIGNED = "__none", ME = "__me";
 const DONE_CATEGORIES = ["resolved", "closed"];
 
@@ -121,6 +121,7 @@ function HelpDeskTickets() {
       if (f.source && t.source_kind !== f.source) return false;
       if (f.sla === "breached" && !breached(t)) return false;
       if (f.sla === "at_risk" && (!t.sla_at_risk || breached(t))) return false;
+      if (f.major === "major" ? !t.is_major : f.major === "linked" ? !t.is_major && !t.major_parent_id : false) return false;
       if (needle && ![t.subject, t.name, t.contact].some((v) => String(v || "").toLowerCase().includes(needle))) return false;
       return true;
     });
@@ -193,6 +194,7 @@ function HelpDeskTickets() {
         {pick("agent", "Assignee", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))])}
         {pick("source", "Source", sources)}
         {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }, { v: "at_risk", l: "SLA: at risk" }])}
+        {pick("major", "Major", [{ v: "major", l: "Major incidents" }, { v: "linked", l: "Major + linked incidents" }])}
         {active && (
           <button onClick={() => apply({})} className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#475569] hover:text-[#005B96]">
             <X size={14} /> Clear filters
@@ -238,6 +240,7 @@ function HelpDeskTickets() {
                   <Link href={`/helpdesk/tickets/${encodeURIComponent(t.name)}`} className="font-medium text-[#0F172A] hover:text-[#005B96]">
                     {t.subject || "(no subject)"}
                   </Link>
+                  {t.is_major && <span className="ml-2 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">Major</span>}
                 </td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{PROCESS_LABEL[t.process] || "Incident"}</td>
                 <td className="px-4 py-2.5 text-[12.5px]"><SourceCell t={t} /></td>

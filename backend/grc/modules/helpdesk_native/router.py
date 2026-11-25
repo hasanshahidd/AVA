@@ -33,6 +33,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
     incident, problem, change, service_request, itsm_seed, request_templates,
     portal, attachments, catalogue_admin, cmdb_admin, cmdb_sync, governance_admin,
     approvals, relations, ticket_cis, ticket_kb, convert,
+    major_incident, approval_chains,
 )
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
@@ -170,6 +171,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["impacted_cis"] = ticket_cis.list_impacted(db, tid, t)
         # Batch 4 linkage C — KB articles attached to this ticket.
         detail["kb_links"] = ticket_kb.list_links(db, tid, t)
+        detail["major"] = major_incident.block(db, tid, t)  # wave-b: major incident / parent major
         # Resolve button only when the process workflow allows moving to Resolved now.
         target = tickets._resolved_status(db, tid, t.process)
         detail["can_resolve"] = bool(target) and t.status_category != tickets.RESOLVED \
@@ -354,5 +356,7 @@ helpdesk_native_router.include_router(ticket_kb.router)                      # /
 helpdesk_native_router.include_router(catalogue_admin.router)                # /helpdesk/admin/catalogue (service catalogue CRUD)
 helpdesk_native_router.include_router(cmdb_admin.router)                     # /helpdesk/admin/cmdb (CMDB CRUD + graph)
 helpdesk_native_router.include_router(cmdb_sync.router)                      # /helpdesk/admin/cmdb (inventory sync + sync-status + /cis/{id}/software)
+helpdesk_native_router.include_router(major_incident.router)                 # /helpdesk/tickets/{id}/major/* (wave-b)
+helpdesk_native_router.include_router(approval_chains.router)                # /helpdesk/admin/approval-chains + /helpdesk/approval-links/* (wave-b)
 helpdesk_native_router.include_router(governance_admin.router)               # /helpdesk/admin/governance (priority/SLA/change/CAB/transitions/categories/org)
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate

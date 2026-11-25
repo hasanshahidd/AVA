@@ -223,6 +223,14 @@ class HDTicket(Base):
     is_merged = Column(Boolean, default=False)
     merged_with_id = Column(Integer, ForeignKey("grc_hd_ticket.id"), nullable=True)
     ticket_split_from_id = Column(Integer, ForeignKey("grc_hd_ticket.id"), nullable=True)
+    # major incident (wave-b): a declared major + its linked child incidents.
+    # merged_with_id is NOT reused — a merge redirects replies, a child keeps its own.
+    is_major = Column(Boolean, server_default=text("false"))
+    major_declared_by = Column(String(255), nullable=True)
+    major_declared_at = Column(DateTime, nullable=True)
+    major_comms_owner = Column(String(255), nullable=True)
+    major_bridge_url = Column(String(500), nullable=True)
+    major_parent_id = Column(Integer, nullable=True, index=True)
 
     # --- feedback / CSAT ---
     feedback_rating = Column(Float, nullable=True)         # Rating (0..1)

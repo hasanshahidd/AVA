@@ -20,6 +20,8 @@ import { ChangePlan, ChangeReview } from "../../changes/_detail";
 import { ResolveDialog } from "./_resolve";
 import { EscalateButton } from "./_escalate";
 import { ProblemCard } from "./_problem";
+import { MajorIncident } from "./_major";
+import { ApprovalStages } from "./_stages";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -313,6 +315,7 @@ export default function TicketDetail() {
           <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
             {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
             <TicketLifecycle t={t} />
+            <MajorIncident t={t} major={data?.major} name={t.name || name} onChanged={reload} />
 
             {/* Description — the ticket body, always at the top of the thread. */}
             {t.description && (
@@ -496,6 +499,7 @@ export default function TicketDetail() {
             </div>
           )}
           {data?.approval && <ApprovalPanel ap={data.approval} />}
+          <ApprovalStages ap={data?.approval} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>

@@ -98,6 +98,12 @@ _ALTER_COLUMNS = [
     ("request_category", "VARCHAR(100)"),
     ("request_subcategory", "VARCHAR(100)"),
     ("resolution_code", "VARCHAR(60)"),  # P2 Resolve dialog
+    ("is_major", "BOOLEAN DEFAULT false"),  # wave-b major incident
+    ("major_declared_by", "VARCHAR(255)"),  # wave-b
+    ("major_declared_at", "TIMESTAMP"),  # wave-b
+    ("major_comms_owner", "VARCHAR(255)"),  # wave-b
+    ("major_bridge_url", "VARCHAR(500)"),  # wave-b
+    ("major_parent_id", "INTEGER"),  # wave-b child -> its major incident
 ]
 
 # §A1 — same mechanism for grc_hd_ticket_template (create_all can't add the new
@@ -157,6 +163,8 @@ _SETTINGS_ALTER_COLUMNS = [
 ]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
+_APPROVAL_ALTER_COLUMNS = [("stages", "JSON"), ("current_stage", "INTEGER")]  # wave-b approval chains
+_APPROVAL_VOTE_ALTER_COLUMNS = [("stage", "INTEGER")]  # wave-b
 
 # Every table declared in models/_62_helpdesk_itsm_models.py. create_all (with
 # checkfirst) sorts them by FK dependency, so list order is irrelevant.
@@ -608,7 +616,8 @@ def ensure_itsm_tables(db: Session) -> bool:
 def _ensure_itsm_indexes(db: Session) -> None:
     """Indexes `index=True` would have made on the new HDTicket link columns."""
     for col in ("business_service_id", "ci_id", "incident_category_id",
-                "problem_category_id", "change_category_id", "origin_ticket_id"):
+                "problem_category_id", "change_category_id", "origin_ticket_id",
+                "major_parent_id"):  # wave-b
         try:
             db.execute(text(
                 f"CREATE INDEX IF NOT EXISTS ix_grc_hd_ticket_{col} "
@@ -633,7 +642,9 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_department", _DEPARTMENT_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_article_category", _ARTICLE_CATEGORY_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS)
-             + _alter_add_columns(db, "grc_hd_settings", _SETTINGS_ALTER_COLUMNS))  # wave-a
+             + _alter_add_columns(db, "grc_hd_settings", _SETTINGS_ALTER_COLUMNS)  # wave-a
+             + _alter_add_columns(db, "grc_hd_approval", _APPROVAL_ALTER_COLUMNS)  # wave-b
+             + _alter_add_columns(db, "grc_hd_approval_vote", _APPROVAL_VOTE_ALTER_COLUMNS))  # wave-b
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
     return added

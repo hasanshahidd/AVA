@@ -27,7 +27,8 @@ from .models import ItsmWebhook
 
 logger = logging.getLogger(__name__)
 
-EVENTS = ("ticket_created", "ticket_assigned", "status_changed", "ticket_resolved", "reply_added", "sla_breached")
+EVENTS = ("ticket_created", "ticket_assigned", "status_changed", "ticket_resolved", "reply_added", "sla_breached",
+          "major_incident_declared", "major_incident_updated")
 KINDS = ("generic", "teams")
 TIMEOUT = 5
 
@@ -128,6 +129,7 @@ def ticket_summary(ticket) -> dict:
 
 _TITLE = {"ticket_created": "New ticket", "ticket_assigned": "Ticket assigned", "status_changed": "Status changed",
           "ticket_resolved": "Ticket resolved", "reply_added": "New reply", "sla_breached": "SLA breached",
+          "major_incident_declared": "Major incident declared", "major_incident_updated": "Major incident update",
           "test": "Test message from CAIVA Help Desk"}
 
 

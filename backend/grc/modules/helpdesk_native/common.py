@@ -134,6 +134,8 @@ def ticket_row(ticket) -> dict:
         "resolution_by": iso(ticket.resolution_by),
         "feedback_rating": ticket.feedback_rating,
         "cve_id": None,
+        "is_major": bool(getattr(ticket, "is_major", False)),  # wave-b major incident
+        "major_parent_id": getattr(ticket, "major_parent_id", None),
     }
 
 
