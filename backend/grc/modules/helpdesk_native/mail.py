@@ -642,6 +642,7 @@ def create_account(body: EmailAccountBody, request: Request, db: Session = Depen
         },
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return account_dict(acc)
 
 
@@ -683,6 +684,7 @@ def update_account(account_id: int, body: EmailAccountBody, request: Request,
         },
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return account_dict(acc)
 
 
@@ -701,6 +703,7 @@ def delete_account(account_id: int, request: Request, db: Session = Depends(get_
         action="helpdesk.email_account.delete", entity="hd_email_account",
         entity_id=account_id, request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 

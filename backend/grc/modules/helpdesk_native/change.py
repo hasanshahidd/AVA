@@ -105,6 +105,7 @@ def _apply(db: Session, tid: int, cid: int, action: str,
             before={"approval_state": from_state},
             after={"approval_state": to_state},
         )
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 
@@ -156,6 +157,7 @@ def submit_and_route(db: Session, tid: int, cid: int, actor_email: Optional[str]
              entity="change", entity_id=cid,
              after={"kind": ap.kind, "required_quorum": ap.required_quorum,
                     "escalation_reason": escalation_reason})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True, "approval_state": "pending_approval", "cab": True,
             "approval_id": ap.id, "required_quorum": ap.required_quorum,
             "escalation_reason": escalation_reason}
@@ -190,6 +192,7 @@ def vote(db: Session, tid: int, cid: int, actor_email: Optional[str], decision: 
     hd_audit(db, tenant_id=tid, actor_email=actor_email, action=f"change.vote.{decision}",
              entity="change", entity_id=cid,
              after={"approval_state": change.approval_state, "approval_id": ap.id})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True, "approval_state": change.approval_state, "approval_id": ap.id}
 
 
@@ -236,6 +239,7 @@ def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
     if r.get("ok"):
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.set_origin",
                  entity="change", entity_id=cid, after=payload)
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 

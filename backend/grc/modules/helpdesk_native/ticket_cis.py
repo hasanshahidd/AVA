@@ -90,6 +90,7 @@ def add_impacted(db: Session, tid: int, name: str, ci_id: int,
         db.commit()
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="ticket.impacted_ci.add",
                  entity="ticket", entity_id=ticket.id, after={"ci_id": ci.id})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 
@@ -108,6 +109,7 @@ def remove_impacted(db: Session, tid: int, name: str, ci_id: int,
         db.commit()
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="ticket.impacted_ci.remove",
                  entity="ticket", entity_id=ticket.id, after={"ci_id": ci_id})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 

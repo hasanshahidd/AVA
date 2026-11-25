@@ -304,6 +304,7 @@ def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str
             from grc.modules.helpdesk_native.audit import hd_audit
             hd_audit(db, tenant_id=tid, actor_email=actor, action="directory.sync", entity="directory",
                      entity_id=None, after=s.last_result)
+            db.commit()  # the request session rolls back after the endpoint: persist the audit row
         except Exception:  # noqa: BLE001
             logger.warning("directory sync: audit row failed for tenant %s", tid, exc_info=True)
     return result

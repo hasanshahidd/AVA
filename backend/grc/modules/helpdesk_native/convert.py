@@ -82,6 +82,7 @@ def convert_ticket(db: Session, tid: int, name: str, target: str,
     if r.get("ok"):
         hd_audit(db, tenant_id=tid, actor_email=actor, action=f"ticket.convert_{target}",
                  entity="ticket", entity_id=src.id, after={"new_ticket": r["name"]})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 

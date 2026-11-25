@@ -855,6 +855,7 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
         action="ticket.status_change", entity="ticket", entity_id=ticket.id,
         before={"status": old_label}, after={"status": new_status.label_agent},
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     _emit_status(db, tid, ticket, old_category)
     _watchers(db, tid, ticket, _status_what(ticket, old_category), actor_email)
     return {"ok": True}
@@ -942,6 +943,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         action="ticket.reply", entity="ticket", entity_id=ticket.id,
         after={"internal": bool(body.get("internal")), "has_content": bool(content)},
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     if is_public:
         # reply-via-agent email to the customer (gated by enable_reply_email_via_agent)
         _notify("notify_reply_via_agent", db, tid, ticket, content)
@@ -1089,6 +1091,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
             action="ticket.update", entity="ticket", entity_id=ticket.id,
             before={k: _before.get(k) for k in _changed}, after=_changed,
         )
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 
@@ -1295,6 +1298,7 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
             "failed": [f["name"] for f in failed],
         },
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     # reply-via-agent email per successfully-replied ticket (gated by settings)
     failed_names = {f["name"] for f in failed}
     for t in tickets:
@@ -1373,6 +1377,7 @@ def delete_ticket(db: Session, tid: int, name: str,
         action="ticket.delete", entity="ticket", entity_id=tkid,
         before={"deleted": True},
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 

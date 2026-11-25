@@ -85,6 +85,7 @@ def link_incident(pid: int, body: IncidentLink, db: Session = Depends(get_db),
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.link_incident", entity="problem", entity_id=pid,
                  after={"incident_id": body.incident_id, "linked_count": len(ids)})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 
@@ -102,6 +103,7 @@ def unlink_incident(pid: int, body: IncidentLink, db: Session = Depends(get_db),
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.unlink_incident", entity="problem", entity_id=pid,
                  after={"incident_id": body.incident_id, "linked_count": len(ids)})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 
@@ -116,6 +118,7 @@ def set_known_error(pid: int, body: KnownError, db: Session = Depends(get_db),
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.known_error", entity="problem", entity_id=pid,
                  after={"known_error": body.known_error})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 
@@ -131,4 +134,5 @@ def update_problem(pid: int, body: ProblemUpdate, db: Session = Depends(get_db),
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.update", entity="problem", entity_id=pid,
                  after={"fields_set": sorted(payload.keys())})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r

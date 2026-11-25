@@ -656,6 +656,7 @@ def hd_role_grant(body: HdRoleBody, request: Request, db: Session = Depends(get_
         entity_id=body.user_id, after={"user_id": body.user_id, "role": body.role},
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return res
 
 
@@ -672,4 +673,5 @@ def hd_role_revoke(body: HdRoleBody, request: Request, db: Session = Depends(get
         entity_id=body.user_id, before={"user_id": body.user_id, "role": body.role},
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return res
