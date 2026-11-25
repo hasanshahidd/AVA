@@ -15,6 +15,7 @@ import { MessageSquareText, CheckCircle2, BookOpen, FileText } from "lucide-reac
 import { PageHeader, useHd } from "../../_ui";
 import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_admin";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
+import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -50,6 +51,8 @@ export default function ReportIssue() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [doneId, setDoneId] = useState<string | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [attachNote, setAttachNote] = useState<string | null>(null);
 
   const kb = useHd<{ articles: any[] }>("/helpdesk/portal/kb");
   const cats = useHd<{ categories: { id: number; name: string }[] }>("/helpdesk/portal/incident-categories");
@@ -73,9 +76,12 @@ export default function ReportIssue() {
       ...(categoryId ? { incident_category_id: Number(categoryId) } : {}),
       ...(asset ? { ci_id: asset.id } : {}),
     });
+    if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
+    const name = String(r.data.name);
+    const failed = files.length ? await uploadTicketEvidence(name, files) : [];
     setBusy(false);
-    if (!r.ok || !r.data?.name) { setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
-    setDoneId(String(r.data.name));
+    setAttachNote(failed.length ? evidenceFailureText(name, failed) : null);
+    setDoneId(name);
   };
 
   if (doneId) {
@@ -89,11 +95,14 @@ export default function ReportIssue() {
           Your request <span className="font-mono font-semibold text-[#005B96]">#{doneId}</span> is with our team.
           You can follow its progress and reply from My Requests.
         </p>
+        {attachNote && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{attachNote}</p>
+        )}
         <div className="flex items-center gap-2">
           <Link href={`/helpdesk/portal/my-requests/${encodeURIComponent(doneId)}`}>
             <Btn variant="primary">View my request</Btn>
           </Link>
-          <Btn variant="ghost" onClick={() => { setDoneId(null); setSubject(""); setDescription(""); setUrgency("medium"); setCategoryId(""); setAsset(null); }}>
+          <Btn variant="ghost" onClick={() => { setDoneId(null); setSubject(""); setDescription(""); setUrgency("medium"); setCategoryId(""); setAsset(null); setFiles([]); setAttachNote(null); }}>
             Report another
           </Btn>
         </div>
@@ -137,6 +146,9 @@ export default function ReportIssue() {
           )}
           <Field label="Tell us more" hint="What happened, when it started, anything you've already tried.">
             <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the issue…" />
+          </Field>
+          <Field label="Screenshots" hint="Optional — a screenshot of the error helps us fix it faster.">
+            <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
           </Field>
           <Field label="What's it about?" hint="Optional — pick the area so we can route it faster.">
             <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>

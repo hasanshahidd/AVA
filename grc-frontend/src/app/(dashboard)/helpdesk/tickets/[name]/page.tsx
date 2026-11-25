@@ -4,11 +4,13 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
-import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, UserPlus, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, Download, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
+import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, UserPlus, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { RichComposer, isEmptyHtml } from "../../RichText";
+import { KbFileChips } from "../../_kbfiles";
+import { TicketLifecycle } from "./_lifecycle";
 import { RelatedTickets } from "./_related";
 import { ImpactedCis } from "./_impacted";
 import { Knowledge } from "./_knowledge";
@@ -118,21 +120,6 @@ export default function TicketDetail() {
     }
   };
 
-  const downloadAttachment = async (att: { id: number; filename?: string }) => {
-    try {
-      const res = await apiClient.get(`/helpdesk/attachments/${att.id}/download`, { responseType: "blob" });
-      const url = window.URL.createObjectURL(res.data as Blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = att.filename || `attachment-${att.id}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(url);
-    } catch {
-      setNote("Couldn't download that attachment.");
-    }
-  };
 
   const t = data?.ticket;
   const conv: any[] = data?.conversation || [];
@@ -341,6 +328,9 @@ export default function TicketDetail() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
+            {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
+            <TicketLifecycle t={t} />
+
             {/* Description — the ticket body, always at the top of the thread. */}
             {t.description && (
               <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -353,6 +343,16 @@ export default function TicketDetail() {
                 <div className="break-words text-[13px] leading-relaxed text-slate-600">
                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{t.description}</ReactMarkdown>
                 </div>
+              </div>
+            )}
+
+            {/* Evidence attached to the ticket (at creation or later) — always visible, not only in the composer. */}
+            {attachments.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  <Paperclip size={13} /> Attachments ({attachments.length})
+                </div>
+                <KbFileChips files={attachments} onError={setNote} />
               </div>
             )}
 
@@ -406,21 +406,8 @@ export default function TicketDetail() {
                       placeholder="Add an internal note…"
                       className="w-full resize-none rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm focus:border-[var(--color-base)] focus:outline-none" />
                   )}
-                  {/* attachments — persisted per ticket (type-allowlisted, 10MB max) */}
+                  {/* attach a file (type-allowlisted, 10MB max); the list shows in the Attachments card above */}
                   <div className="mt-2 space-y-1.5">
-                    {attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {attachments.map((a) => (
-                          <button key={a.id} onClick={() => downloadAttachment(a)} title={`Download ${a.filename}`}
-                            className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100">
-                            <Paperclip size={12} className="shrink-0" />
-                            <span className="truncate">{a.filename}</span>
-                            {typeof a.size_bytes === "number" && <span className="shrink-0 text-slate-400">{Math.max(1, Math.round(a.size_bytes / 1024))} KB</span>}
-                            <Download size={12} className="shrink-0 text-slate-400" />
-                          </button>
-                        ))}
-                      </div>
-                    )}
                     <div className="flex items-center justify-between">
                       <input ref={fileInputRef} type="file" className="hidden"
                         accept=".pdf,.png,.jpg,.jpeg,.txt,.csv,.docx,.xlsx" onChange={onPickFile} />

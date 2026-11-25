@@ -154,6 +154,10 @@ def ticket_detail(ticket, sla_block: dict) -> dict:
         "customer_id": ticket.customer_id,
         "contact": ticket.contact or ticket.raised_by,
         "raised_by": ticket.raised_by,
+        # Lifecycle stepper inputs (read-only): category is authoritative over status label text.
+        "status_category": (getattr(ticket.status, "category", None) if ticket.status else None) or ticket.status_category,
+        "first_responded_on": iso(ticket.first_responded_on),
+        "resolution_date": iso(ticket.resolution_date),
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "feedback_rating": ticket.feedback_rating,
