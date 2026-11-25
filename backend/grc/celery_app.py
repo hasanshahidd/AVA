@@ -85,6 +85,8 @@ celery_app = Celery(
         "grc.modules.report_scheduler.tasks",
         # Help Desk SLA-breach auto-escalation (L1 -> L2 -> L3), beat-driven.
         "grc.tasks.helpdesk_escalation",
+        # Help Desk email -> ticket inbox poll, beat-driven.
+        "grc.tasks.helpdesk_mail",
     ],
 )
 
@@ -170,6 +172,7 @@ celery_app.conf.update(
         "grc.tasks.pentest_reconcile.*": {"queue": "parsing"},
         "grc.modules.report_scheduler.tasks.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -263,6 +266,13 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_escalation.sla_escalation_sweep",
             "schedule": 5 * 60,
             "options": {"queue": "parsing"},
+        },
+        # Help Desk email -> ticket. Every 2 minutes; a no-op for tenants with no
+        # inbound account. expires: a run still queued when the next is due is dropped.
+        "helpdesk-mail-poll": {
+            "task": "grc.tasks.helpdesk_mail.poll_inboxes",
+            "schedule": 2 * 60,
+            "options": {"queue": "parsing", "expires": 110},
         },
     },
 

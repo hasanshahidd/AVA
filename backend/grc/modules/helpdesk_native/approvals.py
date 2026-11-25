@@ -103,6 +103,9 @@ def open_approval(db: Session, tid: int, ticket: HDTicket, *, kind: str = "reque
     ticket.approval_state = "pending_approval"
     _park_in_waiting(db, tid, ticket)
     db.flush()
+    # tell the approvers once this approval has committed (fresh session; never raises)
+    from . import notify
+    notify.approval_requested_after_commit(db, tid, ticket.id, ap.id)
     return ap
 
 
