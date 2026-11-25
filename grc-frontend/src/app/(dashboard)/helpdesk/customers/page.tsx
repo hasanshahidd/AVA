@@ -1,12 +1,23 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Building2, Search, Globe } from "lucide-react";
+import { Building2, Search, Globe, Pencil } from "lucide-react";
+import { usePermissions } from "@/hooks/usePermissions";
 import { PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
+import { NewBtn, hdCall } from "../_admin";
+import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
+
+// Writes are gated on helpdesk:settings:manage (people.py customer endpoints).
+const FIELDS: FieldSpec[] = [
+  { key: "customer_name", label: "Customer name", required: true },
+  { key: "domain", label: "Domain", max: 140 },
+];
 
 export default function CustomersPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/customers");
   const [q, setQ] = useState("");
+  const [editing, setEditing] = useState<any | null | undefined>(undefined); // undefined = closed, null = new
+  const canWrite = usePermissions().hasPermission("helpdesk:settings:manage");
   const customers: any[] = Array.isArray(data?.customers) ? data.customers : [];
   const rows = useMemo(() => {
     const s = q.toLowerCase();
@@ -23,10 +34,11 @@ export default function CustomersPage() {
               className="w-60 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
+          {canWrite && <NewBtn label="New customer" onClick={() => setEditing(null)} />}
         </>} />
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title="No customers found" hint={q ? "Try a different search." : undefined} /> : (
-        <Table head={["Customer", "Domain", "Contacts"]}>
+        <Table head={canWrite ? ["Customer", "Domain", "Contacts", ""] : ["Customer", "Domain", "Contacts"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">
               <td className="px-4 py-2.5"><div className="flex items-center gap-3">
@@ -36,10 +48,23 @@ export default function CustomersPage() {
                 ? <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700"><Globe size={12} />{c.domain}</span>
                 : <span className="text-slate-300">—</span>}</td>
               <td className="px-4 py-2.5 text-slate-600">{c.contacts_count ?? 0}</td>
+              {canWrite && (
+                <td className="px-4 py-2.5 text-right"><span className="inline-flex items-center gap-3">
+                  <button onClick={() => setEditing(c)} aria-label={`Edit ${c.customer_name}`} className="text-slate-300 hover:text-[#005B96]"><Pencil size={15} /></button>
+                  {/* tickets are kept; they only lose the customer link */}
+                  <ConfirmDelete label={c.customer_name} run={() => hdCall("delete", `/helpdesk/customers/${encodeURIComponent(c.name)}`)} onDone={reload} />
+                </span></td>
+              )}
             </tr>
           ))}
         </Table>
       )}
+      <EditModal open={editing !== undefined} title={editing ? "Edit customer" : "New customer"}
+        fields={FIELDS} row={editing ?? null} onClose={() => setEditing(undefined)}
+        save={(v) => (editing
+          ? hdCall("post", `/helpdesk/customers/${encodeURIComponent(editing.name)}/update`, v)
+          : hdCall("post", "/helpdesk/customers", { ...v, domain: v.domain || null }))}
+        onSaved={() => { setEditing(undefined); reload(); }} />
     </div>
   );
 }
