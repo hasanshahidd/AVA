@@ -150,6 +150,11 @@ _STATUS_ALTER_COLUMNS = [
 # DEPT-*/KBC-*/KB-* codes can upsert idempotently onto the existing Frappe-
 # converted engine tables (same ALTER-add mechanism, not a model change).
 _DEPARTMENT_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
+_SETTINGS_ALTER_COLUMNS = [
+    ("sla_warn1_pct", "INTEGER DEFAULT 75"),  # wave-a
+    ("sla_warn2_pct", "INTEGER DEFAULT 90"),  # wave-a
+    ("assignment_strategy", "VARCHAR(20) DEFAULT 'round_robin'"),  # wave-a
+]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 
@@ -627,7 +632,8 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_ticket_status", _STATUS_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_department", _DEPARTMENT_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_article_category", _ARTICLE_CATEGORY_ALTER_COLUMNS)
-             + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS))
+             + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS)
+             + _alter_add_columns(db, "grc_hd_settings", _SETTINGS_ALTER_COLUMNS))  # wave-a
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
     return added

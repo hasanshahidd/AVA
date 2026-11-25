@@ -18,6 +18,7 @@ import { Knowledge } from "./_knowledge";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
 import { ChangePlan, ChangeReview } from "../../changes/_detail";
 import { ResolveDialog } from "./_resolve";
+import { EscalateButton } from "./_escalate";
 import { ProblemCard } from "./_problem";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -216,6 +217,7 @@ export default function TicketDetail() {
               <button onClick={() => setResolving(true)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
             )}
             <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>
+            <EscalateButton t={t} esc={data?.escalation} onDone={(msg) => { setNote(msg); reload(); }} />
             {canConvert && ["incident", "service_request", "question"].includes(t.process || "incident") && (
               <button onClick={() => convert("problem")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><Bug size={14} /> Convert to Problem</button>
             )}

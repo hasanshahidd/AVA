@@ -40,7 +40,7 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import sla, assignment, cmdb_admin
+from . import sla, assignment, cmdb_admin, sla_watch
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
     require_tickets_assign, require_tickets_delete,
@@ -592,8 +592,10 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
     rows = query.order_by(HDTicket.updated_at.desc()).all()
     ci_map, bs_map = _ci_bs_maps(db, tid, rows)
     origin = _origin_fields(db, tid, rows)
+    risk = sla_watch.at_risk_ids(db, tid)  # tickets with a fired pre-breach warning
     out = [{**ticket_row(t), **_process_fields(t), **_ci_link_fields(t, ci_map, bs_map),
-            **origin.get(str(t.id), {})}
+            **origin.get(str(t.id), {}),
+            "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED}
            for t in rows]
     if process:
         out = [r for r in out if (r.get("process") or "incident") == process]

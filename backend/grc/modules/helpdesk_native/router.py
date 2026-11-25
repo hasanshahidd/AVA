@@ -34,6 +34,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
     portal, attachments, catalogue_admin, cmdb_admin, cmdb_sync, governance_admin,
     approvals, relations, ticket_cis, ticket_kb, convert,
 )
+from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -173,6 +174,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         target = tickets._resolved_status(db, tid, t.process)
         detail["can_resolve"] = bool(target) and t.status_category != tickets.RESOLVED \
             and tickets.transition_allowed(db, tid, t, target)[0]
+        detail["escalation"] = escalation_rules.detail_block(db, t)  # level/reason for the Escalate button
     return detail
 
 
@@ -353,3 +355,4 @@ helpdesk_native_router.include_router(catalogue_admin.router)                # /
 helpdesk_native_router.include_router(cmdb_admin.router)                     # /helpdesk/admin/cmdb (CMDB CRUD + graph)
 helpdesk_native_router.include_router(cmdb_sync.router)                      # /helpdesk/admin/cmdb (inventory sync + sync-status + /cis/{id}/software)
 helpdesk_native_router.include_router(governance_admin.router)               # /helpdesk/admin/governance (priority/SLA/change/CAB/transitions/categories/org)
+helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate

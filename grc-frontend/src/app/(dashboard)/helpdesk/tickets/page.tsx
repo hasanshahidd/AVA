@@ -120,6 +120,7 @@ function HelpDeskTickets() {
         : f.agent && t.agent !== f.agent) return false;
       if (f.source && t.source_kind !== f.source) return false;
       if (f.sla === "breached" && !breached(t)) return false;
+      if (f.sla === "at_risk" && (!t.sla_at_risk || breached(t))) return false;
       if (needle && ![t.subject, t.name, t.contact].some((v) => String(v || "").toLowerCase().includes(needle))) return false;
       return true;
     });
@@ -191,7 +192,7 @@ function HelpDeskTickets() {
         {pick("team", "Team", plain(teams))}
         {pick("agent", "Assignee", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))])}
         {pick("source", "Source", sources)}
-        {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }])}
+        {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }, { v: "at_risk", l: "SLA: at risk" }])}
         {active && (
           <button onClick={() => apply({})} className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#475569] hover:text-[#005B96]">
             <X size={14} /> Clear filters
@@ -246,6 +247,7 @@ function HelpDeskTickets() {
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
                 <td className="px-4 py-2.5">
                   <SlaBadge due={t.resolution_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} />
+                  {t.sla_at_risk && !breached(t) && !isDone(t) && <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700">At risk</span>}
                 </td>
                 <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
               </tr>

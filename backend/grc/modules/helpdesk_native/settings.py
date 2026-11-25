@@ -34,7 +34,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ...models import HDAgentStatus, HDSettings, HDTicketStatus, get_db
+from ...models import GRCUser, HDAgentStatus, HDSettings, HDTicketStatus, get_db
+from ...routers.auth_router import require_auth
+from .audit import hd_audit
 from .common import require_settings_manage, require_settings_view, tenant_id
 
 router = APIRouter()
@@ -60,7 +62,9 @@ _WRITABLE = {
     "feedback_email_content", "send_acknowledgement_email", "acknowledgement_email_content",
     "enable_reply_email_to_agent", "reply_email_to_agent_content",
     "enable_reply_email_via_agent", "reply_via_agent_email_content",
+    "sla_warn1_pct", "sla_warn2_pct", "assignment_strategy",
 }
+ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced")
 
 
 class SettingsBody(BaseModel):
@@ -104,6 +108,16 @@ def _get_or_create(db: Session, tid: int) -> HDSettings:
 
 
 def _validate(db: Session, tid: int, s: HDSettings) -> None:
+    # SLA pre-breach warning thresholds (% of the window elapsed): 1 <= 1st < 2nd <= 99
+    try:
+        s.sla_warn1_pct = int(s.sla_warn1_pct if s.sla_warn1_pct is not None else 75)
+        s.sla_warn2_pct = int(s.sla_warn2_pct if s.sla_warn2_pct is not None else 90)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="SLA warning thresholds must be whole numbers")
+    if not 1 <= s.sla_warn1_pct < s.sla_warn2_pct <= 99:
+        raise HTTPException(status_code=400, detail="SLA warnings: 1st must be below 2nd, both between 1 and 99 %")
+    if (s.assignment_strategy or "round_robin") not in ASSIGNMENT_STRATEGIES:
+        raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin or load_balanced")
     # validate_auto_close_days
     if s.auto_close_tickets and (s.auto_close_after_days or 0) <= 0:
         raise HTTPException(status_code=400, detail="Day count for auto closing tickets cannot be negative or zero")
@@ -160,14 +174,17 @@ def get_settings(db: Session = Depends(get_db), _: bool = Depends(require_settin
 
 
 @router.post("/helpdesk/settings")
-def update_settings(body: SettingsBody, db: Session = Depends(get_db), _: bool = Depends(require_settings_manage)):
+def update_settings(body: SettingsBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                    _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     s = _get_or_create(db, tid)
-    data = body.model_dump()
+    data = {k: v for k, v in body.model_dump().items() if k in _WRITABLE}
+    before = {k: getattr(s, k) for k in data}
     for k, val in data.items():
-        if k in _WRITABLE:
-            setattr(s, k, val)
+        setattr(s, k, val)
     _validate(db, tid, s)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="settings.update", entity="settings",
+             entity_id=s.id, before=before, after={k: getattr(s, k) for k in data})
     db.commit()
     return {"ok": True}
 

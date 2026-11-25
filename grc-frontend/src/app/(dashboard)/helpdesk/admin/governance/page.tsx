@@ -5,6 +5,7 @@ import {
   ShieldCheck, Layers, Timer, GitBranch, AlertTriangle, Users, Network, Building2, KeyRound,
   Pencil, Trash2, Plus, ChevronRight, ChevronDown, ArrowRight, Archive, RotateCcw, type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle } from "../../_admin";
@@ -269,133 +270,47 @@ function PriorityMatrixTab() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 2. SLA targets
+// 2. SLA (read-only here; edited in Settings -> SLA, the one SLA screen)
 // ════════════════════════════════════════════════════════════════════════════
-type SlaForm = {
-  process: string; priority_label: string; priority_code: string; service_window: string;
-  response_minutes: string; resolution_minutes: string; notes: string;
-};
-
-function SlaModal({ target, defaultProcess, onClose, onSaved }: {
-  target: any | null; defaultProcess: string; onClose: () => void; onSaved: () => void;
-}) {
-  const [f, setF] = useState<SlaForm>({
-    process: target?.process || defaultProcess || "incident",
-    priority_label: target?.priority_label || "",
-    priority_code: target?.priority_code || "",
-    service_window: target?.service_window || "",
-    response_minutes: target?.response_minutes != null ? String(target.response_minutes) : "",
-    resolution_minutes: target?.resolution_minutes != null ? String(target.resolution_minutes) : "",
-    notes: target?.notes || "",
-  });
-  const { saving, err, save } = useSave(onSaved);
-  const set = (k: keyof SlaForm, v: string) => setF((x) => ({ ...x, [k]: v }));
-  const submit = () => save(() => {
-    const body = {
-      process: f.process,
-      priority_label: f.priority_label.trim(),
-      priority_code: f.priority_code.trim() || null,
-      service_window: f.service_window.trim() || null,
-      response_minutes: numOrNull(f.response_minutes),
-      resolution_minutes: numOrNull(f.resolution_minutes),
-      notes: f.notes.trim() || null,
-    };
-    return target ? call("patch", `${G}/sla-targets/${target.id}`, body) : call("post", `${G}/sla-targets`, body);
-  });
+function SlaSummaryTab() {
+  const pol = useHd<any>("/helpdesk/sla");
+  const tgt = useHd<any>(`${G}/sla-targets`);
+  const policies: any[] = toList(pol.data, "slas");
+  const targets: any[] = toList(tgt.data, "targets");
+  const hrs = (s?: number | null) => (s == null ? "—" : fmtMin(Math.round(s / 60)));
   return (
-    <Modal open onClose={onClose} title={target ? "Edit SLA target" : "New SLA target"}
-      subtitle="Response and resolution commitments per process and priority."
-      footer={<>
-        <Btn onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" busy={saving} onClick={submit} disabled={!f.priority_label.trim()}>{target ? "Save changes" : "Create target"}</Btn>
-      </>}>
-      <FormError msg={err} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Process" required>
-          <Select value={f.process} onChange={(e) => set("process", e.target.value)}>
-            {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </Select>
-        </Field>
-        <Field label="Priority label" required><Input value={f.priority_label} onChange={(e) => set("priority_label", e.target.value)} placeholder="e.g. P1 - Critical" /></Field>
-        <Field label="Priority code"><Input value={f.priority_code} onChange={(e) => set("priority_code", e.target.value)} placeholder="e.g. P1" /></Field>
-        <Field label="Service window"><Input value={f.service_window} onChange={(e) => set("service_window", e.target.value)} placeholder="e.g. 24x7" /></Field>
-        <Field label="Response (minutes)"><Input type="number" min={0} value={f.response_minutes} onChange={(e) => set("response_minutes", e.target.value)} /></Field>
-        <Field label="Resolution (minutes)"><Input type="number" min={0} value={f.resolution_minutes} onChange={(e) => set("resolution_minutes", e.target.value)} /></Field>
-      </div>
-      <div className="mt-3"><Field label="Notes"><Textarea value={f.notes} onChange={(e) => set("notes", e.target.value)} /></Field></div>
-    </Modal>
-  );
-}
-
-function SlaTargetsTab() {
-  const [proc, setProc] = useState("");
-  const hd = useHd<any>(proc ? `${G}/sla-targets?process=${encodeURIComponent(proc)}` : `${G}/sla-targets`);
-  const { err, busy, act } = useAct(hd.reload);
-  const [edit, setEdit] = useState<{ target: any | null } | null>(null);
-  const targets: any[] = toList(hd.data, "targets");
-  const groups = useMemo(() => {
-    const m = new Map<string, any[]>();
-    targets.forEach((t) => m.set(t.process, [...(m.get(t.process) || []), t]));
-    return PROCESSES.map(([p]) => [p, m.get(p) || []] as [string, any[]]).filter(([, l]) => l.length > 0);
-  }, [targets]);
-
-  const remove = (t: any) => {
-    if (!window.confirm(`Delete the SLA target “${t.priority_label}” (${procLabel(t.process)})? This cannot be undone.`)) return;
-    act(`del${t.id}`, () => call("delete", `${G}/sla-targets/${t.id}`));
-  };
-
-  return (
-    <Section title="SLA targets" description="Response and resolution targets by process and priority."
-      action={<div className="flex items-center gap-2">
-        <Select value={proc} onChange={(e) => setProc(e.target.value)} className="!w-44" aria-label="Filter by process">
-          <option value="">All processes</option>
-          {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </Select>
-        <RefreshBtn onClick={hd.reload} loading={hd.loading} />
-        <Btn variant="primary" icon={<Plus size={14} />} onClick={() => setEdit({ target: null })}>New target</Btn>
-      </div>}>
-      {err && <FormError msg={err} />}
-      <Gate hd={hd} what="SLA targets">
-        {groups.length === 0 ? (
-          proc ? (
-            <Empty icon={Timer} title={`No ${procLabel(proc).toLowerCase()} SLA targets`} hint="Try another process, or add a target for this one." />
-          ) : (
-            <EmptyAction icon={Timer} title="No SLA targets yet — add your first"
-              hint="Add a target to start tracking response and resolution times."
-              action={<Btn variant="primary" icon={<Plus size={14} />} onClick={() => setEdit({ target: null })}>New target</Btn>} />
-          )
-        ) : (
-          <div className="space-y-5">
-            {groups.map(([p, list]) => (
-              <div key={p}>
-                <div className="mb-2 flex items-center gap-2">
-                  <h3 className="text-sm font-semibold text-[var(--color-text)]">{procLabel(p)}</h3>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500">{list.length} target{list.length === 1 ? "" : "s"}</span>
-                </div>
-                <Table head={["Priority", "Code", "Service window", "Response", "Resolution", "Notes", ""]}>
-                  {list.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/60">
-                      <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.priority_label}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{t.priority_code || <Muted>—</Muted>}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{t.service_window || <Muted>—</Muted>}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.response_minutes)}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.resolution_minutes)}</td>
-                      <td className="max-w-[260px] truncate px-4 py-2.5 text-slate-500" title={t.notes || ""}>{t.notes || <Muted>—</Muted>}</td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex justify-end gap-1">
-                          <IconBtn title="Edit" onClick={() => setEdit({ target: t })}><Pencil size={14} /></IconBtn>
-                          <IconBtn title="Delete" danger disabled={busy === `del${t.id}`} onClick={() => remove(t)}><Trash2 size={14} /></IconBtn>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </Table>
-              </div>
+    <Section title="SLA" description="Read-only summary. Policies, process targets, warnings and holidays are edited in one place."
+      action={<Link href="/helpdesk/settings?tab=sla" className="inline-flex h-8 items-center gap-1.5 rounded-lg !bg-[#005B96] px-3 text-[13px] font-medium !text-white hover:opacity-90">Edit in Settings → SLA <ArrowRight size={14} /></Link>}>
+      <Gate hd={pol} what="SLA policies">
+        <h3 className="mb-2 text-sm font-semibold text-[var(--color-text)]">Policies</h3>
+        {policies.length === 0 ? <p className="mb-4 text-sm text-slate-400">No SLA policies.</p> : (
+          <Table head={["Policy", "Default", "Enabled", "Targets (response / resolution)"]}>
+            {policies.map((p) => (
+              <tr key={p.name}>
+                <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{p.service_level}</td>
+                <td className="px-4 py-2.5"><Pill on={!!p.default_sla} onLabel="Default" offLabel="—" /></td>
+                <td className="px-4 py-2.5"><Pill on={!!p.enabled} offLabel="Disabled" /></td>
+                <td className="px-4 py-2.5 text-slate-600">{(p.priorities || []).map((x: any) => `${x.priority || "?"} ${hrs(x.response_time)} / ${hrs(x.resolution_time)}`).join(" · ") || <Muted>—</Muted>}</td>
+              </tr>
             ))}
-          </div>
+          </Table>
         )}
       </Gate>
-      {edit && <SlaModal target={edit.target} defaultProcess={proc} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); hd.reload(); }} />}
+      <Gate hd={tgt} what="process targets">
+        <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Process targets (used when no policy matches)</h3>
+        {targets.length === 0 ? <p className="text-sm text-slate-400">No process targets.</p> : (
+          <Table head={["Process", "Priority", "Response", "Resolution"]}>
+            {targets.map((t) => (
+              <tr key={t.id}>
+                <td className="px-4 py-2.5 text-slate-600">{procLabel(t.process)}</td>
+                <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.priority_label}</td>
+                <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.response_minutes)}</td>
+                <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.resolution_minutes)}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Gate>
     </Section>
   );
 }
@@ -1015,7 +930,7 @@ function SupportGroupsTab() {
 // Two groups: the ITSM rulebook, then the mapping onto AVA's org structure.
 const TABS: { id: string; label: string; icon: LucideIcon; group: "rules" | "org"; Comp: () => JSX.Element }[] = [
   { id: "priority", label: "Priority matrix", icon: Layers, group: "rules", Comp: PriorityMatrixTab },
-  { id: "sla", label: "SLA targets", icon: Timer, group: "rules", Comp: SlaTargetsTab },
+  { id: "sla", label: "SLA", icon: Timer, group: "rules", Comp: SlaSummaryTab },
   { id: "change-types", label: "Change types", icon: GitBranch, group: "rules", Comp: ChangeTypesTab },
   { id: "risk", label: "Risk matrix", icon: AlertTriangle, group: "rules", Comp: RiskMatrixTab },
   { id: "cab", label: "CAB config", icon: ShieldCheck, group: "rules", Comp: CabTab },
