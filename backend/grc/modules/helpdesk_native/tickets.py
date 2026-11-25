@@ -277,6 +277,19 @@ def _notify(fn_name: str, db: Session, tid: int, ticket: "HDTicket", *args) -> N
         logger.warning("helpdesk.mail hook %s failed", fn_name, exc_info=True)
 
 
+def _chat_reply(db: Session, tid: int, ticket: "HDTicket", content: str) -> None:
+    """Send a committed public reply to the WhatsApp number that raised the ticket
+    (channels.send_reply notes its own failures). Never breaks the reply."""
+    if not (ticket.raised_by or "").startswith("whatsapp:"):
+        return
+    try:
+        from . import channels
+        channels.send_reply(db, tid, ticket, content)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("helpdesk.whatsapp reply hook failed ticket=%s", ticket.id, exc_info=True)
+
+
 def _event(fn_name: str, db: Session, tid: int, ticket: "HDTicket", **kw) -> None:
     """Fire an agent notification (bell + email, helpdesk_native.notify) AFTER the ticket
     operation has committed, then commit the bell rows. Never breaks the operation."""
@@ -549,6 +562,8 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     if t.via_customer_portal:
         return "Portal"
     raiser = (t.raised_by or "").strip().lower()
+    if raiser.startswith("whatsapp:"):  # channels.py chat intake
+        return "WhatsApp"
     if raiser.startswith(("api:", "alert:", "integration:")):  # itsm_integrations intake
         return "Integration"
     # a non-agent raiser is a requester self-serving (rows from before the portal flag)
@@ -947,6 +962,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
     if is_public:
         # reply-via-agent email to the customer (gated by enable_reply_email_via_agent)
         _notify("notify_reply_via_agent", db, tid, ticket, content)
+        _chat_reply(db, tid, ticket, content)
         _emit("reply_added", db, tid, ticket)
         _watchers(db, tid, ticket, "new reply", sender)
     return {"ok": True}
@@ -1305,6 +1321,7 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
         if str(t.id) not in failed_names:
             _notify("notify_reply_via_agent", db, tid, t, message)
             _watchers(db, tid, t, "new reply", sender)
+            _chat_reply(db, tid, t, message)
     return {"ok": True, "replied": len(tickets) - len(failed), "failed": failed}
 
 
