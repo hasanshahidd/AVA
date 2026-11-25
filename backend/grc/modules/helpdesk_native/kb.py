@@ -43,6 +43,7 @@ from ...models import (GRCUser, HDAgent, HDArticle, HDArticleCategory,
                        HDArticleFeedback, get_db)
 from ...routers.auth_router import require_auth
 from .attachments import article_attachments
+from .audit import hd_audit
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
 
 GENERAL = "General"
@@ -502,6 +503,19 @@ def r_portal_get_article(name: str, db: Session = Depends(get_db),
     list). Reuses get_article: its non-agent gate means a requester only ever reads
     a Published article's body — Draft/Archived → 403, cross-tenant id → 404."""
     return get_article(db, tenant_id(db), name, user.email)
+
+
+@kb_write_router.post("/portal/kb/{name}/feedback")
+def r_portal_feedback(name: str, body: FeedbackBody, db: Session = Depends(get_db),
+                      user: GRCUser = Depends(require_auth), _: bool = Depends(require_requester)):
+    """"Was this helpful?" from the requester portal (requests:view_own; the agent route
+    needs kb:view, which requesters lack). get_article first, so only an article the
+    requester may read (Published, this tenant) can be rated."""
+    tid = tenant_id(db)
+    get_article(db, tid, name, user.email)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.feedback", entity="article",
+             entity_id=name, after={"feedback": body.feedback})
+    return set_feedback(db, tid, name, user.email, body.feedback)  # commits the audit row too
 
 
 @kb_write_router.get("/articles/{name}/stats")

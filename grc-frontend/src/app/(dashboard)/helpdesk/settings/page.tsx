@@ -7,9 +7,10 @@
  */
 import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import {
   Settings, Building2, UserCog, CircleDot,
-  ListChecks, Tag, Flag, FileText, Timer, Star, Mail,
+  ListChecks, Tag, Flag, FileText, Timer, Star, Mail, Inbox,
 } from "lucide-react";
 import { PageHeader } from "../_ui";
 import {
@@ -61,6 +62,11 @@ function SettingsInner() {
               </button>
             );
           })}
+          {/* mailbox (SMTP/IMAP) accounts live on their own page */}
+          <Link href="/helpdesk/settings/email"
+            className="inline-flex items-center gap-2 rounded-[9px] px-3 py-2 text-[12.5px] font-semibold text-[#64748B] hover:bg-[#F6F7FB] hover:text-[#334155]">
+            <Inbox size={15} /> Email accounts
+          </Link>
         </nav>
         <div className="min-w-0 flex-1">{current.render()}</div>
       </div>

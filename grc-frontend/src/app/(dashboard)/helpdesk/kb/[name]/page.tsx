@@ -11,7 +11,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, BookOpen, Eye } from "lucide-react";
+import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
 import { KbAttachments } from "../../_kbfiles";
 
@@ -22,6 +22,7 @@ export default function KbArticle() {
   const params = useParams();
   const name = decodeURIComponent(String(params.name));
   const { data: a, loading, error } = useHd<any>(`/helpdesk/articles/${encodeURIComponent(name)}`);
+  const { data: stats } = useHd<{ likes: number; dislikes: number }>(`/helpdesk/articles/${encodeURIComponent(name)}/stats`);
 
   if (loading) return <div className="p-6"><Loading what="the article" /></div>;
   if (!a || error) {
@@ -54,6 +55,8 @@ export default function KbArticle() {
           </p>
           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">
             <span className="inline-flex items-center gap-1"><Eye size={12} />{a.views ?? 0}</span>
+            <span className="inline-flex items-center gap-1" title="Readers who found it helpful"><ThumbsUp size={12} />{stats?.likes ?? 0}</span>
+            <span className="inline-flex items-center gap-1" title="Readers who did not"><ThumbsDown size={12} />{stats?.dislikes ?? 0}</span>
           </div>
         </div>
         <Chip value={a.status || "Draft"} />

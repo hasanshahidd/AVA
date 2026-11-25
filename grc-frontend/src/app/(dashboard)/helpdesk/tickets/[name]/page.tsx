@@ -22,6 +22,7 @@ import { EscalateButton } from "./_escalate";
 import { ProblemCard } from "./_problem";
 import { MajorIncident } from "./_major";
 import { ApprovalStages } from "./_stages";
+import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -226,6 +227,7 @@ export default function TicketDetail() {
             {canConvert && ["incident", "problem"].includes(t.process || "incident") && (
               <button onClick={() => convert("change")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><GitPullRequest size={14} /> Raise Change Request</button>
             )}
+            <MoreMenu name={t.name || name} data={data} />
           </div>
         </div>
         {note && <div className="mt-2 rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
@@ -502,6 +504,8 @@ export default function TicketDetail() {
           <ApprovalStages ap={data?.approval} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
+          <WatchersCard name={t.name || name} />
+          <TimeCard name={t.name || name} />
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
           <PropRow label="Source">
             {t.source_kind === "vulnerability" && t.source_finding_id ? (

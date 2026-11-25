@@ -1,14 +1,27 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Contact, Search } from "lucide-react";
+import { Contact, Pencil, Search } from "lucide-react";
+import { usePermissions } from "@/hooks/usePermissions";
 import { Avatar, PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
+import { NewBtn, hdCall } from "../_admin";
+import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
 
+// Writes are gated on helpdesk:settings:manage (contacts.py).
+const FIELDS: FieldSpec[] = [
+  { key: "first_name", label: "First name", required: true, max: 140 },
+  { key: "last_name", label: "Last name", max: 140 },
+  { key: "email_id", label: "Email", type: "email", required: true },
+  { key: "phone", label: "Phone", max: 40 },
+  { key: "company_name", label: "Company" },
+];
 const full = (c: any) => [c.first_name, c.last_name].filter(Boolean).join(" ") || c.name || "";
 
 export default function ContactsPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/contacts");
   const [q, setQ] = useState("");
+  const [editing, setEditing] = useState<any | null | undefined>(undefined); // undefined = closed, null = new
+  const canWrite = usePermissions().hasPermission("helpdesk:settings:manage");
   const contacts: any[] = Array.isArray(data?.contacts) ? data.contacts : [];
   const rows = useMemo(() => {
     const s = q.toLowerCase();
@@ -25,20 +38,34 @@ export default function ContactsPage() {
               className="w-60 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
+          {canWrite && <NewBtn label="New contact" onClick={() => setEditing(null)} />}
         </>} />
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="contacts" /> : rows.length === 0 ? <Empty icon={Contact} title="No contacts found" hint={q ? "Try a different search." : undefined} /> : (
-        <Table head={["Name", "Email", "Phone", "Company"]}>
+        <Table head={canWrite ? ["Name", "Email", "Phone", "Company", ""] : ["Name", "Email", "Phone", "Company"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">
               <td className="px-4 py-2.5"><div className="flex items-center gap-3"><Avatar name={full(c)} size={32} /><span className="font-medium text-[var(--color-text)]">{full(c) || "—"}</span></div></td>
               <td className="px-4 py-2.5 text-slate-600">{c.email_id || "—"}</td>
               <td className="px-4 py-2.5 text-slate-600">{c.phone || "—"}</td>
               <td className="px-4 py-2.5 text-slate-600">{c.company_name || "—"}</td>
+              {canWrite && (
+                <td className="px-4 py-2.5 text-right"><span className="inline-flex items-center gap-3">
+                  <button onClick={() => setEditing(c)} aria-label={`Edit ${full(c)}`} className="text-slate-300 hover:text-[#005B96]"><Pencil size={15} /></button>
+                  {/* tickets are kept; they only lose the contact link */}
+                  <ConfirmDelete label={full(c)} run={() => hdCall("delete", `/helpdesk/contacts/${encodeURIComponent(c.name)}`)} onDone={reload} />
+                </span></td>
+              )}
             </tr>
           ))}
         </Table>
       )}
+      <EditModal open={editing !== undefined} title={editing ? "Edit contact" : "New contact"}
+        fields={FIELDS} row={editing ?? null} onClose={() => setEditing(undefined)}
+        save={(v) => (editing
+          ? hdCall("post", `/helpdesk/contacts/${encodeURIComponent(editing.name)}`, v)
+          : hdCall("post", "/helpdesk/contacts", { ...v, email: v.email_id }))}
+        onSaved={() => { setEditing(undefined); reload(); }} />
     </div>
   );
 }
