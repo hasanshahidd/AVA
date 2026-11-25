@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -336,6 +337,9 @@ def safe_condition_eval(condition: str, context: dict) -> bool:
     return bool(_eval_node(tree.body, doc))
 
 
+logger = logging.getLogger(__name__)
+
+
 def _get_sla(db: Session, ticket):
     """utils.py:get_sla — the SLA that applies to `ticket`, or None.
 
@@ -344,6 +348,20 @@ def _get_sla(db: Session, ticket):
     last), ranked-before-unranked, rank ASC, creation ASC; a default_sla row
     wins immediately, a blank condition is skipped, otherwise first truthy
     condition wins."""
+    # P4: a covering customer/internal contract's SLA wins (asset > customer > department).
+    # Savepoint: on Postgres a failed query (e.g. no contracts table on an old tenant DB)
+    # aborts the whole transaction even if caught — this runs inside ticket create/update.
+    try:
+        from grc.modules.contracts.service import contract_sla_for_ticket
+        with db.begin_nested():
+            cs = contract_sla_for_ticket(db, ticket)
+    except Exception:  # noqa: BLE001 — contracts must never break SLA selection
+        logger.warning("helpdesk sla: contract SLA lookup failed ticket=%s", getattr(ticket, "id", None),
+                       exc_info=True)
+        cs = None
+    if cs is not None:
+        return cs
+
     today = datetime.utcnow().date()
     cands = (
         db.query(HDServiceLevelAgreement)

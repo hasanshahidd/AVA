@@ -11,6 +11,7 @@ import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { RichComposer, isEmptyHtml } from "../../RichText";
 import { KbFileChips } from "../../_kbfiles";
 import { TicketLifecycle } from "./_lifecycle";
+import TicketContractsCard from "@/components/contracts/TicketContractsCard";
 import { RelatedTickets } from "./_related";
 import { ImpactedCis } from "./_impacted";
 import { Knowledge } from "./_knowledge";
@@ -471,6 +472,8 @@ export default function TicketDetail() {
           )}
           {data?.approval && <ApprovalPanel ap={data.approval} />}
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
+          {/* covering contract(s) — renders nothing when none applies */}
+          {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
           <PropRow label="Source">
