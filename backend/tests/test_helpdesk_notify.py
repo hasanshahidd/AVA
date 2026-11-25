@@ -180,5 +180,30 @@ def test_csat_rating_persists_even_when_close_is_refused(db, monkeypatch):
     assert again == {"ok": False, "error": "already submitted"}
 
 
+def test_sla_contract_hook_wins_and_never_breaks_selection(monkeypatch):
+    from types import SimpleNamespace
+    from grc.models import HDServiceLevelAgreement, HDServiceLevelPriority
+    from grc.modules.contracts import service as contracts_service
+    from grc.modules.helpdesk_native import sla
+
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for m in (HDServiceLevelAgreement, HDServiceLevelPriority):
+        m.__table__.create(engine)
+    s = sessionmaker(bind=engine)()
+    default = HDServiceLevelAgreement(tenant_id=1, service_level="Default", enabled=True, default_sla=True)
+    s.add(default); s.commit()
+    tk = SimpleNamespace(id=1, tenant_id=1, priority_id=None)
+
+    contract_sla = SimpleNamespace(id=99)
+    monkeypatch.setattr(contracts_service, "contract_sla_for_ticket", lambda db, t: contract_sla)
+    assert sla._get_sla(s, tk) is contract_sla                 # a covering contract's SLA wins
+
+    def boom(db, t):
+        raise RuntimeError("no contracts table on this tenant")
+    monkeypatch.setattr(contracts_service, "contract_sla_for_ticket", boom)
+    assert sla._get_sla(s, tk).id == default.id                # failure falls back to normal choice
+    s.close()
+
+
 def test_mail_selfcheck_including_threading_guard():
     mail._selfcheck()  # asserts strict [#id] tag + sender-must-be-on-ticket rule
