@@ -1,4 +1,6 @@
-"""Help Desk SLA-breach auto-escalation sweep (L1 -> L2 -> L3).
+"""Help Desk SLA-breach auto-escalation sweep (L1 -> L2 -> L3), then the SLA watch
+(breach write + pre-breach warnings, helpdesk_native.sla_watch) and the admin-defined
+escalation rules (helpdesk_native.escalation_rules).
 
 Beat-scheduled every 5 minutes. Walks every active tenant and runs
 ``helpdesk_native.escalation.run_sweep`` on its DB. Best-effort per tenant: a tenant
@@ -26,6 +28,7 @@ _REQUIRED_TABLES = ("grc_hd_ticket", "grc_hd_ticket_activity", "grc_workflow_not
 def sla_escalation_sweep(self) -> dict:
     from ..db import MasterSession, get_tenant_session_factory
     from ..models import Tenant
+    from ..modules.helpdesk_native import escalation_rules, sla_watch
     from ..modules.helpdesk_native.escalation import run_sweep
 
     master = MasterSession()
@@ -48,6 +51,11 @@ def sla_escalation_sweep(self) -> dict:
                 escalated += n
                 if n:
                     logger.info("sla_escalation_sweep tenant=%s escalated=%d", slug, n)
+                if "grc_hd_escalation_firing" in names:
+                    watch = sla_watch.run(db)
+                    fired = escalation_rules.run(db)
+                    if fired or any(watch.values()):
+                        logger.info("sla_escalation_sweep tenant=%s watch=%s rules_fired=%d", slug, watch, fired)
         except Exception:  # noqa: BLE001
             logger.exception("sla_escalation_sweep: per-tenant failure slug=%s", slug)
         finally:

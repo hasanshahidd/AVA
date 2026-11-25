@@ -29,6 +29,7 @@ import re
 from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 MAX_LEVEL = 3
 MIN_WINDOW = timedelta(hours=1)
 ACTIVITY_PREFIX = "SLA escalation L"
+MANUAL_PREFIX = "Escalated to L"  # manual Escalate button; counts toward the level too
 _TIER_RE = re.compile(r"^(.*?)(L)(\d)$", re.IGNORECASE)
 
 
@@ -82,7 +84,8 @@ def current_level(db: Session, ticket: HDTicket) -> int:
     # with embedded beat); add a ticket column + compare-and-set if beat ever scales out.
     n = (db.query(HDTicketActivity.id)
          .filter(HDTicketActivity.ticket_id == ticket.id,
-                 HDTicketActivity.action.like(ACTIVITY_PREFIX + "%"))
+                 or_(HDTicketActivity.action.like(ACTIVITY_PREFIX + "%"),
+                     HDTicketActivity.action.like(MANUAL_PREFIX + "%")))
          .count())
     return 1 + n
 
@@ -101,8 +104,10 @@ def _user_id(db: Session, email: Optional[str]) -> Optional[int]:
     return u.id if u else None
 
 
-def escalate(db: Session, ticket: HDTicket, level: int, why: str) -> None:
-    """Apply ONE escalation step to `level`. Caller commits."""
+def escalate(db: Session, ticket: HDTicket, level: int, why: str,
+             manual: Optional[Tuple[Optional[str], str]] = None) -> None:
+    """Apply ONE escalation step to `level`. `manual` = (actor, reason) for the
+    Escalate button (activity/bell say so instead of "SLA breached"). Caller commits."""
     old_team, old_agent = ticket.agent_group_id, ticket.assigned_agent
     moved = ""
     code = next_tier_code(ticket.support_group_code, level)
@@ -118,8 +123,13 @@ def escalate(db: Session, ticket: HDTicket, level: int, why: str) -> None:
         if old_agent and ticket.assigned_agent is None:
             moved += f" (was assigned to {old_agent})"
 
-    db.add(HDTicketActivity(tenant_id=ticket.tenant_id, ticket_id=ticket.id,
-                            action=f"{ACTIVITY_PREFIX}{level}: {why} SLA breached{moved}"))
+    if manual:
+        cause = f"escalated by {manual[0] or 'an agent'}: {manual[1]}"
+        action = f"{MANUAL_PREFIX}{level} by {manual[0] or 'an agent'}: {manual[1]}{moved}"
+    else:
+        cause = f"{why} SLA breached"
+        action = f"{ACTIVITY_PREFIX}{level}: {cause}{moved}"
+    db.add(HDTicketActivity(tenant_id=ticket.tenant_id, ticket_id=ticket.id, action=action))
 
     recipients: List[int] = []
     for uid in (_user_id(db, old_agent), _team_lead(db, old_team), _team_lead(db, ticket.agent_group_id)):
@@ -129,7 +139,7 @@ def escalate(db: Session, ticket: HDTicket, level: int, why: str) -> None:
         db.add(WorkflowNotification(
             tenant_id=ticket.tenant_id, user_id=uid, notification_type="warning",
             subject=f"Ticket #{ticket.id} escalated to L{level}",
-            message=f"'{ticket.subject}': {why} SLA breached{moved}.",
+            message=f"'{ticket.subject}': {cause}{moved}.",
         ))
 
 
