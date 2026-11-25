@@ -345,6 +345,7 @@ export function NewTicketDialog({
     }
     reset();
     onCreated();
+    router.push(`/helpdesk/tickets/${encodeURIComponent(name)}`); // straight into the new ticket
   };
 
   const activeBadge = PROCESS_BADGE[process];

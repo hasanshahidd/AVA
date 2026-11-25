@@ -837,6 +837,66 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
     return {"ok": True}
 
 
+RESOLUTION_CODES = (
+    "Solved (permanently)", "Solved (workaround)", "Not reproducible", "Duplicate",
+    "Request fulfilled", "Cancelled by requester", "Referred to vendor",
+)
+
+
+def _resolved_status(db: Session, tid: int, process: Optional[str]) -> Optional[HDTicketStatus]:
+    """The process's Resolved-category status (lowest order; process-specific wins over shared)."""
+    rows = (db.query(HDTicketStatus)
+            .filter(HDTicketStatus.tenant_id == tid, HDTicketStatus.category == RESOLVED,
+                    HDTicketStatus.enabled == True)  # noqa: E712
+            .all())
+    proc = process or "incident"
+    rows = [s for s in rows if s.process in (proc, "shared", None)]  # never another process's status
+    rows.sort(key=lambda s: (0 if s.process == proc else 1, s.order if s.order is not None else 9999))
+    return rows[0] if rows else None
+
+
+def resolve(db: Session, tid: int, name: str, code: str, notes: str,
+            notify_requester: bool = False, actor_email: Optional[str] = None) -> dict:
+    """Resolve with a required resolution code + notes. The code/notes are saved in the
+    SAME commit as the status change, so a refused transition saves nothing. Optionally
+    the notes go to the requester as a public reply (email via reply-via-agent)."""
+    if code not in RESOLUTION_CODES:
+        return {"ok": False, "error": "pick a resolution code"}
+    notes = (notes or "").strip()
+    if not notes:
+        return {"ok": False, "error": "resolution notes are required"}
+    ticket = _get_ticket(db, tid, name)
+    if not ticket:
+        return {"ok": False, "error": "not found"}
+    if ticket.status_category == RESOLVED:  # double-click / second tab must not overwrite
+        return {"ok": False, "error": "already resolved"}
+    target = _resolved_status(db, tid, ticket.process)
+    if not target:
+        return {"ok": False, "error": "no Resolved status is configured for this process"}
+    ticket.resolution_code, ticket.resolution_details = code, notes
+    res = set_status(db, tid, name, target.label_agent, actor_email=actor_email)
+    if not res.get("ok"):
+        db.rollback()  # set_status refused before committing: drop the code/notes too
+        return res
+    notified = None
+    if notify_requester:
+        # the resolve is already committed: a failed reply must not turn it into an error
+        try:
+            reply(db, tid, name, {"content": f"<p><strong>Resolved — {code}</strong></p><p>{_html_escape(notes)}</p>"},
+                  sender=actor_email)
+            notified = True
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.warning("helpdesk: resolve reply to requester failed ticket=%s", name, exc_info=True)
+            notified = False
+    return {"ok": True, "status": target.label_agent, "notified": notified}
+
+
+def _html_escape(s: str) -> str:
+    import html
+    return html.escape(s).replace("\n", "<br>")
+
+
 def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = None) -> dict:
     """§A13. internal=True → internal note (HDTicketComment); else a public reply
     (HDCommunication, Sent). Public reply stamps first/last agent response (§1.4)."""

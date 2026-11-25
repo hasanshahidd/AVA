@@ -97,6 +97,7 @@ _ALTER_COLUMNS = [
     ("origin_process", "VARCHAR(20)"),
     ("request_category", "VARCHAR(100)"),
     ("request_subcategory", "VARCHAR(100)"),
+    ("resolution_code", "VARCHAR(60)"),  # P2 Resolve dialog
 ]
 
 # §A1 — same mechanism for grc_hd_ticket_template (create_all can't add the new
