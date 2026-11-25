@@ -79,3 +79,54 @@ def test_dry_run_changes_nothing(db):
     r = DS.apply(db, TID, [person("amir@bank.local", [GROUP])], GROUP, dry_run=True)
     assert r["dry_run"] and r["contacts_created"] == 1 and r["agents_activated"] == 1
     assert db.query(HDContact).count() == 0 and db.query(HDAgent).count() == 0 and db.query(ItsmDirectoryPerson).count() == 0
+
+
+# ── review fixes ────────────────────────────────────────────────────────────
+
+def _seed_agents(db, n):
+    for i in range(n):
+        e = f"a{i}@bank.local"
+        db.add(GRCUser(username=e, email=e, is_active=True))
+    db.commit()
+    DS.apply(db, TID, [person(f"a{i}@bank.local", [GROUP]) for i in range(n)], GROUP)
+    assert db.query(HDAgent).filter_by(is_active=True).count() == n
+
+
+def test_empty_read_changes_nothing(db):
+    _seed_agents(db, 3)
+    r = DS.apply(db, TID, [], GROUP)
+    assert r["blocked"] and r["warnings"] and db.query(HDAgent).filter_by(is_active=True).count() == 3
+
+
+def test_mass_change_needs_force(db):
+    _seed_agents(db, 10)
+    few = [person("a0@bank.local", [GROUP])]                 # a bad filter: 9 of 10 "left"
+    r = DS.apply(db, TID, few, GROUP)
+    assert r["blocked"] and r["left_directory"] == 9
+    assert db.query(HDAgent).filter_by(is_active=True).count() == 10   # rolled back
+    r2 = DS.apply(db, TID, few, GROUP, force=True)
+    assert not r2["blocked"] and db.query(HDAgent).filter_by(is_active=True).count() == 1
+
+
+def test_blank_group_never_touches_agents(db):
+    _seed_agents(db, 3)
+    r = DS.apply(db, TID, [person(f"a{i}@bank.local", []) for i in range(3)], None)
+    assert r["agents_deactivated"] == 0 and db.query(HDAgent).filter_by(is_active=True).count() == 3
+
+
+def test_spaced_group_dn_matches_and_zero_members_warns(db):
+    db.add(GRCUser(username="x", email="x@bank.local", is_active=True))
+    db.commit()
+    spaced = "CN=Service Desk Agents, OU=Groups, DC=bank, DC=local"
+    r = DS.apply(db, TID, [person("x@bank.local", [GROUP])], spaced)
+    assert r["agents_activated"] == 1 and not r["warnings"]
+    r2 = DS.apply(db, TID, [person("x@bank.local", [])], "CN=Other,DC=bank,DC=local")
+    assert any("Nobody" in w for w in r2["warnings"])
+
+
+def test_upn_only_entry_creates_no_contact(db):
+    p = person("svc_backup@corp.local")
+    p["upn_only"] = True
+    r = DS.apply(db, TID, [p, person("real@bank.local")], None)
+    assert (r["skipped_upn_only"], r["contacts_created"]) == (1, 1)
+    assert [c.email_id for c in db.query(HDContact)] == ["real@bank.local"]

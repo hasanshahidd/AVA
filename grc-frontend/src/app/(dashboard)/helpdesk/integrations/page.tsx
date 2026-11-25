@@ -116,6 +116,7 @@ const RESULT_LABEL: Record<string, string> = {
   seen: "People read", contacts_created: "Contacts created", contacts_updated: "Contacts filled in",
   agents_activated: "Agents activated", agents_deactivated: "Agents deactivated",
   needs_account: "Agents without a CAIVA account", left_directory: "No longer in the directory", skipped_no_email: "Skipped (no email)",
+  skipped_upn_only: "Skipped (login name, no mailbox)", group_members: "Agent group members",
 };
 
 function DirectorySync() {
@@ -136,11 +137,13 @@ function DirectorySync() {
     setBusy(null);
     if (r.ok) dir.reload(); else setErr(r.error || "Save failed.");
   };
-  const run = async (dry: boolean) => {
+  const run = async (dry: boolean, force = false) => {
     setBusy(dry ? "preview" : "run"); setErr(null); setResult(null);
-    const r = await hdCall("post", "/itsm-integrations/directory/sync", { password, dry_run: dry });
+    const r = await hdCall("post", "/itsm-integrations/directory/sync", { password, dry_run: dry, force });
     setBusy(null);
-    if (r.ok) { setResult(r.data); if (!dry) { setPassword(""); dir.reload(); } } else setErr(r.error || "Sync failed.");
+    if (!r.ok) return setErr(r.error || "Sync failed.");
+    setResult(r.data);
+    if (!dry && !r.data.blocked) { setPassword(""); dir.reload(); }
   };
 
   return (
@@ -170,7 +173,11 @@ function DirectorySync() {
           <FormError msg={err} />
           {result && (
             <div className="rounded-lg border border-[#EEF1F5] bg-[#F6F7FB] p-3 text-[12.5px]">
-              <p className="m-0 mb-2 font-semibold text-[#0F172A]">{result.dry_run ? "Preview: nothing has been changed yet" : "Sync finished"}{result.agents_enabled ? "" : " (contacts only: no agent group set)"}</p>
+              <p className="m-0 mb-2 font-semibold text-[#0F172A]">{result.blocked ? "Stopped: nothing has been changed" : result.dry_run ? "Preview: nothing has been changed yet" : "Sync finished"}{result.agents_enabled ? "" : " (contacts only: no agent group set)"}</p>
+              {(result.warnings || []).map((w: string) => <div key={w} className="mb-2"><Note>{w}</Note></div>)}
+              {result.blocked && !result.dry_run && result.seen > 0 && (
+                <div className="mb-2"><Btn variant="danger" busy={busy === "run"} disabled={!password} onClick={() => run(false, true)}>Run anyway</Btn></div>
+              )}
               <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
                 {Object.entries(RESULT_LABEL).map(([k, label]) => <div key={k}><span className="text-slate-500">{label}:</span> <b>{result[k] ?? 0}</b></div>)}
               </div>
