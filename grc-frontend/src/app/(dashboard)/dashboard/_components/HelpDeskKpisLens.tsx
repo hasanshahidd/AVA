@@ -4,7 +4,8 @@
  * Help Desk KPIs lens for the Performance dashboard.
  *
  * Source: GET /helpdesk/dashboard-overview (helpdesk_native/dashboard.py :: analytics) called
- * with NO window, so the KPIs cover every ticket and `trend` is the trailing 30 days. Only
+ * with the Help Desk dashboard's default 30-day window (page passes periodRange(30)), so every
+ * figure matches that screen. Only
  * fields that endpoint returns are shown — open (by_status_category.Open) of total, SLA
  * fulfilled %, avg first response, avg resolution, CSAT, and created-vs-resolved from `trend`.
  * Nothing here is estimated or back-filled.
@@ -49,7 +50,7 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
   const res = q.data;
   const busy = !!q.isFetching && !q.isLoading;
   const frame = (body: ReactNode, link = true) => (
-    <Card title="Help Desk" sub="Service-desk health · all tickets, 30-day flow"
+    <Card title="Help Desk" sub="Service-desk health · tickets created in the last 30 days"
       href={link ? HD_HREF : undefined} cta="Open Help Desk" busy={busy} className={className}>
       {body}
     </Card>
@@ -70,7 +71,7 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
   const k = hdKpis(res.overview);
   if (!k.total) {
     return frame(
-      <Empty icon={<LifeBuoy size={16} />} title="No tickets yet" body="Service-desk KPIs appear here once the first ticket is raised."
+      <Empty icon={<LifeBuoy size={16} />} title="No tickets in the last 30 days" body="Service-desk KPIs appear here once a ticket is raised in this window."
         href="/helpdesk" cta="Open Help Desk" />,
     );
   }
@@ -88,7 +89,7 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
   return frame(
     <div className="flex flex-1 flex-col">
       <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-        <Figure label="Open tickets" value={nfmt(k.open)} sub={`of ${nfmt(k.total)} total`} />
+        <Figure label="Open tickets" value={nfmt(k.open)} sub={`of ${nfmt(k.total)} created`} />
         <Figure label="SLA fulfilled" value={k.slaPct == null ? '—' : `${Math.round(k.slaPct)}%`}
           sub={tone ? <span className="inline-flex items-center gap-1.5"><Pill tone={tone} /></span> : 'no SLA-tracked tickets'} />
         <Figure label="Avg first response" value={fmtHours(k.firstResponseHours)} sub="time to first reply" />
@@ -124,7 +125,7 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
       </div>
 
       <p className="m-0 mt-auto pt-3 text-[10.5px] leading-[1.45] text-[#94A3B8]">
-        SLA fulfilled = tickets whose SLA was met ÷ all SLA-tracked tickets (open tickets count until they are fulfilled). SLA, response and resolution figures cover all tickets
+        SLA fulfilled = met ÷ (met + breached), over tickets created in the last 30 days — the same rule and window as the Help Desk dashboard
         {k.csat != null ? <> · CSAT <b className="font-semibold text-[#64748B]">{k.csat.toFixed(1)}/5</b> from {plural(k.csatCount, 'rating')}</> : ''}.
       </p>
     </div>,

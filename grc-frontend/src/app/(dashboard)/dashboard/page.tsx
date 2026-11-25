@@ -29,6 +29,9 @@ import {
   type AssetsDash, type CisOverview, type Ctem, type Devices, type Easm, type ExecSummary, type Inventory, type Qs, type RiskDash,
 } from './_components/lenses';
 import { dnsName, externalUnitKey } from '@/lib/domains';
+import { EXTRAS_KEYS, useHelpDeskKpis } from '@/lib/dashboardExtrasApi';
+import { HelpDeskKpisLens } from './_components/HelpDeskKpisLens';
+import { periodRange } from '@/lib/helpdeskPeriod';
 
 type Trends = {
   buckets?: (string | { date: string })[];
@@ -111,7 +114,10 @@ export default function PerformancePage() {
   const devices = useQuery<Devices>({ queryKey: KEYS.devices, queryFn: async () => (await discoveryApi.discoveredDevices()).data, retry: 1, ...shared });
   const ctem = useQuery<Ctem>({ queryKey: KEYS.ctem, queryFn: get('/erm/ctem/scopes/portfolio'), retry: 1, ...shared });
   const licenses = useQuery<LicenseSummary>({ queryKey: KEYS.licenses, queryFn: get('/licenses/summary'), retry: 1, ...shared });
-  const mine = [summary, trends, history, risk, inv, assets, cis, easm, devices, ctem, licenses];
+  // Same 30-day window as the Help Desk dashboard's default, so both show identical numbers.
+  // Recomputed each render (cheap) so the window rolls over at midnight; the date-based key dedupes.
+  const helpdesk = useHelpDeskKpis(shared, periodRange(30));
+  const mine = [summary, trends, history, risk, inv, assets, cis, easm, devices, ctem, licenses, helpdesk];
   const fetching = mine.some((q) => q.isFetching);
   // Sources that failed on their last attempt (inventory's fetcher returns null instead of throwing).
   const failed = mine.filter((q) => q.isError).length + (inv.isSuccess && inv.data === null ? 1 : 0);
@@ -147,7 +153,7 @@ export default function PerformancePage() {
   useEffect(() => { if (!fetching && latest) setUpdated(latest); }, [fetching, latest]);
   // One click refetches every source on the page — active or not, loaded or errored — and
   // marks the shared keys stale for the module pages too.
-  const refresh = () => { ALL_KEYS.forEach((queryKey) => qc.invalidateQueries({ queryKey, refetchType: 'all' })); };
+  const refresh = () => { [...ALL_KEYS, [...EXTRAS_KEYS.helpdesk]].forEach((queryKey) => qc.invalidateQueries({ queryKey, refetchType: 'all' })); };
 
   return (
     <div data-exec-dash className="mx-auto flex w-full max-w-[1950px] flex-col gap-3 pb-5 text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 /* one knob: page at 80% so a window shows more; max-w = 1560/0.8 */ }}>
@@ -222,8 +228,8 @@ export default function PerformancePage() {
       {/* ── Module lenses ──
          Every 12-col row sums to 12 (no empty cell): row 1 = the four vuln tiles (their own
          full-width sub-grid); row 2 = Most-exposed (8) + Attack-surface (4); row 3 = the three
-         mid cards (4·3); row 4 = CIS (6) + CTEM (6); row 5 = Software licenses (12, its
-         own four-part band). Rows STRETCH (equal heights, common
+         mid cards (4·3); row 4 = CIS (6) + CTEM (6); row 5 = Help Desk (12; hidden for viewers
+         without Help Desk access); row 6 = Software licenses (12, its own four-part band). Rows STRETCH (equal heights, common
          baseline, no hole beside a short card) and each Card body is a flex column its content
          fills — lists spread, tables grow, empty / loading / error states centre in the full
          height — so there is no white card bottom either, in any state. */}
@@ -236,6 +242,7 @@ export default function PerformancePage() {
         <PenTest q={summary} />
         <CisCompliance q={cis} />
         <CtemProgramme q={ctem} />
+        <HelpDeskKpisLens q={helpdesk} hideIfNoAccess className="md:col-span-2 xl:col-span-12" />
         <LicenseCompliance q={licenses} />
       </div>
     </div>
