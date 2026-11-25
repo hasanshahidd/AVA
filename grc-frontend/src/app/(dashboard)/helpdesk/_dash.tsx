@@ -211,12 +211,7 @@ export const PERIODS: { days: Period; label: string; stat: string }[] = [
   { days: 90, label: "90 days", stat: "last 3 months" },
 ];
 /** from/to the window endpoints the backend expects (UTC calendar days). */
-export function periodRange(days: Period): { from_date: string; to_date: string } {
-  const to = new Date();
-  const from = new Date(to.getTime() - (days - 1) * 86400 * 1000);
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  return { from_date: iso(from), to_date: iso(to) };
-}
+export { periodRange } from "@/lib/helpdeskPeriod";
 export function PeriodSelect({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {
   return (
     <div role="radiogroup" aria-label="Time range" className="inline-flex rounded-[9px] border border-[#E2E5EC] bg-white p-0.5">

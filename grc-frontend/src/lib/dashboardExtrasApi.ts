@@ -60,9 +60,11 @@ export const EXTRAS_REFRESH_KEYS: string[][] = [
 const httpStatus = (e: unknown): number | undefined => (e as { response?: { status?: number } } | null)?.response?.status;
 
 /** Resolves (never rejects) for 403 / 404; rejects on anything that is a real failure. */
-export async function fetchHelpDeskOverview(): Promise<HdResult> {
+export type HdWindow = { from_date: string; to_date: string };
+
+export async function fetchHelpDeskOverview(window?: HdWindow): Promise<HdResult> {
   try {
-    const { data } = await apiClient.get<HdOverview>('/helpdesk/dashboard-overview');
+    const { data } = await apiClient.get<HdOverview>('/helpdesk/dashboard-overview', { params: window });
     if (!data || typeof data !== 'object' || typeof (data as HdOverview).total !== 'number') {
       throw new Error('Unexpected Help Desk overview payload');
     }
@@ -88,9 +90,15 @@ const fetchVulnHeatmap = async (): Promise<VulnHeatmap> =>
 
 /* ---------- hooks ---------- */
 
-/** Help Desk KPIs lens source. Data is { access, overview } — see fetchHelpDeskOverview. */
-export function useHelpDeskKpis(shared: SharedQueryOptions = {}) {
-  return useQuery<HdResult>({ queryKey: EXTRAS_KEYS.helpdesk, queryFn: fetchHelpDeskOverview, retry: 1, ...shared });
+/** Help Desk KPIs lens source. Data is { access, overview } — see fetchHelpDeskOverview.
+ *  Pass the Help Desk dashboard's own window so both screens show the same numbers. */
+export function useHelpDeskKpis(shared: SharedQueryOptions = {}, window?: HdWindow) {
+  return useQuery<HdResult>({
+    queryKey: [...EXTRAS_KEYS.helpdesk, window?.from_date ?? 'all', window?.to_date ?? 'all'],
+    queryFn: () => fetchHelpDeskOverview(window),
+    retry: 1,
+    ...shared,
+  });
 }
 
 /**
