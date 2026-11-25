@@ -11,12 +11,17 @@ Rules agreed with the Help Desk module (it owns grc_hd_contact / grc_hd_agent):
   returned. ldaps:// or StartTLS unless the admin explicitly allows plain ldap://.
 - Paged search (AD truncates at 1000 otherwise). One audit row per run with counts only.
 - Dry run computes the same counts and rolls everything back.
+- Safety: an empty read changes nothing; a run that would flag/deactivate more than
+  20% of tracked people needs an explicit force=True; a blank agent group never
+  touches agents (switching synced agents off is not a side effect of clearing it).
 
 shortcut: group membership is the direct memberOf only (nested AD groups are not
 expanded); upgrade to LDAP_MATCHING_RULE_IN_CHAIN if a bank uses nested agent groups.
 """
 from __future__ import annotations
 
+import logging
+import re
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -31,6 +36,9 @@ from .models import ItsmDirectoryPerson, ItsmDirectorySync
 ATTRS = ["mail", "userPrincipalName", "givenName", "sn", "displayName", "cn", "telephoneNumber",
          "mobile", "company", "memberOf"]
 PAGE_SIZE = 500
+MAX_CHANGE_SHARE = 0.20   # above this share of tracked people, a run needs force=True
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -88,6 +96,17 @@ def _first(attrs: dict, k: str) -> Optional[str]:
     return str(v).strip() if v else None
 
 
+def norm_dn(dn: Optional[str]) -> str:
+    """Comparable DN: lower-case, no spaces around separators ("CN=A, OU=B" == "cn=a,ou=b")."""
+    if not dn:
+        return ""
+    try:
+        from ldap3.utils.dn import parse_dn
+        return ",".join(f"{a.strip().lower()}={v.strip().lower()}" for a, v, _sep in parse_dn(str(dn)))
+    except Exception:  # noqa: BLE001
+        return re.sub(r"\s*([,=])\s*", r"\1", str(dn).strip().lower())
+
+
 def fetch_people(server_url: str, base_dn: str, bind_dn: str, password: str, user_filter: str,
                  allow_insecure: bool) -> List[dict]:
     """Bind (TLS unless explicitly allowed) and page through the directory."""
@@ -115,12 +134,14 @@ def fetch_people(server_url: str, base_dn: str, bind_dn: str, password: str, use
                 continue
             a = e.get("attributes", {}) or {}
             groups = a.get("memberOf") or []
+            mail = _first(a, "mail")
             people.append({
-                "dn": e.get("dn"), "email": (_first(a, "mail") or _first(a, "userPrincipalName") or "").lower(),
+                "dn": e.get("dn"), "email": (mail or _first(a, "userPrincipalName") or "").lower(),
+                "upn_only": not mail,
                 "first_name": _first(a, "givenName"), "last_name": _first(a, "sn"),
                 "display_name": _first(a, "displayName") or _first(a, "cn"),
                 "phone": _first(a, "telephoneNumber"), "mobile": _first(a, "mobile"), "company": _first(a, "company"),
-                "groups": [str(g).lower() for g in (groups if isinstance(groups, (list, tuple)) else [groups])],
+                "groups": [str(g) for g in (groups if isinstance(groups, (list, tuple)) else [groups])],
             })
     finally:
         try:
@@ -139,62 +160,88 @@ def _fill(obj, field: str, value: Optional[str]) -> bool:
     return False
 
 
+def _maps(db: Session, tid: int):
+    """Everything the loop needs, in four queries (no per-person queries)."""
+    contacts: Dict[str, HDContact] = {}
+    for c in (db.query(HDContact).filter(HDContact.tenant_id == tid, HDContact.email_id.isnot(None))
+              .order_by(HDContact.id)):
+        contacts.setdefault(c.email_id.strip().lower(), c)
+    persons = {p.email: p for p in db.query(ItsmDirectoryPerson).filter(ItsmDirectoryPerson.tenant_id == tid)}
+    agents = {a.user.strip().lower(): a for a in db.query(HDAgent).filter(HDAgent.tenant_id == tid)}
+    users = {e.strip().lower() for (e,) in db.query(GRCUser.email).filter(GRCUser.is_active.is_(True)) if e}
+    return contacts, persons, agents, users
+
+
 def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optional[str],
-          dry_run: bool = False) -> dict:
-    counts = {"seen": 0, "skipped_no_email": 0, "contacts_created": 0, "contacts_updated": 0,
-              "agents_activated": 0, "agents_deactivated": 0, "needs_account": 0, "left_directory": 0}
+          dry_run: bool = False, force: bool = False) -> dict:
+    people = list(people)
+    counts = {"seen": len(people), "skipped_no_email": 0, "skipped_upn_only": 0, "contacts_created": 0,
+              "contacts_updated": 0, "agents_activated": 0, "agents_deactivated": 0, "needs_account": 0,
+              "left_directory": 0, "group_members": 0}
+    warnings: List[str] = []
     needs: List[str] = []
-    group = (agent_group_dn or "").strip().lower() or None
+    group = norm_dn(agent_group_dn) or None
     now = _now()
-    seen_emails = set()
+
+    if not people:
+        db.rollback()
+        return {**counts, "needs_account_emails": [], "dry_run": dry_run, "agents_enabled": bool(group),
+                "blocked": True, "warnings": ["The directory returned nobody, so nothing was changed. "
+                                              "Check the base DN, the user filter and the bind account's rights."]}
+
+    contacts, persons, agents, users = _maps(db, tid)
+    tracked_before = sum(1 for p in persons.values() if p.in_directory)
+    seen = set()
 
     for p in people:
-        counts["seen"] += 1
         email = (p.get("email") or "").strip().lower()
         if "@" not in email:
             counts["skipped_no_email"] += 1
             continue
-        if email in seen_emails:
+        if email in seen:
             continue
-        seen_emails.add(email)
-
-        contact = (db.query(HDContact)
-                   .filter(HDContact.tenant_id == tid, func.lower(HDContact.email_id) == email)
-                   .order_by(HDContact.id).first())
+        seen.add(email)
         first, last = p.get("first_name"), p.get("last_name")
         if not first and not last and p.get("display_name"):
             first, _, last = p["display_name"].partition(" ")
-        if contact is None:
+
+        contact = contacts.get(email)
+        if p.get("upn_only") and contact is None:
+            counts["skipped_upn_only"] += 1      # a login name, maybe not a mailbox: no new contact
+        elif contact is None:
             contact = HDContact(tenant_id=tid, email_id=email, first_name=first, last_name=last or None,
                                 phone=p.get("phone"), mobile_no=p.get("mobile"), company_name=p.get("company"))
             db.add(contact)
-            db.flush()
+            contacts[email] = contact
             counts["contacts_created"] += 1
-        else:
-            changed = [_fill(contact, "first_name", first), _fill(contact, "last_name", last),
-                       _fill(contact, "phone", p.get("phone")), _fill(contact, "mobile_no", p.get("mobile")),
-                       _fill(contact, "company_name", p.get("company"))]
-            if any(changed):
-                counts["contacts_updated"] += 1
+        elif any([_fill(contact, "first_name", first), _fill(contact, "last_name", last),
+                  _fill(contact, "phone", p.get("phone")), _fill(contact, "mobile_no", p.get("mobile")),
+                  _fill(contact, "company_name", p.get("company"))]):
+            counts["contacts_updated"] += 1
 
-        person = (db.query(ItsmDirectoryPerson)
-                  .filter(ItsmDirectoryPerson.tenant_id == tid, ItsmDirectoryPerson.email == email).first())
+        person = persons.get(email)
         if person is None:
             person = ItsmDirectoryPerson(tenant_id=tid, email=email)
             db.add(person)
-        person.dn, person.contact_id, person.in_directory, person.last_seen = p.get("dn"), contact.id, True, now
+            persons[email] = person
+        person.dn, person.in_directory, person.last_seen = p.get("dn"), True, now
+        if contact is not None:
+            db.flush()
+            person.contact_id = contact.id
 
-        in_group = bool(group) and group in (p.get("groups") or [])
-        agent = db.query(HDAgent).filter(HDAgent.tenant_id == tid, func.lower(HDAgent.user) == email).first()
-        if in_group:
-            has_account = db.query(GRCUser.id).filter(func.lower(GRCUser.email) == email,
-                                                      GRCUser.is_active.is_(True)).first()
-            if not has_account:
+        if not group:
+            continue                              # contacts only: agents are never touched
+        agent = agents.get(email)
+        if group in {norm_dn(g) for g in (p.get("groups") or [])}:
+            counts["group_members"] += 1
+            if email not in users:
                 counts["needs_account"] += 1
                 needs.append(email)
             elif agent is None:
                 name = p.get("display_name") or " ".join(x for x in (first, last) if x) or email
-                db.add(HDAgent(tenant_id=tid, user=email, agent_name=name[:255], is_active=True))
+                agent = HDAgent(tenant_id=tid, user=email, agent_name=name[:255], is_active=True)
+                db.add(agent)
+                agents[email] = agent
                 person.agent_managed = True
                 counts["agents_activated"] += 1
             elif not agent.is_active and person.agent_managed:
@@ -204,30 +251,35 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
             agent.is_active = False
             counts["agents_deactivated"] += 1
 
-    # People this sync tracked who are no longer in the directory: flag, and switch off
-    # only the agent rows this sync turned on. Nothing is deleted.
-    for person in db.query(ItsmDirectoryPerson).filter(ItsmDirectoryPerson.tenant_id == tid,
-                                                       ItsmDirectoryPerson.in_directory.is_(True)):
-        if person.email in seen_emails:
+    for email, person in persons.items():
+        if not person.in_directory or email in seen:
             continue
         person.in_directory = False
         counts["left_directory"] += 1
-        if person.agent_managed:
-            agent = db.query(HDAgent).filter(HDAgent.tenant_id == tid,
-                                             func.lower(HDAgent.user) == person.email).first()
-            if agent and agent.is_active:
-                agent.is_active = False
-                counts["agents_deactivated"] += 1
+        agent = agents.get(email)
+        if group and person.agent_managed and agent is not None and agent.is_active:
+            agent.is_active = False
+            counts["agents_deactivated"] += 1
 
-    result = {**counts, "needs_account_emails": needs[:50], "dry_run": dry_run, "agents_enabled": bool(group)}
-    if dry_run:
+    if group and counts["group_members"] == 0:
+        warnings.append("Nobody in the directory is a member of the agent group. Check the group DN.")
+    risky = counts["left_directory"] + counts["agents_deactivated"]
+    blocked = bool(tracked_before) and risky > max(2, MAX_CHANGE_SHARE * tracked_before) and not force
+    if blocked:
+        warnings.append(f"This run would mark {counts['left_directory']} people as gone and switch off "
+                        f"{counts['agents_deactivated']} agents (over {int(MAX_CHANGE_SHARE * 100)}% of "
+                        f"{tracked_before} tracked people). Nothing was changed; confirm to run it anyway.")
+
+    result = {**counts, "needs_account_emails": needs[:50], "dry_run": dry_run, "agents_enabled": bool(group),
+              "blocked": blocked, "warnings": warnings}
+    if dry_run or blocked:
         db.rollback()
     else:
         db.commit()
     return result
 
 
-def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str]) -> dict:
+def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str], force: bool = False) -> dict:
     if not password:
         raise ValueError("The LDAP bind password is required for each run (it is never stored).")
     ldap = _ldap_config(db)
@@ -242,8 +294,8 @@ def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str
         raise
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"Could not read the directory: {exc}")
-    result = apply(db, tid, people, s.agent_group_dn, dry_run=dry_run)
-    if not dry_run:
+    result = apply(db, tid, people, s.agent_group_dn, dry_run=dry_run, force=force)
+    if not dry_run and not result["blocked"]:
         s = get_settings(db, tid)
         s.last_run_at = _now()
         s.last_result = {k: v for k, v in result.items() if k != "needs_account_emails"}
@@ -253,5 +305,5 @@ def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str
             hd_audit(db, tenant_id=tid, actor_email=actor, action="directory.sync", entity="directory",
                      entity_id=None, after=s.last_result)
         except Exception:  # noqa: BLE001
-            pass
+            logger.warning("directory sync: audit row failed for tenant %s", tid, exc_info=True)
     return result

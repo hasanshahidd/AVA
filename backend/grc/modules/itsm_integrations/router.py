@@ -173,6 +173,7 @@ class DirRunBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
     password: Optional[str] = None       # LDAP bind password: used once, never stored; redacted in audit
     dry_run: bool = True
+    force: bool = False                  # confirm a run that would flag/deactivate over 20% of people
 
 
 @router.get("/directory", dependencies=[Depends(_can_manage)])
@@ -190,4 +191,4 @@ def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db)
 @router.post("/directory/sync", dependencies=[Depends(_can_manage)])
 def run_directory_sync(body: DirRunBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
-    return _call(lambda: directory_sync.run(db, tid, body.password or "", body.dry_run, _actor(current_user)))
+    return _call(lambda: directory_sync.run(db, tid, body.password or "", body.dry_run, _actor(current_user), force=body.force))
