@@ -19,6 +19,7 @@ import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
 import { ChangePlan, ChangeReview } from "../../changes/_detail";
 import { ResolveDialog } from "./_resolve";
 import { ProblemCard } from "./_problem";
+import { MajorIncident } from "./_major";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -311,6 +312,7 @@ export default function TicketDetail() {
           <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
             {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
             <TicketLifecycle t={t} />
+            <MajorIncident t={t} major={data?.major} name={t.name || name} onChanged={reload} />
 
             {/* Description — the ticket body, always at the top of the thread. */}
             {t.description && (
