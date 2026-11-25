@@ -57,6 +57,12 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
     }
   };
   const runNow = async (w: Workflow) => {
+    // Event/webhook steps read {{payload.*}}; running with {} just fails them. Send the user to the
+    // builder's Test run box (pre-filled with the trigger's fields) to supply real data first.
+    if (w.trigger_type === 'event' || w.trigger_type === 'webhook') {
+      router.push(`/workflows/${w.id}?test=1`);
+      return;
+    }
     setBusy(w.id);
     try {
       const r = await workflowsApi.run(w.id, {});

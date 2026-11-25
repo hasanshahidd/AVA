@@ -3,7 +3,7 @@
 // Workflow builder: canvas (React Flow) + inspector. The graph is saved as
 // {nodes, edges}; an edge's label is the output it leaves from (true/false,
 // approved/rejected, each/done, error, a switch case, or '' for the normal path).
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -244,6 +244,8 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   const [errors, setErrors] = useState<string[]>([]);
   const [runId, setRunId] = useState<number | null>(null);
   const [sample, setSample] = useState('');
+  const sampleRef = useRef<HTMLTextAreaElement>(null);
+  const [askData, setAskData] = useState(false); // came from the list's Run button (?test=1)
   const [secret, setSecret] = useState<string | null>(null);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
@@ -398,6 +400,17 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   useEffect(() => {
     if (!sample && triggerDef) setSample(JSON.stringify(Object.fromEntries(triggerDef.fields.map((f) => [f, null])), null, 2));
   }, [triggerDef, sample]);
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('test') !== '1') return;
+    setAskData(true);
+    // wait for the canvas to lay out, otherwise the box moves after we scroll to it
+    const t = setTimeout(() => {
+      sampleRef.current?.focus({ preventScroll: true });
+      sampleRef.current?.scrollIntoView({ block: 'center' });
+    }, 600);
+    return () => clearTimeout(t);
+  }, []);
 
   const setMetaD = (patch: Partial<WfMeta>) => { setMeta((m) => ({ ...m, ...patch })); setDirty(true); };
 
@@ -634,7 +647,14 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
         <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
           <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[var(--color-text)]"><GitFork size={15} /> Test run</div>
           <p className="mb-2 text-xs text-[var(--color-muted)]">Runs the steps now with this sample trigger data (real actions are performed).</p>
-          <textarea className={`${inputCls} min-h-[140px] font-mono text-xs`} value={sample} onChange={(e) => setSample(e.target.value)} />
+          {askData && (
+            <p className="mb-2 rounded-lg border px-2 py-1.5 text-xs" style={{ borderColor: 'var(--color-warning)', color: 'var(--color-text)' }}>
+              This workflow is started by an event, so its steps need trigger data. Fill in real values below
+              (for example an existing <code>ticket_id</code>), then click <b>Run now</b>.
+            </p>
+          )}
+          <textarea ref={sampleRef} className={`${inputCls} min-h-[140px] font-mono text-xs`} value={sample}
+            onChange={(e) => { setSample(e.target.value); setAskData(false); }} />
           <button className={`${btnPrimary} mt-2`} style={{ background: ACCENT }} onClick={testRun} disabled={busy !== null || readOnly}>
             {busy === 'run' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} Run now
           </button>
