@@ -337,6 +337,8 @@ def test_sla_policy_delete_refused_while_open_tickets_use_it(db):
 def test_major_incident_action_skips_cleanly_without_the_module(db, monkeypatch):
     import sys
     monkeypatch.setitem(sys.modules, "grc.modules.helpdesk_native.major_incident", None)  # ImportError
+    import grc.modules.helpdesk_native as hdn
+    monkeypatch.setattr(hdn, "major_incident", None, raising=False)  # already imported after merge
     db.add(HDEscalationRule(tenant_id=1, name="MI", condition_type="breached", condition_value=0,
                             open_major_incident=True))
     tk = _ticket(db, agreement_status="Failed")
@@ -348,8 +350,11 @@ def test_major_incident_action_skips_cleanly_without_the_module(db, monkeypatch)
 def test_major_incident_action_calls_declare(db, monkeypatch):
     import sys
     calls = []
-    fake = SimpleNamespace(declare=lambda _db, tid, t, actor: calls.append((tid, t.id, actor)))
+    # real signature: declare(db, tid, name: str, actor, ...) — the ticket NAME, not the object
+    fake = SimpleNamespace(declare=lambda _db, tid, name, actor: calls.append((tid, int(name), actor)))
     monkeypatch.setitem(sys.modules, "grc.modules.helpdesk_native.major_incident", fake)
+    import grc.modules.helpdesk_native as hdn
+    monkeypatch.setattr(hdn, "major_incident", fake, raising=False)
     db.add(HDEscalationRule(tenant_id=1, name="MI", condition_type="breached", condition_value=0,
                             open_major_incident=True))
     tk = _ticket(db, agreement_status="Failed")

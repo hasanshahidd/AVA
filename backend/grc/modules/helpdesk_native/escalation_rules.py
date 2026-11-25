@@ -126,8 +126,15 @@ def _apply_actions(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -
         except (ImportError, AttributeError):
             done.append(MI_SKIPPED)
         else:
-            declare(db, tid, t, actor="escalation-rule")
-            done.append("major incident opened")
+            if (t.process or "incident") != "incident" or t.is_major or t.major_parent_id:
+                done.append("major incident skipped: not a standalone incident")
+            else:
+                from fastapi import HTTPException
+                try:  # declare() takes the ticket NAME and commits; it raises HTTPException on refusal
+                    declare(db, tid, str(t.id), actor="escalation-rule")
+                    done.append("major incident opened")
+                except HTTPException as exc:
+                    done.append(f"major incident skipped: {exc.detail}")
     return done
 
 
