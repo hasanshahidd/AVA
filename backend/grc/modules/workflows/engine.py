@@ -352,7 +352,7 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
         db.flush()
         for uid in approvers:
             db.add(WfNotification(tenant_id=run.tenant_id, user_id=uid, title=f"Approval needed: {title}",
-                                  message=message, level="warning", link=f"/workflows/approvals", run_id=run.id))
+                                  message=message, level="warning", link="/workflows?tab=approvals", run_id=run.id))
         run.resume_at = due
         return "waiting", None, {"approval_id": appr.id, "approvers": approvers}, None
 
