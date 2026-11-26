@@ -736,12 +736,15 @@ def get_tenant_engine(slug: str) -> Engine:
             # by tenant count against Postgres' ``max_connections`` (100
             # by default) — bump pg's setting if you onboard >5 tenants
             # scanning concurrently.
+            # Scan jobs run as threads in the API process and share this pool with up to 40 concurrent
+            # requests, so 40 was exhausted by ~10 users + scans. The on-prem compose raises the API's
+            # overflow (and Postgres max_connections) via these env vars; unset = the old 20 + 20.
             engine = create_engine(
                 url,
                 pool_pre_ping=True,
                 future=True,
-                pool_size=20,
-                max_overflow=20,
+                pool_size=int(os.environ.get("CAIVA_DB_POOL_SIZE", "20")),
+                max_overflow=int(os.environ.get("CAIVA_DB_MAX_OVERFLOW", "20")),
                 pool_timeout=30,       # queue a load peak instead of failing it (the leak this once hid is fixed)
                 pool_recycle=3600,     # recycle every hour to avoid stale-connection edge cases
             )
