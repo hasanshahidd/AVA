@@ -119,6 +119,9 @@ _COLUMN_ADDS = [
     # On-prem AD/LDAP connector (bind password supplied per-sync, never stored)
     ("grc_identity_provider_configs", "ldap_server", "VARCHAR(255)"),
     ("grc_identity_provider_configs", "ldap_base_dn", "VARCHAR(500)"),
+    ("grc_identity_provider_configs", "ldap_bind_dn", "VARCHAR(500)"),  # rfp-c (was never healed)
+    ("grc_identity_provider_configs", "ldap_user_filter", "VARCHAR(500)"),  # rfp-c (was never healed)
+    ("grc_identity_provider_configs", "ldap_login_enabled", "BOOLEAN"),  # rfp-c
     # Tier-2 IGA governance connector (client secret supplied per-sync)
     ("grc_identity_provider_configs", "iga_base_url", "VARCHAR(255)"),
     ("grc_identity_provider_configs", "iga_vendor", "VARCHAR(32)"),

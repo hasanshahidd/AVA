@@ -950,7 +950,8 @@ function LdapModal({ onClose }: { onClose: () => void }) {
   const { data } = useQuery({ queryKey: ['ldap', 'config'], queryFn: async () => (await ssoApi.getLdap()).data });
   const [cfg, setCfg] = useState<Partial<LdapConfig>>({ ldap_user_filter: '(&(objectClass=user)(objectCategory=person))' });
   const [pw, setPw] = useState('');
-  const [busy, setBusy] = useState<null | 'save' | 'test' | 'sync'>(null);
+  const [probe, setProbe] = useState({ username: '', password: '' });
+  const [busy, setBusy] = useState<null | 'save' | 'test' | 'sync' | 'signin'>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => { if (data?.configured) setCfg(data); }, [data]);
@@ -967,6 +968,7 @@ function LdapModal({ onClose }: { onClose: () => void }) {
         ldap_base_dn: cfg.ldap_base_dn || '',
         ldap_bind_dn: cfg.ldap_bind_dn || '',
         ldap_user_filter: cfg.ldap_user_filter || '',
+        ldap_login_enabled: !!cfg.ldap_login_enabled,
         is_enabled: true,
       });
       setCfg(r.data); refresh();
@@ -986,6 +988,17 @@ function LdapModal({ onClose }: { onClose: () => void }) {
       const r = await ssoApi.syncLdap(pw);
       setMsg({ ok: true, text: `Imported ${r.data.total_imported} user(s) — ${r.data.created} new, ${r.data.updated} updated, ${r.data.skipped} skipped.` });
     } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(null); }
+  };
+
+  const testSignin = async () => {
+    if (!probe.username || !probe.password) { setMsg({ ok: false, text: 'Enter a directory username and password to test sign-in.' }); return; }
+    setBusy('signin'); setMsg(null);
+    try {
+      const r = await ssoApi.testLdapSignin(probe.username, probe.password);
+      setMsg({ ok: r.data.ok, text: r.data.ok
+        ? `Sign-in would succeed.${r.data.login_enabled ? '' : ' (Directory sign-in is currently OFF — tick the box and Save to allow it.)'}`
+        : `Sign-in would fail: ${r.data.reason}` });
+    } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(null); setProbe((p) => ({ ...p, password: '' })); }
   };
 
   const field = (label: string, key: keyof LdapConfig, placeholder: string, required = false) => (
@@ -1014,6 +1027,29 @@ function LdapModal({ onClose }: { onClose: () => void }) {
             Bind password <span className="ml-1 text-[10px] font-normal text-slate-400">(used for Test / Sync, never stored)</span>
           </label>
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="••••••••" className={INPUT_CLS} />
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3 space-y-3">
+          <label className="flex items-start gap-2 text-sm text-slate-800">
+            <input type="checkbox" className="mt-0.5" checked={!!cfg.ldap_login_enabled}
+              onChange={(e) => setCfg((p) => ({ ...p, ldap_login_enabled: e.target.checked }))} />
+            <span>
+              Allow sign-in with directory (LDAP/AD) password
+              <span className="block text-xs text-slate-500">
+                Imported directory users sign in with their AD password (checked over TLS, never stored; AD&apos;s password policy applies).
+                Local accounts, including admins, always keep their local password. Click Save to apply.
+              </span>
+            </span>
+          </label>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+            <input value={probe.username} onChange={(e) => setProbe((p) => ({ ...p, username: e.target.value }))}
+              placeholder="Directory username or email" aria-label="Test sign-in username" className={INPUT_CLS} />
+            <input type="password" value={probe.password} onChange={(e) => setProbe((p) => ({ ...p, password: e.target.value }))}
+              placeholder="Their password" aria-label="Test sign-in password" autoComplete="off" className={INPUT_CLS} />
+            <button type="button" onClick={testSignin} disabled={busyAny}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+              {busy === 'signin' ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookOpenCheck className="h-4 w-4" />} Test sign-in
+            </button>
+          </div>
         </div>
         {msg && (
           <div className={`flex items-start gap-1.5 text-xs ${msg.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
