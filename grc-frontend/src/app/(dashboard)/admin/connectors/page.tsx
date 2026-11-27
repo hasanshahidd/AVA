@@ -60,10 +60,18 @@ function ProviderLogo({ provider }: { provider: ConnectorProviderMeta }) {
   );
 }
 
+// Generic mark for CNAPP vendors without a bundled logo (lucide's size prop is wider than IconProps).
+const CloudGlyph = ({ size, className }: { size?: number; className?: string }) => <Cloud size={size} className={className} />;
+
 const CLOUD_PROVIDERS = [
   { provider: 'aws_inspector', label: 'AWS Inspector v2', icon: AwsIcon, description: 'Cross-account assume-role — we never store an AWS access key.' },
   { provider: 'azure_defender', label: 'Microsoft Defender for Cloud', icon: AzureIcon, description: 'Service principal scoped to Security Reader; secret encrypted at rest.' },
   { provider: 'gcp_scc', label: 'Google Cloud SCC', icon: GcpIcon, description: 'Service-account JSON key, scoped to org-level read-only roles.' },
+  { provider: 'aws_security_hub', label: 'AWS Security Hub', icon: AwsIcon, description: 'Aggregated ASFF findings. Same assume-role model as Inspector, no AWS key stored.' },
+  { provider: 'wiz', label: 'Wiz', icon: CloudGlyph, description: 'Open vulnerability findings per cloud resource, via a read-only Wiz service account.' },
+  { provider: 'prisma_cloud', label: 'Prisma Cloud', icon: CloudGlyph, description: 'Open CSPM policy alerts via a read-only Prisma Cloud access key.' },
+  { provider: 'lacework', label: 'Lacework FortiCNAPP', icon: CloudGlyph, description: 'Active host CVEs per machine via a Lacework API key.' },
+  { provider: 'oci_cloud_guard', label: 'Oracle Cloud Guard', icon: CloudGlyph, description: 'Active Cloud Guard problems across the tenancy via a read-only OCI signing key.' },
 ] as const;
 
 export default function ConnectorsAdminPage() {
@@ -173,7 +181,7 @@ export default function ConnectorsAdminPage() {
           <div className="flex items-center gap-2">
             <Cloud className="h-4 w-4 text-slate-500" />
             <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Cloud</h3>
-            <span className="text-xs text-slate-400">— Pull vulnerability findings from your cloud security posture (AWS / Azure / GCP).</span>
+            <span className="text-xs text-slate-400">— Pull vulnerability and posture findings from your cloud platforms and CNAPP tools.</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
             {CLOUD_PROVIDERS.map((p) => (
@@ -313,7 +321,7 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
 
   const statusOf = (c: CloudConnector): string =>
     !c.is_active ? 'disconnected'
-      : c.last_health_status === 'healthy' ? 'connected'
+      : c.last_health_status === 'ok' || c.last_health_status === 'healthy' ? 'connected'
       : c.last_health_status ? 'error'
       : 'pending';
 
