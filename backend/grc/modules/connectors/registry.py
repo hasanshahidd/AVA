@@ -147,6 +147,13 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.smtp_email",
         # Transcription — meeting transcripts
         "grc.modules.connectors.providers.fireflies",
+        "grc.modules.connectors.providers.zoom_transcripts",
+        "grc.modules.connectors.providers.msteams_transcripts",
+        "grc.modules.connectors.providers.webex_transcripts",
+        "grc.modules.connectors.providers.google_meet",
+        "grc.modules.connectors.providers.revai",
+        "grc.modules.connectors.providers.assemblyai",
+        "grc.modules.connectors.providers.speechmatics",
         # EASM passive sources — pull-only; read by the asset_discovery collector.
         "grc.modules.connectors.providers.shodan",
         "grc.modules.connectors.providers.censys",
