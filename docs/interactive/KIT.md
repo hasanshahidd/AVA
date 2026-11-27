@@ -256,8 +256,8 @@ the global search palette should listen for it and call `event.preventDefault()`
 | `f.<facet>`, `f.q`, `f.match` | register filters ("Open in register") | `/vulnerabilities?pane=reg&f.severity=critical&f.age=8..30` |
 | `r.<key>` | a register's own local controls | `r.sev=high&r.sort=cvss&r.dir=asc` |
 
-Target string = `<entity>:<key>=<value>;<key>=<value>` with **keys sorted**, values percent-escaped except
-`,` `!` `.`. The same string is the `data-drill` attribute.
+Target string = `<entity>:<key>=<value>;<key>=<value>` with **keys sorted**; inside a target only
+`%` `~` `;` `|` `=` are escaped. The same string is the `data-drill` attribute.
 
 | Attribute | On | Value |
 |---|---|---|
@@ -319,6 +319,10 @@ group key; never build SQL from input; keep tenant scoping and the neighbouring 
 2. **Count basis.** Read how the tile's number is computed *before* wiring its drill. Findings on the dashboard
    are distinct by `dedup_key` and include every template; the plain list is raw rows and the standard register
    hides non-general templates — locally that is 1,124 vs 1,296 vs 206. Always drill with `distinct=true`.
+   Per-asset counts are a third basis: an asset row's `open_findings` is a per-asset distinct fold, while the
+   findings filter `asset=<id>` counts inventory links on the dashboard basis — equal for managed / EASM assets,
+   but an **uncredentialed sweep host is not inventory there** (locally asset 296: 104 vs 0). The `assets` entity
+   therefore only row-drills where the two agree; give per-asset drills their own basis before wiring them.
 3. **Finding age** is days since `discovered_at` (the tile says "first detected"), buckets `≤7 · 8–30 · 31–90 · ≥91`.
    The first bucket is open-ended (`..7`) because future-dated rows count there; "90+" is `91..`.
 4. **Own-dimension rule** (§1): a number that applies the filter on its own key will disagree with its drawer.

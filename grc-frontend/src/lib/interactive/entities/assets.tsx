@@ -3,7 +3,11 @@
  *
  * Filter keys: id (list) · criticality (list) · asset_type (list) · scan_mode (list: easm | credential |
  * uncredential) · internet_facing · has_findings (bools).
- * A row drills deeper into the findings on that asset (findings: asset=<id>).
+ * A row drills deeper into the findings on that asset (findings: asset=<id>) when the two counts are on
+ * the same basis: `open_findings` here is the per-asset distinct fold, the findings entity counts on the
+ * dashboard basis, where an UNCREDENTIALED sweep host is not inventory (its findings have no inventory
+ * asset). Verified equal for managed / EASM assets; for uncredentialed hosts the row opens the asset page
+ * instead of showing a drawer whose total would disagree with the row.
  *
  * shortcut: the whole inventory is loaded once (limit 5000, cached 30 s) and filtered / sorted / paged
  * here, because GET /assets has no total, sort or search params. Move server-side past ~5k assets.
@@ -91,7 +95,7 @@ const assets: EntityDef<AssetRow> = {
   },
   rowKey: (a) => a.id,
   rowHref: (a) => `/assets/${a.id}`,
-  rowDrill: (a) => ((a.open_findings ?? 0) > 0 ? { entity: 'findings', filters: { asset: String(a.id) }, title: `Open findings on ${a.name}` } : null),
+  rowDrill: (a) => ((a.open_findings ?? 0) > 0 && a.scan_mode !== 'uncredential' ? { entity: 'findings', filters: { asset: String(a.id) }, title: `Open findings on ${a.name}` } : null),
   defaultSort: '-open_findings',
   facets: FACETS,
   groupBys: [{ key: 'criticality', label: 'Criticality' }, { key: 'asset_type', label: 'Type' }, { key: 'scan_mode', label: 'Discovery' }, { key: 'internet_facing', label: 'Exposure' }],

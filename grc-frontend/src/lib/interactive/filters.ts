@@ -90,9 +90,9 @@ export function selection(f: Filters, datum: Filters, multiKeys: string[] = []):
   return keys.length === all.length && pinned ? 'selected' : null;
 }
 
-// '~' ';' '|' ':' are the target separators: encodeURIComponent leaves '~' alone, so escape it too.
-// Commas and the '!' / '..' markers stay readable.
-const escV = (v: string) => encodeURIComponent(v).replace(/~/g, '%7E').replace(/%2C/g, ',').replace(/%21/g, '!');
+// Only the target separators ('~' ';' '|' '=') and '%' are escaped here; the query string does the rest,
+// so a title reads `Open+findings+on+web-01` in the address bar instead of a double-escaped blob.
+const escV = (v: string) => v.replace(/[%~;|=]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const unV = (v: string) => { try { return decodeURIComponent(v); } catch { return v; } };
 
 export function encodeTarget(t: DrillTarget): string {
