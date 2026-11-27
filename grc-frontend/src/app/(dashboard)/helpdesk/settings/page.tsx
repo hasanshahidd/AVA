@@ -19,6 +19,7 @@ import {
   TemplatesSection, FeedbackSection, SlaSection,
 } from "./_sections";
 import { CustomFieldsSection } from "./_custom_fields";
+import { RcaSettingsSection, RcaIcon } from "./_rca";
 
 const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }[] = [
   { key: "general", label: "General", icon: Settings, render: () => <GeneralSection /> },
@@ -33,6 +34,7 @@ const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }
   { key: "custom-fields", label: "Custom fields", icon: FileText, render: () => <CustomFieldsSection /> },
   { key: "sla", label: "SLA & business hours", icon: Timer, render: () => <SlaSection /> },
   { key: "feedback", label: "Feedback options", icon: Star, render: () => <FeedbackSection /> },
+  { key: "rca", label: "AI root cause analysis", icon: RcaIcon, render: () => <RcaSettingsSection /> },
 ];
 
 function SettingsInner() {
