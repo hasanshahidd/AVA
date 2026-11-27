@@ -7,9 +7,10 @@ import { useState } from "react";
 import { Check, Copy, KeyRound, Plug, Send, Trash2, Webhook } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Toggle, hdCall, useConfirmDelete } from "../_admin";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
+import { NmsSetup } from "./_nms";
 
 type Meta = { scopes: string[]; events: string[]; kinds: string[] };
-const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts" };
+const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery" };
 const EVENT_LABEL: Record<string, string> = {
   ticket_created: "Ticket created", ticket_assigned: "Ticket assigned", status_changed: "Status changed",
   ticket_resolved: "Ticket resolved", reply_added: "Reply added", sla_breached: "SLA breached",
@@ -242,7 +243,7 @@ export default function IntegrationsPage() {
           <div className="mt-2 space-y-2">
             <p className="m-0">Send JSON with the headers <code>X-API-Key</code> and <code>X-Tenant-Slug</code> (your tenant ID).</p>
             <p className="m-0"><b>Ticket:</b> POST <code>{base}/intake/tickets</code> with <code>subject</code> (required), <code>description</code>, <code>process</code>, <code>impact</code>/<code>urgency</code> (high, medium, low), <code>host</code> or <code>ip</code> (links the asset), <code>reporter_email</code>.</p>
-            <p className="m-0"><b>Alert:</b> POST <code>{base}/intake/alerts</code> with a Wazuh or Splunk alert as-is, or <code>source</code>, <code>alert_id</code>, <code>title</code>, <code>severity</code>, <code>host</code>/<code>ip</code>, <code>status</code> (firing or resolved). The same alert again adds a note to its open ticket instead of a new ticket.</p>
+            <p className="m-0"><b>Alert:</b> POST <code>{base}/intake/alerts</code> with a Wazuh or Splunk alert as-is, a network monitoring template (below), or <code>source</code>, <code>alert_id</code>, <code>title</code>, <code>severity</code>, <code>host</code>/<code>ip</code>, <code>status</code> (firing or resolved). The same alert again adds a note to its open ticket instead of a new ticket.</p>
           </div>
         </details>
       </Section>
@@ -270,6 +271,8 @@ export default function IntegrationsPage() {
           </Table>
         )}
       </Section>
+
+      <NmsSetup base={base} />
 
       <DirectorySync />
 
