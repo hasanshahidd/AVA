@@ -63,4 +63,13 @@ assert.deepEqual(readNs(new URLSearchParams(qs(p)), 'pf'), { severity: 'critical
 // the drill stack survives a real query-string round trip
 const u = new URLSearchParams(); u.set('drill', encodeStack([t, odd]));
 assert.deepEqual(parseStack(new URLSearchParams(qs(u)).get('drill')), [{ ...t, filters: clean(t.filters) }, odd]);
+// agent A: a datum may carry several values of an enum key
+{
+  const two = toggle({}, { severity: 'critical,high' }, ['severity']);
+  assert.deepEqual(two, { severity: 'critical,high' });
+  assert.deepEqual(selection(two, { severity: 'critical,high' }, ['severity']), 'selected');
+  assert.deepEqual(selection(two, { severity: 'high' }, ['severity']), 'selected');
+  assert.deepEqual(toggle(two, { severity: 'critical,high' }, ['severity']), {});
+  assert.deepEqual(toggle({ severity: 'critical' }, { severity: 'critical,high' }, ['severity']), { severity: 'critical,high' });
+}
 console.log('filters self-check OK');

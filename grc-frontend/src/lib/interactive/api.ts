@@ -21,22 +21,38 @@ export type FindingCounts = {
   by_age?: Record<string, number>;
   internet_exposed: number; kev: number; public_exploit: number; with_cve: number; high_epss: number; intel_checked: number;
   by_source: { source: string; open: number }[];
+  top_assets?: ({ asset_id: number; name: string; internet_facing: boolean; open: number } & Record<string, number | string | boolean>)[];
 };
+export type FindingFlow = {
+  start_at: string; end_at: string; added: number; resolved: number; mttr_days: number | null;
+  days: { date: string; added: number; resolved: number }[];
+};
+/** Opened vs resolved per day under the same filters as the list (each bar = the total of its drill). */
+export async function findingsFlow(f: Filters, days = 90): Promise<FindingFlow> {
+  return (await apiClient.get('/vuln-management/vulnerabilities/flow', { params: { ...findingsParams(f), distinct: true, days } })).data;
+}
 
 /** Filters (+ search) -> query params of GET /vuln-management/vulnerabilities[/summary]. */
 export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] } = {}): Record<string, unknown> {
-  const p: Record<string, unknown> = { distinct: true };
+  // raw=1: count stored rows instead of distinct findings (the trend's "resolved" series, the AI-pentest lens)
+  const p: Record<string, unknown> = { distinct: f.raw !== '1' };
+  for (const k of ['first', 'resolved'] as const) {
+    if (!f[k]) continue;
+    const [from, to] = f[k].includes('..') ? f[k].split('..') : [f[k], f[k]];   // one date = that day
+    if (from) p[`${k}_from`] = from;
+    if (to) p[`${k}_to`] = to;
+  }
+  for (const k of ['department', 'cve'] as const) if (f[k]) p[k] = f[k];
   for (const k of ['severity', 'assessment', 'source', 'asset'] as const) if (f[k]) p[k] = f[k];
   const age = dec.range(f.age);
   if (age?.min != null) p.age_min = age.min;
   if (age?.max != null) p.age_max = age.max;
   const epss = dec.range(f.epss);
   if (epss?.min != null) p.epss_min = epss.min;
-  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing'] as const) {
+  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest'] as const) {
     const b = dec.bool(f[k]);
     if (b != null) p[k] = b;
   }
-  if (f.department && Number(f.department)) p.department_id = Number(f.department);
   if (f.status) p.status_filter = f.status;
   else if (f.state === 'closed') p.closed_only = true;
   else if (f.state === 'all') p.include_closed = true;

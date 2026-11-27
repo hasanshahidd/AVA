@@ -53,12 +53,14 @@ export const sameFilters = (a: Filters, b: Filters) => JSON.stringify(clean(a)) 
  */
 export function toggle(f: Filters, datum: Filters, multiKeys: string[] = []): Filters {
   const keys = Object.keys(datum);
-  const allOn = keys.every((k) => (multiKeys.includes(k) ? dec.include(f[k]).includes(datum[k]) : f[k] === datum[k]));
+  // a datum may carry several values of an enum key ('critical,high'): they toggle together
+  const allOn = keys.every((k) => (multiKeys.includes(k) ? dec.list(datum[k]).every((v) => dec.include(f[k]).includes(v)) : f[k] === datum[k]));
   const out = { ...f };
   for (const k of keys) {
     if (!multiKeys.includes(k)) { if (allOn) delete out[k]; else out[k] = datum[k]; continue; }
-    const cur = dec.list(f[k]).filter((x) => x !== datum[k] && x !== `!${datum[k]}`);
-    out[k] = enc.list(allOn ? cur : [...cur, datum[k]]);
+    const vals = dec.list(datum[k]);
+    const cur = dec.list(f[k]).filter((x) => !vals.includes(x) && !vals.includes(x.replace(/^!/, '')));
+    out[k] = enc.list(allOn ? cur : [...cur, ...vals]);
   }
   return clean(out);
 }
@@ -81,8 +83,8 @@ export function selection(f: Filters, datum: Filters, multiKeys: string[] = []):
   if (!keys.length) return null;
   const on = (k: string) => {
     if (!multiKeys.includes(k)) return f[k] === datum[k];
-    const inc = dec.include(f[k]);
-    return inc.length ? inc.includes(datum[k]) : !dec.exclude(f[k]).includes(datum[k]);
+    const inc = dec.include(f[k]), vals = dec.list(datum[k]);
+    return inc.length ? vals.every((v) => inc.includes(v)) : !vals.some((v) => dec.exclude(f[k]).includes(v));
   };
   if (!keys.every(on)) return 'dimmed';
   // an exclude-only filter ("not Info") selects nothing in particular

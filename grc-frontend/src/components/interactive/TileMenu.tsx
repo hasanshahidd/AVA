@@ -20,13 +20,13 @@ import type { MenuItem } from './ContextMenu';
 import { useDrillTarget } from './Drill';
 import { useOverlays } from './overlays';
 
-export function TileMenu({ entity: entityKey, filters, title, actions, className = '' }: {
-  entity: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; className?: string;
+export function TileMenu({ entity: entityKey, filters, title, actions, scope, className = '' }: {
+  entity: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; scope?: 'page' | 'none'; className?: string;
 }) {
   const entity = getEntity(entityKey);
   const drill = useDrill();
   const overlays = useOverlays();
-  const target = useDrillTarget(entityKey, filters);
+  const target = useDrillTarget(entityKey, filters, scope);
   const btn = useRef<HTMLButtonElement>(null);
   const [focused, setFocused] = useState<HTMLElement | null>(null);
 

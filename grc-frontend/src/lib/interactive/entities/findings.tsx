@@ -5,7 +5,9 @@
  *
  * Filter keys: severity (list) · age (days range) · assessment (list) · internet_facing · has_cve ·
  * has_exploit · kev (bools) · epss (range, min only) · state (open|closed|all) · status · asset (id list,
- * 'none') · source (list) · department (id) · q / match (search text / fields, register URL only).
+ * 'none') · source (list) · department (id list, 'none') · cve (exact id list, 'none') · first / resolved
+ * (date or 'from..to': first detected / resolved in that window) · overdue · exception · ai_pentest (bools) ·
+ * raw=1 (count stored rows, not distinct findings) · q / match (search text / fields, register URL only).
  */
 import { findingsParams, findingsSummary, listFindings, type FindingRow } from '../api';
 import { dec, type Filters } from '../filters';
@@ -42,6 +44,13 @@ const FACETS: Facet[] = [
   { key: 'state', label: 'State', type: 'enum', options: [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'all', label: 'Open + closed' }] },
   { key: 'asset', label: 'Asset', type: 'text' },
   { key: 'source', label: 'Source', type: 'text' },
+  { key: 'first', label: 'First detected', type: 'date' },
+  { key: 'resolved', label: 'Resolved', type: 'date' },
+  { key: 'overdue', label: 'Overdue', type: 'bool', trueLabel: 'Past due date', falseLabel: 'Not overdue' },
+  { key: 'exception', label: 'Exception', type: 'bool', trueLabel: 'Has an exception', falseLabel: 'No exception' },
+  { key: 'department', label: 'Department', type: 'text' },
+  { key: 'cve', label: 'CVE', type: 'text' },
+  { key: 'ai_pentest', label: 'AI pentest', type: 'bool', trueLabel: 'Raised by AI pentest', falseLabel: 'Not from AI pentest' },
 ];
 const facet = (k: string) => FACETS.find((f) => f.key === k);
 
@@ -57,6 +66,11 @@ function title(f: Filters): string {
   if (f.epss) parts.push(valueLabel(facet('epss'), f.epss));
   if (f.assessment) parts.push(valueLabel(facet('assessment'), f.assessment));
   if (f.source) parts.push(`source ${f.source}`);
+  if (f.first) parts.push(`first detected ${valueLabel(facet('first'), f.first)}`);
+  if (f.resolved) parts.push(`resolved ${valueLabel(facet('resolved'), f.resolved)}`);
+  for (const k of ['overdue', 'exception', 'ai_pentest']) if (f[k]) parts.push(valueLabel(facet(k), f[k]).toLowerCase());
+  if (f.cve) parts.push(f.cve === 'none' ? 'no CVE' : f.cve.toUpperCase());
+  if (f.department) parts.push(f.department === 'none' ? 'no department' : `department ${f.department}`);
   if (f.asset) parts.push(f.asset === 'none' ? 'no linked asset' : `asset ${f.asset}`);
   if (f.status) parts.push(f.status.replace(/_/g, ' '));
   if (inc.length && f.state === 'closed') parts.push('closed');
@@ -87,6 +101,7 @@ const findings: EntityDef<FindingRow> = {
   groupBys: [
     { key: 'severity', label: 'Severity' }, { key: 'age', label: 'Age' }, { key: 'assessment', label: 'Assessment' },
     { key: 'asset', label: 'Asset' }, { key: 'source', label: 'Source' }, { key: 'status', label: 'Status' },
+    { key: 'department', label: 'Department' }, { key: 'cve', label: 'CVE' },
   ],
   searchFields: [
     { key: 'title', label: 'Title' }, { key: 'cve_id', label: 'CVE' }, { key: 'vuln_id', label: 'Finding ID' },

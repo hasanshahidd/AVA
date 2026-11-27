@@ -34,13 +34,14 @@ const pctOf = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
 export const share = (n: number, d: number) => (!d ? '' : n > 0 && pctOf(n, d) === 0 ? '<1%' : `${pctOf(n, d)}%`);
 
 /* ---------- 100% stacked horizontal bar ---------- */
-export function StackBar({ entity, parts, label, height = 12 }: { entity: EntityKey; parts: Datum[]; label: string; height?: number }) {
+type Scope = 'page' | 'none';
+export function StackBar({ entity, parts, label, height = 12, scope }: { entity: EntityKey; parts: Datum[]; label: string; height?: number; scope?: Scope }) {
   const total = parts.reduce((s, p) => s + p.n, 0);
   const shown = parts.filter((p) => p.n > 0);
   return (
     <div role="group" aria-label={label} className="flex w-full rounded-[6px]" style={{ height, gap: 2, background: total ? undefined : T.track }}>
       {shown.map((p, i) => (
-        <Drill key={p.key} as="span" variant="mark" entity={entity} filters={p.filters} count={p.n} label={p.label} title={p.title}
+        <Drill key={p.key} as="span" variant="mark" entity={entity} scope={scope} filters={p.filters} count={p.n} label={p.label} title={p.title}
           className={`block ${i === 0 ? 'rounded-l-[6px]' : ''} ${i === shown.length - 1 ? 'rounded-r-[6px]' : ''}`}
           style={{ flex: `${p.n} 1 0px`, minWidth: 6, background: p.c ?? T.base }} />
       ))}
@@ -49,11 +50,11 @@ export function StackBar({ entity, parts, label, height = 12 }: { entity: Entity
 }
 
 /* ---------- legend rows: key · label · count · share ---------- */
-export function LegendRows({ entity, parts, total, fill }: { entity: EntityKey; parts: Datum[]; total: number; fill?: boolean }) {
+export function LegendRows({ entity, parts, total, fill, scope, cols = 1 }: { entity: EntityKey; parts: Datum[]; total: number; fill?: boolean; scope?: Scope; cols?: number }) {
   return (
-    <ul className={`m-0 flex list-none flex-col gap-0.5 p-0 ${fill ? 'flex-1 justify-between' : ''}`}>
+    <ul className={`m-0 list-none gap-0.5 p-0 ${cols > 1 ? 'grid gap-x-5' : 'flex flex-col'} ${fill ? 'flex-1 justify-between' : ''}`} style={cols > 1 ? { gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` } : undefined}>
       {parts.map((p) => (
-        <Drill key={p.key} as="li" variant="row" entity={entity} filters={p.filters} count={p.n} label={p.label} title={p.title}
+        <Drill key={p.key} as="li" variant="row" entity={entity} scope={scope} filters={p.filters} count={p.n} label={p.label} title={p.title}
           className="flex min-w-0 items-center gap-2 py-[3px] text-[12px]">
           <i aria-hidden className="inline-block h-[9px] w-[9px] shrink-0 rounded-[2px]" style={{ background: p.c ?? T.base }} />
           <span className="min-w-0 truncate text-[#334155]">{p.node ?? p.label}{p.hint && <span className="text-[#94A3B8]"> · {p.hint}</span>}</span>
@@ -66,12 +67,12 @@ export function LegendRows({ entity, parts, total, fill }: { entity: EntityKey; 
 }
 
 /* ---------- label · value · share rows, for counts that are not parts of one whole ---------- */
-export function StatRows({ entity, rows, fill }: { entity: EntityKey; rows: Datum[]; fill?: boolean }) {
+export function StatRows({ entity, rows, fill, scope }: { entity: EntityKey; rows: Datum[]; fill?: boolean; scope?: Scope }) {
   return (
     <ul className={`m-0 flex list-none flex-col p-0 ${fill ? 'flex-1 justify-between' : ''}`}>
       {rows.map((r) => (
         <li key={r.key} className="border-b border-[#F1F3F7] last:border-0">
-          <Drill as="div" variant="row" entity={entity} filters={r.filters} count={r.n} label={r.label} title={r.title}
+          <Drill as="div" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.n} label={r.label} title={r.title}
             className="flex items-baseline gap-1.5 py-[6px] text-[12px]">
             <span className="min-w-0 flex-1 truncate text-[#334155]">{r.node ?? r.label}{r.hint && <span className="text-[#94A3B8]"> {r.hint}</span>}</span>
             <b className="min-w-[28px] shrink-0 text-right font-semibold tabular-nums text-[#0F172A]" style={r.c && r.n ? { color: r.c } : undefined}>{r.value ?? nfmt(r.n)}</b>
@@ -84,8 +85,8 @@ export function StatRows({ entity, rows, fill }: { entity: EntityKey; rows: Datu
 }
 
 /* ---------- labelled horizontal bars (`stacked` = label + value above a full-width bar, for narrow cards) ---------- */
-export function BarList({ entity, rows, max, color = T.base, labelWidth = 132, stacked, fill }: {
-  entity: EntityKey; rows: Datum[]; max?: number; color?: string; labelWidth?: number; stacked?: boolean; fill?: boolean;
+export function BarList({ entity, rows, max, color = T.base, labelWidth = 132, stacked, fill, scope }: {
+  entity: EntityKey; rows: Datum[]; max?: number; color?: string; labelWidth?: number; stacked?: boolean; fill?: boolean; scope?: Scope;
 }) {
   const top = max ?? Math.max(1, ...rows.map((r) => r.n));
   const track = (r: Datum, size: string) => (
@@ -96,7 +97,7 @@ export function BarList({ entity, rows, max, color = T.base, labelWidth = 132, s
   return (
     <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-1.5' : 'gap-[3px]'} ${fill ? 'flex-1 justify-between' : ''}`}>
       {rows.map((r) => (
-        <Drill key={r.key} as="li" variant="row" entity={entity} filters={r.filters} count={r.n} label={r.label} title={r.title}
+        <Drill key={r.key} as="li" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.n} label={r.label} title={r.title}
           className={stacked ? 'flex flex-col gap-1.5 py-[5px] text-[12px]' : 'flex items-center gap-2.5 py-[4px] text-[12px]'}>
           {stacked ? (
             <>
