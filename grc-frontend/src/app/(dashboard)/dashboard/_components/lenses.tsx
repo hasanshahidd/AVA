@@ -6,18 +6,19 @@
  * so a slow or missing module never blanks the rest of the page.
  */
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { Bot, Building2, ClipboardCheck, Globe, KeyRound, Radar, Target } from 'lucide-react';
 import type { LicenseSummary } from '@/lib/api';
 import { rollupCounts, isExternalAsset as canonIsExternal } from '@/lib/domains';
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from './charts';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
-  BarList as IxBarList, FilterChips, HeatGrid, LegendRows, StackBar as IxStackBar, StatRows as IxStatRows, TileMenu, usePageFilters,
+  BarList as IxBarList, Drill, HeatGrid, LegendRows, StackBar as IxStackBar, StatRows as IxStatRows, TileMenu,
   type Datum, type GridCol, type GridRow,
 } from '@/components/interactive';
-import { findingsSummary, type FindingCounts } from '@/lib/interactive/api';
-import findingsEntity, { AGE_OPTIONS, ASSESSMENT_OPTIONS, assessmentOf as assessmentKey } from '@/lib/interactive/entities/findings';
+import { getEntity } from '@/lib/interactive/entities';
+import { AGE_OPTIONS, ASSESSMENT_OPTIONS, assessmentOf as assessmentKey } from '@/lib/interactive/entities/findings';
+import { AssetNum, DrillOr, NotFiltered, Num, PENTEST, idFilter, unitIds, useFindingCounts, usePentestCounts, type Unit } from './ix';
 import {
   BAND, Card, Empty, Eyebrow, Figure, GRADE, Loading, Pill, SEV, SEV_ORDER, Skel, T, Unavailable,
   alpha, fmtDay, fmtWhen, money, nfmt, pctOf, plural, share, toBand, utc, type Sev, type Tone,
@@ -114,18 +115,10 @@ function StatRows({ rows, fill }: { rows: { label: ReactNode; tip?: string; n: n
    With a page filter active the tiles are recounted by /vulnerabilities/summary; each tile keeps
    showing every value of its own dimension (the selected one highlighted). */
 export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
-  const pf = usePageFilters();
-  const filtered = useQuery({
-    queryKey: ['idash', 'findings-summary', pf.filters], queryFn: () => findingsSummary(pf.filters),
-    enabled: pf.active, placeholderData: keepPreviousData, staleTime: 15_000, retry: 1,
-  });
-  const f: FindingCounts | undefined = pf.active ? filtered.data?.findings : q.data?.findings;
-  const busy = busyOf(q) || (pf.active && filtered.isFetching);
-  const registerHref = findingsEntity.toRegisterUrl(pf.filters);
-  // floating: sticks to the top of the scroll area and takes no height, so nothing jumps under the cursor
-  const chips = <FilterChips entity="findings" label="Page filtered by" floating />;
-  const one = (body: ReactNode) => <div className="md:col-span-2 xl:col-span-12">{chips}<Card title="Vulnerability exposure" href={registerHref} cta="Register" busy={busy}>{body}</Card></div>;
-  if (q.isLoading || (pf.active && filtered.isLoading)) return one(<Loading rows={5} />);
+  // the chip bar of the page filter lives at the top of the page (page.tsx)
+  const { pf, f, loading, busy, registerHref } = useFindingCounts(q);
+  const one = (body: ReactNode) => <div className="md:col-span-2 xl:col-span-12"><Card title="Vulnerability exposure" href={registerHref} cta="Register" busy={busy}>{body}</Card></div>;
+  if (loading) return one(<Loading rows={5} />);
   if (!f) return one(<Unavailable what="Finding metrics" href="/vulnerabilities" />);
   if (f.open === 0 && !pf.active) return one(<Empty icon={<Globe size={16} />} title="No open findings" body={f.total ? `All ${nfmt(f.total)} findings are resolved or accepted.` : 'Nothing scanned or imported yet.'} href="/scan-flows" cta="Run a scan" />);
 
@@ -151,7 +144,6 @@ export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
   const tile = (title: string) => ({ href: registerHref, cta: 'Open vulnerability register', ctaIcon: true, busy, menu: <TileMenu entity="findings" title={title} /> });
   return (
     <div className="md:col-span-2 xl:col-span-12">
-      {chips}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
         <Card title="Findings by severity" sub={pf.active ? `${plural(f.open, 'open finding')} match` : plural(f.open, 'open finding')} {...tile('Findings by severity')}>
           <IxStackBar entity="findings" parts={sev} label="Open findings by severity" />
@@ -188,23 +180,28 @@ const th: React.CSSProperties = { padding: '6px 8px', fontSize: 10.5, fontWeight
 const td: React.CSSProperties = { padding: '7px 8px', fontSize: 12, color: T.text, borderBottom: '1px solid #F1F3F7', verticalAlign: 'middle' };
 
 export function TopAssets({ q, risk }: { q: Qs<ExecSummary>; risk: Qs<RiskDash> }) {
-  const rows = q.data?.top_assets ?? [];
+  const router = useRouter();
+  // under a page filter the rows are recounted (with the asset filter itself lifted, so the list stays whole)
+  const { pf, topAssets: rows, loading, busy, registerHref } = useFindingCounts(q);
   const byId = new Map((risk.data?.assets ?? []).map((a) => [a.id, a]));
   let body: ReactNode;
-  if (q.isLoading) body = <Loading rows={6} />;
+  if (loading) body = <Loading rows={6} />;
   else if (!q.data) body = <Unavailable what="Asset exposure" href="/assets" />;
-  else if (!rows.length) body = <Empty icon={<Globe size={16} />} title="No open findings are linked to an asset" body="Findings appear here once scans link them to inventory assets." href="/assets" cta="Open inventory" />;
+  else if (!rows.length) body = pf.active
+    ? <Empty icon={<Globe size={16} />} title="No asset has findings that match the page filter" />
+    : <Empty icon={<Globe size={16} />} title="No open findings are linked to an asset" body="Findings appear here once scans link them to inventory assets." href="/assets" cta="Open inventory" />;
   else body = (
     <div className="-mx-[14px] -mb-[6px] flex-1">
       {/* table-fixed + colgroup: numeric columns hold their width, the asset name
           takes the rest and truncates, so the Risk band never gets clipped and the
           card never scrolls horizontally at any desktop width. h-full: rows share any
-          extra height when the row is stretched to its taller neighbour. */}
+          extra height when the row is stretched to its taller neighbour.
+          Every cell drills: name / Open = that asset's open findings, Crit · High = those of that severity. */}
       <table className="h-full w-full table-fixed" style={{ borderCollapse: 'collapse' }}>
         <colgroup>
           <col />
-          <col style={{ width: 44 }} />
-          <col style={{ width: 80 }} />
+          <col style={{ width: 52 }} />
+          <col style={{ width: 86 }} />
           <col style={{ width: 124 }} />
         </colgroup>
         <thead>
@@ -219,20 +216,31 @@ export function TopAssets({ q, risk }: { q: Qs<ExecSummary>; risk: Qs<RiskDash> 
           {rows.map((a) => {
             const r = byId.get(a.asset_id);
             const b = r ? BAND[toBand(r.band?.label, r.score)] : null;
+            const on = { asset: String(a.asset_id) };
+            const what = `Open findings on ${a.name}`;
             return (
               <tr key={a.asset_id}>
                 <td style={{ ...td, paddingLeft: 14 }}>
-                  <Link href={`/assets/${a.asset_id}`} className="block truncate font-semibold text-[#0F172A] hover:text-[#005B96]" title={a.name}>{a.name}</Link>
+                  <Drill as="span" variant="text" more entity="findings" filters={on} count={a.open} label={a.name} title={what}
+                    actions={[{ label: 'Open asset page', onSelect: () => router.push(`/assets/${a.asset_id}`) }, { label: 'Open risk breakdown', onSelect: () => router.push(`/risk-posture/asset/${a.asset_id}`) }]}
+                    className="flex min-w-0 items-center font-semibold text-[#0F172A]"><span className="truncate" title={a.name}>{a.name}</span></Drill>
                   {a.internet_facing && <span className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] font-medium text-[#64748B]"><Globe size={11} aria-hidden className="shrink-0" />Internet-facing</span>}
                 </td>
-                <td style={{ ...td, textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{nfmt(a.open)}</td>
+                <td style={{ ...td, textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+                  <Drill as="span" variant="text" entity="findings" filters={on} count={a.open} label={`${a.name}, open`} title={what}>{nfmt(a.open)}</Drill>
+                </td>
                 <td style={td}>
-                  <span className="inline-flex items-center gap-2 tabular-nums" aria-label={`${a.critical} critical, ${a.high} high`}>
-                    {(['critical', 'high'] as Sev[]).map((s) => (
-                      <span key={s} className="inline-flex items-center gap-1" style={{ color: a[s] ? T.text : T.faint, fontWeight: a[s] ? 600 : 400 }}>
-                        <i aria-hidden className="inline-block h-[8px] w-[8px] rounded-full" style={{ background: a[s] ? SEV[s].c : '#E2E8F0' }} />{a[s]}
-                      </span>
-                    ))}
+                  <span className="inline-flex items-center gap-2 tabular-nums">
+                    {(['critical', 'high'] as Sev[]).map((s) => {
+                      const n = Number(a[s]) || 0;
+                      // a severity filter on the page already narrows these two numbers: they stop drilling on their own
+                      return (
+                        <Drill key={s} as="span" variant="text" entity="findings" filters={{ ...on, severity: s }} count={n} label={`${a.name}, ${SEV[s].label}`} title={`${SEV[s].label} findings on ${a.name}`}
+                          disabled={'severity' in pf.filters} className="inline-flex items-center gap-1" style={{ color: n ? T.text : T.faint, fontWeight: n ? 600 : 400 }}>
+                          <i aria-hidden className="inline-block h-[8px] w-[8px] rounded-full" style={{ background: n ? SEV[s].c : '#E2E8F0' }} />{n}
+                        </Drill>
+                      );
+                    })}
                   </span>
                 </td>
                 <td style={{ ...td, paddingRight: 14 }}>
@@ -246,7 +254,8 @@ export function TopAssets({ q, risk }: { q: Qs<ExecSummary>; risk: Qs<RiskDash> 
     </div>
   );
   return (
-    <Card title="Most exposed assets" sub="Worst open findings first · risk band" href="/assets" cta="Open inventory" busy={busyOf(q)} className="md:col-span-2 xl:col-span-8">
+    <Card title="Most exposed assets" sub="Worst open findings first · risk band" href="/assets" cta="Open inventory" busy={busy} className="md:col-span-2 xl:col-span-8"
+      menu={<TileMenu entity="findings" filters={{ asset: '!none' }} title="Open findings linked to an asset" />}>
       {body}
     </Card>
   );
@@ -278,19 +287,31 @@ export function AttackSurface({ devices, easm }: { devices: Qs<Devices>; easm: Q
     { n: weak('hsts'), t: 'missing HSTS' },
     { n: weak('headers'), t: 'weak security headers' },
   ].filter((s) => s.n > 0);
+  // Discovered hosts belong to the `hosts` entity (Discovery module): real drills once it is implemented,
+  // a link to Discovery until then. EASM grades drill into the graded assets by id.
+  const hostsLive = !!getEntity('hosts')?.implemented;
+  const hostWhere: Record<string, Record<string, string>> = { inv: { in_inventory: '1' }, ready: { in_inventory: '0', connectable: '1' }, rest: { in_inventory: '0', connectable: '0' } };
+  const hostParts: Datum[] = parts.map((p) => ({ ...p, filters: hostWhere[p.key] }));
+  const gradeIds = (g: string) => ea.filter((a) => a.grade === g).map((a) => a.asset_id);
+  const GRADES = ['A', 'B', 'C', 'D', 'F'];
+  const gradesOk = GRADES.every((g) => gradeIds(g).length === (es?.grade_counts?.[g] ?? 0));
+  const gradeRows: Datum[] = GRADES.map((g) => ({ key: g, label: `Grade ${g}`, node: <b className="font-semibold text-[#0F172A]">{g}</b>, n: es?.grade_counts?.[g] ?? 0, c: GRADE[g].c, filters: idFilter(gradeIds(g)), title: `External hosts graded ${g}` }));
 
   return (
-    <Card title="Attack surface" sub="Discovered vs managed" href="/asset-discovery" cta="Open Discovery" busy={busyOf(devices, easm)} className="xl:col-span-4">
+    <Card title="Attack surface" sub="Discovered vs managed" href="/asset-discovery" cta="Open Discovery" busy={busyOf(devices, easm)} className="xl:col-span-4" aside={<NotFiltered />}
+      menu={gradesOk && graded > 0 ? <TileMenu entity="assets" scope="none" filters={idFilter(ea.map((a) => a.asset_id))} title="Graded external hosts" /> : undefined}>
       {devices.isLoading ? <Loading rows={4} /> : !devices.data ? <Unavailable what="Discovery" href="/asset-discovery" /> : total === 0 ? (
         <Empty compact icon={<Radar size={16} />} title="Nothing discovered yet" body="Run network discovery or an external (EASM) scan to map the attack surface." href="/asset-discovery" cta="Start discovery" />
       ) : (
         <div className="flex flex-1 flex-col justify-between">
           <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-            <Figure label="Under management" value={`${pctOf(inInv, total)}%`} sub={`${nfmt(inInv)} of ${nfmt(total)} discovered`} />
-            <Figure label="Not yet managed" value={nfmt(total - inInv)} sub={ready ? `${nfmt(ready)} ready to connect` : 'none ready to connect'} />
+            <Figure label="Under management" value={`${pctOf(inInv, total)}%`}
+              sub={<><DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={hostWhere.inv} count={inInv} label="Discovered hosts in the inventory">{nfmt(inInv)}</DrillOr> of <DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={{}} count={total} label="Discovered hosts">{nfmt(total)}</DrillOr> discovered</>} />
+            <Figure label="Not yet managed" value={<DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={{ in_inventory: '0' }} count={total - inInv} label="Discovered hosts not yet managed">{nfmt(total - inInv)}</DrillOr>}
+              sub={ready ? <><DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={hostWhere.ready} count={ready} label="Hosts ready to connect">{nfmt(ready)}</DrillOr> ready to connect</> : 'none ready to connect'} />
           </div>
-          <div className="mt-3"><StackBar parts={parts} label="Discovered devices and hostnames" /></div>
-          <div className="mt-2.5"><PartLegend parts={parts} total={total} /></div>
+          <div className="mt-3">{hostsLive ? <IxStackBar entity="hosts" scope="none" parts={hostParts} label="Discovered devices and hostnames" /> : <StackBar parts={parts} label="Discovered devices and hostnames" />}</div>
+          <div className="mt-2.5">{hostsLive ? <LegendRows entity="hosts" scope="none" parts={hostParts} total={total} /> : <PartLegend parts={parts} total={total} />}</div>
           <p className="m-0 mt-2 text-[11px] text-[#64748B]">
             {nfmt(total - external)} internal devices · {nfmt(external)} public hostnames{last?.finished_at ? ` · last run ${fmtWhen(utc(last.finished_at))}` : ''}
           </p>
@@ -305,8 +326,10 @@ export function AttackSurface({ devices, easm }: { devices: Qs<Devices>; easm: Q
           <Empty compact title="No external host graded yet" body={es?.total ? `${nfmt(es.total)} external hosts known — none probed yet.` : 'Add a domain to grade its public hosts.'} href="/asset-discovery" cta="Run an external scan" />
         ) : (
           <>
-            <BarList labelWidth={26} max={graded} rows={['A', 'B', 'C', 'D', 'F'].map((g) => ({ key: g, label: <b className="font-semibold text-[#0F172A]">{g}</b>, n: es?.grade_counts?.[g] ?? 0, c: GRADE[g].c, title: `Grade ${g}` }))} />
-            <p className="m-0 mt-2 text-[11px] text-[#64748B]">{nfmt(graded)} of {nfmt(es?.total ?? graded)} external hosts graded{signals.length ? ' · ' : ''}{signals.map((s) => `${nfmt(s.n)} ${s.t}`).join(' · ')}</p>
+            {gradesOk
+              ? <IxBarList entity="assets" scope="none" labelWidth={26} max={graded} rows={gradeRows} />
+              : <BarList labelWidth={26} max={graded} rows={GRADES.map((g) => ({ key: g, label: <b className="font-semibold text-[#0F172A]">{g}</b>, n: es?.grade_counts?.[g] ?? 0, c: GRADE[g].c, title: `Grade ${g}` }))} />}
+            <p className="m-0 mt-2 text-[11px] text-[#64748B]"><AssetNum ids={ea.map((a) => a.asset_id)} n={graded} label="Graded external hosts" className="!font-medium !text-inherit">{nfmt(graded)}</AssetNum> of {nfmt(es?.total ?? graded)} external hosts graded{signals.length ? ' · ' : ''}{signals.map((s) => `${nfmt(s.n)} ${s.t}`).join(' · ')}</p>
           </>
         )}
       </div>
@@ -321,7 +344,7 @@ const GRADE_TONE: Record<string, Tone> = {
 };
 const vsTarget = (s: number, target: number) => (s >= target ? T.success : s >= 50 ? SEV.medium.c : SEV.critical.c);
 
-export function InventoryHealth({ inv, assets }: { inv: Qs<Inventory>; assets: Qs<AssetsDash> }) {
+export function InventoryHealth({ inv, assets, units }: { inv: Qs<Inventory>; assets: Qs<AssetsDash>; units: Unit[] | null }) {
   const d = inv.data;
   const p = d?.performance;
   const aq = d?.attention_queue;
@@ -345,7 +368,8 @@ export function InventoryHealth({ inv, assets }: { inv: Qs<Inventory>; assets: Q
       <p className="m-0 mt-2 flex items-center gap-1.5 text-[10.5px] text-[#94A3B8]"><i aria-hidden className="inline-block h-[10px] w-[2px] rounded-[1px] bg-[#0F172A] opacity-50" />target · green ≥ target, red &lt; 50</p>
       {aq && (
         <div className="mt-3 grid grid-cols-3 gap-3 border-t border-[#F1F3F7] pt-3">
-          <Figure label="No owner" value={nfmt(aq.assets_without_owner)} sub={`of ${nfmt(d.counts?.assets)}`} />
+          <Figure label="No owner" value={<AssetNum ids={units && unitIds(units.filter((u) => !u.owned))} n={aq.assets_without_owner} label="Assets without an owner">{nfmt(aq.assets_without_owner)}</AssetNum>}
+            sub={<>of <AssetNum ids={units && unitIds(units)} n={d.counts?.assets ?? -1} label="Assets under management" className="!font-normal !text-inherit">{nfmt(d.counts?.assets)}</AssetNum></>} />
           <Figure label="Not assessed" value={nfmt(aq.assets_unassessed)} sub="criticality" />
           <Figure label="Stale" value={nfmt(aq.stale_assets)} sub="not seen 30d+" />
         </div>
@@ -354,7 +378,8 @@ export function InventoryHealth({ inv, assets }: { inv: Qs<Inventory>; assets: Q
     </div>
   );
   return (
-    <Card title="Inventory health" sub="Performance score vs target" href="/assets" cta="Open inventory" busy={busyOf(inv, assets)} className="xl:col-span-4">
+    <Card title="Inventory health" sub="Performance score vs target" href="/assets" cta="Open inventory" busy={busyOf(inv, assets)} className="xl:col-span-4" aside={<NotFiltered />}
+      menu={units ? <TileMenu entity="assets" scope="none" filters={idFilter(unitIds(units))} title="Assets under management" /> : undefined}>
       {body}
     </Card>
   );
@@ -362,6 +387,9 @@ export function InventoryHealth({ inv, assets }: { inv: Qs<Inventory>; assets: Q
 
 /* =============== Penetration testing =============== */
 export function PenTest({ q }: { q: Qs<ExecSummary> }) {
+  // AI-pentest findings are stored rows of the findings register (source = an ai-pentest lane): they drill
+  // into the same register on that raw basis, and are recounted under the page filter.
+  const pc = usePentestCounts();
   const pt = q.data?.pentest;
   const ex = pt?.exploits;
   let body: ReactNode;
@@ -369,17 +397,21 @@ export function PenTest({ q }: { q: Qs<ExecSummary> }) {
   else if (!pt) body = <Unavailable what="Pentest results" href="/pentest" />;
   else if (!pt.findings.total && !ex?.runs) body = <Empty icon={<Bot size={16} />} title="No AI pentest yet" body="Penetration-test findings and validated exploits appear here after the first engagement." href="/pentest" cta="Start an AI pentest" />;
   else {
-    const parts = sevParts(pt.findings.by_severity, false);
+    const by = (pc.active && pc.f ? pc.f.by_severity : pt.findings.by_severity) as Record<Sev, number>;
+    const openN = pc.active && pc.f ? pc.f.open : pt.findings.open;
+    const parts: Datum[] = sevParts(by, false).map((p) => ({ ...p, filters: { ...PENTEST, severity: p.key }, title: `${p.label} penetration-test findings` }));
+    const partsTotal = parts.reduce((t, p) => t + p.n, 0);
     body = (
       <div className="flex flex-1 flex-col">
         <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <Figure label="Penetration-test findings" value={nfmt(pt.findings.open)} sub={`open of ${nfmt(pt.findings.total)} raised`} />
+          <Figure label="Penetration-test findings" value={<Num entity="findings" filters={PENTEST} count={openN} label="Open penetration-test findings">{nfmt(openN)}</Num>}
+            sub={pc.active ? 'open · match the page filter' : <>open of <Num entity="findings" filters={{ ...PENTEST, state: 'all' }} count={pt.findings.total} label="Penetration-test findings raised" className="!font-normal !text-inherit">{nfmt(pt.findings.total)}</Num> raised</>} />
           <Figure label="Targets tested" value={nfmt(pt.targets)} sub={pt.last_finding_at ? `last finding ${fmtDay(utc(pt.last_finding_at))}` : undefined} />
         </div>
-        {pt.findings.open > 0 && (
+        {partsTotal > 0 && (
           <>
-            <div className="mt-3"><StackBar parts={parts} label="Open penetration-test findings by severity" /></div>
-            <div className="mt-2.5"><PartLegend parts={parts} total={pt.findings.open} cols={2} /></div>
+            <div className="mt-3"><IxStackBar entity="findings" parts={parts} label="Open penetration-test findings by severity" /></div>
+            <div className="mt-2.5"><LegendRows entity="findings" parts={parts} total={partsTotal} cols={2} /></div>
           </>
         )}
         {/* flex-1: this section takes any height the row adds, so its empty state fills
@@ -402,7 +434,8 @@ export function PenTest({ q }: { q: Qs<ExecSummary> }) {
     );
   }
   return (
-    <Card title="Penetration testing" sub="AI findings · exploit validation" href="/pentest" cta="Open AI Pentest" busy={busyOf(q)} className="xl:col-span-4">
+    <Card title="Penetration testing" sub="AI findings · exploit validation" href="/pentest" cta="Open AI Pentest" busy={busyOf(q) || pc.busy} className="xl:col-span-4"
+      menu={<TileMenu entity="findings" filters={PENTEST} title="Open penetration-test findings" />}>
       {body}
     </Card>
   );
@@ -428,7 +461,7 @@ function drivers(list: RiskAsset[], dims: string[]): BarRow[] {
   }).sort((a, b) => (b.n ?? -1) - (a.n ?? -1));
 }
 
-export function RiskDrivers({ risk }: { risk: Qs<RiskDash> }) {
+export function RiskDrivers({ risk, units }: { risk: Qs<RiskDash>; units: Unit[] | null }) {
   const d = risk.data;
   let body: ReactNode;
   if (risk.isLoading) body = <Loading rows={6} note="Scoring every asset live — this takes a few seconds." />;
@@ -460,7 +493,7 @@ export function RiskDrivers({ risk }: { risk: Qs<RiskDash> }) {
               <div className="flex items-center gap-2 rounded-[8px] py-[6px] pl-3 pr-2.5" style={{ background: s.bg, boxShadow: `inset 3px 0 0 ${s.c}` }}>
                 <s.Icon size={14} aria-hidden className="shrink-0" style={{ color: s.c }} />
                 <h3 className="m-0 whitespace-nowrap font-semibold !text-[12px] !leading-[1.3]" style={{ color: s.ink }}>{g.label}</h3>
-                <span className="shrink-0 rounded-full bg-white px-[7px] text-[10.5px] font-semibold leading-[18px] tabular-nums" style={{ color: s.c }} title={plural(g.count, 'asset')}>{nfmt(g.count)}</span>
+                <span className="shrink-0 rounded-full bg-white px-[7px] text-[10.5px] font-semibold leading-[18px] tabular-nums" style={{ color: s.c }} title={plural(g.count, 'asset')}><AssetNum ids={units && unitIds(units.filter((u) => u.external === (g.key === 'ext')))} n={g.count} label={g.label} className="!text-inherit">{nfmt(g.count)}</AssetNum></span>
                 <span className="ml-auto min-w-0 truncate text-[10.5px] text-[#64748B]" title={g.tip}>{g.note}</span>
               </div>
               {/* top drivers only (already sorted desc) — exec view drops the near-zero / not-measured tail */}
@@ -474,7 +507,7 @@ export function RiskDrivers({ risk }: { risk: Qs<RiskDash> }) {
     );
   }
   return (
-    <Card title="What drives the risk score" sub="Avg points per dimension" href="/risk-posture" cta="Open Risk Posture" busy={busyOf(risk)} className="xl:col-span-4">
+    <Card title="What drives the risk score" sub="Avg points per dimension" href="/risk-posture" cta="Open Risk Posture" busy={busyOf(risk)} className="xl:col-span-4" aside={<NotFiltered />}>
       {body}
     </Card>
   );
@@ -509,7 +542,7 @@ export function CisCompliance({ q }: { q: Qs<CisOverview> }) {
     );
   }
   return (
-    <Card title="CIS benchmark compliance" sub="Hardening vs CIS benchmarks" href="/assets?tab=cis" cta="Open CIS" busy={busyOf(q)} className="xl:col-span-6">
+    <Card title="CIS benchmark compliance" sub="Hardening vs CIS benchmarks" href="/assets?tab=cis" cta="Open CIS" busy={busyOf(q)} className="xl:col-span-6" aside={<NotFiltered />}>
       {body}
     </Card>
   );
@@ -543,7 +576,7 @@ export function CtemProgramme({ q }: { q: Qs<Ctem> }) {
     </ul>
   );
   return (
-    <Card title="CTEM programme" sub="Exposure-management scopes & cycles" href="/vulnerabilities/ctem-scopes" cta="Open CTEM" busy={busyOf(q)} className="xl:col-span-6">
+    <Card title="CTEM programme" sub="Exposure-management scopes & cycles" href="/vulnerabilities/ctem-scopes" cta="Open CTEM" busy={busyOf(q)} className="xl:col-span-6" aside={<NotFiltered />}>
       {body}
     </Card>
   );
@@ -640,7 +673,7 @@ export function LicenseCompliance({ q }: { q: Qs<LicenseSummary> }) {
     );
   }
   return (
-    <Card title="Software license compliance" sub="Licenses owned vs software found installed" href="/licenses" cta="Open Licenses" busy={busyOf(q)} className="md:col-span-2 xl:col-span-12">
+    <Card title="Software license compliance" sub="Licenses owned vs software found installed" href="/licenses" cta="Open Licenses" busy={busyOf(q)} className="md:col-span-2 xl:col-span-12" aside={<NotFiltered />}>
       {body}
     </Card>
   );
