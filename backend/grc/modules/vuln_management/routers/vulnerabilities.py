@@ -2,7 +2,7 @@ from typing import List, Optional
 import io
 import csv
 from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import func
@@ -289,8 +289,123 @@ _LIST_CLOSED_STATUSES = [
 ]
 
 
+class FindingFacets:
+    """Facet filters shared by the findings list and /vulnerabilities/summary (interactive drill-down).
+
+    `distinct=true` puts the request on the DASHBOARD basis — one row per distinct finding, real
+    findings only, inventory only — so a Performance tile number equals the list total behind it
+    (finding_basis.py). The facets also work on the raw basis. csv params take several values and a
+    leading '!' excludes ("critical,high" / "!info"). Every value is matched against whitelists or
+    compared in Python; nothing here reaches SQL as text.
+    """
+
+    def __init__(
+        self,
+        distinct: bool = False,
+        severity: Optional[str] = Query(None, max_length=200),
+        status_filter: Optional[str] = Query(None, max_length=60),
+        include_closed: bool = False,
+        closed_only: bool = False,
+        search: Optional[str] = Query(None, max_length=200),
+        search_in: Optional[str] = Query(None, max_length=120, description="csv of title,cve_id,vuln_id,affected_host,asset"),
+        has_exploit: Optional[bool] = None,
+        asset_id: Optional[int] = None,
+        # --- added for the interactive dashboards ---
+        age_min: Optional[int] = Query(None, ge=-36500, le=36500, description="days since first detected, inclusive"),
+        age_max: Optional[int] = Query(None, ge=-36500, le=36500),
+        kev: Optional[bool] = None,
+        epss_min: Optional[float] = Query(None, ge=0, le=1),
+        has_cve: Optional[bool] = None,
+        internet_facing: Optional[bool] = None,
+        source: Optional[str] = Query(None, max_length=400, description="csv of scan sources; 'manual' = none"),
+        assessment: Optional[str] = Query(None, max_length=120, description="csv of vulnerability_scan,web_application_scan,penetration_test"),
+        asset: Optional[str] = Query(None, max_length=400, description="csv of asset ids; 'none' = no linked asset"),
+        department_id: Optional[int] = None,
+    ):
+        self.distinct = distinct
+        self.department_id = department_id
+        self.state = (f"={status_filter}" if status_filter else "closed" if closed_only
+                      else "all" if include_closed else "open")
+        assets = ",".join(x for x in (asset, str(asset_id) if asset_id else None) if x) or None
+        self.match = dict(
+            severity=severity, age_min=age_min, age_max=age_max, kev=kev, epss_min=epss_min,
+            has_exploit=has_exploit, has_cve=has_cve, internet_facing=internet_facing, source=source,
+            assessment=assessment, asset=assets, search=search, search_in=search_in)
+        # The basis path is taken only when asked for (distinct) or when a facet the plain SQL list
+        # does not know is present — every existing caller keeps its old query untouched.
+        self.use_basis = bool(
+            distinct or department_id or asset or search_in
+            or any(v is not None for v in (age_min, age_max, kev, epss_min, has_cve, internet_facing, source, assessment))
+            or (severity and ("," in severity or "!" in severity)))
+
+    def rows(self, db: Session, tenant_ids: List[int], now: datetime):
+        """(basis, matching rows) — the single place facets are applied."""
+        from ..dedup_count import RESOLVED_STATUSES
+        from ..finding_basis import load_basis, match_findings
+        basis = load_basis(db, tenant_ids, distinct=self.distinct)
+        member_ids = None
+        if self.department_id:
+            member_ids = {r[0] for r in db.query(GRCVulnerabilityDepartmentAssignment.vulnerability_id)
+                          .filter(GRCVulnerabilityDepartmentAssignment.department_id == self.department_id).all()}
+        return basis, match_findings(basis, now, RESOLVED_STATUSES, state=self.state, member_ids=member_ids, **self.match)
+
+
+# Whitelisted sort keys for the list (`sort=cvss` ascending, `sort=-cvss` descending). Never a raw column name.
+def _sort_columns():
+    from sqlalchemy import case
+    sev = func.lower(Vulnerability.severity)
+    sev_rank = case((sev == "critical", 4), (sev == "high", 3), (sev == "medium", 2), (sev == "low", 1), else_=0)
+    return {
+        "created_at": Vulnerability.created_at, "discovered_at": Vulnerability.discovered_at, "severity": sev_rank,
+        "cvss": Vulnerability.cvss_score, "epss": Vulnerability.epss_score, "priority": Vulnerability.composite_priority,
+        "title": Vulnerability.title, "status": Vulnerability.status, "due_date": Vulnerability.due_date,
+        "cve": Vulnerability.cve_id, "id": Vulnerability.id,
+    }
+
+
+def _order_by(sort: Optional[str]):
+    if not sort:
+        return [Vulnerability.created_at.desc()]
+    desc, key = sort.startswith("-"), sort.lstrip("-")
+    cols = _sort_columns()
+    if key not in cols:
+        raise HTTPException(status_code=400, detail=f"sort must be one of {', '.join(sorted(cols))} (prefix '-' for descending)")
+    col = cols[key]
+    return [(col.desc() if desc else col.asc()).nulls_last(), Vulnerability.id.desc()]
+
+
+@router.get("/vulnerabilities/summary")
+def findings_summary(
+    group_by: Optional[str] = Query(None, max_length=20),
+    facets: FindingFacets = Depends(),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """Counts for a facet-filtered finding set: `total`, the Performance-tile numbers (`findings`, same
+    shape as /exec-dashboard/summary) and, with `group_by`, one count per group. Read-only. Use
+    `distinct=true` for dashboard-basis numbers (cross-filtered tiles, drawer "Group by", hover peeks)."""
+    from ...exec_dashboard.service import summarize
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import GROUP_BYS, group_counts
+    if group_by and group_by not in GROUP_BYS:
+        raise HTTPException(status_code=400, detail=f"group_by must be one of {', '.join(GROUP_BYS)}")
+    now = datetime.utcnow()  # discovered_at is naive UTC
+    basis, rows = facets.rows(db, get_user_tenants(current_user, db), now)
+    keep = {r["id"] for r in rows}
+    out = {
+        "total": len(rows),
+        "findings": summarize(rows, [l for l in basis.links if l[0] in keep], basis.assets, None, now,
+                              RESOLVED_STATUSES)["findings"],
+    }
+    if group_by:
+        out["groups"] = group_counts(rows, basis, group_by, now)
+    return out
+
+
 @router.get("/vulnerabilities", response_model=List[VulnerabilityResponse])
 def list_vulnerabilities(
+    response: Response,
     tenant_id: Optional[int] = None,
     report_id: Optional[int] = None,
     severity: Optional[str] = None,
@@ -330,12 +445,21 @@ def list_vulnerabilities(
     # Matches through grc_vulnerability_asset_links, so it honours the same
     # auto/manual links shown on the asset's own page.
     asset_id: Optional[int] = None,
+    # Interactive drill-down facets (age / KEV / EPSS / internet-facing / source / assessment /
+    # department / multi-value severity) and `distinct=true` = the dashboard counting basis.
+    facets: FindingFacets = Depends(),
+    # Whitelisted sort: created_at | discovered_at | severity | cvss | epss | priority | title | status |
+    # due_date | cve | id, '-' prefix = descending. Default newest first.
+    sort: Optional[str] = Query(None, max_length=30),
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
     _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view"))
 ):
+    """The matching total (before skip/limit) is returned in the `X-Total-Count` response header."""
+    response.headers["X-Total-Count"] = "0"
+    order_by = _order_by(sort)
     user_tenants = get_user_tenants(current_user, db)
     if not user_tenants:
         return []
@@ -393,6 +517,13 @@ def list_vulnerabilities(
         query = query.filter(Vulnerability.tenant_id == tenant_id)
     if report_id:
         query = query.filter(Vulnerability.report_id == report_id)
+    if facets.use_basis:
+        # Facet path: severity / status / age / exploit signals / asset / search are decided by the shared
+        # matcher over the finding basis (the dashboard's own rows), then pinned here by id.
+        _, _matched = facets.rows(db, user_tenants, datetime.utcnow())
+        query = query.filter(Vulnerability.id.in_([r["id"] for r in _matched]))
+        severity = status_filter = search = has_exploit = asset_id = None
+        include_closed = True
     if severity:
         query = query.filter(Vulnerability.severity == severity)
     if status_filter:
@@ -472,7 +603,7 @@ def list_vulnerabilities(
             (Vulnerability.cve_id.ilike(f"%{search}%"))
         )
     if has_exploit is not None:
-        from sqlalchemy import or_, func
+        from sqlalchemy import or_
         exploit_expr = or_(
             func.coalesce(Vulnerability.public_exploit_count, 0) > 0,
             func.coalesce(Vulnerability.exploitdb_count, 0) > 0,
@@ -484,16 +615,18 @@ def list_vulnerabilities(
     # hundreds, not tens of thousands, and select_techniques is pure/in-memory.
     if high_tactics is not None:
         from ..attack.selection import is_high_tactics
-        candidates = query.order_by(Vulnerability.created_at.desc()).all()
+        candidates = query.order_by(*order_by).all()
         matched = [
             v for v in candidates
             if is_high_tactics(v.cwe_id, v.cvss_vector) is high_tactics
         ]
+        response.headers["X-Total-Count"] = str(len(matched))
         page = matched[skip: skip + limit]
         _cx = _exploit_ctx(db, [v.id for v in page])
         return [_build_vulnerability_response(v, ctx=_cx.get(v.id)) for v in page]
 
-    vulns = query.order_by(Vulnerability.created_at.desc()).offset(skip).limit(limit).all()
+    response.headers["X-Total-Count"] = str(query.with_entities(func.count(Vulnerability.id)).scalar() or 0)
+    vulns = query.order_by(*order_by).offset(skip).limit(limit).all()
 
     _cx = _exploit_ctx(db, [v.id for v in vulns])
     return [_build_vulnerability_response(v, ctx=_cx.get(v.id)) for v in vulns]

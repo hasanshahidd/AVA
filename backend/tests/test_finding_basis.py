@@ -1,0 +1,157 @@
+"""Interactive dashboards: a tile number must equal the row total of its drill-down.
+
+Locks (1) every Performance "Vulnerability exposure" cell (summarize) against the list matcher
+(match_findings) over the same basis — severity rows, every severity x age cell, row and column
+totals, the exploitability signals, the assessment rows; (2) include / exclude / range semantics;
+(3) group_counts keys select exactly their group; (4) saved-view visibility and ownership.
+"""
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from grc.modules.exec_dashboard.service import AGES, SEVS, summarize
+from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+from grc.modules.vuln_management.finding_basis import (
+    AGE_BUCKETS, ASSESSMENTS, Basis, GROUP_BYS, assessment_of, group_counts, match_findings, split_csv,
+)
+
+NOW = datetime(2026, 11, 27, 12, 0)
+
+
+def _row(i, sev, days, status="open", src=None, **kw):
+    return {"id": i, "severity": sev, "status": status, "source": src,
+            "discovered_at": None if days is None else NOW - timedelta(days=days, hours=1),
+            "kev_flag": kw.get("kev", False), "public_exploit_count": kw.get("poc"), "exploitdb_count": kw.get("edb"),
+            "epss_score": kw.get("epss"), "cve_id": kw.get("cve"), "affected_host": kw.get("host"),
+            "nvd_last_synced_at": None, "public_exploit_synced_at": None, "title": kw.get("title", f"finding {i}"),
+            "affected_url": None, "affected_component": None, "vuln_id": f"V-{i}"}
+
+
+def _basis():
+    srcs = [None, "nessus", "ai-pentest:zap", "ai-pentest:pentestgpt", "ai-pentest:openvas"]
+    sevs = ["critical", "High", "medium", "low", "info", "informational", None]
+    days = [None, 0, 7, 8, 30, 31, 90, 91, 400, -2]            # every bucket edge + NULL + future-dated
+    rows = []
+    for i in range(1, 141):
+        rows.append(_row(
+            i, sevs[i % len(sevs)], days[i % len(days)], src=srcs[i % len(srcs)],
+            status=[None, "open", "in_progress", "resolved", "accepted"][i % 5],
+            kev=i % 11 == 0, poc=i % 6 == 0 and 2, edb=i % 9 == 0 and 1,
+            epss=[None, 0.02, 0.1, 0.6][i % 4], cve=f"CVE-2026-{i:04d}" if i % 3 else None))
+    links = [(i, 10 + i % 4) for i in range(1, 141) if i % 5]   # ids divisible by 5: no managed asset link
+    assets = {10: ("web-01", True), 11: ("db-01", False), 12: ("app-01", False), 13: ("edge-01", True)}
+    return Basis(rows, links, assets)
+
+
+def _count(basis, **f):
+    return len(match_findings(basis, NOW, RESOLVED_STATUSES, **f))
+
+
+def _range(lo, hi):
+    return {k: v for k, v in (("age_min", lo), ("age_max", hi)) if v is not None}
+
+
+def test_every_exposure_tile_cell_equals_its_drill_total():
+    b = _basis()
+    f = summarize(b.rows, b.links, b.assets, None, NOW, RESOLVED_STATUSES)["findings"]
+    assert f["open"] == _count(b) > 0 and f["total"] == _count(b, state="all")
+    assert f["resolved"] == _count(b, state="closed")
+    for s in SEVS:                                              # Findings by severity
+        assert f["by_severity"][s] == _count(b, severity=s), s
+    assert [a for a, _, _ in AGE_BUCKETS] == list(AGES)         # same buckets as the tile
+    for label, lo, hi in AGE_BUCKETS:                           # Finding age: cells, column totals
+        for s in SEVS:
+            assert f["age_by_severity"][s][label] == _count(b, severity=s, **_range(lo, hi)), (s, label)
+        assert sum(f["age_by_severity"][s][label] for s in SEVS) == _count(b, **_range(lo, hi)), label
+    # Exploitability signals
+    assert f["internet_exposed"] == _count(b, internet_facing=True)
+    assert f["with_cve"] == _count(b, has_cve=True)
+    assert f["public_exploit"] == _count(b, has_exploit=True)
+    assert f["kev"] == _count(b, kev=True)
+    assert f["high_epss"] == _count(b, epss_min=0.1)
+    # Findings by assessment (the tile folds by_source through the same mapping)
+    for key in ASSESSMENTS:
+        tile = sum(x["open"] for x in f["by_source"] if assessment_of(x["source"]) == key)
+        assert tile == _count(b, assessment=key), key
+    for x in f["by_source"]:
+        assert x["open"] == _count(b, source=x["source"]), x
+
+
+def test_filtered_summary_is_consistent_with_the_matcher():
+    """Cross-filter: the tiles recomputed over a filtered set still equal their own drill totals."""
+    b = _basis()
+    rows = match_findings(b, NOW, RESOLVED_STATUSES, severity="critical,high")
+    keep = {r["id"] for r in rows}
+    f = summarize(rows, [l for l in b.links if l[0] in keep], b.assets, None, NOW, RESOLVED_STATUSES)["findings"]
+    assert f["open"] == len(rows) == _count(b, severity="critical,high")
+    assert f["by_severity"]["medium"] == 0
+    assert f["internet_exposed"] == _count(b, severity="critical,high", internet_facing=True)
+    assert f["age_by_severity"]["high"]["8-30 days"] == _count(b, severity="high", age_min=8, age_max=30)
+
+
+def test_include_exclude_and_csv_semantics():
+    b = _basis()
+    assert split_csv(" Critical, !info ,,!") == ({"critical"}, {"info"})
+    total = _count(b)
+    assert _count(b, severity="critical") + _count(b, severity="!critical") == total
+    assert _count(b, severity="critical,high") == _count(b, severity="critical") + _count(b, severity="high")
+    assert _count(b, asset="none") + _count(b, asset="!none") == total
+    assert _count(b, asset="10,11") == len({v for v, a in b.links if a in (10, 11)} & {r["id"] for r in match_findings(b, NOW, RESOLVED_STATUSES)})
+    assert _count(b, internet_facing=True) + _count(b, internet_facing=False) == total
+    assert _count(b, search="WEB-01", search_in="asset") == _count(b, asset="10")
+    assert _count(b, search="web-01", search_in="title") == 0
+    assert _count(b, search="cve-2026-0001") == 1
+    assert _count(b, state="=accepted") == sum(1 for r in b.rows if r["status"] == "accepted")
+    assert _count(b, member_ids={1, 2, 99999}, state="all") == 2
+
+
+def test_group_keys_select_exactly_their_group():
+    b = _basis()
+    rows = match_findings(b, NOW, RESOLVED_STATUSES)
+    for by in GROUP_BYS:
+        groups = group_counts(rows, b, by, NOW)
+        assert groups, by
+        for g in groups:
+            if by == "age":
+                lo, hi = g["key"].split("..")
+                f = _range(int(lo) if lo else None, int(hi) if hi else None)
+            elif by == "status":
+                f = {"state": f"={g['key']}"}
+            else:
+                f = {by: g["key"]}
+            assert g["count"] == _count(b, **f), (by, g)
+        if by != "asset":                                       # a finding on 2 assets counts under each
+            assert sum(g["count"] for g in groups) == len(rows), by
+    with pytest.raises(ValueError):
+        group_counts(rows, b, "title; drop table", NOW)
+
+
+def test_saved_views_visibility_and_ownership():
+    from grc.modules.interactive.models import UISavedView
+    from grc.modules.interactive.router import SavedViewIn, owned_view, visible_views
+
+    engine = create_engine("sqlite://")
+    UISavedView.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+    db.add_all([
+        UISavedView(id=1, tenant_id=1, user_id=7, scope="findings", name="mine", payload={"q": "x"}),
+        UISavedView(id=2, tenant_id=1, user_id=8, scope="findings", name="theirs private"),
+        UISavedView(id=3, tenant_id=1, user_id=8, scope="findings", name="theirs shared", is_shared=True),
+        UISavedView(id=4, tenant_id=2, user_id=9, scope="findings", name="other tenant shared", is_shared=True),
+        UISavedView(id=5, tenant_id=1, user_id=7, scope="assets", name="other scope"),
+    ])
+    db.commit()
+    assert {v.id for v in visible_views(db, 1, 7, "findings")} == {1, 3}     # own + shared, same tenant + scope
+    assert {v.id for v in visible_views(db, 1, 8, "findings")} == {2, 3}
+    assert owned_view(db, 1, 7, 1).name == "mine"
+    for tenant, user, view in ((1, 7, 3), (1, 7, 2), (1, 7, 4), (2, 7, 1)):  # shared-by-other / private / cross-tenant
+        with pytest.raises(HTTPException) as e:
+            owned_view(db, tenant, user, view)
+        assert e.value.status_code == 404
+    with pytest.raises(ValueError):
+        SavedViewIn(scope="findings; drop", name="x")
+    with pytest.raises(ValueError):
+        SavedViewIn(scope="findings", name="x", payload={"blob": "y" * 9000})
