@@ -104,6 +104,8 @@ _ALTER_COLUMNS = [
     ("major_comms_owner", "VARCHAR(255)"),  # wave-b
     ("major_bridge_url", "VARCHAR(500)"),  # wave-b
     ("major_parent_id", "INTEGER"),  # wave-b child -> its major incident
+    ("location_id", "INTEGER"),  # wave-e site/building/floor
+    ("custom_fields", "TEXT"),  # wave-e typed custom-field values (JSON object)
 ]
 
 # §A1 — same mechanism for grc_hd_ticket_template (create_all can't add the new

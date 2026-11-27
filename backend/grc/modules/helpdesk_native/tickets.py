@@ -42,6 +42,7 @@ from ...models import (
 )
 from ...routers.auth_router import require_auth
 from . import sla, assignment, cmdb_admin, sla_watch
+from . import locations, custom_fields  # wave-e
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
     require_tickets_assign, require_tickets_delete,
@@ -625,7 +626,9 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
     spent = {} if raised_by else dict(
         db.query(HDTicketWorklog.ticket_id, func.sum(HDTicketWorklog.minutes))
         .filter(HDTicketWorklog.tenant_id == tid).group_by(HDTicketWorklog.ticket_id).all())
+    locs = locations.loc_map(db, tid) if any(t.location_id for t in rows) else {}  # wave-e
     out = [{**ticket_row(t), **_process_fields(t), **_ci_link_fields(t, ci_map, bs_map),
+            **locations.row_fields(t, locs),
             **origin.get(str(t.id), {}),
             "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED,
             **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0)})}
@@ -748,7 +751,8 @@ def _support_group_team(db: Session, tid: int, code: Optional[str]) -> Optional[
     return row.team_id if row else None
 
 
-def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str] = None) -> dict:
+def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str] = None,
+                  enforce_required_fields: bool = False) -> dict:
     """§0/§5/§2 create. Defaults status to the open status when unset; priority is
     taken from payload or derived from the impact/urgency matrix. `process`
     defaults to 'incident' and is set once. Auto-assign is delegated to the
@@ -773,6 +777,9 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         priority_id = priority_from_matrix(db, tid, payload.get("impact"), payload.get("urgency"))
 
     ext = _extension_kwargs(payload)
+    location_id = locations.validate_location(db, tid, payload.get("location_id"))  # wave-e
+    cf_values = custom_fields.clean_values(db, tid, process, payload.get("custom_fields"),  # wave-e
+                                           enforce_required=enforce_required_fields)
     if process == "change" and not ext.get("approval_state"):
         ext["approval_state"] = "draft"  # §2: change tickets start in draft
 
@@ -813,6 +820,8 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         ci_id=ci_id,
         business_service_id=business_service_id,
         process=process,
+        location_id=location_id,
+        custom_fields=custom_fields.dumps(cf_values),
         **ext,
     )
     db.add(ticket)

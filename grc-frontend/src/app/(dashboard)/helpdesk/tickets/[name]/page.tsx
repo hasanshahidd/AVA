@@ -23,6 +23,8 @@ import { ProblemCard } from "./_problem";
 import { MajorIncident } from "./_major";
 import { ApprovalStages } from "./_stages";
 import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
+import { TicketLocation } from "./_location";
+import { TicketCustomFields } from "./_customfields";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -306,6 +308,7 @@ export default function TicketDetail() {
                     onBlur={(e) => { const v = e.target.value.trim(); if (v !== (t.contact || "")) act("update", { contact: v || null }, "Contact updated."); }}
                     className="w-full rounded border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:border-[var(--color-base)]" />
                 </PropField>
+                <TicketLocation name={t.name || name} loc={data?.location} onChanged={reload} />
               </div>
             )}
           </div>
@@ -502,6 +505,7 @@ export default function TicketDetail() {
           )}
           {data?.approval && <ApprovalPanel ap={data.approval} />}
           <ApprovalStages ap={data?.approval} />
+          <TicketCustomFields name={t.name || name} block={data?.custom_fields} onChanged={reload} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <WatchersCard name={t.name || name} />

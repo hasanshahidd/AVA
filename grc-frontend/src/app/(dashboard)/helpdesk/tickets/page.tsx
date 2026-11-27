@@ -33,7 +33,7 @@ const SOURCE_LABEL: Record<string, string> = {
   vulnerability: "Vulnerability finding", linked: "Linked ticket", email: "Email", portal: "Portal",
   agent: "Agent", integration: "Integration", whatsapp: "WhatsApp",
 };
-const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "major", "q"] as const;
+const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "major", "location", "q"] as const;
 const OPEN = "__open", UNASSIGNED = "__none", ME = "__me";
 const DONE_CATEGORIES = ["resolved", "closed"];
 const PAGE_SIZE = 50;
@@ -126,6 +126,7 @@ function HelpDeskTickets() {
         : f.agent === ME ? !me || (t.agent || "").toLowerCase() !== me.toLowerCase()
         : f.agent && t.agent !== f.agent) return false;
       if (f.source && t.source_kind !== f.source) return false;
+      if (f.location && t.location !== f.location && !(t.location || "").startsWith(`${f.location} › `)) return false; // a site matches its buildings/floors
       if (f.sla === "breached" && !breached(t)) return false;
       if (f.sla === "at_risk" && (!t.sla_at_risk || breached(t))) return false;
       if (f.major === "major" ? !t.is_major : f.major === "linked" ? !t.is_major && !t.major_parent_id : false) return false;
@@ -148,6 +149,9 @@ function HelpDeskTickets() {
       .map((k) => ({ v: k, l: SOURCE_LABEL[k] || k })),
     [tickets],
   );
+  // every path on a ticket plus its ancestors ("HQ", "HQ › Tower B", …)
+  const locs = useMemo(() => Array.from(new Set(tickets.flatMap((t) => (t.location ? t.location.split(" › ").map((_: string, i: number, a: string[]) => a.slice(0, i + 1).join(" › ")) : []))))
+    .sort().map((p) => ({ v: p, l: p })), [tickets]);
   const statuses: string[] = (meta?.statuses || []).map((s: any) => s.name);
   const priorities: string[] = meta?.priorities || [];
   const teams: string[] = (teamsData?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name);
@@ -215,6 +219,7 @@ function HelpDeskTickets() {
         {pick("team", "Team", plain(teams))}
         {pick("agent", "Assignee", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))])}
         {pick("source", "Source", sources)}
+        {locs.length > 0 && pick("location", "Location", locs)}
         {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }, { v: "at_risk", l: "SLA: at risk" }])}
         {pick("major", "Major", [{ v: "major", l: "Major incidents" }, { v: "linked", l: "Major + linked incidents" }])}
         {active && (
@@ -248,7 +253,7 @@ function HelpDeskTickets() {
             <input type="checkbox" checked={allSelected} onChange={toggleAll} className="h-4 w-4 accent-[#005B96]" />
             Select all {pageRows.length} on this page
           </label>
-          <Table head={["", "#", "Subject", "Type", "Source", "Status", "Priority", "Team", "Assignee", "SLA", "Created"]}>
+          <Table head={["", "#", "Subject", "Type", "Source", "Status", "Priority", "Team", "Location", "Assignee", "SLA", "Created"]}>
             {pageRows.map((t) => (
               <tr key={t.name} className={sel.has(t.name) ? "bg-[#005B96]/5" : "hover:bg-[#F9FAFC]"}>
                 <td className="w-8 px-4 py-2.5">
@@ -269,6 +274,7 @@ function HelpDeskTickets() {
                 <td className="px-4 py-2.5"><Chip value={t.status} /></td>
                 <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.location || "—"}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
                 <td className="px-4 py-2.5">
                   <SlaBadge due={t.resolution_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} />

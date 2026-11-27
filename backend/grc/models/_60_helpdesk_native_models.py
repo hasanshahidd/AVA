@@ -231,6 +231,10 @@ class HDTicket(Base):
     major_comms_owner = Column(String(255), nullable=True)
     major_bridge_url = Column(String(500), nullable=True)
     major_parent_id = Column(Integer, nullable=True, index=True)
+    # wave-e: site/building/floor (grc_hd_location, soft link) + typed custom-field
+    # values as a JSON object {"<HDCustomField.id>": value}. itsm_seed ALTERs them in.
+    location_id = Column(Integer, nullable=True)
+    custom_fields = Column(Text, nullable=True)
 
     # --- feedback / CSAT ---
     feedback_rating = Column(Float, nullable=True)         # Rating (0..1)

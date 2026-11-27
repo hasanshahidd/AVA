@@ -18,6 +18,7 @@ import {
   DepartmentsSection, TicketTypesSection, TicketStatusesSection, PrioritiesSection,
   TemplatesSection, FeedbackSection, SlaSection,
 } from "./_sections";
+import { CustomFieldsSection } from "./_custom_fields";
 
 const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }[] = [
   { key: "general", label: "General", icon: Settings, render: () => <GeneralSection /> },
@@ -29,6 +30,7 @@ const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }
   { key: "ticket-types", label: "Ticket types", icon: Tag, render: () => <TicketTypesSection /> },
   { key: "priorities", label: "Priorities", icon: Flag, render: () => <PrioritiesSection /> },
   { key: "templates", label: "Templates / forms", icon: FileText, render: () => <TemplatesSection /> },
+  { key: "custom-fields", label: "Custom fields", icon: FileText, render: () => <CustomFieldsSection /> },
   { key: "sla", label: "SLA & business hours", icon: Timer, render: () => <SlaSection /> },
   { key: "feedback", label: "Feedback options", icon: Star, render: () => <FeedbackSection /> },
 ];

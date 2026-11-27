@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from ...models import GRCUser, HDApproval, HDApprovalVote, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
+from . import change_calendar  # wave-e freeze periods
 from .audit import hd_audit
 from .common import require_processes_manage, require_processes_view, tenant_id
 
@@ -129,6 +130,9 @@ def submit_and_route(db: Session, tid: int, cid: int, actor_email: Optional[str]
     needed per the seeded rules) auto-approves; anything else opens a CAB/ECAB
     approval and FREEZES the SLA clock while it waits (approval_state drives the
     SLA pause in sla.recompute)."""
+    pre = _get_change(db, tid, cid)
+    if pre is not None:  # wave-e: a window inside a change freeze can't be submitted (emergency excepted)
+        change_calendar.check_freeze(db, tid, pre, pre.planned_start, pre.planned_end)
     r = _apply(db, tid, cid, "submit", actor_email=actor_email)
     if not r.get("ok"):
         return r
@@ -376,6 +380,10 @@ def reject_change(cid: int, body: Optional[VoteBody] = None, db: Session = Depen
 def schedule_change(cid: int, body: ScheduleBody, db: Session = Depends(get_db),
                     current_user: GRCUser = Depends(require_auth),
                     _: bool = Depends(require_processes_manage)):
+    ch = _get_change(db, tenant_id(db), cid)
+    if ch is not None:  # wave-e: refuse a window inside a change freeze (emergency excepted)
+        change_calendar.check_freeze(db, tenant_id(db), ch, body.planned_start or ch.planned_start,
+                                     body.planned_end or ch.planned_end)
     return _apply(db, tenant_id(db), cid, "schedule",
                   {"planned_start": body.planned_start, "planned_end": body.planned_end},
                   actor_email=current_user.email)
