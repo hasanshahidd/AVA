@@ -115,6 +115,11 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.splunk",
         "grc.modules.connectors.providers.wazuh",
         "grc.modules.connectors.providers.qradar",
+        "grc.modules.connectors.providers.sentinel",
+        "grc.modules.connectors.providers.elastic_security",
+        "grc.modules.connectors.providers.rapid7_insightidr",
+        "grc.modules.connectors.providers.sumo_logic",
+        "grc.modules.connectors.providers.graylog",
         # Endpoint / EDR — detection pulls
         "grc.modules.connectors.providers.crowdstrike",
         "grc.modules.connectors.providers.sentinelone",
