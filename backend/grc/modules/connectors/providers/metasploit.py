@@ -103,6 +103,10 @@ class MetasploitAdapter(PenTestAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[ExploitConfirmation]:
+        # last_sync_at is naive UTC; comparing it to the aware session times raised
+        # TypeError, failing every sync after the first one.
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
         sessions_reply = self._rpc("session.list")
         if not isinstance(sessions_reply, dict):
             return []

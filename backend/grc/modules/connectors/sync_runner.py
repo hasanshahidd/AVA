@@ -9,6 +9,7 @@ The dispatcher decides which adapter method to call based on
   * pentest    → fetch_exploits since last_sync_at → boost vuln priority
   * collab     → light health probe (active sends are on-demand)
   * transcribe → fetch_transcripts → committee meeting + draft minutes
+  * directory  → fetch_users → upsert GRCUser rows (same rules as the LDAP import)
 
 This module owns the dispatch + result persistence; the actual data
 fan-out (vuln/exception lookup, exploitation enrichment, meeting minute
@@ -226,7 +227,7 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
 
     if cat == "ticketing":
         return _sync_ticketing(adapter, conn, db)
-    if cat == "siem":
+    if cat in ("siem", "edr", "identity"):  # all SiemAdapter event feeds
         return adapter.run_sync(since=conn.last_sync_at)
     if cat == "pentest":
         return adapter.run_sync(since=conn.last_sync_at)
@@ -236,6 +237,8 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
         return _sync_transcribe(adapter, conn, db)
     if cat == "cmdb":
         return _sync_cmdb(adapter, conn, db)
+    if cat == "directory":
+        return _sync_directory(adapter, conn, db)
     # Unknown category — run the health probe equivalent.
     return adapter.run_sync() if hasattr(adapter, "run_sync") else SyncResult(success=False, errors=[f"Unknown category {cat}"])
 
@@ -628,3 +631,68 @@ def _push_assets_as_cis(adapter, conn: IntegrationConnection, db: Session) -> Di
             if len(errors) < 5:
                 errors.append(f"{a.name}: {exc}")
     return {"pushed": pushed, "failed": failed, "capped": pushed >= _PUSH_CAP, "errors": errors}
+
+
+# ─── Directory (cloud IdP) user import ──────────────────────────────
+
+def _sync_directory(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
+    """Upsert the directory's people into this tenant's users, with the same rules
+    as the on-prem LDAP import (sso_router.sync_ldap_users): match on
+    (external_provider, external_id) or email; fill the link + display name on a
+    match; create new people with an unloginable password; never delete or
+    deactivate. Disabled/suspended people are not created. Each insert runs in a
+    savepoint so one username/email clash skips that person, not the run."""
+    import secrets
+
+    import bcrypt
+    from sqlalchemy import or_
+    from sqlalchemy.exc import IntegrityError
+    from ...models import GRCUser
+
+    result = SyncResult(success=True)
+    try:
+        people = adapter.fetch_users()
+    except Exception as exc:
+        logger.exception("Directory fetch_users failed for connection %s", conn.id)
+        result.success = False
+        result.errors.append(str(exc))
+        return result
+
+    provider = getattr(adapter, "external_provider", "") or conn.integration_type
+    result.items_pulled = len(people)
+    created = updated = skipped = 0
+    for person in people:
+        email = (person.email or "").strip().lower()
+        if "@" not in email or not person.external_id:
+            skipped += 1
+            continue
+        existing = db.query(GRCUser).filter(or_(
+            (GRCUser.external_provider == provider) & (GRCUser.external_id == person.external_id),
+            GRCUser.email == email,
+        )).first()
+        if existing:
+            if not existing.external_id:
+                existing.external_provider, existing.external_id = provider, person.external_id
+            if person.display_name:
+                existing.display_name = person.display_name
+            updated += 1
+            continue
+        if not person.active:
+            skipped += 1
+            continue
+        try:
+            with db.begin_nested():
+                # Hash of a random secret nobody holds = unloginable. Low bcrypt cost on
+                # purpose: there is no password to protect, and 10k imports at cost 12
+                # would take most of an hour.
+                unloginable = bcrypt.hashpw(secrets.token_urlsafe(32).encode(), bcrypt.gensalt(rounds=4)).decode()
+                db.add(GRCUser(username=email[:100], email=email, password_hash=unloginable,
+                               display_name=person.display_name or email, is_active=True,
+                               external_provider=provider, external_id=person.external_id[:128]))
+            created += 1
+        except IntegrityError:
+            skipped += 1
+    db.commit()
+    result.items_updated = created + updated
+    result.details["directory"] = {"created": created, "updated": updated, "skipped": skipped}
+    return result

@@ -1,0 +1,90 @@
+"""JumpCloud adapter — identity telemetry inbound.
+
+Pulls JumpCloud Directory Insights events (portal / SSO / LDAP / RADIUS / device
+logins and admin changes) and maps them to SecurityEvents. Modeled as a
+SiemAdapter, like okta.py.
+
+Auth: `x-api-key: <admin API key>`; MSP (multi-tenant) admins also send
+`x-org-id`. Insights API: POST https://api.jumpcloud.com/insights/directory/v1/events
+with {"service": ["all"], "start_time": "<iso>", "limit": n, "sort": "DESC"}.
+Docs: https://docs.jumpcloud.com/api/insights/directory/1.0/index.html
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import FETCH_TIMEOUT, iso_z, ok, parse_ts, probe
+
+logger = logging.getLogger(__name__)
+
+VENDOR = "JumpCloud"
+INSIGHTS_URL = "https://api.jumpcloud.com/insights/directory/v1/events"
+CONSOLE_API = "https://console.jumpcloud.com/api"
+
+
+class JumpCloudAdapter(SiemAdapter):
+    provider = "jumpcloud"
+
+    def _headers(self) -> Dict[str, str]:
+        key = self.credentials.get("api_key")
+        if not key:
+            raise RuntimeError("JumpCloud API key missing")
+        h = {"x-api-key": key, "Accept": "application/json"}
+        if self.config.get("org_id"):
+            h["x-org-id"] = str(self.config["org_id"]).strip()
+        return h
+
+    def _events(self, since: datetime, limit: int) -> List[Dict[str, Any]]:
+        resp = requests.post(INSIGHTS_URL, headers=self._headers(), verify=self.verify_ssl,
+                             timeout=FETCH_TIMEOUT,
+                             json={"service": ["all"], "start_time": iso_z(since),
+                                   "limit": max(1, min(limit, 10000)), "sort": "DESC"})
+        body = ok(VENDOR, resp, "Directory Insights read").json()
+        return [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
+
+    def test_connection(self) -> ConnectionTestResult:
+        return probe(VENDOR, lambda: self._events(datetime.now(timezone.utc) - timedelta(hours=1), 1))
+
+    def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
+        since = since or datetime.now(timezone.utc) - timedelta(days=1)
+        return [_to_event(r) for r in self._events(since, limit)[:limit]]
+
+
+def _to_event(row: Dict[str, Any]) -> SecurityEvent:
+    etype = row.get("event_type") or "jumpcloud_event"
+    failed = row.get("success") is False
+    who = (row.get("initiated_by") or {}).get("username") or row.get("username") or "unknown"
+    return SecurityEvent(
+        source_event_id=str(row.get("id") or row.get("timestamp")),
+        timestamp=parse_ts(row.get("timestamp")),
+        severity="low" if failed else "info",
+        rule_name=etype,
+        affected_host=(row.get("system") or {}).get("hostname") if isinstance(row.get("system"), dict) else None,
+        affected_ip=row.get("client_ip"),
+        message=f"{who} — {etype}{' (failed)' if failed else ''}",
+        raw=row,
+    )
+
+
+META = ProviderMeta(
+    provider="jumpcloud",
+    label="JumpCloud",
+    category="identity",
+    description="Pull JumpCloud Directory Insights events (portal, SSO, LDAP, RADIUS and device "
+                "logins, admin changes). Failed authentications surface as identity-risk evidence.",
+    auth_method="api_key",
+    fields=[
+        ProviderField(key="api_key", label="API key", kind="password", required=True,
+                      help_text="JumpCloud admin API key (Admin Portal → My API Key)."),
+        ProviderField(key="org_id", label="Organization ID", kind="text", required=False,
+                      is_credential=False, help_text="Only for multi-tenant (MSP) admin keys."),
+    ],
+    adapter_cls=JumpCloudAdapter,
+    docs_url="https://docs.jumpcloud.com/api/insights/directory/1.0/index.html",
+)

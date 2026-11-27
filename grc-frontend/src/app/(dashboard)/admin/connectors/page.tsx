@@ -20,6 +20,7 @@ const CATEGORY_META: Record<string, { label: string; icon: typeof Ticket; descri
   siem:       { label: 'SIEM',          icon: Activity,       description: 'Pull active-exploitation signals to enrich vulnerability priority.' },
   edr:        { label: 'Endpoint / EDR', icon: Cpu,           description: 'Pull endpoint detections and host posture to enrich vulnerability priority.' },
   identity:   { label: 'Identity',      icon: Fingerprint,    description: 'Pull sign-in and audit telemetry from your IdP to flag risky identity activity.' },
+  directory:  { label: 'Directory',     icon: Fingerprint,    description: 'Import users from your directory (on-prem AD / LDAP or a cloud IdP) into User Management.' },
   pentest:    { label: 'Pen-test',      icon: ShieldAlert,    description: 'Pull confirmed exploit sessions to boost vulnerability priority.' },
   collab:     { label: 'Collaboration', icon: MessageSquare,  description: 'Post alerts and findings to your team channels.' },
   transcribe: { label: 'Transcription', icon: Mic,            description: 'Pull meeting transcripts to auto-create committee meeting minutes.' },
@@ -27,7 +28,7 @@ const CATEGORY_META: Record<string, { label: string; icon: typeof Ticket; descri
   cmdb:       { label: 'CMDB',           icon: Boxes,          description: 'Import configuration items from your external CMDB into the asset inventory.' },
 };
 
-const CATEGORY_ORDER = ['ticketing', 'siem', 'edr', 'identity', 'pentest', 'collab', 'transcribe', 'easm_source', 'cmdb'] as const;
+const CATEGORY_ORDER = ['ticketing', 'siem', 'edr', 'identity', 'pentest', 'collab', 'transcribe', 'easm_source', 'cmdb', 'directory'] as const;
 
 // Official brand logos, bundled locally in /public/logos/connectors (no runtime
 // CDN, no CSP concern). Keyed by provider id. SVGs are monochrome marks; PNGs are
@@ -137,6 +138,8 @@ export default function ConnectorsAdminPage() {
               <span className="text-xs text-slate-400">— {meta.description}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
+              {/* On-prem AD / LDAP is its own one-per-tenant config (sso_router), listed first. */}
+              {category === 'directory' && <LdapCard />}
               {providers.map((p) => (
                 <ProviderCard
                   key={p.provider}
@@ -152,20 +155,6 @@ export default function ConnectorsAdminPage() {
           </section>
         );
       })}
-
-      {/* Directory — import users from on-prem Active Directory / LDAP. */}
-      {catalog && (
-        <section className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <Fingerprint className="h-4 w-4 text-slate-500" />
-            <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Directory</h3>
-            <span className="text-xs text-slate-400">— Import users from your on-prem Active Directory / LDAP into User Management.</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
-            <LdapCard />
-          </div>
-        </section>
-      )}
 
       {/* Cloud posture — each provider shows its own connectors inline. */}
       {catalog && (
@@ -823,6 +812,16 @@ function SetupModal({ provider, existing, onClose }: SetupModalProps) {
                   />
                   {field.placeholder || 'Enable'}
                 </label>
+              ) : field.kind === 'select' ? (
+                <select
+                  required={field.required}
+                  value={fields[field.key] || ''}
+                  onChange={(e) => setField(field.key, e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                >
+                  <option value="" disabled>Select…</option>
+                  {(field.options || []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
               ) : field.kind === 'textarea' ? (
                 <textarea
                   required={field.required && !isEdit}

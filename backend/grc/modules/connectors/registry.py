@@ -33,9 +33,10 @@ class ProviderField:
 class ProviderMeta:
     provider: str       # unique key — servicenow, splunk, …
     label: str          # display name
-    category: str       # ticketing | siem | pentest | collab | transcribe
+    category: str       # ticketing | siem | edr | identity | pentest | collab | transcribe | easm_source | cmdb | directory
     description: str
-    auth_method: str    # api_key | basic | oauth2 | token
+    # api_key | basic | oauth2 (user consent popup) | client_credentials (app-only OAuth2, no popup) | token
+    auth_method: str
     fields: List[ProviderField] = field(default_factory=list)
     adapter_cls: Optional[Type[BaseConnectorAdapter]] = None
     beta: bool = False
@@ -133,9 +134,23 @@ def _bootstrap() -> None:
         # Identity — sign-in / audit telemetry pulls
         "grc.modules.connectors.providers.okta",
         "grc.modules.connectors.providers.entra",
+        "grc.modules.connectors.providers.pingone",
+        "grc.modules.connectors.providers.google_workspace",
+        "grc.modules.connectors.providers.duo",
+        "grc.modules.connectors.providers.jumpcloud",
+        "grc.modules.connectors.providers.auth0",
+        "grc.modules.connectors.providers.keycloak",
+        # Directory — cloud IdP user import (on-prem AD/LDAP lives in sso_router)
+        "grc.modules.connectors.providers.directories",
         # Pen-test — exploit feed
         "grc.modules.connectors.providers.metasploit",
         "grc.modules.connectors.providers.core_impact",
+        "grc.modules.connectors.providers.nodezero",
+        "grc.modules.connectors.providers.cobalt",
+        "grc.modules.connectors.providers.hackerone",
+        "grc.modules.connectors.providers.bugcrowd",
+        "grc.modules.connectors.providers.burp_enterprise",
+        "grc.modules.connectors.providers.acunetix",
         # Collaboration — meeting/notification targets
         "grc.modules.connectors.providers.msteams",
         "grc.modules.connectors.providers.office365",
@@ -158,14 +173,20 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.shodan",
         "grc.modules.connectors.providers.censys",
         "grc.modules.connectors.providers.securitytrails",
+        "grc.modules.connectors.providers.virustotal",
+        "grc.modules.connectors.providers.otx",
+        "grc.modules.connectors.providers.binaryedge",
+        "grc.modules.connectors.providers.fullhunt",
+        "grc.modules.connectors.providers.fofa",
     ]
     for mod_path in provider_modules:
         try:
             import importlib
             mod = importlib.import_module(mod_path)
-            meta = getattr(mod, "META", None)
-            if meta is not None:
-                register(meta)
+            # A module exposes one META, or METAS when it holds several adapters.
+            for meta in [getattr(mod, "META", None), *getattr(mod, "METAS", [])]:
+                if meta is not None:
+                    register(meta)
         except Exception:
             log.exception("Failed to import connector provider module %s", mod_path)
 

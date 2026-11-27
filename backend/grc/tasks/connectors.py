@@ -78,6 +78,8 @@ def sync_all_active(self) -> dict:
                         IntegrationConnection.category.in_([
                             "ticketing", "siem", "pentest", "collab", "transcribe",
                             "cmdb",  # CI import was manual-only; schedule it like the rest
+                            # identity/edr are SIEM-shaped feeds; directory is the cloud-IdP user import
+                            "edr", "identity", "directory",
                         ]),
                     )
                     .all()

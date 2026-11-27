@@ -464,3 +464,42 @@ class CmdbAdapter(BaseConnectorAdapter):
             result.success = False
             result.errors.append(str(exc))
         return result
+
+
+# ─── Directory (IdP user import → User Management) ──────────────────
+
+@dataclass
+class DirectoryUser:
+    """One person pulled from a cloud directory, normalised for the GRCUser
+    upsert the connector sync performs (sync_runner._sync_directory)."""
+    external_id: str
+    email: Optional[str]
+    display_name: Optional[str] = None
+    username: Optional[str] = None
+    active: bool = True
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+
+class DirectoryAdapter(BaseConnectorAdapter):
+    """Inbound: list directory users so they can be imported into this tenant's
+    User Management — the cloud-IdP counterpart of the on-prem LDAP import
+    (sso_router /sso/ldap/sync). The adapter never touches the DB; the sync
+    dispatcher owns the GRCUser upsert, mirroring CmdbAdapter."""
+    category = "directory"
+    # Value written to GRCUser.external_provider; defaults to the provider key.
+    external_provider: str = ""
+
+    @abstractmethod
+    def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
+        """Pull up to `limit` directory users (all pages)."""
+
+    def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
+        """Fetch+count only; the real upsert lives in the sync dispatcher."""
+        result = SyncResult(success=True)
+        try:
+            result.items_pulled = len(self.fetch_users())
+        except Exception as exc:
+            logger.exception("Directory fetch_users failed")
+            result.success = False
+            result.errors.append(str(exc))
+        return result
