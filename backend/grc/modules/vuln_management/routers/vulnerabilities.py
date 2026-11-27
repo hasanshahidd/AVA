@@ -289,6 +289,19 @@ _LIST_CLOSED_STATUSES = [
 ]
 
 
+def _when(value: Optional[str], end: bool = False) -> Optional[datetime]:
+    """ISO date or datetime query value -> naive UTC datetime (a bare date = start / end of that day). Bad input -> 400."""
+    if not value:
+        return None
+    try:
+        if len(value) == 10:
+            d = datetime.strptime(value, "%Y-%m-%d")
+            return d.replace(hour=23, minute=59, second=59, microsecond=999999) if end else d
+        return datetime.fromisoformat(value.replace("Z", "")).replace(tzinfo=None)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="dates must be YYYY-MM-DD or ISO datetimes")
+
+
 class FindingFacets:
     """Facet filters shared by the findings list and /vulnerabilities/summary (interactive drill-down).
 
@@ -321,7 +334,20 @@ class FindingFacets:
         assessment: Optional[str] = Query(None, max_length=120, description="csv of vulnerability_scan,web_application_scan,penetration_test"),
         asset: Optional[str] = Query(None, max_length=400, description="csv of asset ids; 'none' = no linked asset"),
         department_id: Optional[int] = None,
+        # --- added for the Performance / Vulnerabilities drill-downs ---
+        first_from: Optional[str] = Query(None, max_length=40, description="first detected on/after (ISO date or datetime)"),
+        first_to: Optional[str] = Query(None, max_length=40),
+        resolved_from: Optional[str] = Query(None, max_length=40, description="resolved on/after; real findings only"),
+        resolved_to: Optional[str] = Query(None, max_length=40),
+        department: Optional[str] = Query(None, max_length=200, description="csv of department ids; 'none' = unrouted"),
+        cve: Optional[str] = Query(None, max_length=400, description="csv of exact CVE ids; 'none' = no CVE"),
+        overdue: Optional[bool] = None,
+        exception: Optional[bool] = None,
+        ai_pentest: Optional[bool] = None,
     ):
+        extra = dict(first_from=_when(first_from), first_to=_when(first_to, end=True),
+                     resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
+                     department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest)
         self.distinct = distinct
         self.department_id = department_id
         self.state = (f"={status_filter}" if status_filter else "closed" if closed_only
@@ -330,11 +356,11 @@ class FindingFacets:
         self.match = dict(
             severity=severity, age_min=age_min, age_max=age_max, kev=kev, epss_min=epss_min,
             has_exploit=has_exploit, has_cve=has_cve, internet_facing=internet_facing, source=source,
-            assessment=assessment, asset=assets, search=search, search_in=search_in)
+            assessment=assessment, asset=assets, search=search, search_in=search_in, **extra)
         # The basis path is taken only when asked for (distinct) or when a facet the plain SQL list
         # does not know is present — every existing caller keeps its old query untouched.
         self.use_basis = bool(
-            distinct or department_id or asset or search_in
+            distinct or department_id or asset or search_in or any(v is not None for v in extra.values())
             or any(v is not None for v in (age_min, age_max, kev, epss_min, has_cve, internet_facing, source, assessment))
             or (severity and ("," in severity or "!" in severity)))
 
@@ -406,6 +432,25 @@ def findings_summary(
     if group_by:
         out["groups"] = group_counts(rows, basis, group_by, now)
     return out
+
+
+@router.get("/vulnerabilities/flow")
+def findings_flow(
+    days: int = Query(90, ge=7, le=365),
+    facets: FindingFacets = Depends(),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """Opened vs resolved per day for the last `days`, under the same facets as the list. Read-only.
+    Same rules as /dashboard/trends (new = distinct findings by first detection, resolved = rows by
+    resolved_at), computed on the finding basis so each bar equals the list total it drills into."""
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import flow, load_basis
+    basis, kw = facets.load(db, get_user_tenants(current_user, db))
+    if not facets.distinct:   # the "new" series is distinct by definition
+        basis = load_basis(db, get_user_tenants(current_user, db), distinct=True)
+    return flow(basis, datetime.utcnow(), RESOLVED_STATUSES, days, **kw)
 
 
 @router.get("/vulnerabilities", response_model=List[VulnerabilityResponse])

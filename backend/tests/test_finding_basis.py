@@ -117,7 +117,7 @@ def test_faceted_summary_cells_equal_drill_totals_under_page_filters():
     # no filters: identical to the plain exec summary
     _, plain = faceted_summary(b, NOW, RESOLVED_STATUSES, state="all")
     ref = summarize(b.rows, b.links, b.assets, None, NOW, RESOLVED_STATUSES)["findings"]
-    assert {k: v for k, v in plain.items() if k != "by_age"} == ref
+    assert {k: v for k, v in plain.items() if k not in ("by_age", "top_assets")} == ref
 
 
 def test_include_exclude_and_csv_semantics():
@@ -183,3 +183,53 @@ def test_saved_views_visibility_and_ownership():
         SavedViewIn(scope="findings; drop", name="x")
     with pytest.raises(ValueError):
         SavedViewIn(scope="findings", name="x", payload={"blob": "y" * 9000})
+
+
+# ---- agent A: first-detected / resolved windows, department, CVE, flow, top assets under a filter ----
+def _dated_basis():
+    b = _basis()
+    for r in b.rows:
+        r["created_at"] = r["discovered_at"] or NOW - timedelta(days=3)
+        r["resolved_at"] = NOW - timedelta(days=r["id"] % 40) if r["status"] in RESOLVED_STATUSES else None
+        r["due_date"] = NOW - timedelta(days=1) if r["id"] % 4 == 0 else None
+        r["is_exception"] = r["id"] % 13 == 0
+    b.depts = {r["id"]: {1 + r["id"] % 2} for r in b.rows if r["id"] % 3 == 0}
+    b.dept_names = {1: "IT Ops", 2: "Network"}
+    return b
+
+
+def test_flow_bars_equal_their_drill_totals():
+    from grc.modules.vuln_management.finding_basis import flow, raw_basis
+    b = _dated_basis()
+    for extra in ({}, {"severity": "critical,high"}, {"department": "1"}):
+        f = flow(b, NOW, RESOLVED_STATUSES, 90, **extra)
+        assert f["added"] == sum(d["added"] for d in f["days"]) > 0
+        assert f["resolved"] == sum(d["resolved"] for d in f["days"]) > 0
+        start, end = datetime.fromisoformat(f["start_at"]), datetime.fromisoformat(f["end_at"])
+        assert f["added"] == _count(b, state="all", first_from=start, first_to=end, **extra)
+        assert f["resolved"] == len(match_findings(raw_basis(b), NOW, RESOLVED_STATUSES, state="all",
+                                                   resolved_from=start, resolved_to=end, **extra))
+        day = next(d for d in f["days"] if d["added"])
+        d0 = datetime.strptime(day["date"], "%Y-%m-%d")
+        lo, hi = max(d0, start), min(d0.replace(hour=23, minute=59, second=59, microsecond=999999), end)
+        assert day["added"] == _count(b, state="all", first_from=lo, first_to=hi, **extra)
+
+
+def test_department_cve_overdue_exception_facets_and_groups():
+    b = _dated_basis()
+    rows = match_findings(b, NOW, RESOLVED_STATUSES)
+    for by in ("department", "cve"):
+        groups = group_counts(rows, b, by, NOW)
+        assert groups and all(g["count"] == _count(b, **{by: g["key"]}) for g in groups[:12])
+    assert _count(b, department="1") + _count(b, department="2") + _count(b, department="none") == len(rows)
+    assert _count(b, overdue=True) + _count(b, overdue=False) == len(rows) and _count(b, overdue=True) > 0
+    assert _count(b, exception=True) == sum(1 for r in rows if r["is_exception"])
+    assert _count(b, ai_pentest=True) == sum(1 for r in rows if "ai-pentest" in (r["source"] or ""))
+
+
+def test_top_assets_ride_along_and_lift_their_own_filter():
+    b = _dated_basis()
+    _, f = faceted_summary(b, NOW, RESOLVED_STATUSES, severity="critical", asset="10")
+    assert len(f["top_assets"]) > 1   # asset filter lifted on its own tile
+    for a in f["top_assets"]:
+        assert a["open"] == _count(b, severity="critical", asset=str(a["asset_id"]))
