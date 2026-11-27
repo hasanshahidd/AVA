@@ -17,7 +17,7 @@ from uuid import UUID
 
 from grc.modules.helpdesk_native.rca.compat.sql import col, select
 
-from grc.modules.helpdesk_native.rca.compat.db import existed_or_new_session, get_incident_by_id
+from grc.modules.helpdesk_native.rca.compat.db import existed_or_new_session, get_incident_by_id, ticket_actions
 from grc.modules.helpdesk_native.rca.compat.models import ActionType
 from grc.modules.helpdesk_native.rca.compat.models import AlertAudit
 from grc.modules.helpdesk_native.rca.compat.models import IncidentSeverity, IncidentStatus
@@ -306,6 +306,11 @@ def build_facts(tenant_id: str, incident_id: UUID | str, now: datetime.datetime 
             "rca": rca,
             "fix": fix,
             "deliveries": deliveries,
-            "timeline": _timeline(facts_incident, rca, fix, deliveries),
+            # CAIVA: the timeline also holds the actions taken on the ticket and its incidents (status changes,
+            # assignments, replies, notes, work logs), masked
+            "timeline": sorted(_timeline(facts_incident, rca, fix, deliveries) + [
+                {**a, "at": iso(a["at"]), "event": m.text(a["event"], 400)}
+                for a in ticket_actions(session, tenant_id, incident.id)],
+                key=lambda e: _sortable(e["at"]))[:MAX_ITEMS * 4],
             "masked": m.redact.summary(),
         }

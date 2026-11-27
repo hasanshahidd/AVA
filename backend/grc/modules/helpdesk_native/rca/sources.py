@@ -2,7 +2,9 @@
 and users in a time window, as Avacom's ``EvidenceRecord`` (``compat.evidence``).
 
 Avacom asks log and metric stores (MSN, Elastic, Splunk, Prometheus). CAIVA has none of those; it has:
-- ``helpdesk``: tickets on those CIs or services, their activity, internal notes, replies and work logs;
+- ``helpdesk``: the analysed ticket and its linked/child incidents (always), and the tickets on those CIs,
+  services or requesters: their symptom/workaround/resolution notes, activity (status changes,
+  assignments), internal notes, replies and work logs;
 - ``changes``: change tickets on them, when planned, approved, implemented (the change calendar);
 - ``asset_journal``: the field-level change journal of the discovered assets behind the CIs;
 - ``connectors``: SIEM/EDR alerts a connector sync pulled about those hosts (``SyncHistory.sync_metadata``).
@@ -29,6 +31,7 @@ from grc.models import (
     ITAsset,
     SyncHistory,
 )
+from grc.modules.helpdesk_native.rca.compat.alerts import ANALYSED, ticket_notes
 from grc.modules.helpdesk_native.rca.compat.db import existed_or_new_session
 from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceQuery, EvidenceRecord, EvidenceSource
 
@@ -109,7 +112,7 @@ class _Source(EvidenceSource):
         start, end = _naive(query.start), _naive(query.end)
         with existed_or_new_session() as session:
             scope = _Scope(session, self.tenant_id, query)
-            if not scope.ci_ids and not scope.business and not scope.users:
+            if not scope.ci_ids and not scope.business and not scope.users and not ANALYSED.get():
                 return []
             return self._records(session, scope, start, end, query.limit)
 
@@ -124,10 +127,19 @@ class HelpdeskSource(_Source):
     def _records(self, session, scope, start, end, limit):
         tid = self.tenant_id
         on = scope.ticket_ids(session, tid, exclude_process="change")
+        for ticket_id in ANALYSED.get():  # the analysed ticket and its incidents: always their whole record
+            on.setdefault(ticket_id, None)
         if not on:
             return []
         ids = list(on)
         out = []
+        for t in session.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(list(ANALYSED.get()))):
+            notes = ticket_notes(t)
+            if notes:  # its symptom, workaround and resolution notes, as of its last update
+                when = max(min(t.updated_at or t.created_at or end, end), start)
+                out.append(self._record(when, f"{(t.process or 'incident').title()} #{t.id} “{t.subject}” "
+                                        f"record: {_plain(notes)}", category="ticket_record", action="recorded",
+                                        user=t.assigned_agent, reference={"ticket": t.id}, **scope.entity(on[t.id])))
         for t in session.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(ids),
                                                 HDTicket.created_at.between(start, end)):
             out.append(self._record(t.created_at, f"{(t.process or 'incident').title()} #{t.id} opened: {t.subject}",

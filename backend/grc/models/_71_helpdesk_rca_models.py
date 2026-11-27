@@ -46,6 +46,10 @@ class HDRcaAnalysis(Base):
     reason = Column(JSON, nullable=True)
     same_as = Column(Uuid, nullable=True)
     live_for = Column(String(40), nullable=True)
+    # CAIVA: an RCA is a draft until an agent approves it; approving a Problem's writes its root cause
+    approved_by = Column(String(255), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    approved_root_cause = Column(Text, nullable=True)
 
 
 class HDRcaEpisode(_RowJson, Base):

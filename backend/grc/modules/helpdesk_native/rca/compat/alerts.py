@@ -6,6 +6,7 @@ incident's child incidents, and the ticket itself. Each becomes one alert: its s
 the severity, its CI as the host, its CI and business service as the services, and, for a ticket opened
 by an alert (itsm_integrations), that alert's source, fingerprint and count.
 """
+import contextvars
 import hashlib
 import json
 from datetime import timezone
@@ -15,6 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from grc.models import HDBusinessService, HDConfigurationItem, HDTicket, HDTicketCI, ITAsset
 
 MAX_MEMBERS = 1000
+# the tickets of the analysis running in this context: the Help Desk source always reads their own timeline
+ANALYSED: contextvars.ContextVar[tuple] = contextvars.ContextVar("hd_rca_analysed_tickets", default=())
+_NOTES = (("symptom", "Symptom"), ("workaround", "Workaround"), ("root_cause", "Root cause noted"),
+          ("problem_resolution", "Problem resolution"), ("resolution_details", "Resolution notes"))
 _SEVERITY = {5: "critical", 4: "high", 3: "warning", 2: "info", 1: "low"}
 
 
@@ -97,6 +102,12 @@ def services_of(session, ticket) -> list[str]:
     return list(dict.fromkeys(n for n in names if n))
 
 
+def ticket_notes(ticket) -> str:
+    """The ticket's own record of the problem: its symptom, workaround, resolution notes and description."""
+    parts = [f"{label}: {getattr(ticket, field)}" for field, label in _NOTES if getattr(ticket, field, None)]
+    return " | ".join(parts + ([ticket.description] if ticket.description else []))
+
+
 def _iso(moment):
     return moment.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z") if moment else None
 
@@ -121,9 +132,10 @@ def ticket_alert(session, ticket) -> AlertDto:
         firingCounter=(link.occurrences or 1) if link else 1,
         source=[link.source] if link else ["helpdesk"],
         fingerprint=f"{link.source}:{link.fingerprint}" if link else f"ticket:{ticket.id}",
-        description=(ticket.description or "")[:4000], service=services[0] if services else None, host=host,
+        description=ticket_notes(ticket)[:4000], service=services[0] if services else None, host=host,
         labels={"ticket": str(ticket.id), "process": ticket.process or "incident",
-                **({"ci": cis[0].name} if cis else {})},
+                **({"ci": cis[0].name} if cis else {}),
+                **({"user": ticket.raised_by} if ticket.raised_by and "@" in ticket.raised_by else {})},
     )
 
 
@@ -132,6 +144,7 @@ def incident_alerts(session, tenant_id, incident_id, limit: int = MAX_MEMBERS) -
     if ticket is None:
         return []
     ids = member_ids(session, ticket)[:limit]
+    ANALYSED.set(tuple(ids))
     rows = {t.id: t for t in session.query(HDTicket).filter(HDTicket.tenant_id == tenant_id, HDTicket.id.in_(ids))}
     return [ticket_alert(session, rows[i]) for i in ids if i in rows]
 

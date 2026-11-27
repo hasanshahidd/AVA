@@ -45,7 +45,7 @@ class RcaSession:
 
     def exec(self, statement):
         result = self._session.execute(statement)
-        if isinstance(statement, Select) and len(statement.selected_columns) == 1:
+        if isinstance(statement, Select) and len(statement.column_descriptions) == 1:
             return result.scalars()
         return result
 
@@ -122,6 +122,46 @@ def status_changes(session, tenant_id, incident_id) -> list:
         rows.append(SimpleNamespace(timestamp=ticket.resolution_date, user_id=ticket.assigned_agent or "",
                                     action="Incident status changed", description="status changed to resolved"))
     return rows
+
+
+MAX_ACTIONS = 150
+
+
+def ticket_actions(session, tenant_id, incident_id) -> list[dict]:
+    """The actions taken on the ticket and its linked/child incidents, oldest first: activity (status changes,
+    assignments), replies sent, internal notes and work logs. ``at`` is a datetime; the text is not masked."""
+    import re
+    from grc.models import HDCommunication, HDTicketComment, HDTicketWorklog
+    from grc.modules.helpdesk_native.rca.compat.alerts import member_ids
+
+    ticket = session.query(HDTicket).filter(HDTicket.tenant_id == tenant_id, HDTicket.id == int(incident_id)).first()
+    if ticket is None:
+        return []
+    ids = member_ids(session, ticket)
+
+    def plain(text) -> str:
+        return " ".join(re.sub(r"<[^>]+>", " ", text or "").split())[:400]
+
+    def ref(tid_) -> str:
+        return "" if tid_ == ticket.id else f" (#{tid_})"
+
+    out = [{"at": a.created_at, "event": f"{plain(a.action)}{ref(a.ticket_id)}", "source": "helpdesk"}
+           for a in session.query(HDTicketActivity).filter(HDTicketActivity.tenant_id == tenant_id,
+                                                            HDTicketActivity.ticket_id.in_(ids))]
+    out += [{"at": c.communication_date or c.created_at,
+             "event": f"Reply {'sent' if c.sent_or_received == 'Sent' else 'received'}{ref(c.reference_ticket_id)}: "
+                      f"{plain(c.content)}", "source": "helpdesk"}
+            for c in session.query(HDCommunication).filter(HDCommunication.tenant_id == tenant_id,
+                                                           HDCommunication.reference_ticket_id.in_(ids))]
+    out += [{"at": n.created_at, "event": f"Note{ref(n.reference_ticket_id)}: {plain(n.content)}", "source": "helpdesk"}
+            for n in session.query(HDTicketComment).filter(HDTicketComment.tenant_id == tenant_id,
+                                                           HDTicketComment.reference_ticket_id.in_(ids))]
+    out += [{"at": w.created_at, "event": f"Work logged{ref(w.ticket_id)}: {w.minutes} min by {w.agent}"
+                                           + (f" - {plain(w.note)}" if w.note else ""), "source": "helpdesk"}
+            for w in session.query(HDTicketWorklog).filter(HDTicketWorklog.tenant_id == tenant_id,
+                                                           HDTicketWorklog.ticket_id.in_(ids))]
+    dated = sorted((a for a in out if a["at"] and a["event"].strip()), key=lambda a: a["at"])
+    return dated[-MAX_ACTIONS:]
 
 
 _AUDIT_ACTIONS = {"Incident fix": "rca.fix", "Incident report": "rca.incident_report",

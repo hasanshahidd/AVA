@@ -95,8 +95,11 @@ class IncidentAnalysisOut(BaseModel):
     report_error: str | None = None
     reason: dict | None = None
     same_as: UUID | None = None
+    approved_by: str | None = None  # a draft until an agent approves it
+    approved_at: datetime.datetime | None = None
+    approved_root_cause: str | None = None
 
-    @field_validator("created_at", "finished_at")
+    @field_validator("created_at", "finished_at", "approved_at")
     @classmethod
     def _utc(cls, value):
         return _utc(value)
@@ -149,6 +152,40 @@ def start_rca(name: str, db: Session = Depends(get_db), _: bool = Depends(requir
             raise HTTPException(status_code=409, detail="An analysis of this ticket is already running")
     _audit(db, tid, actor, "rca.analysis_start", ticket.id, analysis_id=str(started.id))
     return IncidentAnalysisOut.model_validate(started)
+
+
+class ApproveRcaIn(BaseModel):
+    # the root cause as the analyst accepts it (edited or as the AI wrote it); written to a Problem's Root cause
+    root_cause: str = Field(min_length=1, max_length=10000)
+
+
+@router.post("/tickets/{name}/rca/{analysis_id}/approve",
+             description="Approve the drafted RCA; on a Problem its root cause goes into the Root cause field")
+def approve_rca(name: str, analysis_id: UUID, body: ApproveRcaIn, db: Session = Depends(get_db),
+                _: bool = Depends(require_edit), actor: str = Depends(current_user_email)):
+    tid = tenant_id(db)
+    ticket = _ticket(db, tid, name)
+    with service.bound(db), existed_or_new_session() as session:
+        run = session.get(IncidentAnalysis, analysis_id)
+        if run is None or run.tenant_id != tid or run.incident_id != ticket.id:
+            raise HTTPException(status_code=404, detail="Analysis not found")
+        if run.status != "done" or not isinstance(run.report, dict) or not run.report:
+            raise HTTPException(status_code=409, detail="Only a finished analysis with an RCA can be approved.")
+        if run.approved_at:
+            raise HTTPException(status_code=409, detail=f"This RCA was approved by {run.approved_by}.")
+        run.approved_by, run.approved_at = actor, datetime.datetime.utcnow()
+        run.approved_root_cause = body.root_cause.strip()
+        session.commit()
+        session.refresh(run)
+        out = IncidentAnalysisOut.model_validate(run)
+    wrote = (ticket.process or "incident") == "problem"
+    if wrote:
+        ticket.root_cause = out.approved_root_cause
+    tickets._activity(db, tid, ticket, "approved the AI root cause analysis"
+                      + (" and set the root cause" if wrote else ""))
+    _audit(db, tid, actor, "rca.approve", ticket.id, analysis_id=str(analysis_id),
+           **({"root_cause": "set from the approved RCA"} if wrote else {}))
+    return out
 
 
 @router.get("/tickets/{name}/rca/runs", description="The analysis runs, newest first, and any re-analysis due")
