@@ -338,16 +338,22 @@ class FindingFacets:
             or any(v is not None for v in (age_min, age_max, kev, epss_min, has_cve, internet_facing, source, assessment))
             or (severity and ("," in severity or "!" in severity)))
 
-    def rows(self, db: Session, tenant_ids: List[int], now: datetime):
-        """(basis, matching rows) — the single place facets are applied."""
-        from ..dedup_count import RESOLVED_STATUSES
-        from ..finding_basis import load_basis, match_findings
+    def load(self, db: Session, tenant_ids: List[int]):
+        """(basis, matcher keyword arguments) — the single place the facets are turned into filters."""
+        from ..finding_basis import load_basis
         basis = load_basis(db, tenant_ids, distinct=self.distinct)
         member_ids = None
         if self.department_id:
             member_ids = {r[0] for r in db.query(GRCVulnerabilityDepartmentAssignment.vulnerability_id)
                           .filter(GRCVulnerabilityDepartmentAssignment.department_id == self.department_id).all()}
-        return basis, match_findings(basis, now, RESOLVED_STATUSES, state=self.state, member_ids=member_ids, **self.match)
+        return basis, dict(state=self.state, member_ids=member_ids, **self.match)
+
+    def rows(self, db: Session, tenant_ids: List[int], now: datetime):
+        """(basis, matching rows)."""
+        from ..dedup_count import RESOLVED_STATUSES
+        from ..finding_basis import match_findings
+        basis, kw = self.load(db, tenant_ids)
+        return basis, match_findings(basis, now, RESOLVED_STATUSES, **kw)
 
 
 # Whitelisted sort keys for the list (`sort=cvss` ascending, `sort=-cvss` descending). Never a raw column name.
@@ -382,22 +388,21 @@ def findings_summary(
     current_user: GRCUser = Depends(require_auth),
     _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
 ):
-    """Counts for a facet-filtered finding set: `total`, the Performance-tile numbers (`findings`, same
-    shape as /exec-dashboard/summary) and, with `group_by`, one count per group. Read-only. Use
-    `distinct=true` for dashboard-basis numbers (cross-filtered tiles, drawer "Group by", hover peeks)."""
-    from ...exec_dashboard.service import summarize
+    """Counts for a facet-filtered finding set. Read-only. Use `distinct=true` for dashboard-basis numbers.
+
+    * `total`    — findings matching every filter (= the list's X-Total-Count for the same query).
+    * `findings` — the Performance-tile numbers (shape of /exec-dashboard/summary `findings`, plus `by_age`)
+                   for cross-filtered tiles. FACETED: each breakdown ignores the filter on its own
+                   dimension, so a tile still shows all its values while one is selected.
+    * `groups`   — with `group_by`: one strict count per group (drawer "Group by", hover peek)."""
     from ..dedup_count import RESOLVED_STATUSES
-    from ..finding_basis import GROUP_BYS, group_counts
+    from ..finding_basis import GROUP_BYS, faceted_summary, group_counts
     if group_by and group_by not in GROUP_BYS:
         raise HTTPException(status_code=400, detail=f"group_by must be one of {', '.join(GROUP_BYS)}")
     now = datetime.utcnow()  # discovered_at is naive UTC
-    basis, rows = facets.rows(db, get_user_tenants(current_user, db), now)
-    keep = {r["id"] for r in rows}
-    out = {
-        "total": len(rows),
-        "findings": summarize(rows, [l for l in basis.links if l[0] in keep], basis.assets, None, now,
-                              RESOLVED_STATUSES)["findings"],
-    }
+    basis, kw = facets.load(db, get_user_tenants(current_user, db))
+    rows, findings = faceted_summary(basis, now, RESOLVED_STATUSES, **kw)
+    out = {"total": len(rows), "findings": findings}
     if group_by:
         out["groups"] = group_counts(rows, basis, group_by, now)
     return out

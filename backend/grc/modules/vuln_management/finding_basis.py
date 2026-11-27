@@ -185,6 +185,41 @@ def match_findings(
     return [v for v in basis.rows if keep(v)]
 
 
+# Cross-filter semantics (faceted counts): a breakdown ignores the filter on ITS OWN dimension, so a
+# page filtered to severity=critical still shows every severity (the selected one highlighted) and each
+# shown number equals the drill total for (page filters with that datum's keys overridden).
+_OWN_KEYS = {
+    "by_severity": ("severity",), "age_by_severity": ("severity", "age_min", "age_max"),
+    "by_age": ("age_min", "age_max"), "internet_exposed": ("internet_facing",), "with_cve": ("has_cve",),
+    "public_exploit": ("has_exploit",), "kev": ("kev",), "high_epss": ("epss_min",),
+    "by_source": ("source", "assessment"),
+}
+
+
+def faceted_summary(basis: Basis, now: datetime, resolved: Iterable[str], **filters) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """(matching rows, tile numbers) for match_findings(**filters). The numbers have the shape of
+    exec summarize()["findings"] plus `by_age`; each breakdown is counted with its own keys lifted."""
+    from grc.modules.exec_dashboard.service import summarize
+    resolved = list(resolved)
+
+    def run(drop: Tuple[str, ...] = ()):
+        rows = match_findings(basis, now, resolved, **{k: (None if k in drop else v) for k, v in filters.items()})
+        keep = {r["id"] for r in rows}
+        out = summarize(rows, [l for l in basis.links if l[0] in keep], basis.assets, None, now, resolved)["findings"]
+        out["by_age"] = {label: sum(out["age_by_severity"][s][label] for s in SEVS) for label, _, _ in AGE_BUCKETS}
+        return rows, out
+
+    rows, out = run()
+    lifted: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+    for part, own in _OWN_KEYS.items():
+        drop = tuple(k for k in own if filters.get(k) is not None)
+        if drop:
+            if drop not in lifted:
+                lifted[drop] = run(drop)[1]
+            out[part] = lifted[drop][part]
+    return rows, out
+
+
 def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetime) -> List[Dict[str, Any]]:
     """[{key, label, count}] for one whitelisted dimension. `key` is the value that, sent back as that
     facet's filter, selects exactly the group (age -> 'min..max'). Largest first; severity / age keep

@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from grc.modules.exec_dashboard.service import AGES, SEVS, summarize
 from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
 from grc.modules.vuln_management.finding_basis import (
-    AGE_BUCKETS, ASSESSMENTS, Basis, GROUP_BYS, assessment_of, group_counts, match_findings, split_csv,
+    AGE_BUCKETS, ASSESSMENTS, Basis, GROUP_BYS, assessment_of, faceted_summary, group_counts, match_findings, split_csv,
 )
 
 NOW = datetime(2026, 11, 27, 12, 0)
@@ -35,13 +35,13 @@ def _basis():
     sevs = ["critical", "High", "medium", "low", "info", "informational", None]
     days = [None, 0, 7, 8, 30, 31, 90, 91, 400, -2]            # every bucket edge + NULL + future-dated
     rows = []
-    for i in range(1, 141):
+    for i in range(1, 631):
         rows.append(_row(
-            i, sevs[i % len(sevs)], days[i % len(days)], src=srcs[i % len(srcs)],
-            status=[None, "open", "in_progress", "resolved", "accepted"][i % 5],
+            i, sevs[i % len(sevs)], days[i % len(days)], src=srcs[(i // 2) % len(srcs)],
+            status=[None, "open", "in_progress", "resolved", "accepted"][(i // 3) % 5],
             kev=i % 11 == 0, poc=i % 6 == 0 and 2, edb=i % 9 == 0 and 1,
             epss=[None, 0.02, 0.1, 0.6][i % 4], cve=f"CVE-2026-{i:04d}" if i % 3 else None))
-    links = [(i, 10 + i % 4) for i in range(1, 141) if i % 5]   # ids divisible by 5: no managed asset link
+    links = [(i, 10 + i % 4) for i in range(1, 631) if i % 5]   # ids divisible by 5: no managed asset link
     assets = {10: ("web-01", True), 11: ("db-01", False), 12: ("app-01", False), 13: ("edge-01", True)}
     return Basis(rows, links, assets)
 
@@ -90,6 +90,34 @@ def test_filtered_summary_is_consistent_with_the_matcher():
     assert f["by_severity"]["medium"] == 0
     assert f["internet_exposed"] == _count(b, severity="critical,high", internet_facing=True)
     assert f["age_by_severity"]["high"]["8-30 days"] == _count(b, severity="high", age_min=8, age_max=30)
+
+
+def test_faceted_summary_cells_equal_drill_totals_under_page_filters():
+    """Cross-filtered tiles: each number = the drill total for (page filters, overridden by the datum)."""
+    b = _basis()
+    page = dict(state="open", member_ids=None, severity="critical,high", age_min=8, age_max=30, kev=None, epss_min=None,
+                has_exploit=None, has_cve=True, internet_facing=None, source=None, assessment="vulnerability_scan",
+                asset=None, search=None, search_in=None)
+    rows, f = faceted_summary(b, NOW, RESOLVED_STATUSES, **page)
+    drill = lambda **over: _count(b, **{**{k: v for k, v in page.items() if k != "state"}, **over})  # noqa: E731
+    assert len(rows) == drill() == f["open"]
+    for s in SEVS:                                              # severity rows keep the age filter, lift severity
+        assert f["by_severity"][s] == drill(severity=s), s
+        for label, lo, hi in AGE_BUCKETS:                       # grid cells lift severity + age
+            assert f["age_by_severity"][s][label] == drill(severity=s, age_min=lo, age_max=hi), (s, label)
+    for label, lo, hi in AGE_BUCKETS:                           # column headers keep severity, lift age
+        assert f["by_age"][label] == drill(age_min=lo, age_max=hi), label
+    assert f["with_cve"] == drill(has_cve=True) == drill()      # own filter lifted, then re-applied by the datum
+    assert f["internet_exposed"] == drill(internet_facing=True)
+    assert f["kev"] == drill(kev=True) and f["high_epss"] == drill(epss_min=0.1)
+    for key in ASSESSMENTS:                                     # assessment rows lift the assessment filter
+        tile = sum(x["open"] for x in f["by_source"] if assessment_of(x["source"]) == key)
+        assert tile == drill(assessment=key), key
+    assert f["open"] > 0 and f["by_severity"]["medium"] > 0     # the filtered-out severities are still shown
+    # no filters: identical to the plain exec summary
+    _, plain = faceted_summary(b, NOW, RESOLVED_STATUSES, state="all")
+    ref = summarize(b.rows, b.links, b.assets, None, NOW, RESOLVED_STATUSES)["findings"]
+    assert {k: v for k, v in plain.items() if k != "by_age"} == ref
 
 
 def test_include_exclude_and_csv_semantics():
