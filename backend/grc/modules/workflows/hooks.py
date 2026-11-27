@@ -209,10 +209,34 @@ def _adv_insert(a):
     return [("advisory.created", _adv_payload(a))]
 
 
+def _adv_matches(a) -> dict:
+    """Which endpoints carry this advisory's CVEs, e.g. "CVE-2026-3055 on WEB-01, DB-02".
+    Read from the register findings (the same source recheck_advisory matches on); the
+    applicability rows are not written yet when this runs inside the flush."""
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import object_session
+    from grc.models import ITAsset, Vulnerability, VulnerabilityAssetLink
+    cves = sorted({c.cve_id.upper() for c in a.cves if c.cve_id})
+    if not cves:
+        return {"cve_ids": "", "affected_assets": "", "matches": ""}
+    # ponytail: lists every asset with the finding, ignoring a narrowed match scope (rare)
+    q = (select(func.upper(Vulnerability.cve_id), func.coalesce(ITAsset.host_name, ITAsset.name))
+         .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+         .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
+         .where(Vulnerability.tenant_id == a.tenant_id, func.upper(Vulnerability.cve_id).in_(cves),
+                VulnerabilityAssetLink.link_source != "advisory").distinct())
+    by_cve: Dict[str, list] = {}
+    for cve, host in object_session(a).connection().execute(q):
+        by_cve.setdefault(cve, []).append(host)
+    hosts = sorted({h for hs in by_cve.values() for h in hs})
+    return {"cve_ids": ", ".join(cves), "affected_assets": ", ".join(hosts),
+            "matches": "; ".join(f"{c} on {', '.join(sorted(hs))}" for c, hs in sorted(by_cve.items()))}
+
+
 def _adv_update(a):
     ch, old, new = _changed(a, "asset_affected_count")
     if ch and (new or 0) > 0 and (old or 0) == 0:
-        return [("advisory.assets_affected", _adv_payload(a))]
+        return [("advisory.assets_affected", {**_adv_payload(a), **_adv_matches(a)})]
     return []
 
 

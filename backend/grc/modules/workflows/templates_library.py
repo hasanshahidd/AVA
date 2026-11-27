@@ -596,10 +596,10 @@ L = [
         "When a bulletin matches your assets, open a ticket and alert.",
         trigger_type="event", event="advisory.assets_affected",
         nodes=[T("Advisory matches assets"), ticket("t", "Advisory: {{payload.title}}",
-                                                  "{{payload.asset_affected_count}} assets affected. {{payload.url}}",
+                                                  "{{payload.matches}}. {{payload.url}}",
                                                   "High", "Medium"),
-               bell("b", "{{payload.asset_affected_count}} assets hit by {{payload.title}}", "", "warning",
-                    link="/advisories")],
+               bell("b", "{{payload.cve_ids}} found on {{payload.affected_assets}}",
+                    "{{payload.title}}: {{payload.matches}}", "warning", link="/advisories")],
         edges=[E("trigger", "t"), E("t", "b")], setup=[PEOPLE]),
 
     tpl("critical_advisory", "New critical advisory", "Advisories",
