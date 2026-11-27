@@ -3078,9 +3078,11 @@ export interface ConnectorProviderField {
 export interface ConnectorProviderMeta {
   provider: string;
   label: string;
-  category: 'ticketing' | 'siem' | 'pentest' | 'collab' | 'transcribe';
+  category: 'ticketing' | 'siem' | 'edr' | 'identity' | 'pentest' | 'collab' | 'transcribe'
+    | 'easm_source' | 'cmdb' | 'directory';
   description: string;
-  auth_method: 'api_key' | 'basic' | 'oauth2' | 'token';
+  // oauth2 = user-consent popup after save; client_credentials = app-only OAuth2 (no popup).
+  auth_method: 'api_key' | 'basic' | 'oauth2' | 'client_credentials' | 'token';
   beta: boolean;
   docs_url?: string;
   oauth_scopes?: string[];
