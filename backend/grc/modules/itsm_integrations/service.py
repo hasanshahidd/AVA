@@ -3,9 +3,11 @@
 API keys: "itsm_" + 43 random chars, shown once; only a sha256 is stored.
 Intake: a whitelisted subset of the Help Desk create payload, created through
 helpdesk_native.tickets.create_ticket so routing, SLA and notifications all apply.
-Alerts: normalised from generic / Wazuh / Splunk shapes. One open ticket per
-(source, fingerprint): a repeat firing adds an internal note to that ticket instead
-of a new ticket; a "resolved" alert adds a note (the agent closes the ticket).
+Alerts: normalised from generic / Wazuh / Splunk shapes and the NMS shapes
+(SolarWinds Orion, PRTG, Zabbix, Nagios/Icinga, ManageEngine OpManager; body "tool").
+One open ticket per (source, fingerprint): a repeat firing adds an internal note to
+that ticket instead of a new ticket; a "resolved" (up/recovery) alert adds a note, or
+resolves the ticket when the key also has the alerts:auto_resolve scope.
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ from grc.models._62_helpdesk_itsm_models import HDConfigurationItem
 
 from .models import ItsmAlertLink, ItsmApiKey
 
-SCOPES = ("tickets:create", "alerts:ingest")
+AUTO_RESOLVE = "alerts:auto_resolve"  # per-key: an up/recovery alert resolves its open ticket
+SCOPES = ("tickets:create", "alerts:ingest", AUTO_RESOLVE)
 PROCESSES = ("incident", "service_request", "problem", "change", "question")
 KEY_PREFIX = "itsm_"
 
@@ -157,9 +160,82 @@ def _sev_from_level(level: Any) -> str:
     return "critical" if n >= 13 else "high" if n >= 10 else "medium" if n >= 7 else "low" if n >= 4 else "info"
 
 
+# ── NMS shapes: the body templates the Integrations page hands out, one per tool ──
+
+_UP_WORDS = {"up", "ok", "clear", "cleared", "recovery", "resolved", "reset"}
+
+
+def _s(v: Any) -> str:
+    return str(v if v is not None else "").strip()
+
+
+def _is_up(*vals: Any) -> bool:
+    """A recovery/up state in the tool's own words (PRTG "Up", Nagios "RECOVERY"/"OK", OpManager "Clear")."""
+    return any(_s(v).lower().split(" ")[0] in _UP_WORDS for v in vals if _s(v))
+
+
+def _nms_sev(*vals: Any) -> str:
+    text = " ".join(_s(v).lower() for v in vals)
+    for sev, words in (("critical", ("disaster", "critical", "down", "unreachable")),
+                       ("high", ("high", "major", "trouble")),
+                       ("medium", ("warning", "average", "minor", "attention")),
+                       ("low", ("info", "not classified"))):
+        if any(w in text for w in words):
+            return sev
+    return "high"  # an NMS alert with no usable severity is still a connectivity event
+
+
+def _nms(source: str, fp: Any, title: str, sev: str, host: Any, ip: Any, desc: Any, up: bool) -> Dict[str, Any]:
+    return {"source": source, "fingerprint": _s(fp) or None, "title": title.strip(" :"), "severity": sev,
+            "host": _s(host) or None, "ip": _s(ip) or None, "description": _s(desc)[:4000] or title,
+            "status": "resolved" if up else "firing"}
+
+
+def _solarwinds(b: Dict[str, Any]) -> Dict[str, Any]:
+    node, alert = _s(b.get("node")), _s(b.get("alert")) or "Node down"
+    return _nms("solarwinds", b.get("alert_id") or f"{alert}:{node}", f"{alert}: {node}",
+                _nms_sev(b.get("severity"), b.get("status")), node, b.get("ip"), b.get("message"),
+                _s(b.get("event")).lower() == "reset" or _is_up(b.get("status")))
+
+
+def _prtg(b: Dict[str, Any]) -> Dict[str, Any]:
+    device, sensor, status = _s(b.get("device")), _s(b.get("sensor")), _s(b.get("status"))
+    return _nms("prtg", b.get("sensorid") or f"{device}:{sensor}", f"{device}: {sensor} {status}",
+                _nms_sev(status), device, b.get("host"), b.get("message"), _is_up(status))
+
+
+def _zabbix(b: Dict[str, Any]) -> Dict[str, Any]:
+    host, trigger = _s(b.get("host")), _s(b.get("trigger")) or "Zabbix problem"
+    return _nms("zabbix", b.get("event_id") or f"{trigger}:{host}", f"{trigger} on {host}",
+                _nms_sev(b.get("severity")), host, b.get("ip"), b.get("message"),
+                _s(b.get("value")) == "0" or _is_up(b.get("status")))
+
+
+def _nagios(b: Dict[str, Any]) -> Dict[str, Any]:
+    host, service, state = _s(b.get("host")), _s(b.get("service")), _s(b.get("state")).upper()
+    tool = "icinga" if _s(b.get("tool")).lower() == "icinga" else "nagios"
+    return _nms(tool, f"{host}:{service or 'host'}", f"{service or 'Host'} {state} on {host}",
+                _nms_sev(state), host, b.get("address"), b.get("output"), _is_up(b.get("type"), state))
+
+
+def _opmanager(b: Dict[str, Any]) -> Dict[str, Any]:
+    device, sev = _s(b.get("device")), _s(b.get("severity"))
+    return _nms("opmanager", b.get("alarm_id") or f"{device}:{_s(b.get('category'))}",
+                f"{device}: {_s(b.get('message'))[:100] or 'alarm'}", _nms_sev(sev), device, b.get("ip"),
+                b.get("message"), _is_up(sev))
+
+
+NMS_SHAPES = {"solarwinds": _solarwinds, "prtg": _prtg, "zabbix": _zabbix,
+              "nagios": _nagios, "icinga": _nagios, "opmanager": _opmanager}
+
+
 def normalize_alert(body: Dict[str, Any]) -> Dict[str, Any]:
     """Generic {source, fingerprint, title, severity, host, ip, description, status},
-    a Wazuh alert ({rule:{...}, agent:{...}}) or a Splunk alert action ({search_name, result})."""
+    a Wazuh alert ({rule:{...}, agent:{...}}), a Splunk alert action ({search_name, result})
+    or an NMS template ({tool: solarwinds|prtg|zabbix|nagios|icinga|opmanager, ...})."""
+    nms = NMS_SHAPES.get(_s(body.get("tool")).lower())
+    if nms:
+        return nms(body)
     if isinstance(body.get("rule"), dict) and isinstance(body.get("agent"), dict):      # Wazuh
         rule, agent = body["rule"], body["agent"]
         return {"source": "wazuh", "fingerprint": f"{rule.get('id')}:{agent.get('id') or agent.get('name')}",
@@ -209,6 +285,13 @@ def ingest_alert(db: Session, tid: int, key: ItsmApiKey, body: Dict[str, Any]) -
         db.commit()
         note = ("Alert cleared by the source. Close the ticket once confirmed." if a["status"] == "resolved"
                 else f"Alert fired again ({link.occurrences} times in total).")
+        if a["status"] == "resolved" and AUTO_RESOLVE in (key.scopes or []):
+            # resolve() goes through set_status: workflow check, SLA stamps, audit, outbound events
+            r = tickets.resolve(db, tid, str(live.id), "Solved (permanently)",
+                                f"Auto-resolved: {a['source']} reported the alert cleared.", actor_email=sender)
+            if r.get("ok"):
+                return {"action": "resolved", "ticket_id": live.id, "occurrences": link.occurrences}
+            note = f"Alert cleared by the source, but auto-resolve was refused ({r.get('error')}). Close the ticket once confirmed."
         # internal note without a bell: repeat alerts must not page anyone again
         replies._add_comment(db, tid, live, note, sender)
         return {"action": "updated", "ticket_id": live.id, "occurrences": link.occurrences}

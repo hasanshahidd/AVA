@@ -10,7 +10,8 @@ Admin (helpdesk:settings:manage):
 
 Machine callers (header X-API-Key, plus X-Tenant-Slug unless the tenant host is used):
   POST /itsm-integrations/intake/tickets        scope tickets:create
-  POST /itsm-integrations/intake/alerts         scope alerts:ingest (generic, Wazuh, Splunk)
+  POST /itsm-integrations/intake/alerts         scope alerts:ingest (generic, Wazuh, Splunk, NMS: SolarWinds,
+                                                PRTG, Zabbix, Nagios/Icinga, OpManager); + alerts:auto_resolve
 """
 from __future__ import annotations
 
