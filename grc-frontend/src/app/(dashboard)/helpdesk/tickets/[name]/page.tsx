@@ -21,6 +21,7 @@ import { ResolveDialog } from "./_resolve";
 import { EscalateButton } from "./_escalate";
 import { ProblemCard } from "./_problem";
 import { MajorIncident } from "./_major";
+import { RcaPanel } from "./_rca";
 import { ApprovalStages } from "./_stages";
 import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
 import { TicketLocation } from "./_location";
@@ -347,6 +348,7 @@ export default function TicketDetail() {
             )}
 
             {t.process === "problem" && <ProblemCard t={t} onChanged={reload} />}
+            <RcaPanel t={t} name={t.name || name} onChanged={reload} />
 
             {/* Evidence attached to the ticket (at creation or later) — always visible, not only in the composer. */}
             {attachments.length > 0 && (

@@ -376,3 +376,5 @@ helpdesk_native_router.include_router(change_calendar.router)                # /
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate
 helpdesk_native_router.include_router(channels.router)                       # /helpdesk/channels/whatsapp (config + public provider webhooks)
 helpdesk_native_router.include_router(maintenance.router)                    # /helpdesk/maintenance (rfp-b preventive maintenance)
+from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
+helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*

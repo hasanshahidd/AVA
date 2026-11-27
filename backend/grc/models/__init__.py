@@ -49,3 +49,4 @@ from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locat
 # Advisory module tables live in their own feature folder (modules/advisories)
 # to stay isolated from other work; register them here so create_all builds them.
 from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestion/applicability tables
+from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)
