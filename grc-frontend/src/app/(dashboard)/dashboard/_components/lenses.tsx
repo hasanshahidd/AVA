@@ -10,7 +10,14 @@ import type { ReactNode } from 'react';
 import { Bot, Building2, ClipboardCheck, Globe, KeyRound, Radar, Target } from 'lucide-react';
 import type { LicenseSummary } from '@/lib/api';
 import { rollupCounts, isExternalAsset as canonIsExternal } from '@/lib/domains';
-import { AgeMatrix, BarList, PartLegend, StackBar, type BarRow, type Part } from './charts';
+import { BarList, PartLegend, StackBar, type BarRow, type Part } from './charts';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import {
+  BarList as IxBarList, FilterChips, HeatGrid, LegendRows, StackBar as IxStackBar, StatRows as IxStatRows, TileMenu, usePageFilters,
+  type Datum, type GridCol, type GridRow,
+} from '@/components/interactive';
+import { findingsSummary, type FindingCounts } from '@/lib/interactive/api';
+import findingsEntity, { AGE_OPTIONS, ASSESSMENT_OPTIONS, assessmentOf as assessmentKey } from '@/lib/interactive/entities/findings';
 import {
   BAND, Card, Empty, Eyebrow, Figure, GRADE, Loading, Pill, SEV, SEV_ORDER, Skel, T, Unavailable,
   alpha, fmtDay, fmtWhen, money, nfmt, pctOf, plural, share, toBand, utc, type Sev, type Tone,
@@ -94,64 +101,84 @@ function StatRows({ rows, fill }: { rows: { label: ReactNode; tip?: string; n: n
 }
 
 /* =============== Vulnerabilities =============== */
-// C-level view groups findings by ASSESSMENT TYPE, never by scan engine (tool names stay hidden).
-const assessmentOf = (source: string): string => {
-  const s = source.toLowerCase();
-  if (s.includes('pentestgpt')) return 'Penetration test';
-  if (s.includes('zap')) return 'Web application scan';
-  return 'Vulnerability scan'; // openvas / nessus / hexstrike / nuclei / scanner …
-};
+// C-level view groups findings by ASSESSMENT TYPE, never by scan engine (tool names stay hidden):
+// the source -> assessment mapping lives with the findings entity (and mirrors the backend).
 
-/* Four one-idea tiles (severity · exploitability · age · assessment type) in their own
-   equal-height row. The age matrix gets 1.3× width so its six columns always fit; the
-   four tiles share one register link, so each carries an arrow-only CTA (keeps every
-   title on one line at ≥1366px). */
+/* Four one-idea tiles (severity · exploitability · age · assessment type) in their own equal-height
+   row. The age matrix gets 1.3× width so its six columns always fit.
+
+   INTERACTIVE (docs/interactive/KIT.md): every row, bar segment, grid cell, row total and column
+   header is a <Drill> on the `findings` entity — click opens the Drill Drawer with exactly those
+   findings, Ctrl+click cross-filters the four tiles, right-click opens the menu, hover peeks. The
+   numbers and the drawer totals come from one backend basis (finding_basis.py), so they agree.
+   With a page filter active the tiles are recounted by /vulnerabilities/summary; each tile keeps
+   showing every value of its own dimension (the selected one highlighted). */
 export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
-  const f = q.data?.findings;
-  const busy = busyOf(q);
-  const one = (body: ReactNode) => <Card title="Vulnerability exposure" href="/vulnerabilities" cta="Register" busy={busy} className="md:col-span-2 xl:col-span-12">{body}</Card>;
-  if (q.isLoading) return one(<Loading rows={5} />);
+  const pf = usePageFilters();
+  const filtered = useQuery({
+    queryKey: ['idash', 'findings-summary', pf.filters], queryFn: () => findingsSummary(pf.filters),
+    enabled: pf.active, placeholderData: keepPreviousData, staleTime: 15_000, retry: 1,
+  });
+  const f: FindingCounts | undefined = pf.active ? filtered.data?.findings : q.data?.findings;
+  const busy = busyOf(q) || (pf.active && filtered.isFetching);
+  const registerHref = findingsEntity.toRegisterUrl(pf.filters);
+  const chips = <FilterChips entity="findings" label="Page filtered by" className="md:col-span-2 xl:col-span-12" />;
+  const one = (body: ReactNode) => <>{chips}<Card title="Vulnerability exposure" href={registerHref} cta="Register" busy={busy} className="md:col-span-2 xl:col-span-12">{body}</Card></>;
+  if (q.isLoading || (pf.active && filtered.isLoading)) return one(<Loading rows={5} />);
   if (!f) return one(<Unavailable what="Finding metrics" href="/vulnerabilities" />);
-  if (f.open === 0) return one(<Empty icon={<Globe size={16} />} title="No open findings" body={f.total ? `All ${nfmt(f.total)} findings are resolved or accepted.` : 'Nothing scanned or imported yet.'} href="/scan-flows" cta="Run a scan" />);
-  const parts = sevParts(f.by_severity);
+  if (f.open === 0 && !pf.active) return one(<Empty icon={<Globe size={16} />} title="No open findings" body={f.total ? `All ${nfmt(f.total)} findings are resolved or accepted.` : 'Nothing scanned or imported yet.'} href="/scan-flows" cta="Run a scan" />);
+
+  const on = (k: string) => k in pf.filters;   // a share is only meaningful while its own dimension is unfiltered
+  const sev: Datum[] = SEV_ORDER.map((s) => ({ key: s, label: SEV[s].label, n: f.by_severity?.[s] ?? 0, c: SEV[s].c, filters: { severity: s } }));
+  const sevTotal = sev.reduce((t, p) => t + p.n, 0);
   const intel = f.intel_checked > 0;
+  const signals: Datum[] = [
+    { key: 'inet', label: 'Internet-facing assets', n: f.internet_exposed, of: on('internet_facing') ? undefined : f.open, filters: { internet_facing: '1' } },
+    { key: 'cve', label: 'Carry a CVE', n: f.with_cve, of: on('has_cve') ? undefined : f.open, filters: { has_cve: '1' } },
+    ...(intel ? [
+      { key: 'exploit', label: 'Public exploit', hint: `(of ${nfmt(f.intel_checked)})`, n: f.public_exploit, filters: { has_exploit: '1' } },
+      { key: 'kev', label: 'CISA KEV — in the wild', n: f.kev, filters: { kev: '1' } },
+      { key: 'epss', label: 'EPSS ≥ 10%', n: f.high_epss, filters: { epss: '0.1..' } },
+    ] : []),
+  ];
   const byAssessment: Record<string, number> = {};
-  for (const s of f.by_source) { const k = assessmentOf(s.source); byAssessment[k] = (byAssessment[k] ?? 0) + s.open; }
-  const sources: BarRow[] = Object.entries(byAssessment).sort((a, b) => b[1] - a[1]).map(([label, n]) => ({ key: label, label, n }));
-  const tile = { href: '/vulnerabilities', cta: 'Open vulnerability register', ctaIcon: true, busy };
+  for (const s of f.by_source) { const k = assessmentKey(s.source); byAssessment[k] = (byAssessment[k] ?? 0) + s.open; }
+  const sources: Datum[] = ASSESSMENT_OPTIONS.filter((o) => o.value in byAssessment)
+    .map((o) => ({ key: o.value, label: o.label, n: byAssessment[o.value], filters: { assessment: o.value } })).sort((x, y) => y.n - x.n);
+  const gridRows: GridRow[] = SEV_ORDER.map((s) => ({ key: s, label: SEV[s].label, c: SEV[s].c, ink: SEV[s].ink, filters: { severity: s }, total: f.by_severity?.[s] ?? 0 }));
+  const gridCols: GridCol[] = AGES.map((a, i) => ({ key: a, label: a.replace(' days', '').replace('-', '–'), full: AGE_OPTIONS[i].label, filters: { age: AGE_OPTIONS[i].value }, total: f.by_age?.[a] }));
+  const tile = (title: string) => ({ href: registerHref, cta: 'Open vulnerability register', ctaIcon: true, busy, menu: <TileMenu entity="findings" title={title} /> });
   return (
-    <div className="grid grid-cols-1 gap-3 md:col-span-2 md:grid-cols-2 xl:col-span-12 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
-      <Card title="Findings by severity" sub={plural(f.open, 'open finding')} {...tile}>
-        <StackBar parts={parts} label="Open findings by severity" />
-        <div className="mt-3 flex flex-1 flex-col"><PartLegend parts={parts} total={f.open} fill /></div>
-      </Card>
-      <Card title="Exploitability signals" sub="Share of open findings" {...tile}>
-        <StatRows fill={intel} rows={[
-          { label: 'Internet-facing assets', tip: 'Open findings on internet-facing assets', n: f.internet_exposed, of: f.open },
-          { label: 'Carry a CVE', n: f.with_cve, of: f.open },
-          ...(intel ? [
-            { label: <>Public exploit <span className="text-[#94A3B8]">(of {nfmt(f.intel_checked)})</span></>, tip: `Public exploit available (of ${nfmt(f.intel_checked)} checked)`, n: f.public_exploit },
-            { label: 'CISA KEV — in the wild', n: f.kev },
-            { label: 'EPSS ≥ 10%', n: f.high_epss },
-          ] : []),
-        ]} />
-        {!intel && (
-          <div className="mt-auto pt-2">
-            <p className="m-0 rounded-[10px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#475569]">
-              {f.with_cve
-                ? <>Exploit intel not run yet — KEV / EPSS status is <b className="font-semibold">unknown</b>, not zero.</>
-                : <>No open finding carries a CVE.</>}
-            </p>
+    <>
+      {chips}
+      <div className="grid grid-cols-1 gap-3 md:col-span-2 md:grid-cols-2 xl:col-span-12 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
+        <Card title="Findings by severity" sub={pf.active ? `${plural(f.open, 'open finding')} match` : plural(f.open, 'open finding')} {...tile('Findings by severity')}>
+          <IxStackBar entity="findings" parts={sev} label="Open findings by severity" />
+          <div className="mt-3 flex flex-1 flex-col"><LegendRows entity="findings" parts={sev} total={sevTotal} fill /></div>
+        </Card>
+        <Card title="Exploitability signals" sub="Share of open findings" {...tile('Exploitability signals')}>
+          <IxStatRows entity="findings" fill={intel} rows={signals} />
+          {!intel && (
+            <div className="mt-auto pt-2">
+              <p className="m-0 rounded-[10px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#475569]">
+                {f.with_cve
+                  ? <>Exploit intel not run yet — KEV / EPSS status is <b className="font-semibold">unknown</b>, not zero.</>
+                  : <>No open finding carries a CVE.</>}
+              </p>
+            </div>
+          )}
+        </Card>
+        <Card title="Finding age" sub="Open findings by days since first detected" {...tile('Finding age')}>
+          <div className="-mx-1 flex-1">
+            <HeatGrid entity="findings" rows={gridRows} cols={gridCols} corner="Severity" caption="Open findings by severity and days since first detected"
+              value={(r, c) => f.age_by_severity?.[r.key]?.[c.key] ?? 0} />
           </div>
-        )}
-      </Card>
-      <Card title="Finding age" sub="Open findings by days since first detected" {...tile}>
-        <div className="-mx-1 flex-1"><AgeMatrix data={f.age_by_severity} ages={AGES} /></div>
-      </Card>
-      <Card title="Findings by assessment" sub="Open findings by scan type" {...tile}>
-        <BarList rows={sources} stacked fill />
-      </Card>
-    </div>
+        </Card>
+        <Card title="Findings by assessment" sub="Open findings by scan type" {...tile('Findings by assessment')}>
+          <IxBarList entity="findings" rows={sources} stacked fill />
+        </Card>
+      </div>
+    </>
   );
 }
 

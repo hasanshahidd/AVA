@@ -5,6 +5,7 @@ import RouteGuard from '@/components/RouteGuard';
 import IdleLogout from '@/components/IdleLogout';
 import NavProgress from '@/components/layout/NavProgress';
 import { GuideProvider, GuidePanel } from '@/components/guide';
+import { InteractiveRoot } from '@/components/interactive';
 
 export default function DashboardLayout({
   children,
@@ -14,6 +15,8 @@ export default function DashboardLayout({
   return (
     <AuthGuard>
       <GuideProvider>
+        {/* Interactive kit: drill drawer, page cross-filter, context menu + peek (docs/interactive/KIT.md). */}
+        <InteractiveRoot>
         <div className="platform-ui compact-density cw-dashboard flex h-screen overflow-hidden bg-[var(--color-subtle)]">
           <NavProgress />
           <Sidebar />
@@ -33,6 +36,7 @@ export default function DashboardLayout({
           {/* Guide mode slide-over — renders nothing until a marker is clicked. */}
           <GuidePanel />
         </div>
+        </InteractiveRoot>
       </GuideProvider>
     </AuthGuard>
   );

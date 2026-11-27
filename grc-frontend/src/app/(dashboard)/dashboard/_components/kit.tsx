@@ -102,11 +102,12 @@ const iconLinkCls = 'grid h-[24px] w-[24px] shrink-0 place-items-center rounded-
  * data refetches. `ctaIcon` = arrow-only link for narrow tiles (label kept as aria/tooltip).
  * Title/sub sizes carry `!` because `.compact-density main h2` (globals.css) outranks utilities.
  */
-export function Card({ title, sub, href, cta = 'Open', ctaIcon, aside, busy, className = '', children }: {
-  title: string; sub?: ReactNode; href?: string; cta?: string; ctaIcon?: boolean; aside?: ReactNode; busy?: boolean; className?: string; children: ReactNode;
+export function Card({ title, sub, href, cta = 'Open', ctaIcon, aside, menu, busy, className = '', children }: {
+  title: string; sub?: ReactNode; href?: string; cta?: string; ctaIcon?: boolean; aside?: ReactNode; menu?: ReactNode; busy?: boolean; className?: string; children: ReactNode;
 }) {
   return (
-    <section className={`${cardCls} ${className}`} aria-label={title} aria-busy={busy || undefined}>
+    // data-tile: the element <TileMenu> "Focus" expands. `menu` = the tile's "⋯" (TileMenu), after the CTA.
+    <section data-tile className={`${cardCls} ${className}`} aria-label={title} aria-busy={busy || undefined}>
       <div className="mb-3 flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="m-0 font-semibold text-[#0F172A] !text-[13.5px] !leading-[1.3]">{title}</h2>
@@ -116,6 +117,7 @@ export function Card({ title, sub, href, cta = 'Open', ctaIcon, aside, busy, cla
         {href && (ctaIcon
           ? <Link href={href} className={iconLinkCls} aria-label={cta} title={cta}><ArrowRight size={14} aria-hidden /></Link>
           : <Link href={href} className={linkCls}>{cta}<ArrowRight size={13} aria-hidden /></Link>)}
+        {menu}
       </div>
       <div className={`flex min-h-0 flex-1 flex-col transition-opacity duration-200 ${busy ? 'opacity-50' : ''}`}>{children}</div>
     </section>
