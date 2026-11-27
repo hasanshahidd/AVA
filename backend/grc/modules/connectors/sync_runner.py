@@ -226,7 +226,7 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
 
     if cat == "ticketing":
         return _sync_ticketing(adapter, conn, db)
-    if cat == "siem":
+    if cat in ("siem", "edr"):  # EDR adapters share the SiemAdapter event contract
         return adapter.run_sync(since=conn.last_sync_at)
     if cat == "pentest":
         return adapter.run_sync(since=conn.last_sync_at)

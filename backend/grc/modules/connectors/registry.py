@@ -124,6 +124,11 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.crowdstrike",
         "grc.modules.connectors.providers.sentinelone",
         "grc.modules.connectors.providers.defender",
+        "grc.modules.connectors.providers.sophos_central",
+        "grc.modules.connectors.providers.cortex_xdr",
+        "grc.modules.connectors.providers.carbon_black",
+        "grc.modules.connectors.providers.trend_vision_one",
+        "grc.modules.connectors.providers.cybereason",
         # Identity — sign-in / audit telemetry pulls
         "grc.modules.connectors.providers.okta",
         "grc.modules.connectors.providers.entra",
