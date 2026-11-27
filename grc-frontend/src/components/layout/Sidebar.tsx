@@ -154,9 +154,7 @@ const navigation: NavEntry[] = [
           { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Agents',           href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Customers',        href: '/helpdesk/customers',  icon: Building2,       requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Contacts',         href: '/helpdesk/contacts',   icon: Contact,         requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Knowledge Base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Canned Responses', href: '/helpdesk/canned',     icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
         ],
@@ -168,6 +166,8 @@ const navigation: NavEntry[] = [
         name: 'Service Desk Admin',
         icon: Settings,
         items: [
+          { name: 'Customers',         href: '/helpdesk/customers',         icon: Building2, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Contacts',          href: '/helpdesk/contacts',          icon: Contact,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Service Catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'CMDB',              href: '/helpdesk/admin/cmdb',        icon: Server,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Governance',        href: '/helpdesk/admin/governance',  icon: Shield,   requiredPermissions: ['helpdesk:settings:manage'] },

@@ -246,6 +246,7 @@ export default function Header() {
             else if (seg === 'admin') { section = 'Service Desk Admin'; crumb = LABEL[id] || ''; }
             else if (seg === 'settings') { section = 'Service Desk Admin'; crumb = 'Settings'; }
             else if (seg === 'integrations') { section = 'Service Desk Admin'; crumb = 'Integrations'; }
+            else if (seg === 'customers' || seg === 'contacts') section = 'Service Desk Admin';
             else if (seg === 'changes' && id === 'calendar') crumb = 'Change calendar';
             else if (seg === 'tickets' && id) crumb = `Ticket #${id}`;
             else if (['incidents', 'problems', 'changes', 'service-requests'].includes(seg) && id) crumb = `${LABEL[seg]} #${id}`;
