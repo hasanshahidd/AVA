@@ -122,8 +122,9 @@ export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
   const f: FindingCounts | undefined = pf.active ? filtered.data?.findings : q.data?.findings;
   const busy = busyOf(q) || (pf.active && filtered.isFetching);
   const registerHref = findingsEntity.toRegisterUrl(pf.filters);
-  const chips = <FilterChips entity="findings" label="Page filtered by" className="md:col-span-2 xl:col-span-12" />;
-  const one = (body: ReactNode) => <>{chips}<Card title="Vulnerability exposure" href={registerHref} cta="Register" busy={busy} className="md:col-span-2 xl:col-span-12">{body}</Card></>;
+  // floating: sticks to the top of the scroll area and takes no height, so nothing jumps under the cursor
+  const chips = <FilterChips entity="findings" label="Page filtered by" floating />;
+  const one = (body: ReactNode) => <div className="md:col-span-2 xl:col-span-12">{chips}<Card title="Vulnerability exposure" href={registerHref} cta="Register" busy={busy}>{body}</Card></div>;
   if (q.isLoading || (pf.active && filtered.isLoading)) return one(<Loading rows={5} />);
   if (!f) return one(<Unavailable what="Finding metrics" href="/vulnerabilities" />);
   if (f.open === 0 && !pf.active) return one(<Empty icon={<Globe size={16} />} title="No open findings" body={f.total ? `All ${nfmt(f.total)} findings are resolved or accepted.` : 'Nothing scanned or imported yet.'} href="/scan-flows" cta="Run a scan" />);
@@ -149,9 +150,9 @@ export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
   const gridCols: GridCol[] = AGES.map((a, i) => ({ key: a, label: a.replace(' days', '').replace('-', '–'), full: AGE_OPTIONS[i].label, filters: { age: AGE_OPTIONS[i].value }, total: f.by_age?.[a] }));
   const tile = (title: string) => ({ href: registerHref, cta: 'Open vulnerability register', ctaIcon: true, busy, menu: <TileMenu entity="findings" title={title} /> });
   return (
-    <>
+    <div className="md:col-span-2 xl:col-span-12">
       {chips}
-      <div className="grid grid-cols-1 gap-3 md:col-span-2 md:grid-cols-2 xl:col-span-12 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
         <Card title="Findings by severity" sub={pf.active ? `${plural(f.open, 'open finding')} match` : plural(f.open, 'open finding')} {...tile('Findings by severity')}>
           <IxStackBar entity="findings" parts={sev} label="Open findings by severity" />
           <div className="mt-3 flex flex-1 flex-col"><LegendRows entity="findings" parts={sev} total={sevTotal} fill /></div>
@@ -178,7 +179,7 @@ export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
           <IxBarList entity="findings" rows={sources} stacked fill />
         </Card>
       </div>
-    </>
+    </div>
   );
 }
 

@@ -70,16 +70,24 @@ export function exclude(f: Filters, key: string, value: string, isBool = false):
   return clean({ ...f, [key]: enc.list([...cur, `!${value}`]) });
 }
 
-/** How a datum relates to the active filters: selected by them, dimmed (its key is filtered to something else), or untouched. */
+/**
+ * How a datum relates to the active filters: 'selected' (every one of its keys is filtered to it),
+ * 'dimmed' (one of its keys is filtered to something else), or null (untouched, or only partly pinned —
+ * e.g. the cells of a selected grid row).
+ */
 export function selection(f: Filters, datum: Filters, multiKeys: string[] = []): 'selected' | 'dimmed' | null {
-  const keys = Object.keys(datum).filter((k) => f[k] != null);
+  const all = Object.keys(datum);
+  const keys = all.filter((k) => f[k] != null);
   if (!keys.length) return null;
   const on = (k: string) => {
     if (!multiKeys.includes(k)) return f[k] === datum[k];
     const inc = dec.include(f[k]);
     return inc.length ? inc.includes(datum[k]) : !dec.exclude(f[k]).includes(datum[k]);
   };
-  return keys.every(on) ? 'selected' : 'dimmed';
+  if (!keys.every(on)) return 'dimmed';
+  // an exclude-only filter ("not Info") selects nothing in particular
+  const pinned = keys.every((k) => !multiKeys.includes(k) || dec.include(f[k]).length > 0);
+  return keys.length === all.length && pinned ? 'selected' : null;
 }
 
 // '~' ';' '|' ':' are the target separators: encodeURIComponent leaves '~' alone, so escape it too.

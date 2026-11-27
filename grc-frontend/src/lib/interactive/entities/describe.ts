@@ -33,7 +33,7 @@ export function chipsFor(entity: Pick<EntityDef, 'facets'> | undefined, filters:
   return Object.keys(filters).sort((a, b) => order(a) - order(b)).map((key) => {
     const facet = facets.find((f) => f.key === key);
     const value = valueLabel(facet, filters[key]);
-    const label = facet?.label ?? key;
+    const label = facet?.label ?? ({ q: 'Search', match: 'Match on', sort: 'Sort' } as Record<string, string>)[key] ?? key;
     return { key, label, value, text: facet?.type === 'bool' ? value : `${label}: ${value}` };
   });
 }

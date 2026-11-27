@@ -46,9 +46,10 @@ export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] }
   return p;
 }
 
-export async function listFindings(f: Filters, o: FetchOpts): Promise<Page<FindingRow>> {
+/** `extra` = further list params the facets do not cover (e.g. { ctem_scope_id }). */
+export async function listFindings(f: Filters, o: FetchOpts, extra: Record<string, unknown> = {}): Promise<Page<FindingRow>> {
   const r = await apiClient.get('/vuln-management/vulnerabilities', {
-    params: { ...findingsParams(f, o), skip: o.skip, limit: o.limit, ...(o.sort ? { sort: o.sort } : {}) },
+    params: { ...extra, ...findingsParams(f, o), skip: o.skip, limit: o.limit, ...(o.sort ? { sort: o.sort } : {}) },
   });
   const rows = (r.data ?? []) as FindingRow[];
   const total = Number(r.headers?.['x-total-count']);

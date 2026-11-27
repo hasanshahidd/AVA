@@ -16,7 +16,7 @@
  */
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { clean, encodeStack, parseStack, writeNs, type DrillTarget } from './filters';
+import { clean, encodeStack, parseStack, qs, writeNs, type DrillTarget } from './filters';
 import { updateUrl, type HistoryMode } from './useUrlFilters';
 
 export const DRILL_PARAM = 'drill';
@@ -54,9 +54,10 @@ export function DrillProvider({ children }: { children: ReactNode }) {
     writeStack([...cur.slice(0, -1), norm(t)], 'replace', true);
   }, []);
   const linkFor = useCallback((t: DrillTarget) => {
-    const u = new URL(window.location.href);
-    u.searchParams.set(DRILL_PARAM, encodeStack([norm(t)]));
-    return u.toString();
+    const p = new URLSearchParams(window.location.search);
+    p.set(DRILL_PARAM, encodeStack([norm(t)]));
+    writeNs(p, DRAWER_NS, {});
+    return `${window.location.origin}${window.location.pathname}${qs(p)}`;
   }, []);
 
   const api = useMemo<DrillApi>(() => ({ stack, top: stack[stack.length - 1] ?? null, open, push, back, close, goTo, replaceTop, linkFor }),

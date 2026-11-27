@@ -40,9 +40,11 @@ assert.deepEqual(exclude({}, 'kev', '1', true), { kev: '0' });
 assert.equal(selection({}, { severity: 'critical' }, ['severity']), null);
 assert.equal(selection({ severity: 'critical,high' }, { severity: 'high' }, ['severity']), 'selected');
 assert.equal(selection({ severity: 'critical' }, { severity: 'high' }, ['severity']), 'dimmed');
-assert.equal(selection({ severity: '!info' }, { severity: 'high' }, ['severity']), 'selected');
+assert.equal(selection({ severity: '!info' }, { severity: 'high' }, ['severity']), null);
 assert.equal(selection({ severity: '!info' }, { severity: 'info' }, ['severity']), 'dimmed');
-assert.equal(selection({ severity: 'critical' }, { severity: 'critical', age: '8..30' }, ['severity']), 'selected');
+assert.equal(selection({ severity: 'critical' }, { severity: 'critical', age: '8..30' }, ['severity']), null);
+assert.equal(selection({ severity: 'critical', age: '8..30' }, { severity: 'critical', age: '8..30' }, ['severity']), 'selected');
+assert.equal(selection({ severity: 'high' }, { severity: 'critical', age: '8..30' }, ['severity']), 'dimmed');
 
 const t = { entity: 'findings', filters: { severity: 'critical', age: '8..30' } };
 assert.equal(encodeTarget(t), 'findings:age=8..30;severity=critical');

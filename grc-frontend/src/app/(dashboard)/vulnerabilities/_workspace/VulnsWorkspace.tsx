@@ -21,6 +21,9 @@ import CtemScopesRedesign from '../ctem-scopes/CtemScopesRedesign';
 import VulnCommandCenter from './VulnCommandCenter';
 import ScanWorkspace from './ScanWorkspace';
 import { ColumnFilter, type ColSection } from './ColumnFilter';
+import { FilterChips, SavedViews } from '@/components/interactive';
+import { writeNs, type Filters } from '@/lib/interactive/filters';
+import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
 
 // Sentinels for the two "absence" column-filter choices (no real value collides).
 const NO_ASSET = '__none__', UNASSIGNED_OWNER = '__unassigned__';
@@ -166,18 +169,27 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
 
   // Independent filter axes, AND-combined — each surfaced as a column-header funnel
   // (Excel / Airtable style). Every dimension lives on a column; '' means "all".
-  const [fSev, setFSev] = useState('');        // Severity column
-  const [fDom, setFDom] = useState('');        // folded into the CVE column funnel (pen-test domain)
-  const [fStatus, setFStatus] = useState('');  // Status column
-  const [fAsset, setFAsset] = useState('');    // Linked-asset column ('' | asset name | NO_ASSET)
-  const [fExposed, setFExposed] = useState(''); // folded into Linked-asset funnel ('' | 'yes')
-  const [fCve, setFCve] = useState('');        // CVE column ('' | 'has' | 'no')
-  const [fExploit, setFExploit] = useState(''); // Exploit column ('' | 'exploit' | 'kev' | 'none')
-  const [fEpss, setFEpss] = useState('');      // EPSS column ('' | 'high' | 'low')
-  const [fOwner, setFOwner] = useState('');    // Assigned-to column ('' | owner | UNASSIGNED_OWNER)
+  // FILTERS LIVE IN THE URL (docs/interactive/KIT.md), so a copied link reopens the same view:
+  //   ?f.<facet>=  drill filters carried by "Open in register" — applied by the server on the dashboard
+  //                counting basis (page.tsx); shown as removable chips above the table.
+  //   ?r.<key>=    this register's own column funnels + sort — applied here, in the browser.
+  const fUrl = useUrlFilters('f');
+  const rUrl = useUrlFilters('r');
+  const rv = (k: string) => rUrl.filters[k] ?? '';
+  const setR = (k: string) => (v: string) => rUrl.set(k, v || null, 'replace');
+  const fSev = rv('sev'), setFSev = setR('sev');             // Severity column
+  const fDom = rv('dom'), setFDom = setR('dom');             // folded into the CVE column funnel (pen-test domain)
+  const fStatus = rv('status'), setFStatus = setR('status'); // Status column
+  const fAsset = rv('asset');                                // Linked-asset column ('' | asset name | NO_ASSET)
+  const fExposed = rv('exposed'), setFExposed = setR('exposed'); // folded into Linked-asset funnel ('' | 'yes')
+  const fCve = rv('cve'), setFCve = setR('cve');             // CVE column ('' | 'has' | 'no')
+  const fExploit = rv('exploit'), setFExploit = setR('exploit'); // Exploit column ('' | 'exploit' | 'kev' | 'none')
+  const fEpss = rv('epss'), setFEpss = setR('epss');         // EPSS column ('' | 'high' | 'low')
+  const fOwner = rv('owner'), setFOwner = setR('owner');     // Assigned-to column ('' | owner | UNASSIGNED_OWNER)
   // Scan provenance — surface (unauthenticated) vs authenticated. Folded into the Title
   // column funnel (where the Surface / Auth pills render). Client-side only.
-  const [scanMode, setScanMode] = useState<'all' | 'surface' | 'credentialed'>('all');
+  const scanMode = (rv('mode') || 'all') as 'all' | 'surface' | 'credentialed';
+  const setScanMode = (v: 'all' | 'surface' | 'credentialed') => rUrl.set('mode', v === 'all' ? null : v, 'replace');
   const [importOpen, setImportOpen] = useState(false); // "Import ▾" overflow menu
   // Overview ("Command") is the default landing pane — the act-now worklist —
   // with the register one click away. When scoped to a CTEM scope the register
@@ -185,8 +197,11 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   // The pane lives in the URL (?pane=reg) so "Back" from a finding returns to the register, not Overview.
   const [pane, setPaneState] = useState<Pane>(scoped ? 'reg' : 'cmd');
   useEffect(() => {  // after mount (no SSR/hydration mismatch)
-    const fromUrl = new URLSearchParams(window.location.search).get('pane');
+    const sp = new URLSearchParams(window.location.search);
+    const fromUrl = sp.get('pane');
     if (PANE_META.some((m) => m.key === fromUrl)) setPaneState(fromUrl as Pane);
+    // a link that carries register filters means the register, whatever the default pane is
+    else if (Array.from(sp.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.'))) setPaneState('reg');
   }, []);
   const setPane = (p: Pane) => {
     setPaneState(p);
@@ -196,8 +211,10 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
       window.history.replaceState(window.history.state, '', u.toString());
     }
   };
-  const [sort, setSort] = useState('after');
-  const [dir, setDir] = useState<1 | -1>(-1); // -1 = desc (highest priority / newest first)
+  const sort = rv('sort') || 'after';
+  const setSort = (k: string) => rUrl.set('sort', k === 'after' ? null : k, 'replace');
+  const dir: 1 | -1 = rv('dir') === 'asc' ? 1 : -1; // -1 = desc (highest priority / newest first)
+  const setDir = (d: 1 | -1) => rUrl.set('dir', d === 1 ? 'asc' : null, 'replace');
   const [sortOpen, setSortOpen] = useState(false); // sort field/direction menu
   const isNca = registerType === 'nca';
 
@@ -257,7 +274,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
     return [...r].sort((a, b) => cmp(a, b) * dir);
   }, [filteredVulns, fSev, fDom, fStatus, scanMode, fAsset, fExposed, fCve, fExploit, fEpss, fOwner, sort, dir]);
   // Click a header: same column flips direction; a new column sorts text A→Z, metrics high→low.
-  const sortBy = (k: string) => { if (sort === k) setDir((d) => (d === 1 ? -1 : 1)); else { setSort(k); setDir(TEXT_SORTS.has(k) ? 1 : -1); } };
+  const sortBy = (k: string) => { if (sort === k) setDir(dir === 1 ? -1 : 1); else rUrl.patch({ sort: k === 'after' ? null : k, dir: TEXT_SORTS.has(k) ? 'asc' : null }, 'replace'); };
 
   const assetActive = !!assetFilter && assetFilter !== 'all';
   const anyFilter = !!(fSev || fDom || fStatus || assetActive || fExposed || fCve || fExploit || fEpss || fOwner) || scanMode !== 'all';
@@ -335,9 +352,12 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   };
 
   const clearAll = () => {
-    setFSev(''); setFDom(''); setFStatus(''); setScanMode('all');
-    setFAsset(''); setFExposed(''); setFCve(''); setFExploit(''); setFEpss(''); setFOwner(''); setAssetFilter?.('all');
+    rUrl.replaceAll({ ...(rv('sort') ? { sort: rv('sort') } : {}), ...(rv('dir') ? { dir: rv('dir') } : {}) }, 'replace');  // keep the sort
+    setAssetFilter?.('all');
   };
+  // Saved views: this register's whole filter state (drill filters + column funnels + sort) under a name.
+  const applyView = (payload: Record<string, unknown>) =>
+    updateUrl((p) => { writeNs(p, 'f', (payload.f ?? {}) as Filters); writeNs(p, 'r', (payload.r ?? {}) as Filters); });
 
   // Overview (cmd) flows at natural height so the whole page scrolls with the
   // shell's <main> — like every other page, no contained inner scrollbar.
@@ -455,6 +475,14 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
               {/* Clean one-row toolbar: Search · [N filters · Clear] chip · Sort (menu) · Create tickets.
                   Every filter now lives in a column-header funnel (see the table), so there's no
                   Filters drawer or More button — only a running count + Clear-all chip here. */}
+              {/* Drill filters carried in the URL (?f.*) — removable chips + the exact row count they produce. */}
+              {fUrl.active && (
+                <FilterChips entity="findings" filters={fUrl.filters} onRemove={(k) => fUrl.set(k, null)} onClear={() => fUrl.clear()} label="Filtered by" className="mb-2.5 shrink-0">
+                  <span style={{ marginLeft: 'auto', fontSize: 12, color: MUTED }} aria-live="polite">
+                    <b className="num" data-register-total={loading ? undefined : rows.length} data-loading={loading || undefined} style={{ color: INK, fontWeight: 600 }}>{loading ? '…' : rows.length.toLocaleString()}</b> {rows.length === 1 ? 'finding' : 'findings'}
+                  </span>
+                </FilterChips>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, flexShrink: 0 }}>
                 <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
                   <Search size={16} style={{ position: 'absolute', left: 11, top: 10, color: FAINT }} />
@@ -497,6 +525,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                     </>
                   )}
                 </div>
+                <SavedViews scope="findings.register" current={{ f: fUrl.filters, r: rUrl.filters }} onApply={applyView} />
                 <span aria-hidden style={{ width: 1, height: 20, background: BORDER, flex: 'none' }} />
                 <Link href="/vulnerabilities/departments" title="Manage department routing" style={{ ...btn, height: 34, color: SEC, textDecoration: 'none' }}><Building2 size={14} />Departments</Link>
                 <Link href="/vulnerabilities/sla" title="SLA policies & compliance" style={{ ...btn, height: 34, color: SEC, textDecoration: 'none' }}><Clock size={14} />SLA</Link>

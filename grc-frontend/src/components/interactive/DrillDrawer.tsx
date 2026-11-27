@@ -21,7 +21,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Download, Loader2, X } fro
 import { exportEntityCsv } from '@/lib/interactive/csv';
 import { DRAWER_NS, useDrill } from '@/lib/interactive/drill';
 import { getEntity, titleFor, type EntityDef } from '@/lib/interactive/entities';
-import { clean, dec, enc, encodeTarget, merge, type DrillTarget } from '@/lib/interactive/filters';
+import { clean, enc, encodeTarget, merge, type DrillTarget } from '@/lib/interactive/filters';
 import { nfmt } from '@/lib/interactive/tokens';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -173,7 +173,7 @@ function Panel({ target }: { target: DrillTarget }) {
           <div className="mt-1.5 flex items-baseline gap-2.5 pl-1">
             <h2 className="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold leading-[1.3] text-[#0F172A]" title={title}>{title}</h2>
             <span className="shrink-0 text-[12px] text-[#64748B]" aria-live="polite">
-              <b data-drill-total className="text-[15px] font-semibold tabular-nums text-[#0F172A]">{total == null ? '…' : nfmt(total)}</b>{' '}
+              <b data-drill-total data-loading={rows.isFetching || undefined} className="text-[15px] font-semibold tabular-nums text-[#0F172A]" style={{ opacity: rows.isPlaceholderData ? 0.45 : 1 }}>{total == null ? '…' : nfmt(total)}</b>{' '}
               {total === 1 ? entity?.label : entity?.plural}
             </span>
           </div>
@@ -190,7 +190,7 @@ function Panel({ target }: { target: DrillTarget }) {
                   <label className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-[#64748B]">
                     <span className="sr-only">Group by</span>
                     <select value={group} onChange={(e) => ds.patch({ group: e.target.value || null, p: null }, 'replace')} aria-label="Group by"
-                      className="h-[30px] w-[112px] cursor-pointer rounded-[8px] border border-[#E2E5EC] bg-white px-2 text-[12px] font-medium text-[#334155] outline-none focus:border-[#005B96]">
+                      className="h-[30px] w-[124px] cursor-pointer rounded-[8px] border border-[#E2E5EC] bg-white px-2 text-[12px] font-medium text-[#334155] outline-none focus:border-[#005B96]">
                       <option value="">Group by…</option>
                       {entity.groupBys.map((g) => <option key={g.key} value={g.key}>By {g.label.toLowerCase()}</option>)}
                     </select>
@@ -302,7 +302,6 @@ function GroupList({ entity, target, facet, label, groups, loading, error, retry
   if (error) return <State title="Could not load the groups" body="The service did not answer." action="Retry" onAction={retry} />;
   if (loading || !groups) return <Skeleton />;
   const max = Math.max(1, ...groups.map((g) => g.count));
-  const isRange = !!dec.range(groups[0]?.key ?? '');
   return (
     <ul className="m-0 flex list-none flex-col px-4 py-2" aria-label={`Grouped by ${label.toLowerCase()}`}>
       {groups.map((g) => {
@@ -317,7 +316,6 @@ function GroupList({ entity, target, facet, label, groups, loading, error, retry
           </Drill>
         );
       })}
-      {!isRange && <li className="pt-2 text-[10.5px] text-[#94A3B8]">Click a group to drill into it.</li>}
     </ul>
   );
 }

@@ -7,6 +7,10 @@
  *   <FilterChips entity="findings" filters={f.filters} onRemove={(k) => f.set(k, null)} onClear={f.clear} />   // any other filter set
  *
  * Renders nothing when no filter is active. `entity` only supplies the wording of keys and values.
+ * `floating`: a pill that sticks to the top of the scrolling area and takes NO layout height, so the
+ * tile that was just Ctrl+clicked does not jump from under the cursor. Put it in a plain block wrapper
+ * right before the content it filters (as a direct grid/flex child it would still cost one gap); it stays
+ * stuck to the top for as long as that wrapper is on screen.
  */
 import { X } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -14,17 +18,17 @@ import { chipsFor, getEntity, type EntityKey } from '@/lib/interactive/entities'
 import type { Filters } from '@/lib/interactive/filters';
 import { usePageFilters } from '@/lib/interactive/pageFilters';
 
-export function FilterChips({ entity, filters, onRemove, onClear, label = 'Filtered by', className = '', children }: {
+export function FilterChips({ entity, filters, onRemove, onClear, label = 'Filtered by', floating, className = '', children }: {
   entity?: EntityKey; filters?: Filters; onRemove?: (key: string) => void; onClear?: () => void;
-  label?: string; className?: string; children?: ReactNode;
+  label?: string; floating?: boolean; className?: string; children?: ReactNode;
 }) {
   const pf = usePageFilters();
   const f = filters ?? pf.filters;
   const chips = chipsFor(entity ? getEntity(entity) : undefined, f);
   if (!chips.length) return null;
   const remove = onRemove ?? pf.remove, clear = onClear ?? pf.clear;
-  return (
-    <div className={`flex flex-wrap items-center gap-1.5 text-[12px] ${className}`} role="group" aria-label="Active filters" data-filter-chips>
+  const bar = (extra: string) => (
+    <div className={`flex flex-wrap items-center gap-1.5 text-[12px] ${extra}`} role="group" aria-label="Active filters" data-filter-chips>
       <span className="text-[11.5px] font-medium text-[#64748B]">{label}</span>
       {chips.map((c) => (
         <span key={c.key} data-chip={c.key} className="inline-flex max-w-full items-center gap-1 rounded-full border border-[#C9DCEA] bg-[#EFF5FA] py-[2px] pl-2.5 pr-1 text-[11.5px] font-medium text-[#014A81]">
@@ -36,6 +40,12 @@ export function FilterChips({ entity, filters, onRemove, onClear, label = 'Filte
       <button type="button" onClick={clear} data-chips-clear
         className="cursor-pointer rounded border-0 bg-transparent px-1 text-[11.5px] font-medium text-[#64748B] underline-offset-2 hover:text-[#0F172A] hover:underline outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]">Clear all</button>
       {children}
+    </div>
+  );
+  if (!floating) return bar(className);
+  return (
+    <div className={`pointer-events-none sticky top-2 z-[30] h-0 ${className}`}>
+      {bar('pointer-events-auto absolute left-1/2 top-[-19px] w-max max-w-[92%] -translate-x-1/2 rounded-full border border-[#C9DCEA] bg-white py-1 pl-3.5 pr-2.5 shadow-[0_6px_18px_-6px_rgba(15,23,42,.28)]')}
     </div>
   );
 }
