@@ -27,7 +27,7 @@ from grc.modules.helpdesk_native.rca.compat.sql import col, select
 
 from grc.modules.helpdesk_native.rca.compat.db import add_audit, existed_or_new_session
 from grc.modules.helpdesk_native.rca.compat.models import ActionType
-from grc.modules.helpdesk_native.rca.compat.models import OPEN_STATUSES, IncidentReport, IncidentReportStatus
+from grc.modules.helpdesk_native.rca.compat.models import REPORT_OPEN_STATUSES as OPEN_STATUSES, IncidentReport, IncidentReportStatus
 from grc.modules.helpdesk_native.rca.incident_report import templates, values
 from grc.modules.helpdesk_native.rca.incident_report.facts import build_facts
 from grc.modules.helpdesk_native.rca.rca import audit
@@ -79,7 +79,7 @@ def versions(tenant_id: str, incident_id: UUID | str, session=None) -> list[Inci
     with existed_or_new_session(session) as session:
         return list(session.exec(
             select(IncidentReport)
-            .where(IncidentReport.tenant_id == tenant_id, IncidentReport.incident_id == UUID(str(incident_id)))
+            .where(IncidentReport.tenant_id == tenant_id, IncidentReport.incident_id == int(str(incident_id)))
             .order_by(col(IncidentReport.version).desc())
         ).all())
 
@@ -88,7 +88,7 @@ def get_version(tenant_id: str, incident_id: UUID | str, version: int, session=N
     with existed_or_new_session(session) as session:
         report = session.exec(
             select(IncidentReport)
-            .where(IncidentReport.tenant_id == tenant_id, IncidentReport.incident_id == UUID(str(incident_id)),
+            .where(IncidentReport.tenant_id == tenant_id, IncidentReport.incident_id == int(str(incident_id)),
                    IncidentReport.version == version)
         ).first()
         if report is None:
@@ -160,7 +160,7 @@ def create(tenant_id: str, incident_id: UUID | str, user: str, template: str, st
         since = f", from version {previous.version}" if previous else ""  # before the commit expires it
         keys = set(chosen.field_keys())
         carried = {k: v for k, v in (previous.fields or {}).items() if k in keys} if previous else {}
-        report = IncidentReport(tenant_id=tenant_id, incident_id=UUID(str(incident_id)),
+        report = IncidentReport(tenant_id=tenant_id, incident_id=int(str(incident_id)),
                                 version=previous.version + 1 if previous else 1, template=chosen.key, stage=stage,
                                 facts=facts, fields=carried, created_by=user, updated_by=user, editors=[user])
         session.add(report)

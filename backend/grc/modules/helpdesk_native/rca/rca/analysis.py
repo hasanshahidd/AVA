@@ -100,7 +100,7 @@ def latest_analysis(tenant_id: str, incident_id: UUID | str, session=None) -> In
     with existed_or_new_session(session) as session:
         return session.exec(
             select(IncidentAnalysis)
-            .where(IncidentAnalysis.tenant_id == tenant_id, IncidentAnalysis.incident_id == UUID(str(incident_id)))
+            .where(IncidentAnalysis.tenant_id == tenant_id, IncidentAnalysis.incident_id == int(str(incident_id)))
             .order_by(col(IncidentAnalysis.created_at).desc())
             .limit(1)
         ).first()

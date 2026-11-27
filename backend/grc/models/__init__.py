@@ -44,6 +44,7 @@ from ._64_helpdesk_major_approval_models import *  # noqa: F401,F403 - HD approv
 from ._65_helpdesk_workspace_models import *  # noqa: F401,F403 - Help Desk watchers + worklogs (wave C)
 from ._68_helpdesk_channels_models import *  # noqa: F401,F403 - HD WhatsApp channel + message dedupe (wave-f)
 from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locations, custom fields, change freezes (wave-e)
+from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)
 
 # Advisory module tables live in their own feature folder (modules/advisories)
 # to stay isolated from other work; register them here so create_all builds them.

@@ -296,7 +296,7 @@ def on_change(tenant_id: str, incident_dto, kinds) -> None:
         if not settings.enabled or not _ai_ready(tenant_id):
             return
         now = _utcnow()
-        due = request(tenant_id, UUID(str(incident_dto.id)), changes_of(incident_dto, kinds, now), settings, now)
+        due = request(tenant_id, int(str(incident_dto.id)), changes_of(incident_dto, kinds, now), settings, now)
         if due is not None:
             wake_at(due)
     except Exception:

@@ -13,6 +13,8 @@ at most once a minute, and AVACOM_RCA_MAX_SENDS_PER_HOUR caps a tenant's deliver
 """
 
 import concurrent.futures
+
+from grc.modules.helpdesk_native.rca.compat.threads import ThreadPoolExecutor  # copies the tenant context into its threads
 import datetime
 import logging
 import re
@@ -65,8 +67,8 @@ _OPTIONS = {  # name: (pattern, required, default)
 }
 # what may point at a server in an error: URLs, host='...', url: /path
 _LOCATION = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,30}://\S+|host='[^']*'|\burl: ?\S+")
-_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="rca-delivery")
-_automatic = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="rca-delivery-auto")
+_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="rca-delivery")
+_automatic = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rca-delivery-auto")
 logger = logging.getLogger(__name__)
 
 

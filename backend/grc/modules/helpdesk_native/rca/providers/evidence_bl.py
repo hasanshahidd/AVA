@@ -9,7 +9,9 @@ not see. Error details stay in the server log: they can name internal hosts.
 
 import datetime
 import logging
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import wait
+
+from grc.modules.helpdesk_native.rca.compat.threads import ThreadPoolExecutor  # copies the tenant context into its threads
 from typing import Literal
 
 from pydantic import BaseModel

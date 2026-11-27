@@ -300,7 +300,7 @@ def build_episode(tenant_id: str, incident_id: UUID | str, source: str = "resolv
 
 def get_episode(tenant_id: str, incident_id: UUID | str, session=None) -> IncidentEpisode | None:
     with existed_or_new_session(session) as session:
-        episode = _episode(session, tenant_id, UUID(str(incident_id)))
+        episode = _episode(session, tenant_id, int(str(incident_id)))
         if episode is not None:
             session.expunge(episode)
         return episode

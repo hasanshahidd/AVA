@@ -51,7 +51,9 @@ class Connection:
 
 
 def server_configured() -> bool:
-    return bool(os.environ.get("OPENAI_API_KEY"))
+    # CAIVA: the platform's AI configuration (AI_INTEGRATIONS_OPENAI_API_KEY or OPENAI_API_KEY)
+    from grc.services.openai_client import check_ai_available
+    return check_ai_available()
 
 
 def configured(tenant_id: str | None) -> bool:
@@ -89,9 +91,14 @@ def for_tenant(tenant_id: str | None, server_model: str = OPENAI_MODEL_NAME, **o
     if settings is None:
         if not server_configured():
             raise AIUnavailable("AI is not set up (OPENAI_API_KEY).")
+        # CAIVA: the platform's client (its base URL, tracing and the AI usage record of every call)
         from openai import OpenAI
 
-        return Connection(OpenAI(**options), server_model, "server")
+        from grc.config import get_openai_api_key, get_openai_base_url
+        from grc.services.ai_tracing import wrap_openai_for_tracing
+
+        client = OpenAI(api_key=get_openai_api_key(), base_url=get_openai_base_url() or None, **options)
+        return Connection(wrap_openai_for_tracing(client, feature="helpdesk_rca"), server_model, "server")
     if not settings.ready:
         raise AIUnavailable("The AI service has no API key: enter it in Settings → AI.")
     api_key = ai_settings.read_key(tenant_id, settings) if settings.api_key_set else None

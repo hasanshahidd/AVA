@@ -34,7 +34,7 @@ from sqlalchemy import update
 from grc.modules.helpdesk_native.rca.compat.sql import col, select
 
 from grc.modules.helpdesk_native.rca.compat.db import existed_or_new_session, get_incident_by_id
-from grc.modules.helpdesk_native.rca.compat.models import OPEN_STATUSES, IncidentFix, IncidentFixStatus
+from grc.modules.helpdesk_native.rca.compat.models import FIX_OPEN_STATUSES as OPEN_STATUSES, IncidentFix, IncidentFixStatus
 from grc.modules.helpdesk_native.rca.rca import audit, fix_runner
 from grc.modules.helpdesk_native.rca.rca.analysis import latest_analysis
 
@@ -77,7 +77,7 @@ def latest_fix(tenant_id: str, incident_id: UUID | str, session=None) -> Inciden
     with existed_or_new_session(session) as session:
         return session.exec(
             select(IncidentFix)
-            .where(IncidentFix.tenant_id == tenant_id, IncidentFix.incident_id == UUID(str(incident_id)))
+            .where(IncidentFix.tenant_id == tenant_id, IncidentFix.incident_id == int(str(incident_id)))
             .order_by(col(IncidentFix.created_at).desc())
             .limit(1)
         ).first()
@@ -85,7 +85,7 @@ def latest_fix(tenant_id: str, incident_id: UUID | str, session=None) -> Inciden
 
 def _load(session, tenant_id: str, incident_id, fix_id) -> IncidentFix:
     fix = session.get(IncidentFix, UUID(str(fix_id)))
-    if fix is None or fix.tenant_id != tenant_id or fix.incident_id != UUID(str(incident_id)):
+    if fix is None or fix.tenant_id != tenant_id or fix.incident_id != int(str(incident_id)):
         raise LookupError("fix not found")
     return fix
 
@@ -160,7 +160,7 @@ def prepare_fix(tenant_id: str, incident_id: UUID | str, requested_by: str) -> I
         steps = ((analysis.report or {}).get("fix_steps") or []) if analysis else []
         if not steps:
             raise FixError("The incident has no root cause analysis with fix steps yet.")
-        fix = IncidentFix(tenant_id=tenant_id, incident_id=UUID(str(incident_id)), analysis_id=analysis.id,
+        fix = IncidentFix(tenant_id=tenant_id, incident_id=int(str(incident_id)), analysis_id=analysis.id,
                           requested_by=requested_by, audit_sink=audit.sink(tenant_id),
                           steps=[_step(tenant_id, number, step) for number, step in enumerate(steps, 1)])
         session.add(fix)
