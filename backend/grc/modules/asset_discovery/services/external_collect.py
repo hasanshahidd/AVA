@@ -275,6 +275,127 @@ def fetch_securitytrails(domain: str, api_key: Optional[str], *,
     return [{"name": f"{label}.{domain}"} for label in labels if label]
 
 
+_MAX_SOURCE_PAGES = 10  # per-source paging cap; DEFAULT_MAX_NAMES still bounds the merged set
+
+
+def fetch_virustotal(domain: str, api_key: Optional[str], *,
+                     timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """VirusTotal domain relationships: `GET /api/v3/domains/{d}/subdomains`
+    (cursor-paged via meta.cursor). Each item's id is the FQDN; its
+    last_dns_records A/AAAA values give IPs."""
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("VirusTotal API key missing")
+    records: List[Dict[str, Any]] = []
+    params: Dict[str, Any] = {"limit": 40}
+    for _ in range(_MAX_SOURCE_PAGES):
+        resp = requests.get(f"https://www.virustotal.com/api/v3/domains/{domain}/subdomains",
+                            params=params, headers={**_HEADERS, "x-apikey": api_key}, timeout=timeout)
+        resp.raise_for_status()
+        body = resp.json() or {}
+        for item in body.get("data") or []:
+            dns = (item.get("attributes") or {}).get("last_dns_records") or []
+            records.append({"name": item.get("id") or "",
+                            "ips": [r["value"] for r in dns if r.get("type") in ("A", "AAAA") and r.get("value")]})
+        cursor = (body.get("meta") or {}).get("cursor")
+        if not cursor:
+            break
+        params = {**params, "cursor": cursor}
+    return records
+
+
+def fetch_otx(domain: str, api_key: Optional[str], *,
+              timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """AlienVault OTX passive DNS: `GET /api/v1/indicators/domain/{d}/passive_dns`
+    -> passive_dns[] of {hostname, address, record_type}."""
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("AlienVault OTX API key missing")
+    resp = requests.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns",
+                        headers={**_HEADERS, "X-OTX-API-KEY": api_key}, timeout=timeout)
+    resp.raise_for_status()
+    return [{"name": r.get("hostname") or "",
+             "ips": [r["address"]] if r.get("record_type") in ("A", "AAAA") and r.get("address") else []}
+            for r in (resp.json() or {}).get("passive_dns") or []]
+
+
+def fetch_binaryedge(domain: str, api_key: Optional[str], *,
+                     timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """BinaryEdge subdomains: `GET /v2/query/domains/subdomain/{d}?page=n` ->
+    events[] of FQDN strings, paged by page/pagesize/total."""
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("BinaryEdge API key missing")
+    records: List[Dict[str, Any]] = []
+    for page in range(1, _MAX_SOURCE_PAGES + 1):
+        resp = requests.get(f"https://api.binaryedge.io/v2/query/domains/subdomain/{domain}",
+                            params={"page": page}, headers={**_HEADERS, "X-Key": api_key}, timeout=timeout)
+        resp.raise_for_status()
+        body = resp.json() or {}
+        records.extend({"name": n} for n in body.get("events") or [] if isinstance(n, str))
+        if page * int(body.get("pagesize") or 100) >= int(body.get("total") or 0):
+            break
+    return records
+
+
+def fetch_fullhunt(domain: str, api_key: Optional[str], *,
+                   timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """FullHunt subdomains: `GET /api/v1/domain/{d}/subdomains` -> hosts[] FQDNs."""
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("FullHunt API key missing")
+    resp = requests.get(f"https://fullhunt.io/api/v1/domain/{domain}/subdomains",
+                        headers={**_HEADERS, "X-API-KEY": api_key}, timeout=timeout)
+    resp.raise_for_status()
+    return [{"name": h} for h in (resp.json() or {}).get("hosts") or [] if isinstance(h, str)]
+
+
+def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = None,
+               timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """FOFA search `domain="{d}"`: `GET /api/v1/search/all?qbase64=...&fields=host,ip,port,protocol`
+    -> results[] rows. `host` may carry a scheme and port; both are stripped so
+    the name folds onto the same key as the other sources, and port/protocol
+    become enrichment."""
+    import base64
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("FOFA API key missing")
+    params: Dict[str, Any] = {"key": api_key, "size": 1000, "fields": "host,ip,port,protocol",
+                              "qbase64": base64.b64encode(f'domain="{domain}"'.encode()).decode()}
+    if email:
+        params["email"] = email  # legacy accounts authenticate with email+key
+    resp = requests.get("https://fofa.info/api/v1/search/all", params=params, headers=_HEADERS, timeout=timeout)
+    resp.raise_for_status()
+    body = resp.json() or {}
+    if body.get("error"):
+        raise RuntimeError(f"FOFA error: {str(body.get('errmsg'))[:200]}")
+    records: List[Dict[str, Any]] = []
+    for row in body.get("results") or []:
+        if not isinstance(row, list) or len(row) < 4:
+            continue
+        host, ip, port, proto = row[:4]
+        name = str(host or "").split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
+        port_i = int(port) if str(port).isdigit() else None
+        records.append({"name": name, "ips": [ip] if ip else [],
+                        "open_ports": [port_i] if port_i else [],
+                        "services": [{"port": port_i, "service_name": proto}] if port_i and proto else []})
+    return records
+
+
+# provider key -> callable(domain, creds, timeout). Adding a keyed source is one
+# fetcher above + one row here + its connector adapter (connectors/providers/<key>.py).
+KEYED_SOURCES = {
+    "shodan": lambda d, c, t: fetch_shodan(d, c.get("api_key"), timeout=t),
+    "censys": lambda d, c, t: fetch_censys(d, c.get("api_id"), c.get("api_secret"), timeout=t),
+    "securitytrails": lambda d, c, t: fetch_securitytrails(d, c.get("api_key"), timeout=t),
+    "virustotal": lambda d, c, t: fetch_virustotal(d, c.get("api_key"), timeout=t),
+    "otx": lambda d, c, t: fetch_otx(d, c.get("api_key"), timeout=t),
+    "binaryedge": lambda d, c, t: fetch_binaryedge(d, c.get("api_key"), timeout=t),
+    "fullhunt": lambda d, c, t: fetch_fullhunt(d, c.get("api_key"), timeout=t),
+    "fofa": lambda d, c, t: fetch_fofa(d, c.get("api_key"), email=c.get("email"), timeout=t),
+}
+
+
 def resolve_a(hostname: str, *, timeout: float = 5.0) -> List[str]:
     """A records for a hostname, or [] if it does not resolve. A name that was in
     a cert but no longer resolves is still evidence (it existed) — the caller
@@ -366,8 +487,8 @@ def collect_domain(domain: str, *, resolve: bool = True,
     """One domain seed -> observation-shaped dicts, one per in-scope name.
 
     crt.sh always runs (keyless — the Stage-1 baseline). `sources` is
-    `{provider: creds}` for the keyed passive sources (shodan / censys /
-    securitytrails); each named provider is queried and its names are UNIONed in
+    `{provider: creds}` for the keyed passive sources (KEYED_SOURCES: shodan,
+    censys, securitytrails, virustotal, otx, binaryedge, fullhunt, fofa); each named provider is queried and its names are UNIONed in
     while its ports/services/CPEs enrich the matching host. `None`/`{}` →
     crt.sh-only, byte-identical to Stage 1.
 
@@ -401,28 +522,14 @@ def collect_domain(domain: str, *, resolve: bool = True,
                            domain, exc_info=True)
 
     # Keyed passive sources — each runs only if its creds were supplied.
-    if "shodan" in sources:
+    for provider, fetch in KEYED_SOURCES.items():
+        if provider not in sources:
+            continue
         attempted += 1
         try:
-            sourced.append(("shodan", fetch_shodan(
-                domain, sources["shodan"].get("api_key"), timeout=timeout)))
+            sourced.append((provider, fetch(domain, sources[provider] or {}, timeout)))
         except Exception:
-            logger.warning("external_collect: shodan source failed for %s", domain, exc_info=True)
-    if "censys" in sources:
-        attempted += 1
-        try:
-            c = sources["censys"]
-            sourced.append(("censys", fetch_censys(
-                domain, c.get("api_id"), c.get("api_secret"), timeout=timeout)))
-        except Exception:
-            logger.warning("external_collect: censys source failed for %s", domain, exc_info=True)
-    if "securitytrails" in sources:
-        attempted += 1
-        try:
-            sourced.append(("securitytrails", fetch_securitytrails(
-                domain, sources["securitytrails"].get("api_key"), timeout=timeout)))
-        except Exception:
-            logger.warning("external_collect: securitytrails source failed for %s", domain, exc_info=True)
+            logger.warning("external_collect: %s source failed for %s", provider, domain, exc_info=True)
 
     # Every source we tried errored → this is a scan FAILURE, not an empty
     # surface. Raise so the per-job except in execute_run marks the job failed,
