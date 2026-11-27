@@ -27,6 +27,7 @@ import { Empty, Loading, PageHeader, useHd } from "../../_ui";
 import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_admin";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
+import { LocationSelect } from "../../_location";
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -192,6 +193,7 @@ export default function RequestSomething() {
   const [notes, setNotes] = useState("");
   const [urgency, setUrgency] = useState("medium");
   const [asset, setAsset] = useState<PickedAsset | null>(null);
+  const [locationId, setLocationId] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [doneId, setDoneId] = useState<string | null>(null);
@@ -337,6 +339,7 @@ export default function RequestSomething() {
     if (item.departmentId != null) body.department_id = item.departmentId;
     if (item.requestItemId != null) body.request_item_id = item.requestItemId;
     if (asset) body.ci_id = asset.id;
+    if (locationId) body.location_id = Number(locationId);
     const r = await hdCall("post", "/helpdesk/portal/requests", body);
     if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
     const name = String(r.data.name);
@@ -349,7 +352,7 @@ export default function RequestSomething() {
 
   const reset = () => {
     setDoneId(null); setStep(0); setCategoryKey(null); setCategoryName(""); setServiceKey(null); setServiceName("");
-    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setUrgency("medium"); setAsset(null); setErr(null); setNeedsApproval(false);
+    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setUrgency("medium"); setAsset(null); setLocationId(""); setErr(null); setNeedsApproval(false);
     setFiles([]); setAttachNote(null);
   };
 
@@ -669,6 +672,7 @@ export default function RequestSomething() {
                   <Field label="Is this about one of your assets?" hint="Optional — link the device or system so the team has its details.">
                     <AssetPicker value={asset} onChange={setAsset} />
                   </Field>
+                  <Field label="Where are you?" hint="Optional — site, building and floor."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
 
                   <div>
                     <span id="request-urgency-label" className="mb-1.5 block text-[11.5px] font-semibold text-[#475569]">

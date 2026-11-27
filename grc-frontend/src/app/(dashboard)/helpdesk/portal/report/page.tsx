@@ -16,6 +16,7 @@ import { PageHeader, useHd } from "../../_ui";
 import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_admin";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
+import { LocationSelect } from "../../_location";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -48,6 +49,7 @@ export default function ReportIssue() {
   const [urgency, setUrgency] = useState("medium");
   const [categoryId, setCategoryId] = useState("");
   const [asset, setAsset] = useState<PickedAsset | null>(null);
+  const [locationId, setLocationId] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [doneId, setDoneId] = useState<string | null>(null);
@@ -75,6 +77,7 @@ export default function ReportIssue() {
       request_category: "Incident",
       ...(categoryId ? { incident_category_id: Number(categoryId) } : {}),
       ...(asset ? { ci_id: asset.id } : {}),
+      ...(locationId ? { location_id: Number(locationId) } : {}),
     });
     if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
     const name = String(r.data.name);
@@ -166,6 +169,7 @@ export default function ReportIssue() {
           <Field label="Which asset is this about?" hint="Optional — if it's a specific device or system, link it so we have the details.">
             <AssetPicker value={asset} onChange={setAsset} />
           </Field>
+          <Field label="Where are you?" hint="Optional — site, building and floor, so someone can find you."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
           <div className="flex items-center justify-end gap-2 pt-1">
             <Link href="/helpdesk/portal/my-requests"><Btn variant="ghost">Cancel</Btn></Link>
             <Btn variant="primary" onClick={submit} busy={busy}>Submit request</Btn>
