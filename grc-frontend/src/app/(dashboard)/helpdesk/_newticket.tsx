@@ -37,6 +37,8 @@ import { Chip, PRIORITY_CHIP, useHd } from "./_ui";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "./_admin";
 import { AffectedCiPicker, type CiLite } from "./_ci";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "./_evidence";
+import { LocationSelect } from "./_location";
+import { CustomFieldInputs, cfPayload, type CfValues } from "./_customfields";
 import { useRouter } from "next/navigation";
 
 type Dept = { id: number; name: string; enabled: boolean };
@@ -176,6 +178,8 @@ export function NewTicketDialog({
   const [originProblem, setOriginProblem] = useState(""); // problem this change addresses (ticket name == id)
 
   const [hideTemplates, setHideTemplates] = useState(false);
+  const [locationId, setLocationId] = useState(""); // wave-e
+  const [cf, setCf] = useState<CfValues>({}); // wave-e custom field values
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -261,7 +265,7 @@ export function NewTicketDialog({
   const reset = () => {
     setProcess("incident");
     setDepartmentId(""); setSubject(""); setDescription(""); setContact(""); setCustomerId("");
-    setAssignee(""); setTeam(""); setSupportGroup(""); setCi(null);
+    setAssignee(""); setTeam(""); setSupportGroup(""); setCi(null); setLocationId(""); setCf({});
     setImpact(""); setUrgency("");
     setCategory(""); setSubcategory("");
     setCatId(""); setSubcatId("");
@@ -297,6 +301,8 @@ export function NewTicketDialog({
     if (team) payload.team = team;
     if (supportGroup) payload.support_group_code = supportGroup; // routes to the group's mapped team
     if (ci) payload.ci_id = ci.id; // affected configuration item
+    if (locationId) payload.location_id = Number(locationId);
+    payload.custom_fields = cfPayload(cf); // required ones are enforced server-side
 
     if (process === "incident" || process === "service_request" || process === "problem") {
       if (impact) payload.impact = impact;
@@ -692,6 +698,8 @@ export function NewTicketDialog({
         <Field label="Affected CI" hint="Optional — the configuration item this ticket is about. Drives exposure-aware change governance.">
           <AffectedCiPicker value={ci} onChange={setCi} />
         </Field>
+        <Field label="Location" hint="Optional — site › building › floor."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
+        <CustomFieldInputs process={process} values={cf} onChange={setCf} />
 
         {/* §2e assignment — optional; unassigned routes by department. */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
