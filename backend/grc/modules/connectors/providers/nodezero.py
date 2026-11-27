@@ -1,0 +1,129 @@
+"""Horizon3.ai NodeZero adapter — autonomous pen-test inbound.
+
+Pulls weaknesses NodeZero PROVED during its autonomous pentests (has_proof =
+true — it exploited them and captured proof) and maps each to an
+ExploitConfirmation, the same signal metasploit.py / core_impact.py feed.
+
+Auth: POST {api}/v1/auth {"key": <API key>} -> {"token"} (a short-lived JWT),
+then GraphQL at POST {api}/v1/graphql with `Authorization: Bearer <token>`.
+Queries used: pentests_page (completed ops) and weaknesses_page (per op).
+Docs: https://docs.horizon3.ai/api/ (GraphQL schema in the H3 API explorer).
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
+from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import aware, FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, cves_in, ok, parse_ts, probe
+
+logger = logging.getLogger(__name__)
+
+VENDOR = "NodeZero"
+_REGIONS = {"us": "https://api.gateway.horizon3ai.com", "eu": "https://api.gateway.horizon3ai.eu"}
+_PAGE = 100
+_MAX_OPS = 20  # newest completed pentests scanned per sync
+
+PENTESTS_Q = """query Pentests($page: PageInput) {
+  pentests_page(page_input: $page) { pentests { op_id name state completed_at } }
+}"""
+WEAKNESSES_Q = """query Weaknesses($op: OpInput!, $page: PageInput) {
+  weaknesses_page(input: $op, page_input: $page) {
+    weaknesses { uuid created_at vuln_id vuln_name vuln_category ip has_proof score severity }
+  }
+}"""
+
+
+class NodeZeroAdapter(PenTestAdapter):
+    provider = "nodezero"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tokens = CachedToken(self._fetch_token)
+
+    def _api(self) -> str:
+        region = (self.config.get("region") or "us").strip().lower()
+        if region not in _REGIONS:
+            raise ValueError(f"Unknown NodeZero region {region!r}")
+        return _REGIONS[region]
+
+    def _fetch_token(self):
+        key = self.credentials.get("api_key")
+        if not key:
+            raise RuntimeError("NodeZero API key missing")
+        resp = requests.post(f"{self._api()}/v1/auth", json={"key": key},
+                             verify=self.verify_ssl, timeout=TEST_TIMEOUT)
+        return ok(VENDOR, resp, "API-key exchange").json().get("token"), 3000
+
+    def _gql(self, query: str, variables: Dict[str, Any]) -> Dict[str, Any]:
+        for force in (False, True):
+            resp = requests.post(f"{self._api()}/v1/graphql", json={"query": query, "variables": variables},
+                                 headers={"Authorization": f"Bearer {self._tokens.get(force=force)}"},
+                                 verify=self.verify_ssl, timeout=FETCH_TIMEOUT)
+            if resp.status_code != 401:
+                break
+        body = ok(VENDOR, resp, "GraphQL query").json() or {}
+        if body.get("errors"):
+            raise RuntimeError(f"NodeZero GraphQL error: {str(body['errors'][0].get('message'))[:200]}")
+        return body.get("data") or {}
+
+    def _pentests(self, size: int) -> List[Dict[str, Any]]:
+        data = self._gql(PENTESTS_Q, {"page": {"page_num": 1, "page_size": size}})
+        return (data.get("pentests_page") or {}).get("pentests") or []
+
+    def test_connection(self) -> ConnectionTestResult:
+        return probe(VENDOR, lambda: {"pentests_visible": len(self._pentests(1))})
+
+    def fetch_exploits(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[ExploitConfirmation]:
+        since = aware(since)
+        out: List[ExploitConfirmation] = []
+        for op in self._pentests(_MAX_OPS):
+            if not op.get("completed_at") or (since and parse_ts(op["completed_at"]) < since):
+                continue  # running, or already pulled in an earlier sync
+            for page in range(1, 51):
+                data = self._gql(WEAKNESSES_Q, {"op": {"op_id": op["op_id"]},
+                                                "page": {"page_num": page, "page_size": _PAGE}})
+                rows = (data.get("weaknesses_page") or {}).get("weaknesses") or []
+                for w in rows:
+                    if w.get("has_proof"):
+                        out.append(_to_confirmation(w, op))
+                        if len(out) >= limit:
+                            return out
+                if len(rows) < _PAGE:
+                    break
+        return out
+
+
+def _to_confirmation(w: Dict[str, Any], op: Dict[str, Any]) -> ExploitConfirmation:
+    return ExploitConfirmation(
+        source_id=str(w.get("uuid")),
+        timestamp=parse_ts(w.get("created_at") or op.get("completed_at")),
+        cve_ids=cves_in(w.get("vuln_id")),
+        target_ip=w.get("ip"),
+        exploit_name=w.get("vuln_name") or w.get("vuln_id"),
+        payload=f"NodeZero pentest {op.get('name') or op.get('op_id')}",
+        raw={"weakness": w, "op_id": op.get("op_id")},
+    )
+
+
+META = ProviderMeta(
+    provider="nodezero",
+    label="Horizon3.ai NodeZero",
+    category="pentest",
+    description="Pull weaknesses NodeZero proved exploitable in its autonomous pentests. Proven "
+                "exploits boost the linked vulnerabilities' composite priority.",
+    auth_method="api_key",
+    fields=[
+        ProviderField(key="region", label="Region", kind="select", required=True, is_credential=False,
+                      options=[{"value": "us", "label": "US (horizon3ai.com)"},
+                               {"value": "eu", "label": "EU (horizon3ai.eu)"}]),
+        ProviderField(key="api_key", label="API key", kind="password", required=True,
+                      help_text="NodeZero portal → User → API keys."),
+    ],
+    adapter_cls=NodeZeroAdapter,
+    docs_url="https://docs.horizon3.ai/api/",
+)
