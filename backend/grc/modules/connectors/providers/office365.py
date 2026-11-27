@@ -1,17 +1,19 @@
 """Office 365 / Microsoft 365 adapter — collaboration via Graph.
 
-Subset of the MS Teams adapter that targets calendar + Outlook
-notifications. Useful when the tenant wants meeting invites and email
-notifications but not Teams channel posts.
+Targets calendar + Outlook notifications, for tenants that want meeting
+invites and email alerts but not Teams channel posts.
 
-Beta — auth path is identical to `msteams.py` (Azure AD app
-registration, client-credentials flow). Wire scopes:
-  * Calendars.ReadWrite
-  * Mail.Send
+Auth: Entra ID app registration, client-credentials flow (same as
+`msteams.py`). Application permissions (admin consent):
+  * Mail.Send            → POST /users/{sender}/sendMail
+  * Calendars.ReadWrite  → POST /users/{organiser}/events (Teams online meeting)
+Recordings are not exposed on the calendar/mail surface: use the Microsoft
+Teams connector for recording pickup.
 """
 from __future__ import annotations
 
 import logging
+from html import escape
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -146,10 +148,10 @@ class Office365Adapter(CollabAdapter):
 
 
 def _format_email_body(message: CollabMessage) -> str:
-    html = f"<h2>{message.title}</h2><p>{message.body_markdown}</p>"
+    body = f"<h2>{escape(message.title)}</h2><p>{escape(message.body_markdown)}</p>"
     if message.link_url:
-        html += f'<p><a href="{message.link_url}">View in GRC</a></p>'
-    return html
+        body += f'<p><a href="{escape(message.link_url, quote=True)}">View in CAIVA</a></p>'
+    return body
 
 
 def _now_ts() -> int:

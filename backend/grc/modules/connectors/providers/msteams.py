@@ -1,11 +1,18 @@
 """Microsoft Teams adapter via Microsoft Graph API.
 
 Outbound:
-  * Post alerts to a channel via `POST /teams/{tid}/channels/{cid}/messages`.
+  * Post alerts to a channel. With a `webhook_url` (Teams Workflows "post to a
+    channel when a webhook request is received", or a legacy incoming webhook)
+    an Adaptive Card is POSTed to it. That is the supported route for a service
+    integration, because Graph rejects app-only tokens for channel posts.
+    Without a webhook, it uses `POST /teams/{tid}/channels/{cid}/messages` with
+    the delegated token from the OAuth connect flow.
   * Schedule committee meetings via `POST /me/onlineMeetings` (or
     `/users/{userId}/onlineMeetings` for service-principal flows).
   * List meeting recordings ready for transcription pickup via
-    `GET /communications/onlineMeetings/{id}/recordings`.
+    `GET /users/{organiser}/onlineMeetings/getAllRecordings(meetingOrganizerUserId=...,startDateTime=...)`
+    (needs `organiser_user_id` = the organiser's Entra object id, and an
+    application access policy granting the app access to that user's meetings).
 
 Auth: OAuth2 client-credentials flow (preferred for service accounts)
 or delegated flow. The OAuth router places `access_token` + `refresh_token`
@@ -20,6 +27,7 @@ App registration prerequisites (Azure AD app):
 from __future__ import annotations
 
 import logging
+from html import escape
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -32,6 +40,7 @@ from ..base import (
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
+from ._saas_http import base_url, check, http, iso
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +115,8 @@ class MsTeamsAdapter(CollabAdapter):
     # ─── CollabAdapter ──────────────────────────────────────────────
 
     def send_message(self, channel_id: str, message: CollabMessage) -> str:
+        if self.credentials.get("webhook_url"):
+            return self._send_webhook(message)
         team_id = self.config.get("team_id")
         if not team_id:
             raise RuntimeError("MS Teams provider_config missing team_id")
@@ -116,9 +127,9 @@ class MsTeamsAdapter(CollabAdapter):
             "info": "Default",
         }.get(message.severity, "Default")
 
-        body_html = f"<h3>{message.title}</h3><p>{message.body_markdown}</p>"
+        body_html = f"<h3>{escape(message.title)}</h3><p>{escape(message.body_markdown)}</p>"
         if message.link_url:
-            body_html += f'<p><a href="{message.link_url}">View in GRC</a></p>'
+            body_html += f'<p><a href="{escape(message.link_url, quote=True)}">View in CAIVA</a></p>'
 
         resp = self._request(
             "POST",
@@ -138,6 +149,30 @@ class MsTeamsAdapter(CollabAdapter):
                 f"send_message failed ({resp.status_code}): {resp.text[:300]}"
             )
         return resp.json().get("id", "")
+
+    def _send_webhook(self, message: CollabMessage) -> str:
+        """POST an Adaptive Card to the configured Teams webhook. Webhooks
+        return no message id (Workflows answers 202, legacy webhooks 200 "1")."""
+        label = "Microsoft Teams webhook"
+        url = base_url(self.credentials.get("webhook_url"), label)
+        card: Dict[str, Any] = {
+            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "type": "AdaptiveCard", "version": "1.4",
+            "body": [
+                {"type": "TextBlock", "text": message.title, "weight": "Bolder", "size": "Medium", "wrap": True,
+                 "color": {"critical": "Attention", "warning": "Warning"}.get(message.severity, "Default")},
+                {"type": "TextBlock", "text": message.body_markdown, "wrap": True},
+            ],
+        }
+        if message.link_url:
+            card["actions"] = [{"type": "Action.OpenUrl", "title": "View in CAIVA", "url": message.link_url}]
+        resp = http("POST", url, label=label, verify=self.verify_ssl, json={
+            "type": "message",
+            "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
+                             "contentUrl": None, "content": card}],
+        })
+        check(resp, label, "post")
+        return "webhook"
 
     def schedule_meeting(self, request: MeetingRequest) -> Dict[str, Any]:
         organiser_id = self.config.get("organiser_user_id")
@@ -173,30 +208,37 @@ class MsTeamsAdapter(CollabAdapter):
         }
 
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        params = {}
-        if since:
-            params["$filter"] = f"createdDateTime ge {since.isoformat()}"
-        resp = self._request(
-            "GET",
-            "/communications/callRecords/getDirectRoutingCalls",
-            params=params,
-        )
-        if resp.status_code != 200:
-            logger.warning(
-                "MS Teams list_recent_recordings returned %s: %s",
-                resp.status_code, resp.text[:200],
-            )
+        organiser = (self.config.get("organiser_user_id") or "").strip()
+        if not organiser:
+            logger.warning("MS Teams recordings skipped: organiser_user_id is not configured")
             return []
-        out = []
-        for r in (resp.json().get("value") or []):
-            out.append({
-                "recording_id": r.get("id"),
-                "subject": r.get("subject"),
-                "started_at": r.get("startDateTime"),
-                "ended_at": r.get("endDateTime"),
-                "download_url": r.get("contentUrl"),
-            })
+        start = iso(since or (datetime.now(timezone.utc) - timedelta(days=7)))
+        url = (f"/users/{organiser}/onlineMeetings/getAllRecordings("
+               f"meetingOrganizerUserId='{organiser}',startDateTime={start})")
+        out: List[Dict[str, Any]] = []
+        for _ in range(_MAX_PAGES):
+            resp = self._request("GET", url)
+            if resp.status_code != 200:
+                logger.warning("MS Teams getAllRecordings returned %s: %s",
+                               resp.status_code, resp.text[:200])
+                break
+            body = resp.json()
+            for r in body.get("value") or []:
+                out.append({
+                    "recording_id": r.get("id"),
+                    "subject": None,  # recordings carry the meeting id, not its subject
+                    "meeting_id": r.get("meetingId"),
+                    "started_at": r.get("createdDateTime"),
+                    "ended_at": r.get("endDateTime"),
+                    "download_url": r.get("recordingContentUrl"),
+                })
+            url = body.get("@odata.nextLink")
+            if not url:
+                break
         return out
+
+
+_MAX_PAGES = 20  # shortcut: caps a recording sweep at 20 Graph pages; raise if organisers record more
 
 
 def _now_ts() -> int:
@@ -222,13 +264,16 @@ META = ProviderMeta(
                       kind="text", required=True),
         ProviderField(key="client_secret", label="App registration client secret",
                       kind="password", required=True),
+        ProviderField(key="webhook_url", label="Channel webhook URL (recommended)",
+                      kind="password", required=False,
+                      help_text="Teams Workflows 'post to a channel when a webhook request is received' URL. Alerts post here as Adaptive Cards; Graph does not allow app-only channel posts."),
         ProviderField(key="team_id", label="Default Team id",
                       kind="text", required=False,
                       help_text="Used as the target team for outbound alerts.",
                       is_credential=False),
         ProviderField(key="organiser_user_id", label="Meeting organiser user id (optional)",
                       kind="text", required=False,
-                      help_text="UPN or object id of the user who organises scheduled meetings. Defaults to the OAuth principal.",
+                      help_text="Entra object id of the user who organises scheduled meetings and whose recordings are listed (needs an application access policy). Defaults to the OAuth principal for scheduling.",
                       is_credential=False),
     ],
     adapter_cls=MsTeamsAdapter,
