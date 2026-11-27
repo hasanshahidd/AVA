@@ -540,8 +540,16 @@ def login(
                 ),
             )
 
-        if not user or not verify_password(request.password, user.password_hash):
-            _dlog("RAISING 401 — user missing OR verify_password False")
+        password_ok = bool(user) and verify_password(request.password, user.password_hash)
+        if user is not None and not password_ok:
+            # Directory-imported users may use their AD password (opt-in per tenant).
+            # The local password is always tried first, so a broken LDAP config can
+            # never lock out a local account (incl. the tenant admin).
+            from ..services.ldap_login import directory_password_ok
+            password_ok = directory_password_ok(tdb, tenant.id, user, request.password)
+
+        if not password_ok:
+            _dlog("RAISING 401 — user missing OR password rejected")
             # Only meaningful when the user actually exists — we don't want
             # to lock out a guessed-at email. The counter is per-user.
             if user is not None:

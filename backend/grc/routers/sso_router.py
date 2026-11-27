@@ -43,7 +43,7 @@ from fastapi import (
 )
 from fastapi.responses import RedirectResponse
 from jose import JWTError, jwk, jwt
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_master_db, get_tenant_db
@@ -1251,12 +1251,18 @@ class LdapConfigUpdate(BaseModel):
     ldap_bind_dn: Optional[str] = None
     ldap_user_filter: Optional[str] = None
     is_enabled: Optional[bool] = None
+    ldap_login_enabled: Optional[bool] = None
     auto_provision_on_signin: Optional[bool] = None
     allowed_email_domains: Optional[List[str]] = None
 
 
 class LdapSecretBody(BaseModel):
     bind_password: str
+
+
+class LdapSigninTestBody(BaseModel):
+    username: str = Field(..., max_length=255)
+    password: str = Field("", max_length=1024)
 
 
 def _get_ldap_config(tenant_db: Session) -> Optional[IdentityProviderConfig]:
@@ -1274,6 +1280,7 @@ def _serialize_ldap(c: IdentityProviderConfig) -> Dict[str, Any]:
         "ldap_base_dn": c.ldap_base_dn,
         "ldap_bind_dn": c.ldap_bind_dn,
         "ldap_user_filter": c.ldap_user_filter or _DEFAULT_LDAP_USER_FILTER,
+        "ldap_login_enabled": bool(c.ldap_login_enabled),
         "auto_provision_on_signin": c.auto_provision_on_signin,
         "allowed_email_domains": c.allowed_email_domains or [],
         "last_tested_at": c.last_tested_at.isoformat() if c.last_tested_at else None,
@@ -1343,6 +1350,8 @@ def update_ldap_config(
         cfg.ldap_user_filter = body.ldap_user_filter.strip() or None
     if body.is_enabled is not None:
         cfg.is_enabled = body.is_enabled
+    if body.ldap_login_enabled is not None:
+        cfg.ldap_login_enabled = body.ldap_login_enabled
     if body.auto_provision_on_signin is not None:
         cfg.auto_provision_on_signin = body.auto_provision_on_signin
     if body.allowed_email_domains is not None:
@@ -1385,6 +1394,32 @@ def test_ldap_config(
         cfg.last_test_message = "Bind succeeded"
     tenant_db.commit()
     return {"ok": True, "sample_count": sample, "message": cfg.last_test_message}
+
+
+@router.post("/ldap/test-signin")
+def test_ldap_signin(
+    body: LdapSigninTestBody,
+    tenant_db: Session = Depends(get_tenant_db),
+    grc_auth_token: Optional[str] = Cookie(None),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
+    """Admin-only dry run of directory sign-in: resolves the user exactly like
+    /auth/login and binds as their DN. No session, no lockout bookkeeping; the
+    password is never stored (and is redacted from the request audit row)."""
+    from ..services.ldap_login import bind_as, is_directory_user
+    _require_admin(tenant_db, grc_auth_token, authorization)
+    cfg = _get_ldap_config(tenant_db)
+    if not cfg or not cfg.ldap_server:
+        return {"ok": False, "reason": "Save the LDAP server first"}
+    name = body.username.strip()
+    user = tenant_db.query(GRCUser).filter(
+        (GRCUser.username == name) | (GRCUser.email == name)).first() if name else None
+    if not user:
+        return {"ok": False, "reason": "No user with that username or email in this tenant (run Sync users first)"}
+    if not is_directory_user(user):
+        return {"ok": False, "reason": "This is a local account: it signs in with its local password"}
+    ok, reason = bind_as(cfg.ldap_server, user.external_id, body.password)
+    return {"ok": ok, "reason": reason, "login_enabled": bool(cfg.ldap_login_enabled)}
 
 
 @router.post("/ldap/sync")
@@ -1435,7 +1470,8 @@ def sync_ldap_users(
                 | (GRCUser.email == email)
             ).first()
             if existing:
-                if not existing.external_id:
+                # keep a directory user's DN current (OU moves) — sign-in binds as it
+                if not existing.external_id or existing.external_provider == PROVIDER_LDAP:
                     existing.external_provider = PROVIDER_LDAP
                     existing.external_id = dn
                 if display_name:

@@ -4049,6 +4049,8 @@ export const ssoApi = {
     apiClient.post<{ ok: boolean; sample_count: number; message: string }>('/sso/ldap/test', { bind_password }),
   syncLdap: (bind_password: string) =>
     apiClient.post<{ created: number; updated: number; skipped: number; total_imported: number }>('/sso/ldap/sync', { bind_password }),
+  testLdapSignin: (username: string, password: string) =>
+    apiClient.post<{ ok: boolean; reason: string; login_enabled?: boolean }>('/sso/ldap/test-signin', { username, password }),
 };
 
 export interface LdapConfig {
@@ -4058,6 +4060,7 @@ export interface LdapConfig {
   ldap_base_dn?: string | null;
   ldap_bind_dn?: string | null;
   ldap_user_filter?: string | null;
+  ldap_login_enabled?: boolean;
   allowed_email_domains?: string[];
   last_tested_at?: string | null;
   last_test_status?: string | null;

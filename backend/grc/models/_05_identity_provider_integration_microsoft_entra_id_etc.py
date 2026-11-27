@@ -42,6 +42,9 @@ class IdentityProviderConfig(Base):
     ldap_bind_dn = Column(String(500), nullable=True)
     # LDAP search filter for user objects; blank → a sensible default per bind.
     ldap_user_filter = Column(String(500), nullable=True)
+    # Opt-in: directory-imported users may sign in with their AD/LDAP password
+    # (checked by an LDAP bind at login, never stored). Local accounts unaffected.
+    ldap_login_enabled = Column(Boolean, default=False, nullable=True)  # rfp-c
 
     # Tier-2 IGA governance connector (SailPoint, Saviynt, …): the API base URL +
     # vendor. The client secret is NEVER stored — supplied per-sync. Lives on the
