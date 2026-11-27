@@ -5,6 +5,7 @@
 import type { EntityDef, EntityKey } from './types';
 import advisories from './advisories';
 import agents from './agents';
+import assetFindings from './assetFindings';
 import assets from './assets';
 import cisRules from './cisRules';
 import connectors from './connectors';
@@ -20,7 +21,7 @@ import users from './users';
 
 export const ENTITIES: Record<EntityKey, EntityDef> = {
   findings, assets, hosts, riskAssets, pentestRuns, pentestFindings, advisories, agents, connectors, reports,
-  packages, services, cisRules, users,
+  packages, services, cisRules, users, assetFindings,
 };
 
 export const getEntity = (key: string): EntityDef | undefined => (ENTITIES as Record<string, EntityDef>)[key];
