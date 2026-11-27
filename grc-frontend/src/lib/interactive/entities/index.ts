@@ -1,0 +1,29 @@
+/**
+ * The entity registry. Every entity is already registered here — implement yours by editing ITS OWN
+ * file in this folder; this file should not need to change (no merge fights between module agents).
+ */
+import type { EntityDef, EntityKey } from './types';
+import advisories from './advisories';
+import agents from './agents';
+import assets from './assets';
+import cisRules from './cisRules';
+import connectors from './connectors';
+import findings from './findings';
+import hosts from './hosts';
+import packages from './packages';
+import pentestFindings from './pentestFindings';
+import pentestRuns from './pentestRuns';
+import reports from './reports';
+import riskAssets from './riskAssets';
+import services from './services';
+import users from './users';
+
+export const ENTITIES: Record<EntityKey, EntityDef> = {
+  findings, assets, hosts, riskAssets, pentestRuns, pentestFindings, advisories, agents, connectors, reports,
+  packages, services, cisRules, users,
+};
+
+export const getEntity = (key: string): EntityDef | undefined => (ENTITIES as Record<string, EntityDef>)[key];
+
+export * from './types';
+export { chipsFor, multiKeysOf, registerUrl, titleFor, valueLabel, type Chip } from './describe';

@@ -1,0 +1,71 @@
+'use client';
+
+/**
+ * Drill state — the stack of drill targets shown in the Drill Drawer, kept in the URL (`?drill=`).
+ *
+ *   const drill = useDrill();
+ *   drill.open({ entity: 'findings', filters: { severity: 'critical' } })   // new stack (a tile click)
+ *   drill.push(target)       // one level deeper (a row / group inside the drawer)
+ *   drill.back()             // up one level        drill.goTo(i)   // breadcrumb jump
+ *   drill.close()            // drawer shut         drill.replaceTop(target)   // edit filters in place
+ *   drill.stack / drill.top
+ *
+ * Every open/push/back/close is a history entry, so browser Back/Forward walk the same path and a
+ * copied URL reopens the same drawer. The drawer's own search / sort / group-by ride along under `d.*`
+ * and are reset whenever the stack changes.
+ */
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { clean, encodeStack, parseStack, writeNs, type DrillTarget } from './filters';
+import { updateUrl, type HistoryMode } from './useUrlFilters';
+
+export const DRILL_PARAM = 'drill';
+export const DRAWER_NS = 'd';
+
+type DrillApi = {
+  stack: DrillTarget[]; top: DrillTarget | null;
+  open: (t: DrillTarget) => void; push: (t: DrillTarget) => void; back: () => void; close: () => void;
+  goTo: (index: number) => void; replaceTop: (t: DrillTarget) => void;
+  /** Absolute URL of the current page with this target open — "Copy link". */
+  linkFor: (t: DrillTarget) => string;
+};
+const Ctx = createContext<DrillApi | null>(null);
+
+function writeStack(stack: DrillTarget[], mode: HistoryMode, keepDrawerState = false) {
+  updateUrl((p) => {
+    if (stack.length) p.set(DRILL_PARAM, encodeStack(stack)); else p.delete(DRILL_PARAM);
+    if (!keepDrawerState) writeNs(p, DRAWER_NS, {});
+  }, mode);
+}
+
+export function DrillProvider({ children }: { children: ReactNode }) {
+  const sp = useSearchParams();
+  const raw = sp?.get(DRILL_PARAM) ?? '';
+  const stack = useMemo(() => parseStack(raw), [raw]);
+
+  const norm = (t: DrillTarget): DrillTarget => ({ entity: t.entity, filters: clean(t.filters), ...(t.title ? { title: t.title } : {}) });
+  const open = useCallback((t: DrillTarget) => writeStack([norm(t)], 'push'), []);
+  const push = useCallback((t: DrillTarget) => writeStack([...parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)), norm(t)], 'push'), []);
+  const goTo = useCallback((i: number) => writeStack(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, i + 1), 'push'), []);
+  const back = useCallback(() => writeStack(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, -1), 'push'), []);
+  const close = useCallback(() => writeStack([], 'push'), []);
+  const replaceTop = useCallback((t: DrillTarget) => {
+    const cur = parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM));
+    writeStack([...cur.slice(0, -1), norm(t)], 'replace', true);
+  }, []);
+  const linkFor = useCallback((t: DrillTarget) => {
+    const u = new URL(window.location.href);
+    u.searchParams.set(DRILL_PARAM, encodeStack([norm(t)]));
+    return u.toString();
+  }, []);
+
+  const api = useMemo<DrillApi>(() => ({ stack, top: stack[stack.length - 1] ?? null, open, push, back, close, goTo, replaceTop, linkFor }),
+    [stack, open, push, back, close, goTo, replaceTop, linkFor]);
+  return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
+}
+
+export function useDrill(): DrillApi {
+  const v = useContext(Ctx);
+  if (!v) throw new Error('useDrill must be used inside <InteractiveRoot> (mounted in the dashboard layout).');
+  return v;
+}

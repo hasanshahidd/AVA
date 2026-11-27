@@ -1,0 +1,77 @@
+/**
+ * API calls owned by the interactive kit (never add these to src/lib/api.ts).
+ * Findings: list + summary on the DASHBOARD basis (distinct=true) so totals equal the tile numbers.
+ */
+import apiClient from '@/lib/api';
+import { dec, type Filters } from './filters';
+import type { FetchOpts, GroupCount, Page } from './entities/types';
+
+/* ---------------- findings ---------------- */
+export type FindingRow = {
+  id: number; vuln_id?: string | null; title: string; severity?: string | null; status?: string | null;
+  cve_id?: string | null; cvss_score?: number | null; epss_score?: number | null; kev_flag?: boolean | null;
+  discovered_at?: string | null; due_date?: string | null; source?: string | null;
+  linked_assets?: string[]; internet_exposed?: boolean; affected_host?: string | null;
+  public_exploit_count?: number | null; exploitdb_count?: number | null; composite_priority?: number | null;
+  assignee_name?: string | null; assigned_departments?: string[];
+};
+export type FindingCounts = {
+  total: number; open: number; resolved: number;
+  by_severity: Record<string, number>; age_by_severity: Record<string, Record<string, number>>;
+  by_age?: Record<string, number>;
+  internet_exposed: number; kev: number; public_exploit: number; with_cve: number; high_epss: number; intel_checked: number;
+  by_source: { source: string; open: number }[];
+};
+
+/** Filters (+ search) -> query params of GET /vuln-management/vulnerabilities[/summary]. */
+export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] } = {}): Record<string, unknown> {
+  const p: Record<string, unknown> = { distinct: true };
+  for (const k of ['severity', 'assessment', 'source', 'asset'] as const) if (f[k]) p[k] = f[k];
+  const age = dec.range(f.age);
+  if (age?.min != null) p.age_min = age.min;
+  if (age?.max != null) p.age_max = age.max;
+  const epss = dec.range(f.epss);
+  if (epss?.min != null) p.epss_min = epss.min;
+  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing'] as const) {
+    const b = dec.bool(f[k]);
+    if (b != null) p[k] = b;
+  }
+  if (f.department && Number(f.department)) p.department_id = Number(f.department);
+  if (f.status) p.status_filter = f.status;
+  else if (f.state === 'closed') p.closed_only = true;
+  else if (f.state === 'all') p.include_closed = true;
+  const q = (o.q ?? f.q ?? '').trim();
+  const matchOn = o.matchOn ?? dec.list(f.match);
+  if (q) { p.search = q; if (matchOn.length) p.search_in = matchOn.join(','); }
+  return p;
+}
+
+export async function listFindings(f: Filters, o: FetchOpts): Promise<Page<FindingRow>> {
+  const r = await apiClient.get('/vuln-management/vulnerabilities', {
+    params: { ...findingsParams(f, o), skip: o.skip, limit: o.limit, ...(o.sort ? { sort: o.sort } : {}) },
+  });
+  const rows = (r.data ?? []) as FindingRow[];
+  const total = Number(r.headers?.['x-total-count']);
+  return { rows, total: Number.isFinite(total) ? total : rows.length };
+}
+
+export async function findingsSummary(f: Filters, groupBy?: string, o: { q?: string; matchOn?: string[] } = {}) {
+  const r = await apiClient.get('/vuln-management/vulnerabilities/summary', {
+    params: { ...findingsParams(f, o), ...(groupBy ? { group_by: groupBy } : {}) },
+  });
+  return r.data as { total: number; findings: FindingCounts; groups?: GroupCount[] };
+}
+
+/* ---------------- saved views ---------------- */
+export type SavedView = {
+  id: number; scope: string; name: string; payload: Record<string, unknown>; is_shared: boolean; is_mine: boolean;
+  created_at?: string | null; updated_at?: string | null;
+};
+export const savedViewsApi = {
+  list: async (scope: string) => (await apiClient.get('/ui/saved-views', { params: { scope } })).data as SavedView[],
+  create: async (body: { scope: string; name: string; payload: Record<string, unknown>; is_shared?: boolean }) =>
+    (await apiClient.post('/ui/saved-views', body)).data as SavedView,
+  update: async (id: number, body: Partial<Pick<SavedView, 'name' | 'payload' | 'is_shared'>>) =>
+    (await apiClient.put(`/ui/saved-views/${id}`, body)).data as SavedView,
+  remove: async (id: number) => (await apiClient.delete(`/ui/saved-views/${id}`)).data as { deleted: number },
+};
