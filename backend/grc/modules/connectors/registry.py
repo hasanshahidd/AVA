@@ -109,6 +109,10 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.bmc_remedy",
         "grc.modules.connectors.providers.halo_itsm",
         "grc.modules.connectors.providers.broadcom_service_desk",
+        "grc.modules.connectors.providers.jira_service_management",
+        "grc.modules.connectors.providers.freshservice",
+        "grc.modules.connectors.providers.zendesk",
+        "grc.modules.connectors.providers.manageengine_sdp",
         # CMDB — external configuration-item import → assets
         "grc.modules.connectors.providers.broadcom_cmdb",
         # SIEM — exploitation-signal pulls
