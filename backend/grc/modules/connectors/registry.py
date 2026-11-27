@@ -140,6 +140,11 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.msteams",
         "grc.modules.connectors.providers.office365",
         "grc.modules.connectors.providers.zoom",
+        "grc.modules.connectors.providers.slack",
+        "grc.modules.connectors.providers.webex",
+        "grc.modules.connectors.providers.mattermost",
+        "grc.modules.connectors.providers.rocketchat",
+        "grc.modules.connectors.providers.smtp_email",
         # Transcription — meeting transcripts
         "grc.modules.connectors.providers.fireflies",
         # EASM passive sources — pull-only; read by the asset_discovery collector.
