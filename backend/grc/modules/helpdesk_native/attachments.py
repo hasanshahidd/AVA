@@ -196,11 +196,10 @@ def _row_dict(a: HDAttachment) -> dict:
 
 
 # ─── endpoints ────────────────────────────────────────────────────────────────
-async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
-                        **owner) -> dict:
-    """Validate type + size BEFORE writing to a random, tenant-scoped path, then
-    persist the row. `owner` is ticket_id(+reply_id) or article_id. The client
-    filename never becomes a path component."""
+async def write_upload(tid: int, file: UploadFile) -> tuple:
+    """Validate type + size BEFORE writing to a random, tenant-scoped path.
+    Returns (storage_key, size_bytes, safe display filename). Shared with the
+    contract document repository (grc/modules/contracts/documents.py)."""
     _validate_file(file.filename, file.content_type)
 
     # Read with a hard ceiling so an oversized upload can't exhaust memory:
@@ -218,12 +217,20 @@ async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
     on_disk = os.path.join(_storage_dir(tid), storage_key)
     with open(on_disk, "wb") as fh:
         fh.write(contents)
+    return storage_key, len(contents), _safe_filename(file.filename)
 
+
+async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
+                        **owner) -> dict:
+    """Write the validated file, then persist the row. `owner` is
+    ticket_id(+reply_id) or article_id. The client filename never becomes a
+    path component."""
+    storage_key, size, filename = await write_upload(tid, file)
     row = HDAttachment(
         tenant_id=tid,
-        filename=_safe_filename(file.filename),
+        filename=filename,
         content_type=(file.content_type or None),
-        size_bytes=len(contents),
+        size_bytes=size,
         storage_key=storage_key,
         uploaded_by=user.email,
         **owner,
