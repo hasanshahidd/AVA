@@ -145,6 +145,13 @@ def _split_fields(meta: ProviderMeta, fields: Dict[str, Any]) -> tuple[Dict[str,
 
 # ─── Provider catalogue ─────────────────────────────────────────────
 
+def _connector_categories() -> List[str]:
+    """Every category a registered provider declares. Derived from the registry
+    so a new category (identity, edr, directory…) can't be saved yet silently
+    missing from the tenant's connector list, as identity/edr were."""
+    return sorted({p.category for p in PROVIDER_REGISTRY.values()})
+
+
 @router.get("/providers")
 def get_providers(
     category: Optional[str] = Query(default=None),
@@ -152,7 +159,7 @@ def get_providers(
 ):
     return {
         "encryption_enabled": has_master_key(),
-        "categories": ["ticketing", "siem", "pentest", "collab", "transcribe", "easm_source", "cmdb"],
+        "categories": _connector_categories(),
         # `internal` providers are AVA's own infrastructure (e.g. the Help Desk
         # engine), configured platform-side. They are deliberately NOT offered to
         # customers — the client must never be asked to wire up, or even see, an
@@ -178,9 +185,7 @@ def list_connectors(
         db.query(IntegrationConnection)
         .filter(
             IntegrationConnection.tenant_id == tenant_id,
-            IntegrationConnection.category.in_(
-                ["ticketing", "siem", "pentest", "collab", "transcribe", "easm_source", "cmdb"]
-            ),
+            IntegrationConnection.category.in_(_connector_categories()),
         )
         .order_by(IntegrationConnection.created_at.desc())
         .all()

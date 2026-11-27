@@ -224,7 +224,7 @@ META = ProviderMeta(
     description="Pull Entra ID (Azure AD) sign-in and risk telemetry from Microsoft Graph. "
                 "Risky and failed sign-ins surface as identity-risk evidence. Requires the "
                 "AuditLog.Read.All application permission and an Entra ID P1/P2 licence.",
-    auth_method="oauth2",
+    auth_method="client_credentials",
     fields=[
         ProviderField(key="tenant_id", label="Azure AD tenant id",
                       kind="text", required=True, is_credential=False,
