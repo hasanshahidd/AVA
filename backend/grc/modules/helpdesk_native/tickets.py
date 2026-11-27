@@ -567,6 +567,8 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
         return "WhatsApp"
     if raiser.startswith(("api:", "alert:", "integration:")):  # itsm_integrations intake
         return "Integration"
+    if raiser.startswith("maintenance:"):  # maintenance.py recurring schedules
+        return "Preventive maintenance"
     # a non-agent raiser is a requester self-serving (rows from before the portal flag)
     return "Portal" if raiser and raiser not in agents else "Agent"
 

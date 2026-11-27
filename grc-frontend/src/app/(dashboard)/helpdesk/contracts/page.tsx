@@ -4,11 +4,12 @@
 // internal OLAs (what the service desk owes). Every figure comes from /contracts;
 // expired / expiring are worked out on the server from the dates.
 import { useMemo, useState } from "react";
-import { FileSignature, Pencil, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileSignature, FileUp, Pencil, Search, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, NewBtn, hdCall, useConfirmDelete } from "../_admin";
 import { Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../_ui";
-import { ContractForm, KIND_LABEL, TYPE_LABEL, type Options } from "./_form";
+import { ContractForm, KIND_LABEL, RELATION_LABEL, TYPE_LABEL, type Options } from "./_form";
+import { ContractImport } from "./_import";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
@@ -40,6 +41,8 @@ export default function ContractsPage() {
   const [kind, setKind] = useState("");
   const [status, setStatus] = useState("");
   const [editing, setEditing] = useState<{ key: number; row?: any } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
 
   const reload = () => { list.reload(); sum.reload(); };
   const rows: any[] = Array.isArray(list.data) ? list.data : [];
@@ -57,6 +60,69 @@ export default function ContractsPage() {
       (!s || [c.reference, c.title, c.supplier_name, c.support_reference].some((v) => (v || "").toLowerCase().includes(s))));
   }, [rows, q, kind, status]);
 
+  // Tree: a contract whose parent is filtered out shows as a top-level row.
+  const byId = useMemo(() => new Map(rows.map((c) => [c.id, c])), [rows]);
+  const { roots, kids } = useMemo(() => {
+    const ids = new Set(shown.map((c) => c.id));
+    const kids = new Map<number, any[]>();
+    const roots: any[] = [];
+    for (const c of shown) {
+      if (c.parent_id && ids.has(c.parent_id)) kids.set(c.parent_id, [...(kids.get(c.parent_id) || []), c]);
+      else roots.push(c);
+    }
+    return { roots, kids };
+  }, [shown]);
+  const toggle = (id: number) => setCollapsed((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+
+  const renderRow = (c: any, depth: number, seen: Set<number>): JSX.Element[] => {
+    if (seen.has(c.id)) return [];   // corrupt data can't loop the render
+    seen.add(c.id);
+    const st = STATUS[c.effective_status] || STATUS.active;
+    const children = kids.get(c.id) || [];
+    const open = !collapsed.has(c.id);
+    const parent = c.parent_id ? byId.get(c.parent_id) : null;
+    const row = (
+      <tr key={c.id} className="hover:bg-slate-50">
+        <td className="px-4 py-2.5">
+          <div className="flex items-start gap-1" style={{ paddingLeft: depth * 22 }}>
+            {children.length ? (
+              <button onClick={() => toggle(c.id)} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${c.reference}`}
+                className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-slate-500 hover:bg-slate-100">
+                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+            ) : <span className="w-5 shrink-0" />}
+            <div className="min-w-0">
+              <div className="font-medium text-[var(--color-text)]">{c.title}</div>
+              <div className="text-[12px] text-slate-500">{c.reference} · {TYPE_LABEL[c.contract_type] || c.contract_type}
+                {children.length > 0 && ` · ${children.length} linked`}</div>
+              {parent && <div className="text-[12px] text-[#005B96]">{RELATION_LABEL[c.relation] || "Addendum to"} {parent.reference}</div>}
+            </div>
+          </div>
+        </td>
+        <td className="px-4 py-2.5 text-slate-700">{party(c) || "—"}
+          {c.kind !== "supplier" && c.sla_id && <div className="text-[12px] text-slate-500">SLA: {nameOf(o?.slas, c.sla_id) || c.sla_id}</div>}
+        </td>
+        <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${KIND_CHIP[c.kind] || ""}`}>{KIND_LABEL[c.kind] || c.kind}</span></td>
+        <td className="px-4 py-2.5 text-slate-600" title={(c.assets || []).map((a: any) => a.name).join(", ")}>
+          {(c.assets || []).length ? `${c.assets.length} asset${c.assets.length === 1 ? "" : "s"}` : "—"}
+        </td>
+        <td className="px-4 py-2.5 text-slate-600">
+          {fmtDay(c.next_end_date)}
+          {c.days_left !== null && c.days_left >= 0 && <div className="text-[12px] text-slate-500">{c.days_left} days{c.auto_renew ? " · auto-renews" : ""}</div>}
+        </td>
+        <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span></td>
+        <td className="px-4 py-2.5 text-right">
+          {canManage && <div className="flex justify-end gap-1">
+            <Btn variant="subtle" icon={<Pencil size={14} />} aria-label={`Edit ${c.reference}`} onClick={() => setEditing({ key: Date.now(), row: c })}>Edit</Btn>
+            <Btn variant="danger" icon={<Trash2 size={14} />} aria-label={`Delete ${c.reference}`} busy={del.pending === String(c.id)}
+              onClick={() => del.run(String(c.id), c.reference, () => hdCall("delete", `/contracts/${c.id}`), reload)}>Delete</Btn>
+          </div>}
+        </td>
+      </tr>
+    );
+    return [row, ...(open ? children.flatMap((k) => renderRow(k, depth + 1, seen)) : [])];
+  };
+
   return (
     <div className="space-y-5 p-6">
       <PageHeader icon={FileSignature} title="Contracts"
@@ -73,6 +139,7 @@ export default function ContractsPage() {
             {Object.entries(KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
           <RefreshBtn onClick={reload} loading={list.loading} />
+          {canManage && <Btn variant="ghost" icon={<FileUp size={14} />} onClick={() => setImporting(true)}>Import</Btn>}
           {canManage && <NewBtn label="New contract" onClick={() => setEditing({ key: Date.now() })} />}
         </>} />
 
@@ -96,43 +163,15 @@ export default function ContractsPage() {
           hint={rows.length ? "Change the search or filters." : canManage ? "Add your first supplier contract or customer SLA with “New contract”." : undefined} />
       ) : (
         <Table head={["Contract", "Party", "Kind", "Covers", "Ends", "Status", ""]}>
-          {shown.map((c) => {
-            const st = STATUS[c.effective_status] || STATUS.active;
-            return (
-              <tr key={c.id} className="hover:bg-slate-50">
-                <td className="px-4 py-2.5">
-                  <div className="font-medium text-[var(--color-text)]">{c.title}</div>
-                  <div className="text-[12px] text-slate-500">{c.reference} · {TYPE_LABEL[c.contract_type] || c.contract_type}</div>
-                </td>
-                <td className="px-4 py-2.5 text-slate-700">{party(c) || "—"}
-                  {c.kind !== "supplier" && c.sla_id && <div className="text-[12px] text-slate-500">SLA: {nameOf(o?.slas, c.sla_id) || c.sla_id}</div>}
-                </td>
-                <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${KIND_CHIP[c.kind] || ""}`}>{KIND_LABEL[c.kind] || c.kind}</span></td>
-                <td className="px-4 py-2.5 text-slate-600" title={(c.assets || []).map((a: any) => a.name).join(", ")}>
-                  {(c.assets || []).length ? `${c.assets.length} asset${c.assets.length === 1 ? "" : "s"}` : "—"}
-                </td>
-                <td className="px-4 py-2.5 text-slate-600">
-                  {fmtDay(c.next_end_date)}
-                  {c.days_left !== null && c.days_left >= 0 && <div className="text-[12px] text-slate-500">{c.days_left} days{c.auto_renew ? " · auto-renews" : ""}</div>}
-                </td>
-                <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span></td>
-                <td className="px-4 py-2.5 text-right">
-                  {canManage && <div className="flex justify-end gap-1">
-                    <Btn variant="subtle" icon={<Pencil size={14} />} aria-label={`Edit ${c.reference}`} onClick={() => setEditing({ key: Date.now(), row: c })}>Edit</Btn>
-                    <Btn variant="danger" icon={<Trash2 size={14} />} aria-label={`Delete ${c.reference}`} busy={del.pending === String(c.id)}
-                      onClick={() => del.run(String(c.id), c.reference, () => hdCall("delete", `/contracts/${c.id}`), reload)}>Delete</Btn>
-                  </div>}
-                </td>
-              </tr>
-            );
-          })}
+          {(() => { const seen = new Set<number>(); return roots.flatMap((c) => renderRow(c, 0, seen)); })()}
         </Table>
       )}
 
       {editing && (
-        <ContractForm key={editing.key} open contract={editing.row} options={o}
+        <ContractForm key={editing.key} open contract={editing.row} options={o} contracts={rows} canManage={canManage}
           onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
       )}
+      {importing && <ContractImport onClose={() => setImporting(false)} onDone={reload} />}
     </div>
   );
 }

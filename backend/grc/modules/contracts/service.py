@@ -18,14 +18,13 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from sqlalchemy.orm import Session
 
-from grc.models import ITAsset
-from grc.models._34_workflow_automation_engine_standalone_config_driven import WorkflowNotification
+from grc.models import GRCUser, ITAsset, Team, TeamMember
 from grc.models._60_helpdesk_native_models import (
     HDCustomer, HDDepartment, HDServiceLevelAgreement,
 )
 from grc.models._62_helpdesk_itsm_models import HDConfigurationItem
 
-from .models import Contract, ContractAsset
+from .models import Contract, ContractAsset, ContractDocument
 
 KINDS = ("customer", "internal", "supplier")
 CONTRACT_TYPES = ("support", "maintenance", "managed_service", "warranty", "license", "other")
@@ -37,6 +36,13 @@ _TEXT = ("reference", "title", "supplier_name", "supplier_contact", "supplier_em
          "supplier_phone", "support_reference", "supplier_terms", "currency", "notes")
 _DATES = ("start_date", "end_date")
 _INTS = ("customer_id", "department_id", "sla_id", "owner_user_id", "notice_days")
+RELATIONS = ("addendum", "renewal")
+OWNER_TYPES = ("user", "team", "department")
+OWNER_ROLES = ("accountable", "responsible")
+CONTACT_KEYS = ("name", "email", "phone", "role")
+DEFAULT_ALERT_DAYS = (90, 60, 30)
+_PARTY = {"supplier": "supplier_name", "customer": "customer_id", "internal": "department_id"}
+_MAX_DEPTH = 50   # a contract tree deeper than this is treated as corrupt
 
 
 def _now() -> datetime:
@@ -65,6 +71,38 @@ def _int(name, v) -> Optional[int]:
         raise ValueError(f"{name} must be a number.")
 
 
+def _contact(name: str, v) -> Optional[dict]:
+    """{name, email, phone, role} -> trimmed strings (<=255), or None when all blank."""
+    if v in (None, "", {}):
+        return None
+    if not isinstance(v, dict):
+        raise ValueError(f"{name} must be an object with name/email/phone/role.")
+    out = {k: str(v.get(k) or "").strip()[:255] for k in CONTACT_KEYS}
+    if out["email"] and "@" not in out["email"]:
+        raise ValueError(f"{name}: invalid email {out['email']!r}.")
+    return out if any(out.values()) else None
+
+
+def parse_alert_days(v) -> Optional[str]:
+    """'90, 60,30' -> '90,60,30' (unique, descending, 1..3650 days, max 6). Blank -> None."""
+    if v in (None, ""):
+        return None
+    parts = v if isinstance(v, (list, tuple)) else str(v).replace(";", ",").split(",")
+    try:
+        days = sorted({int(str(p).strip()) for p in parts if str(p).strip()}, reverse=True)
+    except ValueError:
+        raise ValueError("alert_days must be numbers of days, e.g. 90,60,30.")
+    if not days:
+        return None
+    if len(days) > 6 or days[0] > 3650 or days[-1] < 1:
+        raise ValueError("alert_days: up to 6 windows, each 1-3650 days.")
+    return ",".join(str(d) for d in days)
+
+
+def _windows(c: Contract) -> List[int]:
+    return [int(d) for d in c.alert_days.split(",")] if c.alert_days else list(DEFAULT_ALERT_DAYS)
+
+
 def _apply(row: Contract, data: Dict[str, Any]) -> None:
     for k in _TEXT:
         if k in data:
@@ -90,6 +128,66 @@ def _apply(row: Contract, data: Dict[str, Any]) -> None:
             row.value = float(v) if v not in (None, "") else None
         except (TypeError, ValueError):
             raise ValueError("value must be a number.")
+    if "parent_id" in data:
+        row.parent_id = _int("parent_id", data["parent_id"])
+    if "relation" in data:
+        row.relation = str(data["relation"] or "").strip().lower() or None
+    for k in ("primary_contact", "secondary_contact"):
+        if k in data:
+            setattr(row, k, _contact(k, data[k]))
+    if "alert_days" in data:
+        row.alert_days = parse_alert_days(data["alert_days"])
+    for role in OWNER_ROLES:
+        if f"{role}_type" not in data and f"{role}_id" not in data:
+            continue
+        typ = str(data.get(f"{role}_type", getattr(row, f"{role}_type")) or "").strip().lower() or None
+        oid = _int(f"{role}_id", data.get(f"{role}_id", getattr(row, f"{role}_id")))
+        setattr(row, f"{role}_type", typ)
+        setattr(row, f"{role}_id", oid if typ else None)
+        if role == "accountable":   # keep the legacy single-owner column in step
+            row.owner_user_id = oid if typ == "user" else None
+
+
+def _parent_of(db: Session, tid: int, pid: Optional[int]) -> Optional[Contract]:
+    return db.query(Contract).filter(Contract.id == pid, Contract.tenant_id == tid).first() if pid else None
+
+
+def _check_tree(db: Session, tid: int, row: Contract) -> Optional[Contract]:
+    """The row's parent (tenant-scoped), refusing a parent that is the row itself or one
+    of its own descendants. A child without a relation is an addendum."""
+    if not row.parent_id:
+        row.relation = None
+        return None
+    if row.id and row.parent_id == row.id:
+        raise ValueError("A contract cannot be its own parent.")
+    parent = _parent_of(db, tid, row.parent_id)
+    if not parent:
+        raise ValueError("Unknown parent contract.")
+    node, depth = parent, 0
+    while node is not None:
+        if row.id and node.id == row.id:
+            raise ValueError("That parent is a child of this contract (it would make a cycle).")
+        depth += 1
+        if depth > _MAX_DEPTH:
+            raise ValueError("Contract tree is too deep.")
+        node = _parent_of(db, tid, node.parent_id)
+    row.relation = row.relation or "addendum"
+    if row.relation not in RELATIONS:
+        raise ValueError(f"relation must be one of {', '.join(RELATIONS)}.")
+    return parent
+
+
+def _inherit(row: Contract, parent: Contract, data: Dict[str, Any], creating: bool) -> None:
+    """Blank party / dates on a child are taken from its parent (copied, so the child
+    stands alone if the parent is later removed)."""
+    if creating and "kind" not in data:
+        row.kind = parent.kind
+    fields = ["start_date", "end_date"]
+    if parent.kind == row.kind and row.kind in _PARTY:
+        fields.append(_PARTY[row.kind])
+    for k in fields:
+        if getattr(row, k) in (None, ""):
+            setattr(row, k, getattr(parent, k))
 
 
 def _owned(db: Session, model, tid: int, rid: Optional[int]) -> bool:
@@ -127,11 +225,43 @@ def _validate(db: Session, tid: int, row: Contract) -> None:
         raise ValueError("Unknown department.")
     if not _owned(db, HDServiceLevelAgreement, tid, row.sla_id):
         raise ValueError("Unknown SLA.")
+    for role in OWNER_ROLES:
+        typ, oid = getattr(row, f"{role}_type"), getattr(row, f"{role}_id")
+        if typ is None:
+            continue
+        if typ not in OWNER_TYPES:
+            raise ValueError(f"{role}_type must be one of {', '.join(OWNER_TYPES)}.")
+        if not oid or not _owner_exists(db, tid, typ, oid):
+            raise ValueError(f"Unknown {role} {typ}.")
     dup = (db.query(Contract.id)
            .filter(Contract.tenant_id == tid, Contract.reference == row.reference, Contract.id != (row.id or 0))
            .first())
     if dup:
         raise ValueError(f"Contract reference {row.reference!r} already exists.")
+
+
+def _owner_exists(db: Session, tid: int, typ: str, oid: int) -> bool:
+    if typ == "user":
+        return db.query(GRCUser.id).filter(GRCUser.id == oid).first() is not None
+    model = Team if typ == "team" else HDDepartment
+    return _owned(db, model, tid, oid)
+
+
+def owner_user_ids(db: Session, tid: int, typ: Optional[str], oid: Optional[int]) -> set:
+    """The people behind an owner: the user; a team's lead + members; a department's
+    default team's lead + members."""
+    if not typ or not oid:
+        return set()
+    if typ == "user":
+        return {oid}
+    if typ == "department":
+        d = db.query(HDDepartment.default_team_id).filter(HDDepartment.id == oid, HDDepartment.tenant_id == tid).first()
+        oid = d[0] if d else None
+    team = db.query(Team).filter(Team.id == oid, Team.tenant_id == tid).first() if oid else None
+    if not team:
+        return set()
+    ids = {u for (u,) in db.query(TeamMember.user_id).filter(TeamMember.team_id == team.id)}
+    return {i for i in ids | {team.lead_user_id} if i}
 
 
 def _set_assets(db: Session, tid: int, row: Contract, asset_ids: Iterable[Any]) -> None:
@@ -182,7 +312,10 @@ def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None)
                                       "department_id", "supplier_name", "supplier_contact", "supplier_email",
                                       "supplier_phone", "support_reference", "supplier_terms", "sla_id",
                                       "auto_renew", "notice_days", "value", "currency", "owner_user_id",
-                                      "status", "notes")}
+                                      "status", "notes", "parent_id", "relation", "primary_contact",
+                                      "secondary_contact", "responsible_type", "responsible_id")}
+    out["accountable_type"], out["accountable_id"] = _accountable(c)
+    out["alert_days"] = ",".join(str(d) for d in _windows(c))
     for k in ("start_date", "end_date", "created_at", "updated_at"):
         v = getattr(c, k)
         out[k] = v.isoformat() if v else None
@@ -192,6 +325,13 @@ def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None)
     if assets is not None:
         out["assets"] = assets
     return out
+
+
+def _accountable(c: Contract) -> tuple:
+    """(type, id). A legacy row with only owner_user_id reads as an accountable user."""
+    if c.accountable_type:
+        return c.accountable_type, c.accountable_id
+    return ("user", c.owner_user_id) if c.owner_user_id else (None, None)
 
 
 def _assets_of(db: Session, ids: List[int]) -> Dict[int, list]:
@@ -216,14 +356,23 @@ def _get(db: Session, tid: int, cid: int) -> Contract:
     return c
 
 
-def create_contract(db: Session, tid: int, data: Dict[str, Any], user: Optional[str] = None) -> Contract:
+def build_contract(db: Session, tid: int, data: Dict[str, Any], user: Optional[str] = None) -> Contract:
+    """Validate + add + flush, no commit (the bulk import runs many in one transaction)."""
     row = Contract(tenant_id=tid, kind="supplier", contract_type="support", status="active",
                    notice_days=30, currency="USD", auto_renew=False, created_by=user)
     _apply(row, data)
+    parent = _check_tree(db, tid, row)
+    if parent:
+        _inherit(row, parent, data, creating=True)
     _validate(db, tid, row)
     db.add(row)
     db.flush()
     _set_assets(db, tid, row, data.get("asset_ids"))
+    return row
+
+
+def create_contract(db: Session, tid: int, data: Dict[str, Any], user: Optional[str] = None) -> Contract:
+    row = build_contract(db, tid, data, user)
     db.commit()
     return row
 
@@ -231,6 +380,9 @@ def create_contract(db: Session, tid: int, data: Dict[str, Any], user: Optional[
 def update_contract(db: Session, tid: int, cid: int, data: Dict[str, Any]) -> Contract:
     row = _get(db, tid, cid)
     _apply(row, data)
+    parent = _check_tree(db, tid, row)
+    if parent:
+        _inherit(row, parent, data, creating=False)
     _validate(db, tid, row)
     if "asset_ids" in data:
         _set_assets(db, tid, row, data.get("asset_ids"))
@@ -243,8 +395,16 @@ def update_contract(db: Session, tid: int, cid: int, data: Dict[str, Any]) -> Co
 def delete_contract(db: Session, tid: int, cid: int) -> None:
     row = _get(db, tid, cid)
     db.query(ContractAsset).filter(ContractAsset.contract_id == row.id).delete(synchronize_session=False)
+    # children stand alone (they already carry copies of anything they inherited)
+    db.query(Contract).filter(Contract.tenant_id == tid, Contract.parent_id == row.id).update(
+        {Contract.parent_id: None, Contract.relation: None}, synchronize_session=False)
+    keys = [k for (k,) in db.query(ContractDocument.storage_key).filter(
+        ContractDocument.tenant_id == tid, ContractDocument.contract_id == row.id)]
+    db.query(ContractDocument).filter(ContractDocument.contract_id == row.id).delete(synchronize_session=False)
     db.delete(row)
     db.commit()
+    from .documents import remove_files   # after commit: a failed delete keeps its files
+    remove_files(tid, keys)
 
 
 def get_contract(db: Session, tid: int, cid: int) -> dict:
@@ -331,39 +491,44 @@ def contracts_for_asset(db: Session, tid: int, asset_id: int) -> List[dict]:
 
 # ── renewal alerts ──────────────────────────────────────────────────────────
 
-def _notify(db: Session, tid: int, user_id: int, cid: int, *, subject: str, message: str) -> None:
-    """Bell + email through the Help Desk notifier when it exists (P1), else a bell row."""
-    try:
-        from grc.modules.helpdesk_native.notify import notify_users
-    except ImportError:
-        notify_users = None
-    if notify_users is not None:
-        notify_users(db, tid, subject=subject, message=message, user_ids=[user_id], kind="warning",
-                     link_path="/helpdesk/contracts")
-        return
-    db.add(WorkflowNotification(tenant_id=tid, user_id=user_id, notification_type="warning",
-                                subject=subject, message=message))
+def alert_recipients(db: Session, c: Contract) -> set:
+    typ, oid = _accountable(c)
+    return (owner_user_ids(db, c.tenant_id, typ, oid)
+            | owner_user_ids(db, c.tenant_id, c.responsible_type, c.responsible_id))
 
 
 def send_renewal_alerts(db: Session, tid: Optional[int] = None) -> int:
-    """One in-app alert to the owner per contract term once it enters its notice window.
+    """Bell + email to the accountable and responsible owners as a live contract's term
+    end crosses each alert window (default 90/60/30 days). Each window fires once per
+    term: the "<end>:<days>" key is kept in alerts_sent. A contract that first crosses
+    several windows at once gets one alert (the nearest) and all of them are marked.
     The daily task passes no tid: each tenant has its own DB, so every row is that tenant's."""
+    from grc.modules.helpdesk_native.notify import notify_users
+
     now = _now()
     sent = 0
-    q = db.query(Contract).filter(Contract.owner_user_id.isnot(None))
+    q = db.query(Contract)
     if tid is not None:
         q = q.filter(Contract.tenant_id == tid)
     for c in q:
-        if effective_status(c, now) != "expiring_soon":
+        if effective_status(c, now) not in LIVE:
             continue
         end = _next_end(c, now)
-        window_start = end - timedelta(days=c.notice_days or 0)
-        if c.last_alert_at and c.last_alert_at >= window_start:
+        if end is None:
             continue
+        crossed = [d for d in _windows(c) if end - now <= timedelta(days=d)]
+        done = set(c.alerts_sent or [])
+        keys = {f"{end:%Y-%m-%d}:{d}" for d in crossed}
+        if not keys - done:
+            continue
+        users = alert_recipients(db, c)
+        if not users:
+            continue    # nobody to tell yet; alerts once an owner is set
         verb = "auto-renews" if c.auto_renew else "expires"
-        _notify(db, c.tenant_id, c.owner_user_id, c.id,
-                subject=f"Contract {c.reference} {verb} on {end:%d %b %Y}",
-                message=f"'{c.title}' ({c.supplier_name or c.kind}) {verb} in {(end - now).days} days.")
+        notify_users(db, c.tenant_id, user_ids=users, kind="warning", link_path="/helpdesk/contracts",
+                     subject=f"Contract {c.reference} {verb} on {end:%d %b %Y} ({min(crossed)}-day notice)",
+                     message=f"'{c.title}' ({c.supplier_name or c.kind}) {verb} in {(end - now).days} days.")
+        c.alerts_sent = sorted(done | keys)
         c.last_alert_at = now
         sent += 1
     db.commit()

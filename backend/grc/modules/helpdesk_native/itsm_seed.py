@@ -174,6 +174,19 @@ _EMAIL_ACCOUNT_ALTER_COLUMNS = [
     ("graph_client_id", "VARCHAR(64)"),  # wave-d
     ("graph_client_secret", "TEXT"),  # wave-d
 ]
+# Contracts (grc/modules/contracts/models.py): parent/child, contacts, owners, alert windows.
+_CONTRACT_ALTER_COLUMNS = [
+    ("parent_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # rfp-b
+    ("relation", "VARCHAR(20)"),  # rfp-b
+    ("primary_contact", "JSON"),  # rfp-b
+    ("secondary_contact", "JSON"),  # rfp-b
+    ("accountable_type", "VARCHAR(20)"),  # rfp-b
+    ("accountable_id", "INTEGER"),  # rfp-b
+    ("responsible_type", "VARCHAR(20)"),  # rfp-b
+    ("responsible_id", "INTEGER"),  # rfp-b
+    ("alert_days", "VARCHAR(40)"),  # rfp-b
+    ("alerts_sent", "JSON"),  # rfp-b
+]
 
 # Every table declared in models/_62_helpdesk_itsm_models.py. create_all (with
 # checkfirst) sorts them by FK dependency, so list order is irrelevant.
@@ -654,7 +667,8 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_settings", _SETTINGS_ALTER_COLUMNS)  # wave-a
              + _alter_add_columns(db, "grc_hd_approval", _APPROVAL_ALTER_COLUMNS)  # wave-b
              + _alter_add_columns(db, "grc_hd_approval_vote", _APPROVAL_VOTE_ALTER_COLUMNS)  # wave-b
-             + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS))  # wave-d
+             + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS)  # wave-d
+             + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
     return added

@@ -6,6 +6,7 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, Note, Select, Textarea, Toggle, hdCall } from "../_admin";
+import { ContractDocuments } from "./_docs";
 
 export type Opt = { id: number; name: string };
 export type Options = {
@@ -13,12 +14,19 @@ export type Options = {
   customers: Opt[]; departments: Opt[];
   slas: (Opt & { enabled: boolean })[];
   owners: (Opt & { email?: string })[];
+  teams: Opt[];
+  relations: string[];
   assets: (Opt & { ip?: string | null })[];
 };
 
 export const KIND_LABEL: Record<string, string> = {
   supplier: "Supplier (vendor)", customer: "Customer SLA", internal: "Internal OLA",
 };
+export const RELATION_LABEL: Record<string, string> = { addendum: "Addendum to", renewal: "Renewal of" };
+const OWNER_TYPES: Record<string, string> = { user: "User", team: "Team", department: "Department" };
+const CONTACT = { name: "", email: "", phone: "", role: "" };
+type Contact = typeof CONTACT;
+
 export const TYPE_LABEL: Record<string, string> = {
   support: "Support", maintenance: "Maintenance", managed_service: "Managed service",
   warranty: "Warranty", license: "Licence", other: "Other",
@@ -30,7 +38,10 @@ const EMPTY = {
   supplier_name: "", supplier_contact: "", supplier_email: "", supplier_phone: "",
   support_reference: "", supplier_terms: "",
   start_date: "", end_date: "", auto_renew: false, notice_days: "30",
-  value: "", currency: "USD", owner_user_id: "", notes: "", asset_ids: [] as number[],
+  value: "", currency: "USD", notes: "", asset_ids: [] as number[],
+  parent_id: "", relation: "addendum", alert_days: "90,60,30",
+  accountable_type: "", accountable_id: "", responsible_type: "", responsible_id: "",
+  primary_contact: CONTACT as Contact, secondary_contact: CONTACT as Contact,
 };
 type Form = typeof EMPTY;
 
@@ -42,13 +53,17 @@ function fromRow(c: any): Form {
     ...EMPTY,
     ...Object.fromEntries(Object.keys(EMPTY).map((k) => [k, s(c[k])])),
     auto_renew: !!c.auto_renew,
+    relation: c.relation || "addendum",
+    primary_contact: { ...CONTACT, ...(c.primary_contact || {}) },
+    secondary_contact: { ...CONTACT, ...(c.secondary_contact || {}) },
     start_date: day(c.start_date), end_date: day(c.end_date),
     asset_ids: (c.assets || []).map((a: any) => a.id),
   } as Form;
 }
 
-export function ContractForm({ open, contract, options, onClose, onSaved }: {
-  open: boolean; contract?: any; options: Options | null; onClose: () => void; onSaved: () => void;
+export function ContractForm({ open, contract, options, contracts, canManage, onClose, onSaved }: {
+  open: boolean; contract?: any; options: Options | null; contracts: any[]; canManage: boolean;
+  onClose: () => void; onSaved: () => void;
 }) {
   const [f, setF] = useState<Form>(() => (contract ? fromRow(contract) : EMPTY));
   const [err, setErr] = useState<string | null>(null);
@@ -78,6 +93,8 @@ export function ContractForm({ open, contract, options, onClose, onSaved }: {
     if (f.kind !== "customer") body.customer_id = null;
     if (f.kind !== "internal") body.department_id = null;
     for (const k of Object.keys(body)) if (body[k] === "") body[k] = null;
+    for (const r of ["accountable", "responsible"]) if (!body[`${r}_type`]) body[`${r}_id`] = null;
+    if (!body.parent_id) body.relation = null;
     const r = contract ? await hdCall("put", `/contracts/${contract.id}`, body) : await hdCall("post", "/contracts", body);
     setBusy(false);
     if (r.ok) onSaved(); else setErr(r.error || "Save failed.");
@@ -89,7 +106,7 @@ export function ContractForm({ open, contract, options, onClose, onSaved }: {
       subtitle="Supplier contracts record what a vendor owes you. Customer and internal contracts set the SLA for the tickets they cover."
       footer={<>
         <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" busy={busy} onClick={save}>{contract ? "Save changes" : "Create contract"}</Btn>
+        <Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} onClick={save}>{contract ? "Save changes" : "Create contract"}</Btn>
       </>}>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Contract number" required><Input value={f.reference} onChange={(e) => set("reference", e.target.value)} placeholder="e.g. CISCO-SNT-2026-014" /></Field>
@@ -105,8 +122,25 @@ export function ContractForm({ open, contract, options, onClose, onSaved }: {
           </Select>
         </Field>
 
+        <Field label="Parent contract" hint="Make this an addendum or renewal of a master contract. Blank party and dates are taken from the parent.">
+          <Select value={f.parent_id} onChange={(e) => {
+            const p = contracts.find((c) => String(c.id) === e.target.value);
+            setF((x) => ({ ...x, parent_id: e.target.value, ...(p && !contract ? { kind: p.kind } : {}) }));
+          }}>
+            <option value="">None (a master contract)</option>
+            {contracts.filter((c) => c.id !== contract?.id).map((c) => <option key={c.id} value={c.id}>{c.reference} · {c.title}</option>)}
+          </Select>
+        </Field>
+        {f.parent_id ? (
+          <Field label="Relation to parent">
+            <Select value={f.relation} onChange={(e) => set("relation", e.target.value)}>
+              {(options?.relations || ["addendum", "renewal"]).map((r) => <option key={r} value={r}>{r === "renewal" ? "Renewal" : "Addendum"}</option>)}
+            </Select>
+          </Field>
+        ) : <div className="hidden sm:block" />}
+
         {isSupplier ? (<>
-          <Field label="Supplier" required><Input value={f.supplier_name} onChange={(e) => set("supplier_name", e.target.value)} placeholder="e.g. Cisco Systems" /></Field>
+          <Field label="Supplier" required={!f.parent_id}><Input value={f.supplier_name} onChange={(e) => set("supplier_name", e.target.value)} placeholder="e.g. Cisco Systems" /></Field>
           <Field label="Supplier support ID" hint="Your customer / support number with the vendor."><Input value={f.support_reference} onChange={(e) => set("support_reference", e.target.value)} /></Field>
           <Field label="Support contact"><Input value={f.supplier_contact} onChange={(e) => set("supplier_contact", e.target.value)} /></Field>
           <Field label="Support phone"><Input value={f.supplier_phone} onChange={(e) => set("supplier_phone", e.target.value)} /></Field>
@@ -139,11 +173,8 @@ export function ContractForm({ open, contract, options, onClose, onSaved }: {
         <Field label="Start date"><Input type="date" value={f.start_date} onChange={(e) => set("start_date", e.target.value)} /></Field>
         <Field label="End date" hint="Blank = open-ended."><Input type="date" value={f.end_date} onChange={(e) => set("end_date", e.target.value)} /></Field>
         <Field label="Renewal alert (days before end)"><Input type="number" min={0} value={f.notice_days} onChange={(e) => set("notice_days", e.target.value)} /></Field>
-        <Field label="Alert goes to">
-          <Select value={f.owner_user_id} onChange={(e) => set("owner_user_id", e.target.value)}>
-            <option value="">Nobody</option>
-            {(options?.owners || []).map((u) => <option key={u.id} value={u.id}>{u.name}{u.email ? ` (${u.email})` : ""}</option>)}
-          </Select>
+        <Field label="Expiry email alerts (days before end)" hint="Each window emails the accountable and responsible owners once, e.g. 90,60,30.">
+          <Input value={f.alert_days} maxLength={40} onChange={(e) => set("alert_days", e.target.value)} placeholder="90,60,30" />
         </Field>
         <Field label="Value"><Input type="number" min={0} step="0.01" value={f.value} onChange={(e) => set("value", e.target.value)} /></Field>
         <Field label="Currency"><Input value={f.currency} maxLength={8} onChange={(e) => set("currency", e.target.value.toUpperCase())} /></Field>
@@ -175,9 +206,59 @@ export function ContractForm({ open, contract, options, onClose, onSaved }: {
           </div>
         </Field>
       </div>
+      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        <OwnerPick label="Accountable owner" hint="Answers for the contract; gets the expiry emails." role="accountable" f={f} setF={setF} options={options} />
+        <OwnerPick label="Responsible owner" hint="Manages it day to day; also gets the expiry emails." role="responsible" f={f} setF={setF} options={options} />
+        <ContactFields label="Primary contact" value={f.primary_contact} onChange={(v) => set("primary_contact", v)} />
+        <ContactFields label="Secondary contact" value={f.secondary_contact} onChange={(v) => set("secondary_contact", v)} />
+      </div>
+      {contract && (
+        <div className="mt-5"><Field label="Documents" hint="The signed contract and its addenda, kept per version.">
+          <ContractDocuments contractId={contract.id} canManage={canManage} />
+        </Field></div>
+      )}
       <div className="mt-4"><Field label="Notes"><Textarea rows={3} value={f.notes} onChange={(e) => set("notes", e.target.value)} /></Field></div>
       {!isSupplier && !f.sla_id && <div className="mt-3"><Note>Without an SLA this contract is listed on covered tickets but does not change their deadlines.</Note></div>}
       <div className="mt-3"><FormError msg={err} /></div>
     </Modal>
+  );
+}
+
+function OwnerPick({ label, hint, role, f, setF, options }: {
+  label: string; hint: string; role: "accountable" | "responsible"; f: Form;
+  setF: React.Dispatch<React.SetStateAction<Form>>; options: Options | null;
+}) {
+  const tk = `${role}_type` as const, ik = `${role}_id` as const;
+  const type = f[tk];
+  const list: Opt[] = type === "user" ? options?.owners || [] : type === "team" ? options?.teams || []
+    : type === "department" ? options?.departments || [] : [];
+  return (
+    <Field label={label} hint={hint}>
+      <div className="flex gap-2">
+        <div className="w-36 shrink-0"><Select aria-label={`${label} type`} value={type}
+          onChange={(e) => setF((p) => ({ ...p, [tk]: e.target.value, [ik]: "" }))}>
+          <option value="">Nobody</option>
+          {Object.entries(OWNER_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </Select></div>
+        {type && <Select aria-label={label} value={f[ik]} onChange={(e) => setF((p) => ({ ...p, [ik]: e.target.value }))}>
+          <option value="">Choose…</option>
+          {list.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </Select>}
+      </div>
+    </Field>
+  );
+}
+
+function ContactFields({ label, value, onChange }: { label: string; value: Contact; onChange: (v: Contact) => void }) {
+  const put = (k: keyof Contact, v: string) => onChange({ ...value, [k]: v });
+  return (
+    <Field label={label}>
+      <div className="grid grid-cols-2 gap-2">
+        <Input aria-label={`${label} name`} placeholder="Name" maxLength={255} value={value.name} onChange={(e) => put("name", e.target.value)} />
+        <Input aria-label={`${label} role`} placeholder="Role" maxLength={255} value={value.role} onChange={(e) => put("role", e.target.value)} />
+        <Input aria-label={`${label} email`} type="email" placeholder="Email" maxLength={255} value={value.email} onChange={(e) => put("email", e.target.value)} />
+        <Input aria-label={`${label} phone`} placeholder="Phone" maxLength={255} value={value.phone} onChange={(e) => put("phone", e.target.value)} />
+      </div>
+    </Field>
   );
 }
