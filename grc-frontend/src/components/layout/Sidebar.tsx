@@ -171,6 +171,7 @@ const navigation: NavEntry[] = [
           { name: 'Service Catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'CMDB',              href: '/helpdesk/admin/cmdb',        icon: Server,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Governance',        href: '/helpdesk/admin/governance',  icon: Shield,   requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Workflows',         href: '/helpdesk/admin/workflows',   icon: Workflow, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Escalations',       href: '/helpdesk/admin/escalations', icon: AlertTriangle, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Approval chains',   href: '/helpdesk/admin/approvals',   icon: ShieldCheck, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Locations',         href: '/helpdesk/admin/locations',   icon: MapPin, requiredPermissions: ['helpdesk:settings:manage'] },
