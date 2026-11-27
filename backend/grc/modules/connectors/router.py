@@ -22,6 +22,7 @@ import logging
 import secrets
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
@@ -40,6 +41,10 @@ from .registry import PROVIDER_REGISTRY, ProviderMeta, build_adapter, list_provi
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/connectors", tags=["External Connectors"])
+
+# Every category this router serves (vuln scanners stay on /integrations).
+_CATEGORIES = ["ticketing", "siem", "edr", "identity", "pentest", "collab",
+               "transcribe", "easm_source", "cmdb"]
 
 
 # ─── Request / response schemas ─────────────────────────────────────
@@ -143,6 +148,19 @@ def _split_fields(meta: ProviderMeta, fields: Dict[str, Any]) -> tuple[Dict[str,
     return creds, cfg, console_url
 
 
+def _check_urls(meta: ProviderMeta, fields: Dict[str, Any], console_url: Optional[str]) -> None:
+    """Reject non-http(s) URLs (file:, gopher:, javascript: …) before they are stored
+    or fetched by an adapter."""
+    url_keys = {f.key for f in meta.fields if f.kind == "url"} | {"console_url"}
+    values = [v for k, v in (fields or {}).items() if k in url_keys and v]
+    if console_url:
+        values.append(console_url)
+    for value in values:
+        scheme = urlparse(str(value).strip()).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise HTTPException(status_code=400, detail=f"URL must start with http:// or https:// (got {str(value)[:80]!r})")
+
+
 # ─── Provider catalogue ─────────────────────────────────────────────
 
 def _connector_categories() -> List[str]:
@@ -212,6 +230,7 @@ def create_connector(
 
     creds, cfg, console_url = _split_fields(meta, body.fields)
     console_url = body.console_url or console_url
+    _check_urls(meta, body.fields, console_url)
 
     # Validate required fields
     missing = [
@@ -270,6 +289,8 @@ def update_connector(
 
     if body.connection_name is not None:
         conn.connection_name = body.connection_name
+    if meta:
+        _check_urls(meta, body.fields or {}, body.console_url)
     if body.console_url is not None:
         conn.console_url = body.console_url
     if body.sync_schedule is not None:

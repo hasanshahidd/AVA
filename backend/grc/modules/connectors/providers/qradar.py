@@ -1,16 +1,15 @@
 """IBM QRadar adapter — SIEM inbound.
 
-Pulls offenses + recent events via the QRadar REST API
-(`/api/siem/offenses`, `/api/ariel/searches`). Beta — verify the AQL
-query and offense schema against your QRadar build before promoting
-to scheduled sync.
+Pulls open offenses via the QRadar REST API (`GET /api/siem/offenses`),
+newest-updated first. Paging uses QRadar's `Range: items=a-b` HEADER (a
+query-string Range is ignored, which silently returned only the default page).
+CVE ids are harvested from the offense description when present.
 
 Auth: SEC token issued via the QRadar admin UI, sent as `SEC: <token>`.
 """
 from __future__ import annotations
 
 import logging
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -18,6 +17,7 @@ import requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._common import epoch, find_cves
 
 logger = logging.getLogger(__name__)
 
@@ -63,14 +63,13 @@ class QRadarAdapter(SiemAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
-        params: Dict[str, Any] = {"Range": f"items=0-{limit - 1}"}
         flt = ["status=OPEN"]
         if since:
-            flt.append(f"last_updated_time>={int(since.timestamp()*1000)}")
-        params["filter"] = " AND ".join(flt)
+            flt.append(f"last_updated_time>={int(epoch(since) * 1000)}")
+        params: Dict[str, Any] = {"filter": " AND ".join(flt), "sort": "-last_updated_time"}
         resp = requests.get(
             f"{self.console_url}/api/siem/offenses",
-            headers=self._headers(),
+            headers={**self._headers(), "Range": f"items=0-{max(1, limit) - 1}"},
             params=params,
             verify=self.verify_ssl,
             timeout=60,
@@ -87,7 +86,7 @@ class QRadarAdapter(SiemAdapter):
                 timestamp=_ms_to_dt(it.get("last_updated_time")),
                 severity=sev,
                 rule_name=it.get("description") or "qradar_offense",
-                cve_ids=[],  # QRadar doesn't surface CVE on offense; pull via rule custom prop if configured
+                cve_ids=find_cves(it.get("description"), it.get("categories")),
                 affected_host=it.get("offense_source"),
                 affected_ip=None,
                 message=it.get("offense_type"),

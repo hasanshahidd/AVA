@@ -14,11 +14,12 @@ base_url is region-specific:
     EU-1     https://api.eu-1.crowdstrike.com
     US-GOV-1 https://api.laggar.gcw.crowdstrike.com
 
-Detections are a two-step pull: GET /detects/queries/detects/v1 returns a
-page of detection ids, then POST /detects/entities/summaries/GET/v1
-returns the full detection objects.
+Alerts are a two-step pull: GET /alerts/queries/alerts/v2 returns a page of
+alert composite ids, then POST /alerts/entities/alerts/v2 returns the full
+alert objects. (The legacy /detects/* endpoints were decommissioned by
+CrowdStrike in favour of the unified Alerts API, so this adapter uses v2.)
 
-The API client (in the Falcon console) must have the **Detections READ**
+The API client (in the Falcon console) must have the **Alerts READ**
 scope, otherwise the queries endpoint returns 403.
 """
 from __future__ import annotations
@@ -32,6 +33,7 @@ import requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._common import find_cves
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +131,7 @@ class CrowdStrikeAdapter(SiemAdapter):
             return ConnectionTestResult(success=False, message=str(exc))
 
         try:
-            resp = self._get("/detects/queries/detects/v1", params={"limit": 1})
+            resp = self._get("/alerts/queries/alerts/v2", params={"limit": 1})
             if resp.status_code == 200:
                 return ConnectionTestResult(
                     success=True,
@@ -139,12 +141,12 @@ class CrowdStrikeAdapter(SiemAdapter):
                 return ConnectionTestResult(
                     success=False,
                     message=("Authenticated, but the API client is missing the "
-                             "Detections READ scope (403). Add it in the Falcon "
+                             "Alerts READ scope (403). Add it in the Falcon "
                              "console under API Clients & Keys."),
                 )
             return ConnectionTestResult(
                 success=False,
-                message=f"CrowdStrike /detects/queries/detects returned "
+                message=f"CrowdStrike /alerts/queries/alerts returned "
                         f"{resp.status_code}: {resp.text[:200]}",
             )
         except Exception as exc:
@@ -159,25 +161,25 @@ class CrowdStrikeAdapter(SiemAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
-        params: Dict[str, Any] = {"limit": max(1, min(limit, 500)), "sort": "last_behavior|desc"}
+        params: Dict[str, Any] = {"limit": max(1, min(limit, 1000)), "sort": "created_timestamp|desc"}
         if since:
-            # FQL: last_behavior is an ISO-8601 timestamp.
-            ts = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            params["filter"] = f"last_behavior:>'{ts}'"
+            # FQL: created_timestamp is ISO-8601; last_sync_at is naive UTC.
+            aware = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+            params["filter"] = f"created_timestamp:>'{aware.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}'"
 
-        q = self._get("/detects/queries/detects/v1", params=params)
+        q = self._get("/alerts/queries/alerts/v2", params=params)
         if q.status_code != 200:
             raise RuntimeError(
-                f"CrowdStrike detect query failed ({q.status_code}): {q.text[:300]}"
+                f"CrowdStrike alerts query failed ({q.status_code}): {q.text[:300]}"
             )
         ids = (q.json().get("resources") or [])[:limit]
         if not ids:
             return []
 
-        summaries = self._post("/detects/entities/summaries/GET/v1", {"ids": ids})
+        summaries = self._post("/alerts/entities/alerts/v2", {"composite_ids": ids})
         if summaries.status_code != 200:
             raise RuntimeError(
-                f"CrowdStrike detect summaries failed "
+                f"CrowdStrike alert entities failed "
                 f"({summaries.status_code}): {summaries.text[:300]}"
             )
 
@@ -199,11 +201,11 @@ def _parse_ts(value: Any) -> datetime:
 
 
 def _severity(det: Dict[str, Any]) -> str:
-    # Newer schema: string PatternSeverity; older: numeric max_severity (0-100).
-    word = det.get("severity") or det.get("max_severity_displayname")
+    # Alerts v2: severity_name ("High") + numeric severity (1-100).
+    word = det.get("severity_name") or det.get("severity")
     if isinstance(word, str) and word.lower() in _SEV_WORDS:
         return _SEV_WORDS[word.lower()]
-    num = det.get("max_severity")
+    num = det.get("severity") if isinstance(det.get("severity"), (int, float)) else det.get("max_severity")
     try:
         n = int(num)
     except (TypeError, ValueError):
@@ -216,23 +218,21 @@ def _severity(det: Dict[str, Any]) -> str:
 
 
 def _detection_to_event(det: Dict[str, Any]) -> Optional[SecurityEvent]:
-    behaviors = det.get("behaviors") or []
-    first = behaviors[0] if behaviors else {}
     device = det.get("device") or {}
 
-    det_id = det.get("detection_id") or det.get("composite_id") or first.get("behavior_id")
-    title = (first.get("display_name") or first.get("technique")
-             or det.get("detection_name") or "crowdstrike_detection")
+    det_id = det.get("composite_id") or det.get("id")
+    title = (det.get("display_name") or det.get("name") or det.get("technique")
+             or "crowdstrike_alert")
     host = device.get("hostname") or device.get("device_id")
     ip = device.get("local_ip") or device.get("external_ip")
-    message = first.get("description") or det.get("status")
+    message = det.get("description") or det.get("status")
 
     return SecurityEvent(
         source_event_id=str(det_id or _parse_ts(det.get("created_timestamp")).isoformat()),
-        timestamp=_parse_ts(det.get("created_timestamp") or first.get("timestamp")),
+        timestamp=_parse_ts(det.get("created_timestamp") or det.get("timestamp")),
         severity=_severity(det),
         rule_name=title,
-        cve_ids=[],  # Falcon detections are behaviour-based; no CVE on the detection
+        cve_ids=find_cves(det.get("cve"), title, message),
         affected_host=host,
         affected_ip=ip,
         message=message,

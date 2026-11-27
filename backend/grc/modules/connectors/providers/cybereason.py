@@ -1,0 +1,103 @@
+"""Cybereason adapter — EDR inbound.
+
+Cybereason's REST API is session-based: POST {server}/login.html with the API
+user's username + password sets a JSESSIONID cookie, which every later call
+on the same `requests.Session` carries. MalOps (Cybereason's correlated
+detections) come from the MalOp inbox:
+
+    POST {server}/rest/detection/inbox   {"startTime": <ms>, "endTime": <ms>}
+
+The account needs the "REST API" role. A failed login is answered with the
+login page itself (HTTP 200), so login success is proven by the inbox call
+returning JSON rather than HTML.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..registry import ProviderField, ProviderMeta
+from ._common import epoch, find_cves, http_error, parse_ts, require, sev_word, since_or_default
+
+logger = logging.getLogger(__name__)
+
+
+class CybereasonAdapter(SiemAdapter):
+    provider = "cybereason"
+
+    def _session(self) -> requests.Session:
+        user, pwd = require(self.credentials, "Cybereason", "username", "password")
+        s = requests.Session()
+        s.verify = self.verify_ssl
+        resp = s.post(f"{self.console_url}/login.html", data={"username": user, "password": pwd},
+                      headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=20)
+        if resp.status_code != 200:
+            raise http_error("Cybereason login", resp)
+        return s
+
+    def _inbox(self, s: requests.Session, start_ms: int, end_ms: int) -> List[Dict[str, Any]]:
+        resp = s.post(f"{self.console_url}/rest/detection/inbox",
+                      json={"startTime": start_ms, "endTime": end_ms},
+                      headers={"Content-Type": "application/json", "Accept": "application/json"},
+                      timeout=60)
+        if resp.status_code != 200:
+            raise http_error("Cybereason MalOp inbox", resp)
+        try:
+            body = resp.json()
+        except ValueError:
+            raise RuntimeError("Cybereason login failed (got the login page, not JSON); check the API user")
+        return (body or {}).get("malops") or []
+
+    def test_connection(self) -> ConnectionTestResult:
+        try:
+            now = int(time.time() * 1000)
+            self._inbox(self._session(), now - 60_000, now)
+            return ConnectionTestResult(success=True, message="Connected to Cybereason.")
+        except Exception as exc:
+            logger.warning("Cybereason test_connection failed: %s", exc)
+            return ConnectionTestResult(success=False, message=str(exc))
+
+    def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
+        start = int(epoch(since_or_default(since)) * 1000)
+        malops = self._inbox(self._session(), start, int(time.time() * 1000))
+        malops.sort(key=lambda m: m.get("lastUpdateTime") or 0, reverse=True)
+        return [_malop_to_event(m) for m in malops[:limit]]
+
+
+def _malop_to_event(m: Dict[str, Any]) -> SecurityEvent:
+    machines = m.get("machines") or []
+    name = m.get("displayName") or m.get("primaryRootCauseName")
+    return SecurityEvent(
+        source_event_id=str(m.get("guid")),
+        timestamp=parse_ts(m.get("creationTime") or m.get("lastUpdateTime")),
+        severity=sev_word(m.get("severity"), default="high"),  # every MalOp is a correlated attack
+        rule_name=name or "cybereason_malop",
+        cve_ids=find_cves(name, m.get("detectionTypes")),
+        affected_host=(machines[0] or {}).get("displayName") if machines else None,
+        affected_ip=None,
+        message=", ".join(m.get("detectionTypes") or []) or m.get("status"),
+        raw=m,
+    )
+
+
+META = ProviderMeta(
+    provider="cybereason",
+    label="Cybereason",
+    category="edr",
+    description="Pull MalOps (correlated endpoint detections) from Cybereason. MalOps on hosts in the asset register surface as active-threat signals.",
+    auth_method="basic",
+    fields=[
+        ProviderField(key="console_url", label="Cybereason server URL", kind="url", is_credential=False,
+                      placeholder="https://<tenant>.cybereason.net"),
+        ProviderField(key="username", label="API username", kind="text",
+                      help_text="A dedicated user with the REST API role."),
+        ProviderField(key="password", label="Password", kind="password"),
+    ],
+    adapter_cls=CybereasonAdapter,
+    docs_url="https://api-doc.cybereason.com/en/latest/APIReference/MalopAPI/getMalopsInbox.html",
+)

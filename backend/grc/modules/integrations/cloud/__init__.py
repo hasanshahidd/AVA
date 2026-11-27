@@ -27,12 +27,20 @@ from .base import (
 from .aws_inspector import AwsInspectorConnector
 from .azure_defender import AzureDefenderConnector
 from .gcp_scc import GcpSccConnector
+from .aws_security_hub import AwsSecurityHubConnector
+from .wiz import WizConnector
+from .prisma_cloud import PrismaCloudConnector
+from .lacework import LaceworkConnector
+from .oci_cloud_guard import OciCloudGuardConnector
 
 # Self-register on import so the orchestrator can look up by provider
 # string without each adapter needing manual wiring.
 register_connector(AwsInspectorConnector)
 register_connector(AzureDefenderConnector)
 register_connector(GcpSccConnector)
+for _cls in (AwsSecurityHubConnector, WizConnector, PrismaCloudConnector,
+             LaceworkConnector, OciCloudGuardConnector):
+    register_connector(_cls)
 
 __all__ = [
     "CloudConnectorBase",
@@ -44,4 +52,9 @@ __all__ = [
     "AwsInspectorConnector",
     "AzureDefenderConnector",
     "GcpSccConnector",
+    "AwsSecurityHubConnector",
+    "WizConnector",
+    "PrismaCloudConnector",
+    "LaceworkConnector",
+    "OciCloudGuardConnector",
 ]
