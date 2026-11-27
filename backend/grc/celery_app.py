@@ -88,6 +88,8 @@ celery_app = Celery(
         # Help Desk email -> ticket inbox poll, beat-driven.
         "grc.tasks.helpdesk_mail",
         "grc.tasks.contracts_renewal",
+        # Help Desk preventive maintenance (recurring scheduled tickets), beat-driven.
+        "grc.tasks.helpdesk_maintenance",
     ],
 )
 
@@ -175,6 +177,7 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
         "grc.tasks.contracts_renewal.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_maintenance.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -275,6 +278,13 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_mail.poll_inboxes",
             "schedule": 2 * 60,
             "options": {"queue": "parsing", "expires": 110},
+        },
+        # Help Desk preventive maintenance. Every 5 minutes; the run ledger's unique
+        # (schedule, occurrence) key makes each occurrence create exactly one ticket.
+        "helpdesk-maintenance-run": {
+            "task": "grc.tasks.helpdesk_maintenance.run_schedules",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing", "expires": 280},
         },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {
