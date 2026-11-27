@@ -20,6 +20,7 @@ import requests
 
 from ..base import ConnectionTestResult, MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._saas_http import committee_field
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +178,7 @@ META = ProviderMeta(
         ProviderField(key="api_key", label="API key",
                       kind="password", required=True,
                       help_text="Fireflies personal or workspace API key."),
+        committee_field(),
     ],
     adapter_cls=FirefliesAdapter,
     docs_url="https://docs.fireflies.ai/graphql-api/intro",

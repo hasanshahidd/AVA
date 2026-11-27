@@ -77,6 +77,7 @@ def sync_all_active(self) -> dict:
                         IntegrationConnection.integration_type.is_distinct_from("native_helpdesk"),  # keeps NULL types
                         IntegrationConnection.category.in_([
                             "ticketing", "siem", "pentest", "collab", "transcribe",
+                            "cmdb",  # CI import was manual-only; schedule it like the rest
                         ]),
                     )
                     .all()
