@@ -411,8 +411,7 @@ def is_valid_status_transition(old_status, new_status) -> bool:
     return True
 
 
-def transition_allowed(db: Session, tid: int, ticket, new_status,
-                       actor_email: Optional[str] = None) -> tuple[bool, Optional[str]]:
+def transition_allowed(db: Session, tid: int, ticket, new_status) -> tuple[bool, Optional[str]]:
     """Flow #2 — enforce the data-driven state machine (grc_hd_state_transition,
     seeded from the workbook's 'Allowed Next'). Returns (ok, reason).
 
@@ -440,12 +439,6 @@ def transition_allowed(db: Session, tid: int, ticket, new_status,
                        f"'{new_status.label_agent}' from its current state")
     if row.guard == "approved" and (getattr(ticket, "approval_state", None) or "") != "approved":
         return False, f"moving to '{new_status.label_agent}' requires approval first"
-    # rfp-c: a role-gated arrow (workflow designer) — checked for a person's move only;
-    # system moves (approvals, auto-advance) pass no actor.
-    if row.required_role and actor_email:
-        from .approvals import _user_role_codes
-        if row.required_role not in _user_role_codes(db, tid, actor_email):
-            return False, f"moving to '{new_status.label_agent}' requires the {row.required_role} role"
     return True, None
 
 
@@ -876,7 +869,7 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
     new_status = _status_by_label(db, tid, status_label)
     if not new_status:
         return {"ok": False, "error": "unknown status"}
-    ok, reason = transition_allowed(db, tid, ticket, new_status, actor_email)
+    ok, reason = transition_allowed(db, tid, ticket, new_status)
     if not ok:
         return {"ok": False, "error": reason}
     old_label = ticket.status.label_agent if ticket.status else None

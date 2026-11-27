@@ -569,7 +569,6 @@ function TransitionsTab() {
           {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </Select>
         <RefreshBtn onClick={hd.reload} loading={hd.loading} />
-        <Link href="/helpdesk/admin/workflows" className="inline-flex h-8 items-center gap-1.5 rounded-lg !bg-[#005B96] px-3 text-[13px] font-medium !text-white hover:opacity-90">Open visual designer <ArrowRight size={14} /></Link>
       </div>}>
       {err && <FormError msg={err} />}
       <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
