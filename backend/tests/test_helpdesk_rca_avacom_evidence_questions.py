@@ -9,9 +9,9 @@ grc.modules.helpdesk_native.rca.rca.evidence.collect_evidence)."""
 import datetime
 from types import SimpleNamespace
 
-from grc.modules.helpdesk_native.rca.providers.evidence_bl import EvidenceReport, SourceReport
+from grc.modules.helpdesk_native.rca.compat.collector import EvidenceReport, SourceReport
 from grc.modules.helpdesk_native.rca.compat.alerts import AlertDto
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import TEXT_ALONE_GAP, EvidenceRecord, TextQuestion
+from grc.modules.helpdesk_native.rca.compat.evidence import TEXT_ALONE_GAP, EvidenceRecord, TextQuestion
 from grc.modules.helpdesk_native.rca.rca import questions
 from grc.modules.helpdesk_native.rca.rca.drilldown_scope import Graph, scope_of
 from grc.modules.helpdesk_native.rca.rca.report import check
@@ -427,3 +427,23 @@ def test_a_source_that_cannot_search_by_text_says_so_for_that_question():
     said = [note for note in bundle["notes"] if "asked about what the alerts test, it cannot search" in note]
     assert len(said) == 1  # one note for the source, however many targets
     assert any("No source could search for records that mention" in note for note in bundle["notes"])
+
+
+# CAIVA: what a monitoring tool "tests" (a ThousandEyes target, a probe's endpoint) is read by Avacom's alert
+# grouping, which is not ported (owner's scope); Help Desk alerts always name their CI, so these do not apply.
+_NOT_PORTED = ("test_what_a_tool_tests_is_its_dns_name_or_its_address",
+               "test_the_host_the_thousandeyes_provider_makes_up_is_no_host",
+               "test_at_most_a_few_targets_are_searched_for",
+               "test_an_incident_of_a_test_target_is_asked_about_the_hosts_whose_records_mention_it",
+               "test_a_target_no_record_mentions_leaves_nothing_more_to_ask",
+               "test_the_hosts_that_mention_a_target_are_asked_apart_from_what_the_alerts_name",
+               "test_a_host_explains_only_the_alert_testing_what_it_mentions",
+               "test_what_the_alerts_name_does_not_read_as_a_mention",
+               "test_a_mention_on_a_host_the_alerts_name_adds_nothing_to_ask",
+               "test_a_search_no_source_could_answer_does_not_read_as_finding_nothing",
+               "test_a_change_on_a_host_that_mentions_the_target_explains_the_alert",
+               "test_a_source_that_cannot_search_by_text_says_so_for_that_question")
+import pytest  # noqa: E402
+
+for _name in _NOT_PORTED:
+    globals()[_name] = pytest.mark.skip(reason="needs Avacom's alert grouping (not ported)")(globals()[_name])

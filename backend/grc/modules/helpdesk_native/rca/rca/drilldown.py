@@ -50,8 +50,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from grc.modules.helpdesk_native.rca.providers.evidence_bl import EvidenceReport, failure_category
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import EvidenceQuery, EvidenceRecord, valid_name
+from grc.modules.helpdesk_native.rca.compat.collector import EvidenceReport, failure_category
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceQuery, EvidenceRecord, valid_name
 from grc.modules.helpdesk_native.rca.rca.correlation import host_key, service_key
 from grc.modules.helpdesk_native.rca.rca.drilldown_scope import Graph, named_hosts_allowed, scope_of
 from grc.modules.helpdesk_native.rca.rca.evidence import summarize

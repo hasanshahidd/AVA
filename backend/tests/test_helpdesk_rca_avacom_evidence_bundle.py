@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from grc.modules.helpdesk_native.rca.providers.evidence_bl import EvidenceReport, SourceReport
+from grc.modules.helpdesk_native.rca.compat.collector import EvidenceReport, SourceReport
 from grc.modules.helpdesk_native.rca.compat.alerts import AlertDto
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import EvidenceRecord
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceRecord
 from grc.modules.helpdesk_native.rca.rca import evidence
 from grc.modules.helpdesk_native.rca.rca.evidence import build_bundle, collect_evidence, incident_entities, incident_query, incident_window
 

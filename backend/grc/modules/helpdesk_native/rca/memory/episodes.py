@@ -168,7 +168,7 @@ def _times(session, tenant_id: str, incident: Incident) -> tuple[int | None, int
     acknowledged = session.exec(select(func.min(AlertAudit.timestamp)).where(
         AlertAudit.tenant_id == tenant_id, AlertAudit.fingerprint == str(incident.id),
         AlertAudit.action == ActionType.INCIDENT_STATUS_CHANGE.value,
-        col(AlertAudit.description).like(_ACKNOWLEDGED))).first()
+        col(AlertAudit.description).like(_ACKNOWLEDGED))).first() or getattr(incident, "acknowledged_at", None)
     ended = incident.end_time or incident.last_seen_time
 
     def seconds(moment) -> int | None:

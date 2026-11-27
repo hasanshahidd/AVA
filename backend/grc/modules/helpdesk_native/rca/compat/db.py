@@ -108,6 +108,22 @@ def write_tenant_config(tenant_id, config: dict, updated_by: str | None = None) 
         session.commit()
 
 
+def status_changes(session, tenant_id, incident_id) -> list:
+    """The ticket's first response and resolution as Avacom's status-change audit rows (not stored)."""
+    from types import SimpleNamespace
+    ticket = session.query(HDTicket).filter(HDTicket.tenant_id == tenant_id, HDTicket.id == int(incident_id)).first()
+    if ticket is None:
+        return []
+    rows = []
+    if ticket.first_responded_on:
+        rows.append(SimpleNamespace(timestamp=ticket.first_responded_on, user_id=ticket.assigned_agent or "",
+                                    action="Incident status changed", description="status changed to acknowledged"))
+    if ticket.resolution_date and ticket.status_category in ("Resolved", "Closed"):
+        rows.append(SimpleNamespace(timestamp=ticket.resolution_date, user_id=ticket.assigned_agent or "",
+                                    action="Incident status changed", description="status changed to resolved"))
+    return rows
+
+
 _AUDIT_ACTIONS = {"Incident fix": "rca.fix", "Incident report": "rca.incident_report",
                   "Incident resolution recorded": "rca.resolution", "RCA sent": "rca.sent"}
 

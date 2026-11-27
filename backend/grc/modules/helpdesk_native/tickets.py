@@ -312,6 +312,8 @@ def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
     """Hand a committed ticket event to outbound integrations (webhooks / Teams,
     owned by grc.modules.itsm_integrations). Lazy import; a missing module or any
     failure is swallowed so it can never break the ticket operation."""
+    from .rca.service import on_ticket_event  # AI RCA: episode on resolve, optional auto-RCA (never raises)
+    on_ticket_event(db, tid, event, ticket)
     try:
         from grc.modules.itsm_integrations import dispatch
     except ImportError:

@@ -13,7 +13,7 @@ show the trend. An analysis cites a series by its id (M1...).
 import datetime
 import math
 
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import EvidenceRecord
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceRecord
 
 MAX_SERIES = 100
 TREND_POINTS = 12

@@ -30,10 +30,10 @@ from grc.modules.helpdesk_native.rca.compat.threads import ThreadPoolExecutor  #
 from dataclasses import dataclass, replace
 from typing import Callable, Iterable, Mapping
 
-from grc.modules.helpdesk_native.rca.alert_grouping import settings as grouping_settings
-from grc.modules.helpdesk_native.rca.providers.evidence_bl import EvidenceBl, EvidenceReport, SourceReport
+from grc.modules.helpdesk_native.rca.compat import grouping as grouping_settings
+from grc.modules.helpdesk_native.rca.compat.collector import EvidenceBl, EvidenceReport, SourceReport
 from grc.modules.helpdesk_native.rca.compat.alerts import AlertDto
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import (
+from grc.modules.helpdesk_native.rca.compat.evidence import (
     MAX_NAMES,
     MAX_RECORDS,
     MAX_WINDOW,

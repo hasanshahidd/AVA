@@ -6,7 +6,7 @@ os.environ.setdefault("SESSION_SECRET", "test-hd-rca")
 
 import datetime
 
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import EvidenceRecord
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceRecord
 from grc.modules.helpdesk_native.rca.rca import metrics
 from grc.modules.helpdesk_native.rca.rca.metrics import measurement, metric_series
 

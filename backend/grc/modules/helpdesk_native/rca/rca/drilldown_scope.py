@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping
 
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import EvidenceRecord, valid_name
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceRecord, valid_name
 from grc.modules.helpdesk_native.rca.rca import leads
 from grc.modules.helpdesk_native.rca.rca.correlation import MAX_HOPS, host_key, service_key
 from grc.modules.helpdesk_native.rca.rca.metrics import SEVERITY_RANK

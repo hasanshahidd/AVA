@@ -23,7 +23,7 @@ stored as a hint; analyzing again reads it.
 import re
 import unicodedata
 
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import valid_name
+from grc.modules.helpdesk_native.rca.compat.evidence import valid_name
 
 MAX_HINT_CHARS = 500
 MAX_QUESTION_CHARS = 300

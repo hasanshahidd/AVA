@@ -36,7 +36,7 @@ from grc.modules.helpdesk_native.rca.rca.fault_map.reading import (
 )
 from grc.modules.helpdesk_native.rca.rca.fault_map.signals import FAULT_NAMES, MODULES, Facts, Item, fault_of, module_of, series_label
 from grc.modules.helpdesk_native.rca.rca.metrics import movement
-from grc.modules.helpdesk_native.rca.topologies.blast_radius import BlastRadius, Graph
+from grc.modules.helpdesk_native.rca.compat.topology import BlastRadius, Graph
 
 MAX_COMPONENTS = 60
 MAX_EDGES = 80

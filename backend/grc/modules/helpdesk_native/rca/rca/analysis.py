@@ -32,7 +32,7 @@ from grc.modules.helpdesk_native.rca.compat.models import Incident
 
 from grc.modules.helpdesk_native.rca.ai import settings as ai_settings
 from grc.modules.helpdesk_native.rca.ai.settings import AIUnavailable
-from grc.modules.helpdesk_native.rca.providers.evidence_bl import EvidenceBl
+from grc.modules.helpdesk_native.rca.compat.collector import EvidenceBl
 from grc.modules.helpdesk_native.rca.compat.db import (
     existed_or_new_session,
     get_incident_alerts_by_incident_id,

@@ -1,9 +1,8 @@
 """Avacom's provider registry, as the RCA asks it, over CAIVA's own evidence sources.
 
-Avacom asks every installed provider (MSN, Elastic, Splunk, Prometheus, an SSH machine, Teams...).
-In CAIVA the evidence providers are the Help Desk's own records (``grc.modules.helpdesk_native.rca.sources``):
-tickets and their work notes, changes, the CMDB asset change journal and the SIEM/EDR connector syncs.
-There is no SSH, MSN or chat provider: a fix step then has no runner (a person runs it) and an RCA
+Avacom asks its installed providers for evidence, for an SSH machine to run a fix step on, for MSN to keep
+the fix audit, and for a chat or ticketing channel to send an RCA to. CAIVA's evidence comes from its own
+records (``compat.collector`` over ``rca.sources``), and it has no SSH, MSN or chat provider: a fix step then has no runner (a person runs it) and an RCA
 delivery has no route.
 """
 from types import SimpleNamespace
@@ -22,20 +21,12 @@ def environment_api_url(environment: str) -> str:
 
 
 class ProvidersFactory:
-    @staticmethod
-    def _sources() -> dict:
-        from grc.modules.helpdesk_native.rca import sources
-        return sources.SOURCES
+    """No provider is installed in CAIVA: the evidence comes from ``compat.collector``."""
 
     @staticmethod
-    def get_installed_providers(tenant_id, include_details: bool = False) -> list:
-        return [SimpleNamespace(id=kind, type=kind, details={"name": cls.LABEL})
-                for kind, cls in ProvidersFactory._sources().items()]
-
-    @staticmethod
-    def get_provider_class(provider_type: str):
-        return ProvidersFactory._sources()[provider_type]
+    def get_installed_providers(tenant_id, include_details: bool = False, **_) -> list:
+        return []
 
     @staticmethod
     def get_installed_provider(tenant_id, provider_id: str, provider_type: str):
-        return ProvidersFactory._sources()[provider_type](tenant_id, provider_id)
+        raise LookupError("no such provider in CAIVA")

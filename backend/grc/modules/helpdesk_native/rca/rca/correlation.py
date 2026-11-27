@@ -41,7 +41,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import EvidenceQuery, EvidenceRecord
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceQuery, EvidenceRecord
 from grc.modules.helpdesk_native.rca.rca.metrics import SEVERITY_RANK, measurement, series_key, threshold_of
 from grc.modules.helpdesk_native.rca.rca.patterns import TemplateMiner
 

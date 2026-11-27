@@ -87,12 +87,15 @@ def _severity(number) -> str | None:
 
 
 def _activity(session, tenant_id: str, incident_id: UUID) -> list[AlertAudit]:
-    return session.exec(
+    rows = session.exec(
         select(AlertAudit)
         .where(AlertAudit.tenant_id == tenant_id, AlertAudit.fingerprint == str(incident_id),
                col(AlertAudit.action).in_(_ACTIVITY))
         .order_by(col(AlertAudit.timestamp))
     ).all()
+    # CAIVA: the ticket holds its own first response and resolution (Avacom audits each status change)
+    from grc.modules.helpdesk_native.rca.compat.db import status_changes
+    return sorted([*rows, *status_changes(session, tenant_id, incident_id)], key=lambda row: row.timestamp)
 
 
 def _first(rows: list[AlertAudit], ending: str) -> AlertAudit | None:

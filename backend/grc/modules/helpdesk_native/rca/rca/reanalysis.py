@@ -49,7 +49,7 @@ from sqlalchemy import delete, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from grc.modules.helpdesk_native.rca.compat.sql import col, select
 
-from grc.modules.helpdesk_native.rca.alert_grouping.events import EventKind
+from grc.modules.helpdesk_native.rca.compat.grouping import EventKind
 from grc.modules.helpdesk_native.rca.compat.db import existed_or_new_session
 from grc.modules.helpdesk_native.rca.compat.models import (
     IncidentAnalysis,

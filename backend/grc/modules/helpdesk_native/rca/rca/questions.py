@@ -27,10 +27,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
-from grc.modules.helpdesk_native.rca.alert_grouping.dimensions import field_lists, provider_of, read
-from grc.modules.helpdesk_native.rca.providers.evidence_bl import EvidenceReport, SourceReport
+from grc.modules.helpdesk_native.rca.compat.grouping import field_lists, provider_of, read
+from grc.modules.helpdesk_native.rca.compat.collector import EvidenceReport, SourceReport
 from grc.modules.helpdesk_native.rca.compat.alerts import AlertDto
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import TEXT_ALONE_GAP, EvidenceRecord, valid_name
+from grc.modules.helpdesk_native.rca.compat.evidence import TEXT_ALONE_GAP, EvidenceRecord, valid_name
 from grc.modules.helpdesk_native.rca.rca.correlation import host_key, service_key
 from grc.modules.helpdesk_native.rca.rca.metrics import measurement
 

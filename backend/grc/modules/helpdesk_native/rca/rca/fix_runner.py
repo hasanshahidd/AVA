@@ -79,7 +79,7 @@ def simulate_enabled() -> bool:
 
 
 def without_sign_in() -> bool:
-    return os.environ.get("AUTH_TYPE", "noauth").strip().lower() in ("noauth", "no_auth")
+    return False  # CAIVA: every Help Desk request is signed in (Avacom could run with AUTH_TYPE=noauth)
 
 
 def blocked_reason(command: str) -> str | None:

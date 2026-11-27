@@ -1,5 +1,5 @@
 """CAIVA's evidence sources for the ported RCA: what the platform recorded about a set of hosts, services
-and users in a time window, as Avacom's ``EvidenceRecord`` (``providers.base_evidence_provider``).
+and users in a time window, as Avacom's ``EvidenceRecord`` (``compat.evidence``).
 
 Avacom asks log and metric stores (MSN, Elastic, Splunk, Prometheus). CAIVA has none of those; it has:
 - ``helpdesk``: tickets on those CIs or services, their activity, internal notes, replies and work logs;
@@ -30,11 +30,7 @@ from grc.models import (
     SyncHistory,
 )
 from grc.modules.helpdesk_native.rca.compat.db import existed_or_new_session
-from grc.modules.helpdesk_native.rca.providers.base_evidence_provider import (
-    EvidenceProviderMixin,
-    EvidenceQuery,
-    EvidenceRecord,
-)
+from grc.modules.helpdesk_native.rca.compat.evidence import EvidenceQuery, EvidenceRecord, EvidenceSource
 
 MAX_TEXT = 2000
 _TAGS = re.compile(r"<[^>]+>")
@@ -108,15 +104,7 @@ class _Scope:
         return {"host": self.ci_host.get(ci_id), "service": self.ci_service.get(ci_id)}
 
 
-class _Source(EvidenceProviderMixin):
-    LABEL = ""
-
-    def __init__(self, tenant_id, provider_id: str):
-        self.tenant_id, self.provider_id = tenant_id, provider_id
-
-    def dispose(self) -> None:
-        pass
-
+class _Source(EvidenceSource):
     def _query_evidence(self, query: EvidenceQuery) -> list[EvidenceRecord]:
         start, end = _naive(query.start), _naive(query.end)
         with existed_or_new_session() as session:
