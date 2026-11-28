@@ -977,7 +977,7 @@ class HDSettings(Base):
     # --- SLA watch + assignment (wave A; itsm_seed ALTERs these onto old tenants) ---
     sla_warn1_pct = Column(Integer, default=75)            # 1st pre-breach warning, % of the SLA window elapsed
     sla_warn2_pct = Column(Integer, default=90)            # 2nd pre-breach warning
-    assignment_strategy = Column(String(20), default="round_robin")  # round_robin | load_balanced
+    assignment_strategy = Column(String(20), default="round_robin")  # round_robin | load_balanced | skills
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

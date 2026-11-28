@@ -167,6 +167,7 @@ _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _APPROVAL_ALTER_COLUMNS = [("stages", "JSON"), ("current_stage", "INTEGER")]  # wave-b approval chains
 _APPROVAL_VOTE_ALTER_COLUMNS = [("stage", "INTEGER")]  # wave-b
+_ESCALATION_RULE_ALTER_COLUMNS = [("cluster_window_minutes", "INTEGER"), ("cluster_action", "VARCHAR(10)")]  # night-e
 # Microsoft 365 / Graph mailbox on the existing email-account table.
 _EMAIL_ACCOUNT_ALTER_COLUMNS = [
     ("account_type", "VARCHAR(20) NOT NULL DEFAULT 'smtp_imap'"),  # wave-d
@@ -675,6 +676,7 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_settings", _SETTINGS_ALTER_COLUMNS)  # wave-a
              + _alter_add_columns(db, "grc_hd_approval", _APPROVAL_ALTER_COLUMNS)  # wave-b
              + _alter_add_columns(db, "grc_hd_approval_vote", _APPROVAL_VOTE_ALTER_COLUMNS)  # wave-b
+             + _alter_add_columns(db, "grc_hd_escalation_rule", _ESCALATION_RULE_ALTER_COLUMNS)  # night-e
              + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS)  # wave-d
              + _alter_add_columns(db, "grc_hd_ticket_worklog", _WORKLOG_ALTER_COLUMNS)  # night-f
              + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b

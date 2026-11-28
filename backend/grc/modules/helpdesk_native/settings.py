@@ -64,7 +64,7 @@ _WRITABLE = {
     "enable_reply_email_via_agent", "reply_via_agent_email_content",
     "sla_warn1_pct", "sla_warn2_pct", "assignment_strategy",
 }
-ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced")
+ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced", "skills")
 
 
 class SettingsBody(BaseModel):
@@ -117,7 +117,7 @@ def _validate(db: Session, tid: int, s: HDSettings) -> None:
     if not 1 <= s.sla_warn1_pct < s.sla_warn2_pct <= 99:
         raise HTTPException(status_code=400, detail="SLA warnings: 1st must be below 2nd, both between 1 and 99 %")
     if (s.assignment_strategy or "round_robin") not in ASSIGNMENT_STRATEGIES:
-        raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin or load_balanced")
+        raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin, load_balanced or skills")
     # validate_auto_close_days
     if s.auto_close_tickets and (s.auto_close_after_days or 0) <= 0:
         raise HTTPException(status_code=400, detail="Day count for auto closing tickets cannot be negative or zero")

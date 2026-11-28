@@ -1017,10 +1017,11 @@ export function GeneralSection() {
             <Toggle checked={!!s.assign_within_team} onChange={(v) => set({ assign_within_team: v })} label="Assign within team only" />
             <Toggle checked={!!s.prefer_knowledge_base} onChange={(v) => set({ prefer_knowledge_base: v })} label="Prefer knowledge base" />
           </div>
-          <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents.">
+          <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
               <option value="round_robin">Round robin (take turns)</option>
               <option value="load_balanced">Load balanced (fewest open tickets first)</option>
+              <option value="skills">Skills-based (least-busy agent with the required skills)</option>
             </Select>
           </Field>
         </div>

@@ -7,11 +7,12 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   FolderTree, Layers, Server, ClipboardList, Pencil, Archive, RotateCcw,
-  ChevronRight, ChevronDown, Link2, Plus, X, Search, BookMarked,
+  ChevronRight, ChevronDown, Link2, Plus, X, Search, BookMarked, Sparkles,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Textarea, Toggle } from "../../_admin";
+import { SkillRequirementsTab } from "../../_skills";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -397,7 +398,7 @@ function Dependencies({ service, technical, reloadAll }: { service: any; technic
 }
 
 // ── page ────────────────────────────────────────────────────────────────────
-type TabKey = "categories" | "services" | "technical" | "requests";
+type TabKey = "categories" | "services" | "technical" | "requests" | "skills";
 
 export default function CatalogueAdminPage() {
   const cats = useHd<any>(`${BASE}/categories`);
@@ -505,11 +506,12 @@ export default function CatalogueAdminPage() {
     { head: "Cost", cell: (r) => (r.cost == null ? <Dash /> : r.cost) },
   ];
 
-  const tabs: { key: TabKey; label: string; icon: typeof FolderTree; count: number; hint: string }[] = [
+  const tabs: { key: TabKey; label: string; icon: typeof FolderTree; count?: number; hint: string }[] = [
     { key: "categories", label: "Categories", icon: FolderTree, count: categories.length, hint: "Group services and request items so users can find them." },
     { key: "services", label: "Business Services", icon: Layers, count: services.length, hint: "What the business consumes. Expand a row to link the technical services behind it." },
     { key: "technical", label: "Technical Services", icon: Server, count: technical.length, hint: "The underlying systems that deliver business services." },
     { key: "requests", label: "Request Items", icon: ClipboardList, count: requests.length, hint: "The things users can ask for from the portal, with their approval and SLA rules." },
+    { key: "skills", label: "Skill requirements", icon: Sparkles, hint: "The skills a ticket needs, by incident category, ticket type, business service or request item. Used by skills-based routing." },
   ];
   const activeTab = tabs.find((t) => t.key === tab) || tabs[0];
 
@@ -531,7 +533,7 @@ export default function CatalogueAdminPage() {
                   ? "border-[var(--color-base)] bg-[var(--color-base)]/5 text-[var(--color-base)]"
                   : "border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-700"}`}>
               <Icon size={15} /> {t.label}
-              <span className={`rounded-full px-2 py-0.5 text-xs ${active ? "bg-[var(--color-base)]/10 text-[var(--color-base)]" : "bg-slate-100 text-slate-500"}`}>{t.count}</span>
+              {t.count !== undefined && <span className={`rounded-full px-2 py-0.5 text-xs ${active ? "bg-[var(--color-base)]/10 text-[var(--color-base)]" : "bg-slate-100 text-slate-500"}`}>{t.count}</span>}
             </button>
           );
         })}
@@ -555,6 +557,7 @@ export default function CatalogueAdminPage() {
         <EntityTab noun="Request item" icon={ClipboardList} rows={requests} loading={reqs.loading} path="/requests"
           fields={requestFields} columns={requestCols} reloadAll={reloadAll} />
       )}
+      {tab === "skills" && <SkillRequirementsTab />}
     </div>
   );
 }

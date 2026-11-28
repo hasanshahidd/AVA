@@ -18,7 +18,9 @@ const CONDITIONS: { v: string; l: string; unit: string }[] = [
   { v: "unassigned_for_minutes", l: "Unassigned for at least", unit: "minutes" },
   { v: "no_update_for_hours", l: "No update for at least", unit: "hours" },
   { v: "breached", l: "SLA is breached", unit: "" },
+  { v: "similar_incidents", l: "Similar incidents reach", unit: "incidents" },
 ];
+const CLUSTER = "similar_incidents";
 const PROCESSES: [string, string][] = [
   ["incident", "Incident"], ["service_request", "Service request"], ["problem", "Problem"],
   ["change", "Change"], ["question", "Question"],
@@ -30,13 +32,14 @@ type Rule = {
   notify_assignee: boolean; notify_team_lead: boolean; notify_emails: string[]; notify_role: string | null;
   reassign_team_id: number | null; raise_priority: boolean; mark_escalated: boolean;
   escalation_reason: string | null; open_major_incident: boolean;
+  cluster_window_minutes: number | null; cluster_action: string | null;
 };
 
 const BLANK: Rule = {
   name: "", enabled: true, sort_order: 0, process: null, priority_id: null, condition_type: "sla_elapsed_pct",
   condition_value: 80, notify_assignee: true, notify_team_lead: true, notify_emails: [], notify_role: null,
   reassign_team_id: null, raise_priority: false, mark_escalated: false, escalation_reason: null,
-  open_major_incident: false,
+  open_major_incident: false, cluster_window_minutes: null, cluster_action: null,
 };
 
 function describe(r: Rule, teams: any[], roles: any[]): string {
@@ -48,12 +51,14 @@ function describe(r: Rule, teams: any[], roles: any[]): string {
   if (r.raise_priority) a.push("raise priority");
   if (r.mark_escalated) a.push("mark escalated");
   if (r.open_major_incident) a.push("open major incident");
+  if (r.condition_type === CLUSTER) a.unshift(r.cluster_action === "declare" ? "declare a major incident and link them" : "suggest a major incident (banner + team lead)");
   return a.join(" · ") || "—";
 }
 
 function whenText(r: Rule): string {
   const c = CONDITIONS.find((x) => x.v === r.condition_type);
   if (!c) return r.condition_type;
+  if (r.condition_type === CLUSTER) return `${r.condition_value}+ similar incidents within ${r.cluster_window_minutes} min`;
   return c.unit ? `${c.l} ${r.condition_value}${c.unit === "%" ? "%" : ` ${c.unit}`}` : c.l;
 }
 
@@ -76,6 +81,12 @@ export default function EscalationRulesPage() {
       <Section title="Rules" description="Checked every 5 minutes, top to bottom. Each rule acts on a ticket at most once."
         action={<NewBtn label="New rule" onClick={() => setEdit({ ...BLANK, sort_order: (rules.length + 1) * 10 })} />}>
         <Note>The built-in SLA escalation (L1 → L2 → L3 via the GRP-…-L1/L2/L3 support groups in Governance) always runs; these rules add to it.</Note>
+        <div className="rounded-lg border border-[#E2E5EC] bg-white px-3.5 py-2.5 text-[12.5px] text-[#475569]">
+          <b className="text-[#0F172A]">Outage detection:</b> pick the condition <i>Similar incidents reach</i> to catch one outage that is producing many tickets.
+          Incidents are similar when they have the same incident category <b>and</b> the same affected CI, business service or location.
+          When N of them arrive within the window, the rule either suggests a major incident (a banner on the newest ticket with a one-click Declare, and a bell to its team lead)
+          or declares one straight away (the oldest becomes the major incident; the rest are linked to it). Each incident counts once per rule.
+        </div>
         {error && <ErrorBanner msg={error} />}
         {loading ? <Loading what="escalation rules" />
           : rules.length === 0 ? <Empty icon={AlertTriangle} title="No escalation rules yet" hint="Add one, e.g. notify the team lead when 80% of the SLA is used." />
@@ -119,10 +130,19 @@ function RuleEditor({ rule, teams, roles, priorities, onClose, onSaved }: {
   const [err, setErr] = useState<string | null>(null);
   const set = (patch: Partial<Rule>) => setF((x) => ({ ...x, ...patch }));
   const cond = CONDITIONS.find((c) => c.v === f.condition_type) || CONDITIONS[0];
+  const cluster = f.condition_type === CLUSTER;
+  const pickCondition = (v: string) => {
+    if (v !== CLUSTER) return set({ condition_type: v });
+    const n = Math.round(Number(f.condition_value));
+    set({ condition_type: v, process: "incident", condition_value: n >= 2 && n <= 1000 ? n : 3,
+      cluster_window_minutes: f.cluster_window_minutes || 30, cluster_action: f.cluster_action || "suggest" });
+  };
 
   const save = async () => {
     if (!f.name.trim()) return setErr("Give the rule a name.");
     if (cond.unit && !(Number(f.condition_value) > 0)) return setErr("Enter a value above 0 for the condition.");
+    if (cluster && (!Number.isInteger(Number(f.condition_value)) || Number(f.condition_value) < 2)) return setErr("Similar incidents: N must be a whole number of 2 or more.");
+    if (cluster && !(Number(f.cluster_window_minutes) > 0)) return setErr("Similar incidents: set the time window in minutes.");
     setBusy(true); setErr(null);
     const body = {
       ...f, name: f.name.trim(), condition_value: cond.unit ? Number(f.condition_value) : 0,
@@ -150,7 +170,7 @@ function RuleEditor({ rule, teams, roles, priorities, onClose, onSaved }: {
           <legend className="px-1 text-[12px] font-semibold text-[#475569]">Applies to</legend>
           <div className="grid gap-3.5 sm:grid-cols-2">
             <Field label="Process">
-              <Select value={f.process || ""} onChange={(e) => set({ process: e.target.value || null })}>
+              <Select value={f.process || ""} disabled={cluster} onChange={(e) => set({ process: e.target.value || null })}>
                 <option value="">Any process</option>
                 {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </Select>
@@ -168,21 +188,35 @@ function RuleEditor({ rule, teams, roles, priorities, onClose, onSaved }: {
           <legend className="px-1 text-[12px] font-semibold text-[#475569]">When</legend>
           <div className="grid gap-3.5 sm:grid-cols-[1fr_160px]">
             <Field label="Condition">
-              <Select value={f.condition_type} onChange={(e) => set({ condition_type: e.target.value })}>
+              <Select value={f.condition_type} onChange={(e) => pickCondition(e.target.value)}>
                 {CONDITIONS.map((c) => <option key={c.v} value={c.v}>{c.l}{c.unit ? ` … ${c.unit}` : ""}</option>)}
               </Select>
             </Field>
             {cond.unit && (
               <Field label={cond.unit === "%" ? "Percent" : cond.unit[0].toUpperCase() + cond.unit.slice(1)}>
-                <Input type="number" min={1} value={f.condition_value} onChange={(e) => set({ condition_value: Number(e.target.value) })} />
+                <Input type="number" min={cluster ? 2 : 1} value={f.condition_value} onChange={(e) => set({ condition_value: Number(e.target.value) })} />
               </Field>
             )}
           </div>
+          {cluster && (
+            <div className="mt-3.5 grid gap-3.5 sm:grid-cols-[160px_1fr]">
+              <Field label="Within (minutes)"><Input type="number" min={1} max={10080} value={f.cluster_window_minutes ?? ""} onChange={(e) => set({ cluster_window_minutes: e.target.value ? Number(e.target.value) : null })} /></Field>
+              <p className="m-0 self-end pb-1 text-[12px] text-[#64748B]">Counts open incidents created in this window with the same category and the same CI, business service or location.</p>
+            </div>
+          )}
         </fieldset>
 
         <fieldset className="rounded-xl border border-[#E2E5EC] p-4">
-          <legend className="px-1 text-[12px] font-semibold text-[#475569]">Then (pick at least one)</legend>
+          <legend className="px-1 text-[12px] font-semibold text-[#475569]">{cluster ? "Then" : "Then (pick at least one)"}</legend>
           <div className="flex flex-col gap-3.5">
+            {cluster && (
+              <Field label="Do this" hint="The incident's team lead is always told; the notify options below add more people.">
+                <Select value={f.cluster_action || "suggest"} onChange={(e) => set({ cluster_action: e.target.value })}>
+                  <option value="suggest">Suggest a major incident (banner on the newest ticket + bell to the team lead)</option>
+                  <option value="declare">Declare a major incident automatically and link the others</option>
+                </Select>
+              </Field>
+            )}
             <div className="flex flex-wrap gap-5">
               <Toggle checked={f.notify_assignee} onChange={(v) => set({ notify_assignee: v })} label="Notify the assignee" />
               <Toggle checked={f.notify_team_lead} onChange={(v) => set({ notify_team_lead: v })} label="Notify the team lead" />
@@ -197,19 +231,19 @@ function RuleEditor({ rule, teams, roles, priorities, onClose, onSaved }: {
                   {roles.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
                 </Select>
               </Field>
-              <Field label="Reassign to team">
+              {!cluster && <Field label="Reassign to team">
                 <Select value={f.reassign_team_id ?? ""} onChange={(e) => set({ reassign_team_id: e.target.value ? Number(e.target.value) : null })}>
                   <option value="">— Keep the team —</option>
                   {teams.filter((t) => !t.disabled).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </Select>
-              </Field>
+              </Field>}
             </div>
-            <div className="flex flex-wrap gap-5">
+            {!cluster && <div className="flex flex-wrap gap-5">
               <Toggle checked={f.raise_priority} onChange={(v) => set({ raise_priority: v })} label="Raise priority one step" />
               <Toggle checked={f.mark_escalated} onChange={(v) => set({ mark_escalated: v })} label="Mark as escalated" />
               <Toggle checked={f.open_major_incident} onChange={(v) => set({ open_major_incident: v })} label="Open a major incident" />
-            </div>
-            {f.mark_escalated && (
+            </div>}
+            {!cluster && f.mark_escalated && (
               <Field label="Escalation reason" hint="Stored on the ticket">
                 <Textarea value={f.escalation_reason || ""} maxLength={500} onChange={(e) => set({ escalation_reason: e.target.value })} />
               </Field>

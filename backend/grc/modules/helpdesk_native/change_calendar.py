@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDChangeFreeze, HDTicket, HDTicketCI, get_db
 from ...routers.auth_router import require_auth
+from . import releases
 from .audit import hd_audit
 from .common import _require_any, iso, require_processes_view, require_settings_manage, tenant_id
 
@@ -109,6 +110,7 @@ def calendar(db: Session, tid: int, start: Optional[datetime], end: Optional[dat
             "clashes_with": [str(x) for x in sorted(clashes.get(t.id, []))],
         } for t in sorted(rows, key=lambda x: x.planned_start)],
         "freezes": [_freeze_row(f) for f in fq.order_by(HDChangeFreeze.start_at.asc()).all()],
+        "releases": releases.calendar_rows(db, tid, start, end),  # night-e
     }
 
 

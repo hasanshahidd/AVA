@@ -12,6 +12,9 @@ Conditions (one per rule):
   no_update_for_hours     no agent reply / status or field change for >= X hours
                           (the sweep's own escalation rows don't count as activity)
   breached                agreement_status Failed or a deadline already missed
+  similar_incidents       X or more similar incidents within cluster_window_minutes
+                          (escalation_cluster: its own action, suggest or declare a
+                          major incident, instead of the per-ticket actions below)
 Actions (any combination): notify (assignee / team lead / listed users / a Governance
 role), reassign to a team, raise priority one step, mark escalated with a reason,
 open a major incident (helpdesk_native.major_incident, called lazily: if that module
@@ -33,20 +36,20 @@ from ...models import (
     GRCUser, HDEscalationRule, HDRoleMap, HDTicket, HDTicketActivity, HDTicketPriority, Team, get_db,
 )
 from ...routers.auth_router import require_auth
-from . import assignment, escalation, notify, sla_watch
+from . import assignment, escalation, escalation_cluster, notify, sla_watch
 from .audit import hd_audit
 from .common import iso, require_edit, require_settings_manage, require_settings_view, tenant_id
 
 logger = logging.getLogger(__name__)
 
-CONDITIONS = ("sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached")
+CONDITIONS = ("sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached", "similar_incidents")
 PROCESS = Literal["incident", "problem", "change", "service_request", "question"]
 RULE_ACTIVITY = "Escalation rule "
 _SEVERITY = {"urgent": 1, "critical": 1, "high": 2, "medium": 3, "low": 4}
 _FIELDS = ("name", "enabled", "sort_order", "process", "priority_id", "condition_type",
            "condition_value", "notify_assignee", "notify_team_lead", "notify_emails",
            "notify_role", "reassign_team_id", "raise_priority", "mark_escalated", "escalation_reason",
-           "open_major_incident")
+           "open_major_incident", "cluster_window_minutes", "cluster_action")
 MI_SKIPPED = "skipped: major incident module unavailable"
 
 
@@ -193,6 +196,9 @@ def run(db: Session, now: Optional[datetime] = None) -> int:
     n = 0
     for rule in rules:
         rid, key = rule.id, f"rule:{rule.id}"
+        if rule.condition_type == escalation_cluster.CONDITION:
+            n += escalation_cluster.run_rule(db, tid, rule, now)
+            continue
         for t in cands:
             if (t.id, key) in fired or not matches(rule, t, now, touched.get(t.id)):
                 continue
@@ -245,7 +251,8 @@ class RuleIn(BaseModel):
     sort_order: int = Field(0, ge=0, le=100000)
     process: Optional[PROCESS] = None
     priority_id: Optional[int] = None
-    condition_type: Literal["sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached"]
+    condition_type: Literal["sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached",
+                            "similar_incidents"]
     condition_value: float = Field(0, ge=0, le=1_000_000)
     notify_assignee: bool = False
     notify_team_lead: bool = False
@@ -256,6 +263,8 @@ class RuleIn(BaseModel):
     mark_escalated: bool = False
     escalation_reason: Optional[str] = Field(None, max_length=500)
     open_major_incident: bool = False
+    cluster_window_minutes: Optional[int] = Field(None, ge=1, le=10080)
+    cluster_action: Optional[Literal["suggest", "declare"]] = None
 
 
 class EscalateBody(BaseModel):
@@ -276,6 +285,17 @@ def _clean(db: Session, tid: int, body: RuleIn) -> dict:
         raise HTTPException(status_code=400, detail="The condition needs a value above 0.")
     if c == "sla_elapsed_pct" and v > 1000:
         raise HTTPException(status_code=400, detail="SLA elapsed % must be 1–1000.")
+    cluster = c == escalation_cluster.CONDITION
+    if cluster:
+        if v < 2 or v != int(v) or v > 1000:
+            raise HTTPException(status_code=400, detail="Similar incidents: N must be a whole number from 2 to 1000.")
+        if not d["cluster_window_minutes"] or not d["cluster_action"]:
+            raise HTTPException(status_code=400, detail="Similar incidents: set the time window and what to do.")
+        # the cluster action replaces the per-ticket actions; notify fields stay as extra recipients
+        d.update(process="incident", reassign_team_id=None, raise_priority=False, mark_escalated=False,
+                 escalation_reason=None, open_major_incident=False)
+    else:
+        d.update(cluster_window_minutes=None, cluster_action=None)
     emails = []
     for e in d["notify_emails"]:
         e = (e or "").strip().lower()
@@ -297,7 +317,7 @@ def _clean(db: Session, tid: int, body: RuleIn) -> dict:
     if d["notify_role"] and not db.query(HDRoleMap.id).filter(
             HDRoleMap.code == d["notify_role"], HDRoleMap.tenant_id == tid).first():
         raise HTTPException(status_code=400, detail="Unknown role")
-    if not (d["notify_assignee"] or d["notify_team_lead"] or emails or d["notify_role"]
+    if not cluster and not (d["notify_assignee"] or d["notify_team_lead"] or emails or d["notify_role"]
             or d["reassign_team_id"] or d["raise_priority"] or d["mark_escalated"]
             or d["open_major_incident"]):
         raise HTTPException(status_code=400, detail="Pick at least one action.")

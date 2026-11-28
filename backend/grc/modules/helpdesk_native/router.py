@@ -39,6 +39,7 @@ from . import locations, custom_fields, change_calendar  # wave-e
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
 from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from . import maintenance  # rfp-b: preventive maintenance schedules
+from . import skills, escalation_cluster, releases  # night-e: skills routing, cluster escalation, releases
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -185,6 +186,8 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["escalation"] = escalation_rules.detail_block(db, t)  # level/reason for the Escalate button
         detail["location"] = locations.detail_block(db, tid, t)  # wave-e
         detail["custom_fields"] = custom_fields.detail_block(db, tid, t)  # wave-e
+        detail["cluster_suggestion"] = escalation_cluster.block(db, tid, t)  # night-e: suggested major incident
+        detail["release"] = releases.for_change(db, tid, t)  # night-e: the change's release
     return detail
 
 
@@ -376,5 +379,8 @@ helpdesk_native_router.include_router(change_calendar.router)                # /
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate
 helpdesk_native_router.include_router(channels.router)                       # /helpdesk/channels/whatsapp (config + public provider webhooks)
 helpdesk_native_router.include_router(maintenance.router)                    # /helpdesk/maintenance (rfp-b preventive maintenance)
+helpdesk_native_router.include_router(skills.router)                         # /helpdesk/skills + agents/{user}/skills + admin/skill-requirements (night-e)
+helpdesk_native_router.include_router(escalation_cluster.router)             # /helpdesk/tickets/{id}/cluster/accept|dismiss (night-e)
+helpdesk_native_router.include_router(releases.router)                       # /helpdesk/releases + changes (night-e)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*
