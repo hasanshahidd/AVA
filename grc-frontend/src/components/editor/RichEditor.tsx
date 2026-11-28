@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Mark } from "@tiptap/pm/model";
+import type { EditorOptions } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import LinkExt from "@tiptap/extension-link";
 import Underline from "@tiptap/extension-underline";
@@ -65,11 +66,18 @@ export type RichEditorProps = {
   /** Start with the ribbon collapsed to its tab row (composers). */
   compact?: boolean;
   disabled?: boolean;
+  /** Email templates: also accept {{ placeholder }} link targets. */
+  placeholders?: boolean;
 };
+
+const PLACEHOLDER_URL = /^\{\{\s*[a-zA-Z0-9_.]+\s*\}\}$/;
+// Clicks the editor handles itself; anything else must not trigger an enclosing
+// <label> (Help Desk <Field> is a label, which would "click" the first ribbon button).
+const OWN_CLICK = "button, input, select, textarea, a, label";
 
 export function RichEditor({
   value, onChange, placeholder, legacy = "text", minHeight = 160, uploadImage, maxChars, ariaLabel,
-  autoFocus, compact, disabled,
+  autoFocus, compact, disabled, placeholders,
 }: RichEditorProps) {
   const [tab, setTab] = useState<Tab>("Home");
   const [peek, setPeek] = useState(false);
@@ -101,53 +109,57 @@ export function RichEditor({
     return true;
   };
 
+  // Built once: Tiptap compares options every render, so stable objects avoid needless re-configuration.
+  const [extensions] = useState(() => [
+    StarterKit,
+    Underline,
+    TextStyle,
+    Color,
+    FontFamily,
+    FontSize,
+    Highlight.configure({ multicolor: true }),
+    TextAlign.configure({ types: ["heading", "paragraph"] }),
+    Subscript,
+    Superscript,
+    LinkExt.configure({ openOnClick: false, autolink: true, isAllowedUri: (url) => /^(https?:|mailto:)/i.test(url) || (!!placeholders && PLACEHOLDER_URL.test(url)) }),
+    Table.configure({ resizable: true }),
+    TableRow,
+    TableHeader,
+    TableCell,
+    Image.configure({ allowBase64: true }),
+    TaskList,
+    TaskItem.configure({ nested: true }),
+    Placeholder.configure({ placeholder: placeholder || "Start typing…" }),
+    CharacterCount.configure({ limit: maxChars ?? null }),
+    ParagraphFormat,
+    Search,
+  ]);
+  const [initialContent] = useState(() => toEditorHtml(value, legacy));
+  const [editorProps] = useState<EditorOptions["editorProps"]>(() => ({
+    attributes: {
+      class: "rte-content ProseMirror-rte focus:outline-none",
+      role: "textbox",
+      "aria-multiline": "true",
+      "aria-label": ariaLabel || placeholder || "Rich text editor",
+    },
+    // Pasted HTML goes through the same allowlist the views use.
+    transformPastedHTML: (html) => sanitizeHtml(html),
+    handlePaste: (_view, event) => insertFiles(Array.from(event.clipboardData?.files || [])),
+    handleDrop: (view, event) => {
+      const files = Array.from((event as DragEvent).dataTransfer?.files || []);
+      if (!files.length) return false;
+      const pos = view.posAtCoords({ left: (event as DragEvent).clientX, top: (event as DragEvent).clientY })?.pos;
+      event.preventDefault();
+      return insertFiles(files, pos);
+    },
+  }));
   const editor = useEditor({
     immediatelyRender: false, // app-router SSR safety
-    extensions: [
-      StarterKit,
-      Underline,
-      TextStyle,
-      Color,
-      FontFamily,
-      FontSize,
-      Highlight.configure({ multicolor: true }),
-      TextAlign.configure({ types: ["heading", "paragraph"] }),
-      Subscript,
-      Superscript,
-      LinkExt.configure({ openOnClick: false, autolink: true, isAllowedUri: (url) => /^(https?:|mailto:)/i.test(url) }),
-      Table.configure({ resizable: true }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      Image.configure({ allowBase64: true }),
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Placeholder.configure({ placeholder: placeholder || "Start typing…" }),
-      CharacterCount.configure({ limit: maxChars ?? null }),
-      ParagraphFormat,
-      Search,
-    ],
-    content: toEditorHtml(value, legacy),
+    extensions,
+    content: initialContent,
     autofocus: autoFocus ? "end" : false,
     editable: !disabled,
-    editorProps: {
-      attributes: {
-        class: "rte-content ProseMirror-rte focus:outline-none",
-        role: "textbox",
-        "aria-multiline": "true",
-        "aria-label": ariaLabel || placeholder || "Rich text editor",
-      },
-      // Pasted HTML goes through the same allowlist the views use.
-      transformPastedHTML: (html) => sanitizeHtml(html),
-      handlePaste: (_view, event) => insertFiles(Array.from(event.clipboardData?.files || [])),
-      handleDrop: (view, event) => {
-        const files = Array.from((event as DragEvent).dataTransfer?.files || []);
-        if (!files.length) return false;
-        const pos = view.posAtCoords({ left: (event as DragEvent).clientX, top: (event as DragEvent).clientY })?.pos;
-        event.preventDefault();
-        return insertFiles(files, pos);
-      },
-    },
+    editorProps,
     onUpdate: ({ editor: ed }) => {
       const html = ed.isEmpty ? "" : ed.getHTML();
       lastEmitted.current = html;
@@ -207,9 +219,16 @@ export function RichEditor({
   const counts = countsOf(editor);
   const page = WIDTHS[view.width];
 
+  const onShellClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const hit = (e.target as HTMLElement).closest?.(OWN_CLICK);
+    if (!hit || hit.contains(e.currentTarget)) e.preventDefault();
+  };
+
   return (
-    <div onKeyDown={onKeyDown}
+    <div onKeyDown={onKeyDown} onClick={onShellClick}
       className={`rte-shell flex flex-col overflow-hidden border border-[#c8ced8] bg-white ${view.fullscreen ? "fixed inset-0 z-[950] rounded-none" : "relative rounded-md focus-within:border-[#2b7cd3]"}`}>
+      {/* an enclosing <label>'s caption focuses the text, not the first ribbon button */}
+      <button type="button" tabIndex={-1} aria-hidden="true" className="sr-only" onClick={() => editor.commands.focus()} />
       {/* tab row + quick access */}
       <div className="flex items-center gap-1 border-b border-[#d5dae2] bg-[#f3f4f7] px-1.5">
         <RBtn label="Undo (Ctrl+Z)" disabled={!editor.can().undo()} onClick={() => editor.chain().focus().undo().run()}><Undo2 size={ICON} /></RBtn>
