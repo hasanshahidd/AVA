@@ -29,7 +29,7 @@ Verified in `connectors/sync_runner.py`, `connectors/base.py` and the provider f
 Every connection also has `IntegrationConnection.last_sync_at / last_sync_status / last_sync_stats`
 (`pushed / pulled / updated / closed / errors`): counts only, no per-asset data.
 
-### Gaps in what is stored (for the Help Desk session; nothing here changes them)
+### Gaps in what is stored today (accepted by the Help Desk session, arriving on its `hd/gaps` branch)
 
 1. **The event's IP and timestamp are dropped.** `SiemAdapter.run_sync` keeps only `id, severity, cves, host,
    rule`. `SecurityEvent.affected_ip` and `.timestamp` never reach the database. So a record's time is the sync
@@ -41,8 +41,11 @@ Every connection also has `IntegrationConnection.last_sync_at / last_sync_status
    derived. A host with no detections is "not measured", not "clean".
 4. **CMDB stores no CI status, owner, criticality or environment.**
 
-The reader already understands the richer shape (section 2), so each gap closes the day a provider stores the
-field. No code change is needed here.
+The Help Desk session accepted all four and will store them in exactly the shapes the reader expects
+(section 2): SIEM event IP and timestamp; `affected_host` on Okta and Entra; `devices[].agent_status` and
+`devices[].isolated` for EDR; `platform_properties.cmdb.<provider>.{status, owner, criticality, environment}`.
+No code change is needed here when they land. A field a vendor does not expose stays `null`, and a null field
+is "not measured": never safe, never bad (`test_a_null_field_is_not_measured_never_safe_or_bad`).
 
 ## 2. The normalised record
 
@@ -77,18 +80,18 @@ not match keys.
 
 Severity points: critical 10, high 5, medium 2, low 1, info 0; a factor is at its maximum (1.0) at 20 points.
 
-| Category (default weight, freshness) | Factor | Source field | Points (factor score 0-1) | Default weight in category | Measurable on real data today |
+| Category (default weight, freshness) | Factor | Source field | Points (factor score 0-1) | Default weight in category | Measurable on real data |
 |---|---|---|---|---|---|
 | EDR (30, 7 days) | Active detections | `events[].severity` | severity points / 20 | 60 | yes |
-| | EDR agent missing or stale | `devices[].agent_status` | missing / stale / offline = 1, healthy = 0 | 25 | no (gap 3) |
-| | Host isolated by EDR | `devices[].isolated` | isolated = 1 | 15 | no (gap 3) |
+| | EDR agent missing or stale | `devices[].agent_status` | missing / stale / offline = 1, healthy = 0 | 25 | arrives with `hd/gaps` |
+| | Host isolated by EDR | `devices[].isolated` | isolated = 1 | 15 | arrives with `hd/gaps` |
 | SIEM (20, 7 days) | Alerts on the host | `events[].severity` | severity points / 20 | 100 | yes |
-| Identity (15, 14 days) | Risky sign-ins to the host | `events[].severity` | severity points / 20 | 50 | no (gap 2) |
-| | Privileged accounts logging in | `events[].privileged` | 1 account = 0.5, 2 or more = 1 | 25 | no |
-| | Sign-ins without MFA | `events[].mfa` | any = 1 | 25 | no |
+| Identity (15, 14 days) | Risky sign-ins to the host | `events[].severity` | severity points / 20 | 50 | arrives with `hd/gaps` |
+| | Privileged accounts logging in | `events[].privileged` | 1 account = 0.5, 2 or more = 1 | 25 | not stored by any provider yet |
+| | Sign-ins without MFA | `events[].mfa` | any = 1 | 25 | not stored by any provider yet |
 | Penetration test (25, 90 days) | Confirmed-exploitable findings | `exploits[]` | any = 1 | 100 | yes |
 | CMDB (10, 30 days) | Not registered in the CMDB | `asset.platform_properties.cmdb` | no CI = 1, registered = 0 | 60 | yes, once a CMDB connector has synced; internal hardware assets only |
-| | Retired in the CMDB but still live | `...cmdb.<provider>.status` | retired / decommissioned = 1 | 40 | no (gap 4) |
+| | Retired in the CMDB but still live | `...cmdb.<provider>.status` | retired / decommissioned = 1 | 40 | arrives with `hd/gaps` |
 | EASM (10, 30 days, **off by default**) | Expired TLS certificate | `external_probe.tls_expired` | expired = 1 | 60 | yes |
 | | Live service without HTTPS | `external_probe.https_available` | live and no HTTPS = 1 | 40 | yes |
 
@@ -102,18 +105,28 @@ not a telemetry factor, so they cannot be counted twice.
 - Factor state: **measured** (fresh record or attribute), **stale** (only records older than the category's
   freshness window: shown with its last value, **not counted**), **not measured** (no record: never "safe"),
   **off** (tenant switched the factor or its category off).
-- Telemetry dimension score = weighted mean of the measured, switched-on factors, each weighted
-  `category weight x factor weight / 100`.
-- The dimension joins the composite exactly like the others: `score = sum(w x s) / sum(w)` over the known
-  dimensions. Its default weight is 15 (relative to the other dimensions, which total 100).
-- **No telemetry, stale only, weight 0 or switched off -> the asset's score, band, contributions and data
-  quality are byte-for-byte what they were** (`with_telemetry`; tests
-  `test_defaults_leave_the_score_unchanged_without_telemetry`, `test_stale_only_...`).
+- **Telemetry score (0-1)** = sum of `weight x factor score` over the measured factors, divided by the weight of
+  **every switched-on factor** (factor weight = `category weight x factor weight / 100`). The denominator is
+  fixed on purpose: a new adverse record can only raise its own factor, never dilute the others.
+- **Telemetry is an uplift on top of the existing composite, never an average with it** (owner rule: adverse
+  telemetry must never make an asset look less risky):
+
+  `score = base + uplift`, `uplift = (100 - base) x telemetry score x (telemetry weight / 100)`
+
+  It takes a share of the headroom left to 100, so the result is capped at 100 and is monotonic: more or worse
+  telemetry never lowers a score (property test over 400 random cases). The telemetry weight (default 30) is
+  the most it can add: that % of the headroom, when every switched-on factor is at its maximum.
+- The base dimensions, their weights, contributions and data quality are returned untouched. The uplift is
+  `contributions.telemetry`, and each factor's `points` is its share of it; the factor points sum to the uplift.
+- **No telemetry, stale only, nothing adverse, weight 0 or switched off -> the result is exactly the base
+  result** (tests `test_defaults_leave_the_score_unchanged_without_telemetry`, `test_stale_only_...`).
 - The overall posture rolls up from the per-asset scores as before (`compute_tenant_posture` calls the same
-  scorer), so the mean, the bands and "highest risk" all include telemetry.
+  scorer: mean, bands, worst-of-domain, "highest risk"). Those are all monotonic in the asset scores, so the
+  overall score cannot fall because of adverse telemetry either.
+- An asset with no base score but adverse telemetry is scored from a base of 0.
 - "Why this score": `GET /risk-posture/asset/{id}` now carries `telemetry.factors[]`, one row per factor with
   `category`, `label`, `state`, `value`, `count`, `providers`, `connections`, `score`, `weight`,
-  `telemetry_points` (0-100 inside the dimension), `points` (added to the composite), `last_seen`,
+  `telemetry_points` (its part of the telemetry score, x100), `points` (its part of the uplift), `last_seen`,
   `fresh_days`, `source`, `rule`.
 - Not stored: the daily risk snapshot table has no telemetry column (`dim_*`), so history charts show the
   total only. Adding one needs a column, so it was left out.
@@ -124,7 +137,7 @@ Stored in `Tenant.settings['risk_telemetry']`, the same per-tenant settings stor
 reads for the room-scan criticality weights (`composite_weights`). No migration, no manual ALTER on production.
 
 ```json
-{ "enabled": true, "weight": 15,
+{ "enabled": true, "weight": 30,
   "categories": { "edr": { "enabled": true, "weight": 30, "fresh_days": 7,
                            "factors": { "detections": { "enabled": true, "weight": 60 } } } } }
 ```

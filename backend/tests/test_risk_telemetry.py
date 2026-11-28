@@ -125,27 +125,38 @@ def test_old_telemetry_is_stale_shown_and_not_counted():
 
 def test_weights_and_on_off():
     recs = [_rec("siem", id="a", severity="critical"), _rec("pentest", id="x", kind="exploits")]   # siem 0.5, pentest 1.0
-    t = tel.asset_telemetry(ASSET, _idx({1: recs}), CFG, cat=CAT)
-    assert t["score"] == round((20 * 0.5 + 25 * 1.0) / 45, 4)                                       # default category weights 20 / 25
-    heavy = tel.validate_config({"categories": {"siem": {"weight": 75}}}, CAT)
-    assert tel.asset_telemetry(ASSET, _idx({1: recs}), heavy, cat=CAT)["score"] == round((75 * 0.5 + 25 * 1.0) / 100, 4)
+    score = lambda cfg: tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT)["score"]          # noqa: E731
+    # sum(weight x score) over the measured factors / the weight of every switched-on factor (30+20+15+25+10)
+    assert score(CFG) == round((20 * 0.5 + 25 * 1.0) / 100, 4)
+    assert score(tel.validate_config({"categories": {"siem": {"weight": 75}}}, CAT)) == round((75 * 0.5 + 25) / 155, 4)
     off = tel.validate_config({"categories": {"pentest": {"enabled": False}}}, CAT)
-    t_off = tel.asset_telemetry(ASSET, _idx({1: recs}), off, cat=CAT)
-    assert t_off["score"] == 0.5 and _factor(t_off, "pentest.confirmed_exploits")["enabled"] is False
-    f_off = tel.validate_config({"categories": {"siem": {"factors": {"alerts": {"enabled": False}}}}}, CAT)
-    assert tel.asset_telemetry(ASSET, _idx({1: recs}), f_off, cat=CAT)["score"] == 1.0
+    assert score(off) == round(20 * 0.5 / 75, 4)
+    assert _factor(tel.asset_telemetry(ASSET, _idx({1: recs}), off, cat=CAT), "pentest.confirmed_exploits")["enabled"] is False
+    assert score(tel.validate_config({"categories": {"siem": {"factors": {"alerts": {"enabled": False}}}}}, CAT)) == round(25 / 80, 4)
 
 
 def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
     ext = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"external_probe": {"probed_at": NOW.isoformat(), "tls_expired": True, "live": True}}})
     t = tel.asset_telemetry(ext, _idx(), CFG, is_external=True, cat=CAT)
-    assert _factor(t, "easm_source.tls_expired")["score"] == 1.0 and t["known"] is False
+    assert _factor(t, "easm_source.tls_expired")["score"] == 1.0 and t["known"] is False and t["score"] == 0.0
     assert (t["state"], t["by_category"]["easm_source"]) == ("not_measured", "not_measured")   # an off source is not coverage
     on = tel.validate_config({"categories": {"easm_source": {"enabled": True}}}, CAT)
-    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == 1.0
+    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == round(10 / 110, 4)
 
 
-# ── config validation ────────────────────────────────────────────────────────────────
+def test_a_null_field_is_not_measured_never_safe_or_bad():
+    """A vendor that does not expose a field sends null: the factor stays not measured."""
+    recs = tel.normalise_records("edr", "p", 1, "c", {"devices": [{"hostname": "srv", "agent_status": None, "isolated": None}],
+                                                      "events": [{"id": "S", "host": "srv", "severity": None, "mfa": None, "privileged": None}]}, NOW)
+    t = tel.asset_telemetry(ASSET, _idx({1: recs + [dict(r, category="identity") for r in recs]}), CFG, cat=CAT)
+    assert {f["key"]: f["state"] for f in t["factors"] if f["category"] in ("edr", "identity")} == {
+        "edr.detections": "not_measured", "edr.agent_health": "not_measured", "edr.isolation": "not_measured",
+        "identity.risky_signins": "not_measured", "identity.privileged_logons": "not_measured", "identity.mfa_gap": "not_measured"}
+    assert (t["known"], t["score"]) == (False, 0.0)
+    idx = _idx(cmdb_synced_at=NOW, cmdb_providers=["x"])
+    null_ci = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"cmdb": {"x": {"ci_id": "CI-1", "status": None, "owner": None}}}})
+    assert _factor(tel.asset_telemetry(null_ci, idx, CFG, cat=CAT), "cmdb.lifecycle")["state"] == "not_measured"
+
 
 @pytest.mark.parametrize("bad", [
     {"nope": 1}, {"weight": 101}, {"weight": -1}, {"weight": "15"}, {"enabled": "yes"},
@@ -258,48 +269,100 @@ def test_stale_only_telemetry_also_leaves_the_score_unchanged(db):
     assert {k: out[k] for k in BASE} == BASE and out["telemetry"]["state"] == "stale"
 
 
-def test_telemetry_moves_the_score_and_explains_it(db):
+def test_telemetry_adds_an_uplift_and_explains_it(db):
     _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "critical", "host": "SRV01", "rule": "Lateral movement"},
                                                {"id": "E2", "severity": "critical", "host": "SRV01", "rule": "C2 beacon"}]})
     tel.load_index(db, 1, NOW)
     asset = db.get(ITAsset, 1)
     out = tel.with_telemetry(db, 1, asset, BASE)
-    # base: known weights 0.75 carrying 0.375 (= 50.0); telemetry scores 1.0 at weight 0.15
-    assert out["score"] == round((0.375 + 0.15 * 1.0) / 0.90 * 100, 1) == 58.3
-    assert out["band"]["label"] == "elevated" and out["known_dimensions"][-1] == "telemetry"
-    assert out["contributions"]["telemetry"] == round(0.15 / 0.90 * 100, 1)
-    assert abs(sum(out["contributions"].values()) - out["score"]) <= 0.2          # the rows add up to the total
-    assert out["data_quality"] == round(0.90 / 1.15 * 100, 1)
+    # telemetry score 20 x 1.0 / 100 = 0.2; uplift = (100 - 50) x 0.2 x 0.30 = 3.0
+    assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"], out["telemetry"]["base_score"]) == (53.0, "elevated", 3.0, 50.0)
+    assert out["contributions"] == {**BASE["contributions"], "telemetry": 3.0}
+    assert abs(sum(out["contributions"].values()) - out["score"]) < 0.05                       # the rows add up to the total
+    for k in ("components", "weights", "known_dimensions", "data_quality"):                     # the base model is untouched
+        assert out[k] == BASE[k]
     f = _factor(out["telemetry"], "siem.alerts")
     assert (f["providers"], f["connections"], f["value"], f["count"], f["points"], f["weight"], f["last_seen"]) == \
-        (["splunk"], ["splunk-1-0"], "2 critical", 2, out["contributions"]["telemetry"], 20.0, NOW.isoformat())
-    assert BASE["score"] == 50.0 and "telemetry" not in BASE["components"]       # the base result is not mutated
-    # a tenant weight of 0, or the dimension switched off, takes it back out
-    for cfg in (tel.validate_config({"weight": 0}), tel.validate_config({"enabled": False})):
-        assert tel.with_telemetry(db, 1, asset, BASE, cfg)["score"] == 50.0
-    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config({"weight": 60}))["score"] > out["score"]
+        (["splunk"], ["splunk-1-0"], "2 critical", 2, 3.0, 20.0, NOW.isoformat())
+    assert BASE["score"] == 50.0 and "telemetry" not in BASE["contributions"]                  # the base result is not mutated
+    for cfg in (tel.validate_config({"weight": 0}), tel.validate_config({"enabled": False})):  # weight 0 / off: unchanged
+        assert {k: v for k, v in tel.with_telemetry(db, 1, asset, BASE, cfg).items() if k != "telemetry"} == BASE
+    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config({"weight": 60}))["score"] == 56.0
 
 
-def test_factor_points_add_up_to_the_telemetry_points(db):
+def test_factor_points_sum_to_the_uplift(db):
     _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "critical", "host": "SRV01"}]})          # 0.5
     _sync(db, 1, "pentest", "metasploit", {"exploits": [{"id": "X1", "host": "SRV01", "exploit": "x"}]})          # 1.0
+    _sync(db, 1, "edr", "crowdstrike", {"events": [{"id": "D1", "severity": "medium", "host": "SRV01"}]})
     tel.load_index(db, 1, NOW)
     out = tel.with_telemetry(db, 1, db.get(ITAsset, 1), BASE)
     pts = {f["key"]: f["points"] for f in out["telemetry"]["factors"] if f["points"]}
-    assert set(pts) == {"siem.alerts", "pentest.confirmed_exploits"}
-    assert abs(sum(pts.values()) - out["contributions"]["telemetry"]) <= 0.1
-    assert abs(pts["pentest.confirmed_exploits"] / pts["siem.alerts"] - (25 * 1.0) / (20 * 0.5)) < 0.05           # in proportion to weight x score
+    assert set(pts) == {"siem.alerts", "pentest.confirmed_exploits", "edr.detections"}
+    assert round(sum(pts.values()), 1) == out["telemetry"]["uplift"] == out["contributions"]["telemetry"]
+    assert round(out["score"] - BASE["score"], 1) == out["telemetry"]["uplift"]
+    assert pts["pentest.confirmed_exploits"] > pts["siem.alerts"] > pts["edr.detections"]
 
 
-def test_outside_in_result_gets_the_dimension_too(db):
+def test_outside_in_result_gets_the_uplift_too(db):
     _sync(db, 1, "pentest", "metasploit", {"exploits": [{"id": "X1", "host": "web.bank.example", "exploit": "sqli"}]})
     tel.load_index(db, 1, NOW)
     easm = {"mode": "easm", "score": 20.0, "band": {"label": "contained"}, "data_quality": 100.0,
             "components": {"hygiene": {"score": 0.2, "weight": 1.0, "known": True, "weight_pct": 100}},
             "weights": {"hygiene": 1.0}, "known_dimensions": ["hygiene"], "contributions": {"hygiene": 20.0}}
     out = tel.with_telemetry(db, 1, db.get(ITAsset, 2), easm)
-    assert out["score"] == round((0.2 + 0.15) / 1.15 * 100, 1) and out["data_quality"] == 100.0
-    assert out["components"]["telemetry"]["label"] == "Connector telemetry" and out["components"]["hygiene"]["weight_pct"] == 87
+    assert out["score"] == 26.0 and out["band"]["label"] == "watch"            # 20 + 80 x 0.25 x 0.30
+    assert out["components"] == easm["components"] and out["contributions"] == {"hygiene": 20.0, "telemetry": 6.0}
+
+
+def _random_recs(rng, n):
+    out = []
+    for i in range(n):
+        cat = rng.choice(["edr", "siem", "identity", "pentest"])
+        out.append(_rec(cat, id=f"r{i}", days_old=rng.choice([0, 0, 0, 3, 10, 40, 120]), kind="exploits" if cat == "pentest" else "events",
+                        severity=rng.choice([None, "info", "low", "medium", "high", "critical"]) if cat != "pentest" else None,
+                        agent_status=rng.choice([None, None, "online", "offline"]) if cat == "edr" else None,
+                        isolated=rng.choice([None, None, False, True]) if cat == "edr" else None,
+                        mfa=rng.choice([None, True, False]) if cat == "identity" else None,
+                        privileged=rng.choice([None, False, True]) if cat == "identity" else None, user=f"u{rng.randint(0, 3)}"))
+    return out
+
+
+def test_adverse_telemetry_never_lowers_the_score_and_never_passes_100():
+    """Property, 400 random assets: the score with telemetry is never below the score without it and never
+    above 100, and adding one more adverse record never lowers it."""
+    import random
+    rng = random.Random(20261129)
+    adverse = [
+        lambda: _rec("siem", severity=rng.choice(["low", "medium", "high", "critical"])),
+        lambda: _rec("edr", severity=rng.choice(["low", "medium", "high", "critical"])),
+        lambda: _rec("edr", kind="devices", agent_status="offline"),
+        lambda: _rec("edr", kind="devices", isolated=True),
+        lambda: _rec("identity", severity=rng.choice(["medium", "high"]), mfa=False, privileged=True, user="root"),
+        lambda: _rec("pentest", kind="exploits"),
+    ]
+    raised = 0
+    for case in range(400):
+        base = {**BASE, "score": rng.choice([None, 0.0, 100.0, round(rng.uniform(0, 100), 1)])}
+        cfg = tel.validate_config({"weight": rng.choice([1, 15, 30, 60, 100]),
+                                   "categories": {c: {"weight": rng.randint(0, 100), "enabled": rng.random() > 0.15} for c in ("edr", "siem", "identity", "pentest")}}, CAT)
+        recs = _random_recs(rng, rng.randint(0, 8))
+        score = lambda rs: tel.apply_uplift(base, tel.asset_telemetry(ASSET, _idx({1: rs}), cfg, cat=CAT), cfg)["score"]  # noqa: E731
+        before, after = score(recs), score(recs + [{**rng.choice(adverse)(), "id": "new"}])
+        floor = base["score"]
+        if before is None:                      # unscored and nothing adverse counted: stays unscored
+            assert floor is None and (after is None or 0.0 <= after <= 100.0), case
+            continue
+        assert (floor or 0.0) <= before <= 100.0, (case, floor, before)
+        assert after is not None and before <= after <= 100.0, (case, before, after)
+        raised += after > before
+    assert raised > 50                           # the property is not vacuous
+
+
+def test_full_telemetry_at_full_weight_reaches_exactly_100():
+    recs = [_rec("siem", id=str(i), severity="critical") for i in range(3)]
+    cfg = tel.validate_config({"weight": 100, "categories": {c: {"enabled": c == "siem"} for c in CAT}}, CAT)
+    out = tel.apply_uplift(BASE, tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT), cfg)
+    assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"]) == (100.0, "severe", 50.0)
 
 
 def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):

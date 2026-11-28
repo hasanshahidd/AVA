@@ -26,7 +26,7 @@ MAX_HISTORY_ROWS = 2000    # shortcut: newest sync runs read per request; add a 
 BAD_AGENT = {"missing", "stale", "offline", "inactive", "disconnected", "unhealthy", "not_installed", "uninstalled"}
 RETIRED = {"retired", "decommissioned", "disposed", "end_of_life", "eol"}
 DIMENSION_LABEL = "Connector telemetry"
-DEFAULT_DIMENSION_WEIGHT = 15.0   # % relative to the other dimensions (which total 100); renormalised like them
+DEFAULT_DIMENSION_WEIGHT = 30.0   # % of the headroom left to 100 that telemetry takes when every switched-on factor is at its maximum
 
 # factor kinds: "severity" = severity points of the matching records; "flag:<field>" = a record field; "attr" = read off the asset
 CATALOG: Dict[str, Dict[str, Any]] = {
@@ -476,11 +476,14 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
             factors.append(row)
         by_category[ck] = cat_state
 
+    # Telemetry score = sum(weight x factor score) over the measured factors, divided by the weight of EVERY
+    # switched-on factor (a fixed denominator). Fixed on purpose: a new adverse record can only raise its own
+    # factor, so it can never dilute the others and lower the total. Unmeasured factors add nothing.
     live = [f for f in factors if f["enabled"] and f["state"] == "measured" and f["weight"] > 0]
-    wsum = sum(f["weight"] for f in live)
-    score = (sum(f["weight"] * f["score"] for f in live) / wsum) if wsum else 0.0
+    wall = sum(f["weight"] for f in factors if f["enabled"])
     for f in live:
-        f["telemetry_points"] = round(f["weight"] * f["score"] / wsum * 100, 1)
+        f["telemetry_points"] = round(f["weight"] * f["score"] / wall * 100, 2)
+    score = (sum(f["weight"] * f["score"] for f in live) / wall) if wall else 0.0
     states = set(by_category.values())
     return {
         "score": round(score, 4), "known": bool(live),
@@ -492,43 +495,43 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
 # ─── Hook into the asset score ─────────────────────────────────────────────────
 
 def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Add the telemetry dimension to a compute_asset_risk() result (internal or outside-in model).
+    """Add the telemetry uplift to a compute_asset_risk() result (internal or outside-in model).
 
-    Always attaches `telemetry` (the explanation). The score, band, contributions and data quality change
-    ONLY when the dimension is on, weighted above zero and at least one factor is measured and fresh; so
-    an asset with no connector telemetry scores exactly as before."""
-    from .service import _band_for
+        score = base + uplift,   uplift = (100 - base) x telemetry score x (telemetry weight / 100)
+
+    Telemetry only ever ADDS risk on top of the existing composite: it takes a share of the headroom left
+    to 100, so the result is capped at 100, and more or worse telemetry never lowers it. The base
+    dimensions, their weights, contributions and data quality are returned untouched; the uplift is
+    reported as `contributions['telemetry']` and split per factor (`factors[].points`, which sum to it).
+    Always attaches `telemetry` (the explanation). Nothing measured and fresh, weight 0 or switched off
+    -> the result is exactly the base result."""
     from grc.modules.it_assets.asset_rollup import is_external
     cfg = cfg or resolve_config(db, tenant_id)
-    tel = asset_telemetry(asset, load_index(db, tenant_id), cfg, is_external=bool(is_external(asset)))
-    w = float(cfg["weight"]) / 100.0
-    out = {**res, "telemetry": {**tel, "enabled": bool(cfg["enabled"]), "weight": w, "label": DIMENSION_LABEL, "counted": False}}
-    if not cfg["enabled"] or w <= 0 or not tel["known"]:
+    return apply_uplift(res, asset_telemetry(asset, load_index(db, tenant_id), cfg, is_external=bool(is_external(asset))), cfg)
+
+
+def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Pure: a base score result + one asset's telemetry -> the result with the uplift (see with_telemetry)."""
+    from .service import _band_for
+    share = float(cfg["weight"]) / 100.0
+    out = {**res, "telemetry": {**tel, "enabled": bool(cfg["enabled"]), "weight": share, "label": DIMENSION_LABEL,
+                                "counted": False, "base_score": res.get("score"), "uplift": 0.0}}
+    if not cfg["enabled"] or share <= 0 or tel["score"] <= 0:
         return out
-    comps = dict(res.get("components") or {})
-    weights = dict(res.get("weights") or {})
-    known = [k for k in (res.get("known_dimensions") or []) if k in comps and k in weights]
-    total = sum(weights[k] for k in known) + w
-    composite = round((sum(weights[k] * comps[k]["score"] for k in known) + w * tel["score"]) / total * 100, 1)
-    if res.get("mode") == "easm":   # the outside-in rows print their share of the live weight
-        comps = {k: ({**c, "weight_pct": round(weights[k] / total * 100)} if k in weights else c) for k, c in comps.items()}
-    measured = [f for f in tel["factors"] if f["telemetry_points"] > 0]
-    detail = " · ".join(f"{f['category_label']}: {f['value']}" for f in measured[:3]) or "measured, nothing adverse"
-    comps["telemetry"] = {"score": tel["score"], "known": True, "weight": w, "label": DIMENSION_LABEL, "detail": detail,
-                          "weight_pct": round(w / total * 100)}
-    weights["telemetry"] = w
-    contributions = {k: 0.0 for k in comps}
-    for k in known + ["telemetry"]:
-        contributions[k] = round(weights[k] / total * comps[k]["score"] * 100, 1)
-    for f in tel["factors"]:   # each factor's share of the telemetry points in the composite
-        f["points"] = round(contributions["telemetry"] * f["telemetry_points"] / (tel["score"] * 100.0), 1) if tel["score"] > 0 else 0.0
-    out.update(
-        score=composite, band=_band_for(composite), components=comps, weights=weights,
-        known_dimensions=known + ["telemetry"], contributions=contributions,
-    )
-    if res.get("mode") != "easm":   # the outside-in model reports its own weight sum; leave it
-        out["data_quality"] = round(total / (sum(v for k, v in weights.items() if k != "telemetry") + w) * 100, 1)
-    out["telemetry"]["counted"] = True
+    base = float(res["score"]) if res.get("score") is not None else 0.0   # an unscored asset with adverse telemetry starts from 0
+    headroom = max(0.0, 100.0 - base)
+    uplift = round(headroom * tel["score"] * share, 1)
+    if uplift <= 0:
+        return out
+    # split the (rounded) uplift across the factors in proportion to weight x score; the largest absorbs the rounding
+    parts = [f for f in tel["factors"] if f["telemetry_points"] > 0]
+    for f in parts:
+        f["points"] = round(uplift * f["telemetry_points"] / (tel["score"] * 100.0), 1)
+    top = max(parts, key=lambda f: f["telemetry_points"])
+    top["points"] = round(top["points"] + uplift - sum(f["points"] for f in parts), 1)
+    score = round(min(100.0, base + uplift), 1)
+    out.update(score=score, band=_band_for(score), contributions={**(res.get("contributions") or {}), "telemetry": uplift})
+    out["telemetry"].update(counted=True, uplift=uplift)
     return out
 
 
