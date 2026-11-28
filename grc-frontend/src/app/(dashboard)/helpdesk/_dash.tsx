@@ -24,7 +24,9 @@ export const ACCENT = T.base;
 const CAT = ["#005B96", "#0E7490", "#7C3AED", "#B45309", "#047857", "#BE123C", "#2563EB", "#64748B"];
 // Priority maps onto the severity scale; status onto Open/Resolved/Paused tones.
 const PRIORITY_TONE: Record<string, Tone> = {
-  urgent: SEV.critical, high: SEV.high, medium: SEV.medium, low: SEV.low,
+  "p1 – critical": { ...SEV.critical, label: "P1 – Critical" }, "p2 – high": { ...SEV.high, label: "P2 – High" },
+  "p3 – medium": { ...SEV.medium, label: "P3 – Medium" }, "p4 – low": { ...SEV.low, label: "P4 – Low" },
+  "p5 – planning": { ...SEV.info, label: "P5 – Planning" },
 };
 const STATUS_TONE: Record<string, Tone> = {
   open: { label: "Open", c: "#2563EB", ink: "#1D4ED8", bg: "#E9F0FE" },
@@ -89,7 +91,7 @@ export function Breakdown({ title, sub, data, kind, href }: {
   const map = kind === "priority" ? PRIORITY_TONE : kind === "status" ? STATUS_TONE : undefined;
   const parts: Part[] = useMemo(() => Object.entries(data || {})
     .filter(([, v]) => v > 0)
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => (kind === "priority" ? a[0].localeCompare(b[0]) : b[1] - a[1]))  // P1 … P5
     .map(([name, n], i) => ({ key: name, label: map?.[name.toLowerCase()]?.label ?? name, n, c: toneFor(name, i, map) })),
     [data, map]);
   const total = parts.reduce((s, p) => s + p.n, 0);

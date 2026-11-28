@@ -36,13 +36,13 @@ export function ChannelPostsSection() {
   };
 
   return (
-    <Section title="Channel posts" description="Post major incidents, P1 tickets and SLA breaches to a team chat channel."
+    <Section title="Channel posts" description="Post major incidents, P1 – Critical tickets and SLA breaches to a team chat channel."
       action={<NewBtn label="New channel post" onClick={() => setEdit(null)} disabled={!conns.length} />}>
       <HowItWorks>
         When one of the chosen events happens, the Help Desk posts a short card (ticket number, subject, priority,
         status, assignee and an Open link) to the channel of a connected Teams, Slack, Webex, Mattermost or Rocket.Chat
         connection. It fires on: a major incident declared, a major incident update posted, a new ticket created at
-        P1 priority, and an SLA breach. Posting never delays the ticket action; if a post fails, the error shows in
+        P1 – Critical priority, and an SLA breach. Posting never delays the ticket action; if a post fails, the error shows in
         the Last result column. First add the connection under Integrations (for Teams, paste the channel's Workflows
         webhook URL), then add a channel post here and press Test.
       </HowItWorks>

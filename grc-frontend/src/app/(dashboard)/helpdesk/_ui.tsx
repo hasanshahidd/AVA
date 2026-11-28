@@ -22,6 +22,10 @@ export const STATUS_BAR: Record<string, string> = {
 export const PRIORITY_CHIP: Record<string, string> = {
   urgent: "bg-red-100 text-red-700", high: "bg-orange-100 text-orange-700",
   medium: "bg-amber-100 text-amber-700", low: "bg-sky-100 text-sky-700",
+  // the five priorities (P1 – Critical … P5 – Planning), keyed the way Chip lowercases them
+  "p1_–_critical": "bg-red-100 text-red-700", "p2_–_high": "bg-orange-100 text-orange-700",
+  "p3_–_medium": "bg-amber-100 text-amber-700", "p4_–_low": "bg-sky-100 text-sky-700",
+  "p5_–_planning": "bg-slate-100 text-slate-600",
 };
 export const AVAIL_CHIP: Record<string, string> = {
   active: "bg-emerald-50 text-emerald-700", away: "bg-amber-50 text-amber-700",
