@@ -62,10 +62,13 @@ def search_global(
     q: str = Query("", max_length=MAX_TEXT_LEN),
     scope: Optional[str] = Query(None, max_length=40, description="Limit to one module (a group key)."),
     limit: int = Query(6, ge=1, le=25, description="Hits per module."),
+    warm: bool = Query(False, description="Load the caller's modules into the row store and return nothing (sent when the palette opens)."),
     db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     try:
+        if warm:            # a query nothing matches still loads every module the caller may view
+            global_search(_ctx(db, user), "zz-warm-zz", None, 1)
         out = global_search(_ctx(db, user), q, scope or None, limit) if len(q.strip()) >= 2 else {
             "q": q, "type": None, "groups": [], "skipped": [], "detected": []}
     except (QueryError, PermissionError) as e:

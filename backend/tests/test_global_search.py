@@ -245,6 +245,8 @@ def test_in_scopes_to_a_module_like_type():
     ("type:advisory has:assets(has:packages(pkg=git))", 'Advisories, affecting (assets, with installed packages where package is "git")'),
     ("type:finding is:any -sev:info web", 'Open and closed findings where severity is not info and text matches "web"'),
     ("type:host inventory:no port:3389", "Discovered hosts where in inventory: no and open port is 3389"),
+    ("type:finding has:assets(id=296)", "Open findings, on asset #296"),
+    ('type:advisory has:assets(has:packages(id="git@2.52.0"))', 'Advisories, affecting (assets, with installed package "git@2.52.0")'),
 ])
 def test_query_in_words(text, words):
     from grc.modules.global_search.qparse import to_words

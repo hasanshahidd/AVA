@@ -153,6 +153,9 @@ Python; the few `ILIKE` lookups bind an escaped pattern).
 
 Performance: each referenced module is loaded once and kept for 30 s per (database, tenants, grants)
 (`router.STORE_TTL`), then filtered in memory. Counts can therefore be up to 30 s behind a write.
+Opening the palette sends `GET /search/global?warm=true`, so the load happens before the first keystroke.
+Measured locally (245 assets, 1,124 open findings, ~22k CIS rules, a busy PC): 22–310 ms per keystroke warm,
+~0.5 s for the first keystroke after the warm-up, 2–5 s for a request that finds the store cold.
 Past roughly 10k assets / 100k findings the spec facts should move to a table and conditions into SQL
 (`data.py` header).
 
