@@ -14,8 +14,8 @@ Source fns converted:
   * `parse_tags`    -> parse_tags()    (comma string -> labels; kept 1:1)
   * core add_tag/remove_tag -> HDTicketTag insert/delete
   * `log_tag_activity` -> _log_tag_activity() (one HDTicketActivity row per batch)
-Also exposes `serialize_ticket_tags()` — the tickets list serializes no tags yet
-(common.ticket_row has no tag field); this is the helper that fills that in.
+Also exposes `serialize_ticket_tags()` (ticket detail) and `tag_map()` (ticket list)
+(common.ticket_row has no tag field, so these fill it in).
 
 Tenant scope: HDTag carries tenant_id; HDTicketTag is scoped through its ticket,
 which is resolved WITH the tenant filter first (an out-of-tenant id -> 404, never
@@ -23,22 +23,44 @@ touches another tenant's rows). Mutations return {"ok": true}; reads never 4xx.
 """
 from __future__ import annotations
 
+
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDTag, HDTicket, HDTicketActivity, HDTicketTag, get_db
 from ...routers.auth_router import require_auth
-from .common import iso, require_edit, require_view, tenant_id
+from .audit import hd_audit
+from .common import iso, require_edit, require_settings_manage, require_view, tenant_id
 
 router = APIRouter()
 
+# The chip palette the UI renders (Frappe tag colours); anything else falls back to Gray.
+TAG_COLORS = ("Gray", "Blue", "Green", "Red", "Orange", "Yellow", "Purple", "Pink", "Cyan")
+MAX_TAG_LEN = 140  # HDTag.name is String(140)
+
 
 class TagUpdate(BaseModel):
-    added: Optional[list[dict]] = None   # [{"name": ..., "color": ...}]
-    removed: Optional[list[str]] = None  # ["Tag1", "Tag2"]
+    added: Optional[list[dict]] = Field(None, max_length=50)   # [{"name": ..., "color": ...}]
+    removed: Optional[list[str]] = Field(None, max_length=50)  # ["Tag1", "Tag2"]
+
+
+class TagEdit(BaseModel):
+    name: Optional[str] = Field(None, max_length=MAX_TAG_LEN)
+    color: Optional[str] = None
+
+
+def _check_label(label) -> str:
+    """Trust boundary for a tag label: a non-empty string that fits the column."""
+    if not isinstance(label, str) or not label.strip():
+        raise HTTPException(status_code=400, detail="tag name is required")
+    label = label.strip()
+    if len(label) > MAX_TAG_LEN:
+        raise HTTPException(status_code=400, detail=f"tag name must be at most {MAX_TAG_LEN} characters")
+    return label
 
 
 def parse_tags(user_tags: Optional[str]) -> list[str]:
@@ -63,13 +85,14 @@ def _claim_tag(db: Session, tid: int, label: str, color: str) -> Optional[HDTag]
     label = (label or "").strip()
     if not label:
         return None
+    color = color if color in TAG_COLORS else "Gray"
     tag = db.query(HDTag).filter(HDTag.tenant_id == tid, HDTag.name == label).first()
     if tag is None:
-        tag = HDTag(tenant_id=tid, name=label, color=color or "Gray")
+        tag = HDTag(tenant_id=tid, name=label, color=color)
         db.add(tag)
         db.flush()
     elif not tag.color:
-        tag.color = color or "Gray"
+        tag.color = color
     return tag
 
 
@@ -126,12 +149,23 @@ def _ticket_tags(db: Session, ticket_id: int) -> list[HDTag]:
 
 
 def serialize_ticket_tags(db: Session, ticket_id: int) -> list[dict]:
-    """A ticket's tags as [{"name","color"}] — for the tickets list/detail, which
-    serialize none today (common.ticket_row has no tag field)."""
+    """A ticket's tags as [{"name","color"}] — for the ticket detail."""
     return [{"name": t.name, "color": t.color} for t in _ticket_tags(db, ticket_id)]
 
 
-def update_tags(db: Session, tid: int, name: str, added: Optional[list[dict]], removed: Optional[list[str]]) -> dict:
+def tag_map(db: Session, tid: int) -> dict:
+    """{ticket_id: [label, ...]} for every tagged ticket of the tenant — one query for the list."""
+    out: dict = {}
+    rows = (db.query(HDTicketTag.ticket_id, HDTag.name)
+            .join(HDTag, HDTag.id == HDTicketTag.tag_id)
+            .filter(HDTag.tenant_id == tid).order_by(HDTag.name).all())
+    for ticket_id, label in rows:
+        out.setdefault(ticket_id, []).append(label)
+    return out
+
+
+def update_tags(db: Session, tid: int, name: str, added: Optional[list[dict]], removed: Optional[list[str]],
+                actor_email: Optional[str] = None) -> dict:
     """Frappe `update_tags`: apply a batch of add/remove changes to one ticket and
     log the net change. Frappe returned the new `_user_tags` string; the native
     contract returns {"ok": true} (the ticket's tags are read back via the list/
@@ -140,33 +174,81 @@ def update_tags(db: Session, tid: int, name: str, added: Optional[list[dict]], r
     if not t:
         raise HTTPException(status_code=404, detail="not found")
 
+    added = [{"name": _check_label(tag.get("name")), "color": tag.get("color")} for tag in added or []]
+    removed = [label for label in removed or [] if isinstance(label, str)]
     before = {tag.name for tag in _ticket_tags(db, t.id)}
-    for tag in added or []:
-        apply_tag(db, tid, t.id, tag.get("name", ""), tag.get("color") or "Gray")
-    for label in removed or []:
+    for tag in added:
+        apply_tag(db, tid, t.id, tag["name"], tag["color"] or "Gray")
+    for label in removed:
         _remove_tag(db, tid, t.id, label)
 
-    new_labels = [
-        label for tag in (added or [])
-        if (label := (tag.get("name") or "").strip()) and label not in before
-    ]
-    removed_present = [label for label in (removed or []) if label in before]
+    new_labels = [tag["name"] for tag in added if tag["name"] not in before]
+    removed_present = [label for label in removed if label in before]
     _log_tag_activity(db, tid, t.id, new_labels, removed_present)
     db.commit()
+    if new_labels or removed_present:
+        hd_audit(db, tenant_id=tid, actor_email=actor_email, action="ticket.tags", entity="ticket",
+                 entity_id=t.id, before={"tags": sorted(before)},
+                 after={"tags": sorted(x.name for x in _ticket_tags(db, t.id))})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return {"ok": True}
+
+
+def _get_tag(db: Session, tid: int, tag_id: int) -> HDTag:
+    tag = db.query(HDTag).filter(HDTag.id == tag_id, HDTag.tenant_id == tid).first()
+    if tag is None:
+        raise HTTPException(status_code=404, detail="tag not found")
+    return tag
+
+
+def edit_tag(db: Session, tid: int, tag_id: int, name: Optional[str], color: Optional[str],
+             actor_email: Optional[str] = None) -> dict:
+    """Rename and/or recolour a tag master. A rename keeps every ticket link (they
+    point at the tag id); a name another tag already uses is refused."""
+    tag = _get_tag(db, tid, tag_id)
+    before = {"name": tag.name, "color": tag.color}
+    if name is not None:
+        label = _check_label(name)
+        clash = db.query(HDTag).filter(HDTag.tenant_id == tid, HDTag.name == label, HDTag.id != tag.id).first()
+        if clash:
+            raise HTTPException(status_code=400, detail=f"a tag named '{label}' already exists")
+        tag.name = label
+    if color is not None:
+        if color not in TAG_COLORS:
+            raise HTTPException(status_code=400, detail=f"color must be one of {', '.join(TAG_COLORS)}")
+        tag.color = color
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="tag.update", entity="tag",
+             entity_id=tag.id, before=before, after={"name": tag.name, "color": tag.color})
+    db.commit()  # persist the audit row
+    return {"ok": True}
+
+
+def delete_tag(db: Session, tid: int, tag_id: int, actor_email: Optional[str] = None) -> dict:
+    """Delete a tag master and unlink it from every ticket."""
+    tag = _get_tag(db, tid, tag_id)
+    label = tag.name
+    unlinked = db.query(HDTicketTag).filter(HDTicketTag.tag_id == tag.id).delete(synchronize_session=False)
+    db.delete(tag)
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="tag.delete", entity="tag",
+             entity_id=tag_id, before={"name": label}, after={"tickets_unlinked": unlinked})
+    db.commit()  # persist the audit row
     return {"ok": True}
 
 
 # ─── endpoints ─────────────────────────────────────────────────────────────
 @router.get("/helpdesk/tags")
 def list_tags(db: Session = Depends(get_db), _: bool = Depends(require_view)):
-    """The tenant's tag master list (the picker). 200 + empty on none."""
-    rows = (
-        db.query(HDTag)
-        .filter(HDTag.tenant_id == tenant_id(db))
-        .order_by(HDTag.name)
-        .all()
-    )
-    return {"tags": [{"name": r.name, "color": r.color, "modified": iso(r.updated_at)} for r in rows]}
+    """The tenant's tag master list (the picker + Settings → Tags) with how many
+    tickets carry each tag. 200 + empty on none."""
+    tid = tenant_id(db)
+    rows = db.query(HDTag).filter(HDTag.tenant_id == tid).order_by(HDTag.name).all()
+    counts = dict(db.query(HDTicketTag.tag_id, func.count(HDTicketTag.id))
+                  .join(HDTag, HDTag.id == HDTicketTag.tag_id)
+                  .filter(HDTag.tenant_id == tid).group_by(HDTicketTag.tag_id).all())
+    return {"tags": [{"id": r.id, "name": r.name, "color": r.color, "tickets": int(counts.get(r.id) or 0),
+                      "modified": iso(r.updated_at)} for r in rows]}
 
 
 @router.post("/helpdesk/tickets/{name}/tags")
@@ -177,4 +259,16 @@ def update_ticket_tags(
     _user: GRCUser = Depends(require_auth),
     _: bool = Depends(require_edit),
 ):
-    return update_tags(db, tenant_id(db), name, body.added, body.removed)
+    return update_tags(db, tenant_id(db), name, body.added, body.removed, _user.email)
+
+
+@router.put("/helpdesk/tags/{tag_id}")
+def put_tag(tag_id: int, body: TagEdit, db: Session = Depends(get_db),
+            user: GRCUser = Depends(require_auth), _: bool = Depends(require_settings_manage)):
+    return edit_tag(db, tenant_id(db), tag_id, body.name, body.color, user.email)
+
+
+@router.delete("/helpdesk/tags/{tag_id}")
+def remove_tag(tag_id: int, db: Session = Depends(get_db),
+               user: GRCUser = Depends(require_auth), _: bool = Depends(require_settings_manage)):
+    return delete_tag(db, tenant_id(db), tag_id, user.email)
