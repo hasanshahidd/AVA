@@ -8,9 +8,10 @@ import { Check, Copy, KeyRound, Plug, Send, Trash2, Webhook } from "lucide-react
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Toggle, hdCall, useConfirmDelete } from "../_admin";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
 import { NmsSetup } from "./_nms";
+import { PowerBiFeed } from "./_powerbi";
 
 type Meta = { scopes: string[]; events: string[]; kinds: string[] };
-const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery" };
+const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery", "reporting:read": "Power BI / OData (read-only)" };
 const EVENT_LABEL: Record<string, string> = {
   ticket_created: "Ticket created", ticket_assigned: "Ticket assigned", status_changed: "Status changed",
   ticket_resolved: "Ticket resolved", reply_added: "Reply added", sla_breached: "SLA breached",
@@ -65,7 +66,8 @@ function KeyDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void;
       {raw ? <Secret label="This is the API key." value={raw} /> : (
         <div className="space-y-4">
           <Field label="Name" required hint="Who uses it, e.g. “Wazuh manager” or “PRTG”."><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Allowed to"><Checks options={meta.scopes} labels={SCOPE_LABEL} value={scopes} onChange={setScopes} /></Field>
+          <Field label="Allowed to"><Checks options={meta.scopes.filter((s) => s !== "reporting:read")} labels={SCOPE_LABEL} value={scopes} onChange={setScopes} /></Field>
+          <p className="m-0 text-[12px] text-slate-500">For Power BI or Excel reporting, use “Create read-only key” in the Power BI / OData section below instead.</p>
           <FormError msg={err} />
         </div>
       )}
@@ -271,6 +273,8 @@ export default function IntegrationsPage() {
           </Table>
         )}
       </Section>
+
+      <PowerBiFeed onKeyCreated={keys.reload} />
 
       <NmsSetup base={base} />
 
