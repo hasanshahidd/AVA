@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -59,6 +59,12 @@ class NoteOut(BaseModel):
     body: str
     author_name: Optional[str] = None
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _stored_as_utc(cls, v: datetime) -> datetime:
+        # stored naive UTC (utcnow): send the offset so a browser cannot read it as local time
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
 
     class Config:
         from_attributes = True

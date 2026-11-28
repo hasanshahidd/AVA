@@ -555,8 +555,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   // so runs[0] could be an old run (showed a stale "last scan Xh ago").
   const lastRun = runs.length
     ? runs.reduce((m: any, r: any) =>
-        new Date(r?.started_at || r?.created_at || 0).getTime() >
-        new Date(m?.started_at || m?.created_at || 0).getTime() ? r : m)
+        parseTs(r?.started_at || r?.created_at || 0).getTime() >
+        parseTs(m?.started_at || m?.created_at || 0).getTime() ? r : m)
     : undefined;
   const formatTime = (iso?: string | null) => {
     if (!iso) return '-';
@@ -621,8 +621,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   const sessions = useMemo(() => {
     if (!runs || runs.length === 0) return [];
     const sorted = [...runs].sort((a, b) => {
-      const ta = new Date(a.started_at || a.created_at || 0).getTime() || (a.id ?? 0);
-      const tb = new Date(b.started_at || b.created_at || 0).getTime() || (b.id ?? 0);
+      const ta = parseTs(a.started_at || a.created_at || 0).getTime() || (a.id ?? 0);
+      const tb = parseTs(b.started_at || b.created_at || 0).getTime() || (b.id ?? 0);
       return tb - ta;
     });
     const GAP_MS = 5 * 60 * 1000;
@@ -630,7 +630,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     let current: typeof groups[0] | null = null;
     let prevT = 0;
     for (const r of sorted) {
-      const t = new Date(r.started_at || r.created_at || 0).getTime();
+      const t = parseTs(r.started_at || r.created_at || 0).getTime();
       if (!current || (prevT - t) > GAP_MS) {
         current = { id: 's-' + r.id, runs: [r], startedAt: t, endedAt: t };
         groups.push(current);
@@ -1420,7 +1420,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       <b className={'text-[10.5px] font-semibold ' + MONO}>{rate}%</b>
                     </div>
                     {shown.map((run: any) => {
-                      const rt = new Date(run.started_at || run.created_at || 0).getTime();
+                      const rt = parseTs(run.started_at || run.created_at || 0).getTime();
                       const off = Math.max(0, Math.round((rt - session.endedAt) / 1000));
                       const st = (run.status || '').toLowerCase();
                       return (
