@@ -9,7 +9,7 @@ service accounts enabled. POST {base}/realms/{realm}/protocol/openid-connect/tok
 The service account needs the realm-management roles view-events (and
 view-users for the Directory import). Event saving must be enabled on the realm.
 
-Events API: GET {base}/admin/realms/{realm}/events?dateFrom=YYYY-MM-DD&max=<n>
+Events API: GET {base}/admin/realms/{realm}/events?dateFrom=YYYY-MM-DD&first=<offset>&max=<n>
 Docs: https://www.keycloak.org/docs-api/latest/rest-api/index.html#_realms_admin
 """
 from __future__ import annotations
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 VENDOR = "Keycloak"
 _LOCKOUT_ERRORS = {"user_temporarily_disabled", "user_disabled"}
+_MAX_PAGES = 50
 
 
 class KeycloakAdapter(SiemAdapter):
@@ -72,11 +73,17 @@ class KeycloakAdapter(SiemAdapter):
         return probe(VENDOR, lambda: ok(VENDOR, self._admin_get("/events", {"max": 1}), "event read"))
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
-        params: Dict[str, Any] = {"max": max(1, min(limit, 1000))}
+        page = max(1, min(limit, 1000))
+        params: Dict[str, Any] = {"max": page}
         if since:
             params["dateFrom"] = since.strftime("%Y-%m-%d")  # day granularity; filtered precisely below
-        body = ok(VENDOR, self._admin_get("/events", params), "event read").json()
-        events = [_to_event(r) for r in (body if isinstance(body, list) else []) if isinstance(r, dict)]
+        events: List[SecurityEvent] = []
+        for n in range(_MAX_PAGES):
+            body = ok(VENDOR, self._admin_get("/events", {**params, "first": n * page}), "event read").json()
+            rows = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
+            events.extend(_to_event(r) for r in rows)
+            if len(rows) < page or len(events) >= limit:
+                break
         if since:
             events = [e for e in events if e.timestamp >= aware(since)]
         return events[:limit]
@@ -95,6 +102,7 @@ def _to_event(row: Dict[str, Any]) -> SecurityEvent:
         affected_ip=row.get("ipAddress"),
         message=f"{who} — {etype}{f' ({error})' if error else ''}",
         raw=row,
+        user=None if who == "unknown" else who,
     )
 
 

@@ -9,7 +9,7 @@ client_secret, grant_type=client_credentials) returns a bearer token (~1 h).
 The worker app needs the Identity Data Read Only (or Environment Admin) role.
 
 Audit API: GET https://api.pingone.{tld}/v1/environments/{envId}/activities
-  ?filter=recordedat gt "<iso>"&limit=<n>  -> _embedded.activities[]
+  ?filter=recordedat gt "<iso>"&limit=<n>  -> _embedded.activities[], next page at _links.next.href
 Docs: https://apidocs.pingidentity.com/pingone/platform/v1/api/#audit-activities
 """
 from __future__ import annotations
@@ -23,11 +23,12 @@ from .. import guarded_http as requests
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import (FETCH_TIMEOUT, TEST_TIMEOUT, CachedToken, first_page_items,
-                           iso_z, ok, parse_ts, probe)
+                           iso_z, ok, parse_ts, probe, same_origin)
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "PingOne"
+_MAX_PAGES = 50
 _REGIONS = {"com": "North America", "eu": "Europe", "ca": "Canada", "asia": "Asia-Pacific"}
 
 
@@ -86,11 +87,18 @@ class PingOneAdapter(SiemAdapter):
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
         since = since or datetime.now(timezone.utc) - timedelta(days=1)
-        resp = ok(VENDOR, self._get(f"{self._api_base()}/activities",
-                                    {"filter": f'recordedat gt "{iso_z(since)}"',
-                                     "limit": max(1, min(limit, 1000))}), "audit activity read")
-        rows = first_page_items(resp.json(), "_embedded", "activities")
-        return [_activity_to_event(r) for r in rows[:limit]]
+        base = self._api_base()
+        url: Optional[str] = f"{base}/activities"
+        params: Optional[Dict[str, Any]] = {"filter": f'recordedat gt "{iso_z(since)}"',
+                                            "limit": max(1, min(limit, 1000))}
+        events: List[SecurityEvent] = []
+        for _ in range(_MAX_PAGES):
+            body = ok(VENDOR, self._get(url, params), "audit activity read").json()
+            events.extend(_activity_to_event(r) for r in first_page_items(body, "_embedded", "activities"))
+            url, params = ((body.get("_links") or {}).get("next") or {}).get("href"), None  # href carries the query
+            if not url or len(events) >= limit or not same_origin(url, base):
+                break
+        return events[:limit]
 
 
 def _activity_to_event(row: Dict[str, Any]) -> SecurityEvent:
@@ -109,6 +117,7 @@ def _activity_to_event(row: Dict[str, Any]) -> SecurityEvent:
         affected_ip=(row.get("client") or {}).get("ipAddress") if isinstance(row.get("client"), dict) else None,
         message=f"{user} — {result.get('description') or result.get('status') or action}",
         raw=row,
+        user=None if user == "unknown" else user,
     )
 
 

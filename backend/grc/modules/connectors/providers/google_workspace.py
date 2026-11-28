@@ -41,6 +41,11 @@ _HIGH = {"suspicious_login", "suspicious_login_less_secure_app", "suspicious_pro
          "gov_attack_warning", "account_disabled_password_leak", "account_disabled_hijacked"}
 _MEDIUM = {"login_verification", "risky_sensitive_action_blocked", "account_disabled_spamming"}
 _LOW = {"login_failure", "login_challenge"}
+# login_challenge_method values that are a second factor (password / knowledge / location checks are not).
+_SECOND_FACTORS = {"backup_code", "google_authenticator", "google_prompt", "idv_any_phone",
+                   "idv_preregistered_phone", "internal_two_factor", "offline_otp", "security_key",
+                   "security_key_otp", "sms", "totp"}
+_MAX_PAGES = 50
 
 
 class GoogleWorkspaceAdapter(SiemAdapter):
@@ -94,15 +99,40 @@ class GoogleWorkspaceAdapter(SiemAdapter):
         params: Dict[str, Any] = {"maxResults": max(1, min(limit, 1000))}
         if since:
             params["startTime"] = iso_z(since)
-        resp = ok(VENDOR, self._get(f"{ADMIN_BASE}/reports/v1/activity/users/all/applications/login",
-                                    params), "login audit read")
         events: List[SecurityEvent] = []
-        for item in resp.json().get("items") or []:
-            for ev in item.get("events") or []:
-                events.append(_to_event(item, ev))
-                if len(events) >= limit:
-                    return events
+        for _ in range(_MAX_PAGES):
+            body = ok(VENDOR, self._get(f"{ADMIN_BASE}/reports/v1/activity/users/all/applications/login",
+                                        params), "login audit read").json()
+            for item in body.get("items") or []:
+                for ev in item.get("events") or []:
+                    events.append(_to_event(item, ev))
+                    if len(events) >= limit:
+                        return events
+            token = body.get("nextPageToken")
+            if not token:
+                break
+            params = {**params, "pageToken": token}
         return events
+
+
+def _params(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """Reports event parameters [{name, value | boolValue | multiValue}] -> {name: value}."""
+    out: Dict[str, Any] = {}
+    for p in ev.get("parameters") or []:
+        if isinstance(p, dict) and p.get("name"):
+            out[p["name"]] = next((p[k] for k in ("boolValue", "multiValue", "value", "intValue") if k in p), None)
+    return out
+
+
+def _mfa(params: Dict[str, Any]) -> Optional[bool]:
+    """login_challenge_method lists the challenges passed; a 2-Step Verification method = MFA used."""
+    if params.get("is_second_factor") is True:
+        return True
+    methods = params.get("login_challenge_method")
+    if not methods:
+        return None
+    methods = methods if isinstance(methods, list) else [methods]
+    return any(m in _SECOND_FACTORS for m in methods)
 
 
 def _to_event(item: Dict[str, Any], ev: Dict[str, Any]) -> SecurityEvent:
@@ -118,6 +148,8 @@ def _to_event(item: Dict[str, Any], ev: Dict[str, Any]) -> SecurityEvent:
         affected_ip=item.get("ipAddress"),
         message=f"{who} — {name}",
         raw={"item": {k: v for k, v in item.items() if k != "events"}, "event": ev},
+        user=(item.get("actor") or {}).get("email"),
+        mfa=_mfa(_params(ev)),
     )
 
 

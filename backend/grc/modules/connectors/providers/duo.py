@@ -33,7 +33,10 @@ logger = logging.getLogger(__name__)
 
 VENDOR = "Duo"
 _HOST_RE = re.compile(r"^api-[a-z0-9]+\.duosecurity\.com$")
-_LOG_DELAY_MS = 2 * 60 * 1000  # Duo requires maxtime to be at least two minutes in the past
+_LOG_DELAY_MS = 2 * 60 * 1000
+_MAX_PAGES = 50
+# Duo `factor` values where access was allowed without a second factor being performed.
+_NO_FACTOR = {"bypass_code", "not_available", "trusted_network", "remembered_device"}  # Duo requires maxtime to be at least two minutes in the past
 
 
 def duo_canon_params(params: Dict[str, Any]) -> str:
@@ -69,17 +72,25 @@ class DuoAdapter(SiemAdapter):
     def _authlogs(self, since: datetime, limit: int) -> List[Dict[str, Any]]:
         maxtime = int(time.time() * 1000) - _LOG_DELAY_MS
         mintime = min(int(since.timestamp() * 1000), maxtime - 1)
-        resp = ok(VENDOR, self._get("/admin/v2/logs/authentication",
-                                    {"mintime": mintime, "maxtime": maxtime,
-                                     "limit": max(1, min(limit, 1000))}), "authentication log read")
-        return ((resp.json() or {}).get("response") or {}).get("authlogs") or []
+        params: Dict[str, Any] = {"mintime": mintime, "maxtime": maxtime, "limit": max(1, min(limit, 1000))}
+        rows: List[Dict[str, Any]] = []
+        for _ in range(_MAX_PAGES):
+            body = ((ok(VENDOR, self._get("/admin/v2/logs/authentication", params),
+                        "authentication log read").json() or {}).get("response") or {})
+            rows.extend(r for r in body.get("authlogs") or [] if isinstance(r, dict))
+            nxt = (body.get("metadata") or {}).get("next_offset")
+            if not nxt or len(rows) >= limit:
+                break
+            # next_offset comes back as [timestamp_ms, txid]; it is sent back comma-joined.
+            params = {**params, "next_offset": ",".join(str(x) for x in nxt) if isinstance(nxt, list) else str(nxt)}
+        return rows
 
     def test_connection(self) -> ConnectionTestResult:
         return probe(VENDOR, lambda: self._authlogs(datetime.now(timezone.utc) - timedelta(hours=1), 1))
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
         since = aware(since) or datetime.now(timezone.utc) - timedelta(days=1)
-        return [_to_event(r) for r in self._authlogs(since, limit)[:limit] if isinstance(r, dict)]
+        return [_to_event(r) for r in self._authlogs(since, limit)[:limit]]
 
 
 def _to_event(row: Dict[str, Any]) -> SecurityEvent:
@@ -96,6 +107,9 @@ def _to_event(row: Dict[str, Any]) -> SecurityEvent:
         affected_ip=device.get("ip"),
         message=f"{user} — {result or 'unknown'}" + (f" ({row['reason']})" if row.get("reason") else ""),
         raw=row,
+        user=None if user == "unknown" else user,
+        # A Duo authentication is the second factor: satisfied only on success with a real factor.
+        mfa=(result == "success" and str(row.get("factor") or "") not in _NO_FACTOR) if result else None,
     )
 
 
