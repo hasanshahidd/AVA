@@ -84,7 +84,7 @@ const CRIT_COLOR: Record<string, string> = { critical: '#991B1B', high: '#EA580C
 export const CRIT_KEYS = ['critical', 'high', 'medium', 'low'];
 
 const DIMS: Dim[] = [
-  { key: 'criticality', label: 'Criticality', type: 'enum', get: critOf, options: [...CRIT_KEYS.map((c) => ({ value: c, label: cap(c), color: CRIT_COLOR[c] })), { value: 'none', label: 'Not rated' }] },
+  { key: 'criticality', label: 'Criticality', type: 'enum', get: (a) => (CRIT_KEYS.includes(critOf(a)) ? critOf(a) : 'none'), options: [...CRIT_KEYS.map((c) => ({ value: c, label: cap(c), color: CRIT_COLOR[c] })), { value: 'none', label: 'Not rated' }] },
   { key: 'lane', label: 'Type', type: 'enum', get: laneOf, options: Object.entries(LANE_LABEL).map(([value, label]) => ({ value, label })) },
   { key: 'scan_mode', label: 'Discovery', type: 'enum', get: modeOf, options: opts(['easm', 'External (EASM)'], ['credential', 'Credentialed'], ['uncredential', 'Uncredentialed']) },
   { key: 'side', label: 'Side', type: 'enum', get: sideOf, options: opts(['external', 'External'], ['internal', 'Internal']) },
