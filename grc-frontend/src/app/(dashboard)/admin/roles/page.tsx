@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { DataTable, IfPermission, SearchInput, PageLoader } from '@/components/ui';
+import { DataTable, IfPermission, PageLoader } from '@/components/ui';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { ADMIN_ROLES } from '@/lib/interactive/adminLists';
 import { Edit2, Eye, Plus, Trash2, Users, X } from 'lucide-react';
 import { adminApi, AdminRole, PermissionModule } from '@/lib/api';
 import { authedFetch } from '@/lib/auth-fetch';
@@ -57,7 +59,6 @@ export default function RolesManagementPage() {
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editingRole, setEditingRole] = useState<AdminRole | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
   const [formData, setFormData] = useState({
     name: '',
     description: '',
@@ -324,14 +325,9 @@ export default function RolesManagementPage() {
     },
   ];
 
-  const filteredRoles = useMemo(() => {
-    if (!searchTerm.trim()) return roles;
-    const q = searchTerm.toLowerCase();
-    return roles.filter((r) =>
-      r.name?.toLowerCase().includes(q) ||
-      r.description?.toLowerCase().includes(q)
-    );
-  }, [roles, searchTerm]);
+  // Search + filters over the loaded roles (name, description, permission), in the URL (?c.roles.*).
+  const list = useListSearch(ADMIN_ROLES, roles);
+  const filteredRoles = list.rows;
 
   if (loading) {
     return (
@@ -367,19 +363,10 @@ export default function RolesManagementPage() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex-1 min-w-[180px] sm:max-w-md">
-          <SearchInput
-            value={searchTerm}
-            onChange={setSearchTerm}
-            placeholder="Search roles..."
-            size="md"
-          />
-        </div>
-      </div>
+      <ListBar def={ADMIN_ROLES} list={list} slash />
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <DataTable data={filteredRoles} columns={columns} />
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden" ref={list.box}>
+        {list.active && !filteredRoles.length ? <ListEmpty def={ADMIN_ROLES} list={list} /> : <DataTable data={filteredRoles} columns={columns} />}
       </div>
 
       {showModal && (

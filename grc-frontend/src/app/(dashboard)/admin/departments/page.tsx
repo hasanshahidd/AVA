@@ -10,6 +10,9 @@
 
 import { useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { ADMIN_DEPARTMENTS } from '@/lib/interactive/adminLists';
 import apiClient, { teamsApi, type Team } from '@/lib/api';
 import { Plus, Pencil, Trash2, X, Loader2, Building2, Check } from 'lucide-react';
 
@@ -50,6 +53,7 @@ export default function DepartmentsAdminPage() {
 
   const depts = deptsQ.data ?? [];
   const teams = teamsQ.data ?? [];
+  const list = useListSearch(ADMIN_DEPARTMENTS, depts);
 
   return (
     <div className="space-y-4">
@@ -72,7 +76,10 @@ export default function DepartmentsAdminPage() {
         </button>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      {depts.length > 0 && <ListBar def={ADMIN_DEPARTMENTS} list={list} slash />}
+
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white" ref={list.box}>
+        <ListEmpty def={ADMIN_DEPARTMENTS} list={list} />
         {deptsQ.isLoading ? (
           <div className="flex h-28 items-center justify-center text-slate-400">
             <Loader2 className="h-5 w-5 animate-spin" />
@@ -95,11 +102,11 @@ export default function DepartmentsAdminPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {depts.map((d) => (
+              {list.rows.map((d: Department) => (
                 <tr key={d.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-2.5 font-medium text-slate-900">{d.name}</td>
-                  <td className="px-4 py-2.5 text-slate-500">{d.description || '—'}</td>
-                  <td className="px-4 py-2.5 text-slate-700">{d.default_team || <span className="text-slate-400">—</span>}</td>
+                  <td className="px-4 py-2.5 font-medium text-slate-900"><Mark text={d.name} q={list.q} /></td>
+                  <td className="px-4 py-2.5 text-slate-500">{d.description ? <Mark text={d.description} q={list.q} /> : '—'}</td>
+                  <td className="px-4 py-2.5 text-slate-700">{d.default_team ? <Mark text={d.default_team} q={list.q} /> : <span className="text-slate-400">—</span>}</td>
                   <td className="px-4 py-2.5">
                     {d.enabled ? (
                       <span className="inline-flex items-center gap-1 text-[12px] font-medium text-emerald-700">

@@ -7,6 +7,9 @@ import {
 } from 'lucide-react';
 import { teamsApi, assetsApi, type Team, type TeamMember } from '@/lib/api';
 import { PageLoader } from '@/components/ui';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { ADMIN_TEAMS } from '@/lib/interactive/adminLists';
 
 const TEAM_ROLES = [
   { value: 'lead', label: 'Lead' },
@@ -47,6 +50,8 @@ export default function TeamsAdminPage() {
     },
     onError: (e: unknown) => setError(extractError(e) || 'Delete failed.'),
   });
+
+  const list = useListSearch(ADMIN_TEAMS, teams ?? []);
 
   if (isLoading) return <PageLoader className="h-64" />;
 
@@ -91,7 +96,9 @@ export default function TeamsAdminPage() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" ref={list.box}>
+              <ListBar def={ADMIN_TEAMS} list={list} slash className="mb-3" />
+              <ListEmpty def={ADMIN_TEAMS} list={list} />
               <table className="w-full text-sm">
                 <thead className="text-xs text-slate-500 border-b border-slate-200">
                   <tr>
@@ -103,15 +110,15 @@ export default function TeamsAdminPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {teams.map((t) => (
+                  {list.rows.map((t: Team) => (
                     <tr key={t.id} className="border-b border-slate-100 hover:bg-slate-50">
                       <td className="py-2">
-                        <p className="font-medium text-slate-900">{t.name}</p>
+                        <p className="font-medium text-slate-900"><Mark text={t.name} q={list.q} /></p>
                         {t.description && (
-                          <p className="text-xs text-slate-500 truncate max-w-md">{t.description}</p>
+                          <p className="text-xs text-slate-500 truncate max-w-md"><Mark text={t.description} q={list.q} /></p>
                         )}
                       </td>
-                      <td className="text-slate-700">{t.lead_user_name || '—'}</td>
+                      <td className="text-slate-700">{t.lead_user_name ? <Mark text={t.lead_user_name} q={list.q} /> : '—'}</td>
                       <td className="text-slate-700">{t.member_count}</td>
                       <td>
                         <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${t.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-slate-100 text-slate-600'}`}>
