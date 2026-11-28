@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useRef, useEffect } from 'react';
 import Link from 'next/link';
+import { useLocalSearch } from '@/components/interactive/LocalSearchBar';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { integrationsApi, assetsApi } from '@/lib/api';
 import {
@@ -376,6 +377,12 @@ export default function HostedScanPage() {
     },
   });
   const recent: Run[] = recentData?.data?.runs || [];
+  const history = useLocalSearch(recent, {
+    noun: 'scans', placeholder: 'Search scan history: name, targets, status…',
+    fields: [{ key: 'scan_name', label: 'Scan name' }, { key: 'targets', label: 'Targets' }, { key: 'status', label: 'Status' }],
+    facets: [{ key: 'status', label: 'Status', type: 'enum' }],
+    text: (r, f) => (r as unknown as Record<string, unknown>)[f],
+  });
   // The clicked session first — so while its detail loads, the panel already shows
   // THAT scan, not a flash of the newest one — else newest active, else newest.
   const shownRunLite: Run | undefined =
@@ -547,7 +554,8 @@ export default function HostedScanPage() {
                   <Square size={12} /> Stop
                 </button>
               ) : shownRun.status === 'completed' ? (
-                <Link href="/vulnerabilities" className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-primary-700 bg-primary-50 border border-primary-200 rounded-lg hover:bg-primary-100 shrink-0">
+                <Link href={connId != null ? `/integrations?pf.connection=${connId}#scanner-findings` : '/vulnerabilities'} title="The findings this scanner connection imported"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-primary-700 bg-primary-50 border border-primary-200 rounded-lg hover:bg-primary-100 shrink-0">
                   View findings <ExternalLink size={13} />
                 </Link>
               ) : null}
@@ -656,6 +664,9 @@ export default function HostedScanPage() {
           {recent.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-400">No scans yet.</div>
           ) : (
+            <>
+            <div className="border-b border-slate-100 px-5 py-2.5">{history.bar}</div>
+            {history.none}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-[11px] uppercase tracking-wide text-slate-400 border-b border-slate-100">
@@ -668,7 +679,7 @@ export default function HostedScanPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
-                {recent.map((r) => (
+                {history.shown.map((r) => (
                   <tr key={r.id} className={`hover:bg-slate-50/60 cursor-pointer ${runId === r.id ? 'bg-primary-50/40' : ''}`} onClick={() => openRun(r.id)}>
                     <td className="px-5 py-3 font-medium text-slate-800 whitespace-nowrap">{r.scan_name || `Scan #${r.id}`}</td>
                     <td className="px-2 py-3 font-mono text-xs text-slate-600 max-w-[220px] truncate" title={r.targets}>{r.targets}</td>
@@ -694,6 +705,7 @@ export default function HostedScanPage() {
                 ))}
               </tbody>
             </table>
+            </>
           )}
         </div>
       )}

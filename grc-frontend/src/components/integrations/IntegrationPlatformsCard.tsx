@@ -96,7 +96,9 @@ export function IntegrationPlatformsCard() {
     queryFn: async () => {
       try {
         const r = await integrationsApi.listConnections();
-        return (r?.data || []) as Array<{ integration_type?: string }>;
+        // the endpoint answers { connections: [...] }; treating that object as an array crashed the whole page
+        const d = r?.data;
+        return (Array.isArray(d) ? d : d?.connections ?? []) as Array<{ integration_type?: string }>;
       } catch {
         return [];
       }

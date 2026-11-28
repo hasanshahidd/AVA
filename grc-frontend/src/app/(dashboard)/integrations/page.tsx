@@ -18,6 +18,10 @@ import {
 import Link from 'next/link';
 import { IdentityProvidersCard } from '@/components/integrations/IdentityProvidersCard';
 import { IntegrationPlatformsCard } from '@/components/integrations/IntegrationPlatformsCard';
+import { Drill, FilterChips, LegendRows, StackBar, TileMenu, usePageFilters, merge, type Datum } from '@/components/interactive';
+import { EntityRegister } from '@/components/interactive/EntityRegister';
+import { scannerFindingsTotal } from '@/lib/interactive/entities/scannerFindings';
+import { idList, useInventoryIds } from '@/lib/interactive/cHooks';
 import {
   BarChart,
   Bar,
@@ -47,7 +51,20 @@ const SEVERITY_COLORS: Record<string, string> = {
 const PIE_COLORS = ['#e11d48', '#ea580c', '#f59e0b', '#10b981', '#64748b'];
 
 export default function IntegrationsDashboardPage() {
-  const [connectionFilter, setConnectionFilter] = useState<number | undefined>();
+  // Page cross-filter in the URL (?pf.connection=<id>, ?pf.severity=…): Ctrl+click a connection or a severity.
+  // Every analytics call already takes connection_id, so the whole page follows the selected connection.
+  const pf = usePageFilters();
+  const connectionFilter = Number(pf.filters.connection) || undefined;
+  // The numbers that drill are counted by the SAME endpoint the drawer lists from (own dimension lifted),
+  // so a tile always equals its drawer and the register below.
+  const tileKeys = ['all', 'open', 'closed', 'overdue', 'critical', 'high', 'medium', 'low', 'info'] as const;
+  const tileFilters = (k: (typeof tileKeys)[number]): Record<string, string> =>
+    (k === 'all' ? {} : ['open', 'closed', 'overdue'].includes(k) ? { state: k } : { severity: k });
+  const tiles = useQuery({
+    queryKey: ['idash', 'scanner-finding-tiles', pf.filters],
+    queryFn: async () => Object.fromEntries(await Promise.all(tileKeys.map(async (k) => [k, await scannerFindingsTotal(merge(pf.filters, tileFilters(k)))] as const))) as Record<(typeof tileKeys)[number], number>,
+  });
+  const T = tiles.data;
 
   const { data: overview, isLoading: loadingOverview, isError: overviewError } = useQuery({
     queryKey: ['integrations-overview', connectionFilter],
@@ -105,6 +122,15 @@ export default function IntegrationsDashboardPage() {
   const assets = topAssets?.data || [];
   const coverageData = coverage?.data;
   const connections = connStats?.data || [];
+  const scannerAssetIds = useInventoryIds((overview?.data?.asset_ids ?? []) as number[]);
+  const importedIds = useInventoryIds(Array.from(new Set((connections as any[]).flatMap((c: any) => (c.asset_ids ?? []) as number[]))));
+  const covDrill = (ids: number[], n: number, what: string) => {
+    const ok = ids.filter((id) => scannerAssetIds.includes(id));
+    return ok.length === n ? <Drill entity="assets" scope="none" filters={{ id: idList(ok) }} count={n} label={what} title={what} variant="text" className="cursor-pointer border-0 bg-transparent p-0 underline decoration-dotted">{n}</Drill> : <>{n}</>;
+  };
+  const sevParts: Datum[] = (['critical', 'high', 'medium', 'low', 'info'] as const).map((k) => ({
+    key: k, label: k[0].toUpperCase() + k.slice(1), n: T?.[k] ?? 0, c: SEVERITY_COLORS[k], filters: { severity: k },
+  }));
 
   const severityPieData = ov ? Object.entries(ov.severity_distribution || {})
     .filter(([, v]) => (v as number) > 0)
@@ -156,16 +182,25 @@ export default function IntegrationsDashboardPage() {
         </div>
       </div>
 
+      <div><FilterChips entity="scannerFindings" label="Page filtered by" floating /></div>
       <IdentityProvidersCard />
 
       <IntegrationPlatformsCard />
 
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-        <StatCard label="Total Vulns" value={ov?.total_vulnerabilities || 0} icon={Shield} color="primary" />
-        <StatCard label="Open" value={ov?.open_vulnerabilities || 0} icon={AlertTriangle} color="rose" />
-        <StatCard label="Closed" value={ov?.closed_vulnerabilities || 0} icon={Target} color="emerald" />
-        <StatCard label="Overdue" value={ov?.overdue_vulnerabilities || 0} icon={Clock} color="orange" />
-        <StatCard label="Assets" value={ov?.total_assets || 0} icon={Server} color="slate" />
+        {([
+          ['Total Vulns', 'all', Shield, 'primary', 'Scanner findings (all states)'],
+          ['Open', 'open', AlertTriangle, 'rose', 'Open scanner findings'],
+          ['Closed', 'closed', Target, 'emerald', 'Closed scanner findings'],
+          ['Overdue', 'overdue', Clock, 'orange', 'Overdue scanner findings'],
+        ] as const).map(([label, k, icon, color, what]) => (
+          <Drill key={k} as="div" entity="scannerFindings" filters={tileFilters(k)} count={T ? T[k] : undefined} label={what} variant="none" className="cursor-pointer">
+            <StatCard label={label} value={T ? T[k] : '…'} icon={icon} color={color} />
+          </Drill>
+        ))}
+        {(() => { const ids = ((ov?.asset_ids ?? []) as number[]).filter((id) => scannerAssetIds.includes(id)); const n = ov?.total_assets || 0; return ids.length === n
+          ? <Drill as="div" entity="assets" scope="none" filters={{ id: idList(ids) }} count={n} label="Assets with scanner findings" title="Assets with scanner findings" variant="none" className="cursor-pointer"><StatCard label="Assets" value={n} icon={Server} color="slate" /></Drill>
+          : <StatCard label="Assets" value={n} icon={Server} color="slate" />; })()}
         <StatCard
           label="SLA Rate"
           value={`${slaData?.compliance_rate || 0}%`}
@@ -176,20 +211,14 @@ export default function IntegrationsDashboardPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <h3 className="text-sm font-semibold text-slate-700 mb-4">Severity Distribution</h3>
-          {severityPieData.length > 0 ? (
-            <ResponsiveContainer width="100%" height={250}>
-              <PieChart>
-                <Pie data={severityPieData} cx="50%" cy="50%" outerRadius={90} dataKey="value" label={({ name, value }) => `${name}: ${value}`}>
-                  {severityPieData.map((_, i) => (
-                    <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
+          <div className="mb-4 flex items-center justify-between"><h3 className="text-sm font-semibold text-slate-700">Severity Distribution</h3><TileMenu entity="scannerFindings" title="Scanner findings by severity" /></div>
+          {T && sevParts.some((p) => p.n > 0) ? (
+            <div className="flex h-[250px] flex-col justify-center gap-4">
+              <StackBar entity="scannerFindings" parts={sevParts} label="Scanner findings by severity" height={18} />
+              <LegendRows entity="scannerFindings" parts={sevParts} total={sevParts.reduce((a, p) => a + p.n, 0)} />
+            </div>
           ) : (
-            <div className="flex items-center justify-center h-[250px] text-slate-400 text-sm">No vulnerability data</div>
+            <div className="flex items-center justify-center h-[250px] text-slate-400 text-sm">{tiles.isLoading ? 'Loading…' : 'No vulnerability data'}</div>
           )}
         </div>
 
@@ -242,9 +271,9 @@ export default function IntegrationsDashboardPage() {
           <p className="text-xs text-slate-500 mb-4">Assets covered by scanner</p>
           <div className="space-y-2 text-sm">
             <div className="flex justify-between"><span className="text-slate-500">Total assets</span><span className="font-medium">{coverageData?.total_assets || 0}</span></div>
-            <div className="flex justify-between"><span className="text-slate-500">Scanner assets</span><span className="font-medium">{coverageData?.scanner_assets || 0}</span></div>
+            <div className="flex justify-between"><span className="text-slate-500">Scanner assets</span><span className="font-medium">{covDrill((coverageData?.scanner_asset_ids ?? []) as number[], coverageData?.scanner_assets || 0, 'Assets with scanner findings')}</span></div>
             <div className="flex justify-between"><span className="text-slate-500">Assessed</span><span className="font-medium text-emerald-600">{coverageData?.assessed_assets || 0}</span></div>
-            <div className="flex justify-between"><span className="text-slate-500">Stale (&gt;30 days)</span><span className="font-medium text-amber-600">{coverageData?.stale_assets || 0}</span></div>
+            <div className="flex justify-between"><span className="text-slate-500">Stale (&gt;30 days)</span><span className="font-medium text-amber-600">{covDrill((coverageData?.stale_asset_ids ?? []) as number[], coverageData?.stale_assets || 0, 'Assets whose newest scanner finding is over 30 days old')}</span></div>
           </div>
         </div>
       </div>
@@ -271,7 +300,7 @@ export default function IntegrationsDashboardPage() {
                 {(assets as any[]).map((a: any) => (
                   <tr key={a.id} className="border-b border-slate-50 hover:bg-slate-50">
                     <td className="py-2">
-                      <div className="font-medium text-slate-800">{a.name || 'Unnamed Asset'}</div>
+                      <Link href={`/assets/${a.id}`} className="font-medium text-slate-800 hover:text-primary-700 hover:underline" title="Open this asset in Inventory">{a.name || 'Unnamed Asset'}</Link>
                     </td>
                     <td className="text-right text-rose-600 font-medium">{a.critical_vulns}</td>
                     <td className="text-right text-orange-600 font-medium">{a.severe_vulns}</td>
@@ -299,7 +328,10 @@ export default function IntegrationsDashboardPage() {
                 <div>
                   <div className="font-medium text-slate-800 text-sm">{c.connection_name}</div>
                   <div className="text-xs text-slate-400">
-                    {c.total_assets} assets &middot; {c.total_vulns} vulns
+                    {(() => { const ids = ((c.asset_ids ?? []) as number[]).filter((id) => importedIds.includes(id)); return ids.length === c.total_assets
+                      ? <Drill entity="assets" scope="none" filters={{ id: idList(ids) }} count={c.total_assets} label={`Assets imported by ${c.connection_name}`} title={`Assets imported by ${c.connection_name}`} variant="text" className="cursor-pointer border-0 bg-transparent p-0 underline decoration-dotted">{c.total_assets} assets</Drill>
+                      : <span title="Some of these assets are no longer in the inventory register">{c.total_assets} assets</span>; })()} &middot;{' '}
+                    <Drill entity="scannerFindings" filters={{ connection: String(c.connection_id) }} count={c.total_vulns} label={`Scanner findings imported by ${c.connection_name}`} title={`Scanner findings imported by ${c.connection_name}`} variant="text" className="cursor-pointer border-0 bg-transparent p-0 underline decoration-dotted">{c.total_vulns} vulns</Drill>
                     {c.last_sync_at && ` &middot; Last sync: ${new Date(c.last_sync_at).toLocaleDateString()}`}
                   </div>
                 </div>
@@ -321,6 +353,10 @@ export default function IntegrationsDashboardPage() {
             )}
           </div>
         </div>
+      </div>
+      <div id="scanner-findings" className="bg-white rounded-xl border border-slate-200 p-5" style={{ height: 520 }}>
+        <h3 className="text-sm font-semibold text-slate-700 mb-3">Scanner findings</h3>
+        <div style={{ height: 440 }}><EntityRegister entity="scannerFindings" fixed={pf.filters} placeholder="Search scanner findings: title, CVE, host, finding ID…" emptyHint="No scanner findings yet. They appear after a scanner connection syncs." /></div>
       </div>
     </div>
   );

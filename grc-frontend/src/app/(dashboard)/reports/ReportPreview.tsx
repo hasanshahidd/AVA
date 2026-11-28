@@ -112,7 +112,7 @@ function MarkRows({ req, mark, onClose }: { req: PreviewRequest; mark: MarkPick;
   return (
     <div className="no-print fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={mark.title} data-report-rows>
       <div className="absolute inset-0 bg-slate-900/20" onClick={onClose} />
-      <div className="relative flex h-full w-[min(880px,92vw)] flex-col bg-white shadow-2xl">
+      <div className="relative flex h-full w-[min(880px,92vw)] flex-col bg-white shadow-2xl" data-tile data-tile-title={mark.title}>
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
           <div className="min-w-0">
             <div className="text-[11px] font-medium text-slate-500">{req.label} report › rows behind this mark</div>

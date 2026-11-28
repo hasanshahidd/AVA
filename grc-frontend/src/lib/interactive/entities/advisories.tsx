@@ -3,7 +3,10 @@
  *
  * Filter keys: id · severity (incl. `none` = not rated) · status · source · region · origin (upload | sync) ·
  * year · cve · asset (an affected inventory asset id) · has_exposure (bool: at least one affected asset) ·
- * has_cves (bool) · age (days since published, else since ingested).
+ * has_cves (bool) · checked (bool: a match has been run, i.e. asset_total_count > 0) · age (days since published,
+ * else since ingested).
+ * Status `open` is the default of every synced advisory and only means "not resolved / not ruled out": it does
+ * NOT mean an asset is affected. `has_exposure` is the filter for that.
  * A row drills one level deeper into its affected assets (assets: id=<ids>) when it has any and the stored
  * count agrees with the applicability rows; otherwise the row opens the advisory page.
  */
@@ -27,6 +30,7 @@ export const ADV_FACETS: Facet[] = [
   { key: 'age', label: 'Published', type: 'range', unit: 'days', options: ADV_AGE },
   { key: 'has_exposure', label: 'Has exposure', type: 'bool', trueLabel: 'Affects our assets', falseLabel: 'No affected asset' },
   { key: 'has_cves', label: 'Lists CVEs', type: 'bool', trueLabel: 'Lists CVEs', falseLabel: 'No CVE listed' },
+  { key: 'checked', label: 'Matched against assets', type: 'bool', trueLabel: 'Matched against assets', falseLabel: 'Not yet matched against assets' },
   { key: 'cve', label: 'CVE', type: 'enum' },
   { key: 'asset', label: 'Affected asset', type: 'enum' },
   { key: 'id', label: 'Advisory', type: 'enum' },
@@ -66,7 +70,7 @@ export default localEntity<AdvisoryRow>({
   title: (f) => ['Advisories', f.status && `Status: ${words(f.status, statusLabel)}`, f.severity && `Severity: ${words(f.severity, sevLabel)}`, f.source && `Source: ${f.source}`,
     f.region && `Region: ${f.region}`, f.origin && words(f.origin, (x) => (x === 'sync' ? 'Synced feed' : 'Uploaded')), f.year && `Year: ${f.year}`,
     f.age && (ADV_AGE.find((o) => o.value === f.age)?.label ?? `Published: ${f.age} days ago`),
-    f.has_exposure && (f.has_exposure === '1' ? 'Affecting our assets' : 'No affected asset'), f.has_cves && (f.has_cves === '1' ? 'Listing CVEs' : 'No CVE listed'),
+    f.has_exposure && (f.has_exposure === '1' ? 'Affecting our assets' : 'No affected asset'), f.has_cves && (f.has_cves === '1' ? 'Listing CVEs' : 'No CVE listed'), f.checked && (f.checked === '1' ? 'Matched against assets' : 'Not yet matched against assets'),
     f.cve && f.cve.toUpperCase(), f.asset && `Affecting asset #${f.asset}`, f.id && `#${f.id}`].filter(Boolean).join(' · '),
   columns: [
     { key: 'title', label: 'Advisory', sort: 'title', text: (r) => r.title, render: (r, { q }) => <Two a={r.title} b={`${r.source} · ${r.region}${r.cve_ids.length ? ` · ${r.cve_ids.slice(0, 3).join(', ')}${r.cve_ids.length > 3 ? '…' : ''}` : ''}`} q={q} /> },

@@ -2,6 +2,7 @@
 
 import { PageLoader } from '@/components/ui';
 import { Drill } from '@/components/interactive';
+import { ExploreLink } from '@/lib/interactive/cRelations';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -199,6 +200,13 @@ export default function AdvisoryDetailPage() {
         </div>
 
         {advisory.summary && <div className="mt-3"><RichText text={advisory.summary} /></div>}
+
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs cw-text-muted" data-relations>
+          <span className="font-semibold">Related:</span>
+          <ExploreLink q={`type:cve has:advisories(id=${advisory.id})`} words="The CVEs this advisory names">its CVEs</ExploreLink>
+          <ExploreLink q={`type:asset has:advisories(id=${advisory.id})`} words="Assets this advisory affects">assets it affects</ExploreLink>
+          <ExploreLink q={`type:finding has:advisories(id=${advisory.id})`} words="Open findings for the CVEs this advisory names">open findings for its CVEs</ExploreLink>
+        </div>
 
         {advisory.flow && (
           <div className="mt-3">
