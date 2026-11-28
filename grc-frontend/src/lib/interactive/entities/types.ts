@@ -9,7 +9,8 @@ import type { DrillTarget, Filters } from '../filters';
 export type EntityKey =
   | 'findings' | 'assets' | 'hosts' | 'riskAssets' | 'pentestRuns' | 'pentestFindings' | 'advisories'
   | 'agents' | 'connectors' | 'reports' | 'packages' | 'services' | 'cisRules' | 'users' | 'assetFindings'
-  | 'cisAssets' | 'cisResults' | 'assetChanges' | 'critAssessments' | 'discoveryObservations' | 'scannerFindings';
+  | 'cisAssets' | 'cisResults' | 'assetChanges' | 'critAssessments' | 'discoveryObservations' | 'scannerFindings'
+  | 'telemetryAssets' | 'telemetryRecords';
 
 export type FacetType = 'enum' | 'bool' | 'range' | 'text' | 'date';
 export type FacetOption = { value: string; label: string; color?: string };
