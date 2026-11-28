@@ -7,6 +7,9 @@ Manager SecurityInsights API:
         /providers/Microsoft.OperationalInsights/workspaces/{ws}
         /providers/Microsoft.SecurityInsights/incidents?api-version=2024-03-01
 
+Each incident's IP / host / account entities come from
+POST .../incidents/{id}/entities (the list carries none).
+
 Auth: Entra ID (Azure AD) OAuth2 client credentials, scope
 https://management.azure.com/.default. The app registration needs the
 **Microsoft Sentinel Reader** role on the workspace (or its resource group).
@@ -16,11 +19,13 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import (BearerTokenMixin, client_credentials_token, find_cves, http_error,
                       iso_z, parse_ts, require, sev_word)
+from ._adapter_kit import same_origin
 
 logger = logging.getLogger(__name__)
 
@@ -69,32 +74,63 @@ class SentinelAdapter(BearerTokenMixin, SiemAdapter):
         flt = "properties/status ne 'Closed'"
         if since:
             flt += f" and properties/lastModifiedTimeUtc gt {iso_z(since)}"
-        url: Optional[str] = self._incidents_url()
+        base = self._incidents_url()
+        url: Optional[str] = base
         params: Optional[Dict[str, Any]] = {
             "api-version": _API_VERSION, "$filter": flt,
             "$orderby": "properties/lastModifiedTimeUtc desc", "$top": min(limit, _PAGE),
         }
-        events: List[SecurityEvent] = []
-        while url and len(events) < limit:
+        items: List[Dict[str, Any]] = []
+        while url and len(items) < limit:
             resp = self._authed("get", url, params=params)
             if resp.status_code != 200:
                 raise http_error("Microsoft Sentinel incidents", resp)
             body = resp.json() or {}
-            events.extend(_incident_to_event(i) for i in body.get("value") or [])
+            items.extend(i for i in body.get("value") or [] if isinstance(i, dict))
             url, params = body.get("nextLink"), None  # nextLink already carries the query
-        return events[:limit]
+            if url and not same_origin(url, _ARM):
+                raise RuntimeError("Microsoft Sentinel returned a nextLink outside management.azure.com")
+        return [_incident_to_event(i, self._entities(base, i)) for i in items[:limit]]
+
+    def _entities(self, base: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        """Source IP / host / account of an incident: POST incidents/{id}/entities
+        (the incident summary carries no entities). A failed lookup keeps the incident."""
+        name = item.get("name")
+        if not name:
+            return {}
+        try:
+            resp = self._authed("post", f"{base}/{quote(str(name), safe='')}/entities",
+                                params={"api-version": _API_VERSION})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Sentinel entities lookup failed: %s", exc)
+            return {}
+        if resp.status_code != 200:
+            logger.warning("Sentinel entities lookup for an incident returned %s", resp.status_code)
+            return {}
+        found: Dict[str, Any] = {}
+        for ent in (resp.json() or {}).get("entities") or []:
+            kind, props = ent.get("kind"), ent.get("properties") or {}
+            if kind == "Ip" and props.get("address"):
+                found.setdefault("ip", props["address"])
+            elif kind == "Host" and props.get("hostName"):
+                found.setdefault("host", props["hostName"])
+            elif kind == "Account" and props.get("accountName"):
+                upn = props.get("upnSuffix")
+                found.setdefault("user", f"{props['accountName']}@{upn}" if upn else props["accountName"])
+        return found
 
 
-def _incident_to_event(item: Dict[str, Any]) -> SecurityEvent:
+def _incident_to_event(item: Dict[str, Any], ents: Dict[str, Any]) -> SecurityEvent:
     p = item.get("properties") or {}
     return SecurityEvent(
         source_event_id=str(item.get("name") or p.get("incidentNumber")),
-        timestamp=parse_ts(p.get("createdTimeUtc") or p.get("lastModifiedTimeUtc")),
+        timestamp=parse_ts(p.get("firstActivityTimeUtc") or p.get("createdTimeUtc") or p.get("lastModifiedTimeUtc")),
         severity=sev_word(p.get("severity")),
         rule_name=p.get("title") or "sentinel_incident",
         cve_ids=find_cves(p.get("title"), p.get("description"), p.get("labels")),
-        affected_host=None,  # entities need a per-incident call; title/description carry the host
-        affected_ip=None,
+        affected_host=ents.get("host"),
+        affected_ip=ents.get("ip"),
+        user=ents.get("user"),
         message=p.get("description"),
         raw=item,
     )

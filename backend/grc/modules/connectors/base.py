@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -260,9 +260,46 @@ class SecurityEvent:
     rule_name: str
     cve_ids: List[str] = field(default_factory=list)
     affected_host: Optional[str] = None
-    affected_ip: Optional[str] = None
+    affected_ip: Optional[str] = None   # the event's source / client IP
     message: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
+    # Identity feeds: who signed in, whether MFA was used, whether the account is privileged.
+    # None = the vendor's event doesn't say (never guessed).
+    user: Optional[str] = None
+    mfa: Optional[bool] = None
+    privileged: Optional[bool] = None
+
+
+@dataclass
+class EndpointDevice:
+    """One endpoint as an EDR console reports it (device inventory beside detections)."""
+    device_id: str
+    host_name: Optional[str] = None
+    ip_address: Optional[str] = None
+    mac_address: Optional[str] = None
+    serial_number: Optional[str] = None
+    os_name: Optional[str] = None
+    agent_status: Optional[str] = None   # online | offline | stale | ... from the vendor's status / last-seen
+    isolated: Optional[bool] = None      # network-contained by the EDR; None = the API doesn't say
+    last_seen: Optional[datetime] = None
+
+
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+
+
+def agent_status_from_last_seen(last_seen: Optional[datetime], *, stale_after_days: int = 7) -> Optional[str]:
+    """For vendors that give only a last-seen time: seen within a day = online, within
+    `stale_after_days` = offline, older = stale. None when the vendor gives no time."""
+    if last_seen is None:
+        return None
+    seen = last_seen if last_seen.tzinfo else last_seen.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - seen
+    if age.days < 1:
+        return "online"
+    return "offline" if age.days < stale_after_days else "stale"
 
 
 class SiemAdapter(BaseConnectorAdapter):
@@ -281,6 +318,11 @@ class SiemAdapter(BaseConnectorAdapter):
         request.
         """
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """EDR device inventory (agent health + isolation). EDR adapters whose vendor API
+        lists devices override this; SIEM / identity event feeds have no devices."""
+        return []
+
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
@@ -292,7 +334,12 @@ class SiemAdapter(BaseConnectorAdapter):
                     "severity": e.severity,
                     "cves": e.cve_ids,
                     "host": e.affected_host,
+                    "ip": e.affected_ip,
+                    "timestamp": _iso_utc(e.timestamp),  # the event's own time, not the sync time
                     "rule": e.rule_name,
+                    "user": e.user,
+                    "mfa": e.mfa,
+                    "privileged": e.privileged,
                 }
                 for e in events
             ]
@@ -300,6 +347,20 @@ class SiemAdapter(BaseConnectorAdapter):
             logger.exception("SIEM fetch_events failed")
             result.success = False
             result.errors.append(str(exc))
+        try:
+            devices = self.fetch_devices()
+        except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
+            logger.exception("EDR fetch_devices failed")
+            result.success = False
+            result.errors.append(f"devices: {exc}")
+        else:
+            if devices:
+                result.details["devices"] = [
+                    {"id": d.device_id, "host": d.host_name, "ip": d.ip_address, "mac": d.mac_address,
+                     "serial": d.serial_number, "os": d.os_name, "agent_status": d.agent_status,
+                     "isolated": d.isolated, "last_seen": _iso_utc(d.last_seen)}
+                    for d in devices
+                ]
         return result
 
 
@@ -509,6 +570,10 @@ class ConfigurationItem:
     location: Optional[str] = None
     status: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
+    # Stored at platform_properties.cmdb.<provider>; None when the CMDB doesn't expose it.
+    owner: Optional[str] = None
+    criticality: Optional[str] = None
+    environment: Optional[str] = None
 
 
 class CmdbAdapter(BaseConnectorAdapter):

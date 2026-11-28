@@ -9,6 +9,9 @@ Alerts come from the SIEM integration API
 (`GET {dataRegion}/siem/v1/alerts`), which includes the endpoint hostname
 (`location`) and source IP, so detections can be matched to the asset register.
 That API only serves the last 24 hours, so the cursor is clamped to it.
+Devices: GET {dataRegion}/endpoint/v1/endpoints?view=full (pageSize<=500, key paging
+via pages.nextKey -> pageFromKey) gives online, health.overall, lastSeenAt and
+isolation.status ("isolated" / "notIsolated").
 The API credential must be created at TENANT level (not partner/organisation).
 """
 from __future__ import annotations
@@ -17,9 +20,9 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
-from ._common import (BearerTokenMixin, client_credentials_token, epoch, find_cves, http_error,
+from ._common import (BearerTokenMixin, client_credentials_token, epoch, find_cves, first, http_error,
                       parse_ts, require, sev_word)
 
 logger = logging.getLogger(__name__)
@@ -28,6 +31,7 @@ _ID_URL = "https://id.sophos.com/api/v2/oauth2/token"
 _WHOAMI = "https://api.central.sophos.com/whoami/v1"
 _WINDOW = timedelta(hours=24)
 _PAGE = 1000
+_DEVICE_PAGE = 500  # endpoint API maximum pageSize
 
 
 class SophosCentralAdapter(BearerTokenMixin, SiemAdapter):
@@ -79,6 +83,46 @@ class SophosCentralAdapter(BearerTokenMixin, SiemAdapter):
             params = {"limit": _PAGE, "cursor": body["next_cursor"]}
         return events[:limit]
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        tenant, region = self._whoami()
+        params: Dict[str, Any] = {"pageSize": _DEVICE_PAGE, "view": "full"}
+        devices: List[EndpointDevice] = []
+        while len(devices) < limit:
+            resp = self._authed("get", f"{region}/endpoint/v1/endpoints", params=params,
+                                headers={"X-Tenant-ID": tenant})
+            if resp.status_code != 200:
+                raise http_error("Sophos Central endpoints", resp)
+            body = resp.json() or {}
+            devices.extend(_endpoint_to_device(e) for e in body.get("items") or [])
+            nxt = (body.get("pages") or {}).get("nextKey")
+            if not nxt:
+                break
+            params = {"pageSize": _DEVICE_PAGE, "view": "full", "pageFromKey": nxt}
+        return devices[:limit]
+
+
+def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
+    seen = parse_ts(e["lastSeenAt"]) if e.get("lastSeenAt") else None
+    if e.get("online") is False:
+        status = "stale" if agent_status_from_last_seen(seen) == "stale" else "offline"
+    elif str((e.get("health") or {}).get("overall") or "").lower() == "bad":
+        status = "unhealthy"
+    elif e.get("online"):
+        status = "online"
+    else:
+        status = agent_status_from_last_seen(seen)
+    iso = str((e.get("isolation") or {}).get("status") or "")
+    return EndpointDevice(
+        device_id=str(e.get("id")),
+        host_name=e.get("hostname"),
+        ip_address=first(e.get("ipv4Addresses")),
+        mac_address=first(e.get("macAddresses")),
+        os_name=(e.get("os") or {}).get("name"),
+        agent_status=status,
+        isolated=(iso == "isolated") if iso else None,
+        last_seen=seen,
+    )
+
 
 def _alert_to_event(a: Dict[str, Any]) -> SecurityEvent:
     data = a.get("data") or {}
@@ -100,8 +144,8 @@ META = ProviderMeta(
     provider="sophos_central",
     label="Sophos Central",
     category="edr",
-    description="Pull endpoint and server alerts from Sophos Central (Intercept X). High-severity detections on hosts in the asset register surface as active-threat signals.",
-    auth_method="oauth2",
+    description="Pull endpoint and server alerts and the endpoint inventory (online state, health, isolation) from Sophos Central (Intercept X). High-severity detections on hosts in the asset register surface as active-threat signals.",
+    auth_method="client_credentials",
     fields=[
         ProviderField(key="client_id", label="API Client ID", kind="text",
                       help_text="Sophos Central → Global Settings → API Credentials Management (tenant level)."),

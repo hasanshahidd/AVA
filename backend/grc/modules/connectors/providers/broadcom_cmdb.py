@@ -43,7 +43,9 @@ _DEFAULT_ATTR_MAP = {
     "ci_type": "class",
     "status": "status",
 }
-_OPTIONAL_FIELDS = ("os_name",)  # no common attribute; read only when mapped
+# No single out-of-the-box attribute (owner is often resp_contact, criticality/environment are
+# site extensions); read only when mapped, never guessed.
+_OPTIONAL_FIELDS = ("os_name", "owner", "criticality", "environment")
 
 
 class BroadcomCmdbAdapter(CaSdmRestMixin, CmdbAdapter):
@@ -108,6 +110,7 @@ class BroadcomCmdbAdapter(CaSdmRestMixin, CmdbAdapter):
             ip_address=g("ip_address"), mac_address=g("mac_address"), serial_number=g("serial_number"),
             manufacturer=g("manufacturer"), model=g("model"), os_name=g("os_name"),
             location=g("location"), status=g("status"), raw=rec,
+            owner=g("owner"), criticality=g("criticality"), environment=g("environment"),
         )
 
     def push_ci(self, asset: Any) -> Optional[str]:
@@ -156,6 +159,12 @@ META = ProviderMeta(
         _f("ip_address_attr", "IP address attribute", placeholder="alarm_id",
            help_text="CA CMDB stores the hardware IP in alarm_id. Override if your extension uses another attribute."),
         _f("os_name_attr", "Operating system attribute", help_text="Optional attribute (e.g. from a family extension) holding the OS."),
+        _f("owner_attr", "Owner attribute", placeholder="resp_contact",
+           help_text="Optional CI attribute holding the owner, e.g. resp_contact (Responsible Contact)."),
+        _f("criticality_attr", "Criticality attribute",
+           help_text="Optional CI attribute (e.g. from a family extension) holding the business criticality."),
+        _f("environment_attr", "Environment attribute",
+           help_text="Optional CI attribute holding the environment (production, test...)."),
         _f("push_assets", "Push CAIVA assets back as CIs", kind="toggle",
            help_text="Off by default. When on, assets not yet in the CMDB are created as CIs on each sync. Writes to your CMDB."),
         _f("push_class", "Class for pushed CIs", placeholder=_DEFAULT_PUSH_CLASS,

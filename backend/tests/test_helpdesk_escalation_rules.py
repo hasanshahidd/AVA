@@ -138,7 +138,8 @@ def test_late_first_sweep_sends_only_the_second_warning_and_honours_settings(db)
 
 def test_settings_validate_thresholds_and_strategy():
     ok = SimpleNamespace(sla_warn1_pct=70, sla_warn2_pct=85, assignment_strategy="load_balanced",
-                         auto_close_tickets=False, enable_email_ticket_feedback=False, default_agent_status_id=None)
+                         auto_close_tickets=False, enable_email_ticket_feedback=False, default_agent_status_id=None,
+                         auto_close_status_id=None, ticket_reopen_status_id=None)  # validated since b368f588
     settings._validate(None, 1, ok)
     for bad in ({"sla_warn1_pct": 90, "sla_warn2_pct": 80}, {"sla_warn2_pct": 100}, {"sla_warn1_pct": "x"},
                 {"assignment_strategy": "random"}):

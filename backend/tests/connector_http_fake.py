@@ -55,15 +55,22 @@ class FakeHTTP:
         monkeypatch.setattr(requests, "get", lambda url, **kw: self._handle("GET", url, kw))
         monkeypatch.setattr(requests, "post", lambda url, **kw: self._handle("POST", url, kw))
         monkeypatch.setattr(requests, "request", lambda m, url, **kw: self._handle(m.upper(), url, kw))
+        for verb in ("put", "patch", "delete"):
+            monkeypatch.setattr(requests, verb, lambda url, _v=verb.upper(), **kw: self._handle(_v, url, kw))
         offline_dns(monkeypatch)
         return self
 
 
 def offline_dns(monkeypatch) -> None:
     """The SSRF guard resolves hosts: names resolve to a public test address, IP literals
-    to themselves (so a 127.0.0.1 URL is still refused). No network."""
+    to themselves (so a 127.0.0.1 URL is still refused). No network. Guarded requests
+    (connectors/guarded_http.py) are still URL-checked, then handed to `requests.request`,
+    which the calling fake has patched."""
     import ipaddress
-    from grc.modules.connectors import url_guard
+    from grc.modules.connectors import guarded_http, url_guard
+
+    monkeypatch.setattr(guarded_http, "_dispatch",
+                        lambda _session, method, url, *a, **kw: requests.request(method, url, *a, **kw))
 
     def resolve(host, port):
         try:

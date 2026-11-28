@@ -3,7 +3,8 @@
 Reads devices via `GET /api/1.0/devices/all/?offset=&limit=` (HTTP Basic) →
 `{"Devices": [...], "total_count": N}`; each device carries `ip_addresses`
 and `mac_addresses` lists, `serial_no`, `hw_model`, `manufacturer`, `os` /
-`osver`, `type`, `service_level` and `building`. Pull-only.
+`osver`, `type`, `service_level` (Device42's environment: Production, QA...),
+`in_service`, `customer` (the owning department) and `building`. Pull-only.
 
 API reference: https://api.device42.com/#!/Devices/getDevicesAll
 """
@@ -63,12 +64,15 @@ def _to_ci(d: Dict[str, Any]) -> ConfigurationItem:
     g = lambda k: (str(d.get(k)).strip() or None) if d.get(k) not in (None, "") else None  # noqa: E731
     name = g("name") or g("serial_no") or ""
     os_name = " ".join(x for x in (g("os"), g("osver")) if x) or None
+    in_service = d.get("in_service")
     return ConfigurationItem(
         source_id=str(d.get("device_id") or d.get("id") or name), name=name, ci_type=g("type"),
         host_name=g("name"), fqdn=name if "." in name else None,
         ip_address=_first(d.get("ip_addresses"), "ip"), mac_address=_first(d.get("mac_addresses"), "mac"),
         serial_number=g("serial_no"), manufacturer=g("manufacturer"), model=g("hw_model"),
-        os_name=os_name, location=g("building"), status=g("service_level"), raw=d,
+        os_name=os_name, location=g("building"), raw=d,
+        status=None if in_service is None else ("in service" if in_service else "out of service"),
+        owner=g("customer"), environment=g("service_level"),
     )
 
 

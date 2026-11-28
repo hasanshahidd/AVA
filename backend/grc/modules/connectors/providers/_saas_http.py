@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, TicketRequest
 from ..registry import ProviderField

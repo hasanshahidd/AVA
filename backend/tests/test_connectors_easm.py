@@ -40,13 +40,20 @@ CASES = {
                             {"hostname": "cdn.bank.com", "address": "cdn.akamai.net", "record_type": "CNAME"}]}))],
         creds={"api_key": SECRET},
         want={"mail.bank.com": {"198.51.100.2"}, "cdn.bank.com": set()}),
-    "binaryedge": dict(
-        health=[("GET", "api.binaryedge.io/v2/user/subscription", FakeResp(200, {"requests_left": 99}))],
-        fetch=[("GET", "api.binaryedge.io/v2/query/domains/subdomain/bank.com", FakeResp(200, {
-            "query": "bank.com", "page": 1, "pagesize": 100, "total": 2,
-            "events": ["api.bank.com", "old.bank.com"]}))],
+    "netlas": dict(
+        health=[("GET", "app.netlas.io/api/users/current/", FakeResp(200, {"email": "secops@bank.com"}))],
+        fetch=[("GET", "app.netlas.io/api/domains/", FakeResp(200, {"items": [
+            {"data": {"domain": "api.bank.com", "a": ["203.0.113.30"], "level": 3, "zone": "com"}},
+            {"data": {"domain": "old.bank.com", "level": 3}}]}))],
         creds={"api_key": SECRET},
-        want={"api.bank.com": set(), "old.bank.com": set()}),
+        want={"api.bank.com": {"203.0.113.30"}, "old.bank.com": set()}),
+    "urlscan": dict(
+        health=[("GET", "urlscan.io/api/v1/quotas", FakeResp(200, {"limits": {}}))],
+        fetch=[("GET", "urlscan.io/api/v1/search", FakeResp(200, {"total": 2, "has_more": False, "results": [
+            {"page": {"domain": "promo.bank.com", "ip": "198.51.100.40"}, "sort": [1764000000000, "a1"]},
+            {"page": {"domain": "bank-promo.net", "ip": "198.51.100.41"}, "sort": [1763000000000, "a2"]}]}))],
+        creds={"api_key": SECRET},
+        want={"promo.bank.com": {"198.51.100.40"}}),
     "fullhunt": dict(
         health=[("GET", "fullhunt.io/api/v1/auth/status", FakeResp(200, {"status": "ok"}))],
         fetch=[("GET", "fullhunt.io/api/v1/domain/bank.com/subdomains", FakeResp(200, {

@@ -29,11 +29,11 @@ ATTRS = {
     "in": {"ref_num", "summary", "description", "priority", "customer", "status", "group", "category", "last_mod_dt"},
     "cnt": {"userid", "last_name", "first_name"},
     "nr": {"name", "system_name", "dns_name", "alarm_id", "mac_address", "serial_number", "manufacturer",
-           "model", "location", "class", "family", "status", "delete_flag", "is_ci"},
+           "model", "location", "class", "family", "status", "delete_flag", "is_ci", "resp_contact"},
     "alg": {"call_req_id", "type", "description", "internal", "analyst", "time_stamp"},
 }
 SREL = {"priority", "customer", "status", "group", "category", "manufacturer", "model", "location",
-        "class", "family", "call_req_id", "type"}
+        "class", "family", "call_req_id", "type", "resp_contact"}
 
 
 class State:

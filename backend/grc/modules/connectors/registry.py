@@ -114,6 +114,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.freshservice",
         "grc.modules.connectors.providers.zendesk",
         "grc.modules.connectors.providers.manageengine_sdp",
+        "grc.modules.connectors.providers.topdesk",
         # CMDB — external configuration-item import → assets
         "grc.modules.connectors.providers.broadcom_cmdb",
         "grc.modules.connectors.providers.servicenow_cmdb",
@@ -123,6 +124,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.glpi",
         "grc.modules.connectors.providers.snipeit",
         "grc.modules.connectors.providers.freshservice_assets",
+        "grc.modules.connectors.providers.itop",
         # SIEM — exploitation-signal pulls
         "grc.modules.connectors.providers.splunk",
         "grc.modules.connectors.providers.wazuh",
@@ -132,6 +134,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.rapid7_insightidr",
         "grc.modules.connectors.providers.sumo_logic",
         "grc.modules.connectors.providers.graylog",
+        "grc.modules.connectors.providers.datadog_siem",
         # Endpoint / EDR — detection pulls
         "grc.modules.connectors.providers.crowdstrike",
         "grc.modules.connectors.providers.sentinelone",
@@ -141,6 +144,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.carbon_black",
         "grc.modules.connectors.providers.trend_vision_one",
         "grc.modules.connectors.providers.cybereason",
+        "grc.modules.connectors.providers.bitdefender_gravityzone",
         # Identity — sign-in / audit telemetry pulls
         "grc.modules.connectors.providers.okta",
         "grc.modules.connectors.providers.entra",
@@ -150,8 +154,10 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.jumpcloud",
         "grc.modules.connectors.providers.auth0",
         "grc.modules.connectors.providers.keycloak",
+        "grc.modules.connectors.providers.onelogin",
         # Directory — cloud IdP user import (on-prem AD/LDAP lives in sso_router)
         "grc.modules.connectors.providers.directories",
+        "grc.modules.connectors.providers.freeipa",
         # Pen-test — exploit feed
         "grc.modules.connectors.providers.metasploit",
         "grc.modules.connectors.providers.core_impact",
@@ -161,6 +167,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.bugcrowd",
         "grc.modules.connectors.providers.burp_enterprise",
         "grc.modules.connectors.providers.acunetix",
+        "grc.modules.connectors.providers.invicti",
         # Collaboration — meeting/notification targets
         "grc.modules.connectors.providers.msteams",
         "grc.modules.connectors.providers.office365",
@@ -170,6 +177,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.mattermost",
         "grc.modules.connectors.providers.rocketchat",
         "grc.modules.connectors.providers.smtp_email",
+        "grc.modules.connectors.providers.zulip",
         # Transcription — meeting transcripts
         "grc.modules.connectors.providers.fireflies",
         "grc.modules.connectors.providers.zoom_transcripts",
@@ -179,15 +187,17 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.revai",
         "grc.modules.connectors.providers.assemblyai",
         "grc.modules.connectors.providers.speechmatics",
+        "grc.modules.connectors.providers.gladia",
         # EASM passive sources — pull-only; read by the asset_discovery collector.
         "grc.modules.connectors.providers.shodan",
         "grc.modules.connectors.providers.censys",
         "grc.modules.connectors.providers.securitytrails",
         "grc.modules.connectors.providers.virustotal",
         "grc.modules.connectors.providers.otx",
-        "grc.modules.connectors.providers.binaryedge",
         "grc.modules.connectors.providers.fullhunt",
         "grc.modules.connectors.providers.fofa",
+        "grc.modules.connectors.providers.netlas",
+        "grc.modules.connectors.providers.urlscan",
     ]
     for mod_path in provider_modules:
         try:

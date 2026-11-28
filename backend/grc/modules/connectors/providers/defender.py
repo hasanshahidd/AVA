@@ -14,7 +14,11 @@ on a 401).
 
 API base defaults to https://api.securitycenter.microsoft.com (the MDE
 API). The Azure AD app registration must have the **Alert.Read.All**
-application permission (admin-consented), otherwise /api/alerts returns 403.
+application permission (admin-consented), otherwise /api/alerts returns 403,
+and **Machine.Read.All** for the device inventory: GET /api/machines
+(healthStatus, lastSeen) plus GET /api/machineactions (the newest successful
+Isolate vs Unisolate per machine = network isolation). Lists page via
+@odata.nextLink.
 """
 from __future__ import annotations
 
@@ -23,10 +27,12 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import same_origin
+from ._common import iso_z
 
 logger = logging.getLogger(__name__)
 
@@ -160,24 +166,65 @@ class DefenderAdapter(SiemAdapter):
             "$orderby": "alertCreationTime desc",
         }
         if since:
-            # OData: alertCreationTime is an ISO-8601 timestamp.
-            ts = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            params["$filter"] = f"alertCreationTime gt {ts}"
+            # OData: alertCreationTime is an ISO-8601 timestamp (last_sync_at is naive UTC).
+            params["$filter"] = f"alertCreationTime gt {iso_z(since)}"
+        alerts = self._list("/api/alerts", params, limit, "alerts query")
+        return [e for e in (_alert_to_event(a) for a in alerts) if e]
 
-        resp = self._get("/api/alerts", params=params)
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Microsoft Defender alerts query failed ({resp.status_code}): "
-                f"{resp.text[:300]}"
-            )
-        alerts = resp.json().get("value") or []
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        machines = self._list("/api/machines", {"$top": min(limit, 10000)}, limit, "machines query")
+        isolated = self._isolation_state()
+        return [_machine_to_device(m, isolated.get(m.get("id"))) for m in machines]
 
-        events: List[SecurityEvent] = []
-        for alert in alerts:
-            event = _alert_to_event(alert)
-            if event:
-                events.append(event)
-        return events
+    def _isolation_state(self) -> Dict[str, bool]:
+        """machineId -> isolated, from the newest SUCCEEDED Isolate / Unisolate action."""
+        latest: Dict[str, tuple] = {}
+        for kind in ("Isolate", "Unisolate"):
+            actions = self._list("/api/machineactions",
+                                 {"$filter": f"type eq '{kind}' and status eq 'Succeeded'"}, 100000,
+                                 "machine actions query")
+            for a in actions:
+                when, mid = str(a.get("lastUpdateDateTimeUtc") or a.get("creationDateTimeUtc") or ""), a.get("machineId")
+                if mid and (mid not in latest or when > latest[mid][0]):
+                    latest[mid] = (when, kind == "Isolate")
+        return {mid: iso for mid, (_, iso) in latest.items()}
+
+    def _list(self, path: str, params: Optional[Dict[str, Any]], limit: int, action: str) -> List[Dict[str, Any]]:
+        """OData list: follow @odata.nextLink (same host only, so the bearer never leaves) up to `limit`."""
+        base = self._base_url()
+        url, rows = f"{base}{path}", []
+        while url and len(rows) < limit:
+            resp = requests.get(url, headers=self._auth_headers(), params=params, verify=self.verify_ssl, timeout=60)
+            if resp.status_code == 401:
+                resp = requests.get(url, headers=self._auth_headers(force_refresh=True), params=params,
+                                    verify=self.verify_ssl, timeout=60)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Microsoft Defender {action} failed ({resp.status_code}): {resp.text[:300]}")
+            body = resp.json() or {}
+            rows.extend(body.get("value") or [])
+            nxt = body.get("@odata.nextLink")
+            url, params = (nxt, None) if nxt and same_origin(nxt, base) else (None, None)
+        return rows[:limit]
+
+
+_HEALTH = {"active": "online", "inactive": "inactive", "impairedcommunication": "unhealthy",
+           "nosensordata": "unhealthy", "nosensordataimpairedcommunication": "unhealthy"}
+
+
+def _machine_to_device(m: Dict[str, Any], isolated: Optional[bool]) -> EndpointDevice:
+    nics = [n for n in m.get("ipAddresses") or [] if isinstance(n, dict)]
+    mac = next((n.get("macAddress") for n in nics if n.get("ipAddress") == m.get("lastIpAddress")), None)
+    health = str(m.get("healthStatus") or "")
+    return EndpointDevice(
+        device_id=str(m.get("id")),
+        host_name=m.get("computerDnsName"),
+        ip_address=m.get("lastIpAddress") or m.get("lastExternalIpAddress"),
+        mac_address=mac or (nics[0].get("macAddress") if nics else None),
+        os_name=m.get("osPlatform"),
+        agent_status=_HEALTH.get(health.lower(), health.lower() or None),
+        isolated=bool(isolated),  # no successful Isolate on record = not isolated
+        last_seen=_parse_ts(m["lastSeen"]) if m.get("lastSeen") else None,
+    )
 
 
 def _parse_ts(value: Any) -> datetime:
@@ -224,8 +271,8 @@ META = ProviderMeta(
     provider="defender",
     label="Microsoft Defender for Endpoint",
     category="edr",
-    description="Pull recent endpoint alerts from Microsoft Defender for Endpoint (MDE). High-severity alerts on hosts in the asset register surface as active-threat signals.",
-    auth_method="oauth2",
+    description="Pull recent endpoint alerts and the device inventory (sensor health, network isolation) from Microsoft Defender for Endpoint (MDE). High-severity alerts on hosts in the asset register surface as active-threat signals.",
+    auth_method="client_credentials",
     fields=[
         ProviderField(key="api_base", label="MDE API Base URL", kind="url",
                       placeholder="https://api.securitycenter.microsoft.com",
@@ -244,6 +291,6 @@ META = ProviderMeta(
                       help_text="Client secret value for the app registration (shown once on creation)."),
     ],
     adapter_cls=DefenderAdapter,
-    oauth_scopes=["Alert.Read.All"],
+    oauth_scopes=["Alert.Read.All", "Machine.Read.All"],
     docs_url="https://learn.microsoft.com/en-us/defender-endpoint/api/exposed-apis-list",
 )

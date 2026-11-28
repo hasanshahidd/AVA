@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-import requests
+from .. import guarded_http as requests
 
 from ..url_guard import check_url
 
@@ -58,6 +58,7 @@ _SN_STATE_NORMALISED = {
     "7": "closed",       # Closed
     "8": "cancelled",    # Canceled
 }
+_STATUS_BATCH = 100
 
 
 _SYNC_FIELDS = "sys_id,number,state,priority,assigned_to.email,assignment_group.name,close_notes,sys_updated_on"
@@ -116,10 +117,12 @@ class ServiceNowAdapter(TicketingAdapter):
                     server_version=version,
                     details={"user_visible": bool(body.get("result"))},
                 )
-            return ConnectionTestResult(
-                success=False,
-                message=f"ServiceNow returned {resp.status_code}: {resp.text[:200]}",
-            )
+            if resp.status_code in (401, 403):
+                return ConnectionTestResult(
+                    success=False,
+                    message=f"ServiceNow authentication rejected ({resp.status_code}) — check the credentials and roles",
+                )
+            return ConnectionTestResult(success=False, message=f"ServiceNow returned {resp.status_code}")
         except Exception as exc:
             logger.exception("ServiceNow test_connection failed")
             return ConnectionTestResult(success=False, message=str(exc))
@@ -142,9 +145,7 @@ class ServiceNowAdapter(TicketingAdapter):
 
         resp = self._request("POST", f"/api/now/table/{table}", json=payload)
         if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"ServiceNow create_ticket failed ({resp.status_code}): {resp.text[:300]}"
-            )
+            raise RuntimeError(f"ServiceNow create_ticket failed ({resp.status_code})")
         sysid_record = resp.json().get("result", {})
         number = sysid_record.get("number") or sysid_record.get("sys_id")
         if not number:
@@ -161,7 +162,9 @@ class ServiceNowAdapter(TicketingAdapter):
             f"/api/now/table/{table}/{row['sys_id']}",
             json=fields,
         )
-        return resp.status_code == 200
+        if resp.status_code != 200:
+            raise RuntimeError(f"ServiceNow update_ticket failed ({resp.status_code})")
+        return True
 
     def close_ticket(self, external_id: str, resolution_note: str) -> bool:
         return self.update_ticket(external_id, {
@@ -174,23 +177,24 @@ class ServiceNowAdapter(TicketingAdapter):
         if not external_ids:
             return []
         results: List[TicketStatus] = []
-        # Batch-query by `number` so we don't burn requests.
-        encoded = ",".join(external_ids)
         table = self._vuln_table()
-        resp = self._request(
-            "GET",
-            f"/api/now/table/{table}",
-            params={
-                "sysparm_query": f"numberIN{encoded}",
-                "sysparm_fields": "number,state,closed_at,close_notes,sys_updated_on",
-                "sysparm_limit": str(len(external_ids)),
-            },
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"ServiceNow fetch_statuses failed ({resp.status_code}): {resp.text[:300]}"
+        rows: List[Dict[str, Any]] = []
+        # Batch-query by `number` (100 per call keeps the URL bounded).
+        for i in range(0, len(external_ids), _STATUS_BATCH):
+            chunk = external_ids[i:i + _STATUS_BATCH]
+            resp = self._request(
+                "GET",
+                f"/api/now/table/{table}",
+                params={
+                    "sysparm_query": f"numberIN{','.join(chunk)}",
+                    "sysparm_fields": "number,state,closed_at,close_notes,sys_updated_on",
+                    "sysparm_limit": str(len(chunk)),
+                },
             )
-        for row in resp.json().get("result", []):
+            if resp.status_code != 200:
+                raise RuntimeError(f"ServiceNow fetch_statuses failed ({resp.status_code})")
+            rows.extend(resp.json().get("result", []))
+        for row in rows:
             ext = row.get("number") or ""
             state = str(row.get("state") or "1")
             normalised = _SN_STATE_NORMALISED.get(state, "new")

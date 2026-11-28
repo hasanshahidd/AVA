@@ -128,7 +128,7 @@ def test_push_no_owner_creates_recommended_plan_not_approved(db):
     assert plan.approved_at is None
     assert plan.source == "itsm"
     assert plan.title and plan.summary and plan.fix_artifact and plan.rationale  # no empty fields
-    assert "SN2" in plan.summary  # still names the connector
+    assert "SN2" not in plan.summary  # 080f9eae: plan text never names the ticket engine
 
 
 def test_push_owned_finding_creates_approved_plan(db):
@@ -145,9 +145,9 @@ def test_push_owned_finding_creates_approved_plan(db):
     assert r["plan_created"] is True
     plan = db.query(VulnRemediationPlan).filter_by(vulnerability_id=3).one()
     assert plan.status == "approved"
-    assert plan.approved_by_name and "ITSM push" in plan.approved_by_name  # not blank
+    assert plan.approved_by_name == "Help Desk ticket"  # system-attributed, not blank (080f9eae de-brand)
     assert plan.approved_at is not None
-    assert "SN3" in plan.summary  # names the connector
+    assert "SN3" not in plan.summary  # never names the ticket engine
 
 
 def test_push_reuses_existing_plan_no_second_plan(db):

@@ -16,8 +16,9 @@ import requests
 
 
 class FakeResp:
-    def __init__(self, status: int, body: Any = None, text: str = ""):
+    def __init__(self, status: int, body: Any = None, text: str = "", headers: Any = None):
         self.status_code = status
+        self.headers = headers or {}
         self._body = body
         self.text = text or (str(body) if body is not None else "")
 
@@ -45,6 +46,9 @@ class FakeHTTP:
                 return http._verb(verb)
 
         monkeypatch.setattr(requests, "Session", _Session)
+        monkeypatch.setattr(requests, "request", lambda method, url, **kw: self._verb(method.lower())(url, **kw))
+        from tests.connector_http_fake import offline_dns
+        offline_dns(monkeypatch)  # guarded_http checks the URL, then lands in requests.request above
 
     def route(self, method: str, needle: str, status: int = 200, body: Any = None, text: str = ""):
         self.routes.append((method.lower(), needle, status, [body], text))

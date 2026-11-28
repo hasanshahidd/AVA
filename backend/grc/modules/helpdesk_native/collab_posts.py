@@ -36,7 +36,7 @@ EVENTS = {
     "p1_created": "P1 – Critical ticket created",
     "sla_breached": "SLA breached",
 }
-PROVIDERS = ("msteams", "slack", "webex", "mattermost", "rocketchat")  # collab adapters that post messages
+PROVIDERS = ("msteams", "slack", "webex", "mattermost", "rocketchat", "zulip")  # collab adapters that post messages
 
 
 def is_p1(t: HDTicket) -> bool:

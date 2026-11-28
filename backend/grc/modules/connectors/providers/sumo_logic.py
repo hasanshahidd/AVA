@@ -5,7 +5,7 @@ SecurityEvent:
 
     POST   /api/v1/search/jobs                      create job
     GET    /api/v1/search/jobs/{id}                 poll until DONE GATHERING RESULTS
-    GET    /api/v1/search/jobs/{id}/messages        read results
+    GET    /api/v1/search/jobs/{id}/messages        read results (offset/limit pages)
     DELETE /api/v1/search/jobs/{id}                 free the job
 
 The Search Job API is cookie-bound, so every call goes through one
@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
@@ -33,6 +33,7 @@ _POLL_SECONDS = 2
 _MAX_WAIT_SECONDS = 120
 _DONE = "DONE GATHERING RESULTS"
 _FAILED = ("CANCELLED", "FORCE PAUSED")
+_PAGE = 10000  # documented per-request maximum for /messages
 
 
 class SumoLogicAdapter(SiemAdapter):
@@ -61,7 +62,8 @@ class SumoLogicAdapter(SiemAdapter):
                 st = s.get(f"{base}/{job}", timeout=30)
                 if st.status_code != 200:
                     raise http_error("Sumo Logic search job status", st)
-                state = (st.json() or {}).get("state")
+                status = st.json() or {}
+                state = status.get("state")
                 if state == _DONE:
                     break
                 if state in _FAILED:
@@ -69,10 +71,21 @@ class SumoLogicAdapter(SiemAdapter):
                 if time.time() > deadline:
                     raise RuntimeError("Sumo Logic search job timed out")
                 time.sleep(_POLL_SECONDS)
-            msgs = s.get(f"{base}/{job}/messages", params={"offset": 0, "limit": limit}, timeout=60)
-            if msgs.status_code != 200:
-                raise http_error("Sumo Logic search messages", msgs)
-            return [m.get("map") or {} for m in (msgs.json() or {}).get("messages") or []]
+            try:
+                total = min(limit, int(status.get("messageCount")))
+            except (TypeError, ValueError):
+                total = limit
+            rows: List[Dict[str, Any]] = []
+            while len(rows) < total:  # offset/limit paging, at most _PAGE per request
+                count = min(_PAGE, total - len(rows))
+                msgs = s.get(f"{base}/{job}/messages", params={"offset": len(rows), "limit": count}, timeout=60)
+                if msgs.status_code != 200:
+                    raise http_error("Sumo Logic search messages", msgs)
+                batch = [m.get("map") or {} for m in (msgs.json() or {}).get("messages") or []]
+                rows.extend(batch)
+                if len(batch) < count:
+                    break
+            return rows
         finally:
             try:
                 s.delete(f"{base}/{job}", timeout=15)
@@ -108,7 +121,8 @@ def _row_to_event(row: Dict[str, Any]) -> SecurityEvent:
         rule_name=name or "sumo_event",
         cve_ids=find_cves(row.get("cve"), name, raw_text),
         affected_host=row.get("entity") or row.get("host") or row.get("_sourcehost"),
-        affected_ip=row.get("src_ip") or row.get("dest_ip") or row.get("ip"),
+        affected_ip=row.get("src_ip") or row.get("srcdevice_ip"),  # the source address, never the destination
+        user=row.get("user") or row.get("src_user"),
         message=raw_text,
         raw=row,
     )

@@ -10,8 +10,8 @@ lifecycle (change.py) and the #2 state-machine guard (guard='approved') observe
 the outcome. While pending, the ticket sits in 'pending_approval' and the #2
 guard blocks it from advancing — that is the "hold until quorum".
 
-Pure data layer: no HTTP, no other tenants. Endpoint wiring is a later step; this
-module is the engine those endpoints (and the CAB board UI) will call.
+Pure data layer: no HTTP, no other tenants. The change/approval endpoints and the
+CAB board UI call it.
 """
 from __future__ import annotations
 

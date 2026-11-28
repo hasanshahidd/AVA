@@ -15,7 +15,8 @@ Auth: an Okta API token sent as `Authorization: SSWS <token>` on every
 request. The token's admin role must have read access to the System Log
 (a read-only admin is enough).
 
-System Log API: GET {console_url}/api/v1/logs?limit=&since=<iso8601>.
+System Log API: GET {console_url}/api/v1/logs?limit=&since=<iso8601>, paged by the
+`Link: <...>; rel="next"` header (polling: an empty page ends the run).
 Docs: https://developer.okta.com/docs/reference/api/system-log/
 """
 from __future__ import annotations
@@ -24,12 +25,16 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import aware, ok, parse_ts, probe, require_http_url, same_origin
 
 logger = logging.getLogger(__name__)
+
+VENDOR = "Okta"
+_MAX_PAGES = 50
 
 # Okta LogEvent.severity is one of DEBUG / INFO / WARN / ERROR.
 _SEV_MAP = {
@@ -61,30 +66,7 @@ class OktaAdapter(SiemAdapter):
     # ─── test_connection ────────────────────────────────────────────
 
     def test_connection(self) -> ConnectionTestResult:
-        try:
-            resp = self._get("/api/v1/logs", params={"limit": 1})
-            if resp.status_code == 200:
-                return ConnectionTestResult(success=True, message="Connected to Okta.")
-            if resp.status_code == 401:
-                return ConnectionTestResult(
-                    success=False,
-                    message="Okta rejected the API token (401) — invalid API token.",
-                )
-            if resp.status_code == 403:
-                return ConnectionTestResult(
-                    success=False,
-                    message=("Authenticated, but the API token's admin role lacks "
-                             "read access to the System Log (403)."),
-                )
-            # Never echo response bodies verbatim beyond a short tail — logs can
-            # carry user data; the token is only ever in the request header.
-            return ConnectionTestResult(
-                success=False,
-                message=f"Okta /api/v1/logs returned {resp.status_code}: {resp.text[:200]}",
-            )
-        except Exception as exc:
-            logger.exception("Okta test_connection failed")
-            return ConnectionTestResult(success=False, message=str(exc))
+        return probe(VENDOR, lambda: ok(VENDOR, self._get("/api/v1/logs", params={"limit": 1}), "System Log read"))
 
     # ─── fetch_events ───────────────────────────────────────────────
 
@@ -94,51 +76,51 @@ class OktaAdapter(SiemAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
+        base = require_http_url(self.console_url, "Okta org URL")
         # Okta caps page size at 1000; keep our contract's 1..limit window.
         params: Dict[str, Any] = {"limit": max(1, min(limit, 1000))}
         if since:
-            params["since"] = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-
-        resp = self._get("/api/v1/logs", params=params)
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Okta System Log fetch failed ({resp.status_code}): {resp.text[:300]}"
-            )
-
-        body = resp.json()
-        if not isinstance(body, list):
-            return []
+            params["since"] = aware(since).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
         events: List[SecurityEvent] = []
-        for row in body[:limit]:
-            if isinstance(row, dict):
-                events.append(_log_to_event(row))
-        return events
+        resp = self._get("/api/v1/logs", params=params)
+        for _ in range(_MAX_PAGES):
+            rows = ok(VENDOR, resp, "System Log read").json()
+            rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+            events.extend(_log_to_event(r) for r in rows)
+            # Without `until` Okta always returns a rel="next" link (polling); an empty page is the end.
+            nxt = (resp.links.get("next") or {}).get("url")
+            if not rows or not nxt or len(events) >= limit or not same_origin(nxt, base):
+                break
+            resp = requests.get(nxt, headers=self._auth_headers(), verify=self.verify_ssl, timeout=60)
+        return events[:limit]
 
 
-def _parse_ts(value: Any) -> datetime:
-    if isinstance(value, str) and value:
-        try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except Exception:
-            pass
-    return datetime.now(timezone.utc)
+# Okta event types whose outcome says whether MFA was satisfied.
+_MFA_EVENTS = {"user.authentication.auth_via_mfa"}
+# Signing into the Okta Admin Console needs an admin role.
+_ADMIN_EVENTS = {"user.session.access_admin_app"}
 
 
 def _log_to_event(row: Dict[str, Any]) -> SecurityEvent:
-    client = row.get("client") or {}
-    ip = client.get("ipAddress") if isinstance(client, dict) else None
-
+    client = row.get("client") if isinstance(row.get("client"), dict) else {}
+    device = row.get("device") if isinstance(row.get("device"), dict) else {}  # Okta Verify / FastPass device
+    actor = row.get("actor") or {}
+    etype = row.get("eventType") or "okta_log_event"
+    result = str((row.get("outcome") or {}).get("result") or "").upper()
     return SecurityEvent(
-        source_event_id=str(row.get("uuid") or _parse_ts(row.get("published")).isoformat()),
-        timestamp=_parse_ts(row.get("published")),
+        source_event_id=str(row.get("uuid") or parse_ts(row.get("published")).isoformat()),
+        timestamp=parse_ts(row.get("published")),
         severity=_SEV_MAP.get(str(row.get("severity") or "").upper(), "info"),
-        rule_name=row.get("eventType") or "okta_log_event",
+        rule_name=etype,
         cve_ids=[],  # identity events carry no CVE
-        affected_host=None,
-        affected_ip=ip,
+        affected_host=device.get("name"),
+        affected_ip=client.get("ipAddress"),
         message=row.get("displayMessage"),
         raw=row,
+        user=actor.get("alternateId") if actor.get("type") == "User" else None,
+        mfa=(result == "SUCCESS") if etype in _MFA_EVENTS and result else None,
+        privileged=True if etype in _ADMIN_EVENTS and result == "SUCCESS" else None,
     )
 
 

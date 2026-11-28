@@ -4,7 +4,7 @@
 Faithful native port of the Frappe HD Ticket lifecycle the Help Desk UI drives:
 list / detail (ticket + SLA block + merged conversation) / create / status /
 reply / update / assign. SLA business-hours math and the assignment-rule
-strategy are delegated to the `sla` / `assignment` modules (stubs for now).
+strategy are delegated to the `sla` / `assignment` modules.
 """
 from __future__ import annotations
 
@@ -590,8 +590,8 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
     """Per-ticket {str(id): {department, source, source_kind, source_finding_id}} so
     the list + detail can show WHERE a ticket came from (Hasan's ask). Batched +
     non-fatal. Source precedence: a vulnerability finding (via VulnTicketLink) →
-    another ticket it was raised from (origin_process #id) → its intake department →
-    the portal."""
+    another ticket it was raised from (origin_process #id) → the intake channel
+    (ticket_channel). The department is its own field, never the Source."""
     dept_ids = {t.department_id for t in rows if t.department_id}
     dept_names = (
         {d.id: d.name for d in db.query(HDDepartment).filter(HDDepartment.id.in_(dept_ids)).all()}
@@ -836,7 +836,6 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         department_id=payload.get("department_id"),  # AVA net-new intake department
         customer_id=payload.get("customer_id"),
         contact=payload.get("contact"),
-        assigned_agent=payload.get("assigned_agent"),  # §1c explicit assignee at create
         ci_id=ci_id,
         business_service_id=business_service_id,
         process=process,
@@ -846,10 +845,12 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
     )
     db.add(ticket)
     db.flush()  # assign the PK before auto-assign / return
-    # §1c: an explicit assignee wins — auto_assign is the only caller, so guarding
-    # the call here keeps it from overwriting a provided assigned_agent. Team
-    # routing (agent_group_id) is kept either way; unassigned tickets still route.
-    if not ticket.assigned_agent:
+    # §1c: an explicit assignee wins over auto-assign — if they can take tickets. The
+    # New-ticket form refuses a bad pick with a 400 first; internal creators (CSAT
+    # follow-up, integrations, mail) fall back to auto-assignment via resolve_assignee.
+    if payload.get("assigned_agent"):
+        resolve_assignee(db, tid, ticket, payload["assigned_agent"])
+    else:
         assignment.auto_assign(db, ticket)
     # §A4: compute the SLA now so a brand-new ticket shows response_by/resolution_by/
     # agreement_status immediately (not only on the first status change). Guarded —
@@ -1173,7 +1174,7 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
 def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
     """Why `agent` can't take a ticket (not an agent here / deactivated), else None.
     The one check for every agent-picked assignee: manual + bulk assign and the
-    New-ticket form (router.create_ticket; internal creators keep their own choice)."""
+    New-ticket form (router.create_ticket; internal creators use resolve_assignee)."""
     row = db.query(HDAgent).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
     if not row:
         return f"'{agent}' is not an agent of this workspace"
@@ -1181,6 +1182,25 @@ def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
         return (f"{agent} is an inactive agent and can't be assigned tickets. "
                 "Reactivate them on the Agents page or pick someone else.")
     return None
+
+
+def resolve_assignee(db: Session, tid: int, ticket: HDTicket, agent: str) -> Optional[str]:
+    """Assign `agent` if they are an active agent here; otherwise never fail the flow:
+    auto-assign instead (the team's strategy already skips inactive agents) and write an
+    activity line saying why. Returns the assignee now on the ticket (None = unassigned).
+    For internal creators; caller commits."""
+    row = db.query(HDAgent.is_active).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
+    if row and row[0] is not False:
+        ticket.assigned_agent = agent
+        return agent
+    before = ticket.assigned_agent
+    assignment.auto_assign(db, ticket)
+    got = ticket.assigned_agent
+    why = "is inactive" if row else "is not an agent of this workspace"
+    outcome = (f"auto-assigned to {got}" if got and got != before
+               else f"kept with {got}" if got else "left unassigned (auto-assignment found nobody)")
+    _activity(db, tid, ticket, f"{agent} {why}; {outcome}"[:500])
+    return got
 
 
 # Sentinel so assign() can tell "field omitted" (leave as-is) from "field = null"
@@ -1480,9 +1500,9 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
 def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     """hd_ticket.py:1469. Auto-close tickets sitting in the configured
     auto_close_status with no communication for auto_close_after_days. Reads HD
-    Settings directly (auto_close_tickets / auto_close_status / auto_close_after_days)
-    per task. Closes via the normal status change (so SLA flows), logs the reason,
-    commits per ticket, and continues past a per-ticket failure (Frappe parity).
+    Settings directly (auto_close_tickets / auto_close_status / auto_close_after_days),
+    set in Help Desk Settings → General; run by the 5-minute beat sweep. Closes via
+    the normal status change (so SLA flows), logs the reason, commits per ticket, and continues past a per-ticket failure (Frappe parity).
 
     No-op unless auto_close_tickets is on and a "Closed" status exists."""
     st = _settings(db, tid)
@@ -1499,8 +1519,8 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     days = int(st.auto_close_after_days or 0)
     cutoff = datetime.utcnow() - timedelta(days=days)
 
-    # last communication per ticket; INNER JOIN excludes tickets with none
-    # (hd_ticket.py:1488 subquery parity)
+    # last communication per ticket; a ticket with none counts from its creation.
+    # It must also have sat resolved that long, so a fresh resolution never closes at once.
     last_comm = (
         db.query(
             HDCommunication.reference_ticket_id.label("tkid"),
@@ -1512,11 +1532,12 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     )
     rows = (
         db.query(HDTicket)
-        .join(last_comm, HDTicket.id == last_comm.c.tkid)
+        .outerjoin(last_comm, HDTicket.id == last_comm.c.tkid)
         .filter(
             HDTicket.tenant_id == tid,
             HDTicket.status_id == eligible.id,
-            last_comm.c.last < cutoff,
+            func.coalesce(last_comm.c.last, HDTicket.created_at) < cutoff,
+            (HDTicket.resolution_date.is_(None)) | (HDTicket.resolution_date < cutoff),
         )
         .all()
     )
@@ -1538,43 +1559,10 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     return {"closed": closed}
 
 
-def update_sla_status_in_ticket(db: Session, tid: int) -> dict:
-    """hd_ticket.py:1526. Refresh agreement_status on every Open-category ticket
-    that has an SLA, so breaches surface as the clock runs. Mirrors Frappe's
-    agreement_status-only update (handle_agreement_status), not a full re-apply, so
-    the deadlines are left untouched. Commits per ticket, continues past failures.
-    # ponytail: the status write bumps updated_at (ORM onupdate); Frappe used
-    # update_modified=False. Cosmetic only — drop if modified-time must be frozen.
-    """
-    now = datetime.utcnow()
-    rows = (
-        db.query(HDTicket)
-        .filter(
-            HDTicket.tenant_id == tid,
-            HDTicket.status_category == "Open",
-            HDTicket.sla_id.isnot(None),
-        )
-        .all()
-    )
-    updated = 0
-    for ticket in rows:
-        policy = ticket.sla
-        if not policy:
-            continue
-        try:
-            sla._handle_agreement_status(ticket, policy, now)
-            db.commit()
-            updated += 1
-        except Exception:  # noqa: BLE001
-            db.rollback()
-            continue
-    return {"updated": updated}
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # NEW ROUTES — the main session mounts `extra_router` alongside `router`.
-# (close_tickets_after_n_days / update_sla_status_in_ticket are scheduled jobs,
-#  not HTTP endpoints, so they get no route here.)
+# (close_tickets_after_n_days runs on the 5-minute Help Desk beat sweep,
+#  grc/tasks/helpdesk_escalation.py, so it gets no route here.)
 # ═══════════════════════════════════════════════════════════════════════════
 extra_router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 

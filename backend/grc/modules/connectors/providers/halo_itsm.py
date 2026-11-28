@@ -29,7 +29,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import (
     ConnectionTestResult,
@@ -131,9 +131,7 @@ class HaloAdapter(TicketingAdapter):
         )
         if resp.status_code != 200:
             # Never echo the request body — it carries the client secret.
-            raise RuntimeError(
-                f"Halo token request failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise RuntimeError(f"Halo token request failed ({resp.status_code}) — check the client id/secret")
         body = resp.json()
         token = body.get("access_token")
         if not token:
@@ -220,10 +218,7 @@ class HaloAdapter(TicketingAdapter):
                     message="Authenticated to Halo ITSM successfully.",
                     details={"endpoint": "/api/Tickets"},
                 )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Halo returned {resp.status_code}: {resp.text[:200]}",
-            )
+            return ConnectionTestResult(success=False, message=f"Halo returned {resp.status_code}")
         except Exception as exc:
             logger.exception("Halo test_connection failed")
             return ConnectionTestResult(success=False, message=str(exc))
@@ -245,13 +240,12 @@ class HaloAdapter(TicketingAdapter):
         team = request.assignment_group or self._default_team()
         if team:
             ticket["team"] = team
-        ticket.update(request.extra_fields or {})
+        # CAIVA's own references (vuln_id / cve_id) are not Halo fields.
+        ticket.update({k: v for k, v in (request.extra_fields or {}).items() if k not in ("vuln_id", "cve_id")})
 
         resp = self._request("POST", "/api/Tickets", json=[ticket])
         if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"Halo create_ticket failed ({resp.status_code}): {resp.text[:300]}"
-            )
+            raise RuntimeError(f"Halo create_ticket failed ({resp.status_code})")
         body = resp.json()
         # Halo returns either the created object or a one-element array.
         record = body[0] if isinstance(body, list) and body else body
@@ -264,41 +258,39 @@ class HaloAdapter(TicketingAdapter):
         payload = {"id": _as_int(external_id)}
         payload.update(fields)
         resp = self._request("POST", "/api/Tickets", json=[payload])
-        return 200 <= resp.status_code < 300
+        if not 200 <= resp.status_code < 300:
+            raise RuntimeError(f"Halo update_ticket failed ({resp.status_code})")
+        return True
 
     def close_ticket(self, external_id: str, resolution_note: str) -> bool:
-        return self.update_ticket(external_id, {
-            "status_id": self._closed_status_id(),
-            "details": resolution_note,
-        })
+        # The note goes on as an action; writing `details` would overwrite the ticket body.
+        if resolution_note:
+            resp = self._request("POST", "/api/Actions", json=[{
+                "ticket_id": _as_int(external_id), "note": resolution_note}])
+            if not 200 <= resp.status_code < 300:
+                raise RuntimeError(f"Halo add action failed ({resp.status_code})")
+        return self.update_ticket(external_id, {"status_id": self._closed_status_id()})
 
     def fetch_statuses(self, external_ids: List[str]) -> List[TicketStatus]:
         out: List[TicketStatus] = []
+        # shortcut: one GET per ticket (Halo has no fetch-by-id-list); fine at itsm_service's 500-link cap.
         for ext in external_ids:
-            try:
-                resp = self._request("GET", f"/api/Tickets/{ext}")
-                if resp.status_code == 404:
-                    continue
-                if resp.status_code != 200:
-                    logger.warning(
-                        "Halo fetch status %s returned %s", ext, resp.status_code
-                    )
-                    continue
-                row = resp.json() or {}
-                status_id = row.get("status_id")
-                raw_status = str(row.get("status_name") or status_id or "")
-                normalised = self._normalise_status(status_id)
-                out.append(TicketStatus(
-                    external_id=str(ext),
-                    status=raw_status,
-                    normalised_status=normalised,
-                    last_updated_at=_parse_halo_dt(row.get("lastactiondate")),
-                    resolved_at=_parse_halo_dt(row.get("dateclosed")),
-                    resolution_note=row.get("resolution"),
-                    extra={"halo_status_id": status_id},
-                ))
-            except Exception:
-                logger.exception("Halo fetch status failed for %s", ext)
+            resp = self._request("GET", f"/api/Tickets/{ext}")
+            if resp.status_code == 404:
+                continue  # deleted in Halo
+            if resp.status_code != 200:
+                raise RuntimeError(f"Halo fetch_statuses failed ({resp.status_code})")
+            row = resp.json() or {}
+            status_id = row.get("status_id")
+            raw_status = str(row.get("status_name") or status_id or "")
+            out.append(TicketStatus(
+                external_id=str(ext),
+                status=raw_status,
+                normalised_status=self._normalise_status(status_id),
+                last_updated_at=_parse_halo_dt(row.get("lastactiondate")),
+                resolved_at=_parse_halo_dt(row.get("dateclosed")),
+                extra={"halo_status_id": status_id},
+            ))
         return out
 
 
@@ -388,7 +380,7 @@ META = ProviderMeta(
     label="Halo ITSM",
     category="ticketing",
     description="Two-way ticket sync. Push vulnerabilities as Halo ITSM tickets; resolutions sync back.",
-    auth_method="oauth2",
+    auth_method="client_credentials",  # app-only token, no consent popup
     fields=[
         ProviderField(key="resource_url", label="Resource / API URL",
                       kind="url",

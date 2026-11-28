@@ -20,7 +20,9 @@ alert objects. (The legacy /detects/* endpoints were decommissioned by
 CrowdStrike in favour of the unified Alerts API, so this adapter uses v2.)
 
 The API client (in the Falcon console) must have the **Alerts READ**
-scope, otherwise the queries endpoint returns 403.
+scope, otherwise the queries endpoint returns 403, and **Hosts READ** for the
+device inventory (GET /devices/queries/devices-scroll/v1 + POST
+/devices/entities/devices/v2: last_seen and containment status).
 """
 from __future__ import annotations
 
@@ -29,9 +31,9 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter, agent_status_from_last_seen
 from ..registry import ProviderField, ProviderMeta
 from ._common import find_cves
 
@@ -39,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.crowdstrike.com"
 _TOKEN_SKEW_SECONDS = 60  # refresh a minute before the real expiry
+_ALERT_PAGE = 1000     # alerts query page size
+_ENTITY_BATCH = 1000   # composite ids per alert-entities POST
+_DEVICE_PAGE = 5000    # devices-scroll page size and device-entities POST batch
 
 # Falcon detection severity is a 0-100 int (max_severity) or a
 # PatternSeverity string on newer schemas; map both to our bands.
@@ -161,34 +166,84 @@ class CrowdStrikeAdapter(SiemAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
-        params: Dict[str, Any] = {"limit": max(1, min(limit, 1000)), "sort": "created_timestamp|desc"}
+        params: Dict[str, Any] = {"limit": max(1, min(limit, _ALERT_PAGE)), "sort": "created_timestamp|desc"}
         if since:
             # FQL: created_timestamp is ISO-8601; last_sync_at is naive UTC.
             aware = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
             params["filter"] = f"created_timestamp:>'{aware.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}'"
 
-        q = self._get("/alerts/queries/alerts/v2", params=params)
-        if q.status_code != 200:
-            raise RuntimeError(
-                f"CrowdStrike alerts query failed ({q.status_code}): {q.text[:300]}"
-            )
-        ids = (q.json().get("resources") or [])[:limit]
-        if not ids:
-            return []
-
-        summaries = self._post("/alerts/entities/alerts/v2", {"composite_ids": ids})
-        if summaries.status_code != 200:
-            raise RuntimeError(
-                f"CrowdStrike alert entities failed "
-                f"({summaries.status_code}): {summaries.text[:300]}"
-            )
+        ids: List[str] = []
+        while len(ids) < limit:  # offset paging; meta.pagination.total says when to stop
+            q = self._get("/alerts/queries/alerts/v2", params={**params, "offset": len(ids)})
+            if q.status_code != 200:
+                raise RuntimeError(
+                    f"CrowdStrike alerts query failed ({q.status_code}): {q.text[:300]}"
+                )
+            body = q.json() or {}
+            page = body.get("resources") or []
+            ids.extend(page)
+            total = int(((body.get("meta") or {}).get("pagination") or {}).get("total") or 0)
+            if not page or len(ids) >= total:
+                break
+        ids = ids[:limit]
 
         events: List[SecurityEvent] = []
-        for det in summaries.json().get("resources") or []:
-            event = _detection_to_event(det)
-            if event:
-                events.append(event)
+        for i in range(0, len(ids), _ENTITY_BATCH):
+            summaries = self._post("/alerts/entities/alerts/v2", {"composite_ids": ids[i:i + _ENTITY_BATCH]})
+            if summaries.status_code != 200:
+                raise RuntimeError(
+                    f"CrowdStrike alert entities failed "
+                    f"({summaries.status_code}): {summaries.text[:300]}"
+                )
+            for det in summaries.json().get("resources") or []:
+                event = _detection_to_event(det)
+                if event:
+                    events.append(event)
         return events
+
+    # ─── fetch_devices (Hosts API; needs the Hosts READ scope) ──────
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        ids: List[str] = []
+        token: Optional[str] = None
+        while len(ids) < limit:  # devices-scroll: meta.pagination.offset is an opaque scroll token
+            params: Dict[str, Any] = {"limit": min(_DEVICE_PAGE, limit)}
+            if token:
+                params["offset"] = token
+            resp = self._get("/devices/queries/devices-scroll/v1", params=params)
+            if resp.status_code != 200:
+                raise RuntimeError(f"CrowdStrike device query failed ({resp.status_code}): {resp.text[:300]}")
+            body = resp.json() or {}
+            page = body.get("resources") or []
+            ids.extend(page)
+            pag = (body.get("meta") or {}).get("pagination") or {}
+            token = pag.get("offset")
+            if not page or not token or len(ids) >= int(pag.get("total") or 0):
+                break
+        devices: List[EndpointDevice] = []
+        ids = ids[:limit]
+        for i in range(0, len(ids), _DEVICE_PAGE):
+            resp = self._post("/devices/entities/devices/v2", {"ids": ids[i:i + _DEVICE_PAGE]})
+            if resp.status_code != 200:
+                raise RuntimeError(f"CrowdStrike device details failed ({resp.status_code}): {resp.text[:300]}")
+            devices.extend(_host_to_device(h) for h in resp.json().get("resources") or [])
+        return devices
+
+
+def _host_to_device(h: Dict[str, Any]) -> EndpointDevice:
+    seen = _parse_ts(h.get("last_seen")) if h.get("last_seen") else None
+    # status: normal | containment_pending | contained | lift_containment_pending
+    return EndpointDevice(
+        device_id=str(h.get("device_id")),
+        host_name=h.get("hostname"),
+        ip_address=h.get("local_ip") or h.get("external_ip"),
+        mac_address=h.get("mac_address"),
+        serial_number=h.get("serial_number"),
+        os_name=h.get("os_version") or h.get("platform_name"),
+        agent_status=agent_status_from_last_seen(seen),
+        isolated=h.get("status") in ("contained", "lift_containment_pending") if h.get("status") else None,
+        last_seen=seen,
+    )
 
 
 def _parse_ts(value: Any) -> datetime:
@@ -244,8 +299,8 @@ META = ProviderMeta(
     provider="crowdstrike",
     label="CrowdStrike Falcon",
     category="edr",
-    description="Pull recent endpoint detections from CrowdStrike Falcon. High-severity detections on hosts in the asset register surface as active-threat signals.",
-    auth_method="oauth2",
+    description="Pull recent endpoint detections and the host inventory (sensor last-seen, network containment) from CrowdStrike Falcon. High-severity detections on hosts in the asset register surface as active-threat signals.",
+    auth_method="client_credentials",
     fields=[
         ProviderField(key="console_url", label="Falcon Base URL", kind="url",
                       placeholder="https://api.crowdstrike.com",
@@ -260,7 +315,7 @@ META = ProviderMeta(
                       help_text="From Falcon console → Support → API Clients & Keys."),
         ProviderField(key="client_secret", label="API Client Secret",
                       kind="password", required=True,
-                      help_text="Shown once when the API client is created."),
+                      help_text="Shown once when the API client is created. Scopes: Alerts READ, Hosts READ."),
     ],
     adapter_cls=CrowdStrikeAdapter,
     docs_url="https://falcon.crowdstrike.com/documentation/page/a2a7fc0e/crowdstrike-oauth2-based-apis",

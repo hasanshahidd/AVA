@@ -151,7 +151,7 @@ def test_bmc_helix_cmdb_login_rejected(fake):
 D42_CREDS = {"username": "api", "password": SECRET}
 D42_DEVICE = {"device_id": 17, "name": "esx01.corp.local", "serial_no": "SN-D42", "hw_model": "UCS B200",
               "manufacturer": "Cisco", "os": "VMware ESXi", "osver": "8.0", "type": "physical",
-              "service_level": "Production", "building": "DC North",
+              "service_level": "Production", "building": "DC North", "in_service": True, "customer": "Treasury",
               "ip_addresses": [{"ip": "10.1.1.5", "label": "mgmt"}], "mac_addresses": [{"mac": "aa:bb:cc:dd:ee:01"}]}
 
 
@@ -177,7 +177,8 @@ def test_device42_fetch_two_pages(fake):
     ci = cis[0]
     assert (ci.ip_address, ci.mac_address, ci.serial_number, ci.manufacturer, ci.model, ci.os_name) == \
         ("10.1.1.5", "aa:bb:cc:dd:ee:01", "SN-D42", "Cisco", "UCS B200", "VMware ESXi 8.0")
-    assert (ci.fqdn, ci.status, ci.location, ci.ci_type) == ("esx01.corp.local", "Production", "DC North", "physical")
+    assert (ci.fqdn, ci.status, ci.location, ci.ci_type) == ("esx01.corp.local", "in service", "DC North", "physical")
+    assert (ci.owner, ci.environment, ci.criticality) == ("Treasury", "Production", None)
     assert cis[1].ip_address is None and cis[1].fqdn is None
 
 

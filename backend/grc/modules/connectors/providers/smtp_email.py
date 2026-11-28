@@ -25,12 +25,27 @@ from email.utils import formatdate, make_msgid
 from typing import Any, Dict, List, Optional
 
 from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
+from .. import url_guard
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import probe
 
 LABEL = "SMTP email"
 SMTP_TIMEOUT = 30
 _SECURITY = ("starttls", "ssl", "none")
+
+
+class _PinnedSMTP(smtplib.SMTP):
+    """Connects to a url_guard-checked address of the host (no DNS rebinding); STARTTLS
+    still verifies the certificate against the host name."""
+
+    def _get_socket(self, host, port, timeout):
+        return url_guard.connect(host, port, timeout, source_address=self.source_address)
+
+
+class _PinnedSMTPSSL(smtplib.SMTP_SSL):
+    def _get_socket(self, host, port, timeout):
+        sock = url_guard.connect(host, port, timeout, source_address=self.source_address)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
 
 
 class SmtpEmailAdapter(CollabAdapter):
@@ -61,11 +76,14 @@ class SmtpEmailAdapter(CollabAdapter):
 
     def _open(self) -> smtplib.SMTP:
         host, port, security = self._settings()
+        if security == "none" and self.credentials.get("username"):
+            raise RuntimeError(f"{LABEL}: refusing to send the password without TLS; use starttls or ssl, "
+                               "or clear the username for an unauthenticated internal relay")
         try:
             if security == "ssl":
-                smtp = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT, context=self._tls())
+                smtp = _PinnedSMTPSSL(host, port, timeout=SMTP_TIMEOUT, context=self._tls())
             else:
-                smtp = smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT)
+                smtp = _PinnedSMTP(host, port, timeout=SMTP_TIMEOUT)
             smtp.ehlo()
             if security == "starttls":
                 smtp.starttls(context=self._tls())

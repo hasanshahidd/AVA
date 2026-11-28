@@ -166,8 +166,7 @@ def test_regex_is_time_boxed():
 
 
 def test_rule_body_validation():
-    with pytest.raises(ValidationError):
-        mail_rules.RuleBody(name="x", action="ignore", conditions=[{"field": "subject", "op": "regex", "value": "("}])
+    assert "invalid regular expression" in mail_rules.pattern_problem("(")  # a 400 at save (budget tests)
     with pytest.raises(ValidationError):
         mail_rules.RuleBody(name="x", action="route", conditions=[{"field": "subject", "op": "contains", "value": "a"}])
     with pytest.raises(ValidationError):

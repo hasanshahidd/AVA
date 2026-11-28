@@ -88,6 +88,7 @@ def _to_ci(v: Dict[str, Any]) -> ConfigurationItem:
         name=g("Name") or host or g("SerialNumber") or "", ci_type=g("ClassId"),
         host_name=host, fqdn=fqdn, serial_number=g("SerialNumber"), manufacturer=g("ManufacturerName"),
         model=g("Model"), location=g("Site"), status=g("AssetLifecycleStatus"), raw=v,
+        owner=g("OwnerName"),  # CDM has no criticality / environment attribute on BMC_BaseElement
     )
 
 

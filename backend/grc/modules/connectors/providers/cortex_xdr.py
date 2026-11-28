@@ -5,6 +5,10 @@ Pulls alerts through the Cortex XDR public API:
     POST {api_url}/public_api/v1/alerts/get_alerts
          {"request_data": {"filters": [...], "search_from": n, "search_to": m, "sort": {...}}}
 
+and the endpoint inventory through POST {api_url}/public_api/v1/endpoints/get_endpoint
+(same search_from / search_to paging, 100 per call): endpoint_status CONNECTED /
+DISCONNECTED / LOST / UNINSTALLED and is_isolated AGENT_ISOLATED / AGENT_UNISOLATED / ...
+
 Auth: an API key + its numeric key ID (Settings → Configurations → API Keys).
   * standard key: `Authorization: <key>`, `x-xdr-auth-id: <id>`
   * advanced key: `Authorization: sha256(key + nonce + timestamp_ms)` plus
@@ -20,9 +24,9 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import epoch, find_cves, first, http_error, parse_ts, require, sev_word
 
@@ -46,11 +50,14 @@ class CortexXdrAdapter(SiemAdapter):
         return {**headers, "x-xdr-nonce": nonce, "x-xdr-timestamp": ts, "Authorization": digest}
 
     def _alerts(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
-        resp = requests.post(f"{self.console_url}/public_api/v1/alerts/get_alerts",
+        return self._call("alerts/get_alerts", request_data)
+
+    def _call(self, path: str, request_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = requests.post(f"{self.console_url}/public_api/v1/{path}",
                              headers=self._headers(), json={"request_data": request_data},
                              verify=self.verify_ssl, timeout=60)
         if resp.status_code != 200:
-            raise http_error("Cortex XDR get_alerts", resp)
+            raise http_error(f"Cortex XDR {path.rsplit('/', 1)[-1]}", resp)
         return (resp.json() or {}).get("reply") or {}
 
     def test_connection(self) -> ConnectionTestResult:
@@ -80,6 +87,38 @@ class CortexXdrAdapter(SiemAdapter):
                 break
         return events[:limit]
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        devices: List[EndpointDevice] = []
+        offset = 0
+        while len(devices) < limit:
+            reply = self._call("endpoints/get_endpoint", {"filters": [], "search_from": offset,
+                                                          "search_to": offset + _PAGE})
+            rows = reply.get("endpoints") or []
+            devices.extend(_endpoint_to_device(e) for e in rows)
+            offset += _PAGE
+            if len(rows) < _PAGE or offset >= int(reply.get("total_count") or 0):
+                break
+        return devices[:limit]
+
+
+_ENDPOINT_STATUS = {"connected": "online", "disconnected": "offline", "lost": "stale", "uninstalled": "uninstalled"}
+
+
+def _endpoint_to_device(e: Dict[str, Any]) -> EndpointDevice:
+    status = str(e.get("endpoint_status") or "").lower()
+    iso = str(e.get("is_isolated") or "").upper()
+    return EndpointDevice(
+        device_id=str(e.get("endpoint_id")),
+        host_name=e.get("endpoint_name") or e.get("host_name"),
+        ip_address=first(e.get("ip")),
+        mac_address=first(e.get("mac_address")),
+        os_name=e.get("os_version") or e.get("os_type"),
+        agent_status=_ENDPOINT_STATUS.get(status, status or None),
+        # AGENT_ISOLATED, or a pending lift (still isolated until it completes)
+        isolated=iso in ("AGENT_ISOLATED", "AGENT_PENDING_ISOLATION_CANCELLATION") if iso else None,
+        last_seen=parse_ts(e["last_seen"]) if e.get("last_seen") else None,
+    )
+
 
 def _alert_to_event(a: Dict[str, Any]) -> SecurityEvent:
     name = a.get("name")
@@ -101,7 +140,7 @@ META = ProviderMeta(
     provider="cortex_xdr",
     label="Palo Alto Cortex XDR",
     category="edr",
-    description="Pull alerts from Palo Alto Networks Cortex XDR. High-severity alerts on hosts in the asset register surface as active-threat signals.",
+    description="Pull alerts and the endpoint inventory (agent connection, isolation) from Palo Alto Networks Cortex XDR. High-severity alerts on hosts in the asset register surface as active-threat signals.",
     auth_method="api_key",
     fields=[
         ProviderField(key="console_url", label="API URL", kind="url", is_credential=False,

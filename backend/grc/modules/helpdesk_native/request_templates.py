@@ -14,14 +14,19 @@ from typing import Optional
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from ...models import HDTicketTemplate, get_db
+from ...models import HDTicketTemplate, Team, get_db
 from . import sla
 from .common import require_view, tenant_id
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 
 
-def _serialize(t: HDTicketTemplate) -> dict:
+def team_names(db: Session, tid: int) -> dict:
+    """{grc_teams.id: name} for this tenant: resolves templates' default_team_id."""
+    return dict(db.query(Team.id, Team.name).filter(Team.tenant_id == tid).all())
+
+
+def _serialize(t: HDTicketTemplate, teams: Optional[dict] = None) -> dict:
     return {
         "id": t.id,
         "template_name": t.template_name,
@@ -35,6 +40,9 @@ def _serialize(t: HDTicketTemplate) -> dict:
         "default_impact": t.default_impact,
         "default_urgency": t.default_urgency,
         "icon": t.icon,
+        "default_team_id": t.default_team_id,
+        # the name the New-ticket Team picker sends; None when unset or the team is gone
+        "default_team": (teams or {}).get(t.default_team_id),
     }
 
 
@@ -55,7 +63,8 @@ def list_request_templates(department_id: Optional[int] = None,
     if process:
         q = q.filter(HDTicketTemplate.process == process)
     rows = q.order_by(HDTicketTemplate.template_name.asc()).all()
-    return {"templates": [_serialize(t) for t in rows]}
+    teams = team_names(db, tid)
+    return {"templates": [_serialize(t, teams) for t in rows]}
 
 
 @router.get("/sla-preview")

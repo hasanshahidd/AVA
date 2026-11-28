@@ -217,8 +217,9 @@ class FakeSMTP:
 @pytest.fixture()
 def smtp(monkeypatch):
     FakeSMTP.instances, FakeSMTP.reject_login = [], False
-    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
-    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    from grc.modules.connectors.providers import smtp_email
+    monkeypatch.setattr(smtp_email, "_PinnedSMTP", FakeSMTP)  # the adapter's guarded SMTP classes
+    monkeypatch.setattr(smtp_email, "_PinnedSMTPSSL", FakeSMTP)
     return FakeSMTP
 
 

@@ -6,16 +6,18 @@ SiemAdapter, like okta.py.
 
 Auth: `x-api-key: <admin API key>`; MSP (multi-tenant) admins also send
 `x-org-id`. Insights API: POST https://api.jumpcloud.com/insights/directory/v1/events
-with {"service": ["all"], "start_time": "<iso>", "limit": n, "sort": "DESC"}.
+with {"service": ["all"], "start_time": "<iso>", "limit": n, "sort": "DESC"}; the next page
+is requested with the `X-Search_after` response header as `search_after`.
 Docs: https://docs.jumpcloud.com/api/insights/directory/1.0/index.html
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
@@ -26,6 +28,8 @@ logger = logging.getLogger(__name__)
 VENDOR = "JumpCloud"
 INSIGHTS_URL = "https://api.jumpcloud.com/insights/directory/v1/events"
 CONSOLE_API = "https://console.jumpcloud.com/api"
+_MAX_PAGES = 50
+_PAGE = 1000
 
 
 class JumpCloudAdapter(SiemAdapter):
@@ -41,12 +45,25 @@ class JumpCloudAdapter(SiemAdapter):
         return h
 
     def _events(self, since: datetime, limit: int) -> List[Dict[str, Any]]:
-        resp = requests.post(INSIGHTS_URL, headers=self._headers(), verify=self.verify_ssl,
-                             timeout=FETCH_TIMEOUT,
-                             json={"service": ["all"], "start_time": iso_z(since),
-                                   "limit": max(1, min(limit, 10000)), "sort": "DESC"})
-        body = ok(VENDOR, resp, "Directory Insights read").json()
-        return [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
+        limit = max(1, limit)
+        query: Dict[str, Any] = {"service": ["all"], "start_time": iso_z(since), "sort": "DESC"}
+        rows: List[Dict[str, Any]] = []
+        for _ in range(_MAX_PAGES):
+            page = min(_PAGE, limit - len(rows))
+            resp = requests.post(INSIGHTS_URL, headers=self._headers(), verify=self.verify_ssl,
+                                 timeout=FETCH_TIMEOUT, json={**query, "limit": page})
+            body = ok(VENDOR, resp, "Directory Insights read").json()
+            batch = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
+            rows.extend(batch)
+            # The next page's cursor comes back in the X-Search_after header (a JSON array).
+            cursor = resp.headers.get("X-Search_after")
+            if not cursor or len(batch) < page or len(rows) >= limit:
+                break
+            try:
+                query = {**query, "search_after": json.loads(cursor)}
+            except ValueError:
+                break
+        return rows
 
     def test_connection(self) -> ConnectionTestResult:
         return probe(VENDOR, lambda: self._events(datetime.now(timezone.utc) - timedelta(hours=1), 1))
@@ -69,6 +86,10 @@ def _to_event(row: Dict[str, Any]) -> SecurityEvent:
         affected_ip=row.get("client_ip"),
         message=f"{who} — {etype}{' (failed)' if failed else ''}",
         raw=row,
+        user=None if who == "unknown" else who,
+        mfa=row["mfa"] if isinstance(row.get("mfa"), bool) else None,
+        # initiated_by.type says whether an admin or an end user acted.
+        privileged={"admin": True, "user": False}.get(str((row.get("initiated_by") or {}).get("type") or "")),
     )
 
 

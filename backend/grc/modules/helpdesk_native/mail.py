@@ -8,8 +8,9 @@ Source logic recovered from the fork (see git `2493ab1^`):
                 send_reply_email_to_agent / handle_email_feedback, each rendering a
                 template from HD Settings (falling back to the baked-in defaults in
                 `hd_settings/helpers.py`) and calling `frappe.sendmail`. Gated by
-                HD Settings skip_email_workflow / instantly_send_email / the per-
-                template enable_* flags.  ->  here: `send()` + the `notify_*` hooks.
+                HD Settings skip_email_workflow / the per-template enable_* flags
+                (sent at once: there is no outbox queue).  ->  here: `send()` + the
+                `notify_*` hooks.
   * inbound   — `overrides/email_account.py`: poll the IMAP mailbox whose IMAP
                 folder `append_to = HD Ticket`, skip machine mail that would start a
                 loop (`auto_generated_reason`), and turn each message into a ticket

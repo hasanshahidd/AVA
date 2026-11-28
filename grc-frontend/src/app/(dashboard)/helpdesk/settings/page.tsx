@@ -16,8 +16,9 @@ import { PageHeader } from "../_ui";
 import {
   GeneralSection, AgentsSection, AgentStatusesSection,
   DepartmentsSection, TicketTypesSection, TicketStatusesSection, PrioritiesSection,
-  TemplatesSection, FeedbackSection, SlaSection,
+  FeedbackSection, SlaSection,
 } from "./_sections";
+import { TemplatesSection } from "./_templates";
 import { CustomFieldsSection } from "./_custom_fields";
 import { RcaSettingsSection, RcaIcon } from "./_rca";
 import { AiAssistSettingsSection } from "./_ai_assist";

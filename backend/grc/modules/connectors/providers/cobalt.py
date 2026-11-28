@@ -7,25 +7,29 @@ other pen-test adapters feed.
 
 Auth: `Authorization: Bearer <API token>` plus `X-Org-Token: <org token>`
 (list your orgs with GET /orgs to find it). Accept: application/vnd.cobalt.v2+json.
-Findings: GET https://api.cobalt.io/findings?limit=<n>, cursor paging via
-pagination.next_page. Docs: https://docs.cobalt.io/
+Findings: GET {api}/findings?limit=<n>&updated_at_gte=<since>, cursor paging via
+pagination.next_page, a path relative to the API host ("/findings?cursor=...").
+Findings carry their CVEs in `cves[].cve_id`. API host: https://api.us.cobalt.io
+(the server the API reference documents).
+Docs: https://api.us.cobalt.io/cobalt-api-docs/swagger-ui/index.html
 """
 from __future__ import annotations
 
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urljoin
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._adapter_kit import aware, FETCH_TIMEOUT, cves_in, host_of, ok, parse_ts, probe, same_origin
+from ._adapter_kit import FETCH_TIMEOUT, aware, cves_in, host_of, iso_z, ok, parse_ts, probe, same_origin
 
 logger = logging.getLogger(__name__)
 
 VENDOR = "Cobalt"
-API = "https://api.cobalt.io"
+API = "https://api.us.cobalt.io"  # the server the Cobalt API reference documents
 VALIDATED_STATES = {"need_fix", "check_fix", "wont_fix", "carried_over"}
 
 
@@ -59,6 +63,8 @@ class CobaltAdapter(PenTestAdapter):
         out: List[ExploitConfirmation] = []
         url: Optional[str] = f"{API}/findings"
         params: Optional[Dict[str, Any]] = {"limit": 100}
+        if since:
+            params["updated_at_gte"] = iso_z(since)
         for _ in range(100):
             body = ok(VENDOR, self._get(url, params), "finding list").json() or {}
             for item in body.get("data") or []:
@@ -67,7 +73,8 @@ class CobaltAdapter(PenTestAdapter):
                     out.append(conf)
                     if len(out) >= limit:
                         return out
-            url, params = (body.get("pagination") or {}).get("next_page"), None
+            nxt = (body.get("pagination") or {}).get("next_page")
+            url, params = (urljoin(API + "/", nxt) if nxt else None), None  # next_page is a relative path
             if not url or not same_origin(url, API):
                 break
         return out
@@ -77,11 +84,12 @@ def _to_confirmation(f: Dict[str, Any]) -> Optional[ExploitConfirmation]:
     if f.get("state") not in VALIDATED_STATES or not f.get("id"):
         return None
     stamps = [e.get("timestamp") for e in f.get("log") or [] if isinstance(e, dict) and e.get("timestamp")]
+    cves = [c.get("cve_id") for c in f.get("cves") or [] if isinstance(c, dict)]
     targets = f.get("affected_targets") or []
     return ExploitConfirmation(
         source_id=str(f["id"]),
-        timestamp=parse_ts(max(stamps) if stamps else None),
-        cve_ids=cves_in(f.get("title"), f.get("description")),
+        timestamp=parse_ts(f.get("updated_at") or (max(stamps) if stamps else None)),
+        cve_ids=cves_in(cves, f.get("title"), f.get("description")),
         target_host=host_of(targets[0]) if targets else None,
         exploit_name=f.get("title"),
         payload=f.get("type_category"),
@@ -103,5 +111,5 @@ META = ProviderMeta(
                       help_text="The `token` of your organization from GET /orgs."),
     ],
     adapter_cls=CobaltAdapter,
-    docs_url="https://docs.cobalt.io/",
+    docs_url="https://api.us.cobalt.io/cobalt-api-docs/swagger-ui/index.html",
 )

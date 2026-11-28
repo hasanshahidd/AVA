@@ -15,7 +15,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 VENDOR = "Burp Suite Enterprise"
 _MAX_SCANS = 25
+_ISSUE_PAGE = 500
+_MAX_ISSUES = 20000  # per scan
 CONFIRMED_SEVERITIES = {"high", "medium"}
 
 SCANS_Q = """query Scans($limit: Int!) {
@@ -32,10 +34,10 @@ SCANS_Q = """query Scans($limit: Int!) {
     id site_name end status
   }
 }"""
-ISSUES_Q = """query Issues($id: ID!) {
+ISSUES_Q = """query Issues($id: ID!, $start: Int!, $count: Int!) {
   scan(id: $id) {
     id
-    issues(start: 0, count: 1000) {
+    issues(start: $start, count: $count) {
       serial_number severity confidence origin path novelty
       issue_type { name type_index }
     }
@@ -68,12 +70,16 @@ class BurpEnterpriseAdapter(PenTestAdapter):
             ended = parse_ts(scan.get("end"))
             if since and ended < since:
                 break  # newest first — the rest were pulled by an earlier sync
-            issues = (self._gql(ISSUES_Q, {"id": scan["id"]}).get("scan") or {}).get("issues") or []
-            for i in issues:
-                if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
-                    out.append(_to_confirmation(i, scan, ended))
-                    if len(out) >= limit:
-                        return out
+            for start in range(0, _MAX_ISSUES, _ISSUE_PAGE):  # issues(start, count) paging
+                issues = (self._gql(ISSUES_Q, {"id": scan["id"], "start": start, "count": _ISSUE_PAGE})
+                          .get("scan") or {}).get("issues") or []
+                for i in issues:
+                    if i.get("confidence") == "certain" and i.get("severity") in CONFIRMED_SEVERITIES:
+                        out.append(_to_confirmation(i, scan, ended))
+                        if len(out) >= limit:
+                            return out
+                if len(issues) < _ISSUE_PAGE:
+                    break
         return out
 
 

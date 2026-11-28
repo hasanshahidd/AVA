@@ -7,6 +7,10 @@ detections) come from the MalOp inbox:
 
     POST {server}/rest/detection/inbox   {"startTime": <ms>, "endTime": <ms>}
 
+Sensors (device inventory): POST {server}/rest/sensors/query
+{"limit", "offset", "filters", "sortingFieldName", "sortDirection"} -> {"sensors": [...],
+"totalResults"}; each sensor has status (Online / Offline / Stale / Archived) and isolated.
+
 The account needs the "REST API" role. A failed login is answered with the
 login page itself (HTTP 200), so login success is proven by the inbox call
 returning JSON rather than HTML.
@@ -18,19 +22,32 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import epoch, find_cves, http_error, parse_ts, require, sev_word, since_or_default
 
 logger = logging.getLogger(__name__)
 
 
+_SENSOR_PAGE = 1000
+_SENSOR_STATUS = {"online": "online", "offline": "offline", "stale": "stale", "archived": "inactive"}
+
+
 class CybereasonAdapter(SiemAdapter):
     provider = "cybereason"
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._s: Optional[requests.Session] = None  # one login per sync (events + devices)
+
     def _session(self) -> requests.Session:
+        if self._s is None:
+            self._s = self._login()
+        return self._s
+
+    def _login(self) -> requests.Session:
         user, pwd = require(self.credentials, "Cybereason", "username", "password")
         s = requests.Session()
         s.verify = self.verify_ssl
@@ -68,6 +85,40 @@ class CybereasonAdapter(SiemAdapter):
         malops.sort(key=lambda m: m.get("lastUpdateTime") or 0, reverse=True)
         return [_malop_to_event(m) for m in malops[:limit]]
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        s, out, offset = self._session(), [], 0
+        while len(out) < limit:
+            resp = s.post(f"{self.console_url}/rest/sensors/query",
+                          json={"limit": _SENSOR_PAGE, "offset": offset, "filters": [],
+                                "sortingFieldName": "machineName", "sortDirection": "ASC"},
+                          headers={"Content-Type": "application/json", "Accept": "application/json"}, timeout=60)
+            if resp.status_code != 200:
+                raise http_error("Cybereason sensors query", resp)
+            try:
+                body = resp.json() or {}
+            except ValueError:
+                raise RuntimeError("Cybereason login failed (got the login page, not JSON); check the API user")
+            rows = body.get("sensors") or []
+            out.extend(_sensor_to_device(x) for x in rows)
+            offset += len(rows)
+            if len(rows) < _SENSOR_PAGE or offset >= int(body.get("totalResults") or 0):
+                break
+        return out[:limit]
+
+
+def _sensor_to_device(x: Dict[str, Any]) -> EndpointDevice:
+    status = str(x.get("status") or "").lower()
+    seen = x.get("lastPylumUpdateTimestamp")
+    return EndpointDevice(
+        device_id=str(x.get("sensorId") or x.get("pylumId")),
+        host_name=x.get("machineName") or x.get("fqdn"),
+        ip_address=x.get("internalIpAddress") or x.get("externalIpAddress") or None,
+        os_name=x.get("osVersionType") or x.get("osType"),
+        agent_status=_SENSOR_STATUS.get(status, status or None),
+        isolated=bool(x["isolated"]) if x.get("isolated") is not None else None,
+        last_seen=parse_ts(seen) if seen else None,
+    )
+
 
 def _malop_to_event(m: Dict[str, Any]) -> SecurityEvent:
     machines = m.get("machines") or []
@@ -89,7 +140,7 @@ META = ProviderMeta(
     provider="cybereason",
     label="Cybereason",
     category="edr",
-    description="Pull MalOps (correlated endpoint detections) from Cybereason. MalOps on hosts in the asset register surface as active-threat signals.",
+    description="Pull MalOps (correlated endpoint detections) and the sensor inventory (status, isolation) from Cybereason. MalOps on hosts in the asset register surface as active-threat signals.",
     auth_method="basic",
     fields=[
         ProviderField(key="console_url", label="Cybereason server URL", kind="url", is_credential=False,

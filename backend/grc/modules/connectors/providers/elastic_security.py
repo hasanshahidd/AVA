@@ -15,13 +15,15 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._common import find_cves, first, http_error, iso_z, parse_ts, sev_word
 
 logger = logging.getLogger(__name__)
+
+_PAGE = 500
 
 
 def _get(src: Dict[str, Any], path: str) -> Any:
@@ -67,16 +69,30 @@ class ElasticSecurityAdapter(SiemAdapter):
         filters: List[Dict[str, Any]] = [{"term": {"kibana.alert.workflow_status": "open"}}]
         if since:
             filters.append({"range": {"@timestamp": {"gt": iso_z(since)}}})
-        body = {"size": max(1, min(limit, 1000)),
-                "sort": [{"@timestamp": {"order": "desc"}}],
-                "query": {"bool": {"filter": filters}}}
-        resp = requests.post(
-            f"{self.console_url}{self._space_prefix()}/api/detection_engine/signals/search",
-            headers=self._headers(), json=body, verify=self.verify_ssl, timeout=60)
-        if resp.status_code != 200:
-            raise http_error("Elastic detection alerts search", resp)
-        hits = ((resp.json() or {}).get("hits") or {}).get("hits") or []
-        return [_hit_to_event(h) for h in hits]
+        url = f"{self.console_url}{self._space_prefix()}/api/detection_engine/signals/search"
+        limit = max(1, limit)
+        hits: List[Dict[str, Any]] = []
+        seen: set = set()
+        upper: Optional[str] = None
+        while len(hits) < limit:
+            # The signals search body takes query/size/sort but no from/search_after, so pages
+            # walk back in time: the next page is @timestamp <= the oldest seen, de-duplicated by _id.
+            # shortcut: more than one page of alerts sharing one exact timestamp stops the walk there.
+            page_filters = filters + ([{"range": {"@timestamp": {"lte": upper}}}] if upper else [])
+            size = min(_PAGE, limit - len(hits))
+            resp = requests.post(url, headers=self._headers(), verify=self.verify_ssl, timeout=60,
+                                 json={"size": size, "sort": [{"@timestamp": {"order": "desc"}}],
+                                       "query": {"bool": {"filter": page_filters}}})
+            if resp.status_code != 200:
+                raise http_error("Elastic detection alerts search", resp)
+            batch = ((resp.json() or {}).get("hits") or {}).get("hits") or []
+            fresh = [h for h in batch if h.get("_id") not in seen]
+            seen.update(h.get("_id") for h in fresh)
+            hits.extend(fresh)
+            upper = _get(batch[-1].get("_source") or {}, "@timestamp") if batch else None
+            if not fresh or len(batch) < size or not upper:
+                break
+        return [_hit_to_event(h) for h in hits[:limit]]
 
 
 def _hit_to_event(hit: Dict[str, Any]) -> SecurityEvent:
@@ -90,7 +106,8 @@ def _hit_to_event(hit: Dict[str, Any]) -> SecurityEvent:
         rule_name=rule or "elastic_alert",
         cve_ids=find_cves(_get(src, "vulnerability.id"), rule, reason),
         affected_host=first(_get(src, "host.name") or _get(src, "host.hostname")),
-        affected_ip=first(_get(src, "host.ip") or _get(src, "source.ip")),
+        affected_ip=first(_get(src, "source.ip")),  # ECS source address (host.ip is the host itself)
+        user=first(_get(src, "user.name")),
         message=reason,
         raw=hit,
     )

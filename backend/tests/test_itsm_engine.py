@@ -427,7 +427,7 @@ def test_resolve_transition_reflects_by_ticket_id_not_name(monkeypatch):
 def test_origin_fields_source_precedence(monkeypatch):
     from grc.modules.helpdesk_native.tickets import _origin_fields
     engine = create_engine("sqlite://")
-    for m in (HDTicket, HDDepartment):
+    for m in (HDTicket, HDDepartment, HDAgent):  # HDAgent: the channel tells agents from requesters
         m.__table__.create(engine)
     db = sessionmaker(bind=engine)()
     dep = HDDepartment(tenant_id=TENANT, name="Finance & Accounting", code="FIN", enabled=True)
@@ -446,7 +446,8 @@ def test_origin_fields_source_precedence(monkeypatch):
 
     assert out[str(tv.id)]["source_kind"] == "vulnerability"
     assert out[str(tv.id)]["source_finding_id"] == 423
-    assert out[str(td.id)]["source_kind"] == "department"
+    # f3ab9ef5: Source is the intake channel; the department stays in its own field
+    assert out[str(td.id)]["source_kind"] == "agent"
     assert out[str(td.id)]["department"] == "Finance & Accounting"
     assert out[str(tl.id)]["source"] == "Problem #5" and out[str(tl.id)]["source_kind"] == "linked"
     assert out[str(tp.id)]["source_kind"] == "portal"

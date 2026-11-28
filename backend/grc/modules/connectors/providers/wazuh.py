@@ -7,22 +7,25 @@ Wazuh 4.x splits two APIs:
     live in the `wazuh-alerts-*` indices. The manager API has NO alerts
     endpoint, so events are pulled with an indexer `_search`.
 
-Only alerts at or above `min_rule_level` (default 7) are pulled; vulnerability
-detector alerts carry their CVE in `data.vulnerability.cve`.
+Only alerts at or above `min_rule_level` (default 7) are pulled, newest first, paged
+with from/size; vulnerability detector alerts carry their CVE in
+`data.vulnerability.cve`, network alerts their source address in `data.srcip`.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
-from ._common import find_cves
+from ._common import find_cves, http_error, iso_z, parse_ts
 
 logger = logging.getLogger(__name__)
+
+_PAGE = 500
 
 
 class WazuhAdapter(SiemAdapter):
@@ -106,40 +109,46 @@ class WazuhAdapter(SiemAdapter):
             min_level = 7
         filters: List[Dict[str, Any]] = [{"range": {"rule.level": {"gte": min_level}}}]
         if since:
-            filters.append({"range": {"timestamp": {"gt": since.isoformat()}}})
-        body = {"size": max(1, min(limit, 1000)),
-                "sort": [{"timestamp": {"order": "desc"}}],
-                "query": {"bool": {"filter": filters}}}
-        resp = requests.post(
-            f"{url}/wazuh-alerts-*/_search",
-            auth=auth,
-            json=body,
-            verify=self.verify_ssl,
-            timeout=60,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Wazuh indexer search failed ({resp.status_code}): {resp.text[:200]}"
+            filters.append({"range": {"timestamp": {"gt": iso_z(since)}}})
+        limit = max(1, limit)
+        hits: List[Dict[str, Any]] = []
+        while len(hits) < limit:  # from/size paging (OpenSearch _search)
+            size = min(_PAGE, limit - len(hits))
+            resp = requests.post(
+                f"{url}/wazuh-alerts-*/_search",
+                auth=auth,
+                json={"from": len(hits), "size": size, "sort": [{"timestamp": {"order": "desc"}}],
+                      "query": {"bool": {"filter": filters}}},
+                verify=self.verify_ssl,
+                timeout=60,
             )
-        hits = ((resp.json() or {}).get("hits") or {}).get("hits") or []
-        events: List[SecurityEvent] = []
-        for hit in hits:
-            it = hit.get("_source") or {}
-            rule = it.get("rule") or {}
-            vuln = (it.get("data") or {}).get("vulnerability") or {}
-            agent = it.get("agent") or {}
-            events.append(SecurityEvent(
-                source_event_id=str(it.get("id") or hit.get("_id")),
-                timestamp=_parse_ts(it.get("timestamp")),
-                severity=_sev_from_level(rule.get("level")),
-                rule_name=rule.get("description") or "wazuh_alert",
-                cve_ids=find_cves(vuln.get("cve"), rule.get("description")),
-                affected_host=agent.get("name"),
-                affected_ip=agent.get("ip"),
-                message=it.get("full_log") or rule.get("description"),
-                raw=it,
-            ))
-        return events
+            if resp.status_code != 200:
+                raise http_error("Wazuh indexer search", resp)
+            batch = ((resp.json() or {}).get("hits") or {}).get("hits") or []
+            hits.extend(batch)
+            if len(batch) < size:
+                break
+        return [_hit_to_event(h) for h in hits[:limit]]
+
+
+def _hit_to_event(hit: Dict[str, Any]) -> SecurityEvent:
+    it = hit.get("_source") or {}
+    rule = it.get("rule") or {}
+    data = it.get("data") or {}
+    vuln = data.get("vulnerability") or {}
+    agent = it.get("agent") or {}
+    return SecurityEvent(
+        source_event_id=str(it.get("id") or hit.get("_id")),
+        timestamp=parse_ts(it.get("timestamp")),
+        severity=_sev_from_level(rule.get("level")),
+        rule_name=rule.get("description") or "wazuh_alert",
+        cve_ids=find_cves(vuln.get("cve"), rule.get("description")),
+        affected_host=agent.get("name"),
+        affected_ip=data.get("srcip"),  # decoded source address; agent.ip is the host itself, not the source
+        message=it.get("full_log") or rule.get("description"),
+        user=data.get("srcuser") or data.get("dstuser"),
+        raw=it,
+    )
 
 
 def _sev_from_level(level: Any) -> str:
@@ -152,15 +161,6 @@ def _sev_from_level(level: Any) -> str:
     if lvl >= 7:  return "medium"
     if lvl >= 4:  return "low"
     return "info"
-
-
-def _parse_ts(value: Any) -> datetime:
-    if not value:
-        return datetime.now(timezone.utc)
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except Exception:
-        return datetime.now(timezone.utc)
 
 
 META = ProviderMeta(

@@ -26,7 +26,7 @@ import { AiSuggest } from "../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
-function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
+export function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
   onEdit?: () => void; onDelete?: () => void; deleting?: boolean;
   editDisabled?: boolean; deleteDisabled?: boolean; title?: string;
 }) {
@@ -558,76 +558,6 @@ function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// TICKET TEMPLATES  (name / about CRUD; the request library the New ticket form pre-fills from)
-// ════════════════════════════════════════════════════════════════════════════
-export function TemplatesSection() {
-  const { data, loading, error, reload } = useHd<{ ticket_templates: any[] }>("/helpdesk/ticket-templates");
-  const [edit, setEdit] = useState<any | null>(null);
-  const [open, setOpen] = useState(false);
-  const del = useConfirmDelete();
-  const rows = data?.ticket_templates || [];
-
-  return (
-    <Section title="Ticket templates" description="The templates agents pick to pre-fill a Service Request on the New ticket form."
-      action={<NewBtn label="New template" onClick={() => { setEdit(null); setOpen(true); }} />}>
-      <HowThisWorks id="settings-templates">
-        Each template here is offered in the template picker when an agent raises a Service Request on the New
-        ticket form. Picking one fills in the subject (the template name if it has no default subject),
-        description, category and impact/urgency it carries; the agent can still change anything before saving. Rename a template to change how it is listed, or delete one you no longer want offered
-        (Default can&apos;t be deleted). To collect extra information on every ticket, or make a field required,
-        add it under Custom fields instead.
-      </HowThisWorks>
-      {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="templates" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No templates yet" hint="Add one with New template so agents can pre-fill the New ticket form." />
-        : (
-          <Table head={["Template", "About", ""]}>
-            {rows.map((t) => (
-              <tr key={t.name} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{t.template_name}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.about || "—"}</td>
-                <td className="px-4 py-2.5">
-                  <RowActions onEdit={() => { setEdit(t); setOpen(true); }} deleting={del.pending === t.name}
-                    deleteDisabled={t.template_name === "Default"} title={t.template_name === "Default" ? "The Default template can't be deleted" : undefined}
-                    onDelete={() => del.run(t.name, t.template_name, () => hdCall("delete", `/helpdesk/ticket-templates/${t.name}`), reload)} />
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      {open && <TemplateForm row={edit} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
-    </Section>
-  );
-}
-
-function TemplateForm({ row, onClose, onSaved }: { row: any | null; onClose: () => void; onSaved: () => void }) {
-  const [templateName, setTemplateName] = useState(row?.template_name || "");
-  const [about, setAbout] = useState(row?.about || "");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const save = async () => {
-    if (!templateName.trim()) { setErr("Template name is required."); return; }
-    setBusy(true); setErr(null);
-    const body = { template_name: templateName.trim(), about: about.trim() || null };
-    const r = row ? await hdCall("put", `/helpdesk/ticket-templates/${row.name}`, body) : await hdCall("post", "/helpdesk/ticket-templates", body);
-    setBusy(false);
-    r.ok ? onSaved() : setErr(r.error || "Save failed.");
-  };
-
-  return (
-    <Modal open wide onClose={() => !busy && onClose()} title={row ? "Edit template" : "New template"}
-      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Save</Btn></>}>
-      <FormError msg={err} />
-      <div className="flex flex-col gap-3.5">
-        <Field label="Template name" required><Input value={templateName} onChange={(e) => setTemplateName(e.target.value)} autoFocus /></Field>
-        <Field label="About" hint="A note for admins; it isn't shown on the ticket form."><Textarea value={about} onChange={(e) => setAbout(e.target.value)} /></Field>
-      </div>
-    </Modal>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════════════════
 // FEEDBACK OPTIONS  (full CRUD)
 // ════════════════════════════════════════════════════════════════════════════
 const RATINGS = [0.2, 0.4, 0.6, 0.8, 1.0];
@@ -1038,6 +968,11 @@ export function GeneralSection() {
       default_ticket_status_id: s.default_ticket_status_id ? Number(s.default_ticket_status_id) : null,
       default_agent_status_id: s.default_agent_status_id ? Number(s.default_agent_status_id) : null,
       assignment_strategy: s.assignment_strategy || "round_robin",
+      ticket_reopen_status_id: s.ticket_reopen_status_id ? Number(s.ticket_reopen_status_id) : null,
+      disable_saved_replies_global_scope: !!s.disable_saved_replies_global_scope,
+      auto_close_tickets: !!s.auto_close_tickets,
+      auto_close_after_days: Number(s.auto_close_after_days ?? 14),
+      auto_close_status_id: s.auto_close_status_id ? Number(s.auto_close_status_id) : null,
     });
     setBusy(false);
     if (r.ok) { setMsg("Settings saved."); setDraft(null); reload(); } else setErr(r.error || "Save failed.");
@@ -1052,7 +987,11 @@ export function GeneralSection() {
         balanced picks whoever has the fewest open tickets, and skills-based picks the least-busy agent with the
         required skills (falling back to round robin). Default ticket status is where a ticket goes when the requester
         writes again before any agent has replied. Default agent status is where agents are moved when their status is
-        disabled. Restrict tickets by team limits team-scoped saved replies to members of that team.
+        disabled. Reopen status is where a ticket goes when the requester writes again after an agent has replied
+        (leave it on None and the status stays as it is). Restrict tickets by team limits team-scoped saved replies to
+        members of that team, and hiding workspace-wide saved replies leaves agents only their team ones. Auto-close
+        runs every 5 minutes and closes tickets that have sat in the chosen status (usually Resolved) with no new
+        message for the number of days you set; turn it on, pick the status and the days, then save.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
@@ -1073,8 +1012,32 @@ export function GeneralSection() {
               </Select>
             </Field>
           </div>
+          <Field label="Reopen status" hint="Where a ticket goes when the requester replies after an agent has answered.">
+            <Select value={s.ticket_reopen_status_id || ""} onChange={(e) => set({ ticket_reopen_status_id: e.target.value })}>
+              <option value="">— None (keep the current status) —</option>
+              {(statuses.data?.ticket_statuses || []).filter((t) => t.enabled).map((t) => <option key={t.name} value={t.name}>{t.label_agent}</option>)}
+            </Select>
+          </Field>
           <div className="flex flex-col gap-2.5 border-t border-[#EEF1F5] pt-3">
             <Toggle checked={!!s.restrict_tickets_by_agent_group} onChange={(v) => set({ restrict_tickets_by_agent_group: v })} label="Restrict tickets by team" />
+            <Toggle checked={!!s.disable_saved_replies_global_scope} onChange={(v) => set({ disable_saved_replies_global_scope: v })} label="Hide workspace-wide saved replies from agents" />
+          </div>
+          <div className="flex flex-col gap-3 border-t border-[#EEF1F5] pt-3">
+            <Toggle checked={!!s.auto_close_tickets} onChange={(v) => set({ auto_close_tickets: v })} label="Auto-close inactive tickets" />
+            {!!s.auto_close_tickets && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Close tickets in status">
+                  <Select value={s.auto_close_status_id || ""} onChange={(e) => set({ auto_close_status_id: e.target.value })}>
+                    <option value="">— Pick a status —</option>
+                    {(statuses.data?.ticket_statuses || []).filter((t) => t.enabled).map((t) => <option key={t.name} value={t.name}>{t.label_agent}</option>)}
+                  </Select>
+                </Field>
+                <Field label="After this many days with no message">
+                  <Input type="number" min={1} max={365} value={s.auto_close_after_days ?? 14}
+                    onChange={(e) => set({ auto_close_after_days: e.target.value })} />
+                </Field>
+              </div>
+            )}
           </div>
           <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
@@ -1095,9 +1058,8 @@ export function GeneralSection() {
 const _EMAIL_FLAGS: [string, string][] = [
   ["send_acknowledgement_email", "Send an acknowledgement email when a ticket is created"],
   ["enable_reply_email_to_agent", "Notify the assigned agent by email when a reply is added"],
-  ["enable_reply_email_via_agent", "Let agents reply to a ticket straight from their email"],
+  ["enable_reply_email_via_agent", "Email the requester when an agent replies"],
   ["enable_email_ticket_feedback", "Email a feedback request when a ticket is resolved"],
-  ["instantly_send_email", "Send emails immediately instead of queueing them"],
   ["skip_email_workflow", "Turn the email workflow off entirely"],
 ];
 const _EMAIL_TEMPLATES: [string, string, string][] = [

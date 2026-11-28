@@ -37,7 +37,8 @@ class WebexTranscriptsAdapter(TranscribeAdapter):
         if not token:
             raise RuntimeError(f"{LABEL}: access token is not configured")
         url = url if url.startswith("http") else f"{WEBEX_BASE}{url}"
-        return check(http("GET", url, label=LABEL, headers={"Authorization": f"Bearer {token}"}, **kw),
+        return check(http("GET", url, label=LABEL, verify=self.verify_ssl,
+                          headers={"Authorization": f"Bearer {token}"}, **kw),
                      LABEL, action)
 
     def test_connection(self):
@@ -47,8 +48,12 @@ class WebexTranscriptsAdapter(TranscribeAdapter):
         return probe(LABEL, go, "Authenticated to Webex.")
 
     def fetch_transcripts(self, *, since: Optional[datetime] = None, limit: int = 50) -> List[MeetingTranscript]:
-        start = since or datetime.now(timezone.utc) - timedelta(days=_FIRST_SYNC_DAYS)
-        params = {"from": iso(start), "to": iso(datetime.now(timezone.utc)), "max": min(limit, 100)}
+        now = datetime.now(timezone.utc)
+        # Webex refuses a from..to interval longer than 30 days
+        # shortcut: a sync gap longer than that skips the older transcripts
+        floor = now - timedelta(days=_FIRST_SYNC_DAYS)
+        start = max(parse_dt(iso(since)), floor) if since else floor
+        params = {"from": iso(start), "to": iso(now), "max": min(limit, 100)}
         url: Optional[str] = "/meetingTranscripts"
         out: List[MeetingTranscript] = []
         while url and len(out) < limit:

@@ -9,7 +9,7 @@ Auth: Management API client credentials. POST https://{domain}/oauth/token with
 audience: https://{domain}/api/v2/} returns a bearer token. The machine-to-machine
 app needs the read:logs scope (read:users for the Directory import).
 
-Logs API: GET https://{domain}/api/v2/logs?q=date:[<iso> TO *]&sort=date:-1&per_page=<n>
+Logs API: GET https://{domain}/api/v2/logs?q=date:[<iso> TO *]&sort=date:-1&per_page=<n>&page=<k>
 Docs: https://auth0.com/docs/api/management/v2/logs/get-logs
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
@@ -32,6 +32,11 @@ VENDOR = "Auth0"
 _HIGH = {"pwd_leak", "signup_pwd_leak", "reset_pwd_leak"}
 _MEDIUM = {"limit_wc", "limit_sul", "limit_mu", "fcpro", "fcoa", "fcp"}
 _LOW = {"f", "fp", "fu", "fco", "fcph", "fn", "gd_auth_failed", "gd_otp_rate_limit_exceed"}
+# Guardian (Auth0 MFA) outcomes: the event says whether the second factor was satisfied.
+_MFA_OK = {"gd_auth_succeed"}
+_MFA_FAILED = {"gd_auth_failed", "gd_auth_rejected", "gd_otp_rate_limit_exceed"}
+_PER_PAGE = 100  # Auth0 per_page ceiling
+_MAX_PAGES = 10  # 10 x 100 = Auth0's 1,000-result search window
 
 
 class Auth0Adapter(SiemAdapter):
@@ -68,13 +73,20 @@ class Auth0Adapter(SiemAdapter):
         return probe(VENDOR, lambda: ok(VENDOR, self._get("/api/v2/logs", {"per_page": 1}), "log read"))
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
-        # shortcut: one page (Auth0 caps per_page at 100); the next sync picks up from last_sync_at.
-        params: Dict[str, Any] = {"per_page": max(1, min(limit, 100)), "sort": "date:-1"}
+        # shortcut: page/per_page search reaches the newest 1,000 log events (Auth0's documented cap);
+        # the next sync continues from last_sync_at. Use log streams for higher-volume tenants.
+        per_page = max(1, min(limit, _PER_PAGE))
+        params: Dict[str, Any] = {"per_page": per_page, "sort": "date:-1"}
         if since:
             params["q"] = f"date:[{iso_z(since)} TO *]"
-        body = ok(VENDOR, self._get("/api/v2/logs", params), "log read").json()
-        rows = body if isinstance(body, list) else []
-        return [_to_event(r) for r in rows[:limit] if isinstance(r, dict)]
+        events: List[SecurityEvent] = []
+        for page in range(_MAX_PAGES):
+            body = ok(VENDOR, self._get("/api/v2/logs", {**params, "page": page}), "log read").json()
+            rows = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
+            events.extend(_to_event(r) for r in rows)
+            if len(rows) < per_page or len(events) >= limit:
+                break
+        return events[:limit]
 
 
 def _to_event(row: Dict[str, Any]) -> SecurityEvent:
@@ -89,6 +101,8 @@ def _to_event(row: Dict[str, Any]) -> SecurityEvent:
         affected_ip=row.get("ip"),
         message=f"{who} — {row.get('description') or t}",
         raw=row,
+        user=row.get("user_name") or row.get("user_id"),
+        mfa=True if t in _MFA_OK else False if t in _MFA_FAILED else None,
     )
 
 

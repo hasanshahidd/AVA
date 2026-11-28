@@ -1,6 +1,7 @@
 """Help Desk SLA-breach auto-escalation sweep (L1 -> L2 -> L3), then the SLA watch
 (breach write + pre-breach warnings, helpdesk_native.sla_watch), the admin-defined
-escalation rules (helpdesk_native.escalation_rules) and the due AI RCA re-analyses.
+escalation rules (helpdesk_native.escalation_rules), auto-close of inactive resolved
+tickets (tickets.close_tickets_after_n_days) and the due AI RCA re-analyses.
 
 Beat-scheduled every 5 minutes. Walks every active tenant and runs
 ``helpdesk_native.escalation.run_sweep`` on its DB. Best-effort per tenant: a tenant
@@ -29,6 +30,8 @@ def sla_escalation_sweep(self) -> dict:
     from ..db import MasterSession, get_tenant_session_factory
     from ..models import Tenant
     from ..modules.helpdesk_native import escalation_rules, sla_watch
+    from ..modules.helpdesk_native.common import tenant_id
+    from ..modules.helpdesk_native.tickets import close_tickets_after_n_days
     from ..modules.helpdesk_native.escalation import run_sweep
 
     master = MasterSession()
@@ -56,6 +59,11 @@ def sla_escalation_sweep(self) -> dict:
                     fired = escalation_rules.run(db)
                     if fired or any(watch.values()):
                         logger.info("sla_escalation_sweep tenant=%s watch=%s rules_fired=%d", slug, watch, fired)
+                # auto-close (Settings → General); a no-op unless the tenant turned it on
+                if "grc_hd_settings" in names:
+                    closed = close_tickets_after_n_days(db, tenant_id(db))["closed"]
+                    if closed:
+                        logger.info("sla_escalation_sweep tenant=%s auto_closed=%d", slug, closed)
                 if "grc_hd_rca_pending_reanalysis" in names:  # due AI RCA re-analyses (rca.service)
                     from ..modules.helpdesk_native.rca.service import start_due_reanalyses
                     if start_due_reanalyses(db):
