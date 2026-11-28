@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePathname, useRouter } from 'next/navigation';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Download, Loader2, X } from 'lucide-react';
 import { exportEntityCsv } from '@/lib/interactive/csv';
 import { DRAWER_NS, useDrill } from '@/lib/interactive/drill';
@@ -70,7 +70,9 @@ function Panel({ target }: { target: DrillTarget }) {
   const rows = useQuery({
     queryKey: ['idash', 'rows', tKey, q, matchOn.join(','), sort, page],
     queryFn: () => entity!.fetch(target.filters, { skip: page * DRAWER_PAGE, limit: DRAWER_PAGE, sort: sort || undefined, q: q || undefined, matchOn }),
-    enabled: ok, placeholderData: keepPreviousData, staleTime: 15_000, retry: 1,
+    // keep the rows on screen only while the SAME target is searched / sorted / paged; a deeper level (often another
+    // entity) must never render the previous level's rows with its own rowKey and columns ("unique key" warning, wrong rows flashing)
+    enabled: ok, placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === tKey ? prev : undefined), staleTime: 15_000, retry: 1,
   });
   const groups = useQuery({
     queryKey: ['idash', 'groups', tKey, q, matchOn.join(','), group],
