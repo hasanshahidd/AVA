@@ -233,7 +233,7 @@ export default function ItsmSyncConnectionPage() {
             </Select>
           </Field>
           <p className="m-0 text-[12.5px] text-slate-600">
-            {tool} can sync: {[...new Set([...d.capabilities.writable, ...d.capabilities.readable])].join(", ")}, comments
+            {tool} can sync: {Array.from(new Set([...d.capabilities.writable, ...d.capabilities.readable])).join(", ")}, comments
             {d.capabilities.attachments ? ", attachments (out)" : ""}. {d.capabilities.webhook ? "Webhook supported." : "Poll only (no webhooks)."}
             {!d.capabilities.readable.includes("resolution") && " Resolution notes go out as a comment."}
           </p>
