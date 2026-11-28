@@ -126,7 +126,11 @@ function TilePanel() {
   const main = kinds.find((k) => FORMS[k]);
   const forms = main ? FORMS[main] : [];
   const hasList = kinds.some((k) => k !== 'grid');
-  const W = 304, left = Math.max(8, Math.min(panel.x - W, window.innerWidth - W - 8)), top = Math.max(8, Math.min(panel.y, window.innerHeight - 430));
+  // beside the tile when there is room (so the change is visible while choosing), else under its "⋯"
+  const W = 304, r = tile.el.getBoundingClientRect();
+  const beside = r.right + 8 + W <= window.innerWidth - 8 ? r.right + 8 : r.left - 8 - W >= 8 ? r.left - 8 - W : null;
+  const left = beside ?? Math.max(8, Math.min(panel.x - W, window.innerWidth - W - 8));
+  const top = Math.max(8, Math.min(beside == null ? panel.y : r.top, window.innerHeight - 440));
   return createPortal(
     <div ref={box} role="dialog" aria-label={`Customize ${tile.title}`} data-no-export data-tile-panel
       className="fixed z-[92] flex flex-col gap-3 rounded-[12px] border border-[#E2E5EC] bg-white p-3 text-[12px] text-[#0F172A] shadow-[0_18px_44px_-12px_rgba(15,23,42,.34)]" style={{ left, top, width: W, fontFamily: FONT }}>

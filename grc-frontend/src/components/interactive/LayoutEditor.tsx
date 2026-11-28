@@ -14,8 +14,9 @@ import { ChevronLeft, ChevronRight, Eye, EyeOff, GripVertical, RotateCcw } from 
 import { SIZES, moveTile, uiStore, useCustom, useTiles, useUi, type Size, type TileInfo } from '@/lib/interactive/export/custom';
 import { FONT } from './styles';
 
-const tool = 'grid h-[28px] min-w-[28px] cursor-pointer place-items-center rounded-[7px] border border-[#C7D2E4] bg-white px-1.5 text-[12px] font-semibold text-[#334155] hover:bg-[#EFF5FA] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] disabled:cursor-default disabled:opacity-40 aria-pressed:border-[#005B96] aria-pressed:bg-[#005B96] aria-pressed:text-white';
-const barBtn = 'inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] disabled:cursor-default disabled:opacity-50';
+const tool = 'grid h-[28px] min-w-[28px] cursor-pointer place-items-center rounded-[7px] border border-[#C7D2E4] bg-white px-1.5 text-[12px] font-semibold text-[#334155] hover:bg-[#EFF5FA] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] disabled:cursor-default disabled:opacity-40';
+const toolOn = `${tool} !border-[#005B96] !bg-[#005B96] !text-white hover:!bg-[#014A81]`;
+const barBtn = 'inline-flex h-[28px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] disabled:cursor-default disabled:opacity-50';
 
 export function LayoutEditor() {
   const ui = useUi();
@@ -30,7 +31,8 @@ export function LayoutEditor() {
 
   useEffect(() => {
     if (!ui.editing) { setList(false); return; }
-    setTop(Math.round(document.querySelector('.cw-dashboard header')?.getBoundingClientRect().bottom ?? 48) + 8);
+    const hr = document.querySelector('.cw-dashboard header')?.getBoundingClientRect();
+    setTop(Math.round((hr?.top ?? 0) + ((hr?.height ?? 48) - 36) / 2));   // inside the top bar: nothing on the page is covered
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('[data-idash-menu],[data-tile-panel]')) uiStore.set({ editing: false }); };
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
@@ -58,14 +60,14 @@ export function LayoutEditor() {
         }}
         onDragLeave={() => { if (over?.id === t.id) setOver(null); }}
         onDrop={(e) => { if (!canDrop || !drag) return; e.preventDefault(); const after = over?.id === t.id ? over.after : false; update((c) => moveTile(c, tiles, drag, { target: t.id, after })); setDrag(null); setOver(null); }}
-        className="absolute inset-0 z-[6] flex flex-col items-center justify-start rounded-[inherit] border-2 border-dashed border-[#005B96] bg-[rgba(239,245,250,.72)] p-2"
+        className="absolute inset-0 z-[6] flex flex-col items-center justify-center rounded-[inherit] border-2 border-dashed border-[#005B96] bg-[rgba(239,245,250,.62)] p-2"
         style={{ fontFamily: FONT, cursor: t.movable ? 'grab' : 'default', opacity: drag === t.id ? 0.45 : 1, boxShadow: mark ? `inset ${over!.after ? '-6px' : '6px'} 0 0 0 #005B96` : undefined }}>
         <div className="flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[10px] border border-[#C7D2E4] bg-white p-1 shadow-[0_6px_18px_-6px_rgba(15,23,42,.3)]" role="toolbar" aria-label={`Layout of ${t.title}`}>
-          <span className="inline-flex max-w-[190px] items-center gap-1 truncate px-1 text-[12px] font-semibold text-[#0F172A]" title={t.movable ? 'Drag to move' : 'This tile cannot be moved'}><GripVertical size={14} aria-hidden className="shrink-0 text-[#64748B]" /><span className="truncate">{t.title}</span></span>
+          <span className="grid h-[28px] w-[20px] place-items-center text-[#64748B]" title={t.movable ? `Drag “${t.title}” onto another tile to move it` : 'This tile cannot be moved'}><GripVertical size={15} aria-hidden /><span className="sr-only">{t.title}</span></span>
           <button type="button" className={tool} disabled={!t.movable} onClick={() => update((c) => moveTile(c, tiles, t.id, { step: -1 }))} aria-label={`Move ${t.title} earlier`} title="Move earlier" data-layout-move="-1"><ChevronLeft size={14} /></button>
           <button type="button" className={tool} disabled={!t.movable} onClick={() => update((c) => moveTile(c, tiles, t.id, { step: 1 }))} aria-label={`Move ${t.title} later`} title="Move later" data-layout-move="1"><ChevronRight size={14} /></button>
           {SIZES.map((s) => (
-            <button key={s.key} type="button" className={tool} aria-pressed={custom.size?.[t.id] === s.key} onClick={() => setSize(t.id, custom.size?.[t.id] === s.key ? null : s.key)}
+            <button key={s.key} type="button" className={custom.size?.[t.id] === s.key ? toolOn : tool} aria-pressed={custom.size?.[t.id] === s.key} onClick={() => setSize(t.id, custom.size?.[t.id] === s.key ? null : s.key)}
               aria-label={`${t.title}: ${s.label}`} title={`${s.label} — click again for the default width`} data-layout-size={s.key}>{s.key === 'F' ? 'Full' : s.key}</button>
           ))}
           <button type="button" className={tool} onClick={() => setHidden(t.id, true)} aria-label={`Hide ${t.title}`} title="Hide this tile" data-layout-hide><EyeOff size={14} /></button>
@@ -80,9 +82,10 @@ export function LayoutEditor() {
     <>
       {createPortal(
         <div ref={bar} data-no-export data-layout-bar role="region" aria-label="Customize layout"
-          className="fixed left-1/2 z-[58] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2 rounded-[12px] border border-[#C7D2E4] bg-white px-3 py-1.5 text-[12px] text-[#0F172A] shadow-[0_14px_36px_-10px_rgba(15,23,42,.35)]" style={{ top, fontFamily: FONT }}>
+          className="fixed left-1/2 z-[58] flex h-[36px] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-[10px] border border-[#C7D2E4] bg-[#EFF5FA] px-2.5 text-[12px] text-[#0F172A]" style={{ top, fontFamily: FONT }}
+          title="Drag a tile onto another tile of its row to move it, or use the arrows. Pick a width (S, M, L, XL, Full). Hide what you do not need.">
           <b className="font-semibold text-[#005B96]">Customize layout</b>
-          <span className="hidden text-[#64748B] lg:inline">Drag a tile onto another to move it · pick a width · hide what you do not need</span>
+          <span className="hidden text-[#475569] min-[1500px]:inline">drag a tile to move it · pick a width · hide</span>
           <span className="relative">
             <button type="button" className={barBtn} onClick={() => setList((o) => !o)} aria-expanded={list} data-layout-list><Eye size={13} aria-hidden />Tiles{hidden.length > 0 && ` · ${hidden.length} hidden`}</button>
             {list && (
@@ -98,7 +101,6 @@ export function LayoutEditor() {
             )}
           </span>
           <button type="button" className={barBtn} disabled={!changed} onClick={() => update((c) => ({ tiles: c.tiles }))} data-layout-reset title="Back to the default order, widths and visibility"><RotateCcw size={13} aria-hidden />Reset layout</button>
-          <button type="button" onClick={() => uiStore.set({ editing: false })} data-layout-done className="h-[30px] cursor-pointer rounded-[8px] border-0 bg-[#005B96] px-3 text-[12px] font-semibold text-white hover:bg-[#014A81]">Done</button>
         </div>,
         document.body,
       )}

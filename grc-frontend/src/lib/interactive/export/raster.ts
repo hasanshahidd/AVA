@@ -134,8 +134,12 @@ export function downloadBlob(filename: string, blob: Blob) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-/** Put a PNG on the clipboard (paste into email or slides). Needs a secure page and a focused tab. */
-export async function copyBlob(blob: Blob) {
+/**
+ * Put a PNG on the clipboard (paste into email or slides). Needs a secure page and a focused tab.
+ * Pass the PROMISE of the picture and call this straight from the click: the browser only allows a
+ * clipboard write during the user's gesture, and drawing a large view takes longer than that.
+ */
+export async function copyBlob(blob: Blob | Promise<Blob>) {
   if (!navigator.clipboard || typeof ClipboardItem === 'undefined') throw new Error('This browser does not allow copying pictures.');
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
 }

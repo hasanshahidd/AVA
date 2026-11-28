@@ -64,37 +64,40 @@ async function shoot(el: HTMLElement, o: { full?: boolean; pad?: number; footer?
   try { await document.fonts.ready; } catch { /* older browsers */ }
   return rasterize(freeze(el, { full: o.full }), { pad: o.pad, footer: o.footer, scale: o.scale, fontFamily: pageFacts().font });
 }
-async function deliver(kind: 'png' | 'copy', canvas: HTMLCanvasElement, name: string) {
-  const blob = await canvasBlob(canvas);
+// `canvas` is a promise on purpose: for 'copy' the clipboard write must start inside the click (see copyBlob)
+async function deliver(kind: 'png' | 'copy', canvas: Promise<HTMLCanvasElement>, name: string) {
+  const blob = canvas.then((c) => canvasBlob(c));
   if (kind === 'copy') { await copyBlob(blob); return 'Copied — paste it into an email or a slide'; }
-  downloadBlob(name, blob);
+  downloadBlob(name, await blob);
   return `Saved ${name}`;
 }
 
 /** A tile or the drill panel as a picture: exactly as shown, plus the caption line. */
 export function picture(kind: 'png' | 'copy', s: Source) {
   const p = pageFacts();
-  return runJob(`${s.title} — ${kind === 'copy' ? 'copy image' : 'image'}`, async () => {
-    if (!s.el?.isConnected) throw new Error('That view is no longer on screen.');
-    const isPanel = s.el.hasAttribute('data-drill-drawer');
-    return deliver(kind, await shoot(s.el, { pad: isPanel ? 0 : 14, footer: caption(s.title, filterLine(s)) }), fileName(p.slug, s.title, 'png'));
+  return runJob(`${s.title} — ${kind === 'copy' ? 'copy image' : 'image'}`, () => {
+    const el = s.el;
+    if (!el?.isConnected) return Promise.reject(new Error('That view is no longer on screen.'));
+    return deliver(kind, shoot(el, { pad: el.hasAttribute('data-drill-drawer') ? 0 : 14, footer: caption(s.title, filterLine(s)) }), fileName(p.slug, s.title, 'png'));
   });
 }
 
 /** The page: 'view' = exactly what is on screen now (with an open drill-down), 'full' = its whole length. */
 export function pagePicture(kind: 'png' | 'copy', mode: 'view' | 'full') {
   const p = pageFacts();
-  return runJob(mode === 'view' ? 'Exactly what I see — image' : 'Page — image', async () => {
+  return runJob(mode === 'view' ? 'Exactly what I see — image' : 'Page — image', () => {
     const main = mainEl();
-    if (!main) throw new Error('This page has no content area to capture.');
-    if (mode === 'full') return deliver(kind, await shoot(main, { full: true, footer: caption(p.title, p.pageFilters) }), fileName(p.slug, 'page', 'png'));
+    if (!main) return Promise.reject(new Error('This page has no content area to capture.'));
+    if (mode === 'full') return deliver(kind, shoot(main, { full: true, footer: caption(p.title, p.pageFilters) }), fileName(p.slug, 'page', 'png'));
     const r = main.getBoundingClientRect();
-    const all = await shoot(document.body, {});
-    const k = all.width / window.innerWidth;
-    const cut = document.createElement('canvas');
-    cut.width = Math.round(r.width * k); cut.height = Math.round(r.height * k);
-    cut.getContext('2d')!.drawImage(all, Math.round(r.left * k), Math.round(r.top * k), cut.width, cut.height, 0, 0, cut.width, cut.height);
-    return deliver(kind, cut, fileName(p.slug, 'as-seen', 'png'));
+    const seen = shoot(document.body, {}).then((all) => {
+      const k = all.width / window.innerWidth;
+      const cut = document.createElement('canvas');
+      cut.width = Math.round(r.width * k); cut.height = Math.round(r.height * k);
+      cut.getContext('2d')!.drawImage(all, Math.round(r.left * k), Math.round(r.top * k), cut.width, cut.height, 0, 0, cut.width, cut.height);
+      return cut;
+    });
+    return deliver(kind, seen, fileName(p.slug, 'as-seen', 'png'));
   });
 }
 

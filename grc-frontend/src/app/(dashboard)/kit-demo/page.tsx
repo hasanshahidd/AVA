@@ -18,9 +18,9 @@ export default function KitDemoPage() {
   const pf = usePageFilters();
   const q = useQuery({ queryKey: ['idash', 'kit-demo', pf.filters], queryFn: () => findingsSummary(pf.filters), placeholderData: keepPreviousData, staleTime: 15_000, retry: 1 });
   const f = q.data?.findings;
-  // a longer list (one bar per asset) so sort and top-N have something to do
-  const byAsset = useQuery({ queryKey: ['idash', 'kit-demo', 'asset', pf.filters], queryFn: () => findingsSummary(pf.filters, 'asset'), placeholderData: keepPreviousData, staleTime: 15_000, retry: 1 });
-  const assets: Datum[] = (byAsset.data?.groups ?? []).map((g) => ({ key: g.key, label: g.label, n: g.count, filters: { asset: g.key } }));
+  // a longer list (one bar per scan source) so sort and top-N have something to do
+  const byAsset = useQuery({ queryKey: ['idash', 'kit-demo', 'source', pf.filters], queryFn: () => findingsSummary(pf.filters, 'source'), placeholderData: keepPreviousData, staleTime: 15_000, retry: 1 });
+  const assets: Datum[] = (byAsset.data?.groups ?? []).map((g) => ({ key: g.key, label: g.label, n: g.count, filters: { source: g.key } }));
   const menu = (title: string) => ({ menu: <TileMenu entity="findings" title={title} />, busy: q.isFetching && !q.isLoading });
   const state = q.isLoading ? <Loading rows={5} /> : !f ? <Unavailable what="Finding metrics" href="/vulnerabilities" /> : null;
 
@@ -59,7 +59,7 @@ export default function KitDemoPage() {
         <Card title="Bar list · findings by assessment" sub="Open findings by scan type" className="xl:col-span-4" {...menu('Bar list · findings by assessment')}>
           {state ?? <BarList entity="findings" rows={assess} stacked fill />}
         </Card>
-        <Card title="Bar list · findings by asset" sub="Open findings per linked asset" className="xl:col-span-4" {...menu('Bar list · findings by asset')}>
+        <Card title="Bar list · findings by source" sub="Open findings per scan source" className="xl:col-span-4" {...menu('Bar list · findings by source')}>
           {byAsset.isLoading ? <Loading rows={5} /> : <BarList entity="findings" rows={assets} />}
         </Card>
         <Card title="Stat rows · exploitability signals" sub="Share of open findings" className="xl:col-span-4" {...menu('Stat rows · exploitability signals')}>

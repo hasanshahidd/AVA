@@ -144,10 +144,10 @@ function Views({ path, custom }: { path: string; custom: Custom }) {
     onSuccess: (_d, payload) => { setNote(payload ? 'Saved as your default for this page' : 'Default removed'); done(); },
   });
   const copyLink = (v: SavedView) => runJob(`Link to “${v.name}”`, async () => {
-    if (v.is_mine && !v.is_shared) { await savedViewsApi.update(v.id, { is_shared: true }); void done(); }   // a link only opens for colleagues if the view is shared
     const u = new URL(window.location.href);
     u.search = ''; u.searchParams.set('view', String(v.id));
-    await navigator.clipboard.writeText(u.toString());
+    await navigator.clipboard.writeText(u.toString());   // first, while the click still allows it
+    if (v.is_mine && !v.is_shared) { await savedViewsApi.update(v.id, { is_shared: true }); void done(); }   // a link only opens for colleagues if the view is shared
     return 'Link copied — it opens this view for anyone in your organisation';
   });
   const failed = save.isError || remove.isError || share.isError || makeDefault.isError;

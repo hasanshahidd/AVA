@@ -30,7 +30,9 @@ let frame: HTMLIFrameElement | null = null;
 const DEF = new Map<string, string[]>();
 /** Browser-default computed values for a tag, read in a clean standards-mode iframe (no app CSS). */
 function defaultsOf(el: Element, P: string[]): string[] {
-  const type = el.localName === 'input' ? `:${el.getAttribute('type') ?? ''}` : '';
+  // an <a> only gets the link defaults (underline, link colour) when it has an href
+  const link = el.localName === 'a' && el.hasAttribute('href');
+  const type = el.localName === 'input' ? `:${el.getAttribute('type') ?? ''}` : link ? ':link' : '';
   const key = `${el.namespaceURI === HTML_NS ? '' : el.namespaceURI}|${el.localName}${type}`;
   const hit = DEF.get(key);
   if (hit) return hit;
@@ -45,7 +47,8 @@ function defaultsOf(el: Element, P: string[]): string[] {
   }
   const doc = frame.contentDocument!;
   const probe = doc.createElementNS(el.namespaceURI ?? HTML_NS, el.localName);
-  if (type) probe.setAttribute('type', el.getAttribute('type') ?? '');
+  if (link) probe.setAttribute('href', '#');
+  else if (type) probe.setAttribute('type', el.getAttribute('type') ?? '');
   (el.namespaceURI === SVG_NS && el.localName !== 'svg' ? doc.getElementById('s')! : doc.getElementById('b')!).appendChild(probe);
   const cs = doc.defaultView!.getComputedStyle(probe);
   const out = P.map((p) => cs.getPropertyValue(p));
@@ -81,6 +84,8 @@ export function freeze(src: HTMLElement, o: FreezeOpts = {}): Frozen {
   const P = props();
   const iTransform = P.indexOf('transform');
   const always = P.map((p) => ALWAYS.test(p));
+  const iWrap = P.indexOf('text-wrap-mode');
+  const range = document.createRange();
   const clone = src.cloneNode(true) as HTMLElement;
   const css: string[] = [];
   const drop: Element[] = [];
@@ -113,6 +118,20 @@ export function freeze(src: HTMLElement, o: FreezeOpts = {}): Frozen {
       if (Math.abs(d) > 0.5) moves.push(`translateY(${d}px)`);
     }
     if (moves.length) out.push(`transform:${moves.join(' ')}${vals[iTransform] && vals[iTransform] !== 'none' ? ` ${vals[iTransform]}` : ''}`);
+    // Text that sits on one line on screen must stay on one line: at another scale (paper, 2x) glyph
+    // widths round differently and a label that just fitted would otherwise wrap inside its fixed box.
+    if (parent && vals[iWrap] === 'wrap') {
+      let bottom: number | null = null, one = false;
+      for (let n = a.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType !== 3 || !n.nodeValue?.trim()) continue;
+        range.selectNode(n);
+        const rects = range.getClientRects();
+        one = rects.length > 0;
+        for (let i = 0; i < rects.length && one; i++) { if (bottom == null) bottom = rects[i].bottom; else if (Math.abs(rects[i].bottom - bottom) > 2) one = false; }
+        if (!one) break;
+      }
+      if (one) out.push('white-space:nowrap');
+    }
     // a still picture has no scrollbars: the scroll position is already carried by the translate above
     if (/(auto|scroll)/.test(cs.overflowX + cs.overflowY)) out.push('overflow:hidden');
     if (o.flow && parent) {

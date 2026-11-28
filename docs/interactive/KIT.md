@@ -14,7 +14,7 @@ Contents: [1 Recipe: make a tile interactive](#1-recipe-make-a-tile-interactive)
 [2 Add an entity](#2-add-an-entity) · [3 URL filters on a register](#3-add-url-filters-to-a-register-page) ·
 [4 SmartSearch](#4-add-smartsearch-to-a-card-or-table) · [5 Reference](#5-reference) ·
 [6 URL parameters](#6-url-parameters-and-data-attributes) · [7 Backend](#7-backend) · [8 Pitfalls](#8-pitfalls) ·
-[9 Verify](#9-verify-your-work)
+[9 Verify](#9-verify-your-work) · [10 Download, print, customize](#10-download-print-customize)
 
 ---
 
@@ -202,7 +202,7 @@ secondary boxes). Typing is debounced 200 ms before `onChange`.
 | Export | Props (★ = required) | Notes |
 |---|---|---|
 | `<Drill>` | ★`entity`, `filters` (the datum), `count`, `label`, `title`, `variant` `'row'|'cell'|'mark'|'text'|'none'`, `as` (default `'button'`; any tag incl. `li`, `span`, SVG `path`), `scope` `'page'|'none'`, `actions: MenuItem[]`, `more`, `peek`, `disabled`, `className`, `style`, `data-*` | The whole interaction language. Inside the drawer a click pushes one level. `count={0}` still drills (honest empty state). `more` shows a hover "⋯". `actions` = your module actions (Create ticket, Assign…) appended to the menu. |
-| `<TileMenu>` | ★`entity`, `filters`, `title`, `actions` | The tile's "⋯": View as table · Export CSV · Focus · Copy link. Focus expands the nearest `[data-tile]` ancestor (the dashboard `<Card>` has it; add `data-tile` to your own card). Dashboard `<Card>` takes it as `menu={…}`. |
+| `<TileMenu>` | `entity`, `filters`, `title`, `actions` | The tile's "⋯": View as table · Focus · Copy link · Download (image, CSV, Excel, PDF) · Copy image · Print · Customize · Hide (§10). Without `entity` (a tile with no record list) it still offers image, data as shown, PDF, print, customize. Focus expands the nearest `[data-tile]` ancestor (the dashboard `<Card>` has it; add `data-tile` to your own card). Dashboard `<Card>` takes it as `menu={…}`. |
 | `<FilterChips>` | `entity`, `filters`, `onRemove`, `onClear`, `label`, `floating`, `children` | No `filters` → the page cross-filter. `floating` = sticky pill with no layout height. |
 | `<SmartSearch>` | ★`value`, ★`onChange`, `entity` *or* `facets` + `searchFields`, `placeholder`, `slash`, `chips`, `children` | `children` = extra controls on the right of the bar. |
 | `<Mark>` | `text`, `q` | Highlights matches. `matches(q, ...strings)` is the same test as a function. |
@@ -356,3 +356,100 @@ node C:/Users/HP/idash-tools/flows/base-counts.mjs [--pf "pf.severity=critical"]
 
 `base-counts.mjs` is the template for your own check: collect `[data-drill]` in your section, click each, wait
 for `[data-drill-total]` without `data-loading`, compare with `data-drill-count`.
+
+---
+
+## 10. Download, print, customize
+
+Built once in the kit; a page gets all of it by using `<TileMenu>`, the kit charts and `data-tile` on its
+cards. **Do not build export or print buttons on a page.** Showcase with one tile of every chart kind: `/kit-demo`.
+
+### What is automatic (nothing to write)
+
+| Where | What the viewer gets |
+|---|---|
+| Top bar of every page (`<PageTools>`, slotted into the header) | **Download ▾**: Exactly what I see (PNG / copy) · Whole page as image · Whole page as PDF (an open drill-down is added) · …+ every tile's rows · All tiles' data as one Excel workbook (one sheet per tile) · Print page (exact · with rows · ink-saving). **Customize**: layout edit mode. **Views**: saved customisation. |
+| Every tile's "⋯" (`<TileMenu>`) | Download image (PNG, 2x) · Copy image · Download CSV · Download Excel · Download PDF · Print · Customize… · Reset this tile · Hide tile |
+| Drill Drawer toolbar (`<DrawerTools>`) | Image of the panel · Copy image · CSV · CSV of the groups (when grouped) · Excel · PDF · Print · Drill path as Excel pack · Drill path as PDF pack |
+| Ctrl+P / File → Print on a page with tiles | The exact page (and an open drill-down), not a clipped app shell |
+| Bottom-right toasts | Progress with a row counter, **Cancel**, the reason of a failure + **Retry**, the saved file name |
+
+### How a page opts in
+
+```tsx
+<section data-tile aria-label="Findings by severity">      {/* the card: data-tile + a title (aria-label, or data-tile-title) */}
+  <h2>Findings by severity</h2>                             {/* first h2/h3/h4 (or [data-tile-title]) is what "rename" edits */}
+  <TileMenu entity="findings" title="Findings by severity" />   {/* the "⋯"; omit `entity` when there is no record list */}
+  <StackBar entity="findings" parts={sev} label="…" />      {/* kit charts: form / sort / top-N / legend / values apply by themselves */}
+  <LegendRows entity="findings" parts={sev} total={n} />
+</section>
+```
+
+- `data-tile` alone (no `<TileMenu>`) is enough for: page image / PDF / print, layout edit (move, resize, hide) and a
+  sheet in the page workbook (the values shown on the tile). KPI links use `data-tile data-tile-title="…"`.
+- Tiles that are direct children of the same grid / flex container form one **row group**; a tile moves inside its
+  group (CSS `order`), so keep tiles that should be re-orderable together as siblings.
+- A node that must never appear in an export: `data-no-export`. A block that must not be cut by a page break: `data-print-keep`.
+
+### Exact means exact
+
+`lib/interactive/export/freeze.ts` clones the node and writes every element's **computed style** inline (plus
+`::before` / `::after`), carrying scroll positions, form values, canvases and stuck table headers. That one
+frozen copy feeds everything:
+
+- **PNG / clipboard / PDF file** — drawn through an SVG `<foreignObject>` onto a canvas at 2x, web fonts and images
+  embedded (`raster.ts`); PDF sheets are cut only between tiles / rows, each with the header (title · filters ·
+  date) and footer (tenant · page x of y), and a table that continues repeats its column header (`paginate.ts`,
+  `files.ts → imagesToPdf`). No library.
+- **Print / vector PDF** — the copy is mounted in a shadow root inside `#idash-print` and scaled to the paper width
+  with CSS `zoom`, so paper media queries cannot reflow it; tiles carry `break-inside: avoid`; data tables are real
+  tables with **every row** and a repeating header; `@page` margin boxes repeat title · filters · date and
+  "Page x of y" on each sheet (`ExportStage.tsx`). A4 landscape for pages and tiles, portrait for a drill-down.
+
+So a customised tile, a customised layout, an active cross-filter and an open drill-down export exactly as shown.
+
+### Data files
+
+- Rows come from `entity.fetch` on the **same filters as the tile / drawer** (page cross-filter merged in), paged
+  500 at a time until the total — never only the loaded page (cap 100,000, stated in the file when hit).
+- Header block on every CSV and sheet: title · Page · Drill path · Filters · Search · Grouped by · Total · Generated
+  (date, tenant). Excel: typed columns (numbers, dates), frozen header row, auto width, auto-filter; a second sheet
+  "… — as shown" with the tile's own values; the group pivot as its own sheet when the drawer is grouped.
+- No rows → the file says "No records for these filters".
+- File names: `caiva-<page>-<tile>-<yyyy-mm-dd-hhmm>.<ext>`.
+
+### Customize
+
+- **Per tile** ("⋯" → Customize…): title, chart form among those that fit (stacked bar ↔ donut ↔ bars ↔ table ↔
+  number; a bar list ↔ donut ↔ table; stat rows ↔ bars ↔ table), sort (default / value / name), top 5 / 10 / 20 / all,
+  legend, values, width. A customised tile shows a dot on its "⋯" and gets "Reset this tile". Every form still drills.
+- **Per page** (Customize in the top bar): drag a tile onto another of its row group, or use ◀ ▶ (keyboard);
+  width S ¼ · M ⅓ · L ½ · XL ⅔ · Full; hide; the "Tiles" list shows / hides; Reset layout.
+- **Where it is kept**: the working copy in `localStorage` (`idash.custom.v1:<tenant>:<user>:<page kind>`, so
+  `/assets/60` and `/assets/61` share one). Named views, "my default" (a private view named `__default`) and links
+  (`?view=<id>`, the view is shared with the tenant when its link is copied) go through `/ui/saved-views` with
+  scope `custom:<page kind>`; payload `{ v, custom, pf }` = layout + tile settings + page filters.
+- The layout is applied as generated CSS keyed by `data-tile-id` (`<style data-idash-layout>`), never by touching
+  React-owned styles.
+
+### API (for the rare custom control)
+
+| Export | Use |
+|---|---|
+| `picture('png' \| 'copy', source)` · `dataFile('csv' \| 'xlsx', source)` · `pdfFile(source, orientation)` · `printOut(source, orientation)` | one tile or drill level; `Source = { title, entity?, filters, query?, group?, path?, el? }` |
+| `pagePicture`, `pagePdf`, `pagePrint`, `pageWorkbook`, `pathWorkbook` | the whole page / a drill path |
+| `runJob(label, async (ctl) => …)` | your own long action with the same toast: `ctl.progress(done, total, note)`, `ctl.check()` (throws on Cancel) |
+| `useCustom()` | `{ path, custom, update }` — the page customisation |
+
+### Verify
+
+```bash
+node grc-frontend/src/lib/interactive/export/files.selfcheck.mjs     # file names, CSV, typed columns, workbook (frozen pane), PDF structure
+node C:/Users/HP/idash-tools/flows/f-01-tile.mjs      # tile menu, PNG, CSV/Excel rows == tile number == drawer total
+node C:/Users/HP/idash-tools/flows/f-03-drawer.mjs    # drill-down: PNG, CSV, Excel, PDF, print, path packs
+node C:/Users/HP/idash-tools/flows/f-04-page.mjs dashboard            # page image / PDF / workbook / print / Ctrl+P
+```
+
+Known limits: a tile moves only inside its own row group; a scrolled region is exported as seen (its full data
+goes in the rows / workbook); the PDF **file** is made of pictures (exact, not selectable text) — Print → "Save as
+PDF" gives the vector one.
