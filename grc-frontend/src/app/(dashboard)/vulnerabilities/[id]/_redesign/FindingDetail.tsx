@@ -29,6 +29,7 @@ import ItsmPanel from '../_components/ItsmPanel';
 import HelpDeskLinkCard from '../_components/HelpDeskLinkCard';
 import { shortenVulnTitle, assessmentType } from '../../_workspace/lib';
 import { NotesPanel } from '@/components/shared/EntityExtras';
+import RelatedChips from './RelatedChips';
 import { KillChainList, exploitVerdict, EXPLOIT_VERDICT_LABEL, classLabel, type ExploitVerdictKey } from '../../../pentest/_evidence';
 
 // ── mock palette ──
@@ -238,6 +239,7 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
               {v.scan_mode === 'surface' && <span style={pill(MUTED, '#EEF1F3')}>Surface / Unauthenticated</span>}
               {v.scan_mode === 'credentialed' && <span style={pill(AC, '#EFF5FA')}>Authenticated</span>}
             </div>
+            <RelatedChips v={v} links={assetLinks} />
           </div>
           <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ ...pill('#B23A3A', '#fff'), border: '1px solid #F3D3DA', textTransform: 'capitalize' }}>{status}</span>
