@@ -16,6 +16,7 @@ import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtW
 import RunDetail, { StatusChip } from './_components/RunDetail';
 import { RunsTable, triggerSummary } from './_components/RunsTable';
 import TemplatesTab from './_components/TemplatesTab';
+import { ListGuide, RunsGuide } from './_components/HowItWorks';
 
 const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals'] as const;
 type TabId = (typeof TAB_IDS)[number];
@@ -95,7 +96,7 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
       {isLoading ? (
         <div className="mt-5 flex items-center gap-2 text-sm text-[var(--color-muted)]"><Loader2 size={16} className="animate-spin" /> Loading…</div>
       ) : !data?.length ? (
-        <EmptyBlock icon={WorkflowIcon} title="No workflows yet">Create one to react to CAIVA events automatically.</EmptyBlock>
+        <EmptyBlock icon={WorkflowIcon} title="Add your first workflow">Start from a ready flow in the Templates tab, or click New workflow to build your own.</EmptyBlock>
       ) : (
         <div className="mt-5 overflow-x-auto">
           <table className="w-full text-sm">
@@ -210,6 +211,8 @@ export default function WorkflowsPage() {
           );
         })}
       </div>
+      {(tab === 'workflows' || tab === 'templates') && <ListGuide />}
+      {tab === 'runs' && <RunsGuide />}
       {tab === 'workflows' && <WorkflowsTab onOpenRun={setRunId} />}
       {tab === 'templates' && <TemplatesTab />}
       {tab === 'runs' && (

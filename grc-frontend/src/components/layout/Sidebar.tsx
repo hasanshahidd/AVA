@@ -176,6 +176,7 @@ const navigation: NavEntry[] = [
           { name: 'Governance',        href: '/helpdesk/admin/governance',  icon: Shield,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Escalations',       href: '/helpdesk/admin/escalations', icon: AlertTriangle, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Approval chains',   href: '/helpdesk/admin/approvals',   icon: ShieldCheck, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Workflows',         href: '/workflows?tab=templates&q=Help%20Desk', icon: Workflow, requiredPermissions: ['workflows:definitions:view'] },
           { name: 'Locations',         href: '/helpdesk/admin/locations',   icon: MapPin, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Maintenance',       href: '/helpdesk/admin/maintenance', icon: CalendarClock, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Incident memory',   href: '/helpdesk/admin/memory',      icon: Bot,      requiredPermissions: ['helpdesk:settings:manage'] },
