@@ -1,6 +1,6 @@
 """Help Desk SLA-breach auto-escalation sweep (L1 -> L2 -> L3), then the SLA watch
-(breach write + pre-breach warnings, helpdesk_native.sla_watch) and the admin-defined
-escalation rules (helpdesk_native.escalation_rules).
+(breach write + pre-breach warnings, helpdesk_native.sla_watch), the admin-defined
+escalation rules (helpdesk_native.escalation_rules) and the due AI RCA re-analyses.
 
 Beat-scheduled every 5 minutes. Walks every active tenant and runs
 ``helpdesk_native.escalation.run_sweep`` on its DB. Best-effort per tenant: a tenant
@@ -56,6 +56,10 @@ def sla_escalation_sweep(self) -> dict:
                     fired = escalation_rules.run(db)
                     if fired or any(watch.values()):
                         logger.info("sla_escalation_sweep tenant=%s watch=%s rules_fired=%d", slug, watch, fired)
+                if "grc_hd_rca_pending_reanalysis" in names:  # due AI RCA re-analyses (rca.service)
+                    from ..modules.helpdesk_native.rca.service import start_due_reanalyses
+                    if start_due_reanalyses(db):
+                        logger.info("sla_escalation_sweep tenant=%s rca re-analyses started", slug)
         except Exception:  # noqa: BLE001
             logger.exception("sla_escalation_sweep: per-tenant failure slug=%s", slug)
         finally:

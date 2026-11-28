@@ -90,6 +90,8 @@ def link_children(db: Session, tid: int, name: str, child_ids: List[int], actor:
         hd_audit(db, tenant_id=tid, actor_email=actor, action="major_incident.link", entity="ticket",
                  entity_id=major.id, after={"children": linked})
     db.commit()
+    if linked:
+        tickets._emit("major_incident_child_linked", db, tid, major)
     return {"ok": True, "linked": linked, "skipped": skipped}
 
 

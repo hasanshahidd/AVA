@@ -37,17 +37,33 @@ carry the tenant binding (`compat.threads`).
 | `sources.py` | the evidence providers: tickets (notes, activity, replies, work logs, symptom/workaround/resolution), changes, the asset change journal, SIEM/EDR connector syncs |
 | `compat/grouping.py` | `alert_grouping` (dimensions read straight from the ticket's CI and service) |
 | `compat/topology.py` | `topologies.blast_radius` (one hop over the CMDB) |
-| `compat/providers.py`, `secrets.py`, `tasks.py`, `config.py`, `consts.py`, `sql.py`, `threads.py`, `ai_utils.py` | provider registry (none installed), secret manager (no per-tenant AI key), background runner, settings, model name, SQLModel names |
+| `compat/providers.py` | provider registry: the tenant's connected Teams / Slack / Jira Service Management / ServiceNow connectors as Avacom's teams / slack / jira / servicenow providers (`ConnectorChannel.notify` sends what `rca/delivery.render` built through the connector's client); no SSH or MSN provider |
+| `compat/secrets.py`, `tasks.py`, `config.py`, `consts.py`, `sql.py`, `threads.py`, `ai_utils.py` | secret manager (no per-tenant AI key), background runner, settings, model name, SQLModel names |
 | `service.py`, `router.py` | tenant binding + switches + ticket hooks; the Help Desk API |
 
 ## Not ported, and why
 
-- RCA delivery to Teams/Slack/Jira/ServiceNow (`rca/delivery.py` is copied but has no route in CAIVA, so no
-  endpoint or UI): it sends through Avacom's providers.
 - SSH fix execution: CAIVA has no SSH provider, so every fix step has no runner and is done by a person
   after approval (the plan, approvals, four-eyes and audit trail all work).
-- Re-analysis as an incident grows (`rca/reanalysis.py`): it is driven by Avacom's alert-grouping events; copied,
-  not triggered.
+- Avacom's route administration (named routes, email routes, automatic routes by severity): in CAIVA each connected
+  connector is a route of its own (`router._route_for`), sent to by hand from the RCA card.
 - Per-tenant AI service settings (Settings → AI with its own key): CAIVA uses the platform AI configuration.
 - Embeddings: off by default as in Avacom; with them off, similarity is Avacom's term-based method
   (`memory/similarity.py`), which needs no vector database.
+
+## Wired in later (night-c)
+
+- RCA delivery: `POST/GET /helpdesk/tickets/{name}/rca/deliveries` over `rca/delivery.py` and `compat/providers.py`;
+  changes in the copied code: the link back is the CAIVA ticket (`HELPDESK_PORTAL_URL` + `/helpdesk/tickets/{id}`,
+  `delivery.incident_link`) and the channel texts say CAIVA, not Avacom (`delivery_format.py`).
+- Re-analysis: the ticket events `major_incident_child_linked`, `problem_incident_linked` and a reply or note on a
+  Problem call `reanalysis.request` (`service._reanalyse`); the Help Desk 5-minute beat calls `start_due`
+  (`service.start_due_reanalyses`). Changes in `reanalysis.py`: `load` reads the tenant switch
+  `rca_reanalyse_auto` (default off) as `enabled`; `_runner_mode` is False and `wake_at` does nothing (the beat
+  replaces the process timer, which would carry no tenant database).
+- Fault map graph: `tickets/[name]/_rca_faultgraph.tsx` ports Avacom's fault-map.tsx, nodes.tsx and edges.tsx on
+  React Flow, with the three-column layout by hand instead of dagre (not a CAIVA dependency); the hover tracing,
+  legend fading and side panel's metric sparkline are left out.
+- Memory admin: `helpdesk/admin/memory/page.tsx` ports Avacom's memory page (episodes and playbooks); episode
+  editing and restoring, playbook drafting/editing and its settings tab have no CAIVA endpoint and are left out (the
+  memory's switches are in Settings → AI root cause analysis).

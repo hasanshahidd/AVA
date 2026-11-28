@@ -6,10 +6,14 @@
 - Switches, in the tenant's RCA configuration (``grc_hd_rca_settings``), all off unless noted:
   ``rca_auto_major`` (analyse a major incident when it is declared), ``rca_fixes`` (fix plans may be
   prepared, approved and run), ``rca_drilldown`` (on unless false: the AI may ask the sources for more),
-  ``rca_ai_chains`` (the AI builds the cause chains), and Avacom's ``memory`` settings.
+  ``rca_ai_chains`` (the AI builds the cause chains), ``rca_reanalyse_auto`` (analyse again when newer evidence
+  arrives), and Avacom's ``memory`` settings.
 - ``on_ticket_event``: called after every committed ticket event (``tickets._emit``). A resolved ticket
   leaves its episode in the similar-incident memory; a declared major incident is analysed when
-  ``rca_auto_major`` is on. Never raises.
+  ``rca_auto_major`` is on. Newer evidence on an analysed ticket (``EVIDENCE``: an incident linked to the major
+  incident or the Problem, a reply or note on the Problem) records a re-analysis when ``rca_reanalyse_auto`` is
+  on; the Help Desk beat starts it once due (``start_due_reanalyses``, Avacom's cooldown and daily cap apply).
+  Never raises.
 """
 from __future__ import annotations
 
@@ -21,7 +25,12 @@ from sqlalchemy.orm import Session
 from grc.modules.helpdesk_native.rca.compat import db as rca_db
 
 logger = logging.getLogger(__name__)
-SWITCHES = {"rca_auto_major": False, "rca_fixes": False, "rca_drilldown": True, "rca_ai_chains": False}
+SWITCHES = {"rca_auto_major": False, "rca_fixes": False, "rca_drilldown": True, "rca_ai_chains": False,
+            "rca_reanalyse_auto": False}
+# ticket events that bring newer evidence to an analysed ticket: what the re-analysis says changed
+EVIDENCE = {"major_incident_child_linked": "an incident was linked to the major incident",
+            "problem_incident_linked": "an incident was linked to the problem",
+            "reply_added": "a reply was added", "note_added": "an internal note was added"}
 
 
 @contextmanager
@@ -54,12 +63,43 @@ def is_analysable(ticket) -> bool:
     return (ticket.process or "incident") == "problem" or bool(getattr(ticket, "is_major", False))
 
 
+def _reanalyse(tid, event: str, ticket) -> None:
+    """Record the re-analysis newer evidence calls for: only on a ticket analysed before, with the tenant's
+    switch on and an AI to write the RCA (``reanalysis.request`` merges it into one due row per ticket)."""
+    import datetime
+
+    from grc.modules.helpdesk_native.rca.rca import reanalysis
+    from grc.modules.helpdesk_native.rca.rca.report import ai_configured
+
+    if event in ("reply_added", "note_added") and (ticket.process or "incident") != "problem":
+        return
+    settings = reanalysis.load(tid)
+    if not (settings.enabled and is_analysable(ticket) and reanalysis.server_allows() and ai_configured(tid)):
+        return
+    now = datetime.datetime.utcnow()
+    reanalysis.request(tid, ticket.id, [{"kind": event, "text": EVIDENCE[event], "at": now.isoformat()}],
+                       settings, now)
+
+
+def start_due_reanalyses(db: Session) -> int:
+    """The beat's pass over one tenant database: start its due re-analyses. Never raises."""
+    try:
+        with bound(db):
+            from grc.modules.helpdesk_native.rca.rca import reanalysis
+            return len(reanalysis.start_due())
+    except Exception:  # noqa: BLE001
+        logger.warning("RCA re-analysis pass failed", exc_info=True)
+        return 0
+
+
 def on_ticket_event(db: Session, tid, event: str, ticket) -> None:
-    if event not in ("ticket_resolved", "major_incident_declared"):
+    if event not in ("ticket_resolved", "major_incident_declared", *EVIDENCE):
         return
     try:
         with bound(db):
-            if event == "ticket_resolved":
+            if event in EVIDENCE:
+                _reanalyse(tid, event, ticket)
+            elif event == "ticket_resolved":
                 from grc.modules.helpdesk_native.rca.memory import episodes
                 episodes.schedule(tid, ticket.id)
             elif switches(tid)["rca_auto_major"]:
