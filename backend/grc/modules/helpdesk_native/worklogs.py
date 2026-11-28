@@ -1,6 +1,7 @@
 """Ticket worklogs (time tracking): an agent logs minutes against a ticket with a note,
 the work date and a billable flag. Anyone with ticket view sees the log + totals;
-logging needs ticket edit, and an agent may delete only their OWN entries."""
+logging needs ticket edit, and an agent may delete only their OWN entries.
+A billable entry is stamped with the contract hours bank it draws from (contracts/hours.py)."""
 from __future__ import annotations
 
 from datetime import date
@@ -10,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...models import GRCUser, HDTicketWorklog, get_db
+from ...models import GRCUser, HDTicket, HDTicketWorklog, get_db
 from ...routers.auth_router import require_auth
 from .audit import hd_audit
 from .common import iso, require_edit, require_view, tenant_id
@@ -35,22 +36,32 @@ def list_worklogs(db: Session, tid: int, ticket_id: int) -> dict:
     return {
         "worklogs": [{"id": w.id, "agent": w.agent, "minutes": w.minutes, "note": w.note,
                       "work_date": w.work_date.isoformat() if w.work_date else None,
-                      "billable": bool(w.billable), "created": iso(w.created_at)} for w in rows],
+                      "billable": bool(w.billable), "contract_id": w.contract_id,
+                      "created": iso(w.created_at)} for w in rows],
         "total_minutes": sum(w.minutes for w in rows),
         "billable_minutes": sum(w.minutes for w in rows if w.billable),
     }
 
 
 def add_worklog(db: Session, tid: int, ticket_id: int, body: WorklogBody, agent: str) -> int:
+    from grc.modules.contracts import hours  # lazy: contracts imports the Help Desk models
+
+    bank = None
+    if body.billable:
+        t = db.query(HDTicket).filter(HDTicket.id == ticket_id, HDTicket.tenant_id == tid).first()
+        bank = hours.bank_contract_for_ticket(db, t) if t else None
     row = HDTicketWorklog(tenant_id=tid, ticket_id=ticket_id, agent=agent, minutes=body.minutes,
                           note=(body.note or "").strip() or None,
-                          work_date=body.work_date or date.today(), billable=body.billable)
+                          work_date=body.work_date or date.today(), billable=body.billable,
+                          contract_id=bank.id if bank else None)
     db.add(row)
     db.flush()  # the id, for the audit row that commits with it
     hd_audit(db, tenant_id=tid, actor_email=agent, action="ticket.worklog_add", entity="ticket",
              entity_id=ticket_id, after={"worklog_id": row.id, "minutes": row.minutes,
-                                         "billable": row.billable})
+                                         "billable": row.billable, "contract_id": row.contract_id})
     db.commit()
+    if bank and hours.check_alerts(db, bank):  # after the entry is saved, so the alert counts it
+        db.commit()
     return row.id
 
 
@@ -70,8 +81,14 @@ def delete_worklog(db: Session, tid: int, ticket_id: int, worklog_id: int, actor
 
 @router.get("/{name}/worklogs")
 def get_worklogs(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view)):
+    from grc.modules.contracts import hours
+
     tid = tenant_id(db)
-    return list_worklogs(db, tid, _ticket(db, tid, name).id)
+    t = _ticket(db, tid, name)
+    out = list_worklogs(db, tid, t.id)
+    out["draws_from"] = hours.draws_from(db, t)
+    out["contract_refs"] = hours.references(db, tid, (w["contract_id"] for w in out["worklogs"]))
+    return out
 
 
 @router.post("/{name}/worklogs")

@@ -43,6 +43,8 @@ CONTACT_KEYS = ("name", "email", "phone", "role")
 DEFAULT_ALERT_DAYS = (90, 60, 30)
 _PARTY = {"supplier": "supplier_name", "customer": "customer_id", "internal": "department_id"}
 _MAX_DEPTH = 50   # a contract tree deeper than this is treated as corrupt
+HOURS_PERIODS = ("one_off", "monthly", "yearly")
+_MAX_HOURS = 100000
 
 
 def _now() -> datetime:
@@ -137,6 +139,16 @@ def _apply(row: Contract, data: Dict[str, Any]) -> None:
             setattr(row, k, _contact(k, data[k]))
     if "alert_days" in data:
         row.alert_days = parse_alert_days(data["alert_days"])
+    if "hours_total" in data:
+        v = data["hours_total"]
+        try:
+            row.hours_total = float(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            raise ValueError("hours_total must be a number of hours.")
+    if "hours_period" in data:
+        row.hours_period = str(data["hours_period"] or "").strip().lower() or None
+    if "hours_rollover" in data:
+        row.hours_rollover = bool(data["hours_rollover"])
     for role in OWNER_ROLES:
         if f"{role}_type" not in data and f"{role}_id" not in data:
             continue
@@ -215,6 +227,17 @@ def _validate(db: Session, tid: int, row: Contract) -> None:
         if row.sla_id:
             raise ValueError("A supplier contract cannot carry a Help Desk SLA (it is the vendor's "
                              "commitment to you); record its terms in supplier_terms instead.")
+    if row.hours_total is not None:
+        if row.kind == "supplier":
+            raise ValueError("A supplier contract cannot carry a pre-paid hours bank (that is time "
+                             "you sell to a customer or department).")
+        if not 0 < row.hours_total <= _MAX_HOURS:
+            raise ValueError(f"hours_total must be more than 0 and at most {_MAX_HOURS}.")
+        row.hours_period = row.hours_period or "one_off"
+        if row.hours_period not in HOURS_PERIODS:
+            raise ValueError(f"hours_period must be one of {', '.join(HOURS_PERIODS)}.")
+    else:
+        row.hours_period = None
     if row.kind == "customer" and not row.customer_id:
         raise ValueError("A customer contract needs a customer.")
     if row.kind == "internal" and not row.department_id:
@@ -313,7 +336,8 @@ def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None)
                                       "supplier_phone", "support_reference", "supplier_terms", "sla_id",
                                       "auto_renew", "notice_days", "value", "currency", "owner_user_id",
                                       "status", "notes", "parent_id", "relation", "primary_contact",
-                                      "secondary_contact", "responsible_type", "responsible_id")}
+                                      "secondary_contact", "responsible_type", "responsible_id",
+                                      "hours_total", "hours_period", "hours_rollover")}
     out["accountable_type"], out["accountable_id"] = _accountable(c)
     out["alert_days"] = ",".join(str(d) for d in _windows(c))
     for k in ("start_date", "end_date", "created_at", "updated_at"):
@@ -379,6 +403,7 @@ def create_contract(db: Session, tid: int, data: Dict[str, Any], user: Optional[
 
 def update_contract(db: Session, tid: int, cid: int, data: Dict[str, Any]) -> Contract:
     row = _get(db, tid, cid)
+    allowance = (row.hours_total, row.hours_period)
     _apply(row, data)
     parent = _check_tree(db, tid, row)
     if parent:
@@ -388,6 +413,8 @@ def update_contract(db: Session, tid: int, cid: int, data: Dict[str, Any]) -> Co
         _set_assets(db, tid, row, data.get("asset_ids"))
     if "end_date" in data or "notice_days" in data:
         row.last_alert_at = None      # a new term gets a fresh renewal alert
+    if (row.hours_total, row.hours_period) != allowance:
+        row.hours_alerts_sent = None  # a new allowance gets fresh 80% / 100% alerts
     db.commit()
     return row
 

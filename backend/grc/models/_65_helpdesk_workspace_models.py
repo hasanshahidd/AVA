@@ -36,4 +36,7 @@ class HDTicketWorklog(Base):
     note = Column(Text, nullable=True)
     work_date = Column(Date, nullable=False)
     billable = Column(Boolean, default=False, nullable=False)
+    # night-f: the contract whose hours bank this billable entry draws from, fixed when logged
+    # (grc_contracts.id; no ORM FK: that model lives in grc.modules.contracts). itsm_seed ALTERs it in.
+    contract_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

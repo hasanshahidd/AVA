@@ -6,6 +6,7 @@ GET    /contracts/options               pickers: customers, departments, SLAs, o
 GET    /contracts/for-ticket/{id}       live contracts covering a Help Desk ticket
 GET    /contracts/for-asset/{id}        contracts listing an IT asset
 GET    /contracts/{id}                  one contract
+GET    /contracts/{id}/hours            hours bank: current period, per-period history, tickets
 POST   /contracts                       create                       -> {id}
 PUT    /contracts/{id}                  edit (only the keys sent)    -> {id}
 DELETE /contracts/{id}                  remove (children are detached, documents deleted)
@@ -37,7 +38,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 
 from grc.modules.helpdesk_native.audit import hd_audit
 
-from . import documents, importer, service
+from . import documents, hours, importer, service
 
 router = APIRouter(prefix="/contracts", tags=["Contract Management"])
 
@@ -90,6 +91,9 @@ class ContractBody(BaseModel):
     responsible_type: Optional[Any] = None
     responsible_id: Optional[Any] = None
     alert_days: Optional[Any] = None
+    hours_total: Optional[Any] = None
+    hours_period: Optional[Any] = None
+    hours_rollover: Optional[Any] = None
     status: Optional[Any] = None
     notes: Optional[Any] = None
     asset_ids: Optional[List[Any]] = None
@@ -234,6 +238,13 @@ router.include_router(documents.router)
 def get_contract(contract_id: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     return _write(lambda: service.get_contract(db, tid, contract_id))
+
+
+@router.get("/{contract_id}/hours", dependencies=[Depends(_can_view)])
+def contract_hours(contract_id: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    tid = _tenant(current_user, db)
+    c = _write(lambda: service._get(db, tid, contract_id))
+    return hours.bank(db, c) or {"contract_id": c.id, "reference": c.reference, "hours_total": None}
 
 
 @router.post("", dependencies=[Depends(_can_manage)])

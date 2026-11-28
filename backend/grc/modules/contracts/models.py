@@ -76,6 +76,13 @@ class Contract(Base):
     alert_days = Column(String(40), nullable=True)             # "90,60,30"; NULL = 90,60,30
     alerts_sent = Column(JSON, nullable=True)                  # ["<end YYYY-MM-DD>:<days>", ...] fire-once ledger
 
+    # night-f: pre-paid hours bank (hours.py). NULL hours_total = no bank. Billable worklogs on
+    # covered tickets draw it down. Existing tenant DBs get these from itsm_seed._CONTRACT_ALTER_COLUMNS.
+    hours_total = Column(Float, nullable=True)                 # allowance per period, in hours
+    hours_period = Column(String(10), nullable=True)           # one_off | monthly | yearly
+    hours_rollover = Column(Boolean, nullable=False, default=False)  # unused hours carry into the next period
+    hours_alerts_sent = Column(JSON, nullable=True)            # ["<period start>:<80|100>", ...] fire-once ledger
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by = Column(String(255), nullable=True)
