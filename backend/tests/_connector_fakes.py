@@ -47,6 +47,8 @@ class FakeHTTP:
         # Any adapter still using the verb helpers lands here too.
         for verb in ("get", "post", "put", "patch", "delete"):
             monkeypatch.setattr(requests, verb, self._verb(verb.upper()))
+        from tests.connector_http_fake import offline_dns
+        offline_dns(monkeypatch)  # the SSRF guard resolves hosts; keep it offline
 
     def _verb(self, method):
         return lambda url, **kw: self(method, url, **kw)

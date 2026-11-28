@@ -15,15 +15,21 @@ comparisons of a listed property with a literal (eq ne gt ge lt le), joined by '
 optionally in parentheses. Literals are typed by the property ('text', 12, 1.5,
 true/false, null, 2026-01-31, 2026-01-31T10:00:00Z). The parser tokenises with one regex
 and every value becomes a SQLAlchemy bound parameter: no SQL text, no eval.
-Paging: at most PAGE_MAX rows per response, then @odata.nextLink.
+Paging: at most PAGE_MAX rows per response, then @odata.nextLink; $skip is capped at SKIP_MAX.
+Links are built from HELPDESK_PORTAL_URL (+ /api, the Next.js proxy the admin copies the
+feed URL from) or, when that is unset, are relative; the Host / X-Forwarded-Host headers
+are never trusted. An unknown tenant answers the same 401 as a bad key (no tenant
+enumeration). Free-text fields (Worklogs.Note, Csat.Comment) are only in the feed of a key
+created with "include free text" (the reporting:free_text scope).
 """
 from __future__ import annotations
 
 import base64
 import binascii
 import operator
+import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
@@ -45,6 +51,7 @@ router = APIRouter(prefix="/odata", tags=["Help Desk Integrations"])
 
 SCOPE = "reporting:read"
 PAGE_MAX = 1000
+SKIP_MAX = 1_000_000
 NAMESPACE = "CAIVA.HelpDesk"
 _FILTER_MAX_LEN = 2000
 _FILTER_MAX_TERMS = 25
@@ -66,6 +73,7 @@ class Prop:
     name: str
     kind: str          # key of _EDM
     expr: Any          # SQLAlchemy column expression
+    free_text: bool = False  # people's own words: only for a key with service.REPORTING_TEXT
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,10 @@ class EntitySet:
 
     def prop(self, name: str) -> Optional[Prop]:
         return next((p for p in self.props if p.name == name), None)
+
+    def visible(self, free_text: bool) -> "EntitySet":
+        """The set as a key sees it: without the free-text properties unless it may read them."""
+        return self if free_text else replace(self, props=tuple(p for p in self.props if not p.free_text))
 
 
 def _met(done, due):
@@ -133,7 +145,7 @@ SETS: Dict[str, EntitySet] = {es.name: es for es in (
         Prop("Id", "int", HDTicketWorklog.id), Prop("TicketId", "int", HDTicketWorklog.ticket_id),
         Prop("Agent", "str", HDTicketWorklog.agent), Prop("Minutes", "int", HDTicketWorklog.minutes),
         Prop("WorkDate", "date", HDTicketWorklog.work_date), Prop("Billable", "bool", HDTicketWorklog.billable),
-        Prop("ContractId", "int", HDTicketWorklog.contract_id), Prop("Note", "str", HDTicketWorklog.note),
+        Prop("ContractId", "int", HDTicketWorklog.contract_id), Prop("Note", "str", HDTicketWorklog.note, True),
         Prop("CreatedAt", "dt", HDTicketWorklog.created_at),
     ), _worklog_base),
     EntitySet("SlaOutcomes", "SlaOutcome", "TicketId", (
@@ -147,7 +159,7 @@ SETS: Dict[str, EntitySet] = {es.name: es for es in (
     ), _sla_base),
     EntitySet("Csat", "CsatResponse", "TicketId", (
         Prop("TicketId", "int", T.id), Prop("Rating", "num", T.feedback_rating),
-        Prop("Feedback", "str", HDTicketFeedbackOption.label), Prop("Comment", "str", T.feedback_extra),
+        Prop("Feedback", "str", HDTicketFeedbackOption.label), Prop("Comment", "str", T.feedback_extra, True),
         Prop("AssignedAgent", "str", T.assigned_agent), Prop("Team", "str", Team.name),
         Prop("ResolutionDate", "dt", T.resolution_date), Prop("CreatedAt", "dt", T.created_at),
     ), _csat_base),
@@ -332,9 +344,11 @@ def parse_query(es: EntitySet, params) -> FeedQuery:
     count = (params.get("$count") or "false").lower()
     if count not in ("true", "false"):
         raise ODataError("$count must be true or false.")
+    skip = _int_option(params, "$skip") or 0
+    if skip > SKIP_MAX:
+        raise ODataError(f"$skip is limited to {SKIP_MAX}; narrow the rows with $filter instead.")
     return FeedQuery(select=select or list(es.props), where=parse_filter(es, params.get("$filter") or ""),
-                     order=order, top=_int_option(params, "$top"), skip=_int_option(params, "$skip") or 0,
-                     count=count == "true")
+                     order=order, top=_int_option(params, "$top"), skip=skip, count=count == "true")
 
 
 def _value(p: Prop, v: Any) -> Any:
@@ -369,9 +383,9 @@ def run(db: Session, tid: int, es: EntitySet, fq: FeedQuery) -> Tuple[List[dict]
 _NOT_NULL = ' Nullable="false"'
 
 
-def metadata_xml() -> str:
+def metadata_xml(free_text: bool = True) -> str:
     types, sets = [], []
-    for es in SETS.values():
+    for es in (s.visible(free_text) for s in SETS.values()):
         props = "".join(f'<Property Name="{p.name}" Type="{_EDM[p.kind]}"{_NOT_NULL if p.name == es.key else ""}/>'
                         for p in es.props)
         types.append(f'<EntityType Name="{es.type_name}"><Key><PropertyRef Name="{es.key}"/></Key>{props}</EntityType>')
@@ -409,7 +423,7 @@ async def feed_db(request: Request, tenant: str):
 
     slug = await run_in_threadpool(_active_slug, tenant) if _TENANT.fullmatch(tenant) else None
     if not slug:
-        raise HTTPException(status_code=404, detail="Unknown tenant.")
+        raise _unauthorized()  # the same answer as a bad key: a caller can't probe which tenants exist
     db = open_tenant_session(slug)
     release_after_endpoint(request, db)
     try:
@@ -430,24 +444,30 @@ def _raw_key(request: Request) -> Optional[str]:
         return None
 
 
+def _unauthorized() -> HTTPException:
+    return HTTPException(status_code=401, detail="Missing, invalid or revoked reporting API key.",
+                         headers={"WWW-Authenticate": 'Basic realm="CAIVA Help Desk OData"'})
+
+
 def _auth(request: Request, db: Session):
     from .router import _rate   # lazy: router.py includes this router
 
     key = service.authenticate(db, _raw_key(request), SCOPE)
     if not key:
-        raise HTTPException(status_code=401, detail="Missing, invalid or revoked reporting API key.",
-                            headers={"WWW-Authenticate": 'Basic realm="CAIVA Help Desk OData"'})
+        raise _unauthorized()
     _rate(key.id)
     return key
 
 
-def _root(request: Request, tenant: str) -> str:
-    """The public service root. shortcut: a forwarded request is taken to come through the
-    Next.js /api proxy (the URL the admin copies); change here if the API is ever mounted elsewhere."""
-    fwd = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
-    host = fwd or request.headers.get("host") or request.url.netloc
-    return f"{proto}://{host}{'/api' if fwd else ''}/itsm-integrations/odata/{tenant}"
+def _free_text(key) -> bool:
+    return service.REPORTING_TEXT in (key.scopes or [])
+
+
+def _root(tenant: str) -> Optional[str]:
+    """The public service root from config (the Next.js /api proxy the admin copies the feed URL
+    from), or None: links are then relative. Host / X-Forwarded-Host are never trusted."""
+    portal = (os.environ.get("HELPDESK_PORTAL_URL") or "").strip().rstrip("/")
+    return f"{portal}/api/itsm-integrations/odata/{tenant}" if portal.startswith(("https://", "http://")) else None
 
 
 def _json(payload: dict, status: int = 200) -> JSONResponse:
@@ -462,15 +482,16 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 @router.get("/{tenant}")
 def service_document(tenant: str, request: Request, db: Session = Depends(feed_db)):
     _auth(request, db)
-    root = _root(request, tenant)
-    return _json({"@odata.context": f"{root}/$metadata",
-                  "value": [{"name": n, "kind": "EntitySet", "url": f"{root}/{n}"} for n in SETS]})
+    root = _root(tenant)
+    # relative: against the request URL .../odata/{tenant} and then the context URL, both land in .../odata/{tenant}/
+    return _json({"@odata.context": f"{root}/$metadata" if root else f"{tenant}/$metadata",
+                  "value": [{"name": n, "kind": "EntitySet", "url": f"{root}/{n}" if root else n} for n in SETS]})
 
 
 @router.get("/{tenant}/$metadata")
 def metadata(tenant: str, request: Request, db: Session = Depends(feed_db)):
-    _auth(request, db)
-    return Response(metadata_xml(), media_type="application/xml", headers={"OData-Version": "4.0"})
+    key = _auth(request, db)
+    return Response(metadata_xml(_free_text(key)), media_type="application/xml", headers={"OData-Version": "4.0"})
 
 
 @router.get("/{tenant}/{entity_set}")
@@ -479,14 +500,15 @@ def entity_set(tenant: str, entity_set: str, request: Request, db: Session = Dep
     es = SETS.get(entity_set)
     if not es:
         return _error(404, "NotFound", f"No entity set '{entity_set}'. Use one of {', '.join(SETS)}.")
+    es = es.visible(_free_text(key))  # no free text: those fields can't be selected, filtered or sorted on
     try:
         fq = parse_query(es, request.query_params)
     except ODataError as exc:
         return _error(400, "BadRequest", str(exc))
     rows, more, total = run(db, key.tenant_id, es, fq)
-    root = _root(request, tenant)
+    root = _root(tenant)
     sel = f"({','.join(p.name for p in fq.select)})" if request.query_params.get("$select") else ""
-    out: Dict[str, Any] = {"@odata.context": f"{root}/$metadata#{es.name}{sel}"}
+    out: Dict[str, Any] = {"@odata.context": f"{root + '/' if root else ''}$metadata#{es.name}{sel}"}
     if total is not None:
         out["@odata.count"] = total
     out["value"] = rows
@@ -495,5 +517,5 @@ def entity_set(tenant: str, entity_set: str, request: Request, db: Session = Dep
         nxt["$skip"] = str(fq.skip + len(rows))
         if fq.top is not None:
             nxt["$top"] = str(fq.top - len(rows))
-        out["@odata.nextLink"] = f"{root}/{es.name}?{urlencode(nxt, quote_via=quote, safe='$')}"
+        out["@odata.nextLink"] = f"{root + '/' if root else ''}{es.name}?{urlencode(nxt, quote_via=quote, safe='$')}"
     return _json(out)

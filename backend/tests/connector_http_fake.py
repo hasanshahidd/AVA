@@ -55,7 +55,22 @@ class FakeHTTP:
         monkeypatch.setattr(requests, "get", lambda url, **kw: self._handle("GET", url, kw))
         monkeypatch.setattr(requests, "post", lambda url, **kw: self._handle("POST", url, kw))
         monkeypatch.setattr(requests, "request", lambda m, url, **kw: self._handle(m.upper(), url, kw))
+        offline_dns(monkeypatch)
         return self
+
+
+def offline_dns(monkeypatch) -> None:
+    """The SSRF guard resolves hosts: names resolve to a public test address, IP literals
+    to themselves (so a 127.0.0.1 URL is still refused). No network."""
+    import ipaddress
+    from grc.modules.connectors import url_guard
+
+    def resolve(host, port):
+        try:
+            return [str(ipaddress.ip_address(host))]
+        except ValueError:
+            return ["93.184.216.34"]
+    monkeypatch.setattr(url_guard, "_resolve", resolve)
 
 
 def assert_no_secret(*texts: Any) -> None:

@@ -8,7 +8,7 @@
  *   GET  /helpdesk/canned-responses
  *   GET  /helpdesk/saved-replies/{id}/rendered?ticket_id={name}
  *   POST /helpdesk/tickets/{name}/reply                       (when sending the reply)
- *   POST /helpdesk/tickets/{name}/apply-saved-reply-actions   {actions}
+ *   POST /helpdesk/tickets/{name}/apply-saved-reply-actions   {saved_reply_id} (server runs the stored actions)
  */
 import { useState } from "react";
 import Link from "next/link";
@@ -65,7 +65,7 @@ function MacroDialog({ name, onClose, onDone }: { name: string; onClose: () => v
     }
     let msg = send ? "Macro reply sent." : "";
     if (preview.actions.length) {
-      const r = await hdCall("post", `/helpdesk/tickets/${id}/apply-saved-reply-actions`, { actions: preview.actions.map(({ action_type, value }) => ({ action_type, value })) });
+      const r = await hdCall("post", `/helpdesk/tickets/${id}/apply-saved-reply-actions`, { saved_reply_id: pick });
       if (!r.ok) { setBusy(false); return setErr(`${msg} The actions failed: ${r.error || "unknown error"}`.trim()); }
       const applied = r.data?.applied?.length || 0;
       const skipped: { action_type: string; reason?: string }[] = r.data?.skipped || [];

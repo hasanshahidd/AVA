@@ -118,10 +118,13 @@ def test_rule_without_continue_stops(db):
     assert _ingest(db) is not None
 
 
+AUTH_OK = "Authentication-Results: mx.bank.com; dmarc=pass (p=REJECT) header.from=corp.com"
+
+
 def test_block_sender_blocks_later_mail_even_after_rule_disabled(db):
     r = _rule(db, name="block", conditions=[{"field": "subject", "op": "contains", "value": "lottery"}],
               action="block_sender")
-    assert _ingest(db, subject="You won the lottery") is None
+    assert _ingest(db, subject="You won the lottery", headers=AUTH_OK) is None
     assert db.query(HDMailBlockedSender.address).scalar() == "req@corp.com"
     r.enabled = False
     db.commit()
@@ -234,3 +237,39 @@ def test_intake_log_and_unblock_are_tenant_scoped(db):
     with pytest.raises(HTTPException):
         mail_rules.unblock(other.id, request=None, db=db, actor="a", _=True)
     assert mail_rules.list_blocked(db=db, _=True)["senders"] == []
+
+
+# ─── security fixes: spoofed senders are never auto-blocked; bounded evaluation ──
+def test_unauthenticated_block_sender_drops_the_mail_but_does_not_block(db):
+    _rule(db, name="block", conditions=[{"field": "subject", "op": "contains", "value": "lottery"}],
+          action="block_sender")
+    forged_below = "Authentication-Results: mx.bank.com; dmarc=fail header.from=corp.com\n" + AUTH_OK
+    for headers in ("", "Authentication-Results: mx.bank.com; dmarc=fail header.from=corp.com", forged_below,
+                    "Authentication-Results: mx; dmarc=pass header.from=other.com"):
+        assert _ingest(db, subject="You won the lottery", headers=headers) is None  # still dropped
+    assert db.query(HDMailBlockedSender).count() == 0
+    assert all("not blocked: sender not authenticated" in e.detail for e in db.query(HDMailIntakeLog))
+    assert _ingest(db, subject="normal mail") is not None  # the real customer still gets through
+
+
+def test_sender_authenticated_rules():
+    def ok(header, sender="req@corp.com"):
+        return mail_rules.sender_authenticated(email.message_from_string(header + "\n\nx"), sender)
+    assert ok(AUTH_OK)
+    assert ok("Authentication-Results: mx; spf=pass smtp.mailfrom=req@corp.com; dkim=pass header.i=@corp.com")
+    assert not ok("Authentication-Results: mx; spf=pass smtp.mailfrom=req@corp.com; dkim=fail header.d=corp.com")
+    assert not ok("Authentication-Results: mx; spf=pass smtp.mailfrom=x@evil.com; dkim=pass header.d=corp.com")
+    assert not ok("X-Other: 1")
+
+
+def test_values_are_capped_and_evaluation_has_a_time_budget(db, monkeypatch):
+    many = ", ".join(f"u{i}@x.com" for i in range(200))
+    s = mail_rules.sample(email.message_from_string(f"To: {many}\n\nx"), "s", "a@b.c")
+    assert len(mail_rules._values({"field": "to"}, s)) == mail_rules.VALUES_CAP
+    for i in range(3):
+        _rule(db, name=f"r{i}", conditions=[{"field": "subject", "op": "contains", "value": "x"}],
+              action="route", add_tag=f"t{i}", continue_matching=True, enabled=True)
+    clock = iter([0.0, 0.1, 0.9, 5.0, 9.0])  # budget spent before the 2nd rule
+    monkeypatch.setattr(mail_rules, "_now", lambda: next(clock))
+    v = mail_rules.evaluate(db, 1, mail_rules.sample(email.message_from_string("\n\nx"), "x", "a@b.c"), dry_run=True)
+    assert v.tags == ["t0"]

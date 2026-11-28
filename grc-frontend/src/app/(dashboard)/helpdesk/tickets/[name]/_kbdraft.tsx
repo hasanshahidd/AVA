@@ -26,7 +26,8 @@ export function CreateKbArticle({ t, onDone }: { t: any; onDone: (msg: string) =
     const id = r.data?.article;
     if (!r.ok || !id) return onDone(r.error || "Couldn't create the KB draft.");
     if (canAuthor) return router.push(`/helpdesk/kb?edit=${encodeURIComponent(id)}`);
-    onDone(`Draft KB article #${id} created and linked under Knowledge. A KB author reviews and publishes it.`);
+    onDone(r.data?.existing ? `This ticket already has draft KB article #${id} under Knowledge. A KB author reviews and publishes it.`
+      : `Draft KB article #${id} created and linked under Knowledge. A KB author reviews and publishes it.`);
   };
 
   return (

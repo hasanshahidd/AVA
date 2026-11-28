@@ -5,7 +5,7 @@
 // Private file: not a route. The feed itself is backend/grc/modules/itsm_integrations/odata.py.
 import { useState } from "react";
 import { BarChart3, Check, Copy } from "lucide-react";
-import { Btn, Field, FormError, Input, Modal, Note, Section, hdCall } from "../_admin";
+import { Btn, Field, FormError, Input, Modal, Note, Section, Toggle, hdCall } from "../_admin";
 import { ErrorBanner, Loading, useHd } from "../_ui";
 
 type Feed = { tenant: string | null; entity_sets: string[]; page_max: number; fields: Record<string, string[]> };
@@ -23,12 +23,13 @@ function CopyLine({ value }: { value: string }) {
 
 function FeedKeyDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState("Power BI");
+  const [freeText, setFreeText] = useState(false);
   const [raw, setRaw] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true); setErr(null);
-    const r = await hdCall("post", "/itsm-integrations/api-keys", { name, scopes: ["reporting:read"] });
+    const r = await hdCall("post", "/itsm-integrations/api-keys", { name, scopes: freeText ? ["reporting:read", "reporting:free_text"] : ["reporting:read"] });
     setBusy(false);
     if (r.ok) { setRaw(r.data.key); onDone(); } else setErr(r.error || "Could not create the key.");
   };
@@ -47,6 +48,10 @@ function FeedKeyDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
           <Field label="Name" required hint="Who uses it, e.g. “Finance Power BI” or “Service review workbook”.">
             <Input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
           </Field>
+          <div className="space-y-1">
+            <Toggle checked={freeText} onChange={setFreeText} label="Include free text (worklog notes and CSAT comments)" />
+            <p className="m-0 text-[12px] text-slate-500">Off by default: these fields hold what agents and customers wrote, which can include personal details. Leave it off unless the report needs them.</p>
+          </div>
           <FormError msg={err} />
         </div>
       )}

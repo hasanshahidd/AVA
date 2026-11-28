@@ -15,7 +15,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ...models import GRCUser, HDArticle, get_db
+from ...models import GRCUser, HDArticle, HDTicketKBLink, get_db
 from ...routers.auth_router import require_auth
 from . import ticket_kb, tickets
 from .audit import hd_audit
@@ -40,8 +40,12 @@ def draft_content(ticket) -> str:
     if _plain(ticket.root_cause):
         parts.append(f"## Cause\n\n{_plain(ticket.root_cause)}")
     parts.append(f"## Resolution{code}\n\n{resolution}")
-    parts.append(f"---\n\n_Drafted from ticket #{ticket.id}._")
+    parts.append(f"---\n\n{_marker(ticket)}")
     return "\n\n".join(parts)
+
+
+def _marker(ticket) -> str:
+    return f"_Drafted from ticket #{ticket.id}._"
 
 
 def create_draft(db: Session, tid: int, name: str, actor_email: Optional[str] = None) -> dict:
@@ -50,6 +54,14 @@ def create_draft(db: Session, tid: int, name: str, actor_email: Optional[str] = 
         raise HTTPException(status_code=404, detail="ticket not found")
     if ticket.status_category != tickets.RESOLVED:
         raise HTTPException(status_code=400, detail="Resolve the ticket first, then turn it into an article.")
+    existing = (db.query(HDArticle.id)  # a second click opens the draft already made, never a duplicate
+                .join(HDTicketKBLink, HDTicketKBLink.article_id == HDArticle.id)
+                .filter(HDTicketKBLink.tenant_id == tid, HDTicketKBLink.ticket_id == ticket.id,
+                        HDArticle.tenant_id == tid, HDArticle.status == "Draft",
+                        HDArticle.content.contains(_marker(ticket)))
+                .order_by(HDArticle.id).first())
+    if existing:
+        return {"ok": True, "article": str(existing[0]), "existing": True}
     article = HDArticle(tenant_id=tid, title=(ticket.subject or f"Ticket #{ticket.id}")[:255],
                         status="Draft", content=draft_content(ticket), author=actor_email)
     db.add(article)
