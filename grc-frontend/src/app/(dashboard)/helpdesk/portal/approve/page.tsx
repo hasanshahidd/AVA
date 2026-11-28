@@ -15,6 +15,7 @@ import { ShieldCheck, ThumbsUp, ThumbsDown } from "lucide-react";
 import { ErrorBanner, Loading, PageHeader } from "../../_ui";
 import { Btn, Field, Textarea, hdCall } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { RichView } from "@/components/editor/RichView";
 
 export default function ApproveFromEmail() {
   const [token, setToken] = useState<string | null>(null);
@@ -69,7 +70,7 @@ export default function ApproveFromEmail() {
           <h2 className="mt-1 text-[16px] font-semibold text-slate-900">{info.ticket?.subject}</h2>
           {info.ticket?.requested_by && <p className="mt-0.5 text-[12.5px] text-slate-500">Requested by {info.ticket.requested_by}</p>}
           {info.ticket?.description && (
-            <p className="mt-3 whitespace-pre-wrap break-words text-[13px] text-slate-600">{info.ticket.description}</p>
+            <RichView value={info.ticket.description} className="mt-3 text-[13px]"><p className="mt-3 whitespace-pre-wrap break-words text-[13px] text-slate-600">{info.ticket.description}</p></RichView>
           )}
           <div className="mt-4">
             <Field label="Comment (optional)">

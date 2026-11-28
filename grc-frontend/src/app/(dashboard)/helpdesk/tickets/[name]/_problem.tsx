@@ -6,12 +6,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { Bug, Pencil } from "lucide-react";
 import { ProblemPanel, linkedIds } from "../../problems/_panel";
+import { RichView } from "@/components/editor/RichView";
 
 function Row({ label, value }: { label: string; value?: string | null }) {
   return (
     <div>
       <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
-      <p className="mt-0.5 whitespace-pre-wrap break-words text-[13px] text-slate-600">{value || <span className="text-slate-300">Not recorded yet</span>}</p>
+      <div className="mt-0.5 whitespace-pre-wrap break-words text-[13px] text-slate-600">{value ? <RichView value={value} /> : <span className="text-slate-300">Not recorded yet</span>}</div>
     </div>
   );
 }

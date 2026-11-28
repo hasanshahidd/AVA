@@ -10,6 +10,7 @@
 import { useState } from "react";
 import { MessageSquare, X } from "lucide-react";
 import { Btn, Field, FormError, Modal, Textarea, hdCall } from "../_admin";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 type Kind = "status" | "priority" | "team" | "agent";
 
@@ -96,7 +97,6 @@ export function BulkBar({ selected, statuses, priorities, teams, agents, onDone,
   </>);
 }
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** One plain-text reply to every selected ticket; the requester of each gets it like a normal reply. */
 function BulkReply({ names, onClose, onDone }: { names: string[]; onClose: () => void; onDone: (msg: string) => void }) {
@@ -107,7 +107,7 @@ function BulkReply({ names, onClose, onDone }: { names: string[]; onClose: () =>
   const send = async () => {
     if (!text.trim()) return setErr("Write the reply first.");
     setBusy(true); setErr(null);
-    const r = await hdCall("post", "/helpdesk/tickets/bulk-reply", { ticket_ids: names, message: esc(text.trim()) });
+    const r = await hdCall("post", "/helpdesk/tickets/bulk-reply", { ticket_ids: names, message: text });
     setBusy(false);
     if (!r.ok || r.data?.ok === false) return setErr(r.data?.error || r.error || "The reply couldn't be sent.");
     const failed: { name: string; error: string }[] = r.data?.failed || [];
@@ -130,7 +130,7 @@ function BulkReply({ names, onClose, onDone }: { names: string[]; onClose: () =>
           (first-response SLA and watchers included). Text only: to send files, attach them on each ticket.
         </p>
         <Field label="Reply" required>
-          <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} autoFocus maxLength={20000}
+          <RichEditor value={text} onChange={setText} autoFocus maxChars={20000} minHeight={150}
             placeholder="e.g. We've identified the outage and expect service back within the hour." />
         </Field>
       </div>

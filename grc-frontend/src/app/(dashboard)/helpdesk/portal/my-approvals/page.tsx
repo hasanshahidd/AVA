@@ -22,6 +22,7 @@ import { ShieldCheck, ThumbsUp, ThumbsDown, Clock, User, CheckCircle2, X, Server
 import { Avatar, Chip, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn, Modal, Field, Textarea, FormError, hdCall } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { htmlToText, isHtml } from "@/components/editor/content";
 
 const KIND_LABEL: Record<string, string> = {
   request: "Service request",
@@ -160,7 +161,7 @@ export default function MyApprovals() {
                       {a.subject || "(no subject)"}
                     </div>
                     {a.description && (
-                      <p className="mt-1 line-clamp-3 text-[13px] text-slate-500">{a.description}</p>
+                      <p className="mt-1 line-clamp-3 text-[13px] text-slate-500">{isHtml(a.description) ? htmlToText(a.description) : a.description}</p>
                     )}
                     {a.ci?.name && (
                       <p className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-[#64748B]">

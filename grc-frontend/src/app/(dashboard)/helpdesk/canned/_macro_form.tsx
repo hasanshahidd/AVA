@@ -11,6 +11,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 export type MacroAction = { action_type: string; value: string };
 
@@ -43,7 +44,7 @@ function useChoices() {
 function ValueInput({ a, choices, onChange }: { a: MacroAction; choices: { value: string; label: string }[]; onChange: (v: string) => void }) {
   if (a.action_type === "Assign to Me") return <span className="self-center text-[12px] text-slate-400">The agent applying the macro</span>;
   if (a.action_type === "Add Comment") {
-    return <Textarea value={a.value} onChange={(e) => onChange(e.target.value)} rows={2} placeholder="Internal note added to the ticket" className="min-h-[60px]" />;
+    return <div className="min-w-0 flex-1"><RichEditor value={a.value} onChange={onChange} compact minHeight={60} placeholder="Internal note added to the ticket" /></div>;
   }
   return (
     <ComboBoxInput ariaLabel={`${a.action_type} value`} value={a.value} onChange={onChange} options={choices}
@@ -84,8 +85,8 @@ export function MacroForm({ row, onClose, onSaved }: { row: any | null; onClose:
       <div className="flex flex-col gap-3.5">
         <Field label="Title" required><Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={255} autoFocus placeholder="e.g. Waiting on customer logs" /></Field>
         <Field label="Reply text" hint="Placeholders fill in from the ticket: {{ name }} (ticket #), {{ subject }}, {{ customer }}, {{ status }}, {{ priority }}, and {{ full_name }} (the agent).">
-          <Textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={6} maxLength={50000}
-            placeholder={"Hi,\n\nThanks for reporting {{ subject }}. Could you send us the logs from the last hour?"} />
+          <RichEditor value={message} onChange={setMessage} placeholders minHeight={150}
+            placeholder="Hi, thanks for reporting {{ subject }}. Could you send us the logs from the last hour?" />
         </Field>
         <div>
           <div className="mb-1 flex items-center justify-between">

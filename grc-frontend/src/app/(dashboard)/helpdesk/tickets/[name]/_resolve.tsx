@@ -9,6 +9,8 @@
 import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useHd } from "../../_ui";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { isHtml } from "@/components/editor/content";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -45,7 +47,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
     if (kb && canAuthorKb) {
       const a = await hdCall("post", "/helpdesk/articles", {
         title: t.subject || `Ticket #${t.name}`, status: "Draft",
-        content: `<p><strong>Problem:</strong> ${esc(t.subject || "")}</p><p><strong>Resolution (${esc(code)}):</strong></p><p>${esc(notes.trim()).replace(/\n/g, "<br>")}</p>`,
+        content: `<p><strong>Problem:</strong> ${esc(t.subject || "")}</p><p><strong>Resolution (${esc(code)}):</strong></p>${isHtml(notes) ? notes : `<p>${esc(notes.trim()).replace(/\n/g, "<br>")}</p>`}`,
       });
       const article = a.data?.article;
       const linked = article ? await hdCall("post", `/helpdesk/tickets/${id}/kb-links`, { article_id: Number(article) }) : null;
@@ -70,7 +72,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
           </Select>
         </Field>
         <Field label="Resolution notes" required hint="What was wrong and what fixed it. Kept on the ticket.">
-          <Textarea value={notes} maxLength={10000} onChange={(e) => setNotes(e.target.value)} />
+          <RichEditor value={notes} onChange={setNotes} maxChars={10000} minHeight={120} placeholder="What was wrong and what fixed it…" />
         </Field>
         <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">
           <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />

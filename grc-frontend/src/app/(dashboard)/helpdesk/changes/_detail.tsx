@@ -11,6 +11,8 @@ import { Pencil, ShieldCheck } from "lucide-react";
 import { PropRow, utcDate } from "../_ui";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "../_admin";
 import { PIR_OUTCOMES } from "./_actions";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
 const fmt = (v?: string | null) => { const d = utcDate(v); return v && !isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
@@ -21,7 +23,7 @@ function TextBlock({ label, text }: { label: string; text?: string | null }) {
     <div>
       <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
       <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
-        {text?.trim() ? text : dash}
+        {text?.trim() ? <RichView value={text} /> : dash}
       </div>
     </div>
   );
@@ -95,8 +97,8 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
         <Field label="Planned end"><Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
       </div>
       <div className="mt-3.5 space-y-3.5">
-        <Field label="Implementation plan"><Textarea value={impl} onChange={(e) => setImpl(e.target.value)} /></Field>
-        <Field label="Backout plan"><Textarea value={backout} onChange={(e) => setBackout(e.target.value)} /></Field>
+        <Field label="Implementation plan"><RichEditor value={impl} onChange={setImpl} minHeight={120} placeholder="Steps to implement the change…" /></Field>
+        <Field label="Backout plan"><RichEditor value={backout} onChange={setBackout} minHeight={120} placeholder="How to roll back if it goes wrong…" /></Field>
       </div>
     </Modal>
   );

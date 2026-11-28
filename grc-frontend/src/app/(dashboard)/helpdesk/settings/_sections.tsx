@@ -22,6 +22,7 @@ import {
 import { SlaTargetsSection } from "./_sla_targets";
 import { CsatFollowupCard } from "./_csat";
 import { HowThisWorks } from "../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
 function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
@@ -1145,8 +1146,8 @@ export function EmailSection() {
           <div className="flex flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4">
             {_EMAIL_TEMPLATES.map(([col, label, hint]) => (
               <Field key={col} label={label} hint={hint}>
-                <Textarea rows={4} value={val(col) || ""} onChange={(e) => set({ [col]: e.target.value })}
-                  placeholder={templates[col]?.default || "Leave blank to use the built-in default wording."} />
+                <RichEditor value={val(col) || ""} onChange={(v) => set({ [col]: v })} placeholders minHeight={120}
+                  placeholder="Leave blank to use the built-in default wording." />
               </Field>
             ))}
           </div>

@@ -18,6 +18,7 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -157,7 +158,7 @@ export default function ReportIssue() {
             </div>
           )}
           <Field label="Tell us more" hint="What happened, when it started, anything you've already tried.">
-            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the issue…" />
+            <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue…" compact />
           </Field>
           <Field label="Screenshots" hint="Optional — a screenshot of the error helps us fix it faster.">
             <EvidencePicker files={files} onChange={setFiles} disabled={busy} />

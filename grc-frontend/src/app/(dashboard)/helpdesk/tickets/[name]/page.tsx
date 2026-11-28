@@ -9,6 +9,8 @@ import { apiClient } from "@/lib/api";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { RichComposer, isEmptyHtml } from "../../RichText";
+import { RichView } from "@/components/editor/RichView";
+import { toEditorHtml } from "@/components/editor/content";
 import { KbFileChips } from "../../_kbfiles";
 import { TicketLifecycle } from "./_lifecycle";
 import TicketContractsCard from "@/components/contracts/TicketContractsCard";
@@ -347,7 +349,7 @@ export default function TicketDetail() {
                   </span>
                 </div>
                 <div className="break-words text-[13px] leading-relaxed text-slate-600">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{t.description}</ReactMarkdown>
+                  <RichView value={t.description}><ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{t.description}</ReactMarkdown></RichView>
                 </div>
               </div>
             )}
@@ -357,7 +359,7 @@ export default function TicketDetail() {
                 <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
                   <CheckCircle2 size={13} /> Resolution{t.resolution_code ? ` · ${t.resolution_code}` : ""}
                 </div>
-                <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-700">{t.resolution_details}</p>
+                <RichView value={t.resolution_details}><p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-700">{t.resolution_details}</p></RichView>
               </div>
             )}
 
@@ -396,7 +398,7 @@ export default function TicketDetail() {
                     {tab === "reply" && cannedList.length > 0 && (
                       <select value={savedReply} onChange={(e) => {
                         const r = cannedList.find((c) => c.name === e.target.value);
-                        if (r) { const add = r.message || r.title || ""; setDraft((d) => (d && !isEmptyHtml(d) ? d : "") + add); setComposerKey((k) => k + 1); setSavedReply(""); }
+                        if (r) { const add = r.message || r.title || ""; setDraft((d) => (d && !isEmptyHtml(d) ? d : "") + toEditorHtml(add)); setComposerKey((k) => k + 1); setSavedReply(""); }
                       }} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-500">
                         <option value="">Insert canned reply…</option>
                         {cannedList.map((c) => <option key={c.name} value={c.name}>{c.title || c.name}</option>)}
@@ -418,11 +420,9 @@ export default function TicketDetail() {
                     </div>
                   )}
                   {tab === "reply" ? (
-                    <RichComposer key={composerKey} value={draft} onChange={setDraft} />
+                    <RichComposer key={composerKey} value={draft} onChange={setDraft} ticket={t.name || name} />
                   ) : (
-                    <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={3}
-                      placeholder="Add an internal note…"
-                      className="w-full resize-none rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm focus:border-[var(--color-base)] focus:outline-none" />
+                    <RichComposer key={`note-${composerKey}`} value={draft} onChange={setDraft} ticket={t.name || name} placeholder="Add an internal note…" />
                   )}
                   {/* attach a file (type-allowlisted, 10MB max); the list shows in the Attachments card above */}
                   <div className="mt-2 space-y-1.5">

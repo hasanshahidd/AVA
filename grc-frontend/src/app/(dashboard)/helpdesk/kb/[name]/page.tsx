@@ -10,6 +10,7 @@
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
+import { RichView } from "@/components/editor/RichView";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
@@ -68,7 +69,7 @@ export default function KbArticle() {
         category or status, go back to the Knowledge Base list and use Edit on this article.
       </HowThisWorks>
       <article className="prose prose-sm max-w-none rounded-2xl border border-slate-200 bg-white p-6">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
+        <RichView value={a.content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></RichView>
       </article>
       <KbAttachments files={a.attachments} />
     </div>

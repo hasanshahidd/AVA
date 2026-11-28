@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, Note, Select, Textarea, Toggle, hdCall } from "../_admin";
 import { ContractDocuments } from "./_docs";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 export type Opt = { id: number; name: string };
 export type Options = {
@@ -232,7 +233,7 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
           <ContractDocuments contractId={contract.id} canManage={canManage} />
         </Field></div>
       )}
-      <div className="mt-4"><Field label="Notes"><Textarea rows={3} value={f.notes} onChange={(e) => set("notes", e.target.value)} /></Field></div>
+      <div className="mt-4"><Field label="Notes"><RichEditor value={f.notes || ""} onChange={(v) => set("notes", v)} minHeight={90} placeholder="Renewal terms, contacts, anything worth remembering…" /></Field></div>
       {!isSupplier && !f.sla_id && <div className="mt-3"><Note>Without an SLA this contract is listed on covered tickets but does not change their deadlines.</Note></div>}
       <div className="mt-3"><FormError msg={err} /></div>
     </Modal>
