@@ -189,11 +189,12 @@ export interface IncidentAnalysis {
   approved_by?: string | null; approved_at?: string | null; approved_root_cause?: string | null;
 }
 
-export interface RcaSwitches { rca_auto_major: boolean; rca_fixes: boolean; rca_drilldown: boolean; rca_ai_chains: boolean }
+export interface RcaSwitches { rca_auto_major: boolean; rca_fixes: boolean; rca_drilldown: boolean; rca_ai_chains: boolean; rca_reanalyse_auto: boolean }
 
 export interface RcaAnswer {
   analysis: IncidentAnalysis | null;
   incident_alerts_count: number;
+  newer_evidence: string[]; // what the ticket gained since the latest finished analysis started
   ai_configured: boolean;
   switches: RcaSwitches;
 }
@@ -272,15 +273,21 @@ export interface Playbook {
 export interface SimilarAnswer { items: SimilarIncident[]; playbooks: Playbook[]; embeddings: boolean }
 
 // ── fault map brief (avacom/rca/fault_map) ──────────────────────────────────
+export type ComponentState = "root_cause" | "affected" | "ruled_out" | "uninvolved";
+export interface MapComponent {
+  id: string; name: string; kind: "host" | "service"; service: string | null; module: string; state: ComponentState;
+  reason: string; fault: { name: string; label: string } | null; alerts: { id: string | null; name: string }[]; alerts_count: number;
+}
+export interface MapModule { name: string; state: ComponentState; components: MapComponent[] }
 export interface FaultMap {
   analysis_id: string | null;
   outcome: "root_cause" | "no_fault" | "undetermined" | "unplaced" | "not_analyzed";
   system: { name: string; kind: string };
-  modules: {
-    name: string; state: string;
-    components: { id: string; name: string; kind: "host" | "service"; state: "root_cause" | "affected" | "ruled_out" | "uninvolved";
-                  reason: string; fault: { name: string; label: string } | null; alerts_count: number }[];
-  }[];
+  modules: MapModule[];
+  edges: { source: string; target: string; kind: "depends_on" | "named_in_evidence" }[];
+  root: string | null;
+  suspected: boolean;
+  topology: boolean;
   hidden_components: number;
   brief: {
     component: string; what: string; why: string[]; cause: string; confidence: ConfidenceLevel; reason: string;

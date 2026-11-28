@@ -19,6 +19,7 @@ import { FixSection } from "./_rca_fix";
 import { ResolutionField, SimilarIncidents } from "./_rca_similar";
 import { FaultMapBrief } from "./_rca_faultmap";
 import { IncidentReport } from "./_rca_incident_report";
+import { DeliverySection } from "./_rca_delivery";
 
 const POLL_MS = 4000;
 const AI_OFF = "AI is not configured on the server";
@@ -32,7 +33,7 @@ function headline(a: IncidentAnalysis): [string, string] {
   return [r.title, [r.category && r.category !== "unknown" ? r.category : null, r.component].filter(Boolean).join(" · ")];
 }
 
-function Headline({ a, newAlerts, action }: { a: IncidentAnalysis; newAlerts: number; action: React.ReactNode }) {
+function Headline({ a, action }: { a: IncidentAnalysis; action: React.ReactNode }) {
   const [first, second] = headline(a);
   const running = a.status === "running";
   return (
@@ -51,7 +52,6 @@ function Headline({ a, newAlerts, action }: { a: IncidentAnalysis; newAlerts: nu
                 {a.same_as && <span className="ml-1.5">Same cause and confidence as the RCA before.</span>}
               </>
             )}
-            {newAlerts > 0 && <span className="ml-1.5 font-medium text-amber-800">{newAlerts} new alert{newAlerts === 1 ? "" : "s"} since then.</span>}
           </p>
         )}
       </div>
@@ -204,17 +204,29 @@ function Analysis({ name, canEdit, canDecide, onChanged }: { name: string; canEd
     );
   }
 
-  const newAlerts = (data.incident_alerts_count ?? 0) - (analysis.alerts_count ?? 0);
+  const newer = running ? [] : data.newer_evidence ?? [];
   return (
     <div className="flex flex-col gap-4">
-      <Headline a={analysis} newAlerts={newAlerts} action={button} />
+      <Headline a={analysis} action={button} />
       <Approval name={name} a={analysis} canEdit={canEdit} onApproved={() => { reload(); onChanged?.(); }} />
+      {newer.length > 0 && (
+        <Callout title="Newer evidence since this analysis">
+          <p>{newer.join("; ")}. This RCA was written before it arrived.</p>
+          <p className="mt-1 text-[12px]">
+            {data.switches?.rca_reanalyse_auto
+              ? "Re-analysis is automatic for this tenant: it runs once the evidence settles (see Runs below)."
+              : "Automatic re-analysis is off (Help Desk Settings → AI root cause analysis)."}
+          </p>
+          {canEdit && <div className="mt-2"><Btn variant="primary" icon={<Sparkles size={14} />} busy={starting} disabled={aiOff} onClick={start}>Re-analyse</Btn></div>}
+        </Callout>
+      )}
       {warnings}
       {analysis.status === "failed" && <Callout tone="red" title={analysis.error ?? "The analysis failed"} />}
       {analysis.report && <ReportSection report={analysis.report} meta={analysis.report_meta} evidence={analysis.evidence} />}
       {!running && analysis.report && <FaultMapBrief name={name} />}
       <LeadsInput name={name} analysis={analysis} mayWrite={canEdit} onReanalyze={start} reanalyzing={starting || running} />
       <RunHistory name={name} latest={analysis} onNewRun={reload} />
+      {!running && analysis.report && <DeliverySection name={name} canEdit={canEdit} />}
       {!running && <FixSection name={name} hasSteps={(analysis.report?.fix_steps.length ?? 0) > 0} canEdit={canEdit} canDecide={canDecide} />}
       {!running && <SimilarIncidents name={name} />}
       <ResolutionField name={name} canEdit={canEdit} />
