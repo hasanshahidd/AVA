@@ -26,6 +26,9 @@ import { ApprovalStages } from "./_stages";
 import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
 import { TicketLocation } from "./_location";
 import { TicketCustomFields } from "./_customfields";
+import { TicketTags } from "./_tags";
+import { ApplyMacro } from "./_macro";
+import { CreateKbArticle } from "./_kbdraft";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -224,6 +227,8 @@ export default function TicketDetail() {
             )}
             <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>
             <EscalateButton t={t} esc={data?.escalation} onDone={(msg) => { setNote(msg); reload(); }} />
+            <ApplyMacro name={t.name || name} onDone={(msg) => { setNote(msg); reload(); }} />
+            <CreateKbArticle t={t} onDone={(msg) => { setNote(msg); reload(); }} />
             {canConvert && ["incident", "service_request", "question"].includes(t.process || "incident") && (
               <button onClick={() => convert("problem")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><Bug size={14} /> Convert to Problem</button>
             )}
@@ -509,6 +514,7 @@ export default function TicketDetail() {
           <ApprovalStages ap={data?.approval} />
           <TicketCustomFields name={t.name || name} block={data?.custom_fields} onChanged={reload} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
+          <TicketTags name={t.name || name} tags={data?.tags} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <WatchersCard name={t.name || name} />
           <TimeCard name={t.name || name} />

@@ -62,6 +62,7 @@ from ...models import (
 )
 from ...routers.auth_router import require_auth
 from . import tickets  # read-only reuse of the ticket-update path (§ field sets)
+from .audit import hd_audit
 from .common import iso, require_edit, require_view, tenant_id
 
 
@@ -371,6 +372,7 @@ def list_saved_replies(db: Session, tid: int, user: Optional[GRCUser] = None) ->
         "name": str(r.id),
         "title": r.title or str(r.id),
         "message": r.message or "",
+        "actions": parse_actions(r.actions),
         "owner": None,          # no owner column natively (user→grc_users deferred)
         "modified": iso(r.updated_at),
     } for r in rows]}
@@ -388,12 +390,31 @@ def list_canned_responses(db: Session, tid: int, user: Optional[GRCUser] = None)
         "name": str(r.id),
         "title": r.title or str(r.id),
         "message": r.message or "",
+        "actions": parse_actions(r.actions),
         "owner": None,
     } for r in rows]}
 
 
 # ─── writes ───────────────────────────────────────────────────────────────────
-def create_saved_reply(db: Session, tid: int, payload: dict) -> dict:
+def _title_taken(db: Session, tid: int, title: str, own_id: Optional[int] = None) -> None:
+    """Titles are unique per tenant (uq_hd_saved_reply_title): a clean 400, not a 500."""
+    q = db.query(HDSavedReply.id).filter(HDSavedReply.tenant_id == tid, HDSavedReply.title == title)
+    if own_id is not None:
+        q = q.filter(HDSavedReply.id != own_id)
+    if q.first():
+        raise HTTPException(status_code=400, detail=f"A reply titled '{title}' already exists")
+
+
+def _audit_reply(db: Session, tid: int, actor_email: Optional[str], action: str, reply_id: int,
+                 actions: Optional[list] = None) -> None:
+    """Record ids + the action TYPES a macro carries (never the message text), then commit."""
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action=action, entity="saved_reply",
+             entity_id=reply_id,
+             after=None if actions is None else {"actions": [a.get("action_type") for a in actions]})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+
+
+def create_saved_reply(db: Session, tid: int, payload: dict, actor_email: Optional[str] = None) -> dict:
     """§A17. Tags tenant_id so the reply stays tenant-scoped. Also persists scope,
     validated actions, and the teams child when supplied (message reqd non-null → "")."""
     actions = (
@@ -401,9 +422,11 @@ def create_saved_reply(db: Session, tid: int, payload: dict) -> dict:
         if payload.get("actions") is not None
         else None
     )
+    title = (payload.get("title") or "").strip() or "Untitled"
+    _title_taken(db, tid, title)
     reply = HDSavedReply(
         tenant_id=tid,
-        title=payload.get("title") or "Untitled",
+        title=title,
         message=payload.get("message") or "",
         scope=payload.get("scope") or "Global",
         actions=actions,
@@ -412,10 +435,12 @@ def create_saved_reply(db: Session, tid: int, payload: dict) -> dict:
     db.flush()  # need the PK before wiring the teams child
     _set_teams(db, tid, reply, payload.get("teams"))
     db.commit()
-    return {"ok": True}
+    _audit_reply(db, tid, actor_email, "saved_reply.create", reply.id, actions)
+    return {"ok": True, "name": str(reply.id)}
 
 
-def update_saved_reply(db: Session, tid: int, name: str, payload: dict) -> dict:
+def update_saved_reply(db: Session, tid: int, name: str, payload: dict,
+                       actor_email: Optional[str] = None) -> dict:
     """§A18. In-tenant guard first (404 on a cross-tenant id), then write. Scope,
     actions (re-validated against the previous value) and the teams child are
     updated when present."""
@@ -423,7 +448,9 @@ def update_saved_reply(db: Session, tid: int, name: str, payload: dict) -> dict:
     if not r:
         raise HTTPException(status_code=404, detail="not found")
     if payload.get("title") is not None:
-        r.title = payload["title"]
+        title = payload["title"].strip() or r.title
+        _title_taken(db, tid, title, r.id)
+        r.title = title
     if payload.get("message") is not None:
         r.message = payload["message"]
     if payload.get("scope"):
@@ -433,16 +460,20 @@ def update_saved_reply(db: Session, tid: int, name: str, payload: dict) -> dict:
     db.flush()
     _set_teams(db, tid, r, payload.get("teams"))
     db.commit()
+    _audit_reply(db, tid, actor_email, "saved_reply.update", r.id, r.actions)
     return {"ok": True}
 
 
-def delete_saved_reply(db: Session, tid: int, name: str) -> dict:
+def delete_saved_reply(db: Session, tid: int, name: str, actor_email: Optional[str] = None) -> dict:
     """§A19. In-tenant guard first (404 on a cross-tenant id), then delete."""
     r = _get_reply(db, tid, name)
     if not r:
         raise HTTPException(status_code=404, detail="not found")
+    reply_id = r.id
+    db.query(HDSavedReplyTeam).filter_by(saved_reply_id=reply_id).delete()
     db.delete(r)
     db.commit()
+    _audit_reply(db, tid, actor_email, "saved_reply.delete", reply_id)
     return {"ok": True}
 
 
@@ -629,7 +660,12 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
     # field sets in one save (status runs its SLA/resolution hooks, team runs the
     # membership cleanup — both via the native ticket-update path)
     if field_payload:
-        tickets.update(db, tid, str(ticket.id), field_payload)
+        res = tickets.update(db, tid, str(ticket.id), field_payload, actor_email=me)
+        if isinstance(res, dict) and res.get("ok") is False:
+            # the update is all-or-nothing (e.g. an illegal status transition): report every field set as skipped
+            moved = [a for a in applied if ACTIONS[a["action_type"]]["kind"] == "field"]
+            applied = [a for a in applied if a not in moved]
+            skipped += [{**a, "reason": res.get("error")} for a in moved]
     # assignment after save: an explicit assignment wins over the team-change cleanup
     if assign_to:
         _assign_agent(db, tid, ticket, assign_to)
@@ -637,6 +673,11 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
         _apply_tags(db, tid, ticket, added_tags, removed_tags)
     if comment:
         _add_comment(db, tid, ticket, comment, me)
+    if applied:
+        hd_audit(db, tenant_id=tid, actor_email=me, action="ticket.macro_apply", entity="ticket",
+                 entity_id=ticket.id, after={"applied": [a["action_type"] for a in applied],
+                                             "skipped": [s["action_type"] for s in skipped]})
+        db.commit()  # persist the audit row
     return {"applied": applied, "skipped": skipped}
 
 
