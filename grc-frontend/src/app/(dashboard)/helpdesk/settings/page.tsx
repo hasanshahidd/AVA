@@ -10,20 +10,23 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   Settings, Building2, UserCog, CircleDot,
-  ListChecks, Tag, Flag, FileText, Timer, Star, Mail, Inbox,
+  ListChecks, Tag, Flag, FileText, Timer, Star, Mail, Inbox, BellRing,
 } from "lucide-react";
 import { PageHeader } from "../_ui";
 import {
-  GeneralSection, EmailSection, AgentsSection, AgentStatusesSection,
+  GeneralSection, AgentsSection, AgentStatusesSection,
   DepartmentsSection, TicketTypesSection, TicketStatusesSection, PrioritiesSection,
   TemplatesSection, FeedbackSection, SlaSection,
 } from "./_sections";
 import { CustomFieldsSection } from "./_custom_fields";
 import { RcaSettingsSection, RcaIcon } from "./_rca";
+import { EmailTabs } from "./_mail_rules";
+import { ChannelPostsSection } from "./_channel_posts";
 
 const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }[] = [
   { key: "general", label: "General", icon: Settings, render: () => <GeneralSection /> },
-  { key: "email", label: "Email", icon: Mail, render: () => <EmailSection /> },
+  { key: "email", label: "Email", icon: Mail, render: () => <EmailTabs /> },
+  { key: "notifications", label: "Notifications", icon: BellRing, render: () => <ChannelPostsSection /> },
   { key: "agents", label: "Agents", icon: UserCog, render: () => <AgentsSection /> },
   { key: "agent-statuses", label: "Agent statuses", icon: CircleDot, render: () => <AgentStatusesSection /> },
   { key: "departments", label: "Departments", icon: Building2, render: () => <DepartmentsSection /> },
