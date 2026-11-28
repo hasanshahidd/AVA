@@ -64,7 +64,6 @@ const TEMPLATE_LABELS: Record<string, string> = {
 };
 const FLAG_LABELS: Record<string, string> = {
   skip_email_workflow: "Skip the email workflow entirely (no outbound mail)",
-  instantly_send_email: "Send agent replies instantly (don't queue)",
   send_acknowledgement_email: "Send an acknowledgement email on new tickets",
   enable_reply_email_via_agent: "Email the customer when an agent replies",
   enable_reply_email_to_agent: "Email the assigned agent when the customer replies",

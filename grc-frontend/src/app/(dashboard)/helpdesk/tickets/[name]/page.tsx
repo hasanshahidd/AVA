@@ -168,7 +168,7 @@ export default function TicketDetail() {
       setNote(ok); reload(); return true;
     } catch (e: any) {
       const detail = e?.response?.data?.detail;
-      setNote(typeof detail === "string" && detail ? detail : "Action isn't available yet — the engine connector may be read-only.");
+      setNote(typeof detail === "string" && detail ? detail : "That action failed. Refresh the page and try again.");
       return false;
     }
   };

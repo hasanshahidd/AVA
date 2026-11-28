@@ -958,6 +958,11 @@ export function GeneralSection() {
       default_ticket_status_id: s.default_ticket_status_id ? Number(s.default_ticket_status_id) : null,
       default_agent_status_id: s.default_agent_status_id ? Number(s.default_agent_status_id) : null,
       assignment_strategy: s.assignment_strategy || "round_robin",
+      ticket_reopen_status_id: s.ticket_reopen_status_id ? Number(s.ticket_reopen_status_id) : null,
+      disable_saved_replies_global_scope: !!s.disable_saved_replies_global_scope,
+      auto_close_tickets: !!s.auto_close_tickets,
+      auto_close_after_days: Number(s.auto_close_after_days ?? 14),
+      auto_close_status_id: s.auto_close_status_id ? Number(s.auto_close_status_id) : null,
     });
     setBusy(false);
     if (r.ok) { setMsg("Settings saved."); setDraft(null); reload(); } else setErr(r.error || "Save failed.");
@@ -972,7 +977,11 @@ export function GeneralSection() {
         balanced picks whoever has the fewest open tickets, and skills-based picks the least-busy agent with the
         required skills (falling back to round robin). Default ticket status is where a ticket goes when the requester
         writes again before any agent has replied. Default agent status is where agents are moved when their status is
-        disabled. Restrict tickets by team limits team-scoped saved replies to members of that team.
+        disabled. Reopen status is where a ticket goes when the requester writes again after an agent has replied
+        (leave it on None and the status stays as it is). Restrict tickets by team limits team-scoped saved replies to
+        members of that team, and hiding workspace-wide saved replies leaves agents only their team ones. Auto-close
+        runs every 5 minutes and closes tickets that have sat in the chosen status (usually Resolved) with no new
+        message for the number of days you set; turn it on, pick the status and the days, then save.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
@@ -993,8 +1002,32 @@ export function GeneralSection() {
               </Select>
             </Field>
           </div>
+          <Field label="Reopen status" hint="Where a ticket goes when the requester replies after an agent has answered.">
+            <Select value={s.ticket_reopen_status_id || ""} onChange={(e) => set({ ticket_reopen_status_id: e.target.value })}>
+              <option value="">— None (keep the current status) —</option>
+              {(statuses.data?.ticket_statuses || []).filter((t) => t.enabled).map((t) => <option key={t.name} value={t.name}>{t.label_agent}</option>)}
+            </Select>
+          </Field>
           <div className="flex flex-col gap-2.5 border-t border-[#EEF1F5] pt-3">
             <Toggle checked={!!s.restrict_tickets_by_agent_group} onChange={(v) => set({ restrict_tickets_by_agent_group: v })} label="Restrict tickets by team" />
+            <Toggle checked={!!s.disable_saved_replies_global_scope} onChange={(v) => set({ disable_saved_replies_global_scope: v })} label="Hide workspace-wide saved replies from agents" />
+          </div>
+          <div className="flex flex-col gap-3 border-t border-[#EEF1F5] pt-3">
+            <Toggle checked={!!s.auto_close_tickets} onChange={(v) => set({ auto_close_tickets: v })} label="Auto-close inactive tickets" />
+            {!!s.auto_close_tickets && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Close tickets in status">
+                  <Select value={s.auto_close_status_id || ""} onChange={(e) => set({ auto_close_status_id: e.target.value })}>
+                    <option value="">— Pick a status —</option>
+                    {(statuses.data?.ticket_statuses || []).filter((t) => t.enabled).map((t) => <option key={t.name} value={t.name}>{t.label_agent}</option>)}
+                  </Select>
+                </Field>
+                <Field label="After this many days with no message">
+                  <Input type="number" min={1} max={365} value={s.auto_close_after_days ?? 14}
+                    onChange={(e) => set({ auto_close_after_days: e.target.value })} />
+                </Field>
+              </div>
+            )}
           </div>
           <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
@@ -1015,9 +1048,8 @@ export function GeneralSection() {
 const _EMAIL_FLAGS: [string, string][] = [
   ["send_acknowledgement_email", "Send an acknowledgement email when a ticket is created"],
   ["enable_reply_email_to_agent", "Notify the assigned agent by email when a reply is added"],
-  ["enable_reply_email_via_agent", "Let agents reply to a ticket straight from their email"],
+  ["enable_reply_email_via_agent", "Email the requester when an agent replies"],
   ["enable_email_ticket_feedback", "Email a feedback request when a ticket is resolved"],
-  ["instantly_send_email", "Send emails immediately instead of queueing them"],
   ["skip_email_workflow", "Turn the email workflow off entirely"],
 ];
 const _EMAIL_TEMPLATES: [string, string, string][] = [
