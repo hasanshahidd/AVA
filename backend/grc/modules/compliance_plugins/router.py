@@ -1626,6 +1626,83 @@ def library_tree_benchmark_sections(
     }
 
 
+@router.get("/rule-search")
+def rule_search(
+    q: Optional[str] = Query(None, max_length=200, description="Text to find"),
+    search_in: Optional[str] = Query(None, description="csv of rule_id,title,benchmark,section_path,description"),
+    benchmark: Optional[str] = Query(None, description="csv of exact benchmark names"),
+    severity: Optional[str] = Query(None, description="csv of critical,high,medium,low,info"),
+    level: Optional[str] = Query(None, description="csv of CIS profile levels as stored (e.g. L1,L2)"),
+    runner_type: Optional[str] = Query(None, description="csv of runner types"),
+    automated: Optional[bool] = Query(None, description="true = has an automated check, false = manual assessment"),
+    group_by: Optional[str] = Query(None, description="also return counts per benchmark|severity|level|runner_type|assessment_status"),
+    sort: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """Search the rule library server-side (it holds 20,000+ rules, too many to filter in the browser).
+
+    Same visibility as the library tree: enabled, approved rules, global or of the caller's tenant.
+    `total` is the full match count for the filters; `groups` (when asked) are counts under the same filters.
+    """
+    from .services import rule_search as rs
+    tenant_id = get_user_primary_tenant(current_user, db)
+    try:
+        fields = rs.split_csv(search_in, rs.SEARCH_FIELDS) or list(rs.DEFAULT_SEARCH_FIELDS)
+        sevs = rs.split_csv(severity, rs.SEVERITIES)
+        sort_key, sort_desc = rs.parse_sort(sort)
+        if group_by and group_by not in rs.GROUP_FIELDS:
+            raise ValueError(f"group_by must be one of: {', '.join(rs.GROUP_FIELDS)}")
+        benchmarks, levels, runners = rs.split_csv(benchmark), rs.split_csv(level), rs.split_csv(runner_type)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    base = db.query(CompliancePlugin).filter(
+        CompliancePlugin.enabled.is_(True),
+        CompliancePlugin.review_status.in_(["approved", "auto_approved"]),
+        (CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
+    )
+    pattern = rs.like_pattern(q)
+    if pattern:
+        from sqlalchemy import or_
+        base = base.filter(or_(*[getattr(CompliancePlugin, f).ilike(pattern, escape="\\") for f in fields]))
+    if benchmarks:
+        base = base.filter(CompliancePlugin.benchmark.in_(benchmarks))
+    if sevs:
+        base = base.filter(CompliancePlugin.severity.in_(sevs))
+    if levels:
+        base = base.filter(CompliancePlugin.level.in_(levels))
+    if runners:
+        base = base.filter(CompliancePlugin.runner_type.in_(runners))
+    if automated is not None:
+        is_manual = CompliancePlugin.runner_type == "manual"
+        base = base.filter(~is_manual if automated else is_manual)
+
+    total = base.count()
+    col = getattr(CompliancePlugin, sort_key)
+    rows = (
+        base.order_by(col.desc() if sort_desc else col.asc(), CompliancePlugin.benchmark.asc(), CompliancePlugin.rule_id.asc(), CompliancePlugin.id.asc())
+        .offset(skip).limit(limit).all()
+    )
+    out = {
+        "total": total,
+        "rows": [{
+            "id": r.id, "rule_id": r.rule_id, "title": r.title or "", "benchmark": r.benchmark,
+            "severity": r.severity, "level": r.level, "runner_type": r.runner_type,
+            "section_path": r.section_path, "assessment_status": r.assessment_status,
+        } for r in rows],
+    }
+    if group_by:
+        gcol = getattr(CompliancePlugin, group_by)
+        out["groups"] = [
+            {"key": k if k is not None else "", "count": int(n)}
+            for k, n in base.with_entities(gcol, func.count(CompliancePlugin.id)).group_by(gcol).order_by(func.count(CompliancePlugin.id).desc()).limit(500).all()
+        ]
+    return out
+
+
 @router.get("/library-tree")
 def library_tree(
     db: Session = Depends(get_db),
