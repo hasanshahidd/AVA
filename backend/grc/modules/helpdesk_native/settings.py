@@ -63,6 +63,7 @@ _WRITABLE = {
     "enable_reply_email_to_agent", "reply_email_to_agent_content",
     "enable_reply_email_via_agent", "reply_via_agent_email_content",
     "sla_warn1_pct", "sla_warn2_pct", "assignment_strategy",
+    "csat_followup_threshold",  # night-a: low-CSAT follow-up (0 = off)
 }
 ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced")
 
@@ -116,6 +117,12 @@ def _validate(db: Session, tid: int, s: HDSettings) -> None:
         raise HTTPException(status_code=400, detail="SLA warning thresholds must be whole numbers")
     if not 1 <= s.sla_warn1_pct < s.sla_warn2_pct <= 99:
         raise HTTPException(status_code=400, detail="SLA warnings: 1st must be below 2nd, both between 1 and 99 %")
+    try:  # night-a: a rating of this many stars (of 5) or fewer opens a follow-up; 0 = off
+        s.csat_followup_threshold = int(s.csat_followup_threshold if s.csat_followup_threshold is not None else 2)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Low-CSAT threshold must be a whole number")
+    if not 0 <= s.csat_followup_threshold <= 4:
+        raise HTTPException(status_code=400, detail="Low-CSAT threshold must be between 0 (off) and 4 stars")
     if (s.assignment_strategy or "round_robin") not in ASSIGNMENT_STRATEGIES:
         raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin or load_balanced")
     # validate_auto_close_days

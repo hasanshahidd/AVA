@@ -362,6 +362,8 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket.feedback_id = opt.id if opt else None
     ticket.feedback_extra = (body.comment or "").strip() or None
     db.commit()
+    from .csat_followup import maybe_open_followup  # night-a: low rating -> follow-up ticket
+    maybe_open_followup(db, tid, ticket, actor_email=email)
     return {"ok": True}
 
 

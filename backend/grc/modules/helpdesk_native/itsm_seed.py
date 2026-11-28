@@ -162,6 +162,7 @@ _SETTINGS_ALTER_COLUMNS = [
     ("sla_warn1_pct", "INTEGER DEFAULT 75"),  # wave-a
     ("sla_warn2_pct", "INTEGER DEFAULT 90"),  # wave-a
     ("assignment_strategy", "VARCHAR(20) DEFAULT 'round_robin'"),  # wave-a
+    ("csat_followup_threshold", "INTEGER DEFAULT 2"),  # night-a
 ]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
