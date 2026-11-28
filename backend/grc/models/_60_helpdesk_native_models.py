@@ -141,6 +141,7 @@ class HDTicketTemplate(Base):
     default_impact = Column(String(10), nullable=True)     # low | medium | high
     default_urgency = Column(String(10), nullable=True)    # low | medium | high
     icon = Column(String(40), nullable=True)               # lucide icon name for the card
+    default_team_id = Column(Integer, nullable=True)       # gaps: grc_teams.id the New-ticket Team picker pre-fills
     enabled = Column(Boolean, server_default=text("true"))
 
     created_at = Column(DateTime, default=datetime.utcnow)

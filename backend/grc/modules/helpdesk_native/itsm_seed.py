@@ -124,6 +124,7 @@ _TEMPLATE_ALTER_COLUMNS = [
     ("default_urgency", "VARCHAR(10)"),
     ("icon", "VARCHAR(40)"),
     ("enabled", "BOOLEAN DEFAULT true"),
+    ("default_team_id", "INTEGER"),  # gaps: template pre-fills the Team picker
 ]
 
 # ITSM foundation linking columns (workbook ingest, models/_62). Same mechanism.
