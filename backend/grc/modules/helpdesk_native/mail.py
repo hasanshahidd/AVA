@@ -470,13 +470,30 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
            body: str, account: Optional[str] = None) -> Optional[str]:
     """The ONE inbound path for IMAP and Graph (Frappe InboundMail → append_to HD Ticket):
     loop guard on `headers`, then thread by [#id] + sender role, else a new ticket.
+    Mailbox rules (mail_rules) run after the loop guard and may drop the mail or route
+    the new ticket; every outcome leaves one intake-log row.
     Returns the ticket name, or None if skipped."""
+    from . import mail_rules  # lazy: mail_rules imports this module lazily too
+
+    subject = subject or "(no subject)"
+    sample = mail_rules.sample(headers, subject, sender, account)
     reason = auto_generated_reason(headers)
     if reason:
         logger.info("helpdesk.mail.skip reason=%s", reason)
+        mail_rules.record(db, tid, sample, "loop_guard", detail=reason)
+        db.commit()
         return None
 
-    subject = subject or "(no subject)"
+    try:
+        verdict = mail_rules.evaluate(db, tid, sample)
+    except Exception:  # noqa: BLE001 — a broken rule must not lose the mail
+        db.rollback()
+        logger.warning("helpdesk.mail_rules evaluate failed", exc_info=True)
+        verdict = mail_rules.Verdict()
+    if verdict.outcome:
+        mail_rules.record(db, tid, sample, verdict.outcome, rule=verdict.rule, detail=verdict.detail)
+        db.commit()
+        return None
 
     ref_id = _ticket_id_from_subject(subject)
     if ref_id is not None:
@@ -487,21 +504,30 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
         if role == "customer":
             # reply to an existing ticket (reopen + Received Communication + notify agents)
             res = tickets.receive_customer_reply(db, tid, str(ref_id), body, sender=sender)
+            mail_rules.record(db, tid, sample, "threaded", ticket_id=res.get("name"))
+            db.commit()
             return res.get("name")
         if role == "agent":
             # the agent answered a notification email: keep it as an internal note — it must
             # not count as a customer reply (that would reopen / flip the ticket's status)
             from . import replies
             replies._add_comment(db, tid, existing, f"(by email) {body}", sender)
+            mail_rules.record(db, tid, sample, "threaded", ticket_id=existing.id, detail="agent note")
             db.commit()
             return str(existing.id)
 
     # no match → a brand-new ticket (its acknowledgement hook fires on create)
-    res = tickets.create_ticket(db, tid, {"subject": subject, "description": body},
+    res = tickets.create_ticket(db, tid, {"subject": subject, "description": body, **verdict.fields},
                                 raised_by=sender)
     t = tickets._get_ticket(db, tid, res["name"]) if res.get("name") else None
     if t is not None:  # intake channel = Email (dashboard "By channel", list Source)
         t.email_account = account or "inbound"
+        if verdict.tags:
+            from .tags import apply_tag
+            for label in verdict.tags:
+                apply_tag(db, tid, t.id, label)
+        mail_rules.record(db, tid, sample, "created", rule=verdict.rule, ticket_id=t.id,
+                          detail=f"rule: {verdict.rule.name}" if verdict.rule else None)
         db.commit()
     return res.get("name")
 
@@ -569,6 +595,8 @@ def poll(db: Session, tid: int) -> dict:
             logger.warning("helpdesk.mail.poll_failed tenant=%s acc=%s err=%s", tid, acc.id, e)
             continue
         acc.last_polled_at = datetime.utcnow()
+    from . import mail_rules
+    mail_rules.prune(db, tid)  # intake log keeps 30 days
     db.commit()
     return {"polled": len(accounts), "created": created}
 
