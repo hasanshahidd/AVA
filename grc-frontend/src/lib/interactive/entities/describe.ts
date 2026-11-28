@@ -18,6 +18,15 @@ export function valueLabel(facet: Facet | undefined, value: string): string {
   const opt = (v: string) => facet.options?.find((o) => o.value === v)?.label ?? v;
   if (facet.type === 'bool') return dec.bool(value) ? (facet.trueLabel ?? facet.label) : (facet.falseLabel ?? `Not ${facet.label.toLowerCase()}`);
   if (facet.type === 'range') return facet.options?.find((o) => o.value === value)?.label ?? rangeText(value, facet.unit);
+  if (facet.type === 'date') {   // 'YYYY-MM-DD' or 'from..to' -> "29 Aug – 27 Nov 2026"
+    const d = (s: string) => { const [y, m, dd] = s.slice(0, 10).split('-').map(Number); return new Date(y, (m || 1) - 1, dd || 1); };
+    const [a, b] = value.includes('..') ? value.split('..') : [value, value];
+    const fmt = (s: string, year: boolean) => d(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}) });
+    if (!a && !b) return 'any date';
+    if (!a) return `until ${fmt(b, true)}`;
+    if (!b) return `since ${fmt(a, true)}`;
+    return a.slice(0, 10) === b.slice(0, 10) ? fmt(a, true) : `${fmt(a, a.slice(0, 4) !== b.slice(0, 4))} – ${fmt(b, true)}`;
+  }
   if (facet.type === 'enum') {
     const inc = dec.include(value).map(opt), exc = dec.exclude(value).map(opt);
     return [inc.join(' or '), exc.length ? `not ${exc.join(', ')}` : ''].filter(Boolean).join(' · ');

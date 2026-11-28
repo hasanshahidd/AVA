@@ -20,14 +20,14 @@ import { useDrillTarget } from './Drill';
 import { useOverlays } from './overlays';
 import { useTileTools } from './tileTools';
 
-export function TileMenu({ entity: entityKey, filters, title, actions, className = '' }: {
+export function TileMenu({ entity: entityKey, filters, title, actions, scope, className = '' }: {
   /** Omit for a tile with no record list behind it: it still gets image, print, PDF, customize. */
-  entity?: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; className?: string;
+  entity?: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; scope?: 'page' | 'none'; className?: string;
 }) {
   const entity = entityKey ? getEntity(entityKey) : undefined;
   const drill = useDrill();
   const overlays = useOverlays();
-  const target = useDrillTarget(entityKey ?? 'findings', filters);
+  const target = useDrillTarget(entityKey ?? 'findings', filters, scope);
   const btn = useRef<HTMLButtonElement>(null);
   const [focused, setFocused] = useState<HTMLElement | null>(null);
   const has = !!entity?.implemented;

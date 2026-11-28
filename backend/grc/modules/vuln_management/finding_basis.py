@@ -16,7 +16,7 @@ Run the pure self-check:  python backend/grc/modules/vuln_management/finding_bas
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -28,13 +28,17 @@ AGE_BUCKETS: Tuple[Tuple[str, Optional[int], Optional[int]], ...] = (
 # from the C-level view) — change both together.
 ASSESSMENTS = {"vulnerability_scan": "Vulnerability scan", "web_application_scan": "Web application scan",
                "penetration_test": "Penetration test"}
-GROUP_BYS = ("severity", "age", "assessment", "source", "status", "asset")
+GROUP_BYS = ("severity", "age", "assessment", "source", "status", "asset", "department", "cve", "family", "priority")
+# Contextual-priority tiers of composite_priority (0-10): the cut-offs of /dashboard/threat-intel priority_buckets.
+PRIORITY_TIERS = ("critical", "high", "medium", "low", "unscored")
 SEARCH_FIELDS = ("title", "cve_id", "vuln_id", "affected_host", "asset")
 
 _V_KEYS = ("id", "severity", "status", "source", "discovered_at", "kev_flag", "public_exploit_count",
            "exploitdb_count", "epss_score", "cve_id", "affected_host", "nvd_last_synced_at", "public_exploit_synced_at",
            "title", "affected_url", "affected_component",  # these three: the register's dedup key
-           "vuln_id")
+           "vuln_id",
+           "created_at", "resolved_at", "due_date", "is_exception",  # first-detected / resolved windows, overdue, exceptions
+           "plugin_family", "composite_priority")  # finding type / contextual-priority tier (Vulnerabilities overview)
 
 
 def sev_of(s: Optional[str]) -> str:
@@ -48,6 +52,14 @@ def age_days(discovered_at: Optional[datetime], now: datetime) -> int:
 
 def age_bucket(days: int) -> Tuple[str, Optional[int], Optional[int]]:
     return next(b for b in AGE_BUCKETS if b[2] is None or days <= b[2])
+
+
+def priority_tier(p: Optional[float]) -> str:
+    return "unscored" if p is None else "critical" if p >= 9 else "high" if p >= 7 else "medium" if p >= 4 else "low"
+
+
+def family_of(v: Dict[str, Any]) -> str:
+    return (v.get("plugin_family") or "uncategorized").strip().lower()
 
 
 def assessment_of(source: Optional[str]) -> str:
@@ -67,6 +79,8 @@ class Basis:
     members: Dict[int, List[int]] = field(default_factory=dict)   # row id -> every vuln id it stands for
     raw_rows: List[Dict[str, Any]] = field(default_factory=list)  # un-folded rows (exec "pentest" section)
     raw_links: List[Tuple[int, int]] = field(default_factory=list)
+    depts: Dict[int, Set[int]] = field(default_factory=dict)      # row id -> departments it is routed to
+    dept_names: Dict[int, str] = field(default_factory=dict)
 
 
 def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
@@ -89,15 +103,46 @@ def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
     assets = {i: (n, bool(f1) or bool(f2)) for i, n, f1, f2 in
               db.query(A.id, A.name, A.internet_facing, A.is_internet_facing)
               .filter(A.id.in_(ids), *inventory_assets_only(A), *not_uncredentialed(A)).all()} if ids else {}
+    from grc.models import GRCDepartment as D, GRCVulnerabilityDepartmentAssignment as DA
+    routed = db.query(DA.vulnerability_id, DA.department_id, D.name).join(D, D.id == DA.department_id) \
+        .join(V, V.id == DA.vulnerability_id).filter(V.tenant_id.in_(tenant_ids)).all()
+    dept_names = {d: n for _, d, n in routed}
+    by_vuln: Dict[int, Set[int]] = {}
+    for vid, d, _ in routed:
+        by_vuln.setdefault(vid, set()).add(d)
     if not distinct:
-        return Basis(vulns, links, assets, {v["id"]: [v["id"]] for v in vulns}, vulns, links)
+        return Basis(vulns, links, assets, {v["id"]: [v["id"]] for v in vulns}, vulns, links, by_vuln, dept_names)
     real = [v for v in vulns if v["status"] not in NOT_A_FINDING_STATUSES + RETIRED_STATUSES]
     groups, _ = fold_distinct_vulns(db, [SimpleNamespace(**v) for v in real])
     id_groups = [g["ids"] for g in groups.values()]
     reps, rep_links = distinct_rows(real, id_groups, links, RESOLVED_STATUSES)
     rep_ids = {r["id"] for r in reps}
     members = {next(i for i in g if i in rep_ids): list(g) for g in id_groups if any(i in rep_ids for i in g)}
-    return Basis(reps, rep_links, assets, members, vulns, links)
+    depts = {rep: set().union(*(by_vuln.get(i, set()) for i in ids)) for rep, ids in members.items()}
+    return Basis(reps, rep_links, assets, members, vulns, links, {k: v for k, v in depts.items() if v}, dept_names)
+
+
+def raw_basis(basis: Basis) -> Basis:
+    """The un-folded rows of a basis (one per stored row) - what the trend's "resolved" series counts."""
+    depts: Dict[int, Set[int]] = {}
+    for rep, ds in basis.depts.items():
+        for i in basis.members.get(rep, [rep]):
+            depts[i] = ds  # shortcut: a member inherits its group's departments; split per row if that ever matters
+    return Basis(basis.raw_rows or basis.rows, basis.raw_links or basis.links, basis.assets,
+                 depts=depts, dept_names=basis.dept_names)
+
+
+def first_detected(basis: Basis) -> Dict[int, datetime]:
+    """row id -> the finding's FIRST detection: min(discovered_at or created_at) over every row it stands
+    for. The same rule as the dashboard trend's "New" series."""
+    raw = {r["id"]: r for r in (basis.raw_rows or basis.rows)}
+    out: Dict[int, datetime] = {}
+    for v in basis.rows:
+        seen = [d for d in ((raw[i].get("discovered_at") or raw[i].get("created_at"))
+                            for i in basis.members.get(v["id"], [v["id"]]) if i in raw) if d]
+        if seen:
+            out[v["id"]] = min(seen)
+    return out
 
 
 def split_csv(value: Optional[str]) -> Tuple[Set[str], Set[str]]:
@@ -131,6 +176,15 @@ def match_findings(
     asset: Optional[str] = None,         # csv of asset ids; 'none' = no managed asset link
     member_ids: Optional[Set[int]] = None,   # keep rows standing for at least one of these vuln ids
     search: Optional[str] = None, search_in: Optional[str] = None,  # csv of SEARCH_FIELDS (default: all)
+    first_from: Optional[datetime] = None, first_to: Optional[datetime] = None,        # first detection, inclusive
+    resolved_from: Optional[datetime] = None, resolved_to: Optional[datetime] = None,  # resolved_at, real findings only
+    department: Optional[str] = None,    # csv of department ids; 'none' = routed to no department
+    cve: Optional[str] = None,           # csv of exact CVE ids; 'none' = no CVE
+    overdue: Optional[bool] = None,      # past due_date and still open
+    exception: Optional[bool] = None,    # is_exception flag
+    ai_pentest: Optional[bool] = None,   # source is an ai-pentest lane (the exec "pentest" section's rule)
+    family: Optional[str] = None,        # ';'-separated plugin families (names contain commas); 'uncategorized' = none
+    priority: Optional[str] = None,      # csv of PRIORITY_TIERS
 ) -> List[Dict[str, Any]]:
     """Rows of `basis` passing every given filter. Pure: the same predicates the tiles are counted with."""
     closed = set(resolved)
@@ -138,6 +192,10 @@ def match_findings(
     for vid, aid in basis.links:
         linked.setdefault(vid, set()).add(aid)
     sev_f, src_f, asm_f, ast_f = split_csv(severity), split_csv(source), split_csv(assessment), split_csv(asset)
+    dep_f, cve_f, pri_f = split_csv(department), split_csv(cve), split_csv(priority)
+    fam_f = {p.strip().lower() for p in (family or "").split(";") if p.strip()}
+    first = first_detected(basis) if (first_from or first_to) else {}
+    not_real = {"false_positive", "auto_closed_decommissioned"}   # dedup_count NOT_A_FINDING + RETIRED statuses
     needle = (search or "").strip().lower()
     fields = [f for f in split_csv(search_in)[0] if f in SEARCH_FIELDS] or list(SEARCH_FIELDS)
 
@@ -172,6 +230,30 @@ def match_findings(
         mine = {str(a) for a in on} or {"none"}
         if (inc and not (mine & inc)) or (mine & exc):
             return False
+        if first_from or first_to:
+            f0 = first.get(v["id"])
+            if f0 is None or (first_from and f0 < first_from) or (first_to and f0 > first_to):
+                return False
+        if resolved_from or resolved_to:
+            r0 = v.get("resolved_at")
+            if r0 is None or st in not_real or (resolved_from and r0 < resolved_from) or (resolved_to and r0 > resolved_to):
+                return False
+        if department:
+            mine_d = {str(d) for d in basis.depts.get(v["id"], ())} or {"none"}
+            if (dep_f[0] and not (mine_d & dep_f[0])) or (mine_d & dep_f[1]):
+                return False
+        if cve and not _passes((v["cve_id"] or "none").lower(), cve_f):
+            return False
+        if overdue is not None and (bool(v.get("due_date")) and v["due_date"] < now and st not in closed) != overdue:
+            return False
+        if exception is not None and bool(v.get("is_exception")) != exception:
+            return False
+        if ai_pentest is not None and ("ai-pentest" in (v["source"] or "").lower()) != ai_pentest:
+            return False
+        if fam_f and family_of(v) not in fam_f:
+            return False
+        if priority and not _passes(priority_tier(v.get("composite_priority")), pri_f):
+            return False
         if member_ids is not None and not (set(basis.members.get(v["id"], [v["id"]])) & member_ids):
             return False
         if needle:
@@ -205,11 +287,15 @@ def faceted_summary(basis: Basis, now: datetime, resolved: Iterable[str], **filt
     def run(drop: Tuple[str, ...] = ()):
         rows = match_findings(basis, now, resolved, **{k: (None if k in drop else v) for k, v in filters.items()})
         keep = {r["id"] for r in rows}
-        out = summarize(rows, [l for l in basis.links if l[0] in keep], basis.assets, None, now, resolved)["findings"]
+        full = summarize(rows, [l for l in basis.links if l[0] in keep], basis.assets, None, now, resolved)
+        out = full["findings"]
         out["by_age"] = {label: sum(out["age_by_severity"][s][label] for s in SEVS) for label, _, _ in AGE_BUCKETS}
+        out["top_assets"] = full["top_assets"]   # rides along for the cross-filtered "Most exposed assets"
         return rows, out
 
     rows, out = run()
+    if filters.get("asset") is not None:   # own dimension lifted, like every other breakdown
+        out["top_assets"] = run(("asset",))[1]["top_assets"]
     lifted: Dict[Tuple[str, ...], Dict[str, Any]] = {}
     for part, own in _OWN_KEYS.items():
         drop = tuple(k for k in own if filters.get(k) is not None)
@@ -250,6 +336,20 @@ def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetim
         elif by == "status":
             s = v["status"] or "open"
             add(s, s.replace("_", " "))
+        elif by == "department":
+            mine = basis.depts.get(v["id"])
+            for d in mine or ():
+                add(str(d), basis.dept_names.get(d, f"Department #{d}"))
+            if not mine:
+                add("none", "No department")
+        elif by == "cve":
+            c = v["cve_id"]
+            add((c or "none").lower(), c or "No CVE")
+        elif by == "family":
+            add(family_of(v), (v.get("plugin_family") or "Uncategorized").strip())
+        elif by == "priority":
+            t = priority_tier(v.get("composite_priority"))
+            add(t, t.capitalize())
         else:  # asset
             on = linked.get(v["id"])
             for a in on or ():
@@ -258,14 +358,44 @@ def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetim
                 add("none", "No linked asset")
     if by == "severity":
         return [out[s] for s in SEVS if s in out]
+    if by == "priority":
+        return [out[t] for t in PRIORITY_TIERS if t in out]
     if by == "age":
         order = [f"{'' if lo is None else lo}..{'' if hi is None else hi}" for _, lo, hi in AGE_BUCKETS]
         return [out[k] for k in order if k in out]
     return sorted(out.values(), key=lambda g: (-g["count"], g["label"]))
 
 
+def flow(basis: Basis, now: datetime, resolved: Iterable[str], days: int = 90, **filters) -> Dict[str, Any]:
+    """Opened vs resolved per day over the last `days`, under the facet filters - the same rules as
+    /dashboard/trends: "added" = DISTINCT findings by first detection (any status), "resolved" = stored
+    rows by resolved_at (real findings only). Its own date windows are lifted from `filters`."""
+    f = {k: v for k, v in filters.items() if k not in ("state", "first_from", "first_to", "resolved_from", "resolved_to")}
+    # whole calendar days, so a bar / the total equals a day-granular drill (first=YYYY-MM-DD..YYYY-MM-DD)
+    start = (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = now.replace(hour=23, minute=59, second=59, microsecond=999999)
+    first = first_detected(basis)
+    added = match_findings(basis, now, resolved, state="all", first_from=start, first_to=end, **f)
+    done = match_findings(raw_basis(basis), now, resolved, state="all", resolved_from=start, resolved_to=end, **f)
+    per: Dict[str, List[int]] = {}
+    d = start.date()
+    while d <= end.date():
+        per[d.isoformat()] = [0, 0]
+        d += timedelta(days=1)
+    for v in added:
+        per[first[v["id"]].date().isoformat()][0] += 1
+    for v in done:
+        per[v["resolved_at"].date().isoformat()][1] += 1
+    took = [(v["resolved_at"] - v["discovered_at"]).total_seconds() / 86400.0 for v in done if v.get("discovered_at")]
+    return {
+        "start_at": start.isoformat(), "end_at": end.isoformat(),
+        "days": [{"date": k, "added": a, "resolved": r} for k, (a, r) in per.items()],
+        "added": len(added), "resolved": len(done),
+        "mttr_days": round(sum(took) / len(took), 1) if took else None,
+    }
+
+
 if __name__ == "__main__":  # pure self-check — no DB
-    from datetime import timedelta
     now_ = datetime(2026, 11, 27, 12, 0)
     R = lambda i, sev, days, **kw: {  # noqa: E731
         "id": i, "severity": sev, "status": kw.get("status", "open"), "source": kw.get("src"),
@@ -285,4 +415,12 @@ if __name__ == "__main__":  # pure self-check — no DB
     assert m(search="web", search_in="title") == []
     assert [g["count"] for g in group_counts(b.rows, b, "age", now_)] == [1, 1, 1, 1]
     assert group_counts(b.rows, b, "severity", now_)[0] == {"key": "critical", "label": "Critical", "count": 2}
+    assert m(first_from=now_ - timedelta(days=10), first_to=now_) == [1, 2] and m(cve="cve-1") == [1] and m(cve="none") == [2, 4]
+    b.depts = {1: {7}}
+    assert m(department="7") == [1] and m(department="none") == [2, 4] and m(ai_pentest=True) == [2, 4]
+    fl = flow(b, now_, ["closed"], 30)
+    b.rows[0]["plugin_family"], b.rows[0]["composite_priority"] = "Web Servers", 9.5
+    assert m(family="web servers") == [1] and m(family="uncategorized") == [2, 4] and m(priority="critical") == [1] and m(priority="unscored") == [2, 4]
+    assert [(g["key"], g["count"]) for g in group_counts(b.rows, b, "priority", now_)] == [("critical", 1), ("unscored", 3)]
+    assert fl["added"] == 2 and fl["resolved"] == 0 and sum(x["added"] for x in fl["days"]) == 2
     print("finding_basis self-check OK")

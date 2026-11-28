@@ -33,6 +33,9 @@ export const InDrawer = createContext(false);
 export type DrillProps = {
   entity: EntityKey;
   filters?: Filters;
+  /** What Ctrl+click / "Filter page by this" adds to the page filter, when it differs from `filters`
+   *  (a trend bar drills to "first detected that week, any state" but cross-filters by the week only). */
+  pageDatum?: Filters;
   /** Drawer title. Default: the entity's wording of the target filters. */
   title?: string;
   /** The number this element shows — used in the tooltip/aria-label and the peek. 0 still drills (to an honest empty state). */
@@ -80,7 +83,7 @@ export function useDrillMenu() {
   };
 }
 
-export function Drill({ entity: entityKey, filters, title, count, label, variant = 'row', as = 'button', scope = 'page', actions, more, peek = true, disabled, className = '', style, children, ...rest }: DrillProps) {
+export function Drill({ entity: entityKey, filters, pageDatum, title, count, label, variant = 'row', as = 'button', scope = 'page', actions, more, peek = true, disabled, className = '', style, children, ...rest }: DrillProps) {
   const entity = getEntity(entityKey);
   const drill = useDrill();
   const pf = usePageFilters();
@@ -91,6 +94,7 @@ export function Drill({ entity: entityKey, filters, title, count, label, variant
   const el = useRef<HTMLElement | null>(null);
 
   const datum = useMemo(() => clean(filters), [filters]);
+  const xf = useMemo(() => (pageDatum ? clean(pageDatum) : datum), [pageDatum, datum]);
   const pageScoped = scope === 'page' && !inDrawer;
   const target = useMemo<DrillTarget>(() => ({ entity: entityKey, filters: pageScoped ? merge(pf.filters, datum) : datum, ...(title ? { title } : {}) }),
     [entityKey, pageScoped, pf.filters, datum, title]);
@@ -100,9 +104,9 @@ export function Drill({ entity: entityKey, filters, title, count, label, variant
   if (!entity?.implemented || disabled) return createElement(as === 'button' ? 'span' : as, { className, style, ...rest }, children);
 
   const multi = multiKeysOf(entity);
-  const sel = pageScoped ? pf.selection(datum, multi) : null;
+  const sel = pageScoped ? pf.selection(xf, multi) : null;
   const what = label ?? title ?? titleFor(entity, target.filters);
-  const openMenu = (x: number, y: number) => { stopPeek(); overlays.showMenu(x, y, buildMenu(entity, pageScoped ? datum : {}, target, { label: what, count, actions }), what); };
+  const openMenu = (x: number, y: number) => { stopPeek(); overlays.showMenu(x, y, buildMenu(entity, pageScoped ? xf : {}, target, { label: what, count, actions }), what); };
   const go = () => { stopPeek(); if (inDrawer) drill.push(target); else drill.open(target); };
 
   const props = {
@@ -122,7 +126,7 @@ export function Drill({ entity: entityKey, filters, title, count, label, variant
     onClick: (e: React.MouseEvent) => {
       if ((e.target as HTMLElement).closest('[data-idr-more]')) return;
       e.preventDefault(); e.stopPropagation();
-      if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageScoped && Object.keys(datum).length) { stopPeek(); pf.toggle(datum, multi); } else go();
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageScoped && Object.keys(xf).length) { stopPeek(); pf.toggle(xf, multi); } else go();
     },
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault(); e.stopPropagation();
@@ -133,7 +137,7 @@ export function Drill({ entity: entityKey, filters, title, count, label, variant
     },
     onKeyDown: (e: React.KeyboardEvent) => {
       if (e.target !== e.currentTarget) return;
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageScoped) pf.toggle(datum, multi); else go(); }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageScoped) pf.toggle(xf, multi); else go(); }
     },
     onMouseEnter: peek ? (e: React.MouseEvent) => {
       const { clientX, clientY } = e;

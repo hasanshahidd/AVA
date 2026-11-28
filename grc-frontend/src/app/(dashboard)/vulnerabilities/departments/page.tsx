@@ -6,6 +6,8 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { vulnManagementApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
+import { Drill } from '@/components/interactive';
+import { findingsSummary } from '@/lib/interactive/api';
 import {
   Users,
   Plus,
@@ -87,6 +89,13 @@ export default function DepartmentsManagementPage() {
       const response = await vulnManagementApi.departments.getAll();
       return response.data as Department[];
     },
+  });
+
+  // Open findings routed to each department, on the finding basis (distinct findings): the number on a card
+  // is the drawer total of its drill.
+  const { data: openByDept } = useQuery({
+    queryKey: ['idash', 'departments-open'], staleTime: 60_000,
+    queryFn: async () => Object.fromEntries(((await findingsSummary({}, 'department')).groups ?? []).map((g) => [g.key, g.count])) as Record<string, number>,
   });
 
   const { data: departmentMembers } = useQuery({
@@ -339,7 +348,10 @@ export default function DepartmentsManagementPage() {
                 </div>
                 <div className="flex items-center gap-1.5 cw-text-muted">
                   <Bug size={14} />
-                  <span>{dept.vulnerability_count || 0} vulnerabilities</span>
+                  {openByDept
+                    ? <Drill as="span" variant="text" scope="none" entity="findings" filters={{ department: String(dept.id) }} count={openByDept[String(dept.id)] ?? 0}
+                        label={`Open findings routed to ${dept.name}`} title={`Open findings routed to ${dept.name}`}>{openByDept[String(dept.id)] ?? 0} open findings</Drill>
+                    : <span>{dept.vulnerability_count || 0} vulnerabilities</span>}
                 </div>
               </div>
 

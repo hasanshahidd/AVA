@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { usePermissions } from '@/hooks/usePermissions';
+import { Drill } from '@/components/interactive';
+import { findingsSummary } from '@/lib/interactive/api';
 
 interface SLAConfig {
   id: number;
@@ -61,6 +63,11 @@ export default function SLAConfigPage() {
       return response.data as SLAConfig[];
     },
   });
+
+  // The consequence of each SLA row, on the finding basis: what is open now and what is already past its
+  // due date, per severity. Each number is the drawer total of its drill (same endpoint, same filters).
+  const openNow = useQuery({ queryKey: ['idash', 'sla-open'], queryFn: () => findingsSummary({}), staleTime: 60_000 });
+  const pastDue = useQuery({ queryKey: ['idash', 'sla-overdue'], queryFn: () => findingsSummary({ overdue: '1' }), staleTime: 60_000 });
 
   const updateMutation = useMutation({
     mutationFn: ({ severity, data }: { severity: string; data: Record<string, unknown> }) =>
@@ -151,6 +158,12 @@ export default function SLAConfigPage() {
               <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider cw-text-muted">
                 Escalation Days
               </th>
+              <th className="px-3 py-2 text-right text-xs font-semibold uppercase tracking-wider cw-text-muted">
+                Open now
+              </th>
+              <th className="px-3 py-2 text-right text-xs font-semibold uppercase tracking-wider cw-text-muted">
+                Past due
+              </th>
               <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider cw-text-muted">
                 Actions
               </th>
@@ -226,6 +239,17 @@ export default function SLAConfigPage() {
                       <span className="cw-text-muted">-</span>
                     )}
                   </td>
+                  {[{ q: openNow, f: { severity }, what: `Open ${severity} findings`, warn: false }, { q: pastDue, f: { severity, overdue: '1' }, what: `Open ${severity} findings past their due date`, warn: true }].map(({ q, f, what, warn }) => {
+                    const n = q.data?.findings.by_severity?.[severity];
+                    return (
+                      <td key={what} className="px-3 py-2 text-right tabular-nums">
+                        {n == null ? <span className="cw-text-muted">{q.isError ? '—' : '…'}</span> : (
+                          <Drill as="span" variant="text" scope="none" entity="findings" filters={f} count={n} label={what} title={what}
+                            className={`font-semibold ${warn && n > 0 ? 'text-red-600' : 'cw-text-default'}`}>{n.toLocaleString()}</Drill>
+                        )}
+                      </td>
+                    );
+                  })}
                   <td className="px-3 py-2">
                     {config ? (
                       isEditing ? (
