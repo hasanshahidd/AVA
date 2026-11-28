@@ -251,3 +251,16 @@ def test_in_scopes_to_a_module_like_type():
 def test_query_in_words(text, words):
     from grc.modules.global_search.qparse import to_words
     assert to_words(tree(text)) == words
+
+
+def test_plain_text_finds_an_asset_by_the_hardware_values_its_page_links_from(ctx, monkeypatch):
+    """An asset page offers "Search everywhere" / "Assets matching this text" on CPU, GPU, BIOS and OS build:
+    plain text must find the asset those values came from (a quoted phrase with parentheses included)."""
+    lap = {**ASSETS[3], "cpu": ["11th Gen Intel(R) Core(TM) i5-1145G7 @ 2.60GHz"], "gpu": ["Intel(R) Iris(R) Xe Graphics"],
+           "bios": ["T76 Ver. 01.25.00"], "build": ["26200"]}
+    monkeypatch.setitem(data.LOADERS, "assets", lambda c: [dict(r) for r in ASSETS[:3]] + [dict(lap)])
+    assert ids(ctx, '"11th Gen Intel(R) Core(TM) i5-1145G7 @ 2.60GHz"') == [4]
+    assert ids(ctx, '"Intel(R) Iris(R) Xe Graphics"') == [4]
+    assert ids(ctx, "T76 Ver. 01.25.00") == [4]
+    assert ids(ctx, "26200") == [4]
+    assert ids(ctx, "web-01") == [1]                                 # names still match as before

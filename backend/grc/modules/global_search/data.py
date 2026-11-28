@@ -535,7 +535,8 @@ ACCESSORS: Dict[Tuple[str, str], Callable[[Ctx, Row], Any]] = {
 }
 # Fields searched by free text, besides title and subtitle.
 TEXT_FIELDS: Dict[str, Tuple[str, ...]] = {
-    "assets": ("name", "ip", "mac", "serial", "owner", "dept", "team", "os", "vendor", "model"),
+    # cpu / gpu / bios / build: every value an asset page offers "Search everywhere" on must find that asset by plain text
+    "assets": ("name", "ip", "mac", "serial", "owner", "dept", "team", "os", "vendor", "model", "cpu", "gpu", "bios", "build"),
     "findings": ("cve", "vuln", "host", "component"), "advisories": ("cve", "ref", "product"),
     "hosts": ("name", "ip", "mac", "vendor"), "packages": ("publisher",), "services": ("service",),
     "agents": ("name", "ip"), "pentest_runs": ("by",), "pentest_findings": ("cve",), "tickets": ("ref",), "cves": (),
