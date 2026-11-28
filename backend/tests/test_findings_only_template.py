@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
     GRCDepartment, GRCVulnerabilityDepartmentAssignment, ITAsset, Vulnerability, VulnerabilityAssetLink,
+    VulnerabilityMitigation,
 )
 
 TENANT = 1
@@ -18,7 +19,8 @@ TENANT = 1
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://")
-    for m in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment):
+    for m in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment,
+              VulnerabilityMitigation):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(ITAsset(id=1, tenant_id=TENANT, name="web-1", host_name="web-1", asset_type="server", status="active"))

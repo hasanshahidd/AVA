@@ -18,6 +18,8 @@ import { ScanLine, ShieldCheck, Server, Globe, KeyRound, Target, Plus, Trash2, A
 import apiClient, { vulnManagementApi } from '@/lib/api';
 import { AssetCveSidebar, type SidebarAsset } from '@/components/scan/AssetCveSidebar';
 import ScanLauncher from './ScanLauncher';
+import { Drill } from '@/components/interactive';
+import { scanRunCounts } from '@/lib/interactive/api';
 import { shortenVulnTitle, type Vulnerability } from './lib';
 
 const AC = '#005B96', ACS = '#014A81', ACSOFT = '#EFF5FA', BORDER = '#E8ECEE', INK = '#0F1F2B', MUTED = '#8A95A1', FAINT = '#AEB8C2', SEC = '#3A4653';
@@ -81,6 +83,12 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
     refetchInterval: 4000,
   });
   const jobs = jobsData?.jobs ?? [];
+  // Distinct findings each run saw first / saw last: the same rule as the findings filters first_scan / last_scan,
+  // so each number equals the list it opens. (findings_count is only the count the run stamped when it ended.)
+  const { data: runCounts } = useQuery({ queryKey: ['idash', 'scan-run-counts', jobs[0]?.job_id ?? 0, jobs.filter((j) => TERMINAL.has(String(j.status))).length], queryFn: () => scanRunCounts(100), staleTime: 30_000 });
+  // Scans / Running / Done / Failed are filters on the sessions table (the list those numbers count).
+  const [stFilter, setStFilter] = useState<'all' | 'running' | 'done' | 'failed'>('all');
+  const shownJobs = jobs.filter((j) => { const k = statusKey(j.status); return stFilter === 'all' || (stFilter === 'running' ? k === 'running' || k === 'queued' : k === stFilter); });
   const jobStats = useMemo(() => {
     let running = 0, done = 0, failed = 0, findings = 0;
     for (const j of jobs) { const k = statusKey(j.status); if (k === 'running' || k === 'queued') running++; else if (k === 'done') done++; else if (k === 'failed') failed++; findings += j.findings_count ?? 0; }
@@ -232,17 +240,17 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {/* summary header */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5,1fr)', gap: 10 }}>
-              <Stat label="Scans" value={jobStats.total} />
-              <Stat label="Running" value={jobStats.running} tone={jobStats.running ? AC : undefined} />
-              <Stat label="Done" value={jobStats.done} tone={jobStats.done ? '#1F7A54' : undefined} />
-              <Stat label="Failed" value={jobStats.failed} tone={jobStats.failed ? '#B23A3A' : undefined} />
-              <Stat label="Findings" value={jobStats.findings} />
+              <Stat label="Scans" value={jobStats.total} on={stFilter === 'all'} onClick={() => setStFilter('all')} hint="every scan session" />
+              <Stat label="Running" value={jobStats.running} tone={jobStats.running ? AC : undefined} on={stFilter === 'running'} onClick={() => setStFilter(stFilter === 'running' ? 'all' : 'running')} hint="queued or running sessions" />
+              <Stat label="Done" value={jobStats.done} tone={jobStats.done ? '#1F7A54' : undefined} on={stFilter === 'done'} onClick={() => setStFilter(stFilter === 'done' ? 'all' : 'done')} hint="finished sessions" />
+              <Stat label="Failed" value={jobStats.failed} tone={jobStats.failed ? '#B23A3A' : undefined} on={stFilter === 'failed'} onClick={() => setStFilter(stFilter === 'failed' ? 'all' : 'failed')} hint="failed sessions" />
+              <Stat label="Reported by runs" value={jobStats.findings} hint="sum of what each run reported when it ended; a finding seen by three runs counts three times. Each row's New / Last seen numbers open the findings" />
             </div>
             {/* sessions table */}
             <div style={{ background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 14, overflow: 'hidden' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', borderBottom: `1px solid ${BORDER}` }}>
                 <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: INK }}>Scan sessions</h3>
-                <span style={{ fontSize: 11.5, color: MUTED }}>newest first · live</span>
+                <span style={{ fontSize: 11.5, color: MUTED }}><b data-scan-rows={shownJobs.length}>{shownJobs.length}</b> {stFilter === 'all' ? 'sessions' : `${stFilter} sessions`}{stFilter !== 'all' && <> · <button type="button" onClick={() => setStFilter('all')} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>show all</button></>} · newest first · live</span>
               </div>
               {jobs.length === 0 ? (
                 <div style={{ padding: 30, textAlign: 'center', color: FAINT }}>
@@ -253,14 +261,14 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                     <thead>
                       <tr style={{ background: '#FAFBFC' }}>
-                        {['Target / asset', 'Lane', 'Status', 'Progress', 'Findings', 'Started', 'Finished / duration'].map((h, i) => (
-                          <th key={h} style={{ textAlign: i >= 3 && i <= 4 ? 'right' : 'left', padding: '8px 12px', fontSize: 10, fontWeight: 600, color: MUTED, textTransform: 'uppercase', letterSpacing: '.04em', borderBottom: `1px solid ${BORDER}`, whiteSpace: 'nowrap' }}>{h}</th>
+                        {['Target / asset', 'Lane', 'Status', 'Progress', 'Reported', 'New', 'Last seen', 'Started', 'Finished / duration'].map((h, i) => (
+                          <th key={h} title={h === 'Reported' ? 'Findings the run reported when it ended' : h === 'New' ? 'Distinct findings this run was the first to detect' : h === 'Last seen' ? 'Distinct findings this run was the latest to see (a later run on the same asset takes them over)' : undefined} style={{ textAlign: i >= 3 && i <= 6 ? 'right' : 'left', padding: '8px 12px', fontSize: 10, fontWeight: 600, color: MUTED, textTransform: 'uppercase', letterSpacing: '.04em', borderBottom: `1px solid ${BORDER}`, whiteSpace: 'nowrap' }}>{h}</th>
                         ))}
                         <th aria-label="actions" style={{ borderBottom: `1px solid ${BORDER}`, width: 40 }} />
                       </tr>
                     </thead>
                     <tbody>
-                      {jobs.map((j) => { const sk = statusKey(j.status); const sc = STATUSC[sk]; const active = sk === 'running' || sk === 'queued'; return (
+                      {shownJobs.map((j) => { const sk = statusKey(j.status); const rc = runCounts?.[String(j.job_id)]; const sc = STATUSC[sk]; const active = sk === 'running' || sk === 'queued'; return (
                         <tr key={j.job_id} onClick={() => { setSelected(j.asset_id); setJob(null); }} style={{ borderBottom: `1px solid #F0F3F5`, cursor: 'pointer' }}
                           onMouseEnter={(e) => (e.currentTarget.style.background = '#F7FAFC')} onMouseLeave={(e) => (e.currentTarget.style.background = '')}>
                           <td style={{ padding: '9px 12px', maxWidth: 240 }}>
@@ -277,7 +285,14 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                               </div>
                             ) : <span style={{ fontSize: 11, color: FAINT }}>{sk === 'done' ? '100%' : '—'}</span>}
                           </td>
-                          <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: INK }}>{j.findings_count ?? 0}</td>
+                          <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: MUTED }} title="Reported by the run when it ended (a stamped count, not a list)">{j.findings_count ?? 0}</td>
+                          {(['first', 'last'] as const).map((m) => (
+                            <td key={m} style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: INK }} onClick={(e) => e.stopPropagation()}>
+                              {rc ? <Drill as="span" variant="text" scope="none" entity="findings" filters={{ [m === 'first' ? 'first_scan' : 'last_scan']: String(j.job_id), state: 'all' }} count={rc[m]}
+                                label={`Findings ${m === 'first' ? 'first' : 'last'} seen by the scan of ${j.asset_name} on ${fmtWhen(j.started_at || j.created_at)}`}
+                                title={`Findings ${m === 'first' ? 'first' : 'last'} seen by scan run #${j.job_id} · ${j.asset_name}`}>{rc[m]}</Drill> : <span style={{ color: FAINT }}>…</span>}
+                            </td>
+                          ))}
                           <td style={{ padding: '9px 12px', color: MUTED, whiteSpace: 'nowrap' }}>{fmtWhen(j.started_at || j.created_at)}</td>
                           <td style={{ padding: '9px 12px', color: MUTED, whiteSpace: 'nowrap' }}>{active ? <span style={{ color: FAINT }}>running…</span> : (j.finished_at ? fmtDur(j.started_at || j.created_at, j.finished_at) : '—')}</td>
                           <td style={{ padding: '9px 8px', textAlign: 'center' }}>
@@ -424,9 +439,12 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone?: string }) {
+function Stat({ label, value, tone, on, onClick, hint }: { label: string; value: number; tone?: string; on?: boolean; onClick?: () => void; hint?: string }) {
   return (
-    <div style={{ background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 12, padding: '11px 14px' }}>
+    <div role={onClick ? 'button' : undefined} tabIndex={onClick ? 0 : undefined} aria-pressed={onClick ? !!on : undefined} data-scan-stat={label} onClick={onClick}
+      onKeyDown={(e) => { if (onClick && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onClick(); } }}
+      title={onClick ? `${value} ${hint}: click to list them below` : hint ? `${value}: ${hint}` : undefined}
+      style={{ background: '#fff', border: `1px solid ${on && onClick ? AC : BORDER}`, borderRadius: 12, padding: '11px 14px', cursor: onClick ? 'pointer' : 'default' }}>
       <div style={{ fontSize: 10, color: MUTED, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
       <div style={{ fontSize: 22, fontWeight: 700, color: tone || INK, marginTop: 2 }}>{value}</div>
     </div>

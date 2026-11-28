@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
     CtemScope, GRCDepartment, GRCVulnerabilityDepartmentAssignment, ITAsset, Vulnerability, VulnerabilityAssetLink,
+    VulnerabilityMitigation,
 )
 from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
 from grc.modules.vuln_management.finding_basis import match_findings
@@ -27,7 +28,8 @@ NOW = datetime(2026, 11, 29, 12, 0)
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://")
-    for m in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment, CtemScope):
+    for m in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment, CtemScope,
+              VulnerabilityMitigation):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([
@@ -50,6 +52,7 @@ def db():
 def _facets(scope=None, ids=None):
     f = FindingFacets.__new__(FindingFacets)   # the constructor's defaults are FastAPI Query objects
     f.distinct, f.department_id, f.state, f.match, f.scope, f.ids = False, None, "open", {}, scope, ids
+    f.first_scan = f.last_scan = f.reach = f.report = None
     return f
 
 

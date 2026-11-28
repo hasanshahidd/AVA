@@ -1,0 +1,21 @@
+'use client';
+/**
+ * A findings number that proves itself before it becomes a control: it asks the findings summary for the
+ * total behind `filters` and drills only when that total equals the number on screen. Use it for numbers that
+ * were counted by another query than the finding basis (a stamped report count, an attack-path coverage
+ * counter); when the two disagree the number stays plain and its tooltip says by how much.
+ */
+import type { ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { findingsSummary } from '@/lib/interactive/api';
+import type { Filters } from '@/lib/interactive/filters';
+import { Drill } from './Drill';
+
+export function FindingsNum({ n, filters, label, children }: { n: number; filters: Filters; label: string; children?: ReactNode }) {
+  const q = useQuery({ queryKey: ['idash', 'findings-num', filters], queryFn: () => findingsSummary(filters), staleTime: 60_000, retry: 1 });
+  const total = q.data?.total;
+  if (total !== n) {
+    return <span data-findings-num-plain title={total == null ? undefined : `The findings list behind this number holds ${total}, not ${n}: it was counted on another basis, so it does not open a list.`}>{children ?? n}</span>;
+  }
+  return <Drill as="span" variant="text" scope="none" entity="findings" filters={filters} count={n} label={label} title={label}>{children ?? n}</Drill>;
+}

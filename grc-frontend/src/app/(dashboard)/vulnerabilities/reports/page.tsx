@@ -6,6 +6,17 @@ import { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { vulnManagementApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
+import { FindingsNum } from '@/components/interactive/FindingsNum';
+import { rememberName } from '@/lib/interactive/names';
+import type { Filters } from '@/lib/interactive/filters';
+
+/** A report's stamped count -> the findings imported from it (stored records, every state). Drills when the
+ *  list still holds that many; a count that has drifted since upload stays plain with the reason. */
+function ReportNum({ report, n, severity }: { report: { id: number; name: string }; n: number; severity?: string }) {
+  rememberName('report', report.id, report.name);
+  const f: Filters = { report: String(report.id), raw: '1', state: 'all', ...(severity ? { severity } : {}) };
+  return <FindingsNum n={n} filters={f} label={`${severity ? severity[0].toUpperCase() + severity.slice(1) + ' findings' : 'Findings'} imported from ${report.name}`} />;
+}
 import {
   FileText,
   Loader2,
@@ -191,26 +202,26 @@ export default function VulnerabilityReportsPage() {
                     </div>
                   </td>
                   <td className="px-4 py-3 text-sm font-medium cw-text-default">
-                    {report.total_vulnerabilities}
+                    <ReportNum report={report} n={report.total_vulnerabilities} />
                   </td>
                   <td className="px-4 py-3">
                     <span className="inline-flex items-center rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-600">
-                      {report.critical_count}
+                      <ReportNum report={report} n={report.critical_count} severity="critical" />
                     </span>
                   </td>
                   <td className="px-4 py-3">
                     <span className="inline-flex items-center rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-medium text-orange-600">
-                      {report.high_count}
+                      <ReportNum report={report} n={report.high_count} severity="high" />
                     </span>
                   </td>
                   <td className="px-4 py-3">
                     <span className="inline-flex items-center rounded-full bg-yellow-50 px-2.5 py-0.5 text-xs font-medium text-yellow-600">
-                      {report.medium_count}
+                      <ReportNum report={report} n={report.medium_count} severity="medium" />
                     </span>
                   </td>
                   <td className="px-4 py-3">
                     <span className="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-600">
-                      {report.low_count}
+                      <ReportNum report={report} n={report.low_count} severity="low" />
                     </span>
                   </td>
                   <td className="px-4 py-3">

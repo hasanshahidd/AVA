@@ -148,6 +148,8 @@ def test_group_keys_select_exactly_their_group():
                 f = _range(int(lo) if lo else None, int(hi) if hi else None)
             elif by == "status":
                 f = {"state": f"={g['key']}"}
+            elif by == "mitigated":                              # a bool facet: group key '1' / '0'
+                f = {by: g["key"] == "1"}
             else:
                 f = {by: g["key"]}
             assert g["count"] == _count(b, **f), (by, g)

@@ -162,7 +162,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
     vulns, filteredVulns, dashboard, domains = [], loading = false, scoped = false,
     registerType, setRegisterType, renderNcaRegister,
     searchTerm, setSearchTerm, canCreate, canDelete, onDelete, onView, onOpenFull, onTemplate, onBulkUpload, onImport, onAdd,
-    bulkUploadState = 'idle', bulkUploadMsg, onBulkCreateTickets,
+    bulkUploadState = 'idle', bulkUploadMsg, onBulkCreateTickets, onBulkAssign,
     assetItems = [],
     assetFilter = 'all', setAssetFilter,
   } = props;
@@ -553,6 +553,12 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                 <SavedViews scope="findings.register" current={{ f: fUrl.filters, r: rUrl.filters }} onApply={applyView} />
                 <span aria-hidden style={{ width: 1, height: 20, background: BORDER, flex: 'none' }} />
                 <Link href="/vulnerabilities/departments" title="Manage department routing" style={{ ...btn, height: 34, color: SEC, textDecoration: 'none' }}><Building2 size={14} />Departments</Link>
+                {onBulkAssign && rows.length > 0 && (
+                  <button data-route-department style={{ ...btn, height: 34, color: SEC }} onClick={() => onBulkAssign(rows.map((v) => v.id))}
+                    title={`Route the ${rows.length} record(s) shown in this view to a department (filter or search first to narrow them)`}>
+                    <Building2 size={14} />Route shown ({rows.length})
+                  </button>
+                )}
                 <Link href="/vulnerabilities/sla" title="SLA policies & compliance" style={{ ...btn, height: 34, color: SEC, textDecoration: 'none' }}><Clock size={14} />SLA</Link>
                 {onBulkCreateTickets && rows.length > 0 && (
                   <button
