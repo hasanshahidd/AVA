@@ -24,6 +24,7 @@ touches another tenant's rows). Mutations return {"ok": true}; reads never 4xx.
 from __future__ import annotations
 
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -37,6 +38,7 @@ from .audit import hd_audit
 from .common import iso, require_edit, require_settings_manage, require_view, tenant_id
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # The chip palette the UI renders (Frappe tag colours); anything else falls back to Gray.
 TAG_COLORS = ("Gray", "Blue", "Green", "Red", "Orange", "Yellow", "Purple", "Pink", "Cyan")
@@ -154,11 +156,17 @@ def serialize_ticket_tags(db: Session, ticket_id: int) -> list[dict]:
 
 
 def tag_map(db: Session, tid: int) -> dict:
-    """{ticket_id: [label, ...]} for every tagged ticket of the tenant — one query for the list."""
+    """{ticket_id: [label, ...]} for every tagged ticket of the tenant — one query for the list.
+    Never raises (savepoint): the list must render even if the tag tables are missing."""
     out: dict = {}
-    rows = (db.query(HDTicketTag.ticket_id, HDTag.name)
-            .join(HDTag, HDTag.id == HDTicketTag.tag_id)
-            .filter(HDTag.tenant_id == tid).order_by(HDTag.name).all())
+    try:
+        with db.begin_nested():
+            rows = (db.query(HDTicketTag.ticket_id, HDTag.name)
+                    .join(HDTag, HDTag.id == HDTicketTag.tag_id)
+                    .filter(HDTag.tenant_id == tid).order_by(HDTag.name).all())
+    except Exception:  # noqa: BLE001
+        logger.warning("helpdesk tags: list tag lookup failed", exc_info=True)
+        return out
     for ticket_id, label in rows:
         out.setdefault(ticket_id, []).append(label)
     return out

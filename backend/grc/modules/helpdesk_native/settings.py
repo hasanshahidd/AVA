@@ -118,7 +118,8 @@ def _validate(db: Session, tid: int, s: HDSettings) -> None:
     if not 1 <= s.sla_warn1_pct < s.sla_warn2_pct <= 99:
         raise HTTPException(status_code=400, detail="SLA warnings: 1st must be below 2nd, both between 1 and 99 %")
     try:  # night-a: a rating of this many stars (of 5) or fewer opens a follow-up; 0 = off
-        s.csat_followup_threshold = int(s.csat_followup_threshold if s.csat_followup_threshold is not None else 2)
+        raw = getattr(s, "csat_followup_threshold", None)
+        s.csat_followup_threshold = int(raw if raw is not None else 2)
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Low-CSAT threshold must be a whole number")
     if not 0 <= s.csat_followup_threshold <= 4:
