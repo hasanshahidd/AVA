@@ -568,7 +568,13 @@ class Bmc(Mock):
     provider = "bmc_remedy"
     base = "https://helix.acme.example.com"
     credentials = {"username": "svc", "password": SECRET}
+    config = {"customer_first_name": "Sec", "customer_last_name": "Ops"}
     _Q = re.compile(r"^'(.+?)' = \"(.+)\"$")
+    # HPD:IncidentInterface_Create (BMC docs, "Example of using the platform REST API to create an incident"):
+    # the summary is "Description" (100 chars), the notes "Detailed_Decription" (sic); there is no "Summary" field.
+    CREATE_FIELDS = {"z1D_Action", "Description", "Detailed_Decription", "Impact", "Urgency", "Status",
+                     "Reported Source", "Service_Type", "First_Name", "Last_Name", "Company", "Assigned Group"}
+    REQUIRED = {"First_Name", "Last_Name", "Description", "Impact", "Urgency", "Status", "Reported Source", "Service_Type"}
 
     def authed(self, m, p, kw):
         if p == "/api/jwt/login":
@@ -581,7 +587,9 @@ class Bmc(Mock):
             return Resp(200, None, text="jwt-token")
         if p == "/api/arsys/v1/entry/HPD:IncidentInterface_Create" and m == "POST":
             v = body["values"]
-            if not (v.get("Summary") and v.get("Impact") and v.get("Urgency")):
+            if set(v) - self.CREATE_FIELDS:
+                return Resp(400, [{"messageText": "Field not on form"}])
+            if any(not v.get(f) for f in self.REQUIRED) or len(v["Description"]) > 100 or                     q.get("fields") != "values(Incident Number)":
                 return Resp(400, [{"messageText": "Required field missing"}])
             n = self.new_id()
             self.recs[f"INC{n}"] = {"entry": f"E{n}", "Status": "New", "Urgency": v["Urgency"], "Assigned Group": None,
