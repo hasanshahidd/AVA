@@ -41,6 +41,7 @@ import CisBenchmark from './_cis/CisBenchmark';
 import './_suite/asset-suite.css';
 import { InventoryStats } from './_suite/InventoryStats';
 import { updateUrl } from '@/lib/interactive/useUrlFilters';
+import { OneWindow } from '@/components/interactive/OneWindow';
 
 type StatusFilter = 'all' | 'active' | 'inactive' | 'decommissioned';
 type CriticalityFilter = 'all' | 'critical' | 'high' | 'medium' | 'low';
@@ -406,11 +407,11 @@ export default function AssetsPage() {
       </div>
 
       {activeView === 'overview' ? (
-        <InventoryOverview />
+        <OneWindow><InventoryOverview /></OneWindow>
       ) : activeView === 'cis' ? (
-        <CisBenchmark view={cisView} />
+        <OneWindow><CisBenchmark view={cisView} /></OneWindow>
       ) : activeView === 'history' ? (
-        <AssetHistoryFeed />
+        <OneWindow><AssetHistoryFeed /></OneWindow>
       ) : (
       <InventoryRedesign
         hideHead

@@ -21,8 +21,8 @@ import { useTabParam } from '@/lib/useTabParam';
 import { Drill, FilterChips, SavedViews, SmartSearch, updateUrl, useUrlSmartSearch, type Filters } from '@/components/interactive';
 import { writeNs } from '@/lib/interactive/filters';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
-import { HOST_VIEWS, applyHostFilters, credInv, isExternalHost } from '@/lib/interactive/entities/hosts';
-import { obsKind } from '@/lib/interactive/entities/discoveryObservations';
+import { HOST_VIEWS, applyHostFilters, credInv, isExternalHost, subnetOf } from '@/lib/interactive/entities/hosts';
+import { obsKind, setObsTierRule } from '@/lib/interactive/entities/discoveryObservations';
 import ConnectWizardPage, { PLATFORMS, PLATFORM_GROUPS, type Platform } from '../admin/integrations/connect/page';
 import AgentsAdminPage from '../admin/agents/page';
 import '../assets/_suite/asset-suite.css';
@@ -230,6 +230,11 @@ function Overview({ go }: { go: (t?: string) => void }) {
   const allDevices: any[] = radarDevQ.data?.devices ?? [];
   const easmSeen = allDevices.filter(isExternalHost).length;
   const netSeen = allDevices.length - easmSeen;
+  // Subnet heat: internal devices per /24 (the hosts entity's own `subnet` rule), so the cells add up to netSeen.
+  const subnetCount = new Map<string, number>();
+  allDevices.filter((d) => !isExternalHost(d)).forEach((d) => { const k = subnetOf(d); subnetCount.set(k, (subnetCount.get(k) ?? 0) + 1); });
+  const subnetCells = Array.from(subnetCount.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { numeric: true }));
+  const subnetMax = Math.max(1, ...subnetCells.map(([, n]) => n));
   const observed = allDevices.length;
   const linkedTotal = allDevices.filter((d: any) => d.in_inventory).length;
   const linkage = observed ? Math.round((linkedTotal / observed) * 100) : 0;
@@ -398,6 +403,27 @@ function Overview({ go }: { go: (t?: string) => void }) {
           <div className="chart-legend"><span><i></i>Network discovery</span><span><i></i>EASM runs</span></div>
         </article>
       </section>
+
+      {/* subnet heat grid: every internal /24 the sweeps have seen, shaded by how many devices sit in it */}
+      {subnetCells.length > 0 && (
+        <section style={{ marginBottom: 18 }}>
+          <article className="panel" data-tile>
+            <div className="panel-head"><div><h3>Subnet heat</h3><span>Internal devices per /24 — darker = more devices. A cell opens the devices in that subnet.</span></div><span style={{ fontSize: 12, color: 'var(--muted)' }}>{subnetCells.length} subnet{subnetCells.length === 1 ? '' : 's'} · {netSeen} devices</span></div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 6, padding: '12px 18px 16px', maxHeight: 210, overflowY: 'auto' }}>
+              {subnetCells.map(([sn, n]) => {
+                const heat = n / subnetMax;
+                return (
+                  <div key={sn} title={`${sn === 'none' ? 'No IPv4 address' : sn}: ${n} device${n === 1 ? '' : 's'}`}
+                    style={{ borderRadius: 8, padding: '7px 9px', background: `rgba(1,74,129,${(0.08 + heat * 0.82).toFixed(2)})`, color: heat > 0.45 ? '#fff' : '#0F172A', display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
+                    <code style={{ fontSize: 10.5, background: 'none', color: 'inherit', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sn === 'none' ? 'No IPv4' : sn.replace('.0/24', '.x')}</code>
+                    <b style={{ fontSize: 13 }}><H f={{ side: 'internal', subnet: sn }} n={n} label={`Internal devices in ${sn === 'none' ? 'no IPv4 subnet' : sn}`} /></b>
+                  </div>
+                );
+              })}
+            </div>
+          </article>
+        </section>
+      )}
 
       {/* recent scans — kept, the audit trail */}
       <div className="panel" style={{ marginTop: 16, padding: '18px 20px' }}>
@@ -930,6 +956,7 @@ function rdTier(o: any): RdTier {
   if (o.host_name || o.device_name || o.vendor || (o.open_ports || []).length) return 'partial';  // found, type unknown
   return 'dark';                                                        // IP/MAC only
 }
+setObsTierRule(rdTier); // the drawer's `tier` filter is this same rule
 // Device Name = the REAL hostname only. Vendor is a separate field — never
 // synthesize "Intel Corporate device" into the name column.
 function rdName(o: any): { txt: string; real: boolean } {
@@ -1114,7 +1141,7 @@ function RunDevices({ runId }: { runId: number }) {
           {types.map((t) => <option key={t} value={t}>{t}</option>)}
         </select>
         <span style={{ font: `500 11.5px ${FONT}`, color: C.muted, marginLeft: 'auto' }}>
-          <b style={{ color: C.green }}>{counts.identified}</b> identified · <b style={{ color: '#a06a12' }}>{counts.partial}</b> found · type unknown · <b style={{ color: C.faint }}>{counts.dark}</b> unidentified
+          <b style={{ color: C.green }}><O f={{ run: String(runId), tier: 'identified' }} n={counts.identified} label={`Run #${runId}: identified devices`} /></b> identified · <b style={{ color: '#a06a12' }}><O f={{ run: String(runId), tier: 'partial' }} n={counts.partial} label={`Run #${runId}: found, type unknown`} /></b> found · type unknown · <b style={{ color: C.faint }}><O f={{ run: String(runId), tier: 'dark' }} n={counts.dark} label={`Run #${runId}: unidentified devices`} /></b> unidentified
         </span>
       </div>
 
@@ -2267,8 +2294,10 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
                   padding: '7px 9px', fontSize: 12.5, fontWeight: 600,
                   background: on ? 'var(--mint-soft)' : 'transparent', color: on ? 'var(--mint2)' : 'var(--muted)' }}>
                 <span>{v.label}</span>
-                {v.n != null && <span className="count" style={{ fontSize: 10, fontWeight: 700, borderRadius: 999,
-                  padding: '1px 7px', background: 'var(--amber-soft)', color: 'var(--amber)' }}>{v.n}</span>}
+                {v.n != null && <span className="count" onClick={(e) => { if (v.key !== 'logins') e.stopPropagation(); }} style={{ fontSize: 10, fontWeight: 700, borderRadius: 999,
+                  padding: '1px 7px', background: 'var(--amber-soft)', color: 'var(--amber)' }}>
+                  {/* the row switches the list; the NUMBER opens the devices behind it (saved logins are not devices: no drill) */}
+                  {v.key === 'logins' ? v.n : <H f={{ view: v.key }} n={v.n} label={`${v.label}: discovered devices`} />}</span>}
               </button>
             );
           })}
