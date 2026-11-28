@@ -15,12 +15,13 @@ import pentestFindings from './pentestFindings';
 import pentestRuns from './pentestRuns';
 import reports from './reports';
 import riskAssets from './riskAssets';
+import scannerFindings from './scannerFindings';
 import services from './services';
 import users from './users';
 
 export const ENTITIES: Record<EntityKey, EntityDef> = {
   findings, assets, hosts, riskAssets, pentestRuns, pentestFindings, advisories, agents, connectors, reports,
-  packages, services, cisRules, users,
+  packages, services, cisRules, users, scannerFindings,
 };
 
 export const getEntity = (key: string): EntityDef | undefined => (ENTITIES as Record<string, EntityDef>)[key];
