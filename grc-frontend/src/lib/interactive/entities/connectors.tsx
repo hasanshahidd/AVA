@@ -13,6 +13,7 @@
 import { loadConnectors, type ConnectorEntRow } from '../cData';
 import { localEntity } from '../localEntity';
 import { cap, Muted, Two, ago, time, words } from './_cShared';
+import { Drill } from '@/components/interactive/Drill';
 import type { Facet } from './types';
 
 export const CONN_HEALTH = [
@@ -52,6 +53,15 @@ export default localEntity<ConnectorEntRow>({
     f.kind && `Kind: ${words(f.kind)}`, f.status && `Status: ${words(f.status)}`, f.sync && (CONN_FACETS[5].options?.find((o) => o.value === f.sync)?.label ?? `Last sync: ${f.sync} days ago`)].filter(Boolean).join(' · '),
   columns: [
     { key: 'name', label: 'Connection', sort: 'name', text: (r) => r.name, render: (r, { q }) => <Two a={r.name} b={`${cap(r.provider_label)} · ${cap(r.category)}${r.imported ? ` · last sync: ${r.imported}` : ''}`} q={q} /> },
+    {
+      key: 'imported', label: 'Imported', width: 150, text: (r) => (r.imported_findings == null ? '' : `${r.imported_findings} findings, ${r.imported_asset_ids.length} assets`),
+      render: (r) => (r.imported_findings == null ? <span className="text-[#94A3B8]">—</span> : (
+        <span className="flex flex-wrap gap-x-2 text-[11px]">
+          <Drill as="span" entity="scannerFindings" scope="none" filters={{ connection: String(r.id) }} count={r.imported_findings} label={`Scanner findings imported by ${r.name}`} title={`Scanner findings imported by ${r.name}`} variant="text" className="cursor-pointer text-[#005B96] hover:underline">{r.imported_findings} findings</Drill>
+          <Drill as="span" entity="assets" scope="none" filters={{ id: r.imported_asset_ids.length ? r.imported_asset_ids.join(',') : '0' }} count={r.imported_asset_ids.length} label={`Assets that carry findings imported by ${r.name}`} title={`Assets with findings imported by ${r.name}`} variant="text" className="cursor-pointer text-[#005B96] hover:underline">{r.imported_asset_ids.length} assets</Drill>
+        </span>
+      )),
+    },
     { key: 'health', label: 'Health', width: 96, sort: 'health', text: (r) => healthLabel(r.health), render: (r) => <span className="font-semibold" style={{ color: CONN_HEALTH.find((x) => x.value === r.health)?.color }}>{healthLabel(r.health)}</span> },
     { key: 'status', label: 'Status', width: 90, text: (r) => r.status, render: (r) => <Muted>{cap(r.status)}</Muted> },
     { key: 'last', label: 'Last sync result', width: 104, text: (r) => r.last_sync_status ?? '', render: (r) => <Muted>{r.last_sync_status ? cap(r.last_sync_status) : '—'}</Muted> },

@@ -94,7 +94,7 @@ export const loadPentest = cached(async (): Promise<{ runs: PentestRunRow[]; fin
 export type AdvisoryRow = {
   id: number; external_id: string | null; title: string; summary: string | null; severity: string; status: string;
   source: string; region: string; origin: 'upload' | 'sync'; year: string; cve_count: number; cve_ids: string[]; products: string[];
-  asset_affected_count: number; affected_asset_ids: number[]; published_at: string | null; created_at: string | null; age_days: number | null;
+  asset_affected_count: number; affected_asset_ids: number[]; checked: boolean; published_at: string | null; created_at: string | null; age_days: number | null;
 };
 /** Same wording as the advisories page: an uploaded advisory is labelled by its issuer code. */
 export function advisorySource(a: { origin?: string | null; external_id?: string | null; source_name?: string | null }): string {
@@ -116,7 +116,7 @@ export function toAdvisoryRows(list: any[], affected: any[]): AdvisoryRow[] {
     id: a.id, external_id: a.external_id ?? null, title: a.title, summary: a.summary ?? null, severity: (a.severity || 'none').toLowerCase(), status: a.status,
     source: advisorySource(a), region: a.region || 'Other', origin: a.origin === 'sync' ? 'sync' : 'upload', year: advisoryYear(a),
     cve_count: a.cve_count ?? 0, cve_ids: a.cve_ids ?? [], products: a.products ?? [],
-    asset_affected_count: a.asset_affected_count ?? 0, affected_asset_ids: Array.from(byAdv.get(a.id) ?? []),
+    asset_affected_count: a.asset_affected_count ?? 0, affected_asset_ids: Array.from(byAdv.get(a.id) ?? []), checked: (a.asset_total_count ?? 0) > 0,
     published_at: a.published_at ?? null, created_at: a.created_at ?? null, age_days: days(a.published_at || a.created_at),
   }));
 }
@@ -162,6 +162,8 @@ export type ConnectorEntRow = {
   last_sync_at: string | null; last_sync_status: string | null; failures: number; sync_days: number | null; console_url: string | null;
   /** what the last sync imported, in words (from last_sync_stats); empty when nothing is recorded */
   imported: string;
+  /** scanner connections: the findings and inventory assets it imported (GET /integrations/analytics/connection-stats) */
+  imported_findings: number | null; imported_asset_ids: number[];
 };
 const health = (active: boolean, status: string, lastAt: string | null, lastStatus: string | null, failures: number): ConnectorEntRow['health'] => {
   if (!active) return 'inactive';
@@ -180,19 +182,19 @@ export function toConnectorRows(conn: any[], scanners: any[], cloud: any[], prov
     ...(conn ?? []).map((c): ConnectorEntRow => ({
       key: `connector:${c.id}`, kind: 'connector', id: c.id, provider: c.provider, provider_label: label(c.provider), category: c.category || 'other',
       name: c.connection_name, status: c.status || 'unknown', is_active: c.is_active !== false, last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null,
-      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null, imported: syncStatsText(c.last_sync_stats),
+      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null, imported: syncStatsText(c.last_sync_stats), imported_findings: null, imported_asset_ids: [],
       health: health(c.is_active !== false, c.status, c.last_sync_at, c.last_sync_status, c.consecutive_failures ?? 0),
     })),
     ...(scanners ?? []).map((c): ConnectorEntRow => ({
       key: `scanner:${c.id}`, kind: 'scanner', id: c.id, provider: c.integration_type, provider_label: label(c.integration_type), category: 'scanner',
       name: c.connection_name, status: c.status || 'unknown', is_active: c.is_active !== false, last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null,
-      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null, imported: syncStatsText(c.last_sync_stats),
+      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null, imported: syncStatsText(c.last_sync_stats), imported_findings: null, imported_asset_ids: [],
       health: health(c.is_active !== false, c.status, c.last_sync_at, c.last_sync_status, c.consecutive_failures ?? 0),
     })),
     ...(cloud ?? []).map((c): ConnectorEntRow => ({
       key: `cloud:${c.id}`, kind: 'cloud', id: c.id, provider: c.provider, provider_label: label(c.provider), category: 'cloud',
       name: c.display_name || c.name || `${c.provider} connector`, status: c.status || c.health_status || 'unknown', is_active: c.is_active !== false && c.enabled !== false,
-      last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null, failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: null, imported: syncStatsText(c.last_sync_stats),
+      last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null, failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: null, imported: syncStatsText(c.last_sync_stats), imported_findings: null, imported_asset_ids: [],
       health: health(c.is_active !== false && c.enabled !== false, c.status || c.health_status, c.last_sync_at, c.last_sync_status, c.consecutive_failures ?? 0),
     })),
   ];
@@ -205,7 +207,11 @@ export const loadConnectors = cached(async (): Promise<ConnectorEntRow[]> => {
     arr(apiClient.get('/cloud-connectors'), (d) => (Array.isArray(d) ? d : d?.items)),
     arr(apiClient.get('/connectors/providers'), (d) => d?.providers),
   ]);
-  return toConnectorRows(conn, scanners, cloud, prov);
+  const stats = await arr(apiClient.get('/integrations/analytics/connection-stats'), (d) => (Array.isArray(d) ? d : []));
+  return toConnectorRows(conn, scanners, cloud, prov).map((r) => {
+    const st = r.kind === 'scanner' ? stats.find((x: any) => x.connection_id === r.id) : null;
+    return st ? { ...r, imported_findings: st.total_vulns ?? 0, imported_asset_ids: (st.asset_ids ?? []) as number[] } : r;
+  });
 });
 
 // ── reports ──────────────────────────────────────────────────────────────────────────────
