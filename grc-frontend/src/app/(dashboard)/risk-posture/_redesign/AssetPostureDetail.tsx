@@ -25,6 +25,7 @@ import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, X, RefreshCw, Sparkles, ExternalLink, SlidersHorizontal } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
+import { Drill } from '@/components/interactive';
 import { useToast } from '@/components/ui/ToastProvider';
 
 // ── shared design tokens (copied from RiskPostureWorkspace so the landing stays untouched) ──
@@ -418,7 +419,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
             <div style={{ fontSize: 12, color: MUTED }}>{d.health?.reason || 'Not probed yet — run an external discovery to grade exposure.'}</div>
           ) : comps.map(([k, c]) => {
             const pct = Math.round((c.score ?? 0) * 100);
-            const link = k === 'exploitability' ? <Link href="/vulnerabilities" style={lnkStyle}>Findings →</Link>
+            const link = k === 'exploitability' ? <Drill entity="assetFindings" scope="none" filters={{ asset: String(d.asset?.id) }} title={`Open findings on ${d.asset?.name ?? 'this asset'}`} label="Open findings behind exploitability" variant="text" style={lnkStyle}>Findings →</Drill>
               : k === 'business' ? <button style={lnkBtn} onClick={() => toast.toast({ title: 'Criticality', message: 'Criticality is set on the asset record.', type: 'info' })}>Record →</button>
                 : undefined;
             return <Hbar key={k} label={c.label || titleCase(k)} sub={`${Math.round((c.weight / effW) * 100)}% of live weight`} pct={pct} pts={d.contributions?.[k] ?? 0} col={sevCol(pct)} ev={c.detail || (c.known ? '' : 'not observed')} link={link} />;
@@ -488,7 +489,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   };
   const dimLink = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk', muted: boolean): ReactNode => {
     switch (k) {
-      case 'vuln': return <Link href={`/assets/${asset.id}?tab=vulnerabilities`} style={lnkStyle}>Findings →</Link>;
+      case 'vuln': return <Drill entity="assetFindings" scope="none" filters={{ asset: String(asset.id) }} title={`Open findings on ${asset.name}`} label="Open findings behind the vulnerability points" variant="text" style={lnkStyle}>Findings →</Drill>;
       case 'cis': return <Link href={`/compliance-plugins/asset/${asset.id}`} style={lnkStyle}>CIS →</Link>;
       case 'cia': return <button style={lnkBtn} onClick={() => setOpen(true)}>{muted ? 'Set ratings →' : 'Edit →'}</button>;
       case 'ctrl': return <Link href={`/assets/${asset.id}`} style={lnkStyle}>Link →</Link>;
