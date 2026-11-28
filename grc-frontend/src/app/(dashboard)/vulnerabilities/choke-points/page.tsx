@@ -16,13 +16,24 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { vulnManagementApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
-import { Drill } from '@/components/interactive';
+import { Drill, getEntity } from '@/components/interactive';
 import { FindingsNum } from '@/components/interactive/FindingsNum';
 import { findingsSummary } from '@/lib/interactive/api';
 import type { Filters } from '@/lib/interactive/filters';
 
-// Attack-path state of every stored finding (all states), counted on the finding basis itself so each
+// Attack-path state of every distinct finding (all states), counted on the finding basis itself so each
 // number IS the total of the list it opens. (The engine's own coverage counters also count advisory rows.)
+
+/** The assets on a choke point's chains. A chain can sit on an ad-hoc scan target, which is not in the asset
+ *  inventory: the number opens the inventory list only when that list holds every one of them. */
+function ChainAssets({ ids, label, children, className }: { ids: number[]; label: string; children: React.ReactNode; className?: string }) {
+  const f: Filters = { id: ids.join(',') || '0' };
+  const q = useQuery({ queryKey: ['idash', 'choke-assets', f.id], queryFn: async () => (await getEntity('assets')!.fetch(f, { skip: 0, limit: 1 })).total, staleTime: 60_000 });
+  if (q.data !== ids.length) {
+    return <span className={className} data-findings-num-plain title={q.data == null ? undefined : `${ids.length - q.data} of ${ids.length} ${ids.length === 1 ? 'is an ad-hoc scan target' : 'are ad-hoc scan targets'}, not in the asset inventory: no inventory record to open.`}>{children}</span>;
+  }
+  return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
+}
 const REACH: { key: string; label: string; hint: string }[] = [
   { key: 'reachable', label: 'Ranked choke points', hint: 'at least one viable chain' },
   { key: 'not_calculated', label: 'No chain stored', hint: 'attack path not calculated yet (generation)' },
@@ -30,7 +41,7 @@ const REACH: { key: string; label: string; hint: string }[] = [
   { key: 'undeterminable', label: 'Cannot derive', hint: 'no CWE or CVSS vector to reason from: a data gap' },
 ];
 function ReachCount({ bucket, label }: { bucket?: string; label: string }) {
-  const f: Filters = { raw: '1', state: 'all', ...(bucket ? { reach: bucket } : {}) };
+  const f: Filters = { state: 'all', ...(bucket ? { reach: bucket } : {}) };
   const q = useQuery({ queryKey: ['idash', 'choke-reach', bucket ?? 'all'], queryFn: () => findingsSummary(f), staleTime: 60_000 });
   if (!q.data) return <span className="text-slate-300">…</span>;
   return <Drill as="span" variant="text" scope="none" entity="findings" filters={f} count={q.data.total} label={label} title={label}>{q.data.total}</Drill>;
@@ -114,7 +125,7 @@ export default function ChokePointsPage() {
       {cov && (
         <section data-tile aria-label="Findings by attack-path state" className="rounded-md border border-slate-200 bg-slate-50/60 p-2.5">
           <div className="flex items-stretch gap-5 flex-wrap">
-            <div><div className="text-[10px] uppercase tracking-wide text-slate-500">Findings · stored records, all states</div><div className="text-lg font-semibold text-slate-900 tabular-nums"><ReachCount label="All findings (stored records, every state)" /></div></div>
+            <div><div className="text-[10px] uppercase tracking-wide text-slate-500">Findings · distinct, all states</div><div className="text-lg font-semibold text-slate-900 tabular-nums"><ReachCount label="All findings (distinct, every state)" /></div></div>
             {REACH.map((r) => (
               <div key={r.key} title={r.hint}><div className="text-[10px] uppercase tracking-wide text-slate-500">{r.label}</div><div className="text-lg font-semibold text-slate-900 tabular-nums"><ReachCount bucket={r.key} label={`Findings · ${r.label.toLowerCase()} (${r.hint})`} /></div><div className="text-[10px] text-slate-400">{r.hint}</div></div>
             ))}
@@ -169,8 +180,7 @@ export default function ChokePointsPage() {
               </button>
               <span className="shrink-0 pr-4 text-xs text-slate-500 flex items-center gap-3 tabular-nums">
                 <span><FindingsNum n={1} filters={{ ids: String(e.vulnerability_id), raw: '1', state: 'all' }} label={`The finding behind choke point #${e.rank}: ${e.title || e.vuln_id || e.vulnerability_id}`} /> finding</span>
-                <span><Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: Array.from(new Set(e.chains.map((c) => c.asset_id))).join(',') || '0' }} count={new Set(e.chains.map((c) => c.asset_id)).size}
-                  label={`Assets behind choke point #${e.rank}`} title={`Assets behind choke point #${e.rank} · ${e.title || e.vuln_id || ''}`}>{new Set(e.chains.map((c) => c.asset_id)).size}</Drill> asset{new Set(e.chains.map((c) => c.asset_id)).size === 1 ? '' : 's'}</span>
+                <span><ChainAssets ids={Array.from(new Set(e.chains.map((c) => c.asset_id)))} label={`Assets behind choke point #${e.rank} · ${e.title || e.vuln_id || ''}`}>{new Set(e.chains.map((c) => c.asset_id)).size}</ChainAssets> asset{new Set(e.chains.map((c) => c.asset_id)).size === 1 ? '' : 's'}</span>
               </span>
               </div>
               {expanded === e.vulnerability_id && (
@@ -181,10 +191,10 @@ export default function ChokePointsPage() {
                   <ul className="space-y-1">
                     {e.chains.map((ch) => (
                       <li key={ch.snapshot_id} className="text-xs text-slate-600 flex items-center gap-2">
-                        <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: String(ch.asset_id) }} count={1} label={`Asset ${ch.asset_id} on this chain`} title={`Asset on the chain · choke point #${e.rank}`}
+                        <ChainAssets ids={[ch.asset_id]} label={`Asset on the chain · choke point #${e.rank}`}
                           className="inline-flex rounded-full bg-white border border-slate-200 px-1.5 py-0 text-[10px] font-mono">
                           asset {ch.asset_id}
-                        </Drill>
+                        </ChainAssets>
                         <span className={`inline-flex rounded-full px-1.5 py-0 text-[10px] font-semibold ${
                           ch.verdict === 'likely' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'
                         }`}>

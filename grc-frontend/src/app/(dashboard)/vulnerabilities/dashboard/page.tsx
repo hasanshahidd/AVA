@@ -43,6 +43,7 @@ import {
 } from 'recharts';
 import { useState, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Drill, useRechartsDrill } from '@/components/interactive';
 import { FindingsNum } from '@/components/interactive/FindingsNum';
 import type { Filters } from '@/lib/interactive/filters';
@@ -354,6 +355,7 @@ const EPSS_BAND_COLOR = {
 
 function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard; heat?: AssetHeatmapResponse }) {
   const rd = useRechartsDrill<any>('findings', markF);
+  const router = useRouter();
   if (!data) {
     return (
       <div className="bg-white border border-gray-200 rounded-xl p-4">
@@ -398,11 +400,11 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
   // Asset matrix — pivot the rows into a recharts-friendly shape.
   // a matrix row = the assets of one criticality (from the heat-map payload); a click opens the open findings
   // of the clicked severity on those assets
-  const assetsOf = (crit: string) => (heat?.assets ?? []).filter((a) => (a.criticality || 'unspecified').toLowerCase() === crit.toLowerCase()).map((a) => a.asset_id).join(',');
-  const matrixClick = (sev: string) => (entry: any, _i: number, e: any) => {
-    const ids = assetsOf(String(entry?.payload?.key ?? ''));
-    if (ids) rd.act({ f: { severity: sev, asset: ids } }, e);
-  };
+  // The overview's "Severity x asset criticality" grid is counted on the finding basis and drills per cell.
+  // This chart also counts findings on uncredentialed sweep hosts, which that basis leaves out, so a segment
+  // cannot promise a list of its own size: a click goes to the overview's grid instead of a list that may differ.
+  void heat;
+  const matrixClick = (_sev: string) => () => router.push('/vulnerabilities');
   const matrixData = (data.asset_criticality_matrix || []).map((row) => ({
     key: row.asset_criticality,
     name: row.asset_criticality.charAt(0).toUpperCase() + row.asset_criticality.slice(1),
@@ -532,7 +534,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
         <div className="bg-white border border-gray-200 rounded-xl p-4">
           <div className="mb-2">
             <p className="text-xs font-semibold text-gray-700 flex items-center justify-between gap-2">Asset Criticality vs Vulnerability Severity <SameOnOverview what="Severity × asset criticality" /></p>
-            <p className="text-[11px] text-gray-500">A critical-severity flaw on a low-criticality asset is meaningfully different from the same flaw on a production database.</p>
+            <p className="text-[11px] text-gray-500">A critical-severity flaw on a low-criticality asset is meaningfully different from the same flaw on a production database. Click a segment for the drillable grid on the overview.</p>
           </div>
           {matrixData.length === 0 ? (
             <div className="h-44 flex items-center justify-center text-xs text-gray-400">
@@ -657,8 +659,10 @@ interface TreemapContentProps {
 }
 
 function HeatmapNode(props: TreemapContentProps & { maxValue: number }) {
-  const { x = 0, y = 0, width = 0, height = 0, payload, maxValue } = props;
-  if (!payload) return null;
+  const { x = 0, y = 0, width = 0, height = 0, maxValue } = props;
+  // recharts passes the data row's fields on the node itself (the root node has none)
+  const payload = (props.payload ?? props) as AssetHeatmapRow;
+  if (payload?.asset_id == null) return null;
   const fill = _heatmapColor(payload.value, maxValue);
   const isKev = (payload.kev_count || 0) > 0;
   const labelFits = width > 60 && height > 30;
@@ -747,7 +751,8 @@ function HeatmapTooltip({ active, payload }: { active?: boolean; payload?: Array
 }
 
 function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
-  const rd = useRechartsDrill<any>('findings', (d) => (d?.asset_id ? { asset: String(d.asset_id) } : null), (d) => `Open findings on ${d?.asset_name ?? 'this asset'}`);
+  // a tile is an asset: it opens that asset (its open-finding count is counted on this card's own basis)
+  const rd = useRechartsDrill<any>('assets', (d) => (d?.asset_id ? { id: String(d.asset_id) } : null), (d) => `Asset · ${d?.asset_name ?? ''}`);
   if (!data) {
     return null;
   }
@@ -776,7 +781,7 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
       <div className="bg-white border border-gray-200 rounded-xl p-4">
         <p className="text-[11px] text-gray-500 mb-2">
           Rectangles sized by asset criticality, coloured by total open priority sum.
-          KEV-affected assets have a red outline. Hover for top vulns on each asset; click a rectangle for its open findings.
+          KEV-affected assets have a red outline. Hover for top vulns on each asset; click a rectangle to open the asset.
         </p>
         {rows.length === 0 ? (
           <div className="h-64 flex items-center justify-center text-xs text-gray-400">
