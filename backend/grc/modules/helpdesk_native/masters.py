@@ -453,7 +453,8 @@ def delete_ticket_type(tyid: int, db: Session = Depends(get_db),
 # ═══════════════════════════════════════════════════════════════════════════
 # HD Ticket Template (+ Template Field child)  (CRUD + validate() guards)
 # ═══════════════════════════════════════════════════════════════════════════
-_TPL_PROCESS = Literal["incident", "problem", "change", "service_request", "question"]
+# the processes the New ticket form can open (it has no "question" form)
+_TPL_PROCESS = Literal["incident", "problem", "change", "service_request"]
 _TPL_LEVEL = Literal["low", "medium", "high"]
 
 

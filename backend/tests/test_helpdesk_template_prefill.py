@@ -134,6 +134,7 @@ def test_update_validates_the_merged_values(db):
     {"template_name": "x" * 141},
     {"default_impact": "critical"},
     {"process": "bogus"},
+    {"process": "question"},  # the New ticket form has no question form
     {"icon": "<script>"},
 ])
 def test_schema_rejects_oversized_or_unknown_values(kw):

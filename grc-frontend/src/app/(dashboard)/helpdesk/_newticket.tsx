@@ -40,6 +40,7 @@ import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "./_ev
 import { LocationSelect } from "./_location";
 import { CustomFieldInputs, cfPayload, type CfValues } from "./_customfields";
 import { useRouter } from "next/navigation";
+import { applyTemplatePrefill } from "./_template_prefill";
 
 type Dept = { id: number; name: string; enabled: boolean };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
@@ -252,15 +253,7 @@ export function NewTicketDialog({
   const templateCount = sections.reduce((n, s) => n + s.items.length, 0);
 
   // §2c atomic full autofill — the ONLY place template values touch form state.
-  const applyTemplate = (t: Tpl) => {
-    if (t.process && t.process !== process) setProcess(t.process);
-    setSubject(t.default_subject || t.template_name || "");
-    setDescription(t.default_description || "");
-    setCategory(t.default_category || "");
-    setSubcategory(t.default_subcategory || "");
-    setImpact(t.default_impact || "");
-    setUrgency(t.default_urgency || "");
-  };
+  const applyTemplate = (t: Tpl) => applyTemplatePrefill(t, { process, setProcess, setDepartmentId, setSubject, setDescription, setCategory, setSubcategory, setImpact, setUrgency, setTeam, setCatId, setSubcatId });
 
   const reset = () => {
     setProcess("incident");
