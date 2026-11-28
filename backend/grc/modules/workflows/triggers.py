@@ -12,7 +12,7 @@ _V = ["vulnerability_id", "title", "severity", "cvss_score", "cve_id", "affected
 _A = ["asset_id", "name", "asset_type", "host_name", "ip_address", "criticality", "status", "internet_facing",
       "owner_id", "lifecycle_state", "origin_source", "last_seen_at"]
 _T = ["ticket_id", "subject", "process", "status_category", "priority_id", "assigned_agent", "raised_by", "impact",
-      "urgency", "agreement_status"]
+      "urgency", "agreement_status", "request_category"]
 _O = ["observation_id", "run_id", "source", "host_name", "ip_address", "fqdn", "mac_address", "resolution",
       "resolved_asset_id"]
 _P = ["pentest_run_id", "mode", "phase", "status", "deep", "total_assets", "assets_done", "created_by"]

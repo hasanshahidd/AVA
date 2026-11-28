@@ -216,7 +216,8 @@ def helpdesk_find_open_ticket(ctx: ActionContext, p: dict) -> dict:
 @action("helpdesk.lookup_ticket", label="Look up ticket", module="Help Desk",
         description="Load a ticket's current state (status, assignee, SLA) for later conditions.",
         params=[P("ticket_id", "Ticket ID", "number", True)],
-        outputs=["subject", "status_category", "assigned_agent", "agreement_status", "process", "is_open"])
+        outputs=["subject", "status_category", "assigned_agent", "agreement_status", "process", "is_open",
+                 "approval_state"])
 def helpdesk_lookup_ticket(ctx: ActionContext, p: dict) -> dict:
     from grc.models import HDTicket
     t = ctx.db.query(HDTicket).filter(HDTicket.id == _int(p.get("ticket_id"), "ticket_id"),
@@ -225,7 +226,7 @@ def helpdesk_lookup_ticket(ctx: ActionContext, p: dict) -> dict:
         raise ActionError(f"Ticket {p.get('ticket_id')} not found")
     return {"subject": t.subject, "status_category": t.status_category, "assigned_agent": t.assigned_agent,
             "agreement_status": t.agreement_status, "process": t.process,
-            "is_open": t.status_category not in ("Resolved", "Closed")}
+            "is_open": t.status_category not in ("Resolved", "Closed"), "approval_state": t.approval_state}
 
 
 @action("helpdesk.set_status", label="Set ticket status", module="Help Desk",
