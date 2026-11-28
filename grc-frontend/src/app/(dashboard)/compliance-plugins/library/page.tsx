@@ -6,6 +6,8 @@ import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { compliancePluginsApi } from '@/lib/api';
 import Link from 'next/link';
+import RuleSearch from './_rule-search';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Library, ChevronRight, ChevronDown, FileText, Loader2, BookOpen, Folder, FolderOpen, ShieldCheck, Cpu, Target, X, Brain, Server, List } from 'lucide-react';
 
 // Rule Library
@@ -64,6 +66,7 @@ export default function RuleLibraryPage() {
   const [search, setSearch] = useState('');
   const [showEol, setShowEol] = useState(false);
   const [drawerRuleId, setDrawerRuleId] = useState<number | null>(null);
+  const ruleSearchActive = useUrlFilters('f').active;   // a rule search replaces the benchmark tree with its results
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['compliance-plugins', 'library-tree'],
@@ -159,11 +162,15 @@ export default function RuleLibraryPage() {
             now shown in admin/overview's per-benchmark coverage table. */}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+      <RuleSearch onOpenRule={setDrawerRuleId} />
+
+      {!ruleSearchActive && (
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm" role="search" aria-label="Filter the benchmark tree by name" data-list="cis-tree" data-list-scope="OS families, products and benchmarks in the tree">
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter by name (e.g. windows, cisco, 22H2)…"
+          aria-label="Filter the benchmark tree by family, product or benchmark name"
+          placeholder="Filter the tree by family, product or benchmark name (e.g. windows, cisco, 22H2)…"
           className="flex-1 rounded-md border border-gray-300 px-3 py-1.5 text-xs"
         />
         <label className="flex items-center gap-1 text-xs text-gray-700">
@@ -173,8 +180,9 @@ export default function RuleLibraryPage() {
         <button onClick={expandAll} className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">Expand all</button>
         <button onClick={collapseAll} className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">Collapse all</button>
       </div>
+      )}
 
-      {isLoading && (
+      {!ruleSearchActive && isLoading && (
         <div className="flex items-center gap-2 p-6 text-sm text-gray-500">
           <Loader2 className="h-4 w-4 animate-spin" /> Loading rule library…
         </div>
@@ -185,7 +193,7 @@ export default function RuleLibraryPage() {
         </div>
       )}
 
-      {!isLoading && filtered.length > 0 && (
+      {!ruleSearchActive && !isLoading && filtered.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
           <ul className="divide-y divide-gray-100">
             {filtered.map(node => (
