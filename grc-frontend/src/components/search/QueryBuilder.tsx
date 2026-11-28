@@ -91,7 +91,13 @@ function NodeEditor({ schema, entity, node, depth, onChange }: { schema: Schema;
     <>
       <span className="inline-flex flex-wrap items-center gap-1.5">
         {node.where.length > 0 && <span className="text-[11.5px] text-[#64748B]">where</span>}
-        {node.where.map((c, i) => <CondEditor key={i} ent={ent} c={c} onChange={(x) => setCond(i, x)} onRemove={() => setCond(i, null)} />)}
+        {node.where.map((c, i) => (c.field === 'id' ? (
+          <span key={i} className="inline-flex h-[32px] items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-[#F6F7FB] pl-2.5 pr-1 text-[12px]" data-cond="id">
+            <span className="text-[#64748B]">this {ent.label}</span><b className="max-w-[220px] truncate font-semibold" title={String(c.value)}>{String(c.value)}</b>
+            <button type="button" onClick={() => setCond(i, null)} aria-label="Remove the record condition" title="Remove condition"
+              className="grid h-[22px] w-[22px] cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:bg-[#FDECEC] hover:text-[#B91C1C]"><X size={13} /></button>
+          </span>
+        ) : <CondEditor key={i} ent={ent} c={c} onChange={(x) => setCond(i, x)} onRemove={() => setCond(i, null)} />))}
         <button type="button" className={ghost} data-add-cond={entity} onClick={() => onChange({ ...node, where: [...node.where, newCond(ent.fields[0])] })}><Plus size={12} />condition</button>
         {depth < MAX_DEPTH && rels.length > 0 && (
           <button type="button" className={ghost} data-add-rel={entity}

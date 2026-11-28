@@ -80,7 +80,7 @@ function Explore() {
   };
   const reg = data && ent ? registerLink(data.query, ent) : null;
   const lensRow = data?.rows.find((r) => String(r.id) === lens);
-  const stale = res.isFetching && !!data;
+  const stale = (res.isFetching || res.isPlaceholderData) && !!data;      // the rows on screen belong to the previous query
   const error = buildError || (res.isError ? searchError(res.error) : '');
 
   return (
@@ -102,7 +102,7 @@ function Explore() {
         <section className={`${card} flex min-w-0 flex-1 flex-col overflow-hidden`} aria-busy={stale}>
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#F1F3F7] px-3 py-2">
             {data ? (
-              <span className={stale ? 'opacity-60' : ''}><b className="text-[15px] font-bold tabular-nums" data-explore-total={data.total} data-explore-entity={data.entity} data-loading={stale ? '' : undefined}>{data.total.toLocaleString()}</b> {data.counting} <span className="text-[#94A3B8]">· {data.took_ms} ms</span></span>
+              <span className={stale ? 'opacity-60' : ''}><b className="text-[15px] font-bold tabular-nums" data-explore-total={data.total} data-explore-entity={data.entity} data-explore-for={data.text} data-loading={stale ? '' : undefined}>{data.total.toLocaleString()}</b> {data.counting} <span className="text-[#94A3B8]">· {data.took_ms} ms</span></span>
             ) : <span className="text-[#64748B]">{res.isError ? 'No result' : 'Searching…'}</span>}
             {stale && <Loader2 size={13} className="animate-spin text-[#005B96]" aria-hidden />}
             <span className="ml-auto" />

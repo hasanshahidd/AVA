@@ -210,12 +210,14 @@ function Palette({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const isSaved = !!saved.data?.some((v) => (v.payload as { q?: unknown }).q === debounced);
   const save = async () => {
+    input.current?.focus();
+    if (isSaved) return;
     await savedViewsApi.create({ scope: SAVED_SCOPE, name: debounced.slice(0, 120), payload: { q: debounced } });
     qc.invalidateQueries({ queryKey: ['idash', 'saved-views', SAVED_SCOPE] });
   };
   const unsave = async (id: number) => { await savedViewsApi.remove(id); qc.invalidateQueries({ queryKey: ['idash', 'saved-views', SAVED_SCOPE] }); };
-  const isSaved = !!saved.data?.some((v) => (v.payload as { q?: unknown }).q === debounced);
   const busy = ready && (res.isFetching || tickets.isFetching);
   const nothing = ready && !busy && !res.isError && sections.every((s) => s.key === 'explore');
 
@@ -230,8 +232,8 @@ function Palette({ onClose }: { onClose: () => void }) {
             placeholder="Search assets, findings, CVEs, packages, hosts, tickets…  or type a qualifier: cve:  ip:  pkg:  os:"
             className="h-[46px] min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[#0F172A] outline-none placeholder:text-[#94A3B8]" />
           {ready && (
-            <button type="button" onClick={isSaved ? undefined : save} disabled={isSaved} title={isSaved ? 'Saved' : 'Save this search'} aria-label={isSaved ? 'Search is saved' : 'Save this search'} data-save-search
-              className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-[#64748B] hover:bg-[#F2F6FA] hover:text-[#005B96] disabled:cursor-default disabled:text-[#B45309]">
+            <button type="button" onClick={save} aria-pressed={isSaved} tabIndex={-1} title={isSaved ? 'Saved' : 'Save this search'} aria-label={isSaved ? 'Search is saved' : 'Save this search'} data-save-search
+              className={`grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent hover:bg-[#F2F6FA] ${isSaved ? 'text-[#B45309]' : 'text-[#64748B] hover:text-[#005B96]'}`}>
               <Star size={15} fill={isSaved ? 'currentColor' : 'none'} />
             </button>
           )}
