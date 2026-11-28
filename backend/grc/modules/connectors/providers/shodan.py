@@ -14,14 +14,14 @@ from __future__ import annotations
 
 import logging
 
-from .. import guarded_http as requests
-
 from ..base import ConnectionTestResult, EasmSourceAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import TEST_TIMEOUT, ok, probe
+from ._saas_http import http
 
 logger = logging.getLogger(__name__)
 
-
+VENDOR = "Shodan"
 SHODAN_API_INFO = "https://api.shodan.io/api-info"
 
 
@@ -32,23 +32,15 @@ class ShodanAdapter(EasmSourceAdapter):
         key = self.credentials.get("api_key")
         if not key:
             return ConnectionTestResult(success=False, message="Shodan API key missing")
-        try:
-            resp = requests.get(SHODAN_API_INFO, params={"key": key}, timeout=20)
-            if resp.status_code == 200:
-                info = resp.json() or {}
-                return ConnectionTestResult(
-                    success=True,
-                    message="Authenticated to Shodan.",
-                    details={"plan": info.get("plan"),
-                             "query_credits": info.get("query_credits")},
-                )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Shodan returned {resp.status_code}: {resp.text[:300]}",
-            )
-        except Exception as exc:
-            logger.exception("Shodan test_connection failed")
-            return ConnectionTestResult(success=False, message=str(exc))
+
+        def check():
+            # http() keeps transport errors clean: the key rides in the query string,
+            # so a raw requests error (which quotes the URL) must never reach the UI.
+            resp = http("GET", SHODAN_API_INFO, label=VENDOR, params={"key": key},
+                        verify=self.verify_ssl, timeout=TEST_TIMEOUT)
+            info = ok(VENDOR, resp, "API key check").json() or {}
+            return {"plan": info.get("plan"), "query_credits": info.get("query_credits")}
+        return probe(VENDOR, check)
 
 
 META = ProviderMeta(

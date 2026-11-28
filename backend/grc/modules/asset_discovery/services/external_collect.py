@@ -36,6 +36,8 @@ from typing import Any, Dict, List, Optional, Set
 
 import requests
 
+from grc.modules.connectors import guarded_http as _ghttp
+
 logger = logging.getLogger(__name__)
 
 CRTSH_URL = "https://crt.sh/"
@@ -164,103 +166,130 @@ def fetch_certspotter(domain: str, *, timeout: int = DEFAULT_TIMEOUT) -> List[st
 #   {"name": str, "ips": [...], "open_ports": [...], "services": [...], "cpes": [...]}
 # Only "name" is required; enrichment keys are optional. No scoping/normalizing
 # here — _merge_names applies _norm_name + _in_scope uniformly to every source.
-# Thin `requests` wrappers only, no new SDK deps. They raise on a hard failure;
-# collect_domain isolates each call so one dead provider can't sink the others.
+# They go through the connectors' guarded HTTP layer (URL check + pinned socket)
+# and raise a clean RuntimeError on a hard failure; collect_domain isolates each
+# call so one dead provider can't sink the others.
+
+_MAX_SOURCE_PAGES = 10  # per-source paging cap; DEFAULT_MAX_NAMES still bounds the merged set
+
+
+def _vendor_call(vendor: str, method: str, url: str, *, timeout: int, **kw) -> Any:
+    """One keyed-source request -> parsed JSON. Errors carry the vendor and status
+    only: the request (whose URL may hold the key, e.g. Shodan/FOFA `?key=`) is
+    never echoed into the message or a chained traceback in the logs."""
+    kw["headers"] = {**_HEADERS, **(kw.get("headers") or {})}
+    try:
+        resp = _ghttp.request(method, url, timeout=timeout, allow_redirects=False, **kw)
+    except _ghttp.RequestException as exc:
+        raise RuntimeError(f"{vendor}: request failed ({type(exc).__name__})") from None
+    if resp.status_code >= 400:
+        raise RuntimeError(f"{vendor} returned HTTP {resp.status_code}")
+    try:
+        return resp.json()
+    except ValueError:
+        raise RuntimeError(f"{vendor} returned a non-JSON body") from None
+
 
 def fetch_shodan(domain: str, api_key: Optional[str], *,
                  timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """Shodan passive DNS (subdomains) + optional host-search enrichment.
+    """Shodan passive DNS (subdomains) + host-search enrichment.
 
-    `GET /dns/domain/{domain}` yields the name list (`subdomains[]` bare labels
-    and `data[].subdomain`); `GET /shodan/host/search?query=hostname:{domain}`
-    adds open ports / product / CPE per match that carries an in-scope hostname.
-    The enrichment call is isolated so its failure never loses the names."""
+    `GET /dns/domain/{domain}?page=n` yields the name list (`subdomains[]` bare
+    labels and `data[].subdomain`), 100 records a page while `more` is true;
+    `GET /shodan/host/search?query=hostname:{domain}&page=n` (100 matches a page,
+    `total` overall) adds open ports / product / CPE per match that carries an
+    in-scope hostname. The enrichment is isolated so its failure never loses the names."""
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("Shodan API key missing")
     records: List[Dict[str, Any]] = []
 
-    resp = requests.get(f"https://api.shodan.io/dns/domain/{domain}",
-                        params={"key": api_key}, headers=_HEADERS, timeout=timeout)
-    resp.raise_for_status()
-    body = resp.json() or {}
-    for label in body.get("subdomains") or []:
-        records.append({"name": f"{label}.{domain}" if label else domain})
-    for entry in body.get("data") or []:
-        sub = (entry.get("subdomain") or "").strip()
-        rec: Dict[str, Any] = {"name": f"{sub}.{domain}" if sub else domain}
-        if entry.get("type") in ("A", "AAAA") and entry.get("value"):
-            rec["ips"] = [entry["value"]]
-        records.append(rec)
+    for page in range(1, _MAX_SOURCE_PAGES + 1):
+        body = _vendor_call("Shodan", "GET", f"https://api.shodan.io/dns/domain/{domain}",
+                            params={"key": api_key, "page": page}, timeout=timeout) or {}
+        for label in body.get("subdomains") or []:
+            records.append({"name": f"{label}.{domain}" if label else domain})
+        for entry in body.get("data") or []:
+            sub = (entry.get("subdomain") or "").strip()
+            rec: Dict[str, Any] = {"name": f"{sub}.{domain}" if sub else domain}
+            if entry.get("type") in ("A", "AAAA") and entry.get("value"):
+                rec["ips"] = [entry["value"]]
+            records.append(rec)
+        if not body.get("more"):
+            break
 
     try:
-        resp2 = requests.get("https://api.shodan.io/shodan/host/search",
-                             params={"key": api_key, "query": f"hostname:{domain}"},
-                             headers=_HEADERS, timeout=timeout)
-        resp2.raise_for_status()
-        for m in (resp2.json() or {}).get("matches") or []:
-            hostnames = m.get("hostnames") or []
-            if not hostnames:
-                continue  # can't key enrichment without a name
-            svc = {k: m.get(k) for k in ("port", "transport", "product", "version")
-                   if m.get(k) is not None}
-            for h in hostnames:
-                records.append({
-                    "name": h,
-                    "ips": [m["ip_str"]] if m.get("ip_str") else [],
-                    "open_ports": [m["port"]] if m.get("port") is not None else [],
-                    "services": [svc] if svc else [],
-                    "cpes": list(m.get("cpe23") or m.get("cpe") or []),
-                })
+        for page in range(1, _MAX_SOURCE_PAGES + 1):
+            body = _vendor_call("Shodan", "GET", "https://api.shodan.io/shodan/host/search",
+                                params={"key": api_key, "query": f"hostname:{domain}", "page": page},
+                                timeout=timeout) or {}
+            matches = body.get("matches") or []
+            for m in matches:
+                svc = {k: m.get(k) for k in ("port", "transport", "product", "version")
+                       if m.get(k) is not None}
+                for h in m.get("hostnames") or []:  # can't key enrichment without a name
+                    records.append({
+                        "name": h,
+                        "ips": [m["ip_str"]] if m.get("ip_str") else [],
+                        "open_ports": [m["port"]] if m.get("port") is not None else [],
+                        "services": [svc] if svc else [],
+                        "cpes": list(m.get("cpe23") or m.get("cpe") or []),
+                    })
+            if len(matches) < 100 or page * 100 >= int(body.get("total") or 0):
+                break
     except Exception:
         logger.warning("external_collect: shodan host/search enrichment failed for %s",
                        domain, exc_info=True)
     return records
 
 
-def fetch_censys(domain: str, api_id: Optional[str], api_secret: Optional[str], *,
+CENSYS_API = "https://api.platform.censys.io/v3"
+
+
+def fetch_censys(domain: str, token: Optional[str], organization_id: Optional[str] = None, *,
                  timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """Censys hosts search. Each hit is one host (ip) carrying `names[]`; its
-    `services[]` give open ports, service names and software CPEs
-    (`software[].uniform_resource_identifier`), attached to every in-scope name
-    on that hit."""
+    """Censys Platform API v3 global search (the legacy search.censys.io v2 API
+    was retired in 2026): `POST /v3/global/search/query` with a Personal Access
+    Token (Bearer) and, for organisation accounts, `?organization_id=`. Body
+    `{query, page_size, page_token}`; reply `result.hits[].host_v1.resource`
+    ({ip, dns.names[], services[]{port, protocol, software[]{cpe}}}), paged by
+    `result.next_page_token`. Every in-scope DNS name on a host gets its ports,
+    protocols and software CPEs."""
     domain = _norm_domain(domain)
-    if not (api_id and api_secret):
-        raise RuntimeError("Censys API id/secret missing")
-    resp = requests.get("https://search.censys.io/api/v2/hosts/search",
-                        params={"q": f"names:{domain}"},
-                        auth=(api_id, api_secret), headers=_HEADERS, timeout=timeout)
-    resp.raise_for_status()
-    hits = ((resp.json() or {}).get("result") or {}).get("hits") or []
+    if not token:
+        raise RuntimeError("Censys Personal Access Token missing")
+    params = {"organization_id": organization_id} if organization_id else None
+    payload: Dict[str, Any] = {"query": f'host.dns.names: "{domain}"', "page_size": 100}
     records: List[Dict[str, Any]] = []
-    for hit in hits:
-        ip = hit.get("ip")
-        ports: Set[int] = set()
-        services: List[Dict[str, Any]] = []
-        cpes: Set[str] = set()
-        for s in hit.get("services") or []:
-            port = s.get("port")
-            if port is not None:
-                ports.add(port)
-            services.append({"port": port, "service_name": s.get("service_name")})
-            for soft in s.get("software") or []:
-                uri = soft.get("uniform_resource_identifier")
-                if uri:
-                    cpes.add(uri)
-        for name in hit.get("names") or []:
-            records.append({
-                "name": name,
-                "ips": [ip] if ip else [],
-                "open_ports": sorted(ports),
-                "services": services,
-                "cpes": sorted(cpes),
-            })
+    for _ in range(_MAX_SOURCE_PAGES):
+        body = _vendor_call("Censys", "POST", f"{CENSYS_API}/global/search/query", params=params,
+                            json=payload, headers={"Authorization": f"Bearer {token}",
+                                                   "Accept": "application/json"},
+                            timeout=timeout) or {}
+        result = body.get("result") or {}
+        for hit in result.get("hits") or []:
+            host = ((hit or {}).get("host_v1") or {}).get("resource") or {}
+            ports: Set[int] = set()
+            services: List[Dict[str, Any]] = []
+            cpes: Set[str] = set()
+            for s in host.get("services") or []:
+                if s.get("port") is not None:
+                    ports.add(s["port"])
+                services.append({"port": s.get("port"), "service_name": s.get("protocol")})
+                cpes.update(sw["cpe"] for sw in s.get("software") or [] if sw.get("cpe"))
+            for name in (host.get("dns") or {}).get("names") or []:
+                records.append({"name": name, "ips": [host["ip"]] if host.get("ip") else [],
+                                "open_ports": sorted(ports), "services": services, "cpes": sorted(cpes)})
+        next_token = result.get("next_page_token")
+        if not next_token:
+            break
+        payload = {**payload, "page_token": next_token}
     return records
 
 
 def fetch_securitytrails(domain: str, api_key: Optional[str], *,
                          timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """SecurityTrails subdomain enumeration (no enrichment).
+    """SecurityTrails subdomain enumeration (no enrichment, one unpaged reply).
 
     CRITICAL: `/domain/{domain}/subdomains` returns BARE LABELS ("www",
     "mail.corp"), NOT FQDNs — each must be joined to the seed domain. A label
@@ -268,14 +297,9 @@ def fetch_securitytrails(domain: str, api_key: Optional[str], *,
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("SecurityTrails API key missing")
-    resp = requests.get(f"https://api.securitytrails.com/v1/domain/{domain}/subdomains",
-                        headers={**_HEADERS, "APIKEY": api_key}, timeout=timeout)
-    resp.raise_for_status()
-    labels = (resp.json() or {}).get("subdomains") or []
-    return [{"name": f"{label}.{domain}"} for label in labels if label]
-
-
-_MAX_SOURCE_PAGES = 10  # per-source paging cap; DEFAULT_MAX_NAMES still bounds the merged set
+    body = _vendor_call("SecurityTrails", "GET", f"https://api.securitytrails.com/v1/domain/{domain}/subdomains",
+                        headers={"APIKEY": api_key}, timeout=timeout) or {}
+    return [{"name": f"{label}.{domain}"} for label in body.get("subdomains") or [] if label]
 
 
 def fetch_virustotal(domain: str, api_key: Optional[str], *,
@@ -289,10 +313,8 @@ def fetch_virustotal(domain: str, api_key: Optional[str], *,
     records: List[Dict[str, Any]] = []
     params: Dict[str, Any] = {"limit": 40}
     for _ in range(_MAX_SOURCE_PAGES):
-        resp = requests.get(f"https://www.virustotal.com/api/v3/domains/{domain}/subdomains",
-                            params=params, headers={**_HEADERS, "x-apikey": api_key}, timeout=timeout)
-        resp.raise_for_status()
-        body = resp.json() or {}
+        body = _vendor_call("VirusTotal", "GET", f"https://www.virustotal.com/api/v3/domains/{domain}/subdomains",
+                            params=params, headers={"x-apikey": api_key}, timeout=timeout) or {}
         for item in body.get("data") or []:
             dns = (item.get("attributes") or {}).get("last_dns_records") or []
             records.append({"name": item.get("id") or "",
@@ -307,78 +329,117 @@ def fetch_virustotal(domain: str, api_key: Optional[str], *,
 def fetch_otx(domain: str, api_key: Optional[str], *,
               timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
     """AlienVault OTX passive DNS: `GET /api/v1/indicators/domain/{d}/passive_dns`
-    -> passive_dns[] of {hostname, address, record_type}."""
+    -> passive_dns[] of {hostname, address, record_type} (one unpaged reply)."""
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("AlienVault OTX API key missing")
-    resp = requests.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns",
-                        headers={**_HEADERS, "X-OTX-API-KEY": api_key}, timeout=timeout)
-    resp.raise_for_status()
+    body = _vendor_call("AlienVault OTX", "GET",
+                        f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns",
+                        headers={"X-OTX-API-KEY": api_key}, timeout=timeout) or {}
     return [{"name": r.get("hostname") or "",
              "ips": [r["address"]] if r.get("record_type") in ("A", "AAAA") and r.get("address") else []}
-            for r in (resp.json() or {}).get("passive_dns") or []]
-
-
-def fetch_binaryedge(domain: str, api_key: Optional[str], *,
-                     timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """BinaryEdge subdomains: `GET /v2/query/domains/subdomain/{d}?page=n` ->
-    events[] of FQDN strings, paged by page/pagesize/total."""
-    domain = _norm_domain(domain)
-    if not api_key:
-        raise RuntimeError("BinaryEdge API key missing")
-    records: List[Dict[str, Any]] = []
-    for page in range(1, _MAX_SOURCE_PAGES + 1):
-        resp = requests.get(f"https://api.binaryedge.io/v2/query/domains/subdomain/{domain}",
-                            params={"page": page}, headers={**_HEADERS, "X-Key": api_key}, timeout=timeout)
-        resp.raise_for_status()
-        body = resp.json() or {}
-        records.extend({"name": n} for n in body.get("events") or [] if isinstance(n, str))
-        if page * int(body.get("pagesize") or 100) >= int(body.get("total") or 0):
-            break
-    return records
+            for r in body.get("passive_dns") or []]
 
 
 def fetch_fullhunt(domain: str, api_key: Optional[str], *,
                    timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """FullHunt subdomains: `GET /api/v1/domain/{d}/subdomains` -> hosts[] FQDNs."""
+    """FullHunt subdomains: `GET /api/v1/domain/{d}/subdomains` -> hosts[] FQDNs (unpaged)."""
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("FullHunt API key missing")
-    resp = requests.get(f"https://fullhunt.io/api/v1/domain/{domain}/subdomains",
-                        headers={**_HEADERS, "X-API-KEY": api_key}, timeout=timeout)
-    resp.raise_for_status()
-    return [{"name": h} for h in (resp.json() or {}).get("hosts") or [] if isinstance(h, str)]
+    body = _vendor_call("FullHunt", "GET", f"https://fullhunt.io/api/v1/domain/{domain}/subdomains",
+                        headers={"X-API-KEY": api_key}, timeout=timeout) or {}
+    return [{"name": h} for h in body.get("hosts") or [] if isinstance(h, str)]
+
+
+_FOFA_PAGE = 1000
 
 
 def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = None,
                timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """FOFA search `domain="{d}"`: `GET /api/v1/search/all?qbase64=...&fields=host,ip,port,protocol`
-    -> results[] rows. `host` may carry a scheme and port; both are stripped so
-    the name folds onto the same key as the other sources, and port/protocol
-    become enrichment."""
+    """FOFA search `domain="{d}"`: `GET /api/v1/search/all?qbase64=...&fields=host,ip,port,protocol&page=n&size=1000`
+    -> results[] rows, `size` = total matches. `host` may carry a scheme and port;
+    both are stripped so the name folds onto the same key as the other sources,
+    and port/protocol become enrichment."""
     import base64
     domain = _norm_domain(domain)
     if not api_key:
         raise RuntimeError("FOFA API key missing")
-    params: Dict[str, Any] = {"key": api_key, "size": 1000, "fields": "host,ip,port,protocol",
+    params: Dict[str, Any] = {"key": api_key, "size": _FOFA_PAGE, "fields": "host,ip,port,protocol",
                               "qbase64": base64.b64encode(f'domain="{domain}"'.encode()).decode()}
     if email:
         params["email"] = email  # legacy accounts authenticate with email+key
-    resp = requests.get("https://fofa.info/api/v1/search/all", params=params, headers=_HEADERS, timeout=timeout)
-    resp.raise_for_status()
-    body = resp.json() or {}
-    if body.get("error"):
-        raise RuntimeError(f"FOFA error: {str(body.get('errmsg'))[:200]}")
     records: List[Dict[str, Any]] = []
-    for row in body.get("results") or []:
-        if not isinstance(row, list) or len(row) < 4:
-            continue
-        host, ip, port, proto = row[:4]
-        name = str(host or "").split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
-        port_i = int(port) if str(port).isdigit() else None
-        records.append({"name": name, "ips": [ip] if ip else [],
-                        "open_ports": [port_i] if port_i else [],
-                        "services": [{"port": port_i, "service_name": proto}] if port_i and proto else []})
+    for page in range(1, _MAX_SOURCE_PAGES + 1):
+        body = _vendor_call("FOFA", "GET", "https://fofa.info/api/v1/search/all",
+                            params={**params, "page": page}, timeout=timeout) or {}
+        if body.get("error"):
+            raise RuntimeError(f"FOFA error: {str(body.get('errmsg'))[:200]}")
+        for row in body.get("results") or []:
+            if not isinstance(row, list) or len(row) < 4:
+                continue
+            host, ip, port, proto = row[:4]
+            name = str(host or "").split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
+            port_i = int(port) if str(port).isdigit() else None
+            records.append({"name": name, "ips": [ip] if ip else [],
+                            "open_ports": [port_i] if port_i else [],
+                            "services": [{"port": port_i, "service_name": proto}] if port_i and proto else []})
+        if page * _FOFA_PAGE >= int(body.get("size") or 0):
+            break
+    return records
+
+
+_NETLAS_PAGE, _NETLAS_MAX_PAGES = 20, 50  # Netlas serves 20 documents per search call
+
+
+def fetch_netlas(domain: str, api_key: Optional[str], *,
+                 timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """Netlas domains search: `GET https://app.netlas.io/api/domains/?q=...&start=n`
+    (API key as Bearer) -> items[].data {domain, a[]}, 20 a call, offset-paged by
+    `start` until a short page."""
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("Netlas API key missing")
+    records: List[Dict[str, Any]] = []
+    for page in range(_NETLAS_MAX_PAGES):
+        body = _vendor_call("Netlas", "GET", "https://app.netlas.io/api/domains/",
+                            params={"q": f"domain:*.{domain} OR domain:{domain}", "start": page * _NETLAS_PAGE},
+                            headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout) or {}
+        items = body.get("items") or []
+        for item in items:
+            data = (item or {}).get("data") or {}
+            a = data.get("a") or []
+            records.append({"name": data.get("domain") or "", "ips": [a] if isinstance(a, str) else list(a)})
+        if len(items) < _NETLAS_PAGE:
+            break
+    return records
+
+
+_URLSCAN_PAGE = 100
+
+
+def fetch_urlscan(domain: str, api_key: Optional[str], *,
+                  timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+    """urlscan.io Search API: `GET /api/v1/search?q=page.apexDomain:{d}&size=100`
+    (`api-key` header) -> results[].page {domain, ip}; the next, older batch is
+    asked for with `search_after` = the last result's `sort` values, until a
+    short page."""
+    domain = _norm_domain(domain)
+    if not api_key:
+        raise RuntimeError("urlscan.io API key missing")
+    params: Dict[str, Any] = {"q": f"page.apexDomain:{domain}", "size": _URLSCAN_PAGE}
+    records: List[Dict[str, Any]] = []
+    for _ in range(_MAX_SOURCE_PAGES):
+        body = _vendor_call("urlscan.io", "GET", "https://urlscan.io/api/v1/search",
+                            params=params, headers={"api-key": api_key}, timeout=timeout) or {}
+        results = body.get("results") or []
+        for r in results:
+            page = (r or {}).get("page") or {}
+            records.append({"name": page.get("domain") or "", "ips": [page["ip"]] if page.get("ip") else []})
+        sort = (results[-1] or {}).get("sort") if results else None
+        if len(results) < _URLSCAN_PAGE or not sort:
+            break
+        params = {**params, "search_after": ",".join(str(v) for v in sort)}
     return records
 
 
@@ -386,13 +447,14 @@ def fetch_fofa(domain: str, api_key: Optional[str], *, email: Optional[str] = No
 # fetcher above + one row here + its connector adapter (connectors/providers/<key>.py).
 KEYED_SOURCES = {
     "shodan": lambda d, c, t: fetch_shodan(d, c.get("api_key"), timeout=t),
-    "censys": lambda d, c, t: fetch_censys(d, c.get("api_id"), c.get("api_secret"), timeout=t),
+    "censys": lambda d, c, t: fetch_censys(d, c.get("personal_access_token"), c.get("organization_id"), timeout=t),
     "securitytrails": lambda d, c, t: fetch_securitytrails(d, c.get("api_key"), timeout=t),
     "virustotal": lambda d, c, t: fetch_virustotal(d, c.get("api_key"), timeout=t),
     "otx": lambda d, c, t: fetch_otx(d, c.get("api_key"), timeout=t),
-    "binaryedge": lambda d, c, t: fetch_binaryedge(d, c.get("api_key"), timeout=t),
     "fullhunt": lambda d, c, t: fetch_fullhunt(d, c.get("api_key"), timeout=t),
     "fofa": lambda d, c, t: fetch_fofa(d, c.get("api_key"), email=c.get("email"), timeout=t),
+    "netlas": lambda d, c, t: fetch_netlas(d, c.get("api_key"), timeout=t),
+    "urlscan": lambda d, c, t: fetch_urlscan(d, c.get("api_key"), timeout=t),
 }
 
 
@@ -488,7 +550,7 @@ def collect_domain(domain: str, *, resolve: bool = True,
 
     crt.sh always runs (keyless — the Stage-1 baseline). `sources` is
     `{provider: creds}` for the keyed passive sources (KEYED_SOURCES: shodan,
-    censys, securitytrails, virustotal, otx, binaryedge, fullhunt, fofa); each named provider is queried and its names are UNIONed in
+    censys, securitytrails, virustotal, otx, fullhunt, fofa, netlas, urlscan); each named provider is queried and its names are UNIONed in
     while its ports/services/CPEs enrich the matching host. `None`/`{}` →
     crt.sh-only, byte-identical to Stage 1.
 

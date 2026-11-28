@@ -278,7 +278,7 @@ _EVIDENCE_SOURCE = {
     "crt.sh": "Certificate Transparency", "certspotter": "Certificate Transparency",
     "shodan": "Shodan", "censys": "Censys", "securitytrails": "SecurityTrails",
     "virustotal": "VirusTotal", "otx": "AlienVault OTX", "binaryedge": "BinaryEdge",
-    "fullhunt": "FullHunt", "fofa": "FOFA",
+    "fullhunt": "FullHunt", "fofa": "FOFA", "netlas": "Netlas.io", "urlscan": "urlscan.io",
 }
 
 

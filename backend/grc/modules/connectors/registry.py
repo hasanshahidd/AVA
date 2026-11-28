@@ -189,9 +189,10 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.securitytrails",
         "grc.modules.connectors.providers.virustotal",
         "grc.modules.connectors.providers.otx",
-        "grc.modules.connectors.providers.binaryedge",
         "grc.modules.connectors.providers.fullhunt",
         "grc.modules.connectors.providers.fofa",
+        "grc.modules.connectors.providers.netlas",
+        "grc.modules.connectors.providers.urlscan",
     ]
     for mod_path in provider_modules:
         try:
