@@ -973,10 +973,11 @@ def _easm_cve_counts(asset: ITAsset, ep: Dict[str, Any], db=None) -> Tuple[int, 
             .filter(
                 VulnerabilityAssetLink.asset_id == asset.id,
                 or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)),
+                Vulnerability.template_type.is_(None),  # findings only: advisory / NCA-template rows are not findings
             )
             .all()
         )
-        dicts = [dict(zip(cols, r)) for r in rows]
+        dicts =[dict(zip(cols, r)) for r in rows]
         cve = len(_fold_distinct(dicts, getattr(asset, "asset_type", None)))
         kev = len(_fold_distinct([d for d in dicts if d.get("kev_flag")], getattr(asset, "asset_type", None)))
         return cve, kev
@@ -1101,6 +1102,7 @@ def _compute_easm_risk(asset: ITAsset, ep: Dict[str, Any], db=None, sub_rollup: 
             "components": hcomps,
             "weights": health.get("weights") or {k: c.get("weight") for k, c in hcomps.items()},
         },
+        "open_findings": cve_n,  # distinct open findings linked to this host (dashboard "open findings" pill)
         "cve_detection": ep.get("cve_detection") or {
             "method": "banner_cpe_plus_linked_findings",
             "linked_findings": cve_n, "kev_findings": kev_n,
@@ -1451,7 +1453,8 @@ def compute_tenant_posture(
             # external asset in the estate doesn't KeyError the whole dashboard.
             "mode": r.get("mode"),
             "cis_pass_rate": (r["components"].get("cis") or {}).get("pass_rate"),
-            "active_vulns": (r["components"].get("vuln") or {}).get("active_count"),
+            # internal model: its vuln dimension; outside-in model has no vuln dimension, so its linked open findings
+            "active_vulns": (r["components"]["vuln"].get("active_count") if r["components"].get("vuln") else r.get("open_findings")),
             "total_vulns": (r["components"].get("vuln") or {}).get("total_linked"),
             "cia_known": (r["components"].get("cia") or {}).get("known"),
             "control_coverage_pct": (r["components"].get("ctrl") or {}).get("coverage_pct"),

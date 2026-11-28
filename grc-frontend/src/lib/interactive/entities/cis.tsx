@@ -83,6 +83,8 @@ export function loadCisAssets(): Promise<CisAssetRow[]> {
   return assetCache.data;
 }
 const covCache = new Map<number, Cached<CisResultRow[]>>();
+/** Drop what is cached (the fixture harness page swaps the data source). */
+export const resetCisCache = () => { assetCache = null; covCache.clear(); };
 /** One asset's results: the latest run of every approved rule that HAS run on it. */
 export function loadCisResultsFor(a: CisAssetRow): Promise<CisResultRow[]> {
   const hit = covCache.get(a.id);

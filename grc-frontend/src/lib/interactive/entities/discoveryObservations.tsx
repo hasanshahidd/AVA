@@ -6,7 +6,7 @@
  * NOT the deduplicated device backlog (entity `hosts`).
  *
  * Filter keys: run (one run id) OR inbox=open (the review queue; no run) · resolution · kind (device type) ·
- * source · named.
+ * source · named · tier (identified · partial · dark: how far a run's device was identified).
  */
 import apiClient from '@/lib/api';
 import { dec, type Filters } from '../filters';
@@ -25,6 +25,13 @@ const RES = [
 const lower = (s?: string | null) => String(s ?? '').trim().toLowerCase() || 'none';
 /** The Attention queue's own grouping rule (asset-discovery/page.tsx imports it). */
 export const obsKind = (o: ObsRow) => (typeof o.kind === 'string' && o.kind) || (typeof o.device_type === 'string' && o.device_type) || (typeof o.status === 'string' && o.status) || 'Needs a decision';
+/** identified / partial / dark for a run's device list. The rule is built on the Discovery page's own
+    device-type tables, so that page registers it at load (asset-discovery/page.tsx).
+    shortcut: a `tier` drill resolves only where the rule is registered (the Discovery page, the one place
+    that emits it); move the type tables here if another page needs it. */
+let tierRule: ((o: ObsRow) => string) | null = null;
+export const setObsTierRule = (fn: (o: ObsRow) => string) => { tierRule = fn; };
+const TIERS = [{ value: 'identified', label: 'Identified' }, { value: 'partial', label: 'Found, type unknown' }, { value: 'dark', label: 'Unidentified' }];
 const pass = (v: string, f?: string) => {
   if (!f) return true;
   const inc = dec.include(f).map((x) => x.toLowerCase()), exc = dec.exclude(f).map((x) => x.toLowerCase());
@@ -36,7 +43,7 @@ export function applyObsFilters<T extends ObsRow>(all: T[], f: Filters, q?: stri
   const fields = matchOn?.length ? matchOn : ['ip_address', 'host_name', 'mac_address', 'vendor'];
   const text = (q ?? f.q ?? '').trim();
   return all.filter((o) =>
-    pass(lower(o.resolution), f.resolution) && pass(obsKind(o).toLowerCase(), f.kind) && pass(lower(o.source), f.source) &&
+    pass(lower(o.resolution), f.resolution) && pass(obsKind(o).toLowerCase(), f.kind) && pass(lower(o.source), f.source) && (!f.tier || !tierRule || pass(tierRule(o), f.tier)) &&
     (named == null || !!o.host_name === named) && matches(text, ...fields.map((k) => (o as Record<string, unknown>)[k] as string)));
 }
 
@@ -59,6 +66,7 @@ const FACETS: Facet[] = [
   { key: 'resolution', label: 'Outcome', type: 'enum', options: RES },
   { key: 'kind', label: 'Kind', type: 'enum' },
   { key: 'source', label: 'Scope kind', type: 'enum' },
+  { key: 'tier', label: 'Identification', type: 'enum', options: TIERS },
   { key: 'named', label: 'Named', type: 'bool', trueLabel: 'Has a host name', falseLabel: 'No host name' },
 ];
 const resLabel = (v: string) => RES.find((x) => x.value === v)?.label ?? (v === 'none' ? 'No outcome' : v);
@@ -95,7 +103,7 @@ const discoveryObservations: EntityDef<ObsRow> = {
   defaultSort: 'ip',
   title: (f) => {
     const head = f.run ? `Seen by scan run #${f.run}` : 'Review queue';
-    const bits = [f.resolution && [dec.include(f.resolution).map(resLabel).join(' or '), dec.exclude(f.resolution).map((v) => `not ${resLabel(v)}`).join(', ')].filter(Boolean).join(' · '), f.kind && `Kind: ${f.kind}`, f.source && `Scope: ${f.source}`].filter(Boolean);
+    const bits = [f.resolution && [dec.include(f.resolution).map(resLabel).join(' or '), dec.exclude(f.resolution).map((v) => `not ${resLabel(v)}`).join(', ')].filter(Boolean).join(' · '), f.tier && dec.include(f.tier).map((v) => TIERS.find((t) => t.value === v)?.label ?? v).join(' or '), f.kind && `Kind: ${f.kind}`, f.source && `Scope: ${f.source}`].filter(Boolean);
     return [`Observations · ${head}`, ...bits].join(' · ');
   },
   facets: FACETS,

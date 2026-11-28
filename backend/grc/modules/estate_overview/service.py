@@ -605,9 +605,15 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
             cap["hosts"] += 1
             tg["cap"] = True
             cap["vcpu"] += int(cc or 0); cap["ram"] += int(mg or 0); cap["disk"] += int(sg or 0)
+            # which figure this host carries: the hosts behind each SUM on the Estate scale card
+            for _k, _v in (("cpu", cc), ("ram", mg), ("disk", sg)):
+                if int(_v or 0):
+                    tg["cap_" + _k] = True
+                    cap[_k + "_n"] = cap.get(_k + "_n", 0) + 1
         val = getattr(a, "valuation", None)
         if isinstance(val, (int, float)) and val:
             cap["val_sum"] += float(val); cap["val_n"] += 1
+            tg["val"] = True
         pcost = getattr(a, "purchase_cost", None)
         if isinstance(pcost, (int, float)) and pcost:
             cap["cost_sum"] += float(pcost); cap["cost_n"] += 1
@@ -781,6 +787,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
     }
     capacity = {
         "hosts": cap["hosts"], "vcpu": cap["vcpu"], "ram_gb": cap["ram"], "disk_gb": cap["disk"],
+        "vcpu_n": cap.get("cpu_n", 0), "ram_n": cap.get("ram_n", 0), "disk_n": cap.get("disk_n", 0),
         "valuation_sum": round(cap["val_sum"], 2), "valuation_n": cap["val_n"],
         "purchase_sum": round(cap["cost_sum"], 2), "purchase_n": cap["cost_n"],
     }
@@ -983,6 +990,8 @@ if __name__ == "__main__":  # self-check on synthetic assets — no DB needed
         assert n_of(crit=k) == out2["governance"]["criticality"][k], k
     assert n_of(cde=True) == out2["compliance"]["cde"] and n_of(in_scope=True) == out2["compliance"]["in_scope"]
     assert n_of(cap=True) == out2["capacity"]["hosts"] and n_of(sw=True) == out2["software"]["hosts_reporting"]
+    for k, n in (("cap_cpu", "vcpu_n"), ("cap_ram", "ram_n"), ("cap_disk", "disk_n"), ("val", "valuation_n")):
+        assert n_of(**{k: True}) == out2["capacity"][n], k
     assert n_of(mgmt="managed") == out2["provenance"]["managed"] and n_of(hw=True) == next(d["n"] for d in out2["completeness"]["dims"] if d["key"] == "hardware")
 
     empty = summarize([], set(), {}, {}, now)

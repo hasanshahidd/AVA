@@ -66,7 +66,7 @@ type Estate = {
   compliance?: { cde: number; ephi: number; in_scope: number; regulated: Named[]; regulated_none: number; scopes: Named[] };
   freshness?: { buckets: Named[]; stale: number };
   completeness?: { total: number; dims: { key: string; label: string; n: number; of: number; scope: string }[] };
-  capacity?: { hosts: number; vcpu: number; ram_gb: number; disk_gb: number; valuation_sum: number; valuation_n: number; purchase_sum: number; purchase_n: number };
+  capacity?: { hosts: number; vcpu: number; ram_gb: number; disk_gb: number; vcpu_n?: number; ram_n?: number; disk_n?: number; valuation_sum: number; valuation_n: number; purchase_sum: number; purchase_n: number };
   software?: { hosts_reporting: number; products: number; installs: number; top: SwRow[]; more: number; external: { sites: number; products: number; top: SwRow[]; more: number } };
 };
 type FleetBand = 'excellent' | 'good' | 'fair' | 'poor';
@@ -1629,10 +1629,11 @@ function ScaleCard({ q, className }: { q: Q<Estate>; className: string }) {
         const cells = [
           { label: 'Assets in inventory', value: <D f={{}} n={d.total} label="Every inventory row" />, sub: `${nfmt(d.external.total)} external · ${nfmt(d.internal.total)} internal` },
           { label: 'Hosts hardware-profiled', value: <D f={{ capacity: '1' }} n={c.hosts} label="Hosts with CPU, memory or disk recorded" />, sub: share(c.hosts, d.total) || '0%' },
-          { label: 'Total compute', value: nfmt(c.vcpu), sub: 'vCPU across the fleet' },
-          { label: 'Total memory', value: gb(c.ram_gb), sub: 'RAM across the fleet' },
-          { label: 'Total storage', value: gb(c.disk_gb), sub: 'disk across the fleet' },
-          { label: 'Value recorded', value: c.valuation_n ? nfmt(Math.round(c.valuation_sum)) : '—', sub: c.valuation_n ? `on ${plural(c.valuation_n, 'asset')}` : 'not recorded' },
+          // SUMS: the figure is a total, the click opens the hosts that carry it (their count is in the sub-line)
+          { label: 'Total compute', value: <D f={{ has_cpu: '1' }} n={c.vcpu_n ?? 0} label="Hosts with CPU cores recorded (the hosts behind the vCPU total)">{nfmt(c.vcpu)}</D>, sub: `vCPU on ${plural(c.vcpu_n ?? 0, 'host')}` },
+          { label: 'Total memory', value: <D f={{ has_ram: '1' }} n={c.ram_n ?? 0} label="Hosts with memory recorded (the hosts behind the RAM total)">{gb(c.ram_gb)}</D>, sub: `RAM on ${plural(c.ram_n ?? 0, 'host')}` },
+          { label: 'Total storage', value: <D f={{ has_disk: '1' }} n={c.disk_n ?? 0} label="Hosts with storage recorded (the hosts behind the disk total)">{gb(c.disk_gb)}</D>, sub: `disk on ${plural(c.disk_n ?? 0, 'host')}` },
+          { label: 'Value recorded', value: c.valuation_n ? <D f={{ has_value: '1' }} n={c.valuation_n} label="Assets with a value recorded (the assets behind the value total)">{nfmt(Math.round(c.valuation_sum))}</D> : '—', sub: c.valuation_n ? `on ${plural(c.valuation_n, 'asset')}` : 'not recorded' },
         ];
         return (
           // Stat tiles that fill the grid evenly — no more figures floated in the middle of a void.

@@ -36,6 +36,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
+from ..modules.vuln_management._adhoc_filter import inventory_assets_only
+
 from ..models import (
     CriticalityAssessmentActivity,
     CriticalityAssessmentComment,
@@ -1864,7 +1866,8 @@ def coverage_stats(
 ):
     tenant_id = _tenant_id_or_403(current_user, db)
     total_assets = (
-        db.query(func.count(ITAsset.id)).filter(ITAsset.tenant_id == tenant_id).scalar() or 0
+        # inventory rows only (the register's rule): an ad-hoc pentest target is not an asset to assess
+        db.query(func.count(ITAsset.id)).filter(ITAsset.tenant_id == tenant_id, *inventory_assets_only(ITAsset)).scalar() or 0
     )
     # Distinct assets covered by either kind.
     assessed_asset_ids = set()

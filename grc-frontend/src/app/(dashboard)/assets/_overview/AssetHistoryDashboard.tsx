@@ -251,7 +251,7 @@ function CategoryCard({ summary, items, days, onCategory }: { summary: Summary; 
 
 type AssetStat = { id: number; name: string; type?: string | null; n: number; fields: number; last?: string; cats: Map<string, number> };
 
-function AssetsCard({ items, totalAssets, days }: { items: ChangeEntry[]; totalAssets?: number; days: number }) {
+function AssetsCard({ items, totalAssets, days, changedIds }: { items: ChangeEntry[]; totalAssets?: number; days: number; /** inventory assets that still exist and changed in the period (undefined until the asset list loads) */ changedIds?: number[] }) {
   const all = useMemo(() => {
     const m = new Map<number, AssetStat>();
     for (const e of items) {                       // newest first, so the first entry seen is the last change
@@ -265,7 +265,13 @@ function AssetsCard({ items, totalAssets, days }: { items: ChangeEntry[]; totalA
     return Array.from(m.values()).sort((a, b) => b.n - a.n || b.fields - a.fields);
   }, [items]);
   const top = all.slice(0, TOP_N);
-  const unchanged = totalAssets !== undefined ? Math.max(0, totalAssets - all.length) : undefined;
+  // The footer counts INVENTORY assets (deleted ones keep their journal rows but are not assets any more),
+  // the same basis as the "Assets changed" tile, so each number equals the asset list it opens.
+  const changedN = changedIds ? changedIds.length : Math.min(all.length, totalAssets ?? all.length);
+  const unchanged = totalAssets !== undefined ? Math.max(0, totalAssets - changedN) : undefined;
+  const assetList = (n: number, ids: string, label: string) => (changedIds && n > 0 && ids
+    ? <Drill entity="assets" scope="none" variant="text" as="span" filters={{ scope: 'all', id: ids }} count={n} label={label} title={`${label} · last ${days} days`}>{n.toLocaleString()}</Drill>
+    : n.toLocaleString());
   return (
     <Card title="Most-changed assets" meta="Changes · fields">
       {top.length ? (
@@ -298,11 +304,11 @@ function AssetsCard({ items, totalAssets, days }: { items: ChangeEntry[]; totalA
       {unchanged !== undefined && totalAssets ? (
         <div className="mt-2 pt-2 text-[11.5px]" style={{ borderTop: `1px solid ${DIVIDER}`, color: SEC }}>
           <div className="flex h-[8px] rounded-full overflow-hidden" style={{ background: TRACK_BG }} aria-hidden>
-            <span style={{ width: `${(all.length / totalAssets) * 100}%`, background: BRAND }} />
+            <span style={{ width: `${(changedN / totalAssets) * 100}%`, background: BRAND }} />
           </div>
           <div className="flex mt-1">
-            <span><b style={{ color: BRAND }}>{all.length}</b> changed</span>
-            <span className="ml-auto"><b style={{ color: INK }}>{unchanged}</b> of {totalAssets} assets with no change</span>
+            <span><b style={{ color: BRAND }}>{assetList(changedN, (changedIds ?? []).join(','), 'Assets changed')}</b> changed</span>
+            <span className="ml-auto"><b style={{ color: INK }}>{assetList(unchanged, (changedIds ?? []).map((id) => `!${id}`).join(','), 'Assets with no change')}</b> of {totalAssets} assets with no change</span>
           </div>
         </div>
       ) : null}
@@ -414,7 +420,7 @@ export default function AssetHistoryDashboard({ items, days, capped, onCategory 
         { label: 'Assets changed', value: live.data && changedIds.length
           ? <Drill entity="assets" scope="none" variant="text" as="span" filters={{ scope: 'all', id: changedIds.join(',') }} count={changedAssets} label="Assets changed in the period" title={`Assets changed in the last ${days} days`}>{changedAssets.toLocaleString()}</Drill>
           : changedAssets.toLocaleString(), sub: totalAssets ? `of ${totalAssets.toLocaleString()} assets` : undefined },
-        { label: 'Fields changed', value: summary.fieldChanges.toLocaleString(), sub: plural(summary.byCategory.length, 'category', 'categories') },
+        { label: 'Fields changed', value: <C f={{ days: D }} n={summary.entries} label="The changes behind the fields-changed total">{summary.fieldChanges.toLocaleString()}</C>, sub: `in ${plural(summary.entries, 'change', 'changes')} · ${plural(summary.byCategory.length, 'category', 'categories')}` },
         { label: 'Changes today', value: <C f={{ days: D, day: todayKey }} n={today} label="Changes today" />, sub: `Since midnight ${TZ_LABEL}` },
         { label: 'Last change', value: relTime(summary.last), sub: summary.last ? `${fmtDate(summary.last)}, ${fmtTime(summary.last)} ${TZ_LABEL}` : undefined },
       ]} />
@@ -427,7 +433,7 @@ export default function AssetHistoryDashboard({ items, days, capped, onCategory 
         <VolumeChart items={items} summary={summary} days={days} />
         <SourceCard summary={summary} days={days} />
         <CategoryCard summary={summary} items={items} days={days} onCategory={onCategory} />
-        <AssetsCard items={items} totalAssets={totalAssets} days={days} />
+        <AssetsCard items={items} totalAssets={totalAssets} days={days} changedIds={live.data ? changedIds : undefined} />
         <FieldsCard summary={summary} items={items} days={days} />
         <RecentCard items={items} rows={rows} />
       </div>

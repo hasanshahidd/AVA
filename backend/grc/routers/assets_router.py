@@ -420,6 +420,7 @@ def _open_finding_pairs(db: Session, asset_ids: list, user_tenants: list, extra:
          .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
          .filter(VulnerabilityAssetLink.asset_id.in_(asset_ids),
                  Vulnerability.tenant_id.in_(user_tenants),
+                 Vulnerability.template_type.is_(None),  # findings only (shared finding basis): no advisory / NCA-template rows
                  or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES))))
     return [(r[0], dict(zip(cols, r[1:]))) for r in q.all()]
 

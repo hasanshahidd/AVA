@@ -339,7 +339,7 @@ export default function CisDashboard() {
   const grid = 'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12';
 
   return (
-    <div className="flex flex-col gap-2.5" style={{ zoom: 0.8, background: '#EDF0F5', padding: '12px 16px', minHeight: 'calc((100vh - 46px) / 0.8)', fontFamily: FONT, color: T.text }}>
+    <div className="flex flex-col gap-2.5" style={{ zoom: 0.8, background: '#EDF0F5', padding: '12px 16px', minHeight: '100%', fontFamily: FONT, color: T.text }}>
       {overviewQ.isLoading ? (
         <Loading rows={6} note="Loading CIS scan results across the estate…" />
       ) : overviewQ.isError ? (

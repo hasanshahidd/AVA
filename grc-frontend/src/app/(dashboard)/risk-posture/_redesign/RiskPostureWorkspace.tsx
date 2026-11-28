@@ -492,12 +492,12 @@ export default function RiskPostureWorkspace() {
           <div className="flex flex-1 flex-col">
             <Insight>
               {D.avgDQ != null
-                ? <>The risk picture is <Hl>{D.avgDQ}%</Hl> complete on average. Hardening is measured on <Hl>{nfmt(n({ dim: 'cis', side: 'internal' }))}</Hl> of {nfmt(n({ side: 'internal' }))} internal hosts; vulnerability data on <Hl>{nfmt(n({ dim: 'vuln' }))}</Hl> of {nfmt(hosts)} hosts.</>
+                ? <>The risk picture is <Hl>{D.avgDQ}%</Hl> complete on average. Hardening is measured on <Hl>{nfmt(n({ dim: 'cis', side: 'internal' }))}</Hl> of {nfmt(n({ side: 'internal' }))} internal hosts; the vulnerability dimension on <Hl>{nfmt(n({ dim: 'vuln' }))}</Hl> of {nfmt(hosts)} hosts.</>
                 : <>Nothing is scored yet — connect telemetry or run a scan to start measuring coverage.</>}
             </Insight>
             <div className="flex flex-1 flex-col justify-between gap-2.5 py-1">
               <CoverageBar label="CIS hardening scanned" f={{ dim: 'cis', side: 'internal' }} n={n({ dim: 'cis', side: 'internal' })} d={n({ side: 'internal' })} />
-              <CoverageBar label="Vulnerability data linked" f={{ dim: 'vuln' }} n={n({ dim: 'vuln' })} d={hosts} />
+              <CoverageBar label="Vulnerability dimension scored (internal model)" f={{ dim: 'vuln' }} n={n({ dim: 'vuln' })} d={hosts} />
               <CoverageBar label="External hosts graded" f={{ side: 'external', scored: '1' }} n={n({ side: 'external', scored: '1' })} d={n({ side: 'external' })} />
             </div>
             <div className="flex flex-wrap gap-1.5 pt-3">
@@ -506,11 +506,11 @@ export default function RiskPostureWorkspace() {
               <GapPill f={{ scored: '0' }} n={n({ scored: '0' })} label="not yet scored" tone="muted" />
               {/* a FINDINGS number: opens the open findings on the hosts that carry them */}
               {vulnIds.length
-                ? <Drill entity="findings" scope="none" filters={{ asset: vulnIds.join(',') }} count={D.openVulns} label="Active vulnerabilities on scored hosts" title="Open findings on the scored hosts" variant="none"
+                ? <Drill entity="findings" scope="none" filters={{ asset: vulnIds.join(',') }} count={D.openVulns} label="Open findings linked to the scored hosts" title="Open findings on the scored hosts" variant="none"
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E5EC] bg-white px-2.5 py-1 text-[11px] hover:bg-[#F6F7FB]">
-                    <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">{nfmt(D.openVulns)}</b><span className="text-[#5B6673]">active vulns</span><span className="text-[#C6CDD4]">›</span>
+                    <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">{nfmt(D.openVulns)}</b><span className="text-[#5B6673]">open findings on scored hosts</span><span className="text-[#C6CDD4]">›</span>
                   </Drill>
-                : <GapPill n={D.openVulns} label="active vulns" tone="danger" />}
+                : <GapPill n={D.openVulns} label="open findings on scored hosts" tone="danger" />}
             </div>
           </div>
         </Card>

@@ -30,7 +30,7 @@ export type EstateTags = Partial<{
   side: string; cls: string; sub: string; os: string; os_line: string; hosting: string; verification: string; root: string;
   crit: string; owner: boolean; cis: boolean; seen30: boolean; seen: string; eol: string; life: string; life_set: boolean;
   env: string; dclass: string; origin: string; mgmt: string; team: string; in_scope: boolean; cde: boolean; ephi: boolean;
-  regulated: string; probed: boolean; tls_expired: boolean; tls_expiring: boolean; hw: boolean; posture: boolean; cap: boolean; sw: boolean;
+  regulated: string; probed: boolean; tls_expired: boolean; tls_expiring: boolean; hw: boolean; posture: boolean; cap: boolean; cap_cpu: boolean; cap_ram: boolean; cap_disk: boolean; val: boolean; sw: boolean;
 }>;
 /** An inventory row as GET /assets returns it (+ the joined tags). Structural, so the register's ITAsset rows fit. */
 export type AssetRec = Partial<Omit<ITAsset, 'id' | 'name'>> & {
@@ -135,6 +135,11 @@ const DIMS: Dim[] = [
   { key: 'tls_expiring', label: 'TLS expiring', type: 'bool', get: tag('tls_expiring'), trueLabel: 'TLS expiring ≤30 days', falseLabel: 'TLS not expiring soon' },
   { key: 'tls', label: 'TLS certificate', type: 'enum', get: (a) => (a.tags?.tls_expired ? 'expired' : a.tags?.tls_expiring ? 'expiring' : 'none'), options: opts(['expired', 'Expired'], ['expiring', 'Expiring ≤30 days'], ['none', 'Valid / not observed']) },
   { key: 'capacity', label: 'Capacity', type: 'bool', get: tag('cap'), trueLabel: 'CPU / memory / disk recorded', falseLabel: 'No capacity recorded' },
+  // the hosts behind each SUM on the Estate scale card
+  { key: 'has_cpu', label: 'CPU cores', type: 'bool', get: tag('cap_cpu'), trueLabel: 'CPU cores recorded', falseLabel: 'No CPU cores recorded' },
+  { key: 'has_ram', label: 'Memory', type: 'bool', get: tag('cap_ram'), trueLabel: 'Memory recorded', falseLabel: 'No memory recorded' },
+  { key: 'has_disk', label: 'Storage', type: 'bool', get: tag('cap_disk'), trueLabel: 'Storage recorded', falseLabel: 'No storage recorded' },
+  { key: 'has_value', label: 'Value', type: 'bool', get: tag('val'), trueLabel: 'Value recorded', falseLabel: 'No value recorded' },
   { key: 'software', label: 'Software', type: 'bool', get: tag('sw'), trueLabel: 'Software inventoried', falseLabel: 'Software not inventoried' },
   { key: 'cis', label: 'CIS', type: 'bool', get: tag('cis'), trueLabel: 'CIS benchmarked', falseLabel: 'No CIS benchmark run' },
   { key: 'eol', label: 'End-of-life', type: 'enum', get: tag('eol'), options: opts(['past', 'Past end-of-life'], ['soon', 'Due ≤90 days'], ['known', 'Dated, later'], ['none', 'No EOL date']) },
