@@ -258,6 +258,7 @@ export default function AuditLogsPage() {
   const [topActors, setTopActors] = useState<{ key: string; label: string; count: number }[]>([]);
   const [topActions, setTopActions] = useState<{ key: string; label: string; count: number }[]>([]);
   const filterKey = JSON.stringify(url.filters);
+  const [groupsBusy, setGroupsBusy] = useState(false);   // the counts below are being recomputed: shown dimmed, never as if current
   const [availableActions, setAvailableActions] = useState<string[]>([]);
   const [availableModules, setAvailableModules] = useState<string[]>([]);
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
@@ -274,8 +275,11 @@ export default function AuditLogsPage() {
     let off = false;
     const dr = getDateRange() as Record<string, string>;
     const base = { limit: 1, offset: 0, action: actionFilter !== 'all' ? actionFilter : undefined, module: moduleFilter !== 'all' ? moduleFilter : undefined, start_date: dr.start_date, end_date: dr.end_date, search: searchText || undefined };
-    apiClient.get('/admin/audit-logs', { params: { ...base, action_eq: actionEq || undefined, group_by: 'user' } }).then((r) => { if (!off) setTopActors(r.data.groups ?? []); }).catch(() => { if (!off) setTopActors([]); });
-    apiClient.get('/admin/audit-logs', { params: { ...base, user_id: userFilter || undefined, group_by: 'action' } }).then((r) => { if (!off) setTopActions(r.data.groups ?? []); }).catch(() => { if (!off) setTopActions([]); });
+    setGroupsBusy(true);
+    Promise.all([
+      apiClient.get('/admin/audit-logs', { params: { ...base, action_eq: actionEq || undefined, group_by: 'user' } }).then((r) => { if (!off) setTopActors(r.data.groups ?? []); }).catch(() => { if (!off) setTopActors([]); }),
+      apiClient.get('/admin/audit-logs', { params: { ...base, user_id: userFilter || undefined, group_by: 'action' } }).then((r) => { if (!off) setTopActions(r.data.groups ?? []); }).catch(() => { if (!off) setTopActions([]); }),
+    ]).finally(() => { if (!off) setGroupsBusy(false); });
     return () => { off = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey]);
@@ -680,10 +684,10 @@ export default function AuditLogsPage() {
         )}
       </div>
 
-      {/* Search: actor, action, module, record id, IP address, request path and recorded details */}
+      {/* Search: person, action, module, record id, IP address (server-side, all pages) */}
       <div data-list="audit" data-list-scope="audit log entries" role="search" aria-label="Search audit log entries">
         <SmartSearch value={{ ...EMPTY_SEARCH, q: searchText }} onChange={(n) => url.set('q', n.q || null, 'replace')}
-          placeholder="Search audit log entries: person, action, module, record id, IP address, path…">
+          placeholder="Search audit log entries: person, action, module, record id, IP address…">
           <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" aria-live="polite" data-list-count={logs.length} data-list-total={total} data-loading={loading || undefined}>
             <b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> entr{total === 1 ? 'y' : 'ies'}{url.active ? ' match' : ''}
           </span>
@@ -691,7 +695,7 @@ export default function AuditLogsPage() {
         </SmartSearch>
       </div>
       {(topActors.length > 0 || topActions.length > 0) && (
-        <div className="flex flex-col gap-1.5">
+        <div className={`flex flex-col gap-1.5 ${groupsBusy ? 'opacity-50' : ''}`} aria-busy={groupsBusy} data-audit-groups data-loading={groupsBusy || undefined}>
           {([['Most active people', topActors, 'user', userFilter], ['Most frequent actions', topActions, 'action_eq', actionEq]] as const).map(([title, groups, key, cur]) => groups.length > 0 && (
             <div key={key} className="flex flex-wrap items-center gap-1.5" aria-label={title}>
               <span className="w-[150px] shrink-0 text-[11px] text-slate-500">{title}{url.active ? ' (in this view)' : ''}</span>

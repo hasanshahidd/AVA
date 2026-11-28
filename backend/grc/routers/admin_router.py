@@ -1214,8 +1214,7 @@ def list_audit_logs(
             GlobalAuditLog.resource_type.ilike(_pat, escape="\\"),
             _cast(GlobalAuditLog.resource_id, _Str).ilike(_pat, escape="\\"),
             GlobalAuditLog.ip_address.ilike(_pat, escape="\\"),
-            # the recorded request path, sentence, summary and actor name (not the whole JSON: user agents and payloads would match everything)
-            *[func.json_extract_path_text(GlobalAuditLog.changes, _k).ilike(_pat, escape="\\") for _k in ("path", "detail", "summary", "actor_display")],
+            # not the JSON details: some rows hold \u0000, which Postgres cannot extract as text, and a whole-JSON match hits every user agent
             GlobalAuditLog.user_id.in_(_actors),
         ))
 
