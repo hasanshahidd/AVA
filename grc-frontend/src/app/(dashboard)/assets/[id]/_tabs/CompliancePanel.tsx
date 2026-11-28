@@ -37,6 +37,9 @@
  */
 
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { SCAN_ACTIVITY, SCAN_RUNS } from '@/lib/interactive/pageLists';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -639,6 +642,17 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     }
     return groups;
   }, [runs]);
+
+  // Scan sessions: the search looks through the rule results of this asset's scans (?c.scan-runs.*);
+  // a session keeps only its matching results, and sessions with none are hidden.
+  const runL = useListSearch(SCAN_RUNS, runs as any[]);
+  const runHits = useMemo(() => new Set(runL.rows.map((r: any) => r.id)), [runL.rows]);
+  // Activity: one row per scan session (?c.scan-activity.*).
+  const activityRows = useMemo(() => sessions.map((s) => {
+    const t = totalsOf(s.runs);
+    return { id: s.id, startedAt: s.startedAt, when: new Date(s.startedAt).toLocaleString(), outcome: t.running > 0 ? 'running' : 'completed', passed: t.passed, failed: t.failed, error: t.error };
+  }), [sessions]);
+  const actL = useListSearch(SCAN_ACTIVITY, activityRows);
 
   const pluginLabel = (run: any): string => {
     if (run.plugin_title) return run.plugin_title;
@@ -1353,6 +1367,10 @@ export default function CompliancePanel({ asset }: { asset: any }) {
             </div>
           )}
 
+          <div className="px-4 py-2.5 border-b border-[#F0F3F5]">
+            {runs.length > 0 && <ListBar def={SCAN_RUNS} list={runL} />}
+            <ListEmpty def={SCAN_RUNS} list={runL} />
+          </div>
           {runsQuery.isLoading ? (
             <div className="px-[18px] py-6 text-[12px] text-[#8A95A1] flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />Loading runs…</div>
           ) : sessions.length === 0 ? (
@@ -1362,17 +1380,20 @@ export default function CompliancePanel({ asset }: { asset: any }) {
               <p className="text-[11.5px] text-[#8A95A1] mt-1">Results will appear here on the next agent tick or scheduled scan — or run one now.</p>
             </div>
           ) : sessions.map((session: any) => {
-            const isOpen = effectiveOpen.has(session.id);
+            const hits: any[] = runL.active ? session.runs.filter((r: any) => runHits.has(r.id)) : session.runs;
+            if (runL.active && !hits.length) return null;
+            const isOpen = runL.active || effectiveOpen.has(session.id);
             const t = totalsOf(session.runs);
             const spanSec = Math.round(Math.max(0, session.startedAt - session.endedAt) / 1000);
             const rate = t.total ? Math.round((t.passed / t.total) * 100) : 0;
-            const shown = session.runs.slice(0, 100);
+            // shortcut: at most 500 matching rows are drawn per session; the footer says so when more match.
+            const shown = hits.slice(0, runL.active ? 500 : 100);
             return (
               <div key={session.id} className="border-t border-[#F0F3F5] first:border-t-0">
                 <button type="button" onClick={() => toggleSession(session.id)} className="flex w-full items-center gap-2.5 px-4 py-3 text-[12.5px] font-semibold text-[#3A4653] hover:bg-[#F7FBFA] text-left">
                   <span className="text-[#9BA6B2] transition-transform shrink-0" style={{ transform: isOpen ? 'rotate(90deg)' : 'none' }}><Ic size={14}><path d="M9 6l6 6-6 6" /></Ic></span>
                   <span className="flex-1 min-w-0 truncate">Scan at {formatTime(new Date(session.startedAt).toISOString())}</span>
-                  <span className="text-[10px] text-[#AEB8C2] shrink-0">{t.total.toLocaleString()} rules · {spanSec}s</span>
+                  <span className="text-[10px] text-[#AEB8C2] shrink-0">{runL.active ? `${hits.length.toLocaleString()} of ` : ''}{t.total.toLocaleString()} rules · {spanSec}s</span>
                   <span className="ml-2 shrink-0"><Pill tone="ok">PASS {t.passed}</Pill></span>
                   <span className="ml-1.5 shrink-0"><Pill tone="red">FAIL {t.failed}</Pill></span>
                   {t.error > 0 && <span className="ml-1.5 shrink-0"><Pill tone="warn">ERR {t.error}</Pill></span>}
@@ -1400,6 +1421,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       return (
                         <div
                           key={run.id}
+                          data-scan-run
                           role="button"
                           tabIndex={0}
                           onClick={() => setDetailRun(run)}
@@ -1409,8 +1431,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                           style={{ gridTemplateColumns: 'minmax(0,1fr) 92px 56px 14px' }}
                         >
                           <div className="min-w-0">
-                            <b className="font-semibold leading-snug">{pluginLabel(run)}</b>
-                            {run.result_summary && <span className="block text-[10px] text-[#8A95A1] line-clamp-1">{run.result_summary}</span>}
+                            <b className="font-semibold leading-snug"><Mark text={pluginLabel(run)} q={runL.q} /></b>
+                            {run.result_summary && <span className="block text-[10px] text-[#8A95A1] line-clamp-1"><Mark text={run.result_summary} q={runL.q} /></span>}
                           </div>
                           <span className="justify-self-start">
                             {st === 'passed' ? <Pill tone="ok">✓ Passed</Pill>
@@ -1425,7 +1447,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       );
                     })}
                     <div className="px-4 py-2.5 border-t border-[#F0F3F5] text-[11px] text-[#8A95A1]">
-                      {session.runs.length > shown.length && <>Showing first {shown.length} of {session.runs.length.toLocaleString()} · </>}
+                      {hits.length > shown.length && <>Showing first {shown.length} of {hits.length.toLocaleString()} · </>}
                       Sample outcomes per benchmark shown · full results arrive via the asset API
                     </div>
                   </>
@@ -1446,16 +1468,20 @@ export default function CompliancePanel({ asset }: { asset: any }) {
             </div>
             <Pill tone="neutral">{sessions.length} event{sessions.length === 1 ? '' : 's'}</Pill>
           </div>
+          <div className="px-4 py-2.5 border-b border-[#F0F3F5]">
+            {sessions.length > 0 && <ListBar def={SCAN_ACTIVITY} list={actL} sortMenu />}
+            <ListEmpty def={SCAN_ACTIVITY} list={actL} />
+          </div>
           {sessions.length === 0 ? (
             <div className="px-5 py-[30px] text-center">
               <b className="text-[12.5px] font-semibold">No recorded activity for this asset</b>
               <p className="text-[11.5px] text-[#8A95A1] mt-1">Scan runs appear here once a CIS scan has been run against it.</p>
             </div>
-          ) : sessions.map((session: any) => {
-            const t = totalsOf(session.runs);
-            const running = t.running > 0;
+          ) : actL.rows.map((t: any) => {
+            const session = t;
+            const running = t.outcome === 'running';
             return (
-              <div key={session.id} className="flex items-center gap-[11px] px-[18px] py-[13px] border-b border-[#F0F3F5] last:border-b-0">
+              <div key={session.id} data-scan-activity className="flex items-center gap-[11px] px-[18px] py-[13px] border-b border-[#F0F3F5] last:border-b-0">
                 <span className="w-[9px] h-[9px] rounded-full shrink-0" style={{ background: running ? '#D8A93B' : '#014A81' }} />
                 <div className="flex-1 min-w-0">
                   <b className="text-[12px] font-semibold">Compliance scan — {running ? 'running' : 'completed'}</b>

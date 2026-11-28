@@ -6,7 +6,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { PLUGIN_MAPPINGS, PLUGIN_RUNS } from '@/lib/interactive/pageLists';
 import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi, assetsApi } from '@/lib/api';
 
@@ -72,21 +73,6 @@ const RUN_STATUS: Record<string, string> = {
 };
 
 /** What the run-history search on a rule's page looks through. */
-const PLUGIN_MAPPINGS: ListDef<any> = {
-  key: 'plugin-controls', scope: 'controls this rule is mapped to',
-  fields: [{ key: 'framework_name', label: 'Framework', get: (m) => m.framework_name }, { key: 'control_code', label: 'Control', get: (m) => m.control_code }, { key: 'weight', label: 'Weight', get: (m) => m.weight ?? 1 }],
-  facets: [{ key: 'framework', label: 'Framework', type: 'enum', get: (m) => m.framework_name }],
-};
-const PLUGIN_RUNS: ListDef<any> = {
-  key: 'plugin-runs', scope: 'runs of this rule',
-  fields: [{ key: 'asset_name', label: 'Asset', get: (r) => r.asset_name }, { key: 'connection_name', label: 'Connection', get: (r) => r.connection_name }, { key: 'status', label: 'Status', get: (r) => r.status }, { key: 'summary', label: 'Summary', get: (r) => r.result_summary ?? r.summary }, { key: 'evidence_hash', label: 'Evidence hash', get: (r) => r.evidence_hash }],
-  facets: [
-    { key: 'status', label: 'Result', type: 'enum', get: (r) => r.status },
-    { key: 'triggered', label: 'Triggered', type: 'enum', get: (r) => r.trigger_type ?? r.triggered_by },
-    { key: 'asset', label: 'Asset', type: 'enum', get: (r) => r.asset_name },
-  ],
-};
-
 export default function CompliancePluginDetailPage() {
   const params = useParams<{ id: string }>();
   const pluginId = Number(params.id);

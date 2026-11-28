@@ -25,7 +25,8 @@
  * next/font, see globals.css) rather than re-declared.
  */
 
-import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { ATTACHMENTS } from '@/lib/interactive/pageLists';
 import { Mark } from '@/lib/interactive/mark';
 import { FileCheck, X } from 'lucide-react';
 import { InlineLinkPicker } from '@/components/ui';
@@ -66,13 +67,6 @@ export interface AttachmentsPanelProps {
   onUnlinkEvidence: (linkId: number) => void;
   isUnlinking: boolean;
 }
-
-/** What the Attachments tab's search looks through. */
-const ATTACHMENTS: ListDef<any> = {
-  key: 'attachments', scope: 'evidence attached to this asset',
-  fields: [{ key: 'name', label: 'Name', get: (e) => e.name }, { key: 'relationship_type', label: 'Relationship', get: (e) => e.relationship_type }],
-  facets: [{ key: 'relationship_type', label: 'Relationship', type: 'enum', get: (e) => e.relationship_type }],
-};
 
 export default function AttachmentsPanel({
   asset,
@@ -204,6 +198,9 @@ export default function AttachmentsPanel({
               <div className="mt-[14px]">
                 {picker('Link First Evidence', BTN_PRIMARY + ' px-4')}
               </div>
+              <p className="m-0 mt-3 max-w-[420px] text-[11px] text-[#8A95A1]" data-list-hint="attachments">
+                Once evidence is linked, a search box appears here: it searches the evidence attached to this asset by name, and filters and sorts it by relationship (supports, validates, documents).
+              </p>
             </div>
           )}
         </div>

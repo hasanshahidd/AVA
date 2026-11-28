@@ -28,7 +28,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { CARD_SHADOW, FONT, Loading, Skel, T, alpha, money, nfmt } from '../dashboard/_components/kit';
 import { EntitlementDrawer } from './_components/EntitlementDrawer';
 import { ImportDrawer } from './_components/ImportDrawer';
-import { EntitlementsTable, PositionsTable, UnlicensedTable } from './_components/RegisterTables';
+import { EntitlementsTable, PositionsTable, UnlicensedTable, posKey } from './_components/RegisterTables';
 import {
   EXPIRY_OPTIONS, LICENSE_PERMS, apiErrorMessage, compareEntitlements, dominantCurrency, matchesExpiry,
   normStatus, statusRank, statusTone,
@@ -382,7 +382,8 @@ export default function LicensesPage() {
     else if (!filteredEntitlements.length) body = filteredNothing('entitlements');
     else body = (
       <EntitlementsTable rows={filteredEntitlements.slice(0, ROW_CAP)} sort={sort} onSort={onSort}
-        canEdit={canEdit} canDelete={canDelete} deletingId={deletingId} onOpen={openEdit} onDelete={confirmDelete} />
+        canEdit={canEdit} canDelete={canDelete} deletingId={deletingId} onOpen={openEdit} onDelete={confirmDelete}
+        onConsumed={(e) => { setView('positions'); lf.replaceAll({ q: e.product, open: posKey(e) }); }} />
     );
     footer = (
       <>
@@ -399,7 +400,7 @@ export default function LicensesPage() {
         action={canCreate ? <button type="button" className={BTN_PRIMARY} onClick={openCreate}><Plus size={14} aria-hidden />Add entitlement</button> : undefined} />
     );
     else if (!filteredPositions.length) body = filteredNothing('products');
-    else body = <PositionsTable rows={filteredPositions.slice(0, ROW_CAP)} currency={cur} />;
+    else body = <PositionsTable key={lf.text('open')} openKey={lf.text('open') || undefined} rows={filteredPositions.slice(0, ROW_CAP)} currency={cur} />;
     footer = (
       <>
         <span>Showing <b className="tabular-nums text-[#334155]">{nfmt(Math.min(filteredPositions.length, ROW_CAP))}</b> of <b className="tabular-nums text-[#334155]">{nfmt(positions.length)}</b> products</span>

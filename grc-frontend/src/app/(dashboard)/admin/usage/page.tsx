@@ -2,7 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { AI_RECENT, AI_RUNS } from '@/lib/interactive/pageLists';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Mark } from '@/lib/interactive/mark';
 import {
   Activity,
@@ -117,18 +119,6 @@ function StatCard({
   );
 }
 
-const RUN_FIELDS = [
-  { key: 'feature', label: 'Feature', get: (r: any) => r.feature }, { key: 'status', label: 'Status', get: (r: any) => r.status },
-  { key: 'model', label: 'Model', get: (r: any) => r.model }, { key: 'user', label: 'User', get: (r: any) => r.user_name ?? r.user_email },
-];
-const RUN_FACETS = [
-  { key: 'feature', label: 'Feature', type: 'enum' as const, get: (r: any) => r.feature },
-  { key: 'status', label: 'Status', type: 'enum' as const, get: (r: any) => r.status },
-  { key: 'model', label: 'Model', type: 'enum' as const, get: (r: any) => r.model },
-];
-const AI_RUNS: ListDef<any> = { key: 'ai-runs', scope: 'AI runs in this period', fields: RUN_FIELDS, facets: RUN_FACETS };
-const AI_RECENT: ListDef<any> = { key: 'ai-recent', scope: 'recent AI runs', fields: RUN_FIELDS, facets: RUN_FACETS };
-
 export default function UsageMonitoringPage() {
   const [period, setPeriod] = useState<PeriodKey>('30d');
   const [view, setView] = useState<'overview' | 'detail'>('overview');
@@ -140,13 +130,24 @@ export default function UsageMonitoringPage() {
     queryFn: async () => (await adminApi.getAiUsageOverview(range)).data,
   });
 
+  // A chart mark drills to the runs behind it: ?dr.feature= (a "Where AI was used" bar) or ?dr.day= (a "Daily activity" bar).
+  const dr = useUrlFilters('dr');
+  const drFeature = dr.text('feature');
+  const drDay = dr.text('day');
+  const drilled = !!(drFeature || drDay);
+  const drill = (changes: Record<string, string>) => { dr.replaceAll(changes); setView('detail'); };
+  const runRange = useMemo(() => (drDay ? { start: `${drDay}T00:00:00Z`, end: `${drDay}T23:59:59.999Z` } : range), [drDay, range]);
+
   const runsQ = useQuery({
-    queryKey: ['admin', 'ai-usage', 'runs', range.start, range.end],
-    queryFn: async () => (await adminApi.getAiUsageRuns({ ...range, limit: 50 })).data,
-    enabled: view === 'detail',
+    queryKey: ['admin', 'ai-usage', 'runs', runRange.start, runRange.end, drFeature],
+    // shortcut: the server returns at most 200 runs per request; the heading says so when a mark has more.
+    queryFn: async () => (await adminApi.getAiUsageRuns({ ...runRange, limit: drilled ? 200 : 50, feature: drFeature || undefined })).data,
+    enabled: view === 'detail' || drilled,
   });
+  // the server matches the feature as "contains"; keep exactly the feature the bar stands for
+  const runRows = useMemo(() => ((runsQ.data?.runs ?? []) as any[]).filter((r) => !drFeature || r.feature === drFeature), [runsQ.data, drFeature]);
   // Search + filters over the AI runs on this page (URL: ?c.ai-runs.* for the detail list, ?c.ai-recent.* for the recent list)
-  const runL = useListSearch(AI_RUNS, (runsQ.data?.runs ?? []) as any[]);
+  const runL = useListSearch(AI_RUNS, runRows);
   const recentL = useListSearch(AI_RECENT, (overviewQ.data?.recent ?? []) as any[]);
 
   const overview = overviewQ.data;
@@ -231,7 +232,7 @@ export default function UsageMonitoringPage() {
         </div>
       )}
 
-      {!loading && overview && overview.configured && view === 'overview' && (
+      {!loading && overview && overview.configured && view === 'overview' && !drilled && (
         <>
           {overview.plain_english && (
             <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 leading-relaxed">
@@ -285,7 +286,9 @@ export default function UsageMonitoringPage() {
                   const max = Math.max(...overview.by_feature.map((r) => r.total_tokens), 1);
                   const pct = Math.round((row.total_tokens / max) * 100);
                   return (
-                    <div key={row.feature}>
+                    <div key={row.feature} role="button" tabIndex={0} data-usage-mark="feature" data-count={row.runs}
+                      title={`Show the ${row.runs} AI runs of ${row.feature}`} className="cursor-pointer rounded-md px-1 py-0.5 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]"
+                      onClick={() => drill({ feature: row.feature })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drill({ feature: row.feature }); } }}>
                       <div className="flex items-center justify-between text-[12px]">
                         <span className="font-medium text-slate-700">{row.feature}</span>
                         <span className="text-slate-500">
@@ -312,7 +315,10 @@ export default function UsageMonitoringPage() {
                   const max = Math.max(...overview.by_day.map((x) => x.total_tokens), 1);
                   const h = Math.max(4, Math.round((d.total_tokens / max) * 100));
                   return (
-                    <div key={d.date} className="flex flex-1 flex-col items-center gap-1" title={`${d.date}: ${fmtTokens(d.total_tokens)} tokens`}>
+                    <div key={d.date} role="button" tabIndex={0} data-usage-mark="day" data-count={d.runs}
+                      className="flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]"
+                      title={`${d.date}: ${fmtTokens(d.total_tokens)} tokens in ${d.runs} AI runs. Click to list them`}
+                      onClick={() => drill({ day: d.date })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drill({ day: d.date }); } }}>
                       <div className="w-full rounded-t bg-teal-500/70" style={{ height: `${h}%` }} />
                       <span className="text-[9px] text-slate-400">{d.date.slice(5)}</span>
                     </div>
@@ -357,10 +363,14 @@ export default function UsageMonitoringPage() {
         </>
       )}
 
-      {!loading && overview?.configured && view === 'detail' && (
+      {!loading && overview?.configured && (view === 'detail' || drilled) && (
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="border-b border-slate-100 px-4 py-3">
-            <h2 className="text-sm font-semibold text-slate-900">End-to-end AI runs</h2>
+            <h2 className="text-sm font-semibold text-slate-900" data-usage-drill-title>
+              {drilled ? `AI runs ${drFeature ? `of ${drFeature}` : ''}${drDay ? ` on ${drDay}` : ''}`.replace(/\s+/g, ' ') : 'End-to-end AI runs'}
+              {drilled && runsQ.data && <span className="ml-2 font-normal text-slate-500" data-usage-drill-count={runRows.length}>· {runRows.length} run{runRows.length === 1 ? '' : 's'}{(runsQ.data.total ?? 0) > 200 ? ' (first 200 shown)' : ''}</span>}
+              {drilled && <button type="button" onClick={() => dr.clear()} className="ml-3 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-teal-700 hover:underline">Show all runs</button>}
+            </h2>
             <p className="text-[12px] text-slate-500">
               Expand a row to inspect inputs, outputs, tokens, and metadata from LangSmith.
             </p>
@@ -372,11 +382,11 @@ export default function UsageMonitoringPage() {
             </div>
           )}
 
-          {runsQ.data && (runsQ.data.runs || []).length === 0 && (
+          {runsQ.data && runRows.length === 0 && (
             <p className="p-6 text-sm text-slate-400">No detailed runs found for this period.</p>
           )}
 
-          {(runsQ.data?.runs || []).length > 0 && <ListBar def={AI_RUNS} list={runL} slash className="p-3" />}
+          {runRows.length > 0 && <ListBar def={AI_RUNS} list={runL} slash className="p-3" />}
           <ListEmpty def={AI_RUNS} list={runL} />
           <ul className="divide-y divide-slate-100">
             {(runL.rows as NonNullable<typeof runsQ.data>['runs']).map((run) => {
