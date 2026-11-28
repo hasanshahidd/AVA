@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import {
   Activity,
   AlertCircle,
@@ -115,6 +117,18 @@ function StatCard({
   );
 }
 
+const RUN_FIELDS = [
+  { key: 'feature', label: 'Feature', get: (r: any) => r.feature }, { key: 'status', label: 'Status', get: (r: any) => r.status },
+  { key: 'model', label: 'Model', get: (r: any) => r.model }, { key: 'user', label: 'User', get: (r: any) => r.user_name ?? r.user_email },
+];
+const RUN_FACETS = [
+  { key: 'feature', label: 'Feature', type: 'enum' as const, get: (r: any) => r.feature },
+  { key: 'status', label: 'Status', type: 'enum' as const, get: (r: any) => r.status },
+  { key: 'model', label: 'Model', type: 'enum' as const, get: (r: any) => r.model },
+];
+const AI_RUNS: ListDef<any> = { key: 'ai-runs', scope: 'AI runs in this period', fields: RUN_FIELDS, facets: RUN_FACETS };
+const AI_RECENT: ListDef<any> = { key: 'ai-recent', scope: 'recent AI runs', fields: RUN_FIELDS, facets: RUN_FACETS };
+
 export default function UsageMonitoringPage() {
   const [period, setPeriod] = useState<PeriodKey>('30d');
   const [view, setView] = useState<'overview' | 'detail'>('overview');
@@ -131,6 +145,9 @@ export default function UsageMonitoringPage() {
     queryFn: async () => (await adminApi.getAiUsageRuns({ ...range, limit: 50 })).data,
     enabled: view === 'detail',
   });
+  // Search + filters over the AI runs on this page (URL: ?c.ai-runs.* for the detail list, ?c.ai-recent.* for the recent list)
+  const runL = useListSearch(AI_RUNS, (runsQ.data?.runs ?? []) as any[]);
+  const recentL = useListSearch(AI_RECENT, (overviewQ.data?.recent ?? []) as any[]);
 
   const overview = overviewQ.data;
   const loading = overviewQ.isLoading;
@@ -320,10 +337,12 @@ export default function UsageMonitoringPage() {
               {(overview.recent || []).length === 0 && (
                 <p className="py-4 text-sm text-slate-400">No recent AI runs for this tenant.</p>
               )}
-              {(overview.recent || []).map((r) => (
+              {(overview.recent || []).length > 0 && <ListBar def={AI_RECENT} list={recentL} className="py-2" />}
+              <ListEmpty def={AI_RECENT} list={recentL} />
+              {(recentL.rows as typeof overview.recent).map((r) => (
                 <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[13px]">
                   <div className="min-w-0">
-                    <p className="font-medium text-slate-800 truncate">{r.feature}</p>
+                    <p className="font-medium text-slate-800 truncate"><Mark text={r.feature} q={recentL.q} /></p>
                     <p className="text-[11px] text-slate-400">{fmtWhen(r.started_at)}</p>
                   </div>
                   <div className="flex items-center gap-3 text-[12px] text-slate-600">
@@ -357,8 +376,10 @@ export default function UsageMonitoringPage() {
             <p className="p-6 text-sm text-slate-400">No detailed runs found for this period.</p>
           )}
 
+          {(runsQ.data?.runs || []).length > 0 && <ListBar def={AI_RUNS} list={runL} slash className="p-3" />}
+          <ListEmpty def={AI_RUNS} list={runL} />
           <ul className="divide-y divide-slate-100">
-            {(runsQ.data?.runs || []).map((run) => {
+            {(runL.rows as NonNullable<typeof runsQ.data>['runs']).map((run) => {
               const open = expanded === run.id;
               return (
                 <li key={run.id}>
