@@ -365,7 +365,8 @@ export default function VulnCommandCenter({
   const LIFE: Filters = { state: 'all', status: '' };           // every lifecycle state: lifts a status page filter
   const sevData: Datum[] = m.sevDist.map((d) => ({ key: d.k, label: d.label, n: d.n, c: d.c, filters: { severity: d.k } }));
   const prioData: Datum[] = m.prio.map((p) => ({ key: p.k, label: p.label, n: p.n, c: p.c, hint: p.hint, filters: { priority: p.k } }));
-  const typeData: Datum[] = m.domains.map((d) => ({ key: d.label, label: d.label, n: d.n, c: d.c, filters: { family: (d.keys ?? []).join(';') } }));
+  // title in the card's own words: the raw families behind "Penetration test" are engine names the product never shows
+  const typeData: Datum[] = m.domains.map((d) => ({ key: d.label, label: d.label, n: d.n, c: d.c, filters: { family: (d.keys ?? []).join(';') }, title: `Open findings · Type: ${d.label}` }));
   const ageData: Datum[] = m.aging.map((a, i) => ({ key: AGE_OPTIONS[i].value, label: a.label, n: a.n, c: a.c, filters: { age: AGE_OPTIONS[i].value } }));
   const menu = (title: string, filters: Filters = {}) => <TileMenu entity="findings" filters={filters} title={title} />;
 
