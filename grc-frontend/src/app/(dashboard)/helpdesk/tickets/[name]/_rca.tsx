@@ -214,8 +214,8 @@ function Analysis({ name, canEdit, canDecide, onChanged }: { name: string; canEd
           <p>{newer.join("; ")}. This RCA was written before it arrived.</p>
           <p className="mt-1 text-[12px]">
             {data.switches?.rca_reanalyse_auto
-              ? "Re-analysis is automatic for this tenant: it runs once the evidence settles (see Runs below)."
-              : "Automatic re-analysis is off (Help Desk Settings → AI root cause analysis)."}
+              ? "Automatic re-analysis is on: a linked incident, or a reply or note on a Problem, queues one; a due re-analysis shows under Runs below."
+              : "Automatic re-analysis is off (Help Desk Settings → AI root cause analysis): re-analyse by hand."}
           </p>
           {canEdit && <div className="mt-2"><Btn variant="primary" icon={<Sparkles size={14} />} busy={starting} disabled={aiOff} onClick={start}>Re-analyse</Btn></div>}
         </Callout>
