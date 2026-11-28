@@ -114,6 +114,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.freshservice",
         "grc.modules.connectors.providers.zendesk",
         "grc.modules.connectors.providers.manageengine_sdp",
+        "grc.modules.connectors.providers.topdesk",
         # CMDB — external configuration-item import → assets
         "grc.modules.connectors.providers.broadcom_cmdb",
         "grc.modules.connectors.providers.servicenow_cmdb",
@@ -123,6 +124,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.glpi",
         "grc.modules.connectors.providers.snipeit",
         "grc.modules.connectors.providers.freshservice_assets",
+        "grc.modules.connectors.providers.itop",
         # SIEM — exploitation-signal pulls
         "grc.modules.connectors.providers.splunk",
         "grc.modules.connectors.providers.wazuh",
