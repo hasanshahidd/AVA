@@ -83,7 +83,7 @@ export default function ChokePointsPage() {
   const cov = data?.coverage;
 
   return (
-    <div className="space-y-4">
+    <div data-choke className="h-full overflow-y-auto space-y-4">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
