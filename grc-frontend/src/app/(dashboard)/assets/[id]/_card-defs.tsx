@@ -227,6 +227,8 @@ export function jumpInAsset(to: { tab?: string; ov?: string; list?: string; q?: 
   });
   // the page keeps the active tab in local state (useTabParam reads ?tab= only on mount)
   if (to.tab) window.dispatchEvent(new CustomEvent(ASSET_TAB_EVENT, { detail: to.tab }));
+  // lists inside a tab sit below its summary: bring the list (with its pre-filled search) into view once the tab has rendered
+  if (to.list && to.tab && to.tab !== 'overview') window.setTimeout(() => document.querySelector(`[data-list="${to.list}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 450);
 }
 export const ASSET_TAB_EVENT = 'asset:tab';
 
@@ -242,12 +244,12 @@ export function Spec({ spec, children, className = '' }: { spec: SpecRef; childr
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     overlays.showMenu(x ?? r.left, y ?? r.bottom + 4, [
       { label: `Assets with this ${what}`, hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value, spec.version)) },
-      ...(spec.version ? [{ label: `Assets with any version of this ${what}`, hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value)) }] : []),
-      { label: `Open findings on assets with this ${what}`, hint: 'Explore', onSelect: () => router.push(findingsOnAssetsWithHref(spec.kind, value, spec.version)) },
-      ...(['pkg', 'os', 'vendor', 'model', 'service', 'cpu', 'gpu'].includes(spec.kind) ? [{ label: `Advisories that name “${value.slice(0, 40)}”`, hint: 'Explore', onSelect: () => router.push(advisoriesNamingHref(value)) }] : []),
+      ...(spec.version ? [{ label: 'Assets with any version of it', hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value)) }] : []),
+      { label: 'Open findings on assets that have it', hint: 'Explore', onSelect: () => router.push(findingsOnAssetsWithHref(spec.kind, value, spec.version)) },
+      ...(['pkg', 'os', 'vendor', 'model', 'service', 'cpu', 'gpu'].includes(spec.kind) ? [{ label: 'Advisories that name it', hint: 'Explore', onSelect: () => router.push(advisoriesNamingHref(value)) }] : []),
       { separator: true },
-      { label: `Findings on this asset that mention “${value.slice(0, 40)}”`, hint: 'this asset', onSelect: () => jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: value }) },
-      { label: `Search this asset for “${value.slice(0, 40)}”`, hint: 'this asset', onSelect: () => updateUrl((p) => { p.set('a.q', value); p.set('a.open', '1'); }) },
+      { label: 'Findings on this asset that mention it', hint: 'here', onSelect: () => jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: value }) },
+      { label: 'Search this asset for it', hint: 'here', onSelect: () => updateUrl((p) => { p.set('a.q', value); p.set('a.open', '1'); }) },
       { label: 'Search everywhere', hint: 'Explore', onSelect: () => router.push(searchEverywhereHref(value)) },
       { separator: true },
       { label: 'Copy value', onSelect: () => { void navigator.clipboard?.writeText(shown); } },

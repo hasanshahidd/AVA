@@ -34,6 +34,8 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { ListBar, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronRight, X, ShieldCheck, ShieldAlert, Search,
@@ -204,6 +206,21 @@ function SoftwareLoadingBar() {
   );
 }
 
+/** What the Software tab's search looks through. */
+const SOFTWARE_LIST: ListDef<any> = {
+  key: 'software', scope: 'software installed on this asset',
+  fields: [
+    { key: 'name', label: 'Name', get: (s) => s.name ?? s.product }, { key: 'version', label: 'Version', get: (s) => s.version },
+    { key: 'publisher', label: 'Publisher', get: (s) => s.publisher ?? s.vendor }, { key: 'source', label: 'Source', get: (s) => s.source ?? 'scan' },
+  ],
+  facets: [
+    { key: 'source', label: 'Source', type: 'enum', get: (s) => s.source ?? 'scan' },
+    { key: 'publisher', label: 'Publisher', type: 'enum', get: (s) => s.publisher ?? s.vendor },
+    { key: 'tracked', label: 'Tracked as its own asset', type: 'bool', trueLabel: 'Tracked as its own asset', falseLabel: 'Not tracked as an asset', get: (s) => !!s.promoted_asset_id },
+    { key: 'no_version', label: 'Version missing', type: 'bool', trueLabel: 'Software with no version recorded', falseLabel: 'Software with a version', get: (s) => !s.version },
+  ],
+};
+
 export default function SoftwarePanel({
   assetId,
   canEdit,
@@ -220,9 +237,6 @@ export default function SoftwarePanel({
   const qc = useQueryClient();
   const { enabled: guideEnabled } = useGuide();
   const [setupEntry, setSetupEntry] = useState<SoftwareSetupEntry | null>(null);
-  const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('all');
-  const [publisherFilter, setPublisherFilter] = useState('all');
 
   const detected = useQuery({
     queryKey: ['asset-detected-software', assetId],
@@ -242,25 +256,12 @@ export default function SoftwarePanel({
   const posture = Array.isArray(detected.data) ? null : (detected.data?.security_posture ?? null);
   const ids = identifiers.data ?? [];
 
-  const publishers = useMemo(
-    () => Array.from(new Set(items.map((s: any) => s.publisher ?? s.vendor).filter(Boolean))).sort(),
-    [items],
-  );
-  const sources = useMemo(
-    () => Array.from(new Set(items.map((s: any) => s.source ?? 'scan'))).sort(),
-    [items],
-  );
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((s: any) => {
-      if (sourceFilter !== 'all' && (s.source ?? 'scan') !== sourceFilter) return false;
-      const pub = s.publisher ?? s.vendor ?? '';
-      if (publisherFilter !== 'all' && pub !== publisherFilter) return false;
-      if (!q) return true;
-      const name = String(s.name ?? s.product ?? '').toLowerCase();
-      return name.includes(q) || String(pub).toLowerCase().includes(q);
-    });
-  }, [items, search, sourceFilter, publisherFilter]);
+  // Search + filters over the installed software of this asset, in the URL (?c.software.*).
+  const itemsKey = detected.dataUpdatedAt;
+  const stableItems = useMemo(() => items, [itemsKey]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const L = useListSearch(SOFTWARE_LIST, stableItems);
+  const publishers = useMemo(() => Array.from(new Set(stableItems.map((x: any) => x.publisher ?? x.vendor).filter(Boolean))), [stableItems]);   // "Unique publishers" tile
+  const filtered = L.rows;
   const shown = Math.min(filtered.length, 200);
 
   const cats: Record<string, number> = posture?.categories ?? {};
@@ -360,25 +361,7 @@ export default function SoftwarePanel({
         <>
           {/* ===== SEARCH / FILTER ROW ===== */}
           <div className="flex flex-wrap items-center" style={{ gap: 8 }}>
-            <div className="relative" style={{ width: 260 }}>
-              <Search className="h-3.5 w-3.5 absolute pointer-events-none" style={{ left: 10, top: 10, color: FAINT }} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search installed software…"
-                className="border border-[#E8ECEE] bg-white focus:outline-none focus:border-[#005B96]"
-                style={{ width: '100%', height: 33, borderRadius: 10, padding: '0 10px 0 30px', fontSize: 12, fontFamily: 'inherit', color: INK }}
-              />
-            </div>
-            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className="border border-[#E8ECEE] bg-white cursor-pointer" style={selStyle}>
-              <option value="all">All sources</option>
-              {sources.map((s) => <option key={s} value={s}>{prettySource(s)}</option>)}
-            </select>
-            <select value={publisherFilter} onChange={(e) => setPublisherFilter(e.target.value)} className="border border-[#E8ECEE] bg-white cursor-pointer" style={selStyle}>
-              <option value="all">All publishers</option>
-              {publishers.map((p) => <option key={p} value={p}>{p}</option>)}
-            </select>
-            <span className="tabular-nums" style={{ marginLeft: 'auto', fontSize: 11.5, color: FAINT }}>{shown} of {items.length} shown</span>
+            <ListBar def={SOFTWARE_LIST} list={L} className="flex-1" views="asset.software" />
           </div>
 
           {/* ===== INSTALLED SOFTWARE TABLE ===== */}

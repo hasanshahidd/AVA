@@ -20,6 +20,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { ArrowDown, ArrowUp, MoreHorizontal } from 'lucide-react';
 import { SmartSearch, applySmartSearch, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from '@/components/interactive/SmartSearch';
 import { useOverlays } from '@/components/interactive/overlays';
+import { SavedViews } from '@/components/interactive/SavedViews';
 import { downloadText, toCsv } from './csv';
 import type { Facet } from './entities/types';
 import { searchEverywhereHref } from './specLinks';
@@ -86,7 +87,7 @@ export function useListSearch<R>(def: ListDef<R>, all: R[]) {
 export type ListSearch<R = any> = ReturnType<typeof useListSearch<R>>;
 
 /** The bar: search, Match on, Filter, the "N of M" count and a "⋯" menu (export the filtered rows, copy link, clear). */
-export function ListBar<R>({ def, list, className = '', slash = false, children }: { def: ListDef<R>; list: ListSearch<R>; className?: string; slash?: boolean; children?: ReactNode }) {
+export function ListBar<R>({ def, list, className = '', slash = false, views, children }: { def: ListDef<R>; list: ListSearch<R>; className?: string; slash?: boolean; /** saved-views scope: lets the user save this search + filters by name */ views?: string; children?: ReactNode }) {
   const overlays = useOverlays();
   const exportCsv = () => downloadText(`${def.scope.replace(/[^\w.-]+/g, '_').slice(0, 80)}_${new Date().toISOString().slice(0, 10)}.csv`,
     toCsv(def.fields.map((f) => f.label), list.rows.map((r) => def.fields.map((f) => cell(f.get(r))))));
@@ -108,6 +109,7 @@ export function ListBar<R>({ def, list, className = '', slash = false, children 
           <b className="font-semibold text-[#0F172A]">{list.rows.length.toLocaleString()}</b> of {list.total.toLocaleString()}
         </span>
         {children}
+        {views && <SavedViews scope={views} current={list.s as unknown as Record<string, unknown>} onApply={(p) => list.setS({ q: String(p.q ?? ''), matchOn: Array.isArray(p.matchOn) ? (p.matchOn as string[]) : [], filters: (p.filters ?? {}) as Record<string, string> })} />}
         <button type="button" onClick={menu} aria-haspopup="menu" aria-label={`More actions for ${def.scope}`} title="Export, copy link, clear"
           className="grid h-[30px] w-[30px] shrink-0 cursor-pointer place-items-center rounded-[8px] border border-[#E2E5EC] bg-white text-[#64748B] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]"><MoreHorizontal size={15} /></button>
       </SmartSearch>

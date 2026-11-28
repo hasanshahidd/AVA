@@ -191,6 +191,7 @@ export default function VulnerabilitiesPanel({
   const highN = sevCount('high');
   const medN = sevCount('medium');
   const lowN = sevCount('low');
+  const otherN = totalCount - critN - highN - medN - lowN;   // info + unrated: no tile of their own
   const pct = (n: number) => (totalCount > 0 ? `${((n / totalCount) * 100).toFixed(1)}% of total` : '—');
 
   const statusCounts = linkedDistinct.reduce<Record<string, number>>((acc, v) => {
@@ -421,12 +422,13 @@ export default function VulnerabilitiesPanel({
             </div>
 
             <div className="border-t border-[#F0F3F5] px-4 py-[13px]">
-              <div className="text-[11px] text-[#8A95A1] mb-2">Findings by severity · {totalCount} total</div>
+              <div className="text-[11px] text-[#8A95A1] mb-2">Findings by severity · {totalCount} total{otherN > 0 ? ` · ${otherN} informational or unrated (not coloured)` : ''}</div>
               <div className="flex h-[9px] rounded-full overflow-hidden bg-[#F0F3F5]">
                 <span className={SEV_DOT.critical} style={{ width: `${(critN / totalCount) * 100}%` }} />
                 <span className={SEV_DOT.high} style={{ width: `${(highN / totalCount) * 100}%` }} />
                 <span className={SEV_DOT.medium} style={{ width: `${(medN / totalCount) * 100}%` }} />
-                <span className={`flex-1 ${SEV_DOT.low}`} />
+                <span className={SEV_DOT.low} style={{ width: `${(lowN / totalCount) * 100}%` }} />
+                {/* the rest of the bar (track colour) is informational / unrated findings: it used to be painted as "low" */}
               </div>
             </div>
 
@@ -456,11 +458,11 @@ export default function VulnerabilitiesPanel({
         <>
           {/* search / severity filter row */}
           <div className="flex flex-wrap items-center gap-[7px]">
-            <ListBar def={LISTS.vulns} list={L} className="basis-full" />
+            <ListBar def={LISTS.vulns} list={L} className="basis-full" views="asset.vulnerabilities" />
             <button onClick={() => setSevAndReset(null)} className={FILTER_BTN(sevFilter === null)}>
               All {totalCount}
             </button>
-            {(['critical', 'high', 'medium', 'low'] as const).map((s) => (
+            {(['critical', 'high', 'medium', 'low', 'info'] as const).filter((s) => s !== 'info' || sevCount('info') > 0).map((s) => (
               <button key={s} onClick={() => setSevAndReset(s)} className={FILTER_BTN(sevFilter === s)}>
                 {cap(s)} {sevCount(s)}
               </button>

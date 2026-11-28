@@ -541,7 +541,7 @@ export function SoftwareCards({ A }: { A: any }) {
         <div className="px-3.5 pb-2.5">
           {panel === 'packages' && (
             <>
-              <ListBar def={pkgDef} list={pkgL} className="mb-2" />
+              <ListBar def={pkgDef} list={pkgL} className="mb-2" views="asset.packages" />
               <div ref={pkgL.box}>
               <SmallTable max="max-h-[260px]" head={<tr><th className={TH}><SortBtn list={pkgL} k="name">Package</SortBtn></th><th className={TH}><SortBtn list={pkgL} k="version">Version</SortBtn></th><th className={TH}><SortBtn list={pkgL} k="source">Source</SortBtn></th><th className={TH} title="Findings on this asset whose title, CVE or component contains the package name (a text match, not a scanner link)">Findings that mention it</th><th className={TH}>Tracked as asset</th></tr>}>
                 {pkgRows.map((p, i) => {
@@ -568,7 +568,7 @@ export function SoftwareCards({ A }: { A: any }) {
           )}
           {panel === 'services' && (
             <>
-              <ListBar def={LISTS.services} list={svcL} className="mb-2" />
+              <ListBar def={LISTS.services} list={svcL} className="mb-2" views="asset.services" />
               <div ref={svcL.box}>
               <SmallTable max="max-h-[260px]" head={<tr><th className={TH}><SortBtn list={svcL} k="name">Service</SortBtn></th><th className={TH}><SortBtn list={svcL} k="state">State</SortBtn></th><th className={TH}><SortBtn list={svcL} k="start_mode">Start</SortBtn></th><th className={TH}><SortBtn list={svcL} k="account">Account</SortBtn></th><th className={TH}><SortBtn list={svcL} k="path">Path</SortBtn></th></tr>}>
                 {svcRows.map((s, i) => (

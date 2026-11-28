@@ -8,6 +8,7 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import {
   Loader2, Save, CheckCircle2, Sparkles, Landmark, Fingerprint, Cpu,
   Database, ShieldCheck, Clock, Plug, Bug, Crosshair, FileText, ChevronDown, RefreshCw,
@@ -19,6 +20,20 @@ type Field = {
   key: string; letter: string; label: string; group: string;
   src: string; editable: boolean; value: any; auto_value: any; overridden: boolean;
 };
+const isFilled = (v: any) => v !== null && v !== undefined && String(v).trim() !== '';
+/** What the SBP tab's search looks through: the fields of the SBP inventory return for this asset. */
+const SBP_FIELDS: ListDef<Field> = {
+  key: 'sbp', scope: 'SBP inventory fields of this asset',
+  fields: [{ key: 'label', label: 'Field', get: (f) => f.label }, { key: 'value', label: 'Value', get: (f) => f.value }, { key: 'group', label: 'Section', get: (f) => f.group }, { key: 'letter', label: 'Column letter', get: (f) => f.letter }],
+  facets: [
+    { key: 'group', label: 'Section', type: 'enum', get: (f) => f.group },
+    { key: 'filled', label: 'Filled in', type: 'bool', trueLabel: 'Fields with a value', falseLabel: 'Fields still empty', get: (f) => isFilled(f.value) },
+    { key: 'editable', label: 'Entered by hand', type: 'bool', trueLabel: 'Fields entered by hand', falseLabel: 'Fields collected automatically', get: (f) => !!f.editable },
+    { key: 'overridden', label: 'Overridden', type: 'bool', trueLabel: 'Fields with a manual override', falseLabel: 'Fields without an override', get: (f) => !!f.overridden },
+    { key: 'src', label: 'Source', type: 'enum', get: (f) => f.src },
+  ],
+};
+
 type Sources = {
   va_findings: number; va_lanes: Record<string, number>; pt_findings: number;
   exploit_runs: number; exploits_confirmed: number; synced_at: string;
@@ -107,11 +122,13 @@ export default function SbpInventoryPanel({ assetId }: { assetId: number }) {
     return next;
   });
 
+  // Search + filters over the 52 SBP fields of this asset, in the URL (?c.sbp.*); the section cards show what matches.
+  const L = useListSearch(SBP_FIELDS, fields);
   const groups = useMemo(() => {
     const g: Record<string, Field[]> = {};
-    fields.forEach((f) => { (g[f.group] ||= []).push(f); });
+    (L.rows as Field[]).forEach((f) => { (g[f.group] ||= []).push(f); });
     return g;
-  }, [fields]);
+  }, [L.rows]);
 
   const stats = useMemo(() => {
     const filled = fields.filter((f) => filledVal(curVal(f))).length;
@@ -186,6 +203,9 @@ export default function SbpInventoryPanel({ assetId }: { assetId: number }) {
           </div>
         </div>
       </div>
+
+      <ListBar def={SBP_FIELDS} list={L} />
+      <ListEmpty def={SBP_FIELDS} list={L} />
 
       {/* ── grouped section cards ── */}
       {Object.entries(groups).map(([group, gf]) => {

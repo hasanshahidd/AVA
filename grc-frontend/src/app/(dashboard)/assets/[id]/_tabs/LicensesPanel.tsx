@@ -15,7 +15,9 @@
  *   - Nothing is shown for software the scan never saw; an asset with no scan reports
  *     an empty state, not "0 unlicensed".
  */
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
+import { ListBar, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, ArrowUpRight, Plus, Search } from 'lucide-react';
@@ -81,11 +83,23 @@ function StatusChip({ status }: { status?: string | null }) {
 const addLicenseHref = (r: AssetLicense) =>
   `/licenses?add=1&publisher=${encodeURIComponent(r.publisher ?? '')}&product=${encodeURIComponent(r.detected_name)}`;
 
+/** What the Licenses tab's search looks through. */
+const ASSET_LICENSES: ListDef<any> = {
+  key: 'asset-licenses', scope: 'license status of the software on this asset',
+  fields: [
+    { key: 'detected_name', label: 'Installed product', get: (r) => r.detected_name }, { key: 'publisher', label: 'Publisher', get: (r) => r.publisher },
+    { key: 'entitlement_product', label: 'Entitlement', get: (r) => r.entitlement_product }, { key: 'status', label: 'License status', get: (r) => normStatus(r.status) || 'unknown' },
+  ],
+  facets: [
+    { key: 'status', label: 'License status', type: 'enum', get: (r) => normStatus(r.status) || 'unknown' },
+    { key: 'publisher', label: 'Publisher', type: 'enum', get: (r) => r.publisher },
+    { key: 'has_entitlement', label: 'Entitlement', type: 'bool', trueLabel: 'Covered by an entitlement', falseLabel: 'No entitlement recorded', get: (r) => !!r.entitlement_product },
+  ],
+};
+
 export default function LicensesPanel({ assetId }: { assetId: number }) {
   const { hasPermission } = usePermissions();
   const canAdd = hasPermission(LICENSE_PERMS.create);
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
 
   const q = useQuery({
     queryKey: ['licenses', 'asset', assetId],
@@ -106,14 +120,9 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
   }, [items]);
   const count = (key: string) => tallies.find((t) => t.key === key)?.n ?? 0;
 
-  const filtered = useMemo(() => {
-    const t = search.trim().toLowerCase();
-    return items
-      .filter((r) => (statusFilter === 'all' || (normStatus(r.status) || 'unknown') === statusFilter)
-        && (!t || r.detected_name.toLowerCase().includes(t) || (r.publisher ?? '').toLowerCase().includes(t)
-          || (r.entitlement_product ?? '').toLowerCase().includes(t)))
-      .sort((a, b) => styleOf(a.status).rank - styleOf(b.status).rank || a.detected_name.localeCompare(b.detected_name));
-  }, [items, search, statusFilter]);
+  // Search + filters over this asset's license status rows, in the URL (?c.asset-licenses.*).
+  const L = useListSearch(ASSET_LICENSES, items);
+  const filtered = useMemo(() => (L.sort ? L.rows : [...L.rows].sort((a, b) => styleOf(a.status).rank - styleOf(b.status).rank || a.detected_name.localeCompare(b.detected_name))), [L.rows, L.sort]);
   const shown = Math.min(filtered.length, 200);
 
   const problems = count('unlicensed') + count('over_deployed');
@@ -182,22 +191,7 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
         <>
           {/* ===== SEARCH / FILTER ROW ===== */}
           <div className="flex flex-wrap items-center" style={{ gap: 8 }}>
-            <div className="relative" style={{ width: 260 }}>
-              <Search className="h-3.5 w-3.5 absolute pointer-events-none" style={{ left: 10, top: 10, color: FAINT }} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search installed software…"
-                aria-label="Search installed software"
-                className="border border-[#E8ECEE] bg-white focus:outline-none focus:border-[#005B96]"
-                style={{ width: '100%', height: 33, borderRadius: 10, padding: '0 10px 0 30px', fontSize: 12, fontFamily: 'inherit', color: INK }}
-              />
-            </div>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by license status" className="border border-[#E8ECEE] bg-white cursor-pointer" style={selStyle}>
-              <option value="all">All statuses</option>
-              {tallies.map((t) => <option key={t.key} value={t.key}>{t.st.label} ({t.n})</option>)}
-            </select>
-            <span className="tabular-nums" style={{ marginLeft: 'auto', fontSize: 11.5, color: FAINT }}>{shown} of {items.length} shown</span>
+            <ListBar def={ASSET_LICENSES} list={L} className="flex-1" />
           </div>
 
           {/* ===== LICENSE STATUS TABLE ===== */}

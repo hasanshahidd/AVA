@@ -17,7 +17,7 @@ export const SPEC_LABEL: Record<SpecKind, string> = {
 };
 
 /** Quote a value the way the query language wants it (SEARCH.md: spaces or ( ) " < > = need quotes). */
-export const quote = (v: string) => (/[\s()"<>=,:]/.test(v) ? `"${v.replace(/(["\\])/g, '\\$1')}"` : v);
+export const quote = (v: string) => (/[\s()"<>=,]/.test(v) ? `"${v.replace(/(["\\])/g, '\\$1')}"` : v);
 
 /** The asset-side condition for a spec: `cpu:"Intel Xeon"`, `pkg="openssl"=3.0.2`, `port:22`. */
 export function specCondition(kind: SpecKind, value: string, version?: string): string {
