@@ -2,16 +2,9 @@
 `docs/HELPDESK_API_CONTRACT.md`, served from AVA's own DB instead of the Frappe
 proxy.
 
-Status: the TICKET CORE (list/detail/meta/create/status/reply/update/assign) is
-converted and live here. The other sections (agents, teams, customers, contacts,
-KB, saved/canned replies, dashboard, analytics, config) are wired to STUBS in
-their sibling modules so the whole surface imports and responds with the
-contract's empty shapes; parallel agents fill those in.
-
-NOT MOUNTED YET. `grc/main.py` still mounts the Frappe proxy
-(`modules/helpdesk/router.py`). Cutover — swapping the app from proxy → native —
-is a later step; this module is self-contained and importable so it can be
-tested first.
+The ticket core (list/detail/meta/create/status/reply/update/assign) lives here;
+every other section is a sibling module wired in at the bottom of this file.
+`grc/main.py` mounts `helpdesk_native_router`.
 
 Contract invariants honoured: 200 + empty shapes on "empty" (never 4xx, §E);
 mutating POSTs return {"ok": true}; status/priority values are the label strings
@@ -138,7 +131,7 @@ class SavedReplyBody(BaseModel):
     actions: Optional[list[dict]] = Field(None, max_length=20)
 
 
-# ─── dashboard (stubs) ─────────────────────────────────────────────────────
+# ─── dashboard ──────────────────────────────────────────────────────────────
 @router.get("/dashboard")
 def dashboard_view(db: Session = Depends(get_db), _: bool = Depends(require_view)):
     return dashboard.recent(db, tenant_id(db))
@@ -269,7 +262,7 @@ def assign_ticket(name: str, body: AssignBody, db: Session = Depends(get_db),
     return res
 
 
-# ─── people (stubs) ────────────────────────────────────────────────────────
+# ─── people ─────────────────────────────────────────────────────────────────
 @router.get("/agents")
 def agents(db: Session = Depends(get_db), _: bool = Depends(require_masterdata_view)):
     return people.list_agents(db, tenant_id(db))
@@ -300,7 +293,7 @@ def customers(db: Session = Depends(get_db), _: bool = Depends(require_view)):
 # /contacts is now served by contacts.router (full contact store).
 
 
-# ─── knowledge base (stub) ──────────────────────────────────────────────────
+# ─── knowledge base ─────────────────────────────────────────────────────────
 @router.get("/articles")
 def articles(db: Session = Depends(get_db), _: bool = Depends(require_view)):
     # Agent console (tickets:view-gated) sees Draft/Archived too; the requester
@@ -308,7 +301,7 @@ def articles(db: Session = Depends(get_db), _: bool = Depends(require_view)):
     return kb.list_articles(db, tenant_id(db), published_only=False)
 
 
-# ─── saved / canned replies (stubs) ─────────────────────────────────────────
+# ─── saved / canned replies ──────────────────────────────────────────────────
 @router.get("/canned-responses")
 def canned_responses(db: Session = Depends(get_db), _: bool = Depends(require_view)):
     return replies.list_canned_responses(db, tenant_id(db))

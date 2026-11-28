@@ -12,8 +12,8 @@ the Frappe JSON defaults). Converted:
                              favicon fallback to the bundled default.
 
 SKIPPED (noted, not converted):
-  * email-template CRUD / validate_email_contents — the outbound-mail workflow is
-    not wired in the native engine; the template columns persist for parity.
+  * validate_email_contents — templates are plain text with {{ placeholders }}
+    rendered by mail.py; there is no Jinja to validate.
   * get_base_support_rotation / create_base_support_rotation — depends on Frappe
     `Assignment Rule`, which is NOT a converted doctype (base_support_rotation
     stays a plain String column).
@@ -58,7 +58,7 @@ _WRITABLE = {
     "initial_helpdesk_name_setup_skipped", "show_customer_portal_permission_notice",
     "show_ticket_field_permission_notice", "persona_captured",
     "name_weight", "subject_weight", "description_weight", "headings_weight",
-    "skip_email_workflow", "instantly_send_email", "enable_email_ticket_feedback",
+    "skip_email_workflow", "enable_email_ticket_feedback",
     "feedback_email_content", "send_acknowledgement_email", "acknowledgement_email_content",
     "enable_reply_email_to_agent", "reply_email_to_agent_content",
     "enable_reply_email_via_agent", "reply_via_agent_email_content",
@@ -78,7 +78,7 @@ class SettingsBody(BaseModel):
 # Each template column maps to the mail module's DEFAULT_TEMPLATES key, so the editor
 # can show the baked-in default when the override is blank (Frappe parity).
 _EMAIL_FLAGS = (
-    "skip_email_workflow", "instantly_send_email", "enable_email_ticket_feedback",
+    "skip_email_workflow", "enable_email_ticket_feedback",
     "send_acknowledgement_email", "enable_reply_email_to_agent",
     "enable_reply_email_via_agent", "send_email_feedback_on_status_id",
 )
@@ -129,6 +129,13 @@ def _validate(db: Session, tid: int, s: HDSettings) -> None:
     # validate_auto_close_days
     if s.auto_close_tickets and (s.auto_close_after_days or 0) <= 0:
         raise HTTPException(status_code=400, detail="Day count for auto closing tickets cannot be negative or zero")
+    if s.auto_close_tickets and not s.auto_close_status_id:
+        raise HTTPException(status_code=400, detail="Pick the status auto-close looks at (usually Resolved).")
+    for col in ("auto_close_status_id", "ticket_reopen_status_id"):
+        sid = getattr(s, col)
+        if sid and not (db.query(HDTicketStatus.id)
+                        .filter(HDTicketStatus.id == sid, HDTicketStatus.tenant_id == tid).first()):
+            raise HTTPException(status_code=400, detail="Pick one of this workspace's ticket statuses.")
     # validate_send_feedback_when_ticket_closed
     if s.enable_email_ticket_feedback:
         status = (
@@ -214,14 +221,18 @@ def get_email_settings(db: Session = Depends(get_db), _: bool = Depends(require_
 
 @router.post("/helpdesk/settings/email")
 def update_email_settings(body: EmailSettingsBody, db: Session = Depends(get_db),
-                          _: bool = Depends(require_settings_manage)):
+                          user: GRCUser = Depends(require_auth), _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     s = _get_or_create(db, tid)
     allowed = set(_EMAIL_FLAGS) | set(_EMAIL_TEMPLATES)
-    for k, val in body.model_dump().items():
-        if k in allowed:
-            setattr(s, k, val)
+    data = {k: v for k, v in body.model_dump().items() if k in allowed}
+    changed = sorted(k for k, v in data.items() if getattr(s, k) != v)
+    for k, val in data.items():
+        setattr(s, k, val)
     _validate(db, tid, s)
+    # field names only: template bodies are free text
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="settings.email_update", entity="settings",
+             entity_id=s.id, after={"changed": ", ".join(changed)})
     db.commit()
     return {"ok": True}
 

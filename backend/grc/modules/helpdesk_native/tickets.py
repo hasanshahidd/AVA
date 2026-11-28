@@ -4,7 +4,7 @@
 Faithful native port of the Frappe HD Ticket lifecycle the Help Desk UI drives:
 list / detail (ticket + SLA block + merged conversation) / create / status /
 reply / update / assign. SLA business-hours math and the assignment-rule
-strategy are delegated to the `sla` / `assignment` modules (stubs for now).
+strategy are delegated to the `sla` / `assignment` modules.
 """
 from __future__ import annotations
 
@@ -1482,9 +1482,9 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
 def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     """hd_ticket.py:1469. Auto-close tickets sitting in the configured
     auto_close_status with no communication for auto_close_after_days. Reads HD
-    Settings directly (auto_close_tickets / auto_close_status / auto_close_after_days)
-    per task. Closes via the normal status change (so SLA flows), logs the reason,
-    commits per ticket, and continues past a per-ticket failure (Frappe parity).
+    Settings directly (auto_close_tickets / auto_close_status / auto_close_after_days),
+    set in Help Desk Settings → General; run by the 5-minute beat sweep. Closes via
+    the normal status change (so SLA flows), logs the reason, commits per ticket, and continues past a per-ticket failure (Frappe parity).
 
     No-op unless auto_close_tickets is on and a "Closed" status exists."""
     st = _settings(db, tid)
@@ -1501,8 +1501,8 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     days = int(st.auto_close_after_days or 0)
     cutoff = datetime.utcnow() - timedelta(days=days)
 
-    # last communication per ticket; INNER JOIN excludes tickets with none
-    # (hd_ticket.py:1488 subquery parity)
+    # last communication per ticket; a ticket with none counts from its creation.
+    # It must also have sat resolved that long, so a fresh resolution never closes at once.
     last_comm = (
         db.query(
             HDCommunication.reference_ticket_id.label("tkid"),
@@ -1514,11 +1514,12 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     )
     rows = (
         db.query(HDTicket)
-        .join(last_comm, HDTicket.id == last_comm.c.tkid)
+        .outerjoin(last_comm, HDTicket.id == last_comm.c.tkid)
         .filter(
             HDTicket.tenant_id == tid,
             HDTicket.status_id == eligible.id,
-            last_comm.c.last < cutoff,
+            func.coalesce(last_comm.c.last, HDTicket.created_at) < cutoff,
+            (HDTicket.resolution_date.is_(None)) | (HDTicket.resolution_date < cutoff),
         )
         .all()
     )
@@ -1540,43 +1541,10 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     return {"closed": closed}
 
 
-def update_sla_status_in_ticket(db: Session, tid: int) -> dict:
-    """hd_ticket.py:1526. Refresh agreement_status on every Open-category ticket
-    that has an SLA, so breaches surface as the clock runs. Mirrors Frappe's
-    agreement_status-only update (handle_agreement_status), not a full re-apply, so
-    the deadlines are left untouched. Commits per ticket, continues past failures.
-    # ponytail: the status write bumps updated_at (ORM onupdate); Frappe used
-    # update_modified=False. Cosmetic only — drop if modified-time must be frozen.
-    """
-    now = datetime.utcnow()
-    rows = (
-        db.query(HDTicket)
-        .filter(
-            HDTicket.tenant_id == tid,
-            HDTicket.status_category == "Open",
-            HDTicket.sla_id.isnot(None),
-        )
-        .all()
-    )
-    updated = 0
-    for ticket in rows:
-        policy = ticket.sla
-        if not policy:
-            continue
-        try:
-            sla._handle_agreement_status(ticket, policy, now)
-            db.commit()
-            updated += 1
-        except Exception:  # noqa: BLE001
-            db.rollback()
-            continue
-    return {"updated": updated}
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # NEW ROUTES — the main session mounts `extra_router` alongside `router`.
-# (close_tickets_after_n_days / update_sla_status_in_ticket are scheduled jobs,
-#  not HTTP endpoints, so they get no route here.)
+# (close_tickets_after_n_days runs on the 5-minute Help Desk beat sweep,
+#  grc/tasks/helpdesk_escalation.py, so it gets no route here.)
 # ═══════════════════════════════════════════════════════════════════════════
 extra_router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 

@@ -11,8 +11,7 @@ logic the read side left out —
   * HD Customer (doctype/hd_customer/hd_customer.py + api/customer.py): create /
     update / delete (delete-or-unlink tickets via a flag), membership via
     HDCustomerMember, primary-contact, manager flag.
-Contact CRUD lives in contacts.py; this module reuses it for the customer
-primary-contact create path and for list_contacts.
+Contact CRUD lives in contacts.py.
 
 Conversions / gaps (noted, not faked):
   * agent_name <-> User sync (hd_agent.before_save) — AVA just stores agent_name;
@@ -49,7 +48,7 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import agent_status, contacts
+from . import agent_status
 from .audit import hd_audit
 from .common import require_settings_manage, require_settings_view, tenant_id
 
@@ -157,11 +156,6 @@ def list_customers(db: Session, tid: int) -> dict:
         "primary_contact": c.primary_contact,
         "contacts": members.get(c.id, []),
     } for c in rows]}
-
-
-def list_contacts(db: Session, tid: int) -> dict:
-    """§A9. Real rows now — delegated to the native contact store (contacts.py)."""
-    return contacts.list_contacts(db, tid)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -487,7 +481,7 @@ def set_customer_primary_contact(db: Session, tid: int, name: str, contact: str)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# endpoints (people_write_router — not mounted yet, cutover is a later step)
+# endpoints (people_write_router, mounted in router.py)
 # ═══════════════════════════════════════════════════════════════════════════
 @people_write_router.post("/agents")
 def agent_create(body: AgentCreate, db: Session = Depends(get_db),
