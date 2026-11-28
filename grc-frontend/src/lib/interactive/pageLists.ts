@@ -101,7 +101,7 @@ export const LIFECYCLE_EVENTS: ListDef<any> = {
 
 /** Trajectory tab: the vulnerability nodes of the Asset → Vulnerability → Risk map. */
 export const TRAJECTORY_VULNS: ListDef<any> = {
-  key: 'trajectory', scope: 'vulnerabilities on this asset’s trajectory map',
+  key: 'trajectory', scope: 'open findings on this asset’s trajectory map',
   fields: [{ key: 'title', label: 'Title', get: (v) => v.title }, { key: 'cve_id', label: 'CVE', get: (v) => v.cve_id }, { key: 'vuln_id', label: 'Finding ID', get: (v) => v.vuln_id }, { key: 'cwe_id', label: 'CWE', get: (v) => v.cwe_id }],
   facets: [{ key: 'severity', label: 'Severity', type: 'enum', get: (v) => v.severity }, { key: 'status', label: 'Status', type: 'enum', get: (v) => v.status }, { key: 'kev', label: 'Known exploited', type: 'bool', trueLabel: 'Known-exploited vulnerabilities', falseLabel: 'Not known to be exploited', get: (v) => !!v.kev_flag }],
 };

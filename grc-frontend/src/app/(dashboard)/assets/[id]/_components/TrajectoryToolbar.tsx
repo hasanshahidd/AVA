@@ -59,7 +59,7 @@ export function TrajectoryToolbar({
         <div className="flex items-center gap-3 pr-3 mr-1 border-r border-slate-200">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Snapshot</span>
           <span className="text-[10px] text-slate-600">
-            <span className="font-semibold text-slate-900">{stats.open_vulns}</span> vulns
+            <span className="font-semibold text-slate-900" data-trajectory-open={stats.open_vulns} title="Open findings on this asset, counted once each (duplicates from several scanners folded, advisories excluded): the same number as the Vulnerabilities tab">{stats.open_vulns}</span> open findings
             {stats.kev_count > 0 && (
               <> · <span className="font-semibold text-rose-700">{stats.kev_count}</span> KEV</>
             )}
