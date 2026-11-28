@@ -26,6 +26,8 @@ export type TelFactor = {
 export type AssetTelemetryData = {
   score: number; known: boolean; state: TelState; by_category: Record<string, TelState>; factors: TelFactor[];
   enabled: boolean; weight: number; label: string; counted: boolean;
+  /** score = base_score + uplift; uplift = (100 - base_score) x score x weight, and factors[].points sum to it */
+  base_score: number | null; uplift: number;
 };
 
 export type TelAssetRow = {

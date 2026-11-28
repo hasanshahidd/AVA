@@ -473,7 +473,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   const per = comp.vuln.effective_risk?.per_vuln ?? [];
   const kev = per.filter((v) => v.kev_flag).length;
   const known = (k: keyof Internal['components']) => comp[k].known;
-  const effWeight = (['vuln', 'cis', 'cia', 'ctrl', 'risk'] as const).reduce((s, k) => s + (known(k) ? d.weights[k] : 0), 0) + ((d.weights as Record<string, number>).telemetry ?? 0) || 1;
+  const effWeight = (['vuln', 'cis', 'cia', 'ctrl', 'risk'] as const).reduce((s, k) => s + (known(k) ? d.weights[k] : 0), 0) || 1;
   const effPct = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk') => Math.round((d.weights[k] / effWeight) * 100);
 
   const DIMS: { key: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk'; label: string; desc: string }[] = [

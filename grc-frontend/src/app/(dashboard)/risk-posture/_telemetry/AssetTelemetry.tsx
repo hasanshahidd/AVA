@@ -58,9 +58,9 @@ export default function AssetTelemetry({ assetId, name, telemetry, points }: { a
   for (const f of missing) byCat.set(f.category_label, [...(byCat.get(f.category_label) ?? []), f.label]);
   const records = shown.reduce((s, f) => s + (f.count ?? 0), 0);
   const sub = !telemetry.enabled ? 'switched off for this tenant · score unchanged'
-    : telemetry.counted ? `adds +${points ?? 0} pts to the score · dimension weight ${Math.round(telemetry.weight * 100)} · bar = factor severity, number = points added`
+    : telemetry.counted ? `adds +${points ?? telemetry.uplift} pts on top of the base score ${telemetry.base_score ?? 0} · telemetry can take up to ${Math.round(telemetry.weight * 100)}% of the headroom to 100 · it never lowers a score`
       : telemetry.state === 'stale' ? 'only stale telemetry · shown, not counted · score unchanged'
-        : telemetry.state === 'measured' ? 'measured, but its weight is 0 or its factors are off · score unchanged'
+        : telemetry.state === 'measured' ? 'measured, nothing adverse counted · score unchanged'
           : 'no connected platform reports on this asset · not measured, score unchanged';
   return (
     <div data-tile data-telemetry-tile style={{ background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 14, boxShadow: '0 1px 2px rgba(16,24,40,.04)', padding: '11px 14px', marginBottom: 10 }}>

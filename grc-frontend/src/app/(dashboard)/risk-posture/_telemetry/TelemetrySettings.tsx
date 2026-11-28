@@ -65,10 +65,10 @@ export default function TelemetrySettings({ canEdit }: { canEdit: boolean }) {
       </div>
       <div className="mb-3">
         <div className="mb-1 flex justify-between text-xs font-medium text-slate-700">
-          <span>Telemetry dimension weight <span className="font-normal text-slate-400">· relative to the dimensions above (they total 100)</span></span>
-          <span className="font-semibold text-[#005B96]">{cfg.weight.toFixed(0)}</span>
+          <span>Telemetry uplift <span className="font-normal text-slate-400">· the most it can add: this % of an asset&apos;s headroom to 100. It never lowers a score.</span></span>
+          <span className="font-semibold text-[#005B96]">{cfg.weight.toFixed(0)}%</span>
         </div>
-        <input type="range" min="0" max="100" step="1" value={cfg.weight} disabled={!editable || !cfg.enabled} aria-label="Telemetry dimension weight"
+        <input type="range" min="0" max="100" step="1" value={cfg.weight} disabled={!editable || !cfg.enabled} aria-label="Telemetry uplift, percent of headroom"
           onChange={(e) => setCfg({ ...cfg, weight: Number(e.target.value) })} style={{ accentColor: '#005B96', width: '100%' }} className="cursor-pointer disabled:cursor-not-allowed" />
       </div>
 
