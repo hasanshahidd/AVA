@@ -3,7 +3,7 @@ import csv
 import io
 from datetime import datetime, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Cookie
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Cookie, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import text, or_, func, desc, case
@@ -1187,6 +1187,10 @@ def list_audit_logs(
     user_id: Optional[int] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    # Interactive search (all optional, additive): free text, exact action, and counts under the same filters.
+    search: Optional[str] = Query(None, max_length=200),
+    action_eq: Optional[str] = Query(None, max_length=100),
+    group_by: Optional[str] = Query(None, description="also return the top counts per action | module | user"),
     user: TenantUser = Depends(require_permission("admin:audit_logs:view")),
     tenant_db: Session = Depends(get_tenant_db),
     db: Session = Depends(get_db)
@@ -1194,6 +1198,26 @@ def list_audit_logs(
     tenant = get_tenant_from_request(request, db=db)
 
     query = db.query(GlobalAuditLog).filter(GlobalAuditLog.tenant_id == tenant.id)
+
+    _GROUPS = {"action": GlobalAuditLog.action, "module": GlobalAuditLog.resource_type, "user": GlobalAuditLog.user_id}
+    if group_by and group_by not in _GROUPS:
+        raise HTTPException(status_code=400, detail="group_by must be one of: action, module, user")
+    if action_eq:
+        query = query.filter(GlobalAuditLog.action == action_eq)
+    _text = (search or "").strip()
+    if _text:
+        from sqlalchemy import String as _Str, cast as _cast, or_ as _or
+        _pat = "%" + _text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        _actors = db.query(GRCUser.id).filter(_or(GRCUser.display_name.ilike(_pat, escape="\\"), GRCUser.username.ilike(_pat, escape="\\")))
+        query = query.filter(_or(
+            GlobalAuditLog.action.ilike(_pat, escape="\\"),
+            GlobalAuditLog.resource_type.ilike(_pat, escape="\\"),
+            _cast(GlobalAuditLog.resource_id, _Str).ilike(_pat, escape="\\"),
+            GlobalAuditLog.ip_address.ilike(_pat, escape="\\"),
+            # the recorded request path, sentence, summary and actor name (not the whole JSON: user agents and payloads would match everything)
+            *[func.json_extract_path_text(GlobalAuditLog.changes, _k).ilike(_pat, escape="\\") for _k in ("path", "detail", "summary", "actor_display")],
+            GlobalAuditLog.user_id.in_(_actors),
+        ))
 
     if action:
         query = query.filter(GlobalAuditLog.action.ilike(f"%{action}%"))
@@ -1270,7 +1294,21 @@ def list_audit_logs(
             "timestamp": log.timestamp.isoformat() if log.timestamp else None
         })
 
-    return {"logs": result, "total": total}
+    out = {"logs": result, "total": total}
+    if group_by:
+        from sqlalchemy import func as _fn
+        _col = _GROUPS[group_by]
+        _rows = query.with_entities(_col, _fn.count(GlobalAuditLog.id)).group_by(_col).order_by(_fn.count(GlobalAuditLog.id).desc()).limit(12).all()
+        _names = {}
+        if group_by == "user":
+            _ids = [k for k, _ in _rows if k is not None]
+            if _ids:
+                _names = {u.id: (u.display_name or u.username) for u in db.query(GRCUser).filter(GRCUser.id.in_(_ids)).all()}
+        out["groups"] = [
+            {"key": "" if k is None else str(k), "label": (_names.get(k) or ("Unknown user" if k is None else f"User #{k}")) if group_by == "user" else (k or ""), "count": int(n)}
+            for k, n in _rows
+        ]
+    return out
 
 
 @router.get("/audit-logs/filters")
