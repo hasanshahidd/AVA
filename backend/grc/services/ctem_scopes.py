@@ -98,6 +98,9 @@ def _vuln_ids_for_assets(db: Session, tenant_id: int, asset_ids: List[int],
     filters = [
         Vulnerability.tenant_id == tenant_id,
         VulnerabilityAssetLink.asset_id.in_(asset_ids),
+        # findings only: an advisory / NCA-template row linked to a scope asset is not a finding (the scope's
+        # own list already hides it, so the counter read one higher than its list)
+        Vulnerability.template_type.is_(None),
     ]
     if not include_closed:
         filters.append(or_(Vulnerability.status.is_(None), ~Vulnerability.status.in_(_LIST_CLOSED_STATUSES)))
