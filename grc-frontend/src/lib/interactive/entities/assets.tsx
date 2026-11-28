@@ -68,6 +68,8 @@ const assets: EntityDef<AssetRow> = {
   },
   rowKey: (a) => a.id,
   rowHref: (a) => `/assets/${a.id}`,
+  // 2-6 = AssetCompare's own limits; the register reads ?r.compare= and opens the side-by-side view
+  selectAction: { label: 'Compare', min: 2, max: 6, href: (ids) => `/assets?tab=inventory&r.compare=${ids.join(',')}` },
   rowDrill: (a) => ((a.open_findings ?? 0) > 0 ? { entity: 'assetFindings', filters: { asset: String(a.id) }, title: `Open findings on ${a.name}` } : null),
   defaultSort: '-open_findings',
   title,

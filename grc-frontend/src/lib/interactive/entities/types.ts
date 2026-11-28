@@ -55,6 +55,9 @@ export type EntityDef<Row = any> = {
   groupBys: GroupBy[];
   searchFields: { key: string; label: string }[];   // SmartSearch "Match on"
   defaultSort?: string;
+  /** Optional: rows of the drawer can be ticked and sent to one action (e.g. Compare 2-6 assets).
+      The drawer shows a checkbox per row and the action once `min`..`max` rows are ticked; `href` gets the row keys. */
+  selectAction?: { label: string; min: number; max: number; href: (keys: (string | number)[]) => string };
   /** Human title for a filter set: "Critical findings · 8–30 days old". Falls back to a generic one. */
   title?: (filters: Filters) => string;
 };
