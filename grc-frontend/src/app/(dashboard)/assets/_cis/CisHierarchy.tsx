@@ -24,6 +24,7 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { compliancePluginsApi } from '@/lib/api';
+import { Drill } from '@/components/interactive';
 import '../inventory-redesign.css';
 import {
   Library, ChevronRight, ChevronDown, FileText, Loader2, BookOpen,
@@ -155,7 +156,7 @@ export default function CisHierarchy() {
 
       {/* Stat cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12, maxWidth: 520, marginBottom: 14 }}>
-        <StatCard label="Total rules" value={totalRules} hint="approved + enabled" />
+        <StatCard label="Total rules" value={totalRules} hint="approved + enabled" drill />
         <StatCard label="Unique benchmarks" value={totalBenchmarks} hint="distinct CIS sources" />
       </div>
 
@@ -217,11 +218,13 @@ const toolBtn: CSSProperties = {
   background: '#fff', color: SEC, fontSize: 11.5, fontWeight: 500, cursor: 'pointer',
 };
 
-function StatCard({ label, value, hint }: { label: string; value: number; hint?: string }) {
+function StatCard({ label, value, hint, drill }: { label: string; value: number; hint?: string; drill?: boolean }) {
   return (
     <div style={{ ...CARD, padding: '12px 14px' }}>
       <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.05em', color: FAINT }}>{label}</div>
-      <div className="num" style={{ marginTop: 3, fontSize: 22, fontWeight: 700, color: INK }}>{value.toLocaleString()}</div>
+      <div className="num" style={{ marginTop: 3, fontSize: 22, fontWeight: 700, color: INK }}>
+        {drill ? <Drill entity="cisRules" scope="none" variant="text" as="span" filters={{}} count={value} label={label}>{value.toLocaleString()}</Drill> : value.toLocaleString()}
+      </div>
       {hint && <div style={{ marginTop: 1, fontSize: 10, color: '#9BA6B2' }}>{hint}</div>}
     </div>
   );
@@ -241,6 +244,11 @@ function Caret({ open, onClick }: { open: boolean; onClick: () => void }) {
 }
 
 // ─── Family / Product / Build rows ────────────────────────────────────────────
+/** Every benchmark name under a tree node (its own and its children's). */
+function benchmarksUnder(node: LibNode): string[] {
+  return [...(node.benchmarks || []).map((b) => b.label), ...(node.children || []).flatMap(benchmarksUnder)];
+}
+
 function TreeRow({
   node, depth, expanded, onToggle, onClickRule,
 }: {
@@ -273,7 +281,9 @@ function TreeRow({
         {node.is_supported === false && (
           <span style={{ borderRadius: 999, background: '#F7D8D8', color: '#A32B2B', padding: '1px 7px', fontSize: 9.5, fontWeight: 600 }}>EOL</span>
         )}
-        <span className="num" style={{ marginLeft: 'auto', fontSize: 11, color: MUTED }}>{node.rule_count.toLocaleString()}&nbsp;rules</span>
+        {/* a rule count opens those rules (entity cisRules: the rule library, filtered to the benchmarks under this node) */}
+        <Drill entity="cisRules" scope="none" variant="text" as="span" filters={{ benchmark: benchmarksUnder(node).join(',') }} count={node.rule_count} label={`Rules under ${node.label}`}
+          className="num" style={{ marginLeft: 'auto', fontSize: 11, color: MUTED }}>{node.rule_count.toLocaleString()}&nbsp;rules</Drill>
       </li>
       {isOpen && (node.children || []).map((child) => (
         <TreeRow key={child.key} node={child} depth={depth + 1} expanded={expanded} onToggle={onToggle} onClickRule={onClickRule} />
@@ -314,7 +324,8 @@ function BenchmarkRow({
           <span style={{ fontWeight: 600, color: INK }}>{friendly.product}</span>
           <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 10, color: '#9BA6B2' }}>{friendly.suffix}</code>
         </div>
-        <span className="num" style={{ fontSize: 11, color: MUTED }}>{ruleCount.toLocaleString()}&nbsp;rules</span>
+        <Drill entity="cisRules" scope="none" variant="text" as="span" filters={{ benchmark: benchmarkName }} count={ruleCount} label={`Rules in ${friendly.product}`}
+          className="num" style={{ fontSize: 11, color: MUTED }}>{ruleCount.toLocaleString()}&nbsp;rules</Drill>
       </li>
       {isOpen && (
         <>

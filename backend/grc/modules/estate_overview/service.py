@@ -432,7 +432,8 @@ def _subs(c: Counter) -> List[Dict[str, Any]]:
 
 def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int]],
               dtypes: Dict[int, Optional[str]], now: datetime,
-              tags_out: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[str, Any]:
+              tags_out: Optional[Dict[int, Dict[str, Any]]] = None,
+              members_out: Optional[Dict[str, Dict[str, List[int]]]] = None) -> Dict[str, Any]:
     """assets: objects with the ITAsset attributes this module reads (platform_properties
     limited to fingerprint / discovery_classification / external_probe / engine, plus
     detected_software_json + services for server-class hosts) · cis_ids: assets with a CIS
@@ -466,6 +467,8 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
     tech_names: Dict[str, Counter] = {}
     tech_vers: Dict[str, Counter] = {}
     sw_hosts = tech_sites = 0
+    sw_ids: Dict[str, List[int]] = {}       # software_key -> the hosts counted in sw_count (drill membership)
+    tech_ids: Dict[str, List[int]] = {}     # external product -> the sites counted in tech_count
     for a in assets:
         total += 1
         fp = fingerprint(a)
@@ -501,6 +504,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                     tlbl, tver = tech
                     tk = tlbl.lower()
                     tech_count[tk] += 1
+                    tech_ids.setdefault(tk, []).append(a.id)
                     tech_names.setdefault(tk, Counter())[tlbl] += 1
                     if tver:
                         tech_vers.setdefault(tk, Counter())[tver] += 1
@@ -599,6 +603,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         cc, mg, sg = getattr(a, "cpu_cores", None), getattr(a, "memory_gb", None), getattr(a, "storage_gb", None)
         if cc or mg or sg:
             cap["hosts"] += 1
+            tg["cap"] = True
             cap["vcpu"] += int(cc or 0); cap["ram"] += int(mg or 0); cap["disk"] += int(sg or 0)
         val = getattr(a, "valuation", None)
         if isinstance(val, (int, float)) and val:
@@ -630,12 +635,14 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                         continue
                     here.add(k)
                     sw_count[k] += 1
+                    sw_ids.setdefault(k, []).append(a.id)
                     sw_names.setdefault(k, Counter())[nm] += 1
                     sv = _sw_short_version(ent.get("version"))
                     if sv:
                         sw_vers.setdefault(k, Counter())[sv] += 1
                 if here:
                     sw_hosts += 1
+                    tg["sw"] = True
             sp = getattr(a, "security_posture", None)
             if isinstance(sp, dict) and sp:
                 sec["posture"] += 1
@@ -785,6 +792,9 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         "external": {"sites": tech_sites, "products": len(tech_count),
                      **_top_products(tech_count, tech_names, tech_vers, TOP_SOFTWARE)},
     }
+    if members_out is not None:   # the hosts / sites behind each TOP product row (same keys as software.top[].key)
+        members_out["software"] = {r["key"]: sw_ids.get(r["key"], []) for r in software.get("top", [])}
+        members_out["tech"] = {r["key"]: tech_ids.get(r["key"], []) for r in software["external"].get("top", [])}
     return {
         "as_of": datetime.now(timezone.utc).isoformat(),
         "total": total,
@@ -972,6 +982,7 @@ if __name__ == "__main__":  # self-check on synthetic assets — no DB needed
     for k in CRITS:
         assert n_of(crit=k) == out2["governance"]["criticality"][k], k
     assert n_of(cde=True) == out2["compliance"]["cde"] and n_of(in_scope=True) == out2["compliance"]["in_scope"]
+    assert n_of(cap=True) == out2["capacity"]["hosts"] and n_of(sw=True) == out2["software"]["hosts_reporting"]
     assert n_of(mgmt="managed") == out2["provenance"]["managed"] and n_of(hw=True) == next(d["n"] for d in out2["completeness"]["dims"] if d["key"] == "hardware")
 
     empty = summarize([], set(), {}, {}, now)

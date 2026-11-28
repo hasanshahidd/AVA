@@ -30,7 +30,7 @@ export type EstateTags = Partial<{
   side: string; cls: string; sub: string; os: string; os_line: string; hosting: string; verification: string; root: string;
   crit: string; owner: boolean; cis: boolean; seen30: boolean; seen: string; eol: string; life: string; life_set: boolean;
   env: string; dclass: string; origin: string; mgmt: string; team: string; in_scope: boolean; cde: boolean; ephi: boolean;
-  regulated: string; probed: boolean; tls_expired: boolean; tls_expiring: boolean; hw: boolean; posture: boolean;
+  regulated: string; probed: boolean; tls_expired: boolean; tls_expiring: boolean; hw: boolean; posture: boolean; cap: boolean; sw: boolean;
 }>;
 /** An inventory row as GET /assets returns it (+ the joined tags). Structural, so the register's ITAsset rows fit. */
 export type AssetRec = Partial<Omit<ITAsset, 'id' | 'name'>> & {
@@ -110,6 +110,9 @@ const DIMS: Dim[] = [
   { key: 'probed', label: 'Probed', type: 'bool', get: tag('probed'), trueLabel: 'Probed outside-in', falseLabel: 'Not yet probed' },
   { key: 'tls_expired', label: 'TLS expired', type: 'bool', get: tag('tls_expired'), trueLabel: 'TLS certificate expired', falseLabel: 'TLS not expired' },
   { key: 'tls_expiring', label: 'TLS expiring', type: 'bool', get: tag('tls_expiring'), trueLabel: 'TLS expiring ≤30 days', falseLabel: 'TLS not expiring soon' },
+  { key: 'tls', label: 'TLS certificate', type: 'enum', get: (a) => (a.tags?.tls_expired ? 'expired' : a.tags?.tls_expiring ? 'expiring' : 'none'), options: opts(['expired', 'Expired'], ['expiring', 'Expiring ≤30 days'], ['none', 'Valid / not observed']) },
+  { key: 'capacity', label: 'Capacity', type: 'bool', get: tag('cap'), trueLabel: 'CPU / memory / disk recorded', falseLabel: 'No capacity recorded' },
+  { key: 'software', label: 'Software', type: 'bool', get: tag('sw'), trueLabel: 'Software inventoried', falseLabel: 'Software not inventoried' },
   { key: 'cis', label: 'CIS', type: 'bool', get: tag('cis'), trueLabel: 'CIS benchmarked', falseLabel: 'No CIS benchmark run' },
   { key: 'eol', label: 'End-of-life', type: 'enum', get: tag('eol'), options: opts(['past', 'Past end-of-life'], ['soon', 'Due ≤90 days'], ['known', 'Dated, later'], ['none', 'No EOL date']) },
   { key: 'lifecycle', label: 'Lifecycle', type: 'enum', get: (a) => a.tags?.life ?? a.lifecycle_state ?? a.status },

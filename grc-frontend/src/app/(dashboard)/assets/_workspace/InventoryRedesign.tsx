@@ -24,6 +24,8 @@ import '../inventory-redesign.css';
 import { Drill, FilterChips, LegendRows, SavedViews, SmartSearch, StackBar, TileMenu, merge, updateUrl, usePageFilters, useUrlFilters, useUrlSmartSearch, type Filters } from '@/components/interactive';
 import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, hasCia, laneOf, modeOf, withTags } from '@/lib/interactive/assetBasis';
 import { writeNs } from '@/lib/interactive/filters';
+import { NotApplied, notAppliedKeys } from '@/components/interactive/NotApplied';
+import AssetCompare, { COMPARE_MAX } from '@/components/assets/AssetCompare';
 
 interface Props {
   assets: ITAsset[];
@@ -392,9 +394,12 @@ export default function InventoryRedesign(p: Props) {
               onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
           </div>
 
+          {/* compare mode lives in the URL (?r.compare=<ids>), so a copied link reopens the same comparison */}
+          {r.list('compare').length >= 2 && <AssetCompare assets={r.list('compare').map((id) => all.find((a) => String(a.id) === id)).filter((a): a is typeof all[number] => !!a)} onClose={() => r.set('compare', null)} />}
           <FilterChips entity="assets" label="Page filtered by" floating />
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '-6px 0 8px', minHeight: 22, fontSize: 12, color: 'var(--muted)' }}>
-            <FilterChips entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
+            <FilterChips entity="assets" filters={Object.fromEntries(Object.entries(f.filters).filter(([k]) => !notAppliedKeys('assets', f.filters).includes(k)))} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
+            <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
             <span style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>
               <b className="num" data-register-total={rows.length} style={{ color: 'var(--ink)' }}>{rows.length.toLocaleString()}</b> {f.bool('rollup') ? (rows.length === 1 ? 'asset' : 'assets') : (rows.length === 1 ? 'host' : 'hosts')}
               {!f.bool('rollup') && orderedRows.length !== rows.length ? <> in {orderedRows.length.toLocaleString()} rows (subdomains folded under their domain)</> : null}
@@ -405,6 +410,7 @@ export default function InventoryRedesign(p: Props) {
               {selIds.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', background: '#22303B', color: '#fff', fontSize: 12 }}>
                   <b style={{ marginRight: 6 }}>{selIds.length} selected</b>
+                  {selIds.length >= 2 && <button className="bulkb" data-compare-open title={`Key figures side by side (up to ${COMPARE_MAX})`} onClick={() => r.set('compare', selIds.slice(0, COMPARE_MAX).join(','))}>Compare</button>}
                   {p.onBulkConnect && <button className="bulkb" onClick={() => p.onBulkConnect!(rows.filter((r) => sel.has(r.id) && canConnect(r)).map((r) => r.id))}>Connect</button>}
                   {p.onBulkUpdate && p.canEdit && (['critical', 'high', 'medium', 'low'] as const).map((k) => <button key={k} className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { criticality: k })}>Set {k[0].toUpperCase() + k.slice(1)}</button>)}
                   {p.onBulkUpdate && p.canEdit && <button className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { cde_environment: true })}>Mark PCI</button>}

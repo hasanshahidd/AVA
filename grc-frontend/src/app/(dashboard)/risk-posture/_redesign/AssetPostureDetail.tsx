@@ -190,6 +190,9 @@ function BandPill({ b }: { b: { label: string; fg: string; bg: string } }) {
   return <span style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', padding: '1px 7px', borderRadius: 5, background: b.bg, color: b.fg }}>{b.label} risk</span>;
 }
 
+/** "26 linked finding(s)" -> 26: the count the exploitability evidence states (distinct open findings on the asset). */
+const linkedN = (detail?: string): number | undefined => { const m = /^(\d+) linked finding/.exec(detail || ''); return m ? Number(m[1]) : undefined; };
+
 export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -419,7 +422,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
             <div style={{ fontSize: 12, color: MUTED }}>{d.health?.reason || 'Not probed yet — run an external discovery to grade exposure.'}</div>
           ) : comps.map(([k, c]) => {
             const pct = Math.round((c.score ?? 0) * 100);
-            const link = k === 'exploitability' ? <Drill entity="assetFindings" scope="none" filters={{ asset: String(d.asset?.id) }} title={`Open findings on ${d.asset?.name ?? 'this asset'}`} label="Open findings behind exploitability" variant="text" style={lnkStyle}>Findings →</Drill>
+            const link = k === 'exploitability' ? <Drill entity="assetFindings" scope="none" filters={{ asset: String(d.asset?.id) }} count={linkedN(c.detail)} title={`Open findings on ${d.asset?.name ?? 'this asset'}`} label="Open findings behind exploitability" variant="text" style={lnkStyle}>Findings →</Drill>
               : k === 'business' ? <button style={lnkBtn} onClick={() => toast.toast({ title: 'Criticality', message: 'Criticality is set on the asset record.', type: 'info' })}>Record →</button>
                 : undefined;
             return <Hbar key={k} label={c.label || titleCase(k)} sub={`${Math.round((c.weight / effW) * 100)}% of live weight`} pct={pct} pts={d.contributions?.[k] ?? 0} col={sevCol(pct)} ev={c.detail || (c.known ? '' : 'not observed')} link={link} />;
@@ -489,7 +492,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   };
   const dimLink = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk', muted: boolean): ReactNode => {
     switch (k) {
-      case 'vuln': return <Drill entity="assetFindings" scope="none" filters={{ asset: String(asset.id) }} title={`Open findings on ${asset.name}`} label="Open findings behind the vulnerability points" variant="text" style={lnkStyle}>Findings →</Drill>;
+      case 'vuln': return <Drill entity="assetFindings" scope="none" filters={{ asset: String(asset.id) }} count={comp.vuln.active_count} title={`Open findings on ${asset.name}`} label="Open findings behind the vulnerability points" variant="text" style={lnkStyle}>Findings →</Drill>;
       case 'cis': return <Link href={`/compliance-plugins/asset/${asset.id}`} style={lnkStyle}>CIS →</Link>;
       case 'cia': return <button style={lnkBtn} onClick={() => setOpen(true)}>{muted ? 'Set ratings →' : 'Edit →'}</button>;
       case 'ctrl': return <Link href={`/assets/${asset.id}`} style={lnkStyle}>Link →</Link>;

@@ -14,6 +14,9 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { assetsApi, entityExtrasApi } from '@/lib/api';
+import { Drill, useDrill, type Filters } from '@/components/interactive';
+import type { MenuItem } from '@/components/interactive/ContextMenu';
+import { applyChangeFilters } from '@/lib/interactive/entities/assetChanges';
 import { CARD_STYLE, KpiStrip } from '../[id]/_components/change-history/ChangeHistory';
 import { SourceBadge } from '../[id]/_components/change-history/ChangeEntryCard';
 import {
@@ -42,9 +45,19 @@ function Card({ title, meta, className = '', children }: { title: string; meta?:
   );
 }
 
+/* ---------- drills ----------
+   A click opens the journal entries (entity assetChanges) behind the element. Counts of CHANGES equal
+   the drawer total; where a card counts FIELD changes (a change carries many), the row also says in
+   how many changes they happened, and that is the number the drawer lists.
+   scope="none": every number is a sum over the period's own payload, there is no cross-filter to merge. */
+type RowDrill = { f: Filters; n: number; label: string; actions?: MenuItem[] };
+function C({ f, n, label, children }: { f: Filters; n: number; label: string; children?: ReactNode }) {
+  return <Drill entity="assetChanges" scope="none" filters={f} count={n} label={label} variant="text" as="span">{children ?? n.toLocaleString()}</Drill>;
+}
+
 /** One ranked row: label · bar · count. The count is text, so colour never carries the value alone. */
-function BarRow({ label, value, max, color, sub, title, onClick }: {
-  label: ReactNode; value: number; max: number; color: string; sub?: string; title?: string; onClick?: () => void;
+function BarRow({ label, value, max, color, sub, title, onClick, drill }: {
+  label: ReactNode; value: number; max: number; color: string; sub?: string; title?: string; onClick?: () => void; drill?: RowDrill;
 }) {
   const zero = value === 0;   // listed so the card shows every category / source, but quiet
   const body = (
@@ -62,9 +75,11 @@ function BarRow({ label, value, max, color, sub, title, onClick }: {
   const grid = 'grid grid-cols-[minmax(0,1.15fr)_minmax(48px,1fr)_auto] items-center gap-x-2.5 py-[5px] text-[12.5px]';
   return (
     <li title={title}>
-      {onClick
-        ? <button type="button" onClick={onClick} className={`${grid} w-full text-left rounded-[6px] px-1 -mx-1 hover:bg-[#F0F8FE] ${FOCUS}`}>{body}</button>
-        : <div className={grid}>{body}</div>}
+      {drill
+        ? <Drill as="div" variant="row" entity="assetChanges" scope="none" filters={drill.f} count={drill.n} label={drill.label} actions={drill.actions} className={`${grid} w-full rounded-[6px] px-1 -mx-1`}>{body}</Drill>
+        : onClick
+          ? <button type="button" onClick={onClick} className={`${grid} w-full text-left rounded-[6px] px-1 -mx-1 hover:bg-[#F0F8FE] ${FOCUS}`}>{body}</button>
+          : <div className={grid}>{body}</div>}
     </li>
   );
 }
@@ -132,13 +147,19 @@ function VolumeChart({ items, summary, days }: { items: ChangeEntry[]; summary: 
   const busiest = rows.reduce<DayRow | null>((b, r) => (!b || r.total > b.total ? r : b), null);
   const inChart = rows.reduce((n, r) => n + r.total, 0);
   const unit = hourly ? 'hour' : 'day';
+  const drill = useDrill();
+  const openBar = (s: string) => (d: unknown) => {
+    const row = ((d as { payload?: DayRow })?.payload ?? d) as DayRow;
+    if (!row?.key) return;
+    drill.open({ entity: 'assetChanges', filters: { days: String(days), source: s, ...(hourly ? { hour: row.key.replace(', ', 'T') } : { day: row.key }) } });
+  };
   const aria = `Changes per ${unit} over the last ${days} days, stacked by source: ${inChart} in total`
     + `${busiest?.total ? `, busiest day ${busiest.label} with ${busiest.total}` : ''}. `
     + sources.map((s) => `${sourceMeta(s).label} ${summary.bySource.find(([k]) => k === s)?.[1] ?? 0}`).join(', ');
 
   return (
     <Card title="Change volume" className="lg:col-span-2"
-      meta={`Per ${unit}, ${TZ_LABEL}${busiest?.total ? ` · busiest ${busiest.label} (${busiest.total})` : ''}`}>
+      meta={`Per ${unit}, ${TZ_LABEL}${busiest?.total ? ` · busiest ${busiest.label} (${busiest.total})` : ''} · click a bar for its changes`}>
       <ul className="flex flex-wrap gap-x-4 gap-y-1 mb-1 text-[11.5px]" aria-label="Sources" style={{ color: SEC }}>
         {sources.map((s) => <li key={s}><Dot color={sourceMeta(s).color} />{sourceMeta(s).label}</li>)}
       </ul>
@@ -153,7 +174,7 @@ function VolumeChart({ items, summary, days }: { items: ChangeEntry[]; summary: 
               content={({ active, payload }) => <VolumeTip active={active} row={payload?.[0]?.payload as DayRow | undefined} sources={sources} />} />
             {sources.map((s) => (
               <Bar key={s} dataKey={s} name={sourceMeta(s).label} stackId="day" fill={sourceMeta(s).color}
-                stroke="#fff" strokeWidth={1} maxBarSize={44} isAnimationActive={false} />
+                stroke="#fff" strokeWidth={1} maxBarSize={44} isAnimationActive={false} cursor="pointer" onClick={openBar(s)} />
             ))}
           </BarChart>
         </ResponsiveContainer>
@@ -164,57 +185,65 @@ function VolumeChart({ items, summary, days }: { items: ChangeEntry[]; summary: 
 
 /* ── ranked cards ────────────────────────────────────────────────────── */
 
-function SourceCard({ summary }: { summary: Summary }) {
+function SourceCard({ summary, days }: { summary: Summary; days: number }) {
+  const D = String(days);
   const max = summary.bySource[0]?.[1] ?? 0;
   const count = new Map(summary.bySource);
   // Every source, so it is clear which ones made no change (e.g. no manual edits this period).
   const all: [string, number][] = [...SOURCE_ORDER, ...summary.bySource.map(([s]) => s).filter((s) => !SOURCE_ORDER.includes(s))]
     .map((s) => [s, count.get(s) ?? 0]);
   // The three ways an asset changes, at a glance (agentless = credentialed scan + network discovery).
-  const groups: [string, number, string][] = [
-    ['Agent', count.get('agent') ?? 0, 'Endpoint agent reports'],
-    ['Agentless', (count.get('scan') ?? 0) + (count.get('discovery') ?? 0), 'Credentialed scans and network discovery'],
-    ['Manual', count.get('manual') ?? 0, 'Edits made by people in CAIVA'],
+  const groups: [string, number, string, string][] = [
+    ['Agent', count.get('agent') ?? 0, 'Endpoint agent reports', 'agent'],
+    ['Agentless', (count.get('scan') ?? 0) + (count.get('discovery') ?? 0), 'Credentialed scans and network discovery', 'scan,discovery'],
+    ['Manual', count.get('manual') ?? 0, 'Edits made by people in CAIVA', 'manual'],
   ];
   return (
     <Card title="Who made them" meta="Changes by source">
       <div className="grid grid-cols-3 gap-1.5 mb-1.5" aria-label="Agent, agentless and manual changes">
-        {groups.map(([label, n, hint]) => (
-          <div key={label} className="rounded-[8px] px-2 py-1.5 text-center" title={hint}
+        {groups.map(([label, n, hint, src]) => (
+          <Drill key={label} as="div" variant="cell" entity="assetChanges" scope="none" filters={{ days: D, source: src }} count={n} label={`${label} changes: ${hint}`}
+            className="rounded-[8px] px-2 py-1.5 text-center"
             style={{ background: n ? '#EAF3FA' : '#F4F6F7', border: `1px solid ${n ? '#CFE3F2' : DIVIDER}` }}>
             <div className="text-[16px] font-semibold leading-tight tabular-nums" style={{ color: n ? BRAND : MUTED }}>{n}</div>
             <div className="text-[11px]" style={{ color: n ? BRAND : MUTED }}>{label}</div>
-          </div>
+          </Drill>
         ))}
       </div>
       <ul aria-label="Changes by source">
         {all.map(([s, n]) => (
           <BarRow key={s} label={<><Dot color={sourceMeta(s).color} />{sourceMeta(s).label}</>} value={n} max={max}
-            color={sourceMeta(s).color} sub={`${Math.round((n / (summary.entries || 1)) * 100)}%`} />
+            color={sourceMeta(s).color} sub={`${Math.round((n / (summary.entries || 1)) * 100)}%`}
+            drill={{ f: { days: D, source: s }, n, label: `Changes made by ${sourceMeta(s).label}` }} />
         ))}
       </ul>
       {summary.byActor.length > 0 && (
         <p className="mt-1.5 pt-1.5 text-[11.5px]" style={{ color: MUTED, borderTop: `1px solid ${DIVIDER}` }}>
-          {plural(summary.byActor.length, 'contributor')}; most active: <span style={{ color: INK }}>{summary.byActor[0][0]}</span> ({summary.byActor[0][1]})
+          {plural(summary.byActor.length, 'contributor')}; most active: <span style={{ color: INK }}>{summary.byActor[0][0]}</span> (<C f={{ days: D, actor: summary.byActor[0][0].toLowerCase() }} n={summary.byActor[0][1]} label={`Changes by ${summary.byActor[0][0]}`} />)
         </p>
       )}
     </Card>
   );
 }
 
-function CategoryCard({ summary, onCategory }: { summary: Summary; onCategory?: (c: string) => void }) {
+function CategoryCard({ summary, items, days, onCategory }: { summary: Summary; items: ChangeEntry[]; days: number; onCategory?: (c: string) => void }) {
   const max = Math.max(0, ...summary.byCategory.map(([, n]) => n));
   const count = new Map(summary.byCategory);
   // Every category of the asset record, so the card reads as a full checklist; a click opens its fields.
   const cats = CATEGORY_ORDER.filter((c) => c !== 'other' || count.has(c));
   return (
-    <Card title="Where changes happen" meta="Click to see assets">
+    <Card title="Where changes happen" meta="Field changes · click for the changes">
       <ul aria-label="Fields changed by category">
-        {cats.map((c) => (
-          <BarRow key={c} label={<><Dot color={categoryMeta(c).color} />{categoryMeta(c).label}</>} value={count.get(c) ?? 0} max={max}
-            color={categoryMeta(c).color} title={`${categoryMeta(c).hint} (see the assets that changed here)`}
-            onClick={onCategory ? () => onCategory(c) : undefined} />
-        ))}
+        {cats.map((c) => {
+          const m = applyChangeFilters(items, { category: c }).length;   // the changes that carry this category's field changes
+          return (
+            <BarRow key={c} label={<><Dot color={categoryMeta(c).color} />{categoryMeta(c).label}</>} value={count.get(c) ?? 0} max={max}
+              color={categoryMeta(c).color} title={`${categoryMeta(c).hint}: ${(count.get(c) ?? 0).toLocaleString()} field changes in ${plural(m, 'change')}`}
+              sub={`in ${m.toLocaleString()}`}
+              drill={{ f: { days: String(days), category: c }, n: m, label: `Changes touching ${categoryMeta(c).label}`,
+                actions: onCategory ? [{ label: 'See the assets that changed here', onSelect: () => onCategory(c) }] : undefined }} />
+          );
+        })}
       </ul>
     </Card>
   );
@@ -222,7 +251,7 @@ function CategoryCard({ summary, onCategory }: { summary: Summary; onCategory?: 
 
 type AssetStat = { id: number; name: string; type?: string | null; n: number; fields: number; last?: string; cats: Map<string, number> };
 
-function AssetsCard({ items, totalAssets }: { items: ChangeEntry[]; totalAssets?: number }) {
+function AssetsCard({ items, totalAssets, days }: { items: ChangeEntry[]; totalAssets?: number; days: number }) {
   const all = useMemo(() => {
     const m = new Map<number, AssetStat>();
     for (const e of items) {                       // newest first, so the first entry seen is the last change
@@ -250,7 +279,7 @@ function AssetsCard({ items, totalAssets }: { items: ChangeEntry[]; totalAssets?
                   <Link href={`/assets/${a.id}/history`} title={a.type ? `${a.name} (${a.type})` : a.name}
                     className={`font-semibold truncate hover:underline rounded-sm ${FOCUS}`} style={{ color: BRAND }}>{a.name}</Link>
                   <span className="ml-auto tabular-nums whitespace-nowrap" style={{ color: SEC }}>
-                    <b style={{ color: INK }}>{a.n}</b> change{a.n === 1 ? '' : 's'} · {a.fields.toLocaleString()} fields
+                    <b style={{ color: INK }}><C f={{ days: String(days), asset: String(a.id) }} n={a.n} label={`Changes to ${a.name}`} /></b> change{a.n === 1 ? '' : 's'} · {a.fields.toLocaleString()} fields
                   </span>
                 </div>
                 {/* Category mix of this asset's changes: one stacked bar + its legend. */}
@@ -281,13 +310,17 @@ function AssetsCard({ items, totalAssets }: { items: ChangeEntry[]; totalAssets?
   );
 }
 
-function FieldsCard({ summary }: { summary: Summary }) {
+function FieldsCard({ summary, items, days }: { summary: Summary; items: ChangeEntry[]; days: number }) {
   const top = summary.topFields;
   return (
-    <Card title="Most-changed fields" meta="Field changes">
+    <Card title="Most-changed fields" meta="Field changes · click for the changes">
       {top.length ? (
         <ul aria-label="Most-changed fields">
-          {top.map(([f, n]) => <BarRow key={f} label={f} title={f} value={n} max={top[0][1]} color={ACCENT} />)}
+          {top.map(([f, n]) => {
+            const m = applyChangeFilters(items, { field: f.toLowerCase() }).length;
+            return <BarRow key={f} label={f} title={`${f}: ${n.toLocaleString()} field changes in ${plural(m, 'change')}`} value={n} max={top[0][1]} color={ACCENT}
+              sub={`in ${m.toLocaleString()}`} drill={{ f: { days: String(days), field: f.toLowerCase() }, n: m, label: `Changes touching ${f}` }} />;
+          })}
         </ul>
       ) : <None>No field-level changes recorded.</None>}
     </Card>
@@ -364,23 +397,25 @@ export default function AssetHistoryDashboard({ items, days, capped, onCategory 
     queryKey: ['assets'],
     queryFn: async () => (await assetsApi.getAll({ limit: 100000 })).data,
   });
-  const changedAssets = useMemo(() => {
+  const changedIds = useMemo(() => {
     const ids = new Set(((live.data ?? []) as Array<{ id: number }>).map((a) => a.id));
-    const changed = new Set(items.map((e) => e.asset_id).filter((id): id is number => !!id && ids.has(id)));
-    return live.data ? changed.size : Math.min(summary.assets, totalAssets ?? summary.assets);
-  }, [live.data, items, summary.assets, totalAssets]);
-  const today = useMemo(() => {
-    const k = dayKey(new Date().toISOString());
-    return items.filter((e) => dayKey(e.created_at) === k).length;
-  }, [items]);
+    return Array.from(new Set(items.map((e) => e.asset_id).filter((id): id is number => !!id && ids.has(id))));
+  }, [live.data, items]);
+  const changedAssets = live.data ? changedIds.length : Math.min(summary.assets, totalAssets ?? summary.assets);
+  const todayKey = dayKey(new Date().toISOString());
+  const today = useMemo(() => items.filter((e) => dayKey(e.created_at) === todayKey).length, [items, todayKey]);
+  const D = String(days);
 
   return (
     <div className="space-y-2.5">
       <KpiStrip items={[
-        { label: 'Changes', value: summary.entries.toLocaleString(), sub: capped ? `Latest ${items.length.toLocaleString()} shown` : `Last ${days} days` },
-        { label: 'Assets changed', value: changedAssets.toLocaleString(), sub: totalAssets ? `of ${totalAssets.toLocaleString()} assets` : undefined },
+        { label: 'Changes', value: <C f={{ days: D }} n={summary.entries} label="All recorded changes in the period" />, sub: capped ? `Latest ${items.length.toLocaleString()} shown` : `Last ${days} days` },
+        // an assets number opens the assets (the inventory rows that still exist and changed in the period)
+        { label: 'Assets changed', value: live.data && changedIds.length
+          ? <Drill entity="assets" scope="none" variant="text" as="span" filters={{ scope: 'all', id: changedIds.join(',') }} count={changedAssets} label="Assets changed in the period" title={`Assets changed in the last ${days} days`}>{changedAssets.toLocaleString()}</Drill>
+          : changedAssets.toLocaleString(), sub: totalAssets ? `of ${totalAssets.toLocaleString()} assets` : undefined },
         { label: 'Fields changed', value: summary.fieldChanges.toLocaleString(), sub: plural(summary.byCategory.length, 'category', 'categories') },
-        { label: 'Changes today', value: today.toLocaleString(), sub: `Since midnight ${TZ_LABEL}` },
+        { label: 'Changes today', value: <C f={{ days: D, day: todayKey }} n={today} label="Changes today" />, sub: `Since midnight ${TZ_LABEL}` },
         { label: 'Last change', value: relTime(summary.last), sub: summary.last ? `${fmtDate(summary.last)}, ${fmtTime(summary.last)} ${TZ_LABEL}` : undefined },
       ]} />
       {capped && (
@@ -390,10 +425,10 @@ export default function AssetHistoryDashboard({ items, days, capped, onCategory 
       )}
       <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
         <VolumeChart items={items} summary={summary} days={days} />
-        <SourceCard summary={summary} />
-        <CategoryCard summary={summary} onCategory={onCategory} />
-        <AssetsCard items={items} totalAssets={totalAssets} />
-        <FieldsCard summary={summary} />
+        <SourceCard summary={summary} days={days} />
+        <CategoryCard summary={summary} items={items} days={days} onCategory={onCategory} />
+        <AssetsCard items={items} totalAssets={totalAssets} days={days} />
+        <FieldsCard summary={summary} items={items} days={days} />
         <RecentCard items={items} rows={rows} />
       </div>
     </div>

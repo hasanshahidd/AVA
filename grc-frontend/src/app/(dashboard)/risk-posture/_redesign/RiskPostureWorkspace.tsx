@@ -21,6 +21,7 @@
  */
 import { useMemo, useState, useEffect, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, SlidersHorizontal, Activity, ShieldAlert, Target, Layers } from 'lucide-react';
 import { riskPostureApi } from '@/lib/api';
@@ -33,7 +34,7 @@ import {
 } from '../../dashboard/_components/kit';
 import { Gauge, BarList, type BarRow } from '../../dashboard/_components/charts';
 import {
-  Drill, FilterChips, HeatGrid, LegendRows, SmartSearch, StackBar, TileMenu, merge, usePageFilters, useUrlSmartSearch,
+  Drill, FilterChips, HeatGrid, LegendRows, SmartSearch, StackBar, TileMenu, merge, registerUrl, usePageFilters, useUrlSmartSearch,
   type Datum, type Filters,
 } from '@/components/interactive';
 import { Mark } from '@/lib/interactive/mark';
@@ -180,6 +181,14 @@ export default function RiskPostureWorkspace() {
   const hosts = n({});
   const hostNote = hosts !== total ? ` (${nfmt(hosts)} hosts)` : '';
 
+  // Risk Posture scores managed inventory hosts = the register's default basis; side / criticality mean the same there.
+  const inventoryHref = registerUrl('/assets', {
+    ...(pf.filters.side ? { side: pf.filters.side } : {}),
+    ...(pf.filters.criticality ? { criticality: pf.filters.criticality.replace(/na/g, 'none') } : {}),
+    ...(pf.filters.band ? { band: pf.filters.band } : {}),
+  }, {}, { tab: 'inventory' });
+  const vulnIds = assets.filter((a) => (a.active_vulns ?? 0) > 0).map((a) => a.id);
+
   const recalc = () => {
     qc.invalidateQueries({ queryKey: ['risk-posture.dashboard'] });
     toast.toast({ title: 'Recalculating', message: `Re-scoring ${total} assets from live signals.`, type: 'info' });
@@ -240,6 +249,8 @@ export default function RiskPostureWorkspace() {
         </div>
         <div className="flex items-center gap-3 text-[11.5px] text-[#64748B]">
           <span>Scored <N f={{ ...R, scored: '1' }} v={scoredCount} label="Scored assets" /> of {nfmt(total)} · live</span>
+          {/* cross-page: the same hosts in the Inventory register, the page filters carried as ?f.* (a filter the register cannot apply shows there as "not applied") */}
+          <Link href={inventoryHref} data-cross-page="inventory" className="font-semibold text-[#005B96] hover:text-[#014A81]" title="Open these hosts in the IT Asset Inventory register, with the page filters">Open in Inventory →</Link>
           <label className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white pl-2.5 pr-1.5 text-[12px] font-semibold text-[#334155]" title="How often the dashboard recalculates risk on its own">
             <RefreshCw size={12} aria-hidden className={q.isFetching ? 'animate-spin' : ''} style={{ color: T.base }} />
             <span className="text-[#64748B]">Auto-refresh</span>
@@ -440,7 +451,7 @@ export default function RiskPostureWorkspace() {
         </Card>
 
         {/* Row 4A — Where to act first */}
-        <Card title="Where to act first" sub="Severe & elevated assets, worst first" href="/vulnerabilities" cta="Open findings">
+        <Card title="Where to act first" sub="Severe & elevated assets, worst first" href={D.actFirst.length ? registerUrl('/vulnerabilities', { asset: D.actFirst.map((a) => a.id).join(',') }, {}, { pane: 'reg' }) : '/vulnerabilities'} cta="Open their findings">
           {D.actFirst.length === 0 ? (
             <Empty icon={<Target size={16} />} title="Nothing in Severe or Elevated" body="No asset currently needs urgent remediation — healthy posture across the estate." />
           ) : (
@@ -488,7 +499,13 @@ export default function RiskPostureWorkspace() {
               <GapPill f={{ criticality: 'na' }} n={n({ criticality: 'na' })} label="criticality not assessed" tone="warn" />
               <GapPill f={{ no_controls: '1' }} n={n({ no_controls: '1' })} label="no controls mapped" tone="muted" />
               <GapPill f={{ scored: '0' }} n={n({ scored: '0' })} label="not yet scored" tone="muted" />
-              <GapPill n={D.openVulns} label="active vulns" tone="danger" onClick={() => router.push('/vulnerabilities')} />
+              {/* a FINDINGS number: opens the open findings on the hosts that carry them */}
+              {vulnIds.length
+                ? <Drill entity="findings" scope="none" filters={{ asset: vulnIds.join(',') }} count={D.openVulns} label="Active vulnerabilities on scored hosts" title="Open findings on the scored hosts" variant="none"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E5EC] bg-white px-2.5 py-1 text-[11px] hover:bg-[#F6F7FB]">
+                    <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">{nfmt(D.openVulns)}</b><span className="text-[#5B6673]">active vulns</span><span className="text-[#C6CDD4]">›</span>
+                  </Drill>
+                : <GapPill n={D.openVulns} label="active vulns" tone="danger" />}
             </div>
           </div>
         </Card>

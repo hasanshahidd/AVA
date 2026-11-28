@@ -12,11 +12,14 @@
  *            asset and uses the same ChangeEntryCard as the per-asset history.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { entityExtrasApi } from '@/lib/api';
 import AssetChangesOverview from './AssetChangesOverview';
 import AssetHistoryDashboard from './AssetHistoryDashboard';
+import { FilterChips } from '@/components/interactive';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { applyChangeFilters } from '@/lib/interactive/entities/assetChanges';
 import {
   CategoryTabs, EmptyCard, FilterBar, KpiStrip, StateMessage, Timeline, csvOf, download, pickCategory,
 } from '../[id]/_components/change-history/ChangeHistory';
@@ -30,10 +33,17 @@ const FIELDS_LIMIT = 1000;  // Dashboard and Assets views count every change, so
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#19A8E6]';
 
 export default function AssetHistoryFeed() {
-  const [days, setDays] = useState('30');
-  const [mode, setMode] = useState<'dashboard' | 'assets' | 'activity'>('dashboard');
+  // ?f.* = filters handed over by a drill ("Open in register"): they open the Activity list, filtered, with removable chips.
+  const uf = useUrlFilters('f');
+  const [days, setDays] = useState(['7', '30', '90'].includes(uf.filters.days) ? uf.filters.days : '30');
+  const [mode, setMode] = useState<'dashboard' | 'assets' | 'activity'>(uf.active ? 'activity' : 'dashboard');
+  useEffect(() => {
+    if (!uf.active) return;
+    setMode('activity');
+    if (['7', '30', '90'].includes(uf.filters.days)) setDays(uf.filters.days);
+  }, [uf.active, uf.filters.days]);
   const [assetCategory, setAssetCategory] = useState<string | undefined>();   // set by a dashboard category click
-  const limit = mode === 'activity' ? LIMIT : FIELDS_LIMIT;
+  const limit = mode === 'activity' && !uf.active ? LIMIT : FIELDS_LIMIT;   // a drilled list reads what the dashboard counted
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const patch = (p: Partial<Filters>) => setFilters((f) => ({ ...f, ...p }));
 
@@ -44,7 +54,7 @@ export default function AssetHistoryFeed() {
   const items = useMemo(() => q.data ?? [], [q.data]);
   const summary = useMemo(() => summarise(items), [items]);
   const view = useMemo(() => ({ ...filters, category: pickCategory(summary, filters.category) }), [filters, summary]);
-  const shown = useMemo(() => applyFilters(items, view), [items, view]);
+  const shown = useMemo(() => applyChangeFilters(applyFilters(items, view), uf.filters), [items, view, uf.filters]);
 
   const switcher = (
     <div className="segwrap" role="group" aria-label="History view">
@@ -130,6 +140,11 @@ export default function AssetHistoryFeed() {
         period={period}
         shown={shown.length} total={items.length}
         onExport={() => download(`asset-history-${days}d.csv`, csvOf(shown, true))} />
+      {uf.active && (
+        <FilterChips entity="assetChanges" filters={uf.filters} onRemove={(k) => uf.set(k, null)} onClear={() => uf.clear()}>
+          <b data-register-total={q.isLoading ? undefined : shown.length}>{shown.length.toLocaleString()}</b> changes
+        </FilterChips>
+      )}
       {body}
     </div>
   );
