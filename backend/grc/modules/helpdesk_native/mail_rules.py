@@ -26,6 +26,7 @@ from typing import List, Literal, Optional
 import regex
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -164,8 +165,11 @@ def evaluate(db: Session, tid: int, s: Sample, dry_run: bool = False) -> Verdict
         if r.action in DROP:
             v.rule, v.outcome, v.detail = r, DROP[r.action], f"rule: {r.name}"[:255]
             if r.action == "block_sender" and s.sender and not dry_run:
-                with db.begin_nested():
-                    db.add(HDMailBlockedSender(tenant_id=tid, address=s.sender[:255], rule_id=r.id))
+                try:
+                    with db.begin_nested():
+                        db.add(HDMailBlockedSender(tenant_id=tid, address=s.sender[:255], rule_id=r.id))
+                except IntegrityError:  # a concurrent poll blocked them first: still a drop
+                    pass
             return v
         for key, col in ROUTE:
             if getattr(r, col) and key not in v.fields:
