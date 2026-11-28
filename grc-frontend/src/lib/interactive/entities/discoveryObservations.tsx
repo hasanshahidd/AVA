@@ -95,7 +95,7 @@ const discoveryObservations: EntityDef<ObsRow> = {
   defaultSort: 'ip',
   title: (f) => {
     const head = f.run ? `Seen by scan run #${f.run}` : 'Review queue';
-    const bits = [f.resolution && dec.include(f.resolution).map(resLabel).join(' or '), f.kind && `Kind: ${f.kind}`, f.source && `Scope: ${f.source}`].filter(Boolean);
+    const bits = [f.resolution && [dec.include(f.resolution).map(resLabel).join(' or '), dec.exclude(f.resolution).map((v) => `not ${resLabel(v)}`).join(', ')].filter(Boolean).join(' · '), f.kind && `Kind: ${f.kind}`, f.source && `Scope: ${f.source}`].filter(Boolean);
     return [`Observations · ${head}`, ...bits].join(' · ');
   },
   facets: FACETS,
