@@ -72,7 +72,7 @@ def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)
     try:
         cfg = tel.validate_config(body.config)
     except ValueError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(422, str(exc))
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
     if not tenant:
         raise HTTPException(404, "Tenant not found")
@@ -105,7 +105,7 @@ def preview(body: PreviewBody, db: Session = Depends(get_db), current_user: GRCU
     try:
         proposed = tel.validate_config(body.config)
     except ValueError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(422, str(exc))
     saved = tel.resolve_config(db, tenant_id)
     assets: List[ITAsset] = tel.inventory_assets(db, tenant_id, _owner_scope(db, current_user, tenant_id))
     if body.asset_ids:
