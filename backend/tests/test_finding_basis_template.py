@@ -12,7 +12,8 @@ from datetime import datetime
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from grc.models import GRCDepartment, GRCVulnerabilityDepartmentAssignment, ITAsset, Vulnerability, VulnerabilityAssetLink
+from grc.models import (GRCDepartment, GRCUser, GRCVulnerabilityDepartmentAssignment, ITAsset, Vulnerability,
+                        VulnerabilityAssetLink, VulnerabilityMitigation)
 from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES, distinct_vuln_counts
 from grc.modules.vuln_management.finding_basis import load_basis, match_findings
 
@@ -21,7 +22,9 @@ NOW = datetime(2026, 11, 28, 12, 0)
 
 def _db():
     engine = create_engine("sqlite://")
-    for model in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment):
+    # the basis also reads mitigation tasks and their assignees (agent A2's assignee / mitigation filters)
+    for model in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment,
+                  VulnerabilityMitigation, GRCUser):
         model.__table__.create(engine)
     return sessionmaker(bind=engine)()
 
