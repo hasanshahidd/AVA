@@ -107,6 +107,7 @@ def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:
         host_name=g("name"), fqdn=name if "." in name else None, serial_number=g("serial"),
         manufacturer=g("manufacturers_id"), model=g("computermodels_id"),
         location=g("locations_id"), status=g("states_id"), raw=r,
+        owner=g("users_id_tech") or g("groups_id_tech"),  # technician / group in charge of the hardware
     )
 
 

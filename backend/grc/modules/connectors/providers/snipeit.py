@@ -79,6 +79,7 @@ def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:
         serial_number=_name(r.get("serial")), manufacturer=_name(r.get("manufacturer")),
         model=_name(r.get("model")), location=_name(r.get("location")) or _name(r.get("rtd_location")),
         status=_name(r.get("status_label")), raw=r,
+        owner=_name(r.get("assigned_to")),  # the user/location the asset is checked out to
     )
 
 

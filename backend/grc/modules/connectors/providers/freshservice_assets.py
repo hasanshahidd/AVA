@@ -69,6 +69,7 @@ def _to_ci(a: Dict[str, Any]) -> ConfigurationItem:
         host_name=host, fqdn=f"{host}.{g('domain')}" if host and g("domain") and "." not in host else None,
         ip_address=g("computer_ip_address") or g("ip_address"), mac_address=g("mac_address"),
         serial_number=g("serial_number"), os_name=os_name, status=g("asset_state"), raw=a,
+        criticality=(str(a.get("impact")).strip() or None) if a.get("impact") else None,  # low / medium / high
     )
 
 
