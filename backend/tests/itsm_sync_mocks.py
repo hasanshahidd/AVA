@@ -61,6 +61,8 @@ class Mock:
         monkeypatch.setattr(requests, "request", lambda m, url, **kw: self._handle(m.upper(), url, kw))
         monkeypatch.setattr(requests, "get", lambda url, **kw: self._handle("GET", url, kw))
         monkeypatch.setattr(requests, "post", lambda url, **kw: self._handle("POST", url, kw))
+        from grc.modules.connectors import guarded_http  # adapters send through its pinned session
+        monkeypatch.setattr(guarded_http, "_dispatch", lambda _s, m, url, *a, **kw: self._handle(m.upper(), url, kw))
         return self
 
     def _handle(self, method: str, url: str, kw: dict) -> Resp:
