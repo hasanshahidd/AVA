@@ -9,7 +9,7 @@
  */
 import Link from "next/link";
 import { useState } from "react";
-import { AlertTriangle, ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Pencil, Snowflake, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Pencil, Rocket, Snowflake, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall, useConfirmDelete } from "../../_admin";
@@ -20,6 +20,8 @@ type Chg = {
   planned_start: string; planned_end: string | null; clashes_with: string[];
 };
 type Freeze = { id: number; name: string; start_at: string; end_at: string; reason: string | null };
+// night-e: releases (groups of changes) shown alongside the changes
+type Rel = { id: number; name: string; version: string | null; status: string; planned_start: string; planned_end: string | null; readiness?: { ready: boolean } };
 
 const STATE_FILL: Record<string, string> = {
   draft: "bg-slate-100 text-slate-700", pending_approval: "bg-amber-50 text-amber-800",
@@ -44,13 +46,22 @@ export default function ChangeCalendar() {
   const nextMonth = new Date(month.getFullYear(), month.getMonth() + 1, 1);
   const weeks = Math.ceil(((nextMonth.getTime() - gridStart.getTime()) / 86400000) / 7);
   const gridEnd = addDays(gridStart, weeks * 7);
-  const { data, loading, error, reload } = useHd<{ changes: Chg[]; freezes: Freeze[] }>(
+  const { data, loading, error, reload } = useHd<{ changes: Chg[]; freezes: Freeze[]; releases?: Rel[] }>(
     `/helpdesk/change-calendar?start=${encodeURIComponent(gridStart.toISOString())}&end=${encodeURIComponent(gridEnd.toISOString())}`);
   const { hasPermission } = usePermissions();
   const canAdmin = hasPermission("helpdesk:settings:manage");
 
   const changes = data?.changes || [];
   const freezes = data?.freezes || [];
+  const rels = data?.releases || [];
+  const relPill = (r: Rel) => (
+    <Link key={`r${r.id}`} href={`/helpdesk/releases/${r.id}`} title={`Release ${r.name}${r.version ? ` ${r.version}` : ""}
+${fmt(r.planned_start)} → ${fmt(r.planned_end)}
+${r.readiness?.ready ? "Ready" : "Not ready"}`}
+      className="flex items-center gap-1 truncate rounded border border-dashed border-violet-400 bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800">
+      <Rocket size={11} className="shrink-0" /><span className="truncate">{r.name}{r.version ? ` ${r.version}` : ""}</span>
+    </Link>
+  );
   const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(gridStart, i));
   const today = dayStart(new Date()).getTime();
   const inRange = (s: string, e: string | null) => utcDate(s).getTime() < nextMonth.getTime() && utcDate(e || s).getTime() >= month.getTime();
@@ -69,7 +80,7 @@ export default function ChangeCalendar() {
 
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
-      <PageHeader icon={CalendarDays} title="Change calendar" subtitle="Planned change windows, clashes and freeze periods"
+      <PageHeader icon={CalendarDays} title="Change calendar" subtitle="Planned change windows, releases, clashes and freeze periods"
         actions={<Link href="/helpdesk/changes" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Changes</Link>} />
       {error && <ErrorBanner msg={error} />}
 
@@ -87,6 +98,7 @@ export default function ChangeCalendar() {
           <span>Edge = risk:</span>
           {Object.entries(RISK_EDGE).map(([k, v]) => <span key={k} className={`border-l-4 pl-1 capitalize ${v}`}>{k}</span>)}
           <span className="inline-flex items-center gap-1"><Snowflake size={12} className="text-sky-600" /> freeze</span>
+          <span className="inline-flex items-center gap-1"><Rocket size={12} className="text-violet-600" /> release</span>
         </div>
       </div>
 
@@ -109,6 +121,7 @@ export default function ChangeCalendar() {
                       {fz.length > 0 && <span title={fz.map((f) => `${f.name}${f.reason ? ` — ${f.reason}` : ""}`).join("\n")} className="inline-flex min-w-0 items-center gap-0.5 truncate text-[10px] font-semibold text-sky-700"><Snowflake size={10} className="shrink-0" />{fz[0].name}</span>}
                     </div>
                     <div className="flex flex-col gap-0.5">
+                      {rels.filter((r) => onDay(r.planned_start, r.planned_end, d)).map(relPill)}
                       {list.slice(0, 4).map(pill)}
                       {list.length > 4 && <span className="px-1 text-[10.5px] text-slate-400">+{list.length - 4} more</span>}
                     </div>
@@ -126,6 +139,7 @@ export default function ChangeCalendar() {
                 <div><div className="font-semibold">Freeze: {f.name}</div><div>{fmt(f.start_at)} → {fmt(f.end_at)}</div></div>
               </div>
             ))}
+            {rels.filter((r) => inRange(r.planned_start, r.planned_end)).map(relPill)}
             {inMonth.length === 0 ? <Empty icon={CalendarDays} title="No changes planned this month" /> : inMonth.map((c) => (
               <Link key={c.name} href={`/helpdesk/tickets/${encodeURIComponent(c.name)}`}
                 className={`rounded-lg border border-slate-200 border-l-4 bg-white px-3 py-2 ${RISK_EDGE[c.change_risk || ""] || "border-l-slate-300"}`}>

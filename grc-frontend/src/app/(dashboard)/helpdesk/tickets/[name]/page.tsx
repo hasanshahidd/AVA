@@ -26,6 +26,8 @@ import { ApprovalStages } from "./_stages";
 import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
 import { TicketLocation } from "./_location";
 import { TicketCustomFields } from "./_customfields";
+import { ClusterSuggestion } from "./_cluster";
+import { ChangeRelease } from "./_release";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -322,6 +324,7 @@ export default function TicketDetail() {
             {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
             <TicketLifecycle t={t} />
             <MajorIncident t={t} major={data?.major} name={t.name || name} onChanged={reload} />
+            <ClusterSuggestion name={t.name || name} block={data?.cluster_suggestion} onChanged={reload} />
 
             {/* Description — the ticket body, always at the top of the thread. */}
             {t.description && (
@@ -505,6 +508,7 @@ export default function TicketDetail() {
               <ChangeReview pir={t.pir} closure={data?.closure_approval} />
             </div>
           )}
+          <ChangeRelease t={t} release={data?.release} />
           {data?.approval && <ApprovalPanel ap={data.approval} />}
           <ApprovalStages ap={data?.approval} />
           <TicketCustomFields name={t.name || name} block={data?.custom_fields} onChanged={reload} />
