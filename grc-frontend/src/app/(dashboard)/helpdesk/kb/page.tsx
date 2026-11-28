@@ -13,12 +13,14 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput } from "lucide-react";
+import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput, FolderCog } from "lucide-react";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd } from "../_ui";
 import { Modal, Field, Input, Textarea, Select, Btn, NewBtn, hdCall } from "../_admin";
 import { apiClient } from "@/lib/api";
 import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFile } from "../_kbfiles";
 import { MoveArticlesModal } from "./_move";
+import { ManageCategoriesModal } from "./_categories";
+import { HowThisWorks } from "../_how";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -221,6 +223,7 @@ export default function KnowledgeBasePage() {
   // ?edit=<id> opens that article in the editor (a ticket's "Create KB article" lands here)
   useEffect(() => { const id = new URLSearchParams(window.location.search).get("edit"); if (id) setCompose({ id }); }, []);
   const [moving, setMoving] = useState(false);
+  const [managing, setManaging] = useState(false);
 
   const articles: any[] = Array.isArray(data?.articles) ? data.articles : [];
   const categories: Cat[] = useMemo(
@@ -250,11 +253,20 @@ export default function KnowledgeBasePage() {
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
           {articles.length > 1 && <Btn icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Move articles</Btn>}
+          <Btn icon={<FolderCog size={14} />} onClick={() => setManaging(true)}>Categories</Btn>
           <NewBtn label="New article" onClick={() => setCompose({ id: null })} />
         </>} />
+      <HowThisWorks>
+        Articles are grouped by category. Only Published articles reach requesters: they show in the portal Help
+        articles page and as suggestions while someone types a new issue, so start with &quot;New article&quot;, write
+        the fix in Markdown and set the status to Published. Draft keeps an article to agents; Archived retires it
+        and drops its category. Use the pencil on a card to edit, &quot;Move articles&quot; to re-file several at once, and
+        &quot;Categories&quot; to merge or delete categories.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="articles" /> : groups.length === 0 ? (
-        <Empty icon={BookOpen} title="No articles yet" hint={q ? "Try a different search." : 'Use "New article" to write your first one.'} />
+        <Empty icon={BookOpen} title={q ? "No articles match this search" : "No articles yet"}
+          hint={q ? "Try other words, or clear the search box." : 'Write your first one with "New article" and set it to Published so requesters can find it.'} />
       ) : (
         <div className="space-y-6">
           {groups.map(([cat, list]) => (
@@ -295,6 +307,7 @@ export default function KnowledgeBasePage() {
         </div>
       )}
       {compose && <ComposeModal articleId={compose.id} categories={categories} onClose={() => setCompose(null)} onSaved={onSaved} />}
+      {managing && <ManageCategoriesModal onClose={() => setManaging(false)} onChanged={() => { reload(); catsRes.reload(); }} />}
       {moving && <MoveArticlesModal articles={articles} onClose={() => setMoving(false)} onMoved={() => { setMoving(false); reload(); catsRes.reload(); }} />}
     </div>
   );

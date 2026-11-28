@@ -42,8 +42,8 @@ export function MoveArticlesModal({ articles, onClose, onMoved }: {
           Move {picked.size || ""} {picked.size === 1 ? "article" : "articles"}{targetName ? ` to ${targetName}` : ""}
         </Btn></>}>
       <div className="flex flex-col gap-3.5">
-        <HowThisWorks>
-          tick the articles to re-file, choose where they go, then move them. Articles keep their status, views and
+        <HowThisWorks id="kb-move">
+          Tick the articles to re-file, choose where they go, then move them. Articles keep their status, views and
           feedback; only the category changes. A category must keep at least one article, so the last article in a
           category stays put. To re-file a single article you can also change its category in the article editor.
         </HowThisWorks>

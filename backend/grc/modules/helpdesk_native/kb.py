@@ -412,22 +412,28 @@ def merge_category(db: Session, tid: int, source: str, target: str) -> dict:
 
 
 def delete_category(db: Session, tid: int, name: str) -> dict:
-    """hd_article_category.on_trash: General can't be deleted; orphaned articles
-    reparent to General. If no General exists, null their category (FK-safe) rather
-    than orphan them against a deleted row — Frappe relies on a seeded General."""
+    """hd_article_category.on_trash: General can't be deleted; the category's articles
+    reparent to General. Frappe relies on a seeded General and nothing seeds one here
+    (create_category refuses the name), so it is created on demand rather than leaving
+    the articles Uncategorised."""
     cat = _get_category(db, tid, name)
     if not cat:
         raise HTTPException(status_code=404, detail="not found")
     if cat.category_name == GENERAL:
         raise HTTPException(status_code=400, detail="General category can't be deleted")
-    general = _general_category(db, tid)
-    new_cat_id = general.id if general else None
-    (db.query(HDArticle)
-       .filter(HDArticle.tenant_id == tid, HDArticle.category_id == cat.id)
-       .update({HDArticle.category_id: new_cat_id}, synchronize_session=False))
+    moved = _category_article_count(db, tid, cat.id)
+    general = _general_category(db, tid) if moved else None
+    if moved and not general:
+        general = HDArticleCategory(tenant_id=tid, category_name=GENERAL)
+        db.add(general)
+        db.flush()
+    if moved:
+        (db.query(HDArticle)
+           .filter(HDArticle.tenant_id == tid, HDArticle.category_id == cat.id)
+           .update({HDArticle.category_id: general.id}, synchronize_session=False))
     db.delete(cat)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "moved": moved}
 
 
 def set_feedback(db: Session, tid: int, name: str, email: Optional[str], value: int) -> dict:
@@ -476,8 +482,8 @@ class MoveBody(BaseModel):
 
 
 class MergeBody(BaseModel):
-    source: str
-    target: str
+    source: str = Field(..., max_length=32)
+    target: str = Field(..., max_length=32)
 
 
 class DeleteBody(BaseModel):
@@ -588,10 +594,22 @@ def r_move_to_category(body: MoveBody, db: Session = Depends(get_db),
 
 
 @kb_write_router.post("/kb/categories/merge")
-def r_merge_category(body: MergeBody, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return merge_category(db, tenant_id(db), body.source, body.target)
+def r_merge_category(body: MergeBody, db: Session = Depends(get_db),
+                     user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    res = merge_category(db, tid, body.source, body.target)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.category_merge", entity="kb_category",
+             entity_id=body.source, after={"target": body.target})
+    db.commit()  # persist the audit row
+    return res
 
 
 @kb_write_router.delete("/kb/categories/{name}")
-def r_delete_category(name: str, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return delete_category(db, tenant_id(db), name)
+def r_delete_category(name: str, db: Session = Depends(get_db),
+                      user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    res = delete_category(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.category_delete", entity="kb_category",
+             entity_id=name, after={"moved_to_general": res["moved"]})
+    db.commit()  # persist the audit row
+    return res
