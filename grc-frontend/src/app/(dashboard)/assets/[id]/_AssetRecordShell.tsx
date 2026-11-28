@@ -81,7 +81,7 @@ function criticalityBadge(a: any): { label: string; tone: string } | null {
 export default function AssetRecordShell({
   asset, overviewData, displayName, sections, activeTab, onTab, tabCounts,
   canEdit, canDelete, getIcon, onAssessRisk, assessing, onEdit, onLifecycle,
-  onCisScans, onRiskPosture, onRunSurfacePentest, onDelete, children,
+  onCisScans, onRiskPosture, onRunSurfacePentest, onDelete, children, search,
 }: any) {
   const signals: Sig[] = Array.isArray(overviewData?.security?.signals) ? overviewData.security.signals : [];
   // External (EASM / domain) asset: warm brown/amber identity + globe, an
@@ -175,6 +175,7 @@ export default function AssetRecordShell({
 
         {/* ── MAIN ── */}
         <div style={{ minWidth: 0 }}>
+          {search}
           <div style={{ ...CARD, display: 'flex', gap: 2, padding: '0 8px', overflowX: 'auto', marginBottom: 12 }}>
             {(sections || []).map((s: any) => {
               const active = activeTab === s.id;

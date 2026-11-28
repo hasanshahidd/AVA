@@ -17,6 +17,9 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, ShieldCheck, ExternalLink, ArrowRight } from 'lucide-react';
 import apiClient from '@/lib/api';
+import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { LISTS, jumpInAsset } from '../_card-defs';
 
 interface AdvisoryItem {
   advisory_id: number;
@@ -64,6 +67,7 @@ export default function AdvisoriesPanel({ assetId, data }: { assetId: number; da
   });
   const items: AdvisoryItem[] = (data?.items ?? q.data?.items ?? []);
   const loading = !data && q.isLoading;
+  const L = useListSearch(LISTS.advisories, items);
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white">
@@ -97,29 +101,33 @@ export default function AdvisoriesPanel({ assetId, data }: { assetId: number; da
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" ref={L.box}>
+          <ListBar def={LISTS.advisories} list={L} className="px-5 py-2.5 border-b border-slate-100" />
+          <ListEmpty def={LISTS.advisories} list={L} />
           <table className="w-full border-collapse text-left text-[13px]">
             <thead>
               <tr className="border-b border-slate-100 text-[11px] uppercase tracking-wide text-slate-500">
-                <th className="px-5 py-2.5 font-semibold">CVE</th>
-                <th className="px-3 py-2.5 font-semibold">Advisory</th>
-                <th className="px-3 py-2.5 font-semibold">Severity</th>
-                <th className="px-3 py-2.5 font-semibold">Region</th>
+                <th className="px-5 py-2.5 font-semibold"><SortBtn list={L} k="cve_id">CVE</SortBtn></th>
+                <th className="px-3 py-2.5 font-semibold"><SortBtn list={L} k="advisory_title">Advisory</SortBtn></th>
+                <th className="px-3 py-2.5 font-semibold"><SortBtn list={L} k="advisory_severity">Severity</SortBtn></th>
+                <th className="px-3 py-2.5 font-semibold"><SortBtn list={L} k="region">Region</SortBtn></th>
                 <th className="px-3 py-2.5 font-semibold">Checked</th>
                 <th className="px-5 py-2.5 font-semibold text-right">Source</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((it, i) => (
+              {L.rows.map((it: AdvisoryItem, i: number) => (
                 <tr key={`${it.advisory_id}-${it.cve_id}-${i}`} className="border-b border-slate-50 last:border-0 hover:bg-slate-50/60">
                   <td className="px-5 py-3 align-middle">
-                    <span className="font-mono text-[12.5px] font-medium text-slate-900">{it.cve_id}</span>
+                    <button type="button" onClick={() => jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: it.cve_id })}
+                      title={`Findings on this asset for ${it.cve_id} — opens the Vulnerabilities tab searched for this CVE`}
+                      className="cursor-pointer border-0 bg-transparent p-0 font-mono text-[12.5px] font-medium text-slate-900 decoration-dotted underline-offset-2 hover:text-[#005B96] hover:underline"><Mark text={it.cve_id} q={L.q} /></button>
                     {it.cve_severity && <span className="ml-2 align-middle"><SevPill value={it.cve_severity} /></span>}
                   </td>
                   <td className="px-3 py-3 align-middle">
                     <Link href={`/advisories/${it.advisory_id}`}
                       className="font-medium text-slate-800 no-underline hover:text-[#005B96] hover:underline">
-                      {it.advisory_title || `Advisory #${it.advisory_id}`}
+                      <Mark text={it.advisory_title || `Advisory #${it.advisory_id}`} q={L.q} />
                     </Link>
                   </td>
                   <td className="px-3 py-3 align-middle"><SevPill value={it.advisory_severity} /></td>

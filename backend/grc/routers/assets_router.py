@@ -2437,6 +2437,12 @@ def get_asset_detail(
                 "link_source": getattr(link, "link_source", "manual") or "manual",
                 "auto_linked": bool(getattr(link, "auto_linked", False)),
                 "dedup_key": _dk_for(vuln),
+                # What the finding attaches to (read-only, for the tab's search / filters / spec chips).
+                "cve_id": vuln.cve_id,
+                "affected_component": vuln.affected_component,
+                "affected_port": vuln.affected_port,
+                "cvss_score": vuln.cvss_score,
+                "discovered_at": vuln.discovered_at,
             })
 
     # DISTINCT open findings — same dedup_key fold as the pentest view / register, so

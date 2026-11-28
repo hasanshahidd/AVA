@@ -9,8 +9,15 @@
  * adding a field can never make it silently disappear.
  */
 
-import React, { useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { toItems, blocksFor, isLinux } from './_overview-map';
+import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { useUrlSmartSearch } from '@/components/interactive/SmartSearch';
+import { Mark, matches } from '@/lib/interactive/mark';
+import { isObj, has, sec, dataOf, list, MEM_TYPE, nicStatus, nicName, isWanMiniport, isRunning, serviceRows, telemetryRows, distinctFindings, mentionCounts, jumpInAsset, LISTS, Hl, Spec, AssetQ, type SpecRef } from './_card-defs';
+
+export { isObj, sec, dataOf };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -23,10 +30,6 @@ export const TONE: Record<string, string> = { ok: '#014A81', warn: '#9a6410', ba
 const TH = 'text-left sticky top-0 bg-[#fafbfc] text-[#3a4653] font-bold text-[10px] tracking-[0.04em] uppercase px-3 py-2 border-b border-[#e8ecee]';
 const TD = 'px-3 py-2 border-b border-[#f0f3f5] align-top';
 
-export const isObj = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
-const has = (v: any) => !(v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0));
-export const sec = (pp: any, k: string) => (pp && isObj(pp[k]) && 'status' in pp[k] && 'data' in pp[k] ? pp[k] : null);
-export const dataOf = (pp: any, k: string) => sec(pp, k)?.data;
 const num = (v: any) => (typeof v === 'number' ? v.toLocaleString() : v);
 const day = (s: any) => (s ? String(s).slice(0, 10) : '—');
 const stamp = (s: any) => (s ? String(s).replace('T', ' ').slice(0, 16) : '—');
@@ -35,10 +38,18 @@ const omit = (o: any, keys: string[]) => Object.fromEntries(Object.entries(o || 
 
 /* ── atoms ─────────────────────────────────────────────────────────────── */
 
-export function Card({ title, meta, warn, span, children, className = '' }: { title: React.ReactNode; meta?: React.ReactNode; warn?: boolean; span?: 2 | 3; children: React.ReactNode; className?: string }) {
-  const cls = warn ? 'bg-[#fffaf0] border border-[#f0d9a8] rounded-xl overflow-hidden ' + SHADOW : CARD;
+/** Ring + scroll-into-view when the asset-wide search (or a spec menu) last jumped to this list. */
+export function useCardFocus(key?: string) {
+  const a = useUrlFilters('a');
+  const on = !!key && a.text('card') === key;
+  useEffect(() => { if (on) document.querySelector(`[data-card="${key}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [on, key]);
+  return on ? ' ring-2 ring-[#005B96]/45' : '';
+}
+
+export function Card({ title, meta, warn, span, children, className = '', card }: { title: React.ReactNode; meta?: React.ReactNode; warn?: boolean; span?: 2 | 3; children: React.ReactNode; className?: string; /** list key (LISTS) this card holds */ card?: string }) {
+  const cls = (warn ? 'bg-[#fffaf0] border border-[#f0d9a8] rounded-xl overflow-hidden ' + SHADOW : CARD) + useCardFocus(card);
   return (
-    <section className={cls + (span === 2 ? ' lg:col-span-2' : span === 3 ? ' lg:col-span-3' : '') + ' flex flex-col ' + className}>
+    <section data-card={card} className={cls + (span === 2 ? ' lg:col-span-2' : span === 3 ? ' lg:col-span-3' : '') + ' flex flex-col ' + className}>
       <div className="flex items-baseline justify-between gap-3 px-3.5 pt-2.5 pb-1.5">
         <h4 className="text-[13px] font-bold text-[#0f1f2b] m-0">{title}</h4>
         {meta != null && <span className={'text-[10.5px] whitespace-nowrap ' + (warn ? 'font-semibold text-[#b45309]' : 'text-[#8a95a1]')}>{meta}</span>}
@@ -48,16 +59,20 @@ export function Card({ title, meta, warn, span, children, className = '' }: { ti
   );
 }
 
-export function Row({ label, value, mono, tone, title, emptyText = 'not collected' }: { label: React.ReactNode; value: any; mono?: boolean; tone?: string; title?: string; emptyText?: string }) {
+export function Row({ label, value, mono, tone, title, emptyText = 'not collected', spec }: { label: React.ReactNode; value: any; mono?: boolean; tone?: string; title?: string; emptyText?: string; /** makes the value a control: relate it to other assets and findings */ spec?: SpecRef }) {
   const empty = !has(value) || value === '—';
   const long = typeof value === 'string' && value.length > 30;   // long values wrap across both columns, never clipped
+  // while the asset / telemetry-page search has text, rows that match are highlighted and the others step back
+  const aq = useContext(AssetQ).trim();
+  const text = typeof value === 'string' || typeof value === 'number';
+  const hit = !!aq && !empty && matches(aq, text ? value : spec?.value, typeof label === 'string' ? label : '');
   return (
-    <div className={'flex items-baseline justify-between gap-3 py-[3px] min-w-0' + (long ? ' sm:col-span-2' : '')}>
+    <div data-hit={hit || undefined} className={'flex items-baseline justify-between gap-3 py-[3px] min-w-0' + (long ? ' sm:col-span-2' : '') + (aq && !hit ? ' opacity-40' : '')}>
       <span className="text-[11.5px] text-[#6b7787] whitespace-nowrap">{label}</span>
       <span title={title || (typeof value === 'string' ? value : undefined)}
         className={(mono && !empty ? MONO + ' text-[11.5px]' : 'text-[12px]') + ' text-right min-w-0 ' + (long ? 'break-words' : 'truncate')}
         style={{ color: empty ? '#aeb8c2' : TONE[tone || ''] || '#0f1f2b', fontStyle: empty ? 'italic' : undefined }}>
-        {empty ? emptyText : value}
+        {empty ? emptyText : spec ? <Spec spec={spec}><Hl>{value}</Hl></Spec> : <Hl>{value}</Hl>}
       </span>
     </div>
   );
@@ -100,7 +115,7 @@ function Cell({ label, value, tone, mono }: any) {
   return (
     <div className={'min-w-0' + (wide ? ' sm:col-span-2' : '')}>
       <div className="text-[10px] font-bold tracking-[0.05em] uppercase text-[#8a95a1] mb-0.5">{label}</div>
-      <div className={(mono ? MONO + ' text-[12px]' : 'text-[13px]') + ' break-words leading-snug'} style={{ color, fontStyle: empty ? 'italic' : undefined }}>{v}</div>
+      <div className={(mono ? MONO + ' text-[12px]' : 'text-[13px]') + ' break-words leading-snug'} style={{ color, fontStyle: empty ? 'italic' : undefined }}><Hl>{v}</Hl></div>
     </div>
   );
 }
@@ -154,23 +169,40 @@ function UsersTable({ rows }: { rows: any[] }) {
   );
 }
 
-function GenericTable({ headers, rows }: { headers: string[]; rows: any[] }) {
+const slug = (s: string) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/** Any collector table. With a `name` (and more than a few rows) it gets its own search, sort and export. */
+function GenericTable({ headers, rows, name }: { headers: string[]; rows: any[]; name?: string }) {
+  const cols = headers.join('|');
+  const def = useMemo<ListDef<any[]>>(() => ({
+    key: 't-' + slug(name || cols), scope: `${(name || 'rows').toLowerCase()} of this asset`,
+    fields: cols.split('|').map((h, j) => ({ key: 'c' + j, label: h, get: (r: any[]) => (r[j] && typeof r[j] === 'object' ? '' : r[j]) })),
+  }), [name, cols]);
+  const t = useListSearch(def, rows);
+  const assetQ = useContext(AssetQ);
+  const searchable = !!name && rows.length > 5;
   return (
-    <SmallTable head={<tr>{headers.map((h, i) => <th key={i} className={TH}>{h}</th>)}</tr>}>
-      {rows.map((r, i) => <tr key={i}>{r.map((c: any, j: number) => <td key={j} className={TD + (j === 0 ? ' font-semibold text-[#0f1f2b]' : ' text-[#3a4653]')}>{c}</td>)}</tr>)}
-    </SmallTable>
+    <div>
+      {searchable && <ListBar def={def} list={t} className="mb-1.5" />}
+      <div ref={t.box}>
+        <SmallTable head={<tr>{headers.map((h, i) => <th key={i} className={TH}>{searchable ? <SortBtn list={t} k={'c' + i}>{h}</SortBtn> : h}</th>)}</tr>}>
+          {(searchable ? t.rows : rows).map((r, i) => <tr key={i}>{r.map((c: any, j: number) => <td key={j} className={TD + (j === 0 ? ' font-semibold text-[#0f1f2b]' : ' text-[#3a4653]')}>{c && typeof c === 'object' ? c : <Mark text={c} q={t.q || assetQ} />}</td>)}</tr>)}
+        </SmallTable>
+        {searchable && <ListEmpty def={def} list={t} />}
+      </div>
+    </div>
   );
 }
 
-function Block({ b }: { b: any }) {
+function Block({ b, title }: { b: any; title?: string }) {
   if (b.type === 'note') return <div className="text-[12px] text-[#8a95a1] italic leading-snug">{b.text}</div>;
   if (b.type === 'kv') return <KV items={b.items} />;
   if (b.type === 'sub') return <div><Sub>{b.label}</Sub><KV items={b.items} /></div>;
   if (b.type === 'objlist') return <ObjList label={b.label} objects={b.objects} />;
   if (b.type === 'stat') return <div className="flex gap-2">{b.items.map((it: any, i: number) => <Tile key={i} n={it.value} label={it.label} />)}</div>;
   if (b.type === 'table' && b.variant === 'users') return <UsersTable rows={b.rows} />;
-  if (b.type === 'table' && b.variant === 'groups') return <GenericTable headers={['Group', 'Description']} rows={b.rows} />;
-  if (b.type === 'table') return <div>{b.label && <Sub>{b.label}</Sub>}<GenericTable headers={b.headers} rows={b.rows} /></div>;
+  if (b.type === 'table' && b.variant === 'groups') return <GenericTable headers={['Group', 'Description']} rows={b.rows} name="Local groups" />;
+  if (b.type === 'table') return <div>{b.label && <Sub>{b.label}</Sub>}<GenericTable headers={b.headers} rows={b.rows} name={b.label || title} /></div>;
   return null;
 }
 
@@ -198,8 +230,8 @@ export function SectionCards({ secs }: { secs: any[] }) {
       {secs.map((s: any, i: number) => (
         <Card key={i} title={s.title} meta={secSummary(s)} span={spanOf(s) === 'full' ? 2 : undefined}>
           {s.variant === 'services'
-            ? <GenericTable headers={['Name', 'Display name', 'State', 'Start', 'Account', 'Path']} rows={s.rows.map((r: any) => [r[1], r[5], r[4], r[3], r[0], r[2]])} />
-            : <div className="flex flex-col gap-3">{(s.blocks || []).map((b: any, j: number) => <Block key={j} b={b} />)}</div>}
+            ? <GenericTable name={s.title} headers={['Name', 'Display name', 'State', 'Start', 'Account', 'Path']} rows={s.rows.map((r: any) => [r[1], r[5], r[4], r[3], r[0], r[2]])} />
+            : <div className="flex flex-col gap-3">{(s.blocks || []).map((b: any, j: number) => <Block key={j} b={b} title={s.title} />)}</div>}
         </Card>
       ))}
     </div>
@@ -231,11 +263,8 @@ export function ProvenanceCard({ card, wide }: { card: any; wide?: boolean }) {
 
 /* ── curated host cards ─────────────────────────────────────────────────── */
 
-const MEM_TYPE: Record<string, string> = { '20': 'DDR', '21': 'DDR2', '24': 'DDR3', '26': 'DDR4', '27': 'LPDDR', '28': 'LPDDR2', '29': 'LPDDR3', '30': 'LPDDR4', '34': 'DDR5', '35': 'LPDDR5' };
-const NIC_STATUS: Record<string, string> = { '0': 'Disconnected', '1': 'Connecting', '2': 'Up', '3': 'Disconnecting', '4': 'Not present', '5': 'Disabled', '6': 'Malfunction', '7': 'Disconnected', '8': 'Authenticating', '9': 'Up', '10': 'Auth failed', '11': 'Invalid address', '12': 'Credentials required' };
 const maskBits = (m: any) => (/^\d+\.\d+\.\d+\.\d+$/.test(String(m || '')) ? String(m).split('.').reduce((n, o) => n + (+o).toString(2).split('1').length - 1, 0) : null);
 const speed = (bps: any) => (typeof bps !== 'number' || bps <= 0 || bps >= 9e18 ? null : bps >= 1e9 ? `${+(bps / 1e9).toFixed(1)} Gbps` : `${Math.round(bps / 1e6)} Mbps`);
-const list = (v: any) => (Array.isArray(v) ? v.filter((x) => x !== null && x !== '') : has(v) ? [v] : []);
 
 export function HardwareCards({ A }: { A: any }) {
   const { pp, asset } = A.raw;
@@ -247,22 +276,32 @@ export function HardwareCards({ A }: { A: any }) {
   const gpuD = dataOf(pp, 'gpu');
   const gpus = Array.isArray(gpuD) ? gpuD : isObj(gpuD) ? [gpuD] : [];
   const net = dataOf(pp, 'network');
-  const nics: any[] = Array.isArray(net) ? net : isObj(net) && Array.isArray(net.interfaces) ? net.interfaces : [];
+  const aq = useContext(AssetQ);
+  const T = useMemo(() => telemetryRows(A), [A]);
+  const nics = T.nics;
+  const dimms = T.dimms;
   const [showFolded, setShowFolded] = useState(false);
-  const folded = nics.filter((n) => /wan miniport/i.test(n?.description || ''));
-  const shownNics = showFolded ? nics : nics.filter((n) => !folded.includes(n));
-  const dimms: any[] = isObj(mem) && Array.isArray(mem.dimms) ? mem.dimms : [];
-  const disks: any[] = isObj(sto) && Array.isArray(sto.physical_disks) ? sto.physical_disks.filter((d: any) => !/^(loop|ram|sr|fd)\d/i.test(String(d?.name ?? ''))) : [];
-  const vols: any[] = isObj(sto) ? (Array.isArray(sto.volumes) ? sto.volumes : Array.isArray(sto.mounts) ? sto.mounts : []) : [];
+  const folded = useMemo(() => nics.filter(isWanMiniport), [nics]);
+  // a search or filter on the adapters looks at every adapter, folded WAN miniports included
+  const [nicS] = useUrlSmartSearch('c.nics');
+  const nicAll = showFolded || !!nicS.q.trim() || Object.keys(nicS.filters).length > 0;
+  const nicBase = useMemo(() => (nicAll ? nics : nics.filter((n) => !isWanMiniport(n))), [nics, nicAll]);
+  const nicL = useListSearch(LISTS.nics, nicBase);
+  const dimmL = useListSearch(LISTS.dimms, dimms);
+  const stoL = useListSearch(LISTS.storage, T.storage);
+  const disks: any[] = stoL.rows.filter((r) => r.kind === 'Disk').map((r) => r.raw);
+  const vols: any[] = stoL.rows.filter((r) => r.kind === 'Volume').map((r) => r.raw);
+  const diskCount = T.storage.filter((r) => r.kind === 'Disk').length;
+  const NARROW = ' [&_[data-smart-search]>div:first-child]:flex-wrap';
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
       <Card title="System" span={2} meta={`${Object.keys(idn).length} fields`}>
         <div className="grid sm:grid-cols-2 grid-flow-row-dense gap-x-6">
-        <Row label="Make" value={idn.manufacturer || asset?.manufacturer} />
-        <Row label="Model" value={idn.model || asset?.model} mono />
+        <Row label="Make" value={idn.manufacturer || asset?.manufacturer} spec={{ kind: 'vendor', value: idn.manufacturer || asset?.manufacturer }} />
+        <Row label="Model" value={idn.model || asset?.model} mono spec={{ kind: 'model', value: idn.model || asset?.model }} />
         <Row label="Product" value={fw?.motherboard?.product} mono />
-        <Row label="Serial" value={idn.serial || asset?.serial_number} mono />
+        <Row label="Serial" value={idn.serial || asset?.serial_number} mono spec={{ kind: 'serial', value: idn.serial || asset?.serial_number }} />
         <Row label="FQDN" value={idn.fqdn || asset?.fqdn} mono />
         <Row label="Hostname" value={idn.hostname || asset?.host_name} mono />
         {has(idn.domain || idn.workgroup) && <Row label={idn.part_of_domain ? 'Domain' : 'Workgroup'} value={idn.part_of_domain ? idn.domain : (idn.workgroup || idn.domain)} />}
@@ -270,18 +309,20 @@ export function HardwareCards({ A }: { A: any }) {
         </div>
       </Card>
 
-      <Card title="Memory" meta={dimms.length ? `${dimms.length} DIMM${dimms.length > 1 ? 's' : ''}` : undefined}>
+      <Card title="Memory" card="dimms" meta={dimms.length ? `${dimms.length} DIMM${dimms.length > 1 ? 's' : ''}` : undefined}>
         {isObj(mem) ? (
           <>
             <div className="flex items-baseline gap-2 mb-1.5">
-              <span className={'text-[22px] font-bold text-[#0f1f2b] ' + MONO}>{has(mem.total_gb) ? `${mem.total_gb} GB` : '—'}</span>
+              <span className={'text-[22px] font-bold text-[#0f1f2b] ' + MONO}>{has(mem.total_gb) ? <Spec spec={{ kind: 'ram', value: mem.total_gb }}><Hl>{`${mem.total_gb} GB`}</Hl></Spec> : '—'}</span>
               {dimms.length > 0 && <span className="text-[11.5px] text-[#6b7787]">{dimms.length} module{dimms.length > 1 ? 's' : ''} installed</span>}
             </div>
-            <div className="flex flex-col gap-1.5">
-              {dimms.map((d, i) => (
+            {dimms.length > 0 && <ListBar def={LISTS.dimms} list={dimmL} className={'mb-1.5' + NARROW} />}
+            <div ref={dimmL.box} className="flex flex-col gap-1.5">
+              <ListEmpty def={LISTS.dimms} list={dimmL} />
+              {dimmL.rows.map((d, i) => (
                 <div key={i} className="rounded-lg border border-[#e8ecee] bg-[#fafbfc] px-2.5 py-1.5" title={`Part ${d.part_number || '—'} · Serial ${d.serial || '—'}`}>
-                  <div className="flex justify-between gap-2 text-[11.5px]"><span className="text-[#3a4653] truncate">{d.slot || `DIMM ${i}`}</span><span className={MONO + ' text-[#0f1f2b] whitespace-nowrap'}>{d.capacity_gb != null ? `${d.capacity_gb} GB` : '—'} {MEM_TYPE[String(d.type)] || d.type || ''}{d.speed_mhz ? `-${d.speed_mhz}` : ''}</span></div>
-                  <div className={'text-[10px] text-[#8a95a1] truncate ' + MONO}>{[d.manufacturer, d.part_number, d.serial && `S/N ${d.serial}`].filter(Boolean).join(' · ')}</div>
+                  <div className="flex justify-between gap-2 text-[11.5px]"><span className="text-[#3a4653] truncate"><Mark text={d.slot || `DIMM ${i}`} q={dimmL.q || aq} /></span><span className={MONO + ' text-[#0f1f2b] whitespace-nowrap'}>{d.capacity_gb != null ? `${d.capacity_gb} GB` : '—'} {MEM_TYPE[String(d.type)] || d.type || ''}{d.speed_mhz ? `-${d.speed_mhz}` : ''}</span></div>
+                  <div className={'text-[10px] text-[#8a95a1] truncate ' + MONO}><Mark text={[d.manufacturer, d.part_number, d.serial && `S/N ${d.serial}`].filter(Boolean).join(' · ')} q={dimmL.q || aq} /></div>
                   <Rest data={d} used={['slot', 'capacity_gb', 'type', 'speed_mhz', 'manufacturer', 'part_number', 'serial']} />
                 </div>
               ))}
@@ -294,11 +335,11 @@ export function HardwareCards({ A }: { A: any }) {
       <Card title="CPU" meta={isObj(cpu) ? `${Object.keys(cpu).length} fields` : undefined}>
         {isObj(cpu) ? (
           <>
-            <div className="text-[13px] font-semibold text-[#0f1f2b] mb-1 truncate" title={cpu.model}>{String(cpu.model || '—').replace(/\(R\)|\(TM\)/g, '')}</div>
+            <div className="text-[13px] font-semibold text-[#0f1f2b] mb-1 truncate" title={cpu.model}><Spec spec={{ kind: 'cpu', value: cpu.model }}><Hl>{String(cpu.model || '—').replace(/\(R\)|\(TM\)/g, '')}</Hl></Spec></div>
             {has(cpu.physical_cores) && <Row label="Cores / threads" value={`${cpu.physical_cores} / ${cpu.logical_processors ?? '—'}`} mono />}
             {has(cpu.clock_mhz) && <Row label="Base clock" value={`${(cpu.clock_mhz / 1000).toFixed(2)} GHz`} mono />}
             <Row label="Architecture" value={cpu.architecture} mono />
-            <Row label="Manufacturer" value={cpu.manufacturer || cpu.vendor} />
+            <Row label="Manufacturer" value={cpu.manufacturer || cpu.vendor} spec={{ kind: 'cpu', value: cpu.manufacturer || cpu.vendor }} />
             <Rest data={cpu} used={['model', 'physical_cores', 'logical_processors', 'clock_mhz', 'architecture', 'manufacturer', 'vendor']} />
           </>
         ) : <Muted>CPU not collected</Muted>}
@@ -309,7 +350,7 @@ export function HardwareCards({ A }: { A: any }) {
           <div>
             {isObj(fw) ? (
               <>
-                <Row label="BIOS" value={[fw.bios?.vendor, fw.bios?.version].filter(Boolean).join(' ') || null} mono />
+                <Row label="BIOS" value={[fw.bios?.vendor, fw.bios?.version].filter(Boolean).join(' ') || null} mono spec={{ kind: 'bios', value: fw.bios?.version }} />
                 <Row label="BIOS date" value={fw.bios?.date ? day(String(fw.bios.date).replace(/^(\d\d)\/(\d\d)\/(\d{4}).*/, '$3-$1-$2')) : null} mono />
                 <Row label="Boot mode" value={fw.bios?.mode} mono />
                 <Row label="Board" value={[fw.motherboard?.manufacturer, fw.motherboard?.product].filter(Boolean).join(' ') || null} mono />
@@ -323,7 +364,7 @@ export function HardwareCards({ A }: { A: any }) {
           <div>
             {gpus.length ? gpus.map((g, i) => (
               <div key={i}>
-                <Row label="GPU" value={String(g.model || g.description || '—').replace(/\(R\)/g, '')} mono />
+                <Row label="GPU" value={String(g.model || g.description || '—').replace(/\(R\)/g, '')} mono spec={{ kind: 'gpu', value: g.model || g.description }} />
                 {has(g.vendor) && <Row label="Vendor" value={g.vendor} />}
                 {has(g.vram_mb) && <Row label="VRAM" value={`${num(g.vram_mb)} MB`} mono />}
                 {has(g.driver_version) && <Row label="Driver" value={`${g.driver_version}${g.driver_date ? ' · ' + String(g.driver_date).slice(0, 10) : ''}`} mono />}
@@ -334,15 +375,17 @@ export function HardwareCards({ A }: { A: any }) {
         </div>
       </Card>
 
-      <Card title="Storage" span={3} meta={disks.length ? `${disks.length} disk${disks.length > 1 ? 's' : ''}` : undefined}>
+      <Card title="Storage" card="storage" span={3} meta={diskCount ? `${diskCount} disk${diskCount > 1 ? 's' : ''}` : undefined}>
         {isObj(sto) ? (
           <>
-            <div className="grid lg:grid-cols-2 gap-x-6">
+            {T.storage.length > 0 && <ListBar def={LISTS.storage} list={stoL} className="mb-2" />}
+            <ListEmpty def={LISTS.storage} list={stoL} />
+            <div ref={stoL.box} className="grid lg:grid-cols-2 gap-x-6">
             <div>
             {disks.map((d, i) => (
               <div key={i} className="mb-1.5">
-                <div className="text-[12px] text-[#0f1f2b]">{d.model || d.name || 'Disk'} <span className={MONO + ' text-[#6b7787]'}>{d.size_gb != null ? `${d.size_gb} GB` : d.size || ''}</span></div>
-                <div className={'text-[10px] text-[#8a95a1] break-all ' + MONO}>{[d.media_type, d.bus_type || d.interface, d.model && d.name, d.serial && `S/N ${d.serial}`].filter(Boolean).join(' · ')}</div>
+                <div className="text-[12px] text-[#0f1f2b]"><Spec spec={{ kind: 'model', value: d.model }}><Mark text={d.model || d.name || 'Disk'} q={stoL.q || aq} /></Spec> <span className={MONO + ' text-[#6b7787]'}>{d.size_gb != null ? `${d.size_gb} GB` : d.size || ''}</span></div>
+                <div className={'text-[10px] text-[#8a95a1] break-all ' + MONO}><Mark text={[d.media_type, d.bus_type || d.interface, d.model && d.name, d.serial && `S/N ${d.serial}`].filter(Boolean).join(' · ')} q={stoL.q || aq} /></div>
                 <Rest data={d} used={['model', 'name', 'size_gb', 'size', 'media_type', 'bus_type', 'interface', 'serial']} />
               </div>
             ))}
@@ -356,7 +399,7 @@ export function HardwareCards({ A }: { A: any }) {
                 return (
                   <div key={i} title={v.mount ? `${v.filesystem || ''} · ${v.available || ''} available` : undefined}>
                     <div className="flex items-center gap-2.5">
-                      <span className="text-[11.5px] text-[#3a4653] w-[92px] truncate">{label}</span>
+                      <span className="text-[11.5px] text-[#3a4653] w-[92px] truncate" title={label}><Mark text={label} q={stoL.q || aq} /></span>
                       <Bar pct={pct} />
                       <span className={MONO + ' text-[11px] text-[#3a4653] whitespace-nowrap'}>{used != null ? `${used} of ${cap} GB` : `${v.used || '—'} of ${v.size || '—'}`}</span>
                     </div>
@@ -372,38 +415,38 @@ export function HardwareCards({ A }: { A: any }) {
         ) : <Muted>Storage not collected</Muted>}
       </Card>
 
-      <Card title="Network adapters" span={3} meta={nics.length ? <span>{nics.length} adapters{folded.length ? <> · {folded.length} WAN miniports {showFolded ? 'shown' : 'folded'} <a className="text-[#005B96] font-semibold cursor-pointer ml-1" onClick={() => setShowFolded((v) => !v)}>{showFolded ? 'fold' : 'show'}</a></> : null}</span> : undefined}>
+      <Card title="Network adapters" card="nics" span={3} meta={nics.length ? <span>{nics.length} adapters{folded.length ? <> · {folded.length} WAN miniports {showFolded ? 'shown' : 'folded'} <a className="text-[#005B96] font-semibold cursor-pointer ml-1" onClick={() => setShowFolded((v) => !v)}>{showFolded ? 'fold' : 'show'}</a></> : null}</span> : undefined}>
         {nics.length ? (
-          <SmallTable max="max-h-[220px]" head={<tr><th className={TH}>Adapter</th><th className={TH}>IPv4 / prefix</th><th className={TH}>Addressing</th><th className={TH}>MAC</th><th className={TH}>Speed</th><th className={TH + ' text-right'}>Status</th></tr>}>
-            {shownNics.map((n, i) => {
+          <>
+          <ListBar def={LISTS.nics} list={nicL} className="mb-2" />
+          <div ref={nicL.box}>
+          <SmallTable max="max-h-[220px]" head={<tr><th className={TH}><SortBtn list={nicL} k="name">Adapter</SortBtn></th><th className={TH}><SortBtn list={nicL} k="ipv4">IPv4 / prefix</SortBtn></th><th className={TH}><SortBtn list={nicL} k="gateway">Addressing</SortBtn></th><th className={TH}><SortBtn list={nicL} k="mac">MAC</SortBtn></th><th className={TH}>Speed</th><th className={TH + ' text-right'}><SortBtn list={nicL} k="status">Status</SortBtn></th></tr>}>
+            {nicL.rows.map((n, i) => {
+              const q = nicL.q || aq;
               const v4 = list(n.ipv4); const v6 = list(n.ipv6); const gw = list(n.gateway); const dns = list(n.dns);
               const bits = maskBits(list(n.subnet)[0]);
               const v6bits = list(n.subnet).find((x: any) => /^\d{1,3}$/.test(String(x)));
-              const raw = String(n.status ?? n.state ?? '');
-              const st = NIC_STATUS[raw] || (raw ? (/^up$/i.test(raw) ? 'Up' : /^down$/i.test(raw) ? 'Down' : raw) : '');
+              const st = nicStatus(n);
               return (
                 <tr key={i}>
-                  <td className={TD}><div className="font-semibold text-[#0f1f2b]">{String(n.description || n.name || '—').replace(/\(R\)/g, '')}</div>{n.description && n.name && <div className="text-[10.5px] text-[#8a95a1]">{n.name}</div>}</td>
-                  <td className={TD + ' ' + MONO + ' text-[11.5px]'}>{v4.length ? v4.map((ip: string, j: number) => <div key={j}>{ip}{bits != null && j === 0 ? <span className="text-[#8a95a1]"> /{bits}</span> : ''}</div>) : <span className="text-[#aeb8c2]">—</span>}{v6.map((ip: string, j: number) => <div key={'6' + j} className="text-[10px] text-[#8a95a1]">{ip}{v6bits && j === 0 ? ` /${v6bits}` : ''}</div>)}</td>
-                  <td className={TD + ' text-[11.5px] text-[#3a4653]'}>{n.dhcp_enabled != null ? (n.dhcp_enabled ? 'DHCP' : 'Static') : ''}{gw.length ? <span className={MONO}>{n.dhcp_enabled != null ? ' · ' : ''}gw {gw.join(', ')}</span> : ''}{dns.length ? <div className={'text-[10px] text-[#8a95a1] ' + MONO}>dns {dns.join(', ')}</div> : null}{!gw.length && !dns.length && n.dhcp_enabled == null && <span className="text-[#aeb8c2]">—</span>}</td>
-                  <td className={TD + ' ' + MONO + ' text-[11.5px] text-[#3a4653]'}>{n.mac || '—'}</td>
+                  <td className={TD}><div className="font-semibold text-[#0f1f2b]"><Mark text={nicName(n)} q={q} /></div>{n.description && n.name && <div className="text-[10.5px] text-[#8a95a1]"><Mark text={n.name} q={q} /></div>}</td>
+                  <td className={TD + ' ' + MONO + ' text-[11.5px]'}>{v4.length ? v4.map((ip: string, j: number) => <div key={j}><Spec spec={{ kind: 'ip', value: ip }}><Mark text={ip} q={q} /></Spec>{bits != null && j === 0 ? <span className="text-[#8a95a1]"> /{bits}</span> : ''}</div>) : <span className="text-[#aeb8c2]">—</span>}{v6.map((ip: string, j: number) => <div key={'6' + j} className="text-[10px] text-[#8a95a1]"><Mark text={ip} q={q} />{v6bits && j === 0 ? ` /${v6bits}` : ''}</div>)}</td>
+                  <td className={TD + ' text-[11.5px] text-[#3a4653]'}>{n.dhcp_enabled != null ? (n.dhcp_enabled ? 'DHCP' : 'Static') : ''}{gw.length ? <span className={MONO}>{n.dhcp_enabled != null ? ' · ' : ''}gw <Mark text={gw.join(', ')} q={q} /></span> : ''}{dns.length ? <div className={'text-[10px] text-[#8a95a1] ' + MONO}>dns <Mark text={dns.join(', ')} q={q} /></div> : null}{!gw.length && !dns.length && n.dhcp_enabled == null && <span className="text-[#aeb8c2]">—</span>}</td>
+                  <td className={TD + ' ' + MONO + ' text-[11.5px] text-[#3a4653]'}>{n.mac ? <Spec spec={{ kind: 'mac', value: n.mac }}><Mark text={n.mac} q={q} /></Spec> : '—'}</td>
                   <td className={TD + ' ' + MONO + ' text-[11px] text-[#6b7787] whitespace-nowrap'}>{speed(n.speed_bps) || '—'}</td>
                   <td className={TD + ' text-right'}>{st ? <Pill on={st === 'Up'}>{st}</Pill> : <span className="text-[10.5px] text-[#aeb8c2]" title="Status not reported by the adapter">not reported</span>}</td>
                 </tr>
               );
             })}
           </SmallTable>
+          <ListEmpty def={LISTS.nics} list={nicL} />
+          </div>
+          </>
         ) : <Muted>Network adapters not collected</Muted>}
         {isObj(net) && <div className="mt-1.5"><Rest data={net} used={['interfaces']} /></div>}
       </Card>
     </div>
   );
-}
-
-// Normalise Windows (flat list) and Linux ({init_system, services}) service shapes.
-function serviceRows(svcD: any): any[] {
-  const rows = Array.isArray(svcD) ? svcD : isObj(svcD) && Array.isArray(svcD.services) ? svcD.services : [];
-  return rows.filter((s: any) => s && typeof s === 'object').map((s: any) => ({ ...s, state: String(s.state || s.sub || '—') }));
 }
 
 export function SoftwareCards({ A }: { A: any }) {
@@ -419,13 +462,23 @@ export function SoftwareCards({ A }: { A: any }) {
   const sources = Array.from(new Set(sw.map((p) => p.source).filter((s) => s && s !== '—')));
   const virtKeys = ['virtualization', 'virt', 'docker', 'podman'].filter((k) => sec(pp, k));
   const [panel, setPanel] = useState<'packages' | 'services' | 'shares' | 'tasks'>(sw.length ? 'packages' : 'services');
-  const [q, setQ] = useState('');
-  const [svcState, setSvcState] = useState<'all' | 'running' | 'stopped'>('all');
-  const running = svcs.filter((s) => /running|active/i.test(s.state)).length;
-  const ql = q.trim().toLowerCase();
-  const pkgRows = ql ? sw.filter((p) => `${p.name} ${p.version} ${p.source}`.toLowerCase().includes(ql)) : sw;
-  const svcRows = svcs.filter((s) => (svcState === 'all' || (svcState === 'running' ? /running|active/i.test(s.state) : !/running|active/i.test(s.state)))
-    && (!ql || `${s.name} ${s.display_name || ''} ${s.account || ''} ${s.path || ''}`.toLowerCase().includes(ql)));
+  const aq = useContext(AssetQ);
+  const running = svcs.filter(isRunning).length;
+  // "N findings mention it": the findings of this asset whose title / CVE / component contains the package
+  // name. A text match, not a scanner link (the data has none) — labelled as such wherever it shows.
+  const findings = useMemo(() => distinctFindings(asset?.linked_vulnerabilities), [asset?.linked_vulnerabilities]);
+  const mentions = useMemo(() => mentionCounts(sw.map((p) => p.name), findings), [sw, findings]);
+  const pkgDef = useMemo(() => ({ ...LISTS.packages, facets: [...LISTS.packages.facets,
+    { key: 'mentioned', label: 'Mentioned by a finding on this asset (name match)', type: 'bool' as const, trueLabel: 'Packages a finding on this asset mentions (name match)', falseLabel: 'Packages no finding mentions (name match)', get: (p: any) => (mentions.get(p.name) ?? 0) > 0 }] }), [mentions]);
+  const pkgL = useListSearch(pkgDef, sw);
+  const svcL = useListSearch(LISTS.services, svcs);
+  const pkgRows = pkgL.rows;
+  const svcRows = svcL.rows;
+  const svcRun = svcL.s.filters.running;
+  // the asset-wide search (or a spec menu) jumped to one of these lists: show its panel
+  const jumped = useUrlFilters('a').text('card');
+  useEffect(() => { if (jumped === 'packages' || jumped === 'services') setPanel(jumped); }, [jumped]);
+  const panelRing = useCardFocus(panel === 'packages' || panel === 'services' ? panel : undefined);
   const pkgCount = pkg?.installed_count ?? pkg?.count ?? sw.length;
   const shareList: any[] = Array.isArray(shares) ? shares : [];
 
@@ -435,9 +488,9 @@ export function SoftwareCards({ A }: { A: any }) {
         <Row label="Family" value={asset?.os_family ? asset.os_family.charAt(0).toUpperCase() + asset.os_family.slice(1) : null} />
         {isObj(os) ? (
           <div className="grid sm:grid-cols-2 gap-x-6">
-            <Row label="Edition" value={String(os.edition || '').replace(/^Microsoft /, '') || asset?.os_edition} />
+            <Row label="Edition" value={String(os.edition || '').replace(/^Microsoft /, '') || asset?.os_edition} spec={{ kind: 'os', value: String(os.edition || '').replace(/^Microsoft /, '') || asset?.os_edition }} />
             <Row label="Version" value={os.version} mono />
-            <Row label="Build" value={os.build || asset?.os_build} mono />
+            <Row label="Build" value={os.build || asset?.os_build} mono spec={{ kind: 'build', value: os.build || asset?.os_build }} />
             <Row label="Architecture" value={os.architecture} mono />
             <Row label="Installed" value={os.install_date} mono />
             <Row label="Last boot" value={os.last_boot} mono />
@@ -448,9 +501,9 @@ export function SoftwareCards({ A }: { A: any }) {
           </div>
         ) : (
           <>
-            <Row label="Distribution" value={idn.distribution || asset?.os_version} />
+            <Row label="Distribution" value={idn.distribution || asset?.os_version} spec={{ kind: 'os', value: idn.distribution || asset?.os_version }} />
             <Row label="Version" value={idn.distro_version} mono />
-            <Row label="Kernel" value={idn.kernel} mono />
+            <Row label="Kernel" value={idn.kernel} mono spec={{ kind: 'kernel', value: idn.kernel }} />
             <Row label="Build" value={asset?.os_build} mono />
           </>
         )}
@@ -474,50 +527,65 @@ export function SoftwareCards({ A }: { A: any }) {
         <Tile n={sw.length || pkgCount || '—'} label="Installed packages" sub={sw.length ? 'with versions' : 'not collected'} on={panel === 'packages'} onClick={sw.length ? () => setPanel('packages') : undefined} />
       </div>
 
-      <section className={CARD + ' lg:col-span-2'}>
+      <section data-card={panel} className={CARD + ' lg:col-span-2' + panelRing}>
         <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2.5 pb-2">
           <h4 className="text-[13px] font-bold text-[#0f1f2b] m-0 mr-auto">{panel === 'packages' ? 'Installed packages' : panel === 'services' ? 'Services' : panel === 'shares' ? 'Shares' : 'Scheduled tasks'}</h4>
-          {(panel === 'packages' || panel === 'services') && <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={panel === 'packages' ? 'Search packages…' : 'Search services…'} className="w-[220px] text-[12px] px-2.5 py-[5px] border border-[#e8ecee] rounded-lg bg-[#fafbfc] outline-none focus:border-[#005B96]" />}
-          {panel === 'services' && (['all', 'running', 'stopped'] as const).map((k) => (
-            <button key={k} type="button" onClick={() => setSvcState(k)} className={'text-[11px] font-semibold px-2 py-[4px] rounded-md border ' + (svcState === k ? 'bg-[#005B96] text-white border-[#005B96]' : 'bg-white text-[#3a4653] border-[#e8ecee]')}>
-              {k === 'all' ? `All ${svcs.length}` : k === 'running' ? `Running ${running}` : `Stopped ${svcs.length - running}`}
+          {panel === 'services' && ([['', `All ${svcs.length}`], ['1', `Running ${running}`], ['0', `Stopped ${svcs.length - running}`]] as const).map(([v, label]) => (
+            <button key={v} type="button" aria-pressed={(svcRun ?? '') === v} title={v ? `Filter the services below to ${v === '1' ? 'running' : 'stopped'} ones` : 'Show every service'}
+              onClick={() => (v ? svcL.toggle('running', v) : svcRun && svcL.toggle('running', svcRun))}
+              className={'text-[11px] font-semibold px-2 py-[4px] rounded-md border ' + ((svcRun ?? '') === v ? 'bg-[#005B96] text-white border-[#005B96]' : 'bg-white text-[#3a4653] border-[#e8ecee]')}>
+              {label}
             </button>
           ))}
         </div>
         <div className="px-3.5 pb-2.5">
           {panel === 'packages' && (
             <>
-              <SmallTable max="max-h-[260px]" head={<tr><th className={TH}>Package</th><th className={TH}>Version</th><th className={TH}>Source</th><th className={TH}>Tracked as asset</th></tr>}>
-                {pkgRows.map((p, i) => (
+              <ListBar def={pkgDef} list={pkgL} className="mb-2" />
+              <div ref={pkgL.box}>
+              <SmallTable max="max-h-[260px]" head={<tr><th className={TH}><SortBtn list={pkgL} k="name">Package</SortBtn></th><th className={TH}><SortBtn list={pkgL} k="version">Version</SortBtn></th><th className={TH}><SortBtn list={pkgL} k="source">Source</SortBtn></th><th className={TH} title="Findings on this asset whose title, CVE or component contains the package name (a text match, not a scanner link)">Findings that mention it</th><th className={TH}>Tracked as asset</th></tr>}>
+                {pkgRows.map((p, i) => {
+                  const n = mentions.get(p.name) ?? 0;
+                  return (
                   <tr key={i} onClick={p.onClick} className={p.onClick ? 'cursor-pointer hover:bg-[#fafbfc]' : undefined}>
-                    <td className={TD + ' font-semibold text-[#0f1f2b]'}>{p.name}</td>
-                    <td className={TD + ' text-[#3a4653] text-[11.5px] ' + MONO}>{p.version}</td>
-                    <td className={TD + ' text-[#6b7787]'}>{p.source === 'registry' ? 'Registry' : p.source}</td>
+                    <td className={TD + ' font-semibold text-[#0f1f2b]'}><Spec spec={{ kind: 'pkg', value: p.name, version: p.version && p.version !== '—' ? p.version : undefined }}><Mark text={p.name} q={pkgL.q || aq} /></Spec></td>
+                    <td className={TD + ' text-[#3a4653] text-[11.5px] ' + MONO}><Mark text={p.version} q={pkgL.q || aq} /></td>
+                    <td className={TD + ' text-[#6b7787]'}><Mark text={p.source === 'registry' ? 'Registry' : p.source} q={pkgL.q || aq} /></td>
+                    <td className={TD}>{n > 0
+                      ? <button type="button" data-pkg-mentions={n} onClick={(e) => { e.stopPropagation(); jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: p.name }); }}
+                          title={`${n} finding${n === 1 ? '' : 's'} on this asset mention “${p.name}” in the title, CVE or component (text match). Click to open them in the Vulnerabilities tab.`}
+                          className="cursor-pointer rounded-md border border-[#f0d9a8] bg-[#fbf2df] px-1.5 py-[1px] text-[10.5px] font-semibold text-[#9a6410] hover:border-[#9a6410]">≈ {n} finding{n === 1 ? '' : 's'}</button>
+                      : <span className="text-[#aeb8c2]">—</span>}</td>
                     <td className={TD}>{!p.tracked || p.tracked === '—' ? <span className="text-[#aeb8c2]">—</span> : <span className="text-[11.5px] font-semibold text-[#005B96]">{p.tracked}</span>}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </SmallTable>
-              {pkgRows.length === 0 && <Muted>No packages match “{q}”.</Muted>}
-              <div className="text-[10.5px] text-[#8a95a1] mt-1.5">{pkgRows.length} of {sw.length} shown — the full list feeds licensing and vulnerability matching · SBOM export lives in the Software tab</div>
+              <ListEmpty def={pkgDef} list={pkgL} />
+              </div>
+              <div className="text-[10.5px] text-[#8a95a1] mt-1.5">The full list feeds licensing and vulnerability matching · SBOM export lives in the Software tab</div>
             </>
           )}
           {panel === 'services' && (
             <>
-              <SmallTable max="max-h-[260px]" head={<tr><th className={TH}>Service</th><th className={TH}>State</th><th className={TH}>Start</th><th className={TH}>Account</th><th className={TH}>Path</th></tr>}>
+              <ListBar def={LISTS.services} list={svcL} className="mb-2" />
+              <div ref={svcL.box}>
+              <SmallTable max="max-h-[260px]" head={<tr><th className={TH}><SortBtn list={svcL} k="name">Service</SortBtn></th><th className={TH}><SortBtn list={svcL} k="state">State</SortBtn></th><th className={TH}><SortBtn list={svcL} k="start_mode">Start</SortBtn></th><th className={TH}><SortBtn list={svcL} k="account">Account</SortBtn></th><th className={TH}><SortBtn list={svcL} k="path">Path</SortBtn></th></tr>}>
                 {svcRows.map((s, i) => (
                   <tr key={i}>
-                    <td className={TD}><div className={'font-semibold text-[#0f1f2b] text-[11.5px] ' + MONO}>{s.name}</div>{s.display_name && <div className="text-[#8a95a1] text-[11px]">{s.display_name}</div>}</td>
-                    <td className={TD}><Pill on={/running|active/i.test(s.state)}>{s.state}</Pill></td>
+                    <td className={TD}><div className={'font-semibold text-[#0f1f2b] text-[11.5px] ' + MONO}><Spec spec={{ kind: 'service', value: s.name }}><Mark text={s.name} q={svcL.q || aq} /></Spec></div>{s.display_name && <div className="text-[#8a95a1] text-[11px]"><Mark text={s.display_name} q={svcL.q || aq} /></div>}</td>
+                    <td className={TD}><Pill on={isRunning(s)}>{s.state}</Pill></td>
                     <td className={TD + ' text-[#3a4653]'}>{s.start_mode || '—'}</td>
-                    <td className={TD + ' text-[#3a4653] text-[11px]'}>{s.account || '—'}</td>
-                    <td className={TD + ' text-[#8a95a1] text-[10.5px] break-all ' + MONO}>{s.path || '—'}</td>
+                    <td className={TD + ' text-[#3a4653] text-[11px]'}>{s.account ? <Mark text={s.account} q={svcL.q || aq} /> : '—'}</td>
+                    <td className={TD + ' text-[#8a95a1] text-[10.5px] break-all ' + MONO}>{s.path ? <Mark text={s.path} q={svcL.q || aq} /> : '—'}</td>
                   </tr>
                 ))}
               </SmallTable>
-              {svcRows.length === 0 && <Muted>No services match.</Muted>}
+              <ListEmpty def={LISTS.services} list={svcL} />
+              </div>
             </>
           )}
-          {panel === 'shares' && <GenericTable headers={['Share', 'Path', 'Description', 'Type']} rows={shareList.map((s) => [s.name || '—', s.path || '—', s.description || '—', s.type || '—'])} />}
+          {panel === 'shares' && <GenericTable name="Shares" headers={['Share', 'Path', 'Description', 'Type']} rows={shareList.map((s) => [s.name || '—', s.path || '—', s.description || '—', s.type || '—'])} />}
           {panel === 'tasks' && (isObj(tasks) ? <div className="max-w-sm"><Rest data={tasks} used={[]} /></div> : <Muted>Scheduled tasks not collected</Muted>)}
         </div>
       </section>
@@ -588,6 +656,8 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
   const users = dataOf(pp, 'users');
   const sp = dataOf(pp, 'security_products');
   const hasAv = isObj(sp) || !!posture?.has_antivirus || !!posture?.has_edr;
+  const aq = useContext(AssetQ);
+  const userL = useListSearch(LISTS.users, Array.isArray(users) ? users : []);
   const aaText = typeof aa === 'string' ? aa : null;
   const aaLoaded = !!aaText && /module is loaded/i.test(aaText);
   const aaDenied = !!aaText && /privilege|permission/i.test(aaText);
@@ -646,17 +716,23 @@ function LinuxSecurityCards({ A, review }: { A: any; review: Record<string, stri
         </Card>
       </div>
       <div className="flex flex-col gap-2.5">
-        <Card title="Local users" meta={Array.isArray(users) ? `${users.length} users` : undefined}>
+        <Card title="Local users" card="users" meta={Array.isArray(users) ? `${users.length} users` : undefined}>
           {Array.isArray(users) && users.length ? (
-            <SmallTable max="max-h-[260px]" head={<tr><th className={TH}>Name</th><th className={TH}>UID</th><th className={TH}>Shell</th></tr>}>
-              {users.map((u: any, i: number) => (
+            <>
+            <ListBar def={LISTS.users} list={userL} className="mb-2 [&_[data-smart-search]>div:first-child]:flex-wrap" />
+            <div ref={userL.box}>
+            <SmallTable max="max-h-[260px]" head={<tr><th className={TH}><SortBtn list={userL} k="name">Name</SortBtn></th><th className={TH}><SortBtn list={userL} k="sid">UID</SortBtn></th><th className={TH}><SortBtn list={userL} k="shell">Shell</SortBtn></th></tr>}>
+              {userL.rows.map((u: any, i: number) => (
                 <tr key={i}>
-                  <td className={TD + ' font-semibold text-[#0f1f2b]'}>{u.name}</td>
-                  <td className={TD + ' text-[#3a4653] ' + MONO}>{u.uid}</td>
-                  <td className={TD + ' text-[#3a4653] ' + MONO}>{u.shell}</td>
+                  <td className={TD + ' font-semibold text-[#0f1f2b]'}><Spec spec={{ kind: 'user', value: u.name }}><Mark text={u.name} q={userL.q || aq} /></Spec></td>
+                  <td className={TD + ' text-[#3a4653] ' + MONO}><Mark text={u.uid} q={userL.q || aq} /></td>
+                  <td className={TD + ' text-[#3a4653] ' + MONO}><Mark text={u.shell} q={userL.q || aq} /></td>
                 </tr>
               ))}
             </SmallTable>
+            <ListEmpty def={LISTS.users} list={userL} />
+            </div>
+            </>
           ) : <Muted>Local accounts not collected</Muted>}
         </Card>
         <WhatRunsHere posture={posture} className="flex-1" />
@@ -677,6 +753,8 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
   const wu = dataOf(pp, 'windows_update');
   const su = dataOf(pp, 'security_updates') || dataOf(pp, 'sec_updates');
   const [showAccounts, setShowAccounts] = useState(false);
+  const aq = useContext(AssetQ);
+  const userL = useListSearch(LISTS.users, Array.isArray(users) ? users : []);
   if (isLinux(A.raw.asset)) return <LinuxSecurityCards A={A} review={review} />;   // after the hook, so hook order is stable
   const RL = ({ k }: { k: string }) => (review[k].length ? <div className="flex flex-wrap gap-1 mt-2">{review[k].map((t, i) => <Pill key={i} on={false} warn>{t}</Pill>)}</div> : null);
   const meta = (k: string, fallback?: string) => (review[k].length ? `${review[k].length} to review` : fallback);
@@ -772,13 +850,15 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
             ) : isObj(su) ? <Rest data={su} used={[]} /> : <Muted>Patch state not collected</Muted>}
           </Card>
 
-          <Card title="Local users" className="flex-1" meta={<span>{Array.isArray(users) ? `${users.length} users` : ''}{Array.isArray(groups) ? ` · ${groups.length} groups` : ''}{(Array.isArray(users) || Array.isArray(groups)) && <a className="text-[#005B96] font-semibold cursor-pointer ml-2" onClick={() => setShowAccounts((v) => !v)}>{showAccounts ? 'Hide table' : 'Full table'}</a>}</span>}>
+          <Card title="Local users" card="users" className="flex-1" meta={<span>{Array.isArray(users) ? `${users.length} users` : ''}{Array.isArray(groups) ? ` · ${groups.length} groups` : ''}{(Array.isArray(users) || Array.isArray(groups)) && <a className="text-[#005B96] font-semibold cursor-pointer ml-2" onClick={() => setShowAccounts((v) => !v)}>{showAccounts ? 'Hide table' : 'Full table'}</a>}</span>}>
             {Array.isArray(users) ? (
               <>
-                <div className="flex flex-wrap gap-1.5">
-                  {users.map((u: any, i: number) => (
+                {users.length > 0 && <ListBar def={LISTS.users} list={userL} className="mb-2 [&_[data-smart-search]>div:first-child]:flex-wrap" />}
+                <ListEmpty def={LISTS.users} list={userL} />
+                <div ref={userL.box} className="flex flex-wrap content-start gap-1.5">
+                  {userL.rows.map((u: any, i: number) => (
                     <span key={i} title={[u.full_name, u.sid].filter(Boolean).join(' · ')} className={'text-[11.5px] rounded-md border px-2 py-[2px] ' + (u.disabled ? 'border-[#e8ecee] bg-[#fafbfc] text-[#6b7787]' : 'border-[#cfe0f0] bg-[#EFF5FA] text-[#0f1f2b] font-semibold')}>
-                      {u.name}{u.disabled ? <span className="font-normal text-[#aeb8c2]"> disabled</span> : ''}{u.lockout ? <span className="font-semibold text-[#9a6410]"> locked</span> : ''}
+                      <Spec spec={{ kind: 'user', value: u.name }}><Mark text={u.name} q={userL.q || aq} /></Spec>{u.disabled ? <span className="font-normal text-[#aeb8c2]"> disabled</span> : ''}{u.lockout ? <span className="font-semibold text-[#9a6410]"> locked</span> : ''}
                     </span>
                   ))}
                 </div>
@@ -792,7 +872,7 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
         <Card title="Local accounts" span={3} meta={<a className="text-[#005B96] font-semibold cursor-pointer" onClick={() => setShowAccounts(false)}>Hide table</a>}>
           <div className="grid lg:grid-cols-2 gap-2">
             {Array.isArray(users) && <UsersTable rows={users.map((u: any) => [u.full_name || '—', u.name || '—', u.sid || '—', u.lockout ? '✓' : '✗', u.disabled ? '✓' : '✗'])} />}
-            {Array.isArray(groups) && <GenericTable headers={['Group', 'Description']} rows={groups.map((g: any) => [g.name || '—', g.description || '—'])} />}
+            {Array.isArray(groups) && <GenericTable name="Local groups" headers={['Group', 'Description']} rows={groups.map((g: any) => [g.name || '—', g.description || '—'])} />}
           </div>
         </Card>
       )}

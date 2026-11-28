@@ -16,6 +16,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, Search, X } from 'lucide-react';
 import { entityExtrasApi } from '@/lib/api';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { GuideMarker } from '@/components/guide';
 import { FilterSelect } from '../../../_workspace/FilterSelect';
 import '../../../inventory-redesign.css';   // .inv2 tokens: .seg / .btn / .search / .fsel
@@ -212,9 +213,22 @@ export function EmptyCard({ title, children }: { title: string; children: ReactN
 export default function ChangeHistory({ assetId, variant, action }: {
   assetId: number; variant: 'page' | 'tab'; /** e.g. the tab's "Open full history" link, shown beside the intro. */ action?: ReactNode;
 }) {
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [mode, setMode] = useState<'fields' | 'activity'>('fields');
-  const patch = (p: Partial<Filters>) => setFilters((f) => ({ ...f, ...p }));
+  // Search, filters and the view live in the URL (?c.history.q= &c.history.source= ...): a copied link reopens
+  // the same view, and the asset-wide search can open this tab with its text pre-filled.
+  const url = useUrlFilters('c.history');
+  const filters = useMemo<Filters>(() => ({
+    category: url.text('category') || NO_FILTERS.category, source: url.text('source') || NO_FILTERS.source,
+    actor: url.text('actor') || NO_FILTERS.actor, query: url.text('q'), period: url.text('period') || NO_FILTERS.period,
+  }), [url]);
+  const mode: 'fields' | 'activity' = url.text('mode') === 'activity' || (!url.text('mode') && !!filters.query) ? 'activity' : 'fields';
+  const setMode = (m: 'fields' | 'activity') => url.set('mode', m, 'replace');
+  const patch = (p: Partial<Filters>) => {
+    const { query, ...rest } = p;
+    const changes: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(rest)) changes[k] = v === 'all' ? null : (v as string);
+    if (query !== undefined) changes.q = query || null;
+    url.patch(changes, 'replace');
+  };
 
   const q = useQuery({
     queryKey: ['entity-history', 'asset', assetId],

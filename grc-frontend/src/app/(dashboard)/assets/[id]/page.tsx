@@ -41,6 +41,8 @@ import nextDynamic from 'next/dynamic';
 // rendered above the existing ComplianceTab content.
 import { AssetModal, type AssetFormSection } from '../AssetModal';
 import HostApplicationsPanel from './_host-applications-panel';
+import AssetSearch from './_asset-search';
+import { ASSET_TAB_EVENT } from './_card-defs';
 import { PlatformDetails, PLATFORM_META } from './_platform-detail-card';
 import AssetOverviewDesign from './_overview-design';
 import AssetRecordShell from './_AssetRecordShell';
@@ -361,8 +363,14 @@ export default function AssetDetailPage() {
     'overview', 'details', 'compliance', 'controls', 'evidence', 'risks',
     'vulnerabilities', 'criticality', 'trajectory', 'mapping-recommendations',
     'software', 'relationships', 'discovery', 'lifecycle', 'assignments',
-    'activity', 'alerts', 'notes', 'history', 'sbp', 'licenses',
+    'activity', 'alerts', 'notes', 'history', 'sbp', 'licenses', 'advisories',
   ]);
+  // The asset-wide search and the specification menus switch tabs by event (the tab is local state here).
+  useEffect(() => {
+    const on = (e: Event) => setActiveTab((e as CustomEvent).detail as TabType);
+    window.addEventListener(ASSET_TAB_EVENT, on);
+    return () => window.removeEventListener(ASSET_TAB_EVENT, on);
+  }, [setActiveTab]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editSection, setEditSection] = useState<AssetFormSection | undefined>(undefined);
@@ -887,7 +895,8 @@ export default function AssetDetailPage() {
 
   return (
     <>
-      <AssetRecordShell asset={asset} overviewData={overviewData} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}>
+      <AssetRecordShell asset={asset} overviewData={overviewData} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
+        search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} />}>
             {activeTab === 'overview' && (
               <>
                 {/* External (EASM) assets: scanning-scope authorization sits above
