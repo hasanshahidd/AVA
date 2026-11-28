@@ -13,7 +13,7 @@
 // Counts come from /reporting/aggregate (exact, whole filtered set); the table is the first
 // PREVIEW_ROWS rows from /reporting/query. "Print" prints just this block. A global Donut/Bars
 // control sets every card's chart type (Donut by default).
-import React, { useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Loader2, AlertCircle, Printer, X, BarChart3, PieChart as PieIcon, Table2,
@@ -65,6 +65,75 @@ interface TrendPoint { month: string; count: number }
 interface PreviewData {
   total: number; rows: Record<string, unknown>[]; breakdowns: Breakdowns; cols: string[];
   trend: { column: string; points: TrendPoint[] } | null;
+  /** column -> slice name -> the raw group value, so a clicked mark can be turned back into a filter */
+  raws: Record<string, Record<string, unknown>>;
+}
+
+// ── drill-through: every figure and chart mark opens the rows behind it ───────────────────
+// A mark = the report's own definition + one more filter (this column = this value), run through the same
+// /reporting/query the table uses, so the row total equals the number on the mark.
+export type MarkPick = { title: string; expect: number; filters: ReportFilter[] };
+const PickCtx = createContext<{ pick: (col: string, name: string, n: number) => void; can: (col: string, name: string) => boolean; month: (column: string, ym: string, n: number) => void }>({ pick: () => {}, can: () => false, month: () => {} });
+/** The filter that selects one group value. Booleans: "No" must not swallow the NULL ("Unknown") rows. */
+function filterFor(col: string, raw: unknown): ReportFilter[] {
+  if (raw === null || raw === undefined || raw === '') return [{ col, op: 'empty' }];
+  if (raw === false) return [{ col, op: 'eq', value: 'false' }, { col, op: 'notempty' }];
+  return [{ col, op: 'eq', value: raw === true ? 'true' : String(raw) }];
+}
+function monthFilters(column: string, ym: string): ReportFilter[] {
+  const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  // server: after D = on or after D+1 · before D = strictly before D
+  return [{ col: column, op: 'after', value: iso(new Date(Date.UTC(y, m - 1, 0))) }, { col: column, op: 'before', value: iso(new Date(Date.UTC(y, m, 1))) }];
+}
+const markBtn = 'w-full cursor-pointer rounded-md border-0 bg-transparent p-0 text-left outline-none hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]';
+function Mark({ col, s, className = '', children }: { col: string; s: Slice; className?: string; children: React.ReactNode }) {
+  const ctx = useContext(PickCtx);
+  if (!ctx.can(col, s.name)) return <div className={className}>{children}</div>;
+  return (
+    <button type="button" className={`${markBtn} ${className}`} data-report-mark={`${col}=${s.name}`} data-count={s.value}
+      title={`${s.name}: ${s.value.toLocaleString('en-US')} rows. Click to see them.`} aria-label={`${labelize(col)} ${s.name}: ${s.value} rows. Press Enter to open the rows.`}
+      onClick={() => ctx.pick(col, s.name, s.value)}>{children}</button>
+  );
+}
+
+function MarkRows({ req, mark, onClose }: { req: PreviewRequest; mark: MarkPick; onClose: () => void }) {
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['report-mark-rows', req, mark.filters],
+    queryFn: async () => (await reportingApi.query({
+      dataset: req.dataset, filters: [...req.filters, ...mark.filters], logic: 'AND', asset_categories: req.assetCategories, asset_ids: req.assetIds, limit: 200,
+    })).data,
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="no-print fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={mark.title} data-report-rows>
+      <div className="absolute inset-0 bg-slate-900/20" onClick={onClose} />
+      <div className="relative flex h-full w-[min(880px,92vw)] flex-col bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-slate-500">{req.label} report › rows behind this mark</div>
+            <h2 className="truncate text-sm font-semibold text-slate-900">{mark.title}</h2>
+            <div className="mt-0.5 text-[12px] text-slate-600">
+              {isLoading ? 'Loading…' : isError ? '' : <><b className="tabular-nums" data-report-rows-total={data?.total}>{(data?.total ?? 0).toLocaleString('en-US')}</b> row{data?.total === 1 ? '' : 's'}
+                {data && data.total !== mark.expect && <span className="ml-2 text-amber-700">(the chart showed {mark.expect.toLocaleString('en-US')})</span>}
+                {data && data.total > data.rows.length && <span className="ml-2 text-slate-400">showing the first {data.rows.length}</span>}</>}
+            </div>
+          </div>
+          <button onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X size={16} /></button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          {isLoading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 size={15} className="animate-spin" /> Loading rows…</div>
+            : isError ? <div className="text-sm text-rose-700">Could not load these rows. <button className="font-semibold underline" onClick={() => refetch()}>Retry</button></div>
+            : data && data.rows.length === 0 ? <div className="py-10 text-center text-sm text-slate-500">No rows match this mark.</div>
+            : data ? <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} /> : null}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 async function loadPreview(req: PreviewRequest, filterable: Record<string, string>): Promise<PreviewData> {
@@ -81,14 +150,16 @@ async function loadPreview(req: PreviewRequest, filterable: Record<string, strin
     ...cols.map((c) => reportingApi.countBy({ ...base, group_by: [c] }).catch(() => null)),
   ]);
   const breakdowns: Breakdowns = {};
+  const raws: PreviewData['raws'] = {};
   cols.forEach((c, i) => {
     const res = counts[i]?.data;
     if (!res || res.warnings?.skipped_group_by?.includes(c)) return;
     breakdowns[c] = res.rows.map((r) => ({ name: sliceName(r[c]), value: Number(r.m_n) || 0 }));
+    raws[c] = Object.fromEntries(res.rows.map((r) => [sliceName(r[c]), r[c]]));
   });
   const t = tl?.data;
   const trend = t?.column && t.points.some((p) => p.count > 0) ? { column: t.column, points: t.points } : null;
-  return { total: q.data.total, rows: q.data.rows, breakdowns, cols: cols.filter((c) => c in breakdowns), trend };
+  return { total: q.data.total, rows: q.data.rows, breakdowns, cols: cols.filter((c) => c in breakdowns), trend, raws };
 }
 
 const sliceColor = (s: Slice, i: number) => NAMED_COLORS[s.name.toLowerCase()] ?? PALETTE[i % PALETTE.length];
@@ -174,29 +245,33 @@ function KpiCards({ kpis }: { kpis: Kpi[] }) {
   );
 }
 
-function Legend({ data, total }: { data: Slice[]; total: number }) {
+function Legend({ data, total, col }: { data: Slice[]; total: number; col: string }) {
   return (
     <ul className="min-w-0 flex-1 space-y-1.5 text-[12px]">
       {data.map((s, i) => (
-        <li key={s.name} className="flex items-center gap-2">
-          <span className="h-2.5 w-2.5 flex-none rounded-[3px]" style={{ background: sliceColor(s, i) }} />
-          <span className="min-w-0 flex-1 truncate capitalize text-slate-600">{s.name}</span>
-          <span className="font-semibold tabular-nums text-slate-800">{s.value.toLocaleString('en-US')}</span>
-          <span className="w-9 text-right tabular-nums text-slate-400">{pct(s.value, total)}%</span>
+        <li key={s.name}>
+          <Mark col={col} s={s} className="flex items-center gap-2">
+            <span className="h-2.5 w-2.5 flex-none rounded-[3px]" style={{ background: sliceColor(s, i) }} />
+            <span className="min-w-0 flex-1 truncate capitalize text-slate-600">{s.name}</span>
+            <span className="font-semibold tabular-nums text-slate-800">{s.value.toLocaleString('en-US')}</span>
+            <span className="w-9 text-right tabular-nums text-slate-400">{pct(s.value, total)}%</span>
+          </Mark>
         </li>
       ))}
     </ul>
   );
 }
 
-function Donut({ data, total }: { data: Slice[]; total: number }) {
+function Donut({ data, total, col }: { data: Slice[]; total: number; col: string }) {
+  const ctx = useContext(PickCtx);
   return (
     <div className="flex flex-1 items-center gap-4">
       <div className="relative h-36 w-36 flex-none">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
-            <Pie data={data} dataKey="value" nameKey="name" innerRadius={44} outerRadius={66} paddingAngle={2} stroke="none">
-              {data.map((s, i) => <Cell key={s.name} fill={sliceColor(s, i)} />)}
+            <Pie data={data} dataKey="value" nameKey="name" innerRadius={44} outerRadius={66} paddingAngle={2} stroke="none"
+              onClick={(d: any) => { const name = String(d?.name ?? d?.payload?.name ?? ''); if (ctx.can(col, name)) ctx.pick(col, name, Number(d?.value ?? d?.payload?.value ?? 0)); }}>
+              {data.map((s, i) => <Cell key={s.name} fill={sliceColor(s, i)} style={{ cursor: ctx.can(col, s.name) ? 'pointer' : 'default' }} />)}
             </Pie>
             <RTooltip formatter={(v, n) => [`${Number(v).toLocaleString('en-US')} (${pct(Number(v), total)}%)`, String(n)]} />
           </PieChart>
@@ -206,19 +281,20 @@ function Donut({ data, total }: { data: Slice[]; total: number }) {
           <span className="text-[10px] uppercase tracking-wide text-slate-400">total</span>
         </div>
       </div>
-      <Legend data={data} total={total} />
+      <Legend data={data} total={total} col={col} />
     </div>
   );
 }
 
 // Share-list — label · count · share% · filled bar, in two columns when there are many rows.
 // Modelled on Inventory's "External attack surface — By Type" list.
-function BarsList({ data, total }: { data: Slice[]; total: number }) {
+function BarsList({ data, total, col }: { data: Slice[]; total: number; col: string }) {
   const max = Math.max(1, ...data.map((d) => d.value));
   return (
     <ul className={`grid flex-1 content-start gap-x-6 gap-y-2.5 ${data.length > 8 ? 'sm:grid-cols-2' : ''}`}>
       {data.map((s, i) => (
         <li key={s.name} className="min-w-0">
+          <Mark col={col} s={s} className="block">
           <div className="flex items-center justify-between gap-2 text-[12px]">
             <span className="min-w-0 truncate capitalize text-slate-600">{s.name}</span>
             <span className="flex-none tabular-nums">
@@ -229,6 +305,7 @@ function BarsList({ data, total }: { data: Slice[]; total: number }) {
           <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100">
             <div className="h-full rounded-full" style={{ width: `${Math.max(2, (s.value / max) * 100)}%`, background: sliceColor(s, i) }} />
           </div>
+          </Mark>
         </li>
       ))}
     </ul>
@@ -249,7 +326,7 @@ function BreakdownCard({ col, slices, noun, mode }: { col: string; slices: Slice
       </div>
       {data.length === 0
         ? <p className="flex flex-1 items-center justify-center py-8 text-xs text-slate-400">No data for this breakdown</p>
-        : type === 'donut' ? <Donut data={data} total={total} /> : <BarsList data={data} total={total} />}
+        : type === 'donut' ? <Donut data={data} total={total} col={col} /> : <BarsList data={data} total={total} col={col} />}
     </div>
   );
 }
@@ -268,7 +345,8 @@ function TopNCard({ col, slices, noun }: { col: string; slices: Slice[]; noun: s
       </div>
       <ol className="flex flex-1 flex-col justify-center gap-2">
         {ranked.map((s, i) => (
-          <li key={s.name} className="flex items-center gap-2.5 text-[12px]">
+          <li key={s.name}>
+            <Mark col={col} s={s} className="flex items-center gap-2.5 text-[12px]">
             <span className="w-4 flex-none text-right font-mono text-[11px] text-slate-400">{i + 1}</span>
             <span className="w-28 flex-none truncate capitalize text-slate-700" title={s.name}>{s.name}</span>
             <span className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
@@ -276,6 +354,7 @@ function TopNCard({ col, slices, noun }: { col: string; slices: Slice[]; noun: s
             </span>
             <b className="w-11 flex-none text-right font-semibold tabular-nums text-slate-800">{s.value.toLocaleString('en-US')}</b>
             <span className="w-9 flex-none text-right tabular-nums text-slate-400">{pct(s.value, total)}%</span>
+            </Mark>
           </li>
         ))}
       </ol>
@@ -288,6 +367,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1] ?? ym} ${ym.slice(2, 4)}`;
 
 function TrendCard({ trend, noun }: { trend: { column: string; points: TrendPoint[] }; noun: string }) {
+  const ctx = useContext(PickCtx);
   const pts = trend.points.map((p) => ({ ...p, label: monthLabel(p.month) }));
   const inPeriod = pts.reduce((s, p) => s + p.count, 0);
   const last = pts[pts.length - 1]?.count ?? 0;
@@ -322,11 +402,24 @@ function TrendCard({ trend, noun }: { trend: { column: string; points: TrendPoin
             <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} tickLine={false} axisLine={{ stroke: '#E2E8F0' }} />
             <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} tickLine={false} axisLine={false} />
             <RTooltip cursor={{ fill: 'rgba(0,91,150,.06)' }} formatter={(v) => [Number(v).toLocaleString('en-US'), `New ${noun}`]} />
-            <Bar dataKey="count" fill="#005B96" radius={[4, 4, 0, 0]} maxBarSize={36} />
+            <Bar dataKey="count" fill="#005B96" radius={[4, 4, 0, 0]} maxBarSize={36} cursor="pointer"
+              onClick={(d: any) => { const pt = d?.payload ?? d; if (pt?.month) ctx.month(trend.column, String(pt.month), Number(pt.count) || 0); }} />
           </BarChart>
         </ResponsiveContainer>
       </div>
     </div>
+  );
+}
+
+function MixSeg({ col, s, total, color }: { col: string; s: Slice; total: number; color: string }) {
+  const ctx = useContext(PickCtx);
+  const can = ctx.can(col, s.name);
+  return (
+    <span role={can ? 'button' : undefined} tabIndex={can ? 0 : undefined} data-report-mark={can ? `${col}=${s.name}` : undefined} data-count={s.value}
+      title={`${s.name}: ${s.value.toLocaleString('en-US')} (${pct(s.value, total)}%)${can ? '. Click to see the rows.' : ''}`}
+      onClick={can ? () => ctx.pick(col, s.name, s.value) : undefined}
+      onKeyDown={can ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ctx.pick(col, s.name, s.value); } } : undefined}
+      style={{ width: `${(s.value / total) * 100}%`, background: color, cursor: can ? 'pointer' : 'default' }} />
   );
 }
 
@@ -349,11 +442,7 @@ function MixCard({ cols, breakdowns }: { cols: string[]; breakdowns: Breakdowns 
               <div className="mb-1 text-[11.5px] font-semibold text-slate-700">{labelize(c)}</div>
               <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
                 {data.map((s, i) => (
-                  <span
-                    key={s.name}
-                    title={`${s.name}: ${s.value.toLocaleString('en-US')} (${pct(s.value, total)}%)`}
-                    style={{ width: `${(s.value / total) * 100}%`, background: sliceColor(s, i) }}
-                  />
+                  <MixSeg key={s.name} col={c} s={s} total={total} color={sliceColor(s, i)} />
                 ))}
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
@@ -460,6 +549,7 @@ export default function ReportPreview({
   const rootRef = useRef<HTMLDivElement>(null);
   const [chartMode, setChartMode] = useState<ChartMode>('donut');
   const [view, setView] = useState<'dashboard' | 'records'>('dashboard');
+  const [mark, setMark] = useState<MarkPick | null>(null);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['report-preview', req, filterable],
@@ -480,9 +570,19 @@ export default function ReportPreview({
     : null;
   const gridCols = data ? data.cols.filter((c) => c !== rankCol) : [];
   const when = new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  // A mark adds one AND-ed filter to the report's own definition. With OR logic that would change the meaning
+  // of the report, and "Other" is a remainder of several values: those marks stay plain.
+  const andOk = req.logic !== 'OR' || req.filters.length === 0;
+  const picker = {
+    can: (col: string, name: string) => andOk && !!data && !!data.raws[col] && name in data.raws[col],
+    pick: (col: string, name: string, n: number) => { if (data && data.raws[col] && name in data.raws[col]) setMark({ title: `${req.label} · ${labelize(col)}: ${name}`, expect: n, filters: filterFor(col, data.raws[col][name]) }); },
+    month: (column: string, ym: string, n: number) => { if (andOk) setMark({ title: `${req.label} · ${labelize(column)} in ${monthLabel(ym)}`, expect: n, filters: monthFilters(column, ym) }); },
+  };
 
   return (
+    <PickCtx.Provider value={picker}>
     <div className="space-y-3">
+      {mark && <MarkRows req={req} mark={mark} onClose={() => setMark(null)} />}
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <div role="tablist" aria-label="Report view" className="inline-flex overflow-hidden rounded-lg border border-slate-200">
           {([
@@ -562,5 +662,6 @@ export default function ReportPreview({
         </div>
       )}
     </div>
+    </PickCtx.Provider>
   );
 }

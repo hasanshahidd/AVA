@@ -1,6 +1,7 @@
 'use client';
 
 import { PageLoader } from '@/components/ui';
+import { Drill } from '@/components/interactive';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -48,6 +49,10 @@ function fmtDate(at?: string | null): string {
 
 // Uploads are labelled by their parsed issuer (external_id prefix), not a generic
 // "Uploaded document"; synced advisories keep their source name.
+/** Distinct assets with an `affected` verdict on any of the advisory's CVEs (the rows asset_affected_count counts). */
+const affectedIdsOf = (a: AdvisoryView): number[] =>
+  Array.from(new Set((a.cves ?? []).flatMap((c) => (c.applicability?.affected_assets ?? []).map((x) => x.id))));
+
 function sourceLabel(a: AdvisoryView): string {
   if (a.origin === 'upload') {
     const ext = (a.external_id || '').trim();
@@ -218,7 +223,14 @@ export default function AdvisoryDetailPage() {
               ] as [string, string][]).map(([label, value]) => (
                 <div key={label} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] px-3 py-2">
                   <p className="text-[10px] uppercase tracking-wide cw-text-muted">{label}</p>
-                  <p className="mt-0.5 truncate text-sm font-semibold cw-text-default" title={value}>{value}</p>
+                  <p className="mt-0.5 truncate text-sm font-semibold cw-text-default" title={value}>
+                    {label === 'Assets affected' && affectedIdsOf(advisory).length > 0 && affectedIdsOf(advisory).length === advisory.asset_affected_count ? (
+                      <Drill as="span" entity="assets" scope="none" filters={{ id: affectedIdsOf(advisory).join(',') }} count={advisory.asset_affected_count}
+                        label={`Assets affected by ${advisory.title}`} title={`Assets affected by ${advisory.title}`} variant="text" className="cursor-pointer underline decoration-dotted">{value}</Drill>
+                    ) : label === 'Source' ? (
+                      <Drill as="span" entity="advisories" scope="none" filters={{ source: value }} label={`Advisories from ${value}`} variant="text" className="cursor-pointer underline decoration-dotted">{value}</Drill>
+                    ) : value}
+                  </p>
                 </div>
               ))}
             </div>
