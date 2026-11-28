@@ -41,13 +41,15 @@ class Ctx:
     """One request: the session, the caller's tenants and grants, and everything loaded so far."""
 
     def __init__(self, db: Session, tenant_ids: List[int], grants: Grants, user_id: Optional[int] = None,
-                 now: Optional[datetime] = None):
+                 now: Optional[datetime] = None, store: Optional[Dict[str, Any]] = None):
         self.db, self.tids, self.grants, self.user_id = db, list(tenant_ids or []), grants, user_id
         self.now = now or datetime.utcnow()
-        self._rows: Dict[str, List[Row]] = {}
-        self._index: Dict[str, Dict[Any, Row]] = {}
-        self._edges: Dict[Tuple[str, str], Edge] = {}
-        self._memo: Dict[str, Any] = {}
+        # `store` = what an earlier request of the same database + tenants + grants loaded (router._ctx)
+        store = store if store is not None else {}
+        self._rows: Dict[str, List[Row]] = store.setdefault("rows", {})
+        self._index: Dict[str, Dict[Any, Row]] = store.setdefault("index", {})
+        self._edges: Dict[Tuple[str, str], Edge] = store.setdefault("edges", {})
+        self._memo: Dict[str, Any] = store.setdefault("memo", {})
 
     def can(self, permission: Optional[str]) -> bool:
         return self.grants.can(permission)
@@ -163,7 +165,11 @@ def _assets(ctx: Ctx) -> List[Row]:
         nics = [n for n in _list(_data(pp, "network")) if isinstance(n, dict)]
         scan = ("easm" if r.origin_source == "easm" else "credential" if r.discovery_state == "managed"
                 else "uncredential" if r.origin_source == "network_sweep" else None)          # mirrors assets_router._scan_mode
-        os_names = _vals(r.os_version, r.os_edition, osd.get("edition"), idn.get("distribution"), r.os_normalized, r.os_family)
+        # one display name per asset, so the "in common" facet reads as OS names; the family is kept only
+        # when the name does not already carry it (os:windows / os:linux must still match)
+        os_names = _vals(r.os_version, r.os_edition, osd.get("edition"), idn.get("distribution"), r.os_normalized, r.os_family)[:1]
+        if _s(r.os_family) and not any(_s(r.os_family).lower() in n.lower() for n in os_names):
+            os_names.append(_s(r.os_family))
         owner = _vals(r.owner_name, r.assigned_user, r.custodian)
         ips = _vals(r.ip_address, _list(r.known_ips), [ip for n in nics for ip in _list(n.get("ipv4")) if isinstance(ip, str)])
         out.append({
@@ -562,13 +568,17 @@ def _any_like(cols, words: List[str]):
 
 
 def _cis_rules(ctx: Ctx, words: List[str], limit: int):
+    """The rule catalogue is loaded once per store and matched here: three ILIKEs over ~22k rules took
+    1-2 s per keystroke (measured), the in-memory scan takes a few ms."""
     from grc.models import CompliancePlugin as P
 
-    q = ctx.db.query(P.id, P.rule_id, P.title, P.benchmark, P.severity).filter(
-        or_(P.tenant_id.is_(None), P.tenant_id.in_(ctx.tids)), *_any_like((P.title, P.rule_id, P.benchmark), words))
-    total = q.with_entities(func.count(P.id)).scalar() or 0
-    return total, [{"type": "cis_rules", "id": r.id, "title": " ".join(_vals(r.rule_id, r.title)), "subtitle": _s(r.benchmark),
-                    "href": f"/compliance-plugins/{r.id}", "sev": _s(r.severity).lower() or None} for r in q.order_by(P.benchmark, P.rule_id).limit(limit).all()]
+    def load():
+        q = ctx.db.query(P.id, P.rule_id, P.title, P.benchmark, P.severity).filter(or_(P.tenant_id.is_(None), P.tenant_id.in_(ctx.tids)))
+        return [(f"{_s(r.rule_id)} {_s(r.title)} {_s(r.benchmark)}".lower(), r) for r in q.order_by(P.benchmark, P.rule_id).all()]
+
+    hits = [r for hay, r in ctx.memo("cis_rules", load) if all(w.lower() in hay for w in words)]
+    return len(hits), [{"type": "cis_rules", "id": r.id, "title": " ".join(_vals(r.rule_id, r.title)), "subtitle": _s(r.benchmark),
+                        "href": f"/compliance-plugins/{r.id}", "sev": _s(r.severity).lower() or None} for r in hits[:limit]]
 
 
 def _reports(ctx: Ctx, words: List[str], limit: int):

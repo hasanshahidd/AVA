@@ -32,8 +32,23 @@ from .schema import ENTITIES, MAX_LIMIT, PALETTE_ORDER, public_schema
 router = APIRouter(prefix="/search", tags=["Global search"])
 
 
+# Rows loaded for one (database, tenants, grants) are reused for a few seconds, so typing in the palette
+# does not reload every module on each keystroke. The key carries the database (tenancy is one database
+# per tenant) and the caller's exact grants, so a store is never shared across tenants or permission sets.
+# shortcut: counts can be up to STORE_TTL seconds behind a write; drop the store if that ever matters.
+STORE_TTL, STORE_MAX = 30.0, 8
+_stores: Dict[Any, Any] = {}
+
+
 def _ctx(db: Session, user: GRCUser) -> Ctx:
-    return Ctx(db, get_user_tenants(user, db), load_grants(db, user), user_id=user.id)
+    tids, grants = get_user_tenants(user, db), load_grants(db, user)
+    key = (str(db.get_bind().url), tuple(sorted(tids or [])), grants.everything, frozenset(grants.names))
+    hit = _stores.get(key)
+    if not hit or time.monotonic() - hit[0] > STORE_TTL:
+        hit = _stores[key] = (time.monotonic(), {})
+        for old in sorted(_stores, key=lambda k: _stores[k][0])[:-STORE_MAX]:
+            _stores.pop(old, None)
+    return Ctx(db, tids, grants, user_id=user.id, store=hit[1])
 
 
 def _fail(e: Exception):
