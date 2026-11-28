@@ -288,13 +288,18 @@ Target string = `<entity>:<key>=<value>;<key>=<value>` with **keys sorted**; ins
 | `source` | csv of raw sources; `manual` = none |
 | `asset` | csv of asset ids; `none` = no linked inventory asset |
 | `department_id` | findings routed to a department |
+| `first_from` `first_to` `resolved_from` `resolved_to` | first detected / resolved window (ISO date or datetime) |
+| `department`, `cve` | csv of department ids / exact CVE ids; `none` = unrouted / no CVE |
+| `overdue`, `exception`, `ai_pentest` | booleans |
+| `family` | `;`-separated plugin families (finding type); `uncategorized` = none |
+| `priority` | csv of contextual-priority tiers `critical,high,medium,low,unscored` (composite_priority >= 9 / 7 / 4) |
 | `search`, `search_in` | text; fields csv of `title,cve_id,vuln_id,affected_host,asset` |
 | `sort` | whitelist: `created_at discovered_at severity cvss epss priority title status due_date cve id`, `-` prefix = descending; anything else → 400 |
 | `skip`, `limit` | paging |
 
 The matching total comes back in the **`X-Total-Count`** response header (all modes).
 `GET /vuln-management/vulnerabilities/summary` takes the same facets plus `group_by`
-(`severity age assessment source status asset`) and returns `{ total, findings, groups? }` — `findings` has the
+(`severity age assessment source status asset department cve family priority`) and returns `{ total, findings, groups? }` — `findings` has the
 shape of `/exec-dashboard/summary`'s `findings` plus `by_age`, **faceted** (§1 count rule); `groups` is strict.
 
 One basis for everything: `backend/grc/modules/vuln_management/finding_basis.py` (`load_basis`,
