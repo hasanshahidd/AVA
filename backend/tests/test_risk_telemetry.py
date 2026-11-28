@@ -126,13 +126,13 @@ def test_old_telemetry_is_stale_shown_and_not_counted():
 def test_weights_and_on_off():
     recs = [_rec("siem", id="a", severity="critical"), _rec("pentest", id="x", kind="exploits")]   # siem 0.5, pentest 1.0
     score = lambda cfg: tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT)["score"]          # noqa: E731
-    # sum(weight x score) over the measured factors / the weight of every switched-on factor (30+20+15+25+10)
-    assert score(CFG) == round((20 * 0.5 + 25 * 1.0) / 100, 4)
-    assert score(tel.validate_config({"categories": {"siem": {"weight": 75}}}, CAT)) == round((75 * 0.5 + 25) / 155, 4)
+    # independent strengths: 1 - (1 - siem 0.20 x 0.5) x (1 - pentest 0.25 x 1.0)
+    assert score(CFG) == round(1 - (1 - 0.10) * (1 - 0.25), 4)
+    assert score(tel.validate_config({"categories": {"siem": {"weight": 75}}}, CAT)) == round(1 - (1 - 0.375) * (1 - 0.25), 4)
     off = tel.validate_config({"categories": {"pentest": {"enabled": False}}}, CAT)
-    assert score(off) == round(20 * 0.5 / 75, 4)
+    assert score(off) == 0.1
     assert _factor(tel.asset_telemetry(ASSET, _idx({1: recs}), off, cat=CAT), "pentest.confirmed_exploits")["enabled"] is False
-    assert score(tel.validate_config({"categories": {"siem": {"factors": {"alerts": {"enabled": False}}}}}, CAT)) == round(25 / 80, 4)
+    assert score(tel.validate_config({"categories": {"siem": {"factors": {"alerts": {"enabled": False}}}}}, CAT)) == 0.25
 
 
 def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
@@ -141,7 +141,7 @@ def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
     assert _factor(t, "easm_source.tls_expired")["score"] == 1.0 and t["known"] is False and t["score"] == 0.0
     assert (t["state"], t["by_category"]["easm_source"]) == ("not_measured", "not_measured")   # an off source is not coverage
     on = tel.validate_config({"categories": {"easm_source": {"enabled": True}}}, CAT)
-    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == round(10 / 110, 4)
+    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == round(0.10 * (1 - (1 - 0.6) * (1 - 0.4)), 4)
 
 
 def test_a_null_field_is_not_measured_never_safe_or_bad():
@@ -360,7 +360,7 @@ def test_adverse_telemetry_never_lowers_the_score_and_never_passes_100():
 
 def test_full_telemetry_at_full_weight_reaches_exactly_100():
     recs = [_rec("siem", id=str(i), severity="critical") for i in range(3)]
-    cfg = tel.validate_config({"weight": 100, "categories": {c: {"enabled": c == "siem"} for c in CAT}}, CAT)
+    cfg = tel.validate_config({"weight": 100, "categories": {"siem": {"weight": 100}}}, CAT)
     out = tel.apply_uplift(BASE, tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT), cfg)
     assert (out["score"], out["band"]["label"], out["telemetry"]["uplift"]) == (100.0, "severe", 50.0)
 
@@ -387,6 +387,39 @@ def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
     # the factor's count on an asset row == the records its drill lists
     f = next(x for x in rows[0]["factors"] if x["key"] == "edr.detections") if rows[0]["id"] == 1 else None
     assert f and f["count"] == sum(1 for r in s["records"] if r["asset_id"] == 1 and "edr.detections" in r["factors"] and r["fresh"])
+
+
+def test_raising_any_one_weight_never_lowers_any_score():
+    """Property, 400 random assets: raise ONE weight (the uplift, a category or a factor) and no score falls."""
+    import random
+    rng = random.Random(77)
+    keys = [("top", None, None)] + [("cat", c, None) for c in ("edr", "siem", "identity", "pentest")] + \
+        [("fac", c, f) for c in ("edr", "siem", "identity", "pentest") for f in CAT[c]["factors"]]
+    moved = 0
+    for case in range(400):
+        raw = {"weight": rng.randint(0, 100), "categories": {c: {"weight": rng.randint(0, 100), "factors": {f: {"weight": rng.randint(0, 100)} for f in CAT[c]["factors"]}}
+                                                            for c in ("edr", "siem", "identity", "pentest")}}
+        kind, c, f = rng.choice(keys)
+        up = {"weight": raw["weight"], "categories": {k: {"weight": v["weight"], "factors": {x: dict(y) for x, y in v["factors"].items()}} for k, v in raw["categories"].items()}}
+        tgt = up if kind == "top" else up["categories"][c] if kind == "cat" else up["categories"][c]["factors"][f]
+        tgt["weight"] = rng.randint(tgt["weight"], 100)
+        base = {**BASE, "score": round(rng.uniform(0, 100), 1)}
+        recs = _random_recs(rng, rng.randint(0, 8))
+        score = lambda r: (lambda cfg: tel.apply_uplift(base, tel.asset_telemetry(ASSET, _idx({1: recs}), cfg, cat=CAT), cfg)["score"])(tel.validate_config(r, CAT))  # noqa: E731
+        before, after = score(raw), score(up)
+        assert after >= before, (case, kind, c, f, before, after)
+        moved += after > before
+    assert moved > 30
+
+
+def test_a_source_weight_only_moves_assets_that_source_measures():
+    exploit_only = _idx({1: [_rec("pentest", id="x", kind="exploits")]})
+    score = lambda raw: tel.asset_telemetry(ASSET, exploit_only, tel.validate_config(raw, CAT), cat=CAT)["score"]  # noqa: E731
+    assert score(None) == 0.25
+    for w in (0, 20, 80, 100):                                        # SIEM, EDR, identity weights: no SIEM / EDR / identity telemetry here
+        assert score({"categories": {"siem": {"weight": w}, "edr": {"weight": w}, "identity": {"weight": w}}}) == 0.25
+    assert score({"categories": {"siem": {"enabled": False}}}) == 0.25
+    assert score({"categories": {"pentest": {"weight": 60}}}) == 0.6  # its own source does move it
 
 
 # ── the save endpoint: Administrator only, validated, audited ────────────────────────

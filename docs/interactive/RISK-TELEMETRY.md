@@ -105,9 +105,15 @@ not a telemetry factor, so they cannot be counted twice.
 - Factor state: **measured** (fresh record or attribute), **stale** (only records older than the category's
   freshness window: shown with its last value, **not counted**), **not measured** (no record: never "safe"),
   **off** (tenant switched the factor or its category off).
-- **Telemetry score (0-1)** = sum of `weight x factor score` over the measured factors, divided by the weight of
-  **every switched-on factor** (factor weight = `category weight x factor weight / 100`). The denominator is
-  fixed on purpose: a new adverse record can only raise its own factor, never dilute the others.
+- **Weights are independent strengths, not shares of a total.** A weight (0-100) says how strongly that source
+  or factor counts on its own. They combine as "at least one of them" (noisy-OR):
+
+  `category score = 1 - prod(1 - factor weight/100 x factor score)` over the category's measured factors
+  `telemetry score = 1 - prod(1 - category weight/100 x category score)` over the measured categories
+
+  Bounded at 1 and monotonic in every weight and every factor score. So raising one source's weight never
+  lowers another source's effect, and only moves assets that source actually measures (owner rule: a confirmed
+  exploit must not look smaller because SIEM was weighted up). Property test over 400 random cases.
 - **Telemetry is an uplift on top of the existing composite, never an average with it** (owner rule: adverse
   telemetry must never make an asset look less risky):
 
@@ -115,7 +121,7 @@ not a telemetry factor, so they cannot be counted twice.
 
   It takes a share of the headroom left to 100, so the result is capped at 100 and is monotonic: more or worse
   telemetry never lowers a score (property test over 400 random cases). The telemetry weight (default 30) is
-  the most it can add: that % of the headroom, when every switched-on factor is at its maximum.
+  the most it can add: that % of the headroom, reached when the telemetry score is 1.
 - The base dimensions, their weights, contributions and data quality are returned untouched. The uplift is
   `contributions.telemetry`, and each factor's `points` is its share of it; the factor points sum to the uplift.
 - **No telemetry, stale only, nothing adverse, weight 0 or switched off -> the result is exactly the base
@@ -126,7 +132,7 @@ not a telemetry factor, so they cannot be counted twice.
 - An asset with no base score but adverse telemetry is scored from a base of 0.
 - "Why this score": `GET /risk-posture/asset/{id}` now carries `telemetry.factors[]`, one row per factor with
   `category`, `label`, `state`, `value`, `count`, `providers`, `connections`, `score`, `weight`,
-  `telemetry_points` (its part of the telemetry score, x100), `points` (its part of the uplift), `last_seen`,
+  `telemetry_points` (its part of the telemetry score, x100, in proportion to its strength x score), `points` (its part of the uplift), `last_seen`,
   `fresh_days`, `source`, `rule`.
 - Not stored: the daily risk snapshot table has no telemetry column (`dim_*`), so history charts show the
   total only. Adding one needs a column, so it was left out.

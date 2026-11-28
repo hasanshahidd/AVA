@@ -447,6 +447,7 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
             row = {"category": ck, "category_label": c["label"], "factor": fk, "key": f"{ck}.{fk}", "label": f["label"],
                    "source": f["source"], "rule": f["points"], "fresh_days": int(ccfg["fresh_days"]), "enabled": on,
                    "weight": round(float(ccfg["weight"]) * float(fcfg["weight"]) / 100.0, 2),
+                   "category_weight": float(ccfg["weight"]), "factor_weight": float(fcfg["weight"]),
                    "state": "not_measured", "score": None, "value": None, "count": None, "providers": [], "connections": [],
                    "last_seen": None, "telemetry_points": 0.0, "points": 0.0}
             kind = f["kind"]
@@ -476,14 +477,26 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
             factors.append(row)
         by_category[ck] = cat_state
 
-    # Telemetry score = sum(weight x factor score) over the measured factors, divided by the weight of EVERY
-    # switched-on factor (a fixed denominator). Fixed on purpose: a new adverse record can only raise its own
-    # factor, so it can never dilute the others and lower the total. Unmeasured factors add nothing.
+    # Weights are INDEPENDENT STRENGTHS (0-100 = how much of the remaining headroom a source can take), not
+    # shares of a total. Combined as "at least one of them" (noisy-OR), inside a category and across categories:
+    #     category score  = 1 - prod(1 - factor_weight/100 x factor score)      over its measured factors
+    #     telemetry score = 1 - prod(1 - category_weight/100 x category score)  over the measured categories
+    # Bounded at 1 and monotonic in every weight and every factor score, so raising one source's weight, or one
+    # more adverse record, never lowers the score, and never changes an asset that source does not measure.
     live = [f for f in factors if f["enabled"] and f["state"] == "measured" and f["weight"] > 0]
-    wall = sum(f["weight"] for f in factors if f["enabled"])
+    miss = 1.0
+    for ck in cat:
+        mine = [f for f in live if f["category"] == ck]
+        if mine:
+            c_miss = 1.0
+            for f in mine:
+                c_miss *= 1.0 - f["factor_weight"] / 100.0 * f["score"]
+            miss *= 1.0 - mine[0]["category_weight"] / 100.0 * (1.0 - c_miss)
+    score = 1.0 - miss
+    # each factor's part of the telemetry score, in proportion to its own strength x score (parts sum to the score)
+    solo = sum(f["weight"] * f["score"] for f in live)
     for f in live:
-        f["telemetry_points"] = round(f["weight"] * f["score"] / wall * 100, 2)
-    score = (sum(f["weight"] * f["score"] for f in live) / wall) if wall else 0.0
+        f["telemetry_points"] = round(score * 100 * f["weight"] * f["score"] / solo, 2) if solo else 0.0
     states = set(by_category.values())
     return {
         "score": round(score, 4), "known": bool(live),
@@ -499,7 +512,7 @@ def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional
 
         score = base + uplift,   uplift = (100 - base) x telemetry score x (telemetry weight / 100)
 
-    Telemetry only ever ADDS risk on top of the existing composite: it takes a share of the headroom left
+    (telemetry score: see asset_telemetry; weights are independent strengths.) Telemetry only ever ADDS risk on top of the existing composite: it takes a share of the headroom left
     to 100, so the result is capped at 100, and more or worse telemetry never lowers it. The base
     dimensions, their weights, contributions and data quality are returned untouched; the uplift is
     reported as `contributions['telemetry']` and split per factor (`factors[].points`, which sum to it).
@@ -523,7 +536,7 @@ def apply_uplift(res: Dict[str, Any], tel: Dict[str, Any], cfg: Dict[str, Any]) 
     uplift = round(headroom * tel["score"] * share, 1)
     if uplift <= 0:
         return out
-    # split the (rounded) uplift across the factors in proportion to weight x score; the largest absorbs the rounding
+    # split the (rounded) uplift across the factors in proportion to strength x score; the largest absorbs the rounding
     parts = [f for f in tel["factors"] if f["telemetry_points"] > 0]
     for f in parts:
         f["points"] = round(uplift * f["telemetry_points"] / (tel["score"] * 100.0), 1)

@@ -72,6 +72,7 @@ export default function TelemetrySettings({ canEdit }: { canEdit: boolean }) {
           onChange={(e) => setCfg({ ...cfg, weight: Number(e.target.value) })} style={{ accentColor: '#005B96', width: '100%' }} className="cursor-pointer disabled:cursor-not-allowed" />
       </div>
 
+      <p className="mb-1.5 text-[10.5px] leading-[1.45] text-slate-500">Weights are independent strengths (0–100), not shares of a total: raising one never lowers another source&apos;s effect, and it only moves assets that source measures.</p>
       <table className="w-full table-fixed border-collapse text-[11.5px]">
         <thead>
           <tr className="text-left text-[10.5px] text-slate-500">
