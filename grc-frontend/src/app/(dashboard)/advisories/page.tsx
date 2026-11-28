@@ -352,10 +352,11 @@ export default function AdvisoriesPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {([
           { l: 'Advisories', hint: 'Open the list', entity: 'advisories', f: {}, n: under().length, title: undefined },
-          { l: 'Open', hint: 'Open advisories', entity: 'advisories', f: { status: 'open' }, n: under({ status: 'open' }).length, title: undefined },
+          { l: 'Not resolved (status open)', hint: `${under({ status: 'open', checked: '0' }).length} not yet matched against assets`, entity: 'advisories', f: { status: 'open' }, n: under({ status: 'open' }).length, title: undefined },
+          { l: 'Affecting our assets', hint: 'Advisories with an affected asset', entity: 'advisories', f: { has_exposure: '1' }, n: under({ has_exposure: '1' }).length, title: undefined },
           { l: 'Assets affected', hint: 'See which assets', entity: 'assets', f: { id: idList(affectedIds) }, n: affectedIds.length, title: 'Assets affected by advisories' },
         ] as const).map((k) => (
           <Drill as="div" key={k.l} entity={k.entity} filters={k.f} count={k.n} label={k.l} title={k.title} variant="none" scope={k.entity === 'assets' ? 'none' : 'page'}
