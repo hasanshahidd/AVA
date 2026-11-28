@@ -22,7 +22,7 @@ import type { ITAsset } from '@/types';
 import { Search, Download, Plus, AlertTriangle, Eye, Pencil, Trash2, Plug, X } from 'lucide-react';
 import '../inventory-redesign.css';
 import { Drill, FilterChips, LegendRows, SavedViews, SmartSearch, StackBar, TileMenu, merge, updateUrl, usePageFilters, useUrlFilters, useUrlSmartSearch, type Filters } from '@/components/interactive';
-import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, hasCia, laneOf, modeOf, withTags } from '@/lib/interactive/assetBasis';
+import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, fetchRiskBands, hasCia, laneOf, modeOf, withTags } from '@/lib/interactive/assetBasis';
 import { writeNs } from '@/lib/interactive/filters';
 import { NotApplied, notAppliedKeys } from '@/components/interactive/NotApplied';
 import AssetCompare, { COMPARE_MAX } from '@/components/assets/AssetCompare';
@@ -227,10 +227,13 @@ export default function InventoryRedesign(p: Props) {
   }, [all, pf.filters]);
 
   const eff = useMemo(() => merge(pf.filters, f.filters), [pf.filters, f.filters]);
+  // a risk-band filter (it travels here from Risk Posture) needs the risk engine's bands: loaded only then
+  const bandsQ = useQuery({ queryKey: ['assets', 'risk-bands'], queryFn: fetchRiskBands, enabled: !!eff.band, staleTime: 60_000 });
   const rows = useMemo(() => {
     const cmp = SORTERS[sort] || SORTERS.crit;
     return [...applyAssetFilters(all, eff)].sort((a, b) => cmp(a, b) * dir);
-  }, [all, eff, sort, dir]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- bandsQ.data: re-filter when the bands arrive
+  }, [all, eff, sort, dir, bandsQ.data]);
   // Click a header: same column flips direction, a new column sorts text A→Z and
   // metrics high→low by default.
   const sortBy = (k: string) => r.set('sort', sort === k ? (dir === 1 ? `-${k}` : k) : TEXT_SORTS.has(k) ? k : `-${k}`);

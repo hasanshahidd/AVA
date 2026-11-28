@@ -83,11 +83,34 @@ const tag = (k: keyof EstateTags) => (a: AssetRec) => a.tags?.[k];
 const CRIT_COLOR: Record<string, string> = { critical: '#991B1B', high: '#EA580C', medium: '#F59E0B', low: '#2563EB' };
 export const CRIT_KEYS = ['critical', 'high', 'medium', 'low'];
 
+/**
+ * Risk band of each asset, from the risk engine (GET /risk-posture/dashboard) — the same rows the Risk Posture
+ * page scores, so `band=severe` selects the same hosts on both pages. Loaded only when a band filter is in play
+ * (`fetchRiskBands`); until then every asset reads as `unknown` (Unscored). Deliberately not imported from
+ * entities/riskAssets: that file reads departments from here.
+ */
+let riskBands: Map<number, string> | null = null;
+let riskBandsAt = 0;
+let riskBandsLoad: Promise<Map<number, string>> | null = null;
+export function fetchRiskBands(): Promise<Map<number, string>> {
+  if (!riskBandsLoad || Date.now() - riskBandsAt > 60_000) {
+    riskBandsAt = Date.now();
+    riskBandsLoad = apiClient.get('/risk-posture/dashboard').then((r) => {
+      riskBands = new Map(((r.data?.assets ?? []) as { id: number; band?: { label?: string } }[]).map((a) => [a.id, (a.band?.label || 'unknown').toLowerCase()]));
+      return riskBands;
+    });
+    riskBandsLoad.catch(() => { riskBandsLoad = null; });
+  }
+  return riskBandsLoad;
+}
+const BANDS: [string, string][] = [['severe', 'Severe'], ['elevated', 'Elevated'], ['watch', 'Watch'], ['contained', 'Contained'], ['unknown', 'Unscored']];
+
 const DIMS: Dim[] = [
   { key: 'criticality', label: 'Criticality', type: 'enum', get: (a) => (CRIT_KEYS.includes(critOf(a)) ? critOf(a) : 'none'), options: [...CRIT_KEYS.map((c) => ({ value: c, label: cap(c), color: CRIT_COLOR[c] })), { value: 'none', label: 'Not rated' }] },
   { key: 'lane', label: 'Type', type: 'enum', get: laneOf, options: Object.entries(LANE_LABEL).map(([value, label]) => ({ value, label })) },
   { key: 'scan_mode', label: 'Discovery', type: 'enum', get: modeOf, options: opts(['easm', 'External (EASM)'], ['credential', 'Credentialed'], ['uncredential', 'Uncredentialed']) },
   { key: 'side', label: 'Side', type: 'enum', get: sideOf, options: opts(['external', 'External'], ['internal', 'Internal']) },
+  { key: 'band', label: 'Risk band', type: 'enum', get: (a) => riskBands?.get(a.id) ?? 'unknown', options: BANDS.map(([value, label]) => ({ value, label })) },
   { key: 'status', label: 'Status', type: 'enum', get: (a) => a.status, options: opts('active', 'inactive', 'decommissioned') },
   { key: 'agent', label: 'Agent', type: 'bool', get: agentManaged, trueLabel: 'Agent-managed', falseLabel: 'No agent' },
   { key: 'internet_facing', label: 'Internet-facing', type: 'bool', get: exposed, trueLabel: 'Internet-facing', falseLabel: 'Not internet-facing' },

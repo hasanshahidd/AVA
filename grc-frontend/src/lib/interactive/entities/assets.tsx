@@ -16,7 +16,7 @@ import { dec, type Filters } from '../filters';
 import { Mark } from '../mark';
 import { SEV, sevOf, utc } from '../tokens';
 import {
-  ASSET_FACETS, CRIT_KEYS, LANE_LABEL, SEARCH_FIELDS, applyAssetFilters, assetValue, assetValueLabel, critOf, exposed, laneOf, loadAssets,
+  ASSET_FACETS, CRIT_KEYS, LANE_LABEL, SEARCH_FIELDS, applyAssetFilters, assetValue, assetValueLabel, critOf, exposed, fetchRiskBands, laneOf, loadAssets,
   type AssetRec,
 } from '../assetBasis';
 import { chipsFor, registerUrl } from './describe';
@@ -53,6 +53,7 @@ const assets: EntityDef<AssetRow> = {
   registerPath: '/assets',
   toRegisterUrl: (f, o) => registerUrl('/assets', f, o, { tab: 'inventory' }),
   fetch: async (f, o) => {
+    if (f.band) await fetchRiskBands();                    // the band comes from the risk engine: have it before filtering
     let rows = applyAssetFilters(await loadAssets(), f, o.q, o.matchOn);
     const sort = o.sort ?? '-open_findings', key = sort.replace(/^-/, ''), desc = sort.startsWith('-');
     if (SORTS[key]) rows = [...rows].sort((a, b) => SORTS[key](a, b) * (desc ? -1 : 1) || a.id - b.id);
@@ -60,6 +61,7 @@ const assets: EntityDef<AssetRow> = {
   },
   groups: async (f, by, o) => {
     const out = new Map<string, GroupCount>();
+    if (f.band || by === 'band') await fetchRiskBands();
     for (const a of applyAssetFilters(await loadAssets(), f, o?.q, o?.matchOn)) {
       const key = assetValue(a, by);
       out.set(key, { key, label: assetValueLabel(a, by), count: (out.get(key)?.count ?? 0) + 1 });
