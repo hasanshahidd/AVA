@@ -166,6 +166,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.bugcrowd",
         "grc.modules.connectors.providers.burp_enterprise",
         "grc.modules.connectors.providers.acunetix",
+        "grc.modules.connectors.providers.invicti",
         # Collaboration — meeting/notification targets
         "grc.modules.connectors.providers.msteams",
         "grc.modules.connectors.providers.office365",
