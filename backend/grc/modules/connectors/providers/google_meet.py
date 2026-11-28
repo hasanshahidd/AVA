@@ -18,6 +18,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
+from .. import guarded_http
 from ..base import MeetingTranscript, TranscribeAdapter
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import check, committee_field, http, iso, parse_dt, probe
@@ -53,15 +54,17 @@ class GoogleMeetAdapter(TranscribeAdapter):
                 raise RuntimeError(f"{LABEL}: service-account key is not valid JSON") from exc
             from google.auth.transport.requests import Request
             creds = _build_credentials(info, subject)
+            session = guarded_http.Session()  # token_uri comes from the uploaded key: guarded + pinned like every call
+            session.verify = self.verify_ssl
             try:
-                creds.refresh(Request())
+                creds.refresh(Request(session=session))
             except Exception as exc:  # noqa: BLE001 — google-auth errors may echo the key id, not the key
                 raise RuntimeError(f"{LABEL}: token request rejected ({type(exc).__name__}) — check domain-wide delegation and scopes") from exc
             self._creds = creds
         return creds.token
 
     def _get(self, path: str, action: str, **params) -> dict:
-        resp = http("GET", f"{MEET_BASE}/{path}", label=LABEL,
+        resp = http("GET", f"{MEET_BASE}/{path}", label=LABEL, verify=self.verify_ssl,
                     headers={"Authorization": f"Bearer {self._token()}"}, params=params or None)
         return check(resp, LABEL, action).json()
 
