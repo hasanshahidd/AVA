@@ -52,7 +52,7 @@ export function CrossSearch({ queries, className = '' }: { queries: string[]; cl
         return (
           <li key={queries[i]}>
             {r.isError ? <span className="block px-1.5 py-[5px] text-[11.5px] text-[#B45309]" title={queries[i]}>{searchError(r.error)}</span> : (
-              <Link href={exploreHref(queries[i])} data-cross={queries[i]} data-cross-count={n ?? ''} aria-disabled={n === 0}
+              <Link href={exploreHref(queries[i])} data-cross={queries[i]} data-cross-count={n ?? ''}
                 title={r.data ? `${r.data.words} — open these ${n?.toLocaleString()} in Explore` : 'Counting…'}
                 className={`flex items-start gap-2 rounded-[6px] px-1.5 py-[5px] text-[12px] leading-[1.35] no-underline outline-none hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] ${n === 0 ? 'text-[#94A3B8]' : 'text-[#334155]'}`}>
                 <b className={`min-w-[34px] shrink-0 text-right tabular-nums ${n ? 'text-[#0F172A]' : ''}`}>{n == null ? '…' : n.toLocaleString()}</b>

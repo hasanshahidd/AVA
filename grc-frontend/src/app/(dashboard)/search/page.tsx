@@ -174,7 +174,7 @@ function Explore() {
           )}
           {data?.pivots && (
             <div data-pivots>
-              <p className={head}>These {data.total.toLocaleString()} {data.counting} relate to</p>
+              <p className={head}>{data.total === 1 ? `This ${data.counting} relates to` : `These ${data.total.toLocaleString()} ${data.counting} relate to`}</p>
               <ul className="m-0 mt-1 list-none p-0">
                 {data.pivots.map((p) => (
                   <li key={p.rel}>

@@ -478,10 +478,17 @@ def entity_words(key: str, node: Optional[Dict[str, Any]] = None, n: int = 2) ->
 
 def _node_words(node: Dict[str, Any], key: str) -> str:
     ent = ENTITIES[key]
-    parts = [_cond_words(ent, c) for c in node.get("where", []) if not (key == "findings" and c["field"] == "is" and not c.get("not"))]
+    where = [c for c in node.get("where", []) if not (key == "findings" and c["field"] == "is" and not c.get("not"))]
+    # one record addressed by its id reads as that record ("asset #296"), not as a condition on "id"
+    one = next((c for c in where if c["field"] == "id" and c["op"] == "eq" and not c.get("not")), None)
+    parts = [_cond_words(ent, c) for c in where if c is not one]
     if node.get("q"):
         parts.append(f'text matches "{node["q"]}"')
-    out = entity_words(key, node) + (" where " + " and ".join(parts) if parts else "")
+    name = entity_words(key, node)
+    if one:
+        v = str(one["value"])
+        name = f"{ent.label} #{v}" if v.isdigit() else f'{ent.label} "{v}"'
+    out = name + (" where " + " and ".join(parts) if parts else "")
     for r in node.get("relations", []):
         verb = _VERBS.get((key, r["rel"]), "related to")
         if r["mode"] != "have":

@@ -11,14 +11,14 @@
  * Product pages come from the sidebar links, so the palette offers exactly the pages the user can open.
  * Guide: docs/interactive/SEARCH.md
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePathname, useRouter } from 'next/navigation';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Bookmark, Clock, Compass, CornerDownLeft, Loader2, Search, Star, X } from 'lucide-react';
 import { GLOBAL_SEARCH_EVENT, Mark } from '@/components/interactive';
 import { savedViewsApi } from '@/lib/interactive/api';
-import { exploreHref, globalSearch, searchError, searchSchema, searchTickets, type Hit, type Relation } from '@/lib/interactive/search-api';
+import { exploreHref, globalSearch, searchError, searchSchema, searchTickets, warmSearch, type Hit, type Relation } from '@/lib/interactive/search-api';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
 import { RelationChips, useOpenRelation } from './RelationChips';
 
@@ -103,7 +103,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const list = useRef<HTMLDivElement>(null);
   const opened = useRef(pathname);
 
-  useEffect(() => { setRecent(readRecent()); setPages(sidebarPages()); input.current?.focus(); }, []);
+  useEffect(() => { setRecent(readRecent()); setPages(sidebarPages()); input.current?.focus(); warmSearch(); }, []);
   useEffect(() => { if (pathname !== opened.current) onClose(); }, [pathname, onClose]);
   useEffect(() => { const t = setTimeout(() => setDebounced(q.replace(IN_RE, ' ').trim()), 160); return () => clearTimeout(t); }, [q]);
   const ready = debounced.length >= 2;
@@ -188,9 +188,10 @@ function Palette({ onClose }: { onClose: () => void }) {
   };
   const curRels: Relation[] = cur?.kind === 'hit' ? cur.hit.relations.filter((r) => r.count > 0) : [];
 
-  const onKey = (e: RKeyboardEvent) => {
+  const onKey = (e: KeyboardEvent) => {
     const el = input.current;
     const atEnd = !!el && el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement !== el) el?.focus();   // typing always lands in the box
     if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); onClose(); }
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault(); setRelFocus(-1);
@@ -211,6 +212,15 @@ function Palette({ onClose }: { onClose: () => void }) {
   };
 
   const isSaved = !!saved.data?.some((v) => (v.payload as { q?: unknown }).q === debounced);
+  // Keys are read on the window while the palette is open: a click on a chip, the star or a delete button
+  // moves the focus off the input (or onto a control that then disappears) and must not kill the keyboard.
+  const keyRef = useRef(onKey);
+  keyRef.current = onKey;
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => { if (!e.isComposing) keyRef.current(e); };
+    window.addEventListener('keydown', h, true);
+    return () => window.removeEventListener('keydown', h, true);
+  }, []);
   const save = async () => {
     input.current?.focus();
     if (isSaved) return;
@@ -223,7 +233,7 @@ function Palette({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-[120] flex justify-center bg-[rgba(15,23,42,.38)] px-4 pt-[9vh]" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }} data-global-palette>
-      <div role="dialog" aria-modal="true" aria-label="Search everything" onKeyDown={onKey}
+      <div role="dialog" aria-modal="true" aria-label="Search everything"
         className="flex h-fit max-h-[78vh] w-full max-w-[760px] flex-col overflow-hidden rounded-[14px] border border-[#E2E5EC] bg-white text-[12.5px] text-[#0F172A] shadow-[0_30px_80px_-20px_rgba(15,23,42,.45)]">
         <div className="flex shrink-0 items-center gap-2 border-b border-[#F1F3F7] px-3.5">
           {busy ? <Loader2 size={16} className="shrink-0 animate-spin text-[#005B96]" aria-hidden /> : <Search size={16} className="shrink-0 text-[#64748B]" aria-hidden />}

@@ -43,6 +43,9 @@ export type Schema = { entities: SchemaEntity[]; palette: string[] };
 export const globalSearch = async (q: string, scope?: string | null, signal?: AbortSignal) =>
   (await apiClient.get('/search/global', { params: { q, ...(scope ? { scope } : {}) }, signal })).data as GlobalResult;
 
+/** Sent when the palette opens: the server loads the caller's modules so the first keystroke is fast. */
+export const warmSearch = () => { apiClient.get('/search/global', { params: { warm: true } }).catch(() => undefined); };
+
 export const explore = async (body: { q?: string; query?: QTree; sort?: string; group_by?: string; skip?: number; limit?: number; extras?: boolean }, signal?: AbortSignal) =>
   (await apiClient.post('/search/explore', body, { signal })).data as ExploreResult;
 
