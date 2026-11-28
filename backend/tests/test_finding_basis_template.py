@@ -5,7 +5,7 @@ Owner defect, 28 Nov 2026: a click on a severity number of the Vulnerabilities d
 Locks the three places that define the finding basis:
   finding_basis.load_basis          (Performance tiles, every `findings` drill-down, global search / Explore)
   dedup_count.distinct_vuln_counts  (the shared headline count)
-  routers.dashboard._findings_only  (the vulnerability dashboard queries)
+  routers.dashboard.exclude_adhoc   (the vulnerability dashboard queries)
 """
 from datetime import datetime
 
@@ -28,11 +28,11 @@ def _db():
 
 def _vuln(i, sev, template=None, **kw):
     return Vulnerability(id=i, tenant_id=1, vuln_id=f"V-{i}", title=f"row {i}", severity=sev, status="open",
-                         template_type=template, discovered_at=NOW, dedup_key=f"k{i}", **kw)
+                         template_type=template, discovered_at=NOW, **kw)
 
 
 def _seed(db):
-    db.add(ITAsset(id=10, tenant_id=1, name="web-01"))
+    db.add(ITAsset(id=10, tenant_id=1, name="web-01", asset_type="server"))
     db.add_all([
         _vuln(1, "critical"), _vuln(2, "high"), _vuln(3, "medium"),                       # three real findings
         _vuln(4, "critical", "Advisory", cve_id="CVE-2026-0004"),                          # bridged advisory CVEs: no asset
@@ -61,7 +61,7 @@ def test_the_shared_distinct_count_excludes_them_too():
 
 
 def test_the_vulnerability_dashboard_filter_is_findings_only():
-    from grc.modules.vuln_management.routers.dashboard import _findings_only
+    from grc.modules.vuln_management.routers.dashboard import exclude_adhoc as findings_only
     db = _db()
     _seed(db)
-    assert {v.id for v in db.query(Vulnerability).filter(Vulnerability.tenant_id == 1, _findings_only(db)).all()} == {1, 2, 3}
+    assert {v.id for v in db.query(Vulnerability).filter(Vulnerability.tenant_id == 1, findings_only(db)).all()} == {1, 2, 3}
