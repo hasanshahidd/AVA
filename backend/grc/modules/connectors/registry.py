@@ -170,6 +170,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.mattermost",
         "grc.modules.connectors.providers.rocketchat",
         "grc.modules.connectors.providers.smtp_email",
+        "grc.modules.connectors.providers.zulip",
         # Transcription — meeting transcripts
         "grc.modules.connectors.providers.fireflies",
         "grc.modules.connectors.providers.zoom_transcripts",
