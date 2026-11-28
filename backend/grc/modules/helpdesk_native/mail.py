@@ -532,6 +532,8 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
         mail_rules.record(db, tid, sample, "created", rule=verdict.rule, ticket_id=t.id,
                           detail=f"rule: {verdict.rule.name}" if verdict.rule else None)
         db.commit()
+        from .ai_assist import suggest_for_email_ticket  # ai-fill: AI category for the agent to apply (never raises)
+        suggest_for_email_ticket(db, tid, t)
     return res.get("name")
 
 
