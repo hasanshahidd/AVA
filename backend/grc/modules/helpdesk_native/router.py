@@ -394,5 +394,7 @@ helpdesk_native_router.include_router(kb_draft.router)                       # /
 helpdesk_native_router.include_router(mail_rules.router)                     # /helpdesk/mail-rules + intake log + blocked senders (night-b)
 helpdesk_native_router.include_router(notify_prefs.router)                   # /helpdesk/my-notifications + digest preview (night-b)
 helpdesk_native_router.include_router(collab_posts.router)                   # /helpdesk/collab-posts (night-b)
+from . import sla_unify  # noqa: E402 — sla-unify: one priority scale + requester priority preview
+helpdesk_native_router.include_router(sla_unify.router)                      # /helpdesk/priority-preview (sla-unify)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*

@@ -308,6 +308,8 @@ def list_priorities(db: Session = Depends(get_db), _: bool = Depends(require_mas
         "id": p.id,
         "name": p.name,
         "level": p.level,
+        "code": p.code,
+        "rank": p.rank,
         "description": p.description,
         "disabled": bool(p.disabled),
     } for p in rows]}

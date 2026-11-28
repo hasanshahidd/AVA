@@ -58,11 +58,12 @@ CLOSED_LABEL = "Closed"
 # ─── ITSM process + priority matrix (spec §0, §1, §4) ────────────────────────
 PROCESSES = {"incident", "problem", "change", "service_request", "question"}
 
-# ITIL 4-level matrix: PRIORITY_MATRIX[impact][urgency] -> priority name (§4).
+# Built-in impact x urgency -> priority name (§4), the owner's workbook grid
+# (P1 – Critical … P5 – Planning); a tenant's own grc_hd_priority_matrix wins.
 PRIORITY_MATRIX = {
-    "high":   {"high": "Urgent", "medium": "High",   "low": "Medium"},
-    "medium": {"high": "High",   "medium": "Medium", "low": "Low"},
-    "low":    {"high": "Medium", "medium": "Low",    "low": "Low"},
+    "high":   {"high": "P1 – Critical", "medium": "P2 – High",   "low": "P3 – Medium"},
+    "medium": {"high": "P2 – High",     "medium": "P3 – Medium", "low": "P4 – Low"},
+    "low":    {"high": "P3 – Medium",   "medium": "P4 – Low",    "low": "P5 – Planning"},
 }
 
 # extension columns create/update accept (process handled separately — set-once).
@@ -739,6 +740,7 @@ def meta(db: Session, tid: int) -> dict:
         .filter(HDTicketFeedbackOption.tenant_id == tid, HDTicketFeedbackOption.disabled == False)  # noqa: E712
         .all()
     )
+    priorities = sorted(priorities, key=lambda p: (p.rank or 99, p.name or ""))  # P1 … P5
     return {
         "priorities": [p.name or p.level for p in priorities],
         "ticket_types": [t.name for t in types if t.name],
@@ -1037,9 +1039,11 @@ def update(db: Session, tid: int, name: str, payload: dict,
                 return {"ok": False, "error": reason}
 
     if payload.get("priority"):
+        from .sla_unify import canonical_name  # a caller still sending 'High' means 'P2 – High'
         p = (
             db.query(HDTicketPriority)
-            .filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.name == payload["priority"])
+            .filter(HDTicketPriority.tenant_id == tid,
+                    HDTicketPriority.name.in_({payload["priority"], canonical_name(payload["priority"]) or ""}))
             .first()
         )
         if p:

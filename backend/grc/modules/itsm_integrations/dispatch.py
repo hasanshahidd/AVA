@@ -221,7 +221,7 @@ def send_test(db: Session, tid: int, wid: int) -> dict:
     """Synchronous test delivery (admin button), recorded like a real one."""
     w = _get(db, tid, wid)
     t = {"id": 0, "subject": "Webhook test: if you can read this, CAIVA can reach this endpoint.",
-         "process": "incident", "status": "Open", "priority": "Medium", "assigned_agent": None,
+         "process": "incident", "status": "Open", "priority": "P3 – Medium", "assigned_agent": None,
          "team_id": None, "sla": None, "url": None}
     status, error = deliver(w, "test", t)
     w.last_status, w.last_error, w.last_sent_at = status, error, _now()

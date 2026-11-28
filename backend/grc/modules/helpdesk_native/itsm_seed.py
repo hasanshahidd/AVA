@@ -64,7 +64,7 @@ from ...models import (
     UserRole,
     get_db,
 )
-from . import agent_status, sla
+from . import agent_status, sla, sla_unify
 from .common import require_edit, tenant_id
 
 logger = logging.getLogger(__name__)
@@ -474,8 +474,10 @@ _REQUEST_TEMPLATES = {
     ],
 }
 
-# §3.2 priorities (name == level) and §3.3 statuses (label, category).
-_PRIORITIES = ["Urgent", "High", "Medium", "Low"]
+# §3.2 priorities — the workbook's P1 – Critical … P5 – Planning (sla_unify.CANON)
+# — and §3.3 statuses (label, category).
+_PRIORITIES = [c[1] for c in sla_unify.CANON]
+_P = sla_unify.NAMES
 _STATUSES = [("Open", "Open"), ("Replied", "Open"),
              ("Resolved", "Resolved"), ("Closed", "Resolved")]
 
@@ -522,19 +524,20 @@ SERVICE_CATALOG = {
 
 # §3.6 per-process SLAs: (service_level, condition, {level: (response_s, resolution_s)}).
 # Business-hours seconds; resolution ≥ response; Default priority per SLA = Medium.
+# P5 – Planning starts equal to P4 – Low (what Planning tickets were already given).
 _SLA_DEFS = [
     ("Incident SLA", "doc.process == 'incident'", {
-        "Urgent": (3600, 14400), "High": (7200, 28800),
-        "Medium": (14400, 86400), "Low": (28800, 172800)}),
+        _P["P1"]: (3600, 14400), _P["P2"]: (7200, 28800),
+        _P["P3"]: (14400, 86400), _P["P4"]: (28800, 172800), _P["P5"]: (28800, 172800)}),
     ("Service Request SLA", "doc.process == 'service_request'", {
-        "Urgent": (14400, 28800), "High": (14400, 57600),
-        "Medium": (28800, 144000), "Low": (28800, 288000)}),
+        _P["P1"]: (14400, 28800), _P["P2"]: (14400, 57600),
+        _P["P3"]: (28800, 144000), _P["P4"]: (28800, 288000), _P["P5"]: (28800, 288000)}),
     ("Change SLA", "doc.process == 'change'", {
-        "Urgent": (14400, 86400), "High": (28800, 259200),
-        "Medium": (28800, 432000), "Low": (28800, 864000)}),
+        _P["P1"]: (14400, 86400), _P["P2"]: (28800, 259200),
+        _P["P3"]: (28800, 432000), _P["P4"]: (28800, 864000), _P["P5"]: (28800, 864000)}),
     ("Problem SLA", "doc.process == 'problem'", {
-        "Urgent": (28800, 259200), "High": (28800, 432000),
-        "Medium": (28800, 864000), "Low": (28800, 1728000)}),
+        _P["P1"]: (28800, 259200), _P["P2"]: (28800, 432000),
+        _P["P3"]: (28800, 864000), _P["P4"]: (28800, 1728000), _P["P5"]: (28800, 1728000)}),
 ]
 
 _SERVICE_DAYS = [{"workday": d, "start_time": "09:00:00", "end_time": "17:00:00"}
@@ -865,17 +868,9 @@ def seed_request_templates(db: Session, tid: int) -> int:
 
 
 def _ensure_priorities(db: Session, tid: int) -> dict:
-    """§3.2 — ensure Urgent/High/Medium/Low; return {name: id}."""
-    out: dict = {}
-    for name in _PRIORITIES:
-        p = (db.query(HDTicketPriority)
-             .filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.name == name)
-             .first())
-        if not p:
-            p = HDTicketPriority(tenant_id=tid, name=name, level=name)
-            db.add(p)
-            db.flush()
-        out[name] = p.id
+    """§3.2 — ensure P1 – Critical … P5 – Planning (legacy rows renamed, ids kept);
+    return {name: id}."""
+    out = sla_unify.ensure_canonical_priorities(db, tid)
     db.commit()
     return out
 
@@ -917,7 +912,7 @@ def _ensure_slas(db: Session, tid: int, pri_ids: dict) -> list:
         priorities = [
             {
                 "priority_id": pri_ids[level],
-                "default_priority": level == "Medium",
+                "default_priority": level == _P["P3"],
                 "response_time": resp,
                 "resolution_time": reso,
             }
@@ -1226,9 +1221,6 @@ def _ensure_feedback_options(db: Session, tid: int) -> int:
 # a workbook import — so on a seed-only tenant it's empty even though tickets carry
 # live SLA clocks (those come from the SLA engine, HDServiceLevelAgreement). Seed the
 # target rows from the SAME _SLA_DEFS the engine uses so the screen is authoritative.
-_SLA_TARGET_META = {  # priority label -> (code, sort_order)
-    "Urgent": ("P1", 1), "High": ("P2", 2), "Medium": ("P3", 3), "Low": ("P5", 5),
-}
 _SLA_PROCESS_BY_NAME = {
     "Incident SLA": "incident", "Service Request SLA": "service_request",
     "Change SLA": "change", "Problem SLA": "problem",
@@ -1241,16 +1233,18 @@ def _ensure_sla_targets(db: Session, tid: int) -> int:
         process = _SLA_PROCESS_BY_NAME.get(service_level)
         if not process:
             continue
+        # one row per process x code: a workbook row for the code ('High' too) already counts
+        have = {sla_unify.target_code(t) for t in db.query(HDSLATarget)
+                .filter(HDSLATarget.tenant_id == tid, HDSLATarget.process == process).all()}
         for level, (resp, reso) in targets.items():
-            code, order = _SLA_TARGET_META.get(level, (None, None))
-            if (db.query(HDSLATarget.id)
-                    .filter(HDSLATarget.tenant_id == tid, HDSLATarget.process == process,
-                            HDSLATarget.priority_label == level).first()):
+            code = sla_unify.code_for(level)
+            if code in have:
                 continue
+            # _SLA_DEFS are business-hours seconds (the policies' calendar)
             db.add(HDSLATarget(tenant_id=tid, process=process, priority_label=level,
-                               priority_code=code, service_window="24x7",
+                               priority_code=code, service_window="business hours",
                                response_minutes=resp // 60, resolution_minutes=reso // 60,
-                               sort_order=order))
+                               sort_order=int(code[1])))
             created += 1
     db.commit()
     return created
@@ -1284,6 +1278,7 @@ def seed_itsm(db: Session, tid: int) -> dict:
     templates_created = seed_request_templates(db, tid)
     backfill = backfill_process(db, tid)
     sla_targets_filled = backfill_sla_target_resolutions(db, tid)  # §3.6b
+    sla_unify.unify(db, tid)  # targets -> policies, one row per priority code
     sla_backfill = recompute_all_slas(db, tid)
     hd_roles = seed_hd_roles(db, tid)
     agents = ensure_agents_from_roles(db, tid)  # populate the assign dropdown
@@ -1340,7 +1335,7 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     # from a clean transaction so one failing (e.g. a table the schema sync didn't
     # create) never skips the others.
     gov_healed = False
-    for _heal in (ensure_governance_baseline, _ensure_departments):
+    for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify):
         try:
             db.rollback()
             result = _heal(db, tid)
@@ -1426,15 +1421,15 @@ if __name__ == "__main__":
     # Pure self-check — the matrix (§4) + the SLA target table (§3.6). No DB.
     from .tickets import priority_name_from_matrix as pm
 
-    assert pm("high", "high") == "Urgent"
-    assert pm("high", "medium") == "High"
-    assert pm("high", "low") == "Medium"
-    assert pm("medium", "high") == "High"
-    assert pm("medium", "medium") == "Medium"
-    assert pm("medium", "low") == "Low"
-    assert pm("low", "high") == "Medium"
-    assert pm("low", "medium") == "Low"
-    assert pm("low", "low") == "Low"
+    assert pm("high", "high") == "P1 – Critical"
+    assert pm("high", "medium") == "P2 – High"
+    assert pm("high", "low") == "P3 – Medium"
+    assert pm("medium", "high") == "P2 – High"
+    assert pm("medium", "medium") == "P3 – Medium"
+    assert pm("medium", "low") == "P4 – Low"
+    assert pm("low", "high") == "P3 – Medium"
+    assert pm("low", "medium") == "P4 – Low"
+    assert pm("low", "low") == "P5 – Planning"
     assert pm("bogus", "low") is None and pm(None, None) is None
 
     assert [d[0] for d in _SLA_DEFS] == [

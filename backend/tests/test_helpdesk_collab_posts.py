@@ -72,7 +72,7 @@ def test_p1_created_posts_an_adaptive_card_to_teams(db, fake):
     assert collab_posts.on_event(db, 1, "ticket_created", t) == 1
     _, kw = fake.last("POST", "webhook.office.com")
     card = kw["json"]["attachments"][0]["content"]
-    assert card["body"][0]["text"] == f"P1 ticket created: #{t.id} Core banking down"
+    assert card["body"][0]["text"] == f"P1 – Critical ticket created: #{t.id} Core banking down"
     db.refresh(p)
     assert p.last_status == "ok" and p.last_error is None
 

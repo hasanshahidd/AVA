@@ -73,7 +73,7 @@ def db():
 
 
 def test_convert_incident_to_problem_and_change(db):
-    db.add(HDTicketPriority(tenant_id=TENANT, name="High", level="High"))
+    db.add(HDTicketPriority(tenant_id=TENANT, name="P2 – High", level="High", code="P2"))
     inc_cat = HDIncidentCategory(tenant_id=TENANT, key="network/vpn", name="VPN", level="category")
     prb_cat = HDProblemCategory(tenant_id=TENANT, key="network/vpn", name="VPN", level="category")
     db.add_all([inc_cat, prb_cat]); db.flush()
@@ -86,7 +86,7 @@ def test_convert_incident_to_problem_and_change(db):
     assert prb.process == "problem" and prb.subject == "VPN drops"
     assert prb.linked_incident_ids == f"[{inc.id}]"
     assert prb.problem_category_id == prb_cat.id
-    assert prb.priority.name == "High"  # high x medium via the built-in matrix
+    assert prb.priority.name == "P2 – High"  # high x medium via the built-in matrix
 
     r2 = convert_ticket(db, TENANT, str(prb.id), "change", "agent@x.com")
     chg = db.get(HDTicket, int(r2["name"]))
