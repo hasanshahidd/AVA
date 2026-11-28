@@ -23,7 +23,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ctemScopesApi, vulnManagementApi, apiClient } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiControlProposalsPanel } from './_components/AiControlProposalsPanel';
+import { useQuery as useIxQuery } from '@tanstack/react-query';
 import { Drill } from '@/components/interactive';
+import { findingsSummary } from '@/lib/interactive/api';
+import type { Filters } from '@/lib/interactive/filters';
+import { rememberName } from '@/lib/interactive/names';
+
+/** A CTEM counter that drills into the findings behind it (docs/interactive/KIT.md). CTEM counts stored
+ *  records on the scope's assets (the scope resolver), so the drill uses the same resolver (`scope`) on raw
+ *  records (`raw`). It becomes a control only when the list total equals the number on screen; otherwise it
+ *  stays a plain number with the reason in its tooltip. Renders a span: safe inside the stage buttons. */
+function ScopeNum({ n, filters, label, children }: { n: number; filters: Filters; label: string; children?: React.ReactNode }) {
+  const q = useIxQuery({ queryKey: ['idash', 'ctem-num', filters], queryFn: () => findingsSummary(filters), staleTime: 60_000, retry: 1 });
+  const total = q.data?.total;
+  if (total !== n) return <span title={total == null ? undefined : `The findings list for this counter holds ${total}: the counter is not on the list's basis, so it does not drill.`}>{children ?? n}</span>;
+  return <Drill as="span" variant="text" scope="none" entity="findings" filters={filters} count={n} label={label} title={label}>{children ?? n}</Drill>;
+}
 import { MobiliseControlCell } from './_components/MobiliseControlCell';
 import {
   Crosshair, Plus, ExternalLink, Square, Play, RefreshCw, ArrowRight,
@@ -444,10 +459,18 @@ export default function CtemScopesRedesign() {
   const assetByName = new Map((scopeAssets ?? []).map((a) => [a.name, a]));
   const exposedCount = s.machines.filter((m) => assetByName.get(m.name)?.internet_facing).length;
 
-  const stageStat = (n: number): string => {
-    if (n === 1) return `${s.assets} machine${s.assets === 1 ? '' : 's'}${scopeAssets ? ` · ${exposedCount} internet-facing` : ''}`;
-    if (n === 2) return g.discover ? `${s.findings} findings · ${real} real / ${info} informational` : 'not run this cycle';
-    if (n === 3) return g.prioritise ? `${real} prioritised · ${s.dangerous} confirmed reachable` : 'runs after Discover';
+  // What each stage counter stands for, as findings filters on this scope.
+  const SC: Filters = { scope: String(s.id), raw: '1' };
+  rememberName('scope', s.id, s.name);   // chips and drawer titles say the scope's name
+  const dangerF: Filters = { ...SC, ids: (s.dangerousIds ?? []).length ? (s.dangerousIds ?? []).join(',') : '0' };
+  const machinesDrill = (
+    <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: s.machines.length ? s.machines.map((m) => m.id).join(',') : '0' }} count={s.machines.length}
+      label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.assets}</Drill>
+  );
+  const stageStat = (n: number): React.ReactNode => {
+    if (n === 1) return <>{s.machines.length === s.assets ? machinesDrill : s.assets} machine{s.assets === 1 ? '' : 's'}{scopeAssets ? ` · ${exposedCount} internet-facing` : ''}</>;
+    if (n === 2) return g.discover ? <><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /> findings · <ScopeNum n={real} filters={{ ...SC, severity: '!info' }} label={`Real vulnerabilities on scope ${s.name}`} /> real / <ScopeNum n={info} filters={{ ...SC, severity: 'info' }} label={`Informational findings on scope ${s.name}`} /> informational</> : 'not run this cycle';
+    if (n === 3) return g.prioritise ? <><ScopeNum n={real} filters={{ ...SC, severity: '!info' }} label={`Prioritised findings on scope ${s.name}`} /> prioritised · <ScopeNum n={s.dangerous} filters={dangerF} label={`Confirmed reachable findings on scope ${s.name}`} /> confirmed reachable</> : 'runs after Discover';
     if (n === 4) return g.validate ? (aiFailed && s.controls === 0 ? `AI unavailable — ${aiRun?.model_errors ?? 0} model errors` : `${s.controls} controls mapped${awaiting ? ` · ${awaiting} awaiting review` : ''}`) : 'runs after Prioritise';
     return g.dispatch ? 'owners on the hook until re-scan' : 'unlocks when Validate dispatches';
   };
@@ -774,7 +797,7 @@ export default function CtemScopesRedesign() {
           <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: s.machines.length ? s.machines.map((m) => m.id).join(',') : '0' }} count={s.machines.length}
             label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.machines.length}</Drill>
         </div></div>{SEP}
-        <div><div style={SK}>Findings on scope</div><div style={SV}>{s.findings}</div></div>{SEP}
+        <div><div style={SK}>Findings on scope</div><div style={SV}><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /></div></div>{SEP}
         <div><div style={SK}>Internet-exposed</div><div style={{ ...SV, color: exposedCount ? RED : SEC }}>{scopeAssets ? `${exposedCount} of ${s.machines.length}` : '—'}</div></div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(250px,100%),1fr))', gap: 10 }}>
@@ -817,9 +840,9 @@ export default function CtemScopesRedesign() {
         {sectionDesc(<>Everything the scanner sees on the scoped machines, <b>as-is and unscored</b> — ranking happens in Prioritise.</>,
           <><Btn sm disabled={!stageReachable(2)} onClick={() => stageReachable(2) && completeStage.mutate({ scopeId: s.id, stage: 'discover' })}>↻ Re-run discovery</Btn><Link href={findingsHref} style={{ textDecoration: 'none' }}><Btn sm>Open in register →</Btn></Link></>)}
         <div style={{ ...STRIP, marginBottom: 12 }}>
-          <div><div style={SK}>Total findings</div><div style={SV}>{s.findings}</div></div>{SEP}
+          <div><div style={SK}>Total findings</div><div style={SV}><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /></div></div>{SEP}
           <div><div style={SK}>Real vulnerabilities</div><div style={{ ...SV, color: GREEN }}>{real}</div><div style={{ fontSize: 10, color: FAINT }}>carry a CVE → proceed</div></div>{SEP}
-          <div><div style={SK}>Informational</div><div style={{ ...SV, color: MUTED }}>{info}</div><div style={{ fontSize: 10, color: FAINT }}>nothing to fix · excluded</div></div>
+          <div><div style={SK}>Informational</div><div style={{ ...SV, color: MUTED }}><ScopeNum n={info} filters={{ ...SC, severity: 'info' }} label={`Informational findings on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>nothing to fix · excluded</div></div>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 11, color: MUTED }}>Asset</span>
             <select value={discAsset} onChange={(e) => setDiscAsset(e.target.value)} style={{ border: `1px solid ${BORDER}`, borderRadius: 9, padding: '6px 10px', fontSize: 11.5, background: '#fff', cursor: 'pointer' }}>
