@@ -97,13 +97,14 @@ export default function ManualChecksPanel({ asset }: { asset: any }) {
     (sub.rules ?? []).map((r: any) => ({ ...r, benchmark: b.benchmark, section: sec.number, subsection: sub.number }))))), [allBenchmarks]);
   const L = useListSearch(MANUAL_CHECKS, flat);
   const benchmarks = useMemo(() => {
-    if (!L.active) return allBenchmarks;
-    const keep = new Set(L.rows.map((r: any) => r.id));
+    if (!L.active && !L.sort) return allBenchmarks;
+    // the tree keeps its benchmarks and sections; a sort orders the rules inside each section
+    const keep = new Map<any, number>(L.rows.map((r: any, i: number) => [r.id, i]));
     return allBenchmarks.map((b: any) => ({ ...b, sections: (b.sections ?? []).map((sec: any) => {
-      const subsections = (sec.subsections ?? []).map((sub: any) => ({ ...sub, rules: (sub.rules ?? []).filter((r: any) => keep.has(r.id)) })).filter((sub: any) => sub.rules.length);
+      const subsections = (sec.subsections ?? []).map((sub: any) => ({ ...sub, rules: (sub.rules ?? []).filter((r: any) => keep.has(r.id)).sort((a: any, b: any) => keep.get(a.id)! - keep.get(b.id)!) })).filter((sub: any) => sub.rules.length);
       return { ...sec, subsections, rule_count: subsections.reduce((n: number, x: any) => n + x.rules.length, 0) };
     }).filter((sec: any) => sec.subsections.length) })).filter((b: any) => b.sections.length);
-  }, [allBenchmarks, L.active, L.rows]);
+  }, [allBenchmarks, L.active, L.sort, L.rows]);
   const pct = useMemo(() => {
     const t = data?.total_manual ?? 0;
     return t ? Math.round(((data?.assessed ?? 0) / t) * 100) : 0;
@@ -151,7 +152,7 @@ export default function ManualChecksPanel({ asset }: { asset: any }) {
         </div>
       </article>
 
-      <ListBar def={MANUAL_CHECKS} list={L} views="asset.manual-checks" />
+      <ListBar def={MANUAL_CHECKS} list={L} views="asset.manual-checks" sortMenu />
       <ListEmpty def={MANUAL_CHECKS} list={L} />
 
       {/* per benchmark → section → subsection → rules */}
