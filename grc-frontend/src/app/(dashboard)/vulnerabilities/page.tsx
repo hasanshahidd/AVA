@@ -1444,7 +1444,7 @@ export default function VulnerabilitiesPage() {
                 <button 
                   type="submit" 
                   disabled={bulkAssignMutation.isPending} 
-                  className="cw-btn-primary disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                  className="cw-btn-primary disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap"
                 >
                   {bulkAssignMutation.isPending && <Loader2 size={16} className="animate-spin" />}
                   <CheckSquare size={16} />

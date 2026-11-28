@@ -69,6 +69,13 @@ def epss_band_of(s: Optional[float]) -> str:
             else "moderate" if s >= 0.01 else "low" if s > 0 else "negligible")
 
 
+def is_enriched(v: Dict[str, Any]) -> bool:
+    """Any threat-intel signal landed: NVD sync, an EPSS score, the KEV flag or the exploit feeds. The rule of
+    /dashboard/threat-intel enrichment_coverage - change both together."""
+    return (v.get("nvd_last_synced_at") is not None or v.get("epss_score") is not None or bool(v.get("kev_flag"))
+            or v.get("public_exploit_synced_at") is not None)
+
+
 def family_of(v: Dict[str, Any]) -> str:
     return (v.get("plugin_family") or "uncategorized").strip().lower()
 
@@ -215,6 +222,7 @@ def match_findings(
     assignee: Optional[str] = None,      # csv of assigned user ids; 'none' = unassigned
     mitigated: Optional[bool] = None,    # at least one mitigation recorded
     epss_band: Optional[str] = None,     # csv of EPSS_BANDS keys
+    enriched: Optional[bool] = None,     # any threat-intel signal landed (the threat-intel card's "enrichment coverage")
 ) -> List[Dict[str, Any]]:
     """Rows of `basis` passing every given filter. Pure: the same predicates the tiles are counted with."""
     closed = set(resolved)
@@ -290,6 +298,8 @@ def match_findings(
         if mitigated is not None and (v["id"] in basis.mitigated) != mitigated:
             return False
         if epss_band and not _passes(epss_band_of(v.get("epss_score")), eb_f):
+            return False
+        if enriched is not None and is_enriched(v) != enriched:
             return False
         if priority and not _passes(priority_tier(v.get("composite_priority")), pri_f):
             return False
@@ -477,4 +487,5 @@ if __name__ == "__main__":  # pure self-check — no DB
     assert m(assignee="5") == [1] and m(assignee="none") == [2, 4] and m(mitigated=True) == [2] and m(mitigated=False) == [1, 4]
     assert m(epss_band="very_high") == [1] and epss_band_of(0.0) == "negligible" and epss_band_of(0.005) == "low"
     assert [(g["key"], g["count"]) for g in group_counts(b.rows, b, "mitigated", now_)] == [("0", 3), ("1", 1)]
+    assert 1 in m(enriched=True) and set(m(enriched=True)) | set(m(enriched=False)) == {1, 2, 4}
     print("finding_basis self-check OK")

@@ -13,7 +13,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
-    CtemScope, GRCDepartment, GRCUser, GRCVulnerabilityDepartmentAssignment, ITAsset, PentestScanJob,
+    CtemScope, GRCDepartment, GRCUser, GRCVulnerabilityDepartmentAssignment, GRCVulnWorkflowHistory, ITAsset, PentestScanJob,
     ReachabilitySnapshot, Vulnerability, VulnerabilityAssetLink, VulnerabilityMitigation, VulnerabilityReport,
 )
 from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
@@ -29,7 +29,8 @@ D = lambda day, hour=0: datetime(2026, 11, day, hour)  # noqa: E731
 def db():
     engine = create_engine("sqlite://")
     for m in (ITAsset, Vulnerability, VulnerabilityAssetLink, GRCDepartment, GRCVulnerabilityDepartmentAssignment,
-              CtemScope, PentestScanJob, ReachabilitySnapshot, VulnerabilityMitigation, VulnerabilityReport, GRCUser):
+              CtemScope, PentestScanJob, ReachabilitySnapshot, VulnerabilityMitigation, VulnerabilityReport, GRCUser,
+              GRCVulnWorkflowHistory):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([
@@ -54,6 +55,11 @@ def db():
                       first_detected=D(20, 10), last_seen=D(20, 10)),
         VulnerabilityMitigation(vulnerability_id=12, tenant_id=1, action_title="patch"),
         CtemScope(id=5, tenant_id=1, name="web only", membership_rule={"asset_ids": [1]}),
+        CtemScope(id=6, tenant_id=1, name="web and db", membership_rule={"asset_ids": [1, 2]}),
+        CtemScope(id=7, tenant_id=2, name="another tenant", membership_rule={"asset_ids": [1]}),
+        GRCVulnWorkflowHistory(vulnerability_id=11, to_state_id=1, performed_by=1, performed_at=D(22)),
+        GRCVulnWorkflowHistory(vulnerability_id=11, to_state_id=2, performed_by=1, performed_at=D(23)),
+        GRCVulnWorkflowHistory(vulnerability_id=20, to_state_id=1, performed_by=1, performed_at=D(10)),
         # reachability: 10 has a viable chain, 11 a chain nothing can be derived from, 12 a severed one, 20 none
         ReachabilitySnapshot(tenant_id=1, vulnerability_id=10, asset_id=1, verdict="likely", content_hash="h", assessed_at=D(26)),
         ReachabilitySnapshot(tenant_id=1, vulnerability_id=11, asset_id=1, verdict="unlikely", content_hash="h", assessed_at=D(26)),
@@ -131,3 +137,23 @@ def test_owner_facets(db):
     assert [(g["key"], g["count"]) for g in group_counts(rows, basis, "epss_band", NOW)] == [
         ("very_high", 1), ("negligible", 1), ("unscored", 2)]
     assert {g["key"]: g["count"] for g in group_counts(rows, basis, "assignee", NOW)} == {"5": 1, "none": 3}
+
+
+def test_several_scopes_are_a_union_and_a_foreign_one_is_404(db):
+    assert _ids(db, scope="5") == [10, 11, 12] and _ids(db, scope=5) == [10, 11, 12]
+    assert _ids(db, scope="5,6") == [10, 11, 12, 20]      # 10-12 sit in both scopes: counted once
+    with pytest.raises(HTTPException) as e:
+        _facets(scope="5,7").load(db, [1])
+    assert e.value.status_code == 404
+
+
+def test_changed_keeps_findings_with_a_status_change_in_the_window(db):
+    assert _ids(db, changed=(D(20), D(25))) == [11]       # two events, one finding
+    assert _ids(db, changed=(None, D(25))) == [11, 20]
+    assert _ids(db, changed=(D(26), None)) == []
+
+
+def test_enriched_is_the_threat_intel_coverage_rule(db):
+    basis, _ = _facets().load(db, [1])
+    got = lambda v: sorted(r["id"] for r in match_findings(basis, NOW, RESOLVED_STATUSES, state="all", enriched=v))  # noqa: E731
+    assert got(True) == [10, 11] and got(False) == [12, 20]   # an EPSS score (even 0.0) is a landed signal

@@ -70,3 +70,16 @@ def reach_ids(db: Session, tenant_ids: List[int], reach: str, scope_id: Optional
         buckets = reach_bucket_ids(db, t)
         out |= set().union(*(buckets[b] for b in wanted))
     return out
+
+
+def changed_ids(db: Session, tenant_ids: List[int], start: Optional[datetime], end: Optional[datetime]) -> Set[int]:
+    """Findings with at least one workflow status change inside [start, end] - the findings behind the
+    dashboard trend's "status changes" event count (same table, same window; one finding can change often)."""
+    from ...models import GRCVulnWorkflowHistory as H, Vulnerability as V
+    q = db.query(H.vulnerability_id).join(V, V.id == H.vulnerability_id).filter(
+        V.tenant_id.in_(tenant_ids), H.performed_at.isnot(None))
+    if start is not None:
+        q = q.filter(H.performed_at >= start)
+    if end is not None:
+        q = q.filter(H.performed_at <= end)
+    return {r[0] for r in q.distinct().all()}

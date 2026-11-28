@@ -37,7 +37,7 @@ export async function findingsFlow(f: Filters, days = 90): Promise<FindingFlow> 
 export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] } = {}): Record<string, unknown> {
   // raw=1: count stored rows instead of distinct findings (the trend's "resolved" series, the AI-pentest lens)
   const p: Record<string, unknown> = { distinct: f.raw !== '1' };
-  for (const k of ['first', 'resolved'] as const) {
+  for (const k of ['first', 'resolved', 'changed'] as const) {
     if (!f[k]) continue;
     const [from, to] = f[k].includes('..') ? f[k].split('..') : [f[k], f[k]];   // one date = that day
     if (from) p[`${k}_from`] = from;
@@ -52,7 +52,7 @@ export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] }
   if (age?.max != null) p.age_max = age.max;
   const epss = dec.range(f.epss);
   if (epss?.min != null) p.epss_min = epss.min;
-  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest', 'analysable', 'mitigated'] as const) {
+  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest', 'analysable', 'mitigated', 'enriched'] as const) {
     const b = dec.bool(f[k]);
     if (b != null) p[k] = b;
   }

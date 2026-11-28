@@ -88,7 +88,9 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
   const { data: runCounts } = useQuery({ queryKey: ['idash', 'scan-run-counts', jobs[0]?.job_id ?? 0, jobs.filter((j) => TERMINAL.has(String(j.status))).length], queryFn: () => scanRunCounts(100), staleTime: 30_000 });
   // Scans / Running / Done / Failed are filters on the sessions table (the list those numbers count).
   const [stFilter, setStFilter] = useState<'all' | 'running' | 'done' | 'failed'>('all');
-  const shownJobs = jobs.filter((j) => { const k = statusKey(j.status); return stFilter === 'all' || (stFilter === 'running' ? k === 'running' || k === 'queued' : k === stFilter); });
+  // "Reported by runs" opens its breakdown: every session, largest reported count first
+  const [byReported, setByReported] = useState(false);
+  const shownJobs = (byReported ? [...jobs].sort((a, b) => (b.findings_count ?? 0) - (a.findings_count ?? 0)) : jobs).filter((j) => { const k = statusKey(j.status); return stFilter === 'all' || (stFilter === 'running' ? k === 'running' || k === 'queued' : k === stFilter); });
   const jobStats = useMemo(() => {
     let running = 0, done = 0, failed = 0, findings = 0;
     for (const j of jobs) { const k = statusKey(j.status); if (k === 'running' || k === 'queued') running++; else if (k === 'done') done++; else if (k === 'failed') failed++; findings += j.findings_count ?? 0; }
@@ -244,13 +246,14 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
               <Stat label="Running" value={jobStats.running} tone={jobStats.running ? AC : undefined} on={stFilter === 'running'} onClick={() => setStFilter(stFilter === 'running' ? 'all' : 'running')} hint="queued or running sessions" />
               <Stat label="Done" value={jobStats.done} tone={jobStats.done ? '#1F7A54' : undefined} on={stFilter === 'done'} onClick={() => setStFilter(stFilter === 'done' ? 'all' : 'done')} hint="finished sessions" />
               <Stat label="Failed" value={jobStats.failed} tone={jobStats.failed ? '#B23A3A' : undefined} on={stFilter === 'failed'} onClick={() => setStFilter(stFilter === 'failed' ? 'all' : 'failed')} hint="failed sessions" />
-              <Stat label="Reported by runs" value={jobStats.findings} hint="sum of what each run reported when it ended; a finding seen by three runs counts three times. Each row's New / Last seen numbers open the findings" />
+              <Stat label="Reported by runs" value={jobStats.findings} hint="the sum of the Reported column: what each run reported when it ended (a finding seen by three runs counts three times)"
+                onClick={() => { setStFilter('all'); setByReported(true); document.querySelector('[data-scan-sessions]')?.scrollIntoView({ block: 'nearest' }); }} on={byReported} />
             </div>
             {/* sessions table */}
             <div style={{ background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 14, overflow: 'hidden' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', borderBottom: `1px solid ${BORDER}` }}>
                 <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: INK }}>Scan sessions</h3>
-                <span style={{ fontSize: 11.5, color: MUTED }}><b data-scan-rows={shownJobs.length}>{shownJobs.length}</b> {stFilter === 'all' ? 'sessions' : `${stFilter} sessions`}{stFilter !== 'all' && <> · <button type="button" onClick={() => setStFilter('all')} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>show all</button></>} · newest first · live</span>
+                <span data-scan-sessions data-scan-reported-sum={shownJobs.reduce((n, j) => n + (j.findings_count ?? 0), 0)} style={{ fontSize: 11.5, color: MUTED }}>{byReported && <>per-run breakdown · reported sum <b>{shownJobs.reduce((n, j) => n + (j.findings_count ?? 0), 0)}</b> · <button type="button" onClick={() => setByReported(false)} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>newest first</button> · </>}<b data-scan-rows={shownJobs.length}>{shownJobs.length}</b> {stFilter === 'all' ? 'sessions' : `${stFilter} sessions`}{stFilter !== 'all' && <> · <button type="button" onClick={() => setStFilter('all')} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>show all</button></>} · newest first · live</span>
               </div>
               {jobs.length === 0 ? (
                 <div style={{ padding: 30, textAlign: 'center', color: FAINT }}>

@@ -2346,12 +2346,13 @@ def get_threat_intel_dashboard(
     for v in top_rows:
         # Use the existing linked_assets relationship to count without
         # blowing out the query — we just need a small preview here.
-        linked_count = (
-            db.query(func.count(VulnerabilityAssetLink.id))
+        linked_asset_ids = [r[0] for r in (
+            db.query(VulnerabilityAssetLink.asset_id)
             .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
             .filter(VulnerabilityAssetLink.vulnerability_id == v.id, *inventory_assets_only(ITAsset))
-            .scalar() or 0
-        )
+            .all()
+        )]
+        linked_count = len(linked_asset_ids)
         top_priority_vulns.append({
             "id": v.id,
             "vuln_id": v.vuln_id,
@@ -2364,6 +2365,7 @@ def get_threat_intel_dashboard(
             "kev_flag": bool(v.kev_flag),
             "composite_priority": v.composite_priority,
             "linked_asset_count": linked_count,
+            "linked_asset_ids": sorted(set(linked_asset_ids)),   # the assets behind the count (drill)
             "status": v.status,
         })
 

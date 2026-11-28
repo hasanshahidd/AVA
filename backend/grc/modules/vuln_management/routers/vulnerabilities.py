@@ -350,7 +350,7 @@ class FindingFacets:
         family: Optional[str] = Query(None, max_length=600, description="';'-separated plugin families; 'uncategorized' = none"),
         priority: Optional[str] = Query(None, max_length=60, description="csv of contextual-priority tiers critical,high,medium,low,unscored"),
         analysable: Optional[bool] = Query(None, description="carries a CVE, CWE or CVSS vector (CTEM real vs informational)"),
-        scope: Optional[int] = Query(None, ge=1, description="CTEM scope id: findings on that scope's assets (the scope resolver)"),
+        scope: Optional[str] = Query(None, max_length=400, pattern=IDS_PATTERN, description="CTEM scope id, or a csv of ids (findings on ANY of those scopes' assets, each counted once)"),
         ids: Optional[str] = Query(None, max_length=20000, pattern=IDS_PATTERN, description="csv of vulnerability ids (a counter that names its findings)"),
         # --- scan run / reachability / report / owner drill-downs ---
         first_scan: Optional[int] = Query(None, ge=1, description="scan job id: findings FIRST seen by that scan run"),
@@ -360,14 +360,18 @@ class FindingFacets:
         assignee: Optional[str] = Query(None, max_length=200, pattern=r"^!?(none|\d+)(,!?(none|\d+))*$", description="csv of assigned user ids; 'none' = unassigned"),
         mitigated: Optional[bool] = Query(None, description="has at least one mitigation recorded"),
         epss_band: Optional[str] = Query(None, max_length=80, description="csv of very_high,high,moderate,low,negligible,unscored"),
+        enriched: Optional[bool] = Query(None, description="any threat-intel signal landed (NVD sync, EPSS, KEV or exploit feeds)"),
+        changed_from: Optional[str] = Query(None, max_length=40, description="had a workflow status change on/after (ISO date or datetime)"),
+        changed_to: Optional[str] = Query(None, max_length=40),
     ):
+        self.changed = (_when(changed_from), _when(changed_to, end=True))
         self.scope, self.ids = scope, ids
         self.first_scan, self.last_scan, self.reach, self.report = first_scan, last_scan, reach, report
         extra = dict(first_from=_when(first_from), first_to=_when(first_to, end=True),
                      resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
                      department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest,
                      family=family, priority=priority, analysable=analysable,
-                     assignee=assignee, mitigated=mitigated, epss_band=epss_band)
+                     assignee=assignee, mitigated=mitigated, epss_band=epss_band, enriched=enriched)
         self.distinct = distinct
         self.department_id = department_id
         self.state = (f"={status_filter}" if status_filter else "closed" if closed_only
@@ -381,6 +385,7 @@ class FindingFacets:
         # does not know is present — every existing caller keeps its old query untouched.
         self.use_basis = bool(
             distinct or department_id or asset or search_in or scope or ids or first_scan or last_scan or reach or report
+            or changed_from or changed_to
             or any(v is not None for v in extra.values())
             or any(v is not None for v in (age_min, age_max, kev, epss_min, has_cve, internet_facing, source, assessment))
             or (severity and ("," in severity or "!" in severity)))
@@ -397,13 +402,17 @@ class FindingFacets:
             return set(more) if member_ids is None else member_ids & set(more)
         if self.ids:
             member_ids = narrow(int(x) for x in self.ids.split(","))
-        if self.scope:
+        scope_ids = [int(x) for x in str(self.scope).split(",")] if self.scope else []
+        if scope_ids:
             from ....models import CtemScope
             from ....services.ctem_scopes import scope_vulnerability_ids
-            sc = db.query(CtemScope).filter(CtemScope.id == self.scope, CtemScope.tenant_id.in_(tenant_ids)).first()
-            if not sc:   # another tenant's scope reads as missing; never fall through to unscoped findings
-                raise HTTPException(status_code=404, detail="CTEM scope not found")
-            member_ids = narrow(scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule, include_closed=True))
+            in_scopes: set = set()   # several scopes = the union: a finding in two scopes is one finding
+            for sid in scope_ids:
+                sc = db.query(CtemScope).filter(CtemScope.id == sid, CtemScope.tenant_id.in_(tenant_ids)).first()
+                if not sc:   # another tenant's scope reads as missing; never fall through to unscoped findings
+                    raise HTTPException(status_code=404, detail="CTEM scope not found")
+                in_scopes |= set(scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule, include_closed=True))
+            member_ids = narrow(in_scopes)
         from ..run_filters import reach_ids, report_ids, scan_run_ids
         for job_id, mode in ((self.first_scan, "first"), (self.last_scan, "last")):
             if job_id:
@@ -418,9 +427,13 @@ class FindingFacets:
             member_ids = narrow(got)
         if self.reach:
             try:   # inside a scope: the scope's own buckets (the CTEM Prioritise counters); else the tenant's
-                member_ids = narrow(reach_ids(db, tenant_ids, self.reach, self.scope))
+                member_ids = narrow(reach_ids(db, tenant_ids, self.reach, scope_ids[0] if len(scope_ids) == 1 else None))
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
+        changed = getattr(self, "changed", (None, None))
+        if changed[0] or changed[1]:
+            from ..run_filters import changed_ids
+            member_ids = narrow(changed_ids(db, tenant_ids, *changed))
         return basis, dict(state=self.state, member_ids=member_ids, **self.match)
 
     def rows(self, db: Session, tenant_ids: List[int], now: datetime):

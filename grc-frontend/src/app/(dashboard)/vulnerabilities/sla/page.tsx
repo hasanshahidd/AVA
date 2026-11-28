@@ -239,7 +239,7 @@ export default function SLAConfigPage() {
                       <span className="cw-text-muted">-</span>
                     )}
                   </td>
-                  {[{ q: openNow, f: { severity }, what: `Open ${severity} findings`, warn: false }, { q: pastDue, f: { severity, overdue: '1' }, what: `Open ${severity} findings past their due date`, warn: true }].map(({ q, f, what, warn }) => {
+                  {[{ q: openNow, f: { severity } as Record<string, string>, what: `Open ${severity} findings`, warn: false }, { q: pastDue, f: { severity, overdue: '1' } as Record<string, string>, what: `Open ${severity} findings past their due date`, warn: true }].map(({ q, f, what, warn }) => {
                     const n = q.data?.findings.by_severity?.[severity];
                     return (
                       <td key={what} className="px-3 py-2 text-right tabular-nums">
