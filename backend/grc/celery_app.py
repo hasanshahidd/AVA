@@ -91,6 +91,7 @@ celery_app = Celery(
         # Help Desk preventive maintenance (recurring scheduled tickets), beat-driven.
         "grc.tasks.helpdesk_maintenance",
         "grc.tasks.helpdesk_digest",  # Help Desk per-agent daily digest email (night-b)
+        "grc.tasks.helpdesk_itsm_sync",  # Help Desk two-way ITSM sync poll (itsm-sync)
     ],
 )
 
@@ -180,6 +181,7 @@ celery_app.conf.update(
         "grc.tasks.contracts_renewal.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_maintenance.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_digest.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_itsm_sync.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -294,6 +296,13 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_digest.send_digests",
             "schedule": 15 * 60,
             "options": {"queue": "parsing", "expires": 840},
+        },
+        # Help Desk two-way ITSM sync: every 5 minutes pull changes from external ticketing tools
+        # (and push any the after-commit hook missed). Webhooks make it faster where supported.
+        "helpdesk-itsm-sync-poll": {
+            "task": "grc.tasks.helpdesk_itsm_sync.poll_all",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing", "expires": 280},
         },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {

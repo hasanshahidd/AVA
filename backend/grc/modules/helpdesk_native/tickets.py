@@ -316,6 +316,8 @@ def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
     on_ticket_event(db, tid, event, ticket)
     from .collab_posts import on_event as collab_post  # night-b: Teams/Slack channel posts (never raises)
     collab_post(db, tid, event, ticket)
+    from grc.modules.itsm_integrations.sync_engine import on_event as itsm_sync  # two-way ITSM sync (never raises)
+    itsm_sync(db, tid, event, ticket)
     try:
         from grc.modules.itsm_integrations import dispatch
     except ImportError:
@@ -1128,6 +1130,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
             before={k: _before.get(k) for k in _changed}, after=_changed,
         )
         db.commit()  # the request session rolls back after the endpoint: persist the audit row
+        _emit("ticket_updated", db, tid, ticket)  # priority/team edits reach the two-way ITSM sync
     return {"ok": True}
 
 
