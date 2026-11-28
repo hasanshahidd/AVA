@@ -161,5 +161,6 @@ def test_requirement_targets_validated_and_listed(db):
 
 def test_settings_accept_the_skills_strategy():
     ok = SimpleNamespace(sla_warn1_pct=70, sla_warn2_pct=85, assignment_strategy="skills",
-                         auto_close_tickets=False, enable_email_ticket_feedback=False, default_agent_status_id=None)
+                         auto_close_tickets=False, enable_email_ticket_feedback=False, default_agent_status_id=None,
+                         auto_close_status_id=None, ticket_reopen_status_id=None)  # validated since b368f588
     settings._validate(None, 1, ok)

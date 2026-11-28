@@ -116,3 +116,15 @@ def test_email_settings_save_is_audited_by_field_name_only(db):
     assert "acknowledgement_email_content" in text and "Hi {{" not in text
     assert "instantly_send_email" not in text  # no longer a setting: nothing reads it
     assert "instantly_send_email" not in settings.get_email_settings(db=db, _=True)["flags"]
+
+
+def test_settings_nothing_reads_can_no_longer_be_saved(db):
+    """Sweep: Frappe-era settings no engine code reads are not writable (saving them did nothing)."""
+    row = _settings(db)
+    body = settings.SettingsBody(enable_comment_reactions=True, brand_logo="x.png", persona_captured=True,
+                                 auto_close_after_days=3)
+    assert settings.update_settings(body, db=db, user=SimpleNamespace(email="admin@x"), _=True) == {"ok": True}
+    db.refresh(row)
+    assert row.auto_close_after_days == 3 and not row.enable_comment_reactions and not row.brand_logo
+    assert "brand_logo" not in settings.settings_row(row)
+    assert not any(getattr(r, "path", "") == "/helpdesk/config" for r in settings.router.routes)
