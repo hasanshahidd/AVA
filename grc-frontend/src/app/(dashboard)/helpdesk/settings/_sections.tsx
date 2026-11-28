@@ -20,6 +20,7 @@ import {
   FormError, Note, Section, hdCall, useConfirmDelete,
 } from "../_admin";
 import { SlaTargetsSection } from "./_sla_targets";
+import { CsatFollowupCard } from "./_csat";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
 function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
@@ -637,6 +638,7 @@ export function FeedbackSection() {
           </Table>
         )}
       {open && <FeedbackForm row={edit} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
+      <div className="mt-6"><CsatFollowupCard /></div>
     </Section>
   );
 }

@@ -20,6 +20,7 @@ import {
 } from "./_sections";
 import { CustomFieldsSection } from "./_custom_fields";
 import { RcaSettingsSection, RcaIcon } from "./_rca";
+import { TagsSection } from "./_tags";
 
 const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }[] = [
   { key: "general", label: "General", icon: Settings, render: () => <GeneralSection /> },
@@ -30,6 +31,7 @@ const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }
   { key: "ticket-statuses", label: "Ticket statuses", icon: ListChecks, render: () => <TicketStatusesSection /> },
   { key: "ticket-types", label: "Ticket types", icon: Tag, render: () => <TicketTypesSection /> },
   { key: "priorities", label: "Priorities", icon: Flag, render: () => <PrioritiesSection /> },
+  { key: "tags", label: "Tags", icon: Tag, render: () => <TagsSection /> },
   { key: "templates", label: "Templates / forms", icon: FileText, render: () => <TemplatesSection /> },
   { key: "custom-fields", label: "Custom fields", icon: FileText, render: () => <CustomFieldsSection /> },
   { key: "sla", label: "SLA & business hours", icon: Timer, render: () => <SlaSection /> },

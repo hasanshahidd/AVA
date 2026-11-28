@@ -631,11 +631,14 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
         db.query(HDTicketWorklog.ticket_id, func.sum(HDTicketWorklog.minutes))
         .filter(HDTicketWorklog.tenant_id == tid).group_by(HDTicketWorklog.ticket_id).all())
     locs = locations.loc_map(db, tid) if any(t.location_id for t in rows) else {}  # wave-e
+    from .tags import tag_map  # night-a: lazy, tags is a leaf module
+    tagged = {} if raised_by else tag_map(db, tid)  # tags are agent-side labels
     out = [{**ticket_row(t), **_process_fields(t), **_ci_link_fields(t, ci_map, bs_map),
             **locations.row_fields(t, locs),
             **origin.get(str(t.id), {}),
             "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED,
-            **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0)})}
+            **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0),
+                                     "tags": tagged.get(t.id, [])})}
            for t in rows]
     if process:
         out = [r for r in out if (r.get("process") or "incident") == process]

@@ -40,6 +40,7 @@ from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
 from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from . import maintenance  # rfp-b: preventive maintenance schedules
 from . import skills, escalation_cluster, releases  # night-e: skills routing, cluster escalation, releases
+from . import kb_draft  # night-a: KB article from a resolved ticket
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -130,8 +131,10 @@ class TicketCreate(BaseModel):
 
 
 class SavedReplyBody(BaseModel):
-    title: str
-    message: str = ""
+    title: str = Field(..., min_length=1, max_length=255)
+    message: str = Field("", max_length=50000)
+    # night-a macros: [{"action_type": "Set Status", "value": "Open"}, ...]; None = leave as is
+    actions: Optional[list[dict]] = Field(None, max_length=20)
 
 
 # ─── dashboard (stubs) ─────────────────────────────────────────────────────
@@ -188,6 +191,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["custom_fields"] = custom_fields.detail_block(db, tid, t)  # wave-e
         detail["cluster_suggestion"] = escalation_cluster.block(db, tid, t)  # night-e: suggested major incident
         detail["release"] = releases.for_change(db, tid, t)  # night-e: the change's release
+        detail["tags"] = tags.serialize_ticket_tags(db, t.id)  # night-a
     return detail
 
 
@@ -314,19 +318,20 @@ def saved_replies(db: Session = Depends(get_db), _: bool = Depends(require_view)
 
 @router.post("/saved-replies")
 def create_saved_reply(body: SavedReplyBody, db: Session = Depends(get_db),
-                       _: bool = Depends(require_kb_author)):
-    return replies.create_saved_reply(db, tenant_id(db), body.model_dump())
+                       user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    return replies.create_saved_reply(db, tenant_id(db), body.model_dump(), actor_email=user.email)
 
 
 @router.put("/saved-replies/{name}")
 def update_saved_reply(name: str, body: SavedReplyBody, db: Session = Depends(get_db),
-                       _: bool = Depends(require_kb_author)):
-    return replies.update_saved_reply(db, tenant_id(db), name, body.model_dump())
+                       user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    return replies.update_saved_reply(db, tenant_id(db), name, body.model_dump(), actor_email=user.email)
 
 
 @router.delete("/saved-replies/{name}")
-def delete_saved_reply(name: str, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return replies.delete_saved_reply(db, tenant_id(db), name)
+def delete_saved_reply(name: str, db: Session = Depends(get_db),
+                       user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    return replies.delete_saved_reply(db, tenant_id(db), name, actor_email=user.email)
 
 
 # /config is now served by settings.router (real HD Settings public subset).
@@ -382,5 +387,6 @@ helpdesk_native_router.include_router(maintenance.router)                    # /
 helpdesk_native_router.include_router(skills.router)                         # /helpdesk/skills + agents/{user}/skills + admin/skill-requirements (night-e)
 helpdesk_native_router.include_router(escalation_cluster.router)             # /helpdesk/tickets/{id}/cluster/accept|dismiss (night-e)
 helpdesk_native_router.include_router(releases.router)                       # /helpdesk/releases + changes (night-e)
+helpdesk_native_router.include_router(kb_draft.router)                       # /helpdesk/tickets/{id}/kb-draft (night-a)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*

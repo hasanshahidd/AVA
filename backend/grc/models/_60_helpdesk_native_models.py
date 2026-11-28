@@ -978,6 +978,7 @@ class HDSettings(Base):
     sla_warn1_pct = Column(Integer, default=75)            # 1st pre-breach warning, % of the SLA window elapsed
     sla_warn2_pct = Column(Integer, default=90)            # 2nd pre-breach warning
     assignment_strategy = Column(String(20), default="round_robin")  # round_robin | load_balanced | skills
+    csat_followup_threshold = Column(Integer, default=2)   # night-a: <= this many stars (of 5) opens a follow-up; 0 = off
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

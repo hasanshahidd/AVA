@@ -808,6 +808,8 @@ def submit_feedback(body: FeedbackBody, db: Session = Depends(get_db)):
         db.rollback()
         logger.info("helpdesk feedback: rating saved, close skipped ticket=%s (%s)",
                     ticket.id, closed.get("error"))
+    from .csat_followup import maybe_open_followup  # night-a: low rating -> follow-up ticket
+    maybe_open_followup(db, tid, ticket)
     return {"ok": True, "name": str(ticket.id), "closed": bool(closed.get("ok"))}
 
 

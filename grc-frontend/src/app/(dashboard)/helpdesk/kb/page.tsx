@@ -217,6 +217,8 @@ export default function KnowledgeBasePage() {
   const catsRes = useHd<any>("/helpdesk/kb/categories");
   const [q, setQ] = useState("");
   const [compose, setCompose] = useState<{ id: string | null } | null>(null);
+  // ?edit=<id> opens that article in the editor (a ticket's "Create KB article" lands here)
+  useEffect(() => { const id = new URLSearchParams(window.location.search).get("edit"); if (id) setCompose({ id }); }, []);
 
   const articles: any[] = Array.isArray(data?.articles) ? data.articles : [];
   const categories: Cat[] = useMemo(

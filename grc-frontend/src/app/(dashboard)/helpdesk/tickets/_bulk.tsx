@@ -5,10 +5,11 @@
  * endpoints the detail page uses (status / update / assign), so RBAC, transition
  * rules, audit, SLA recompute and notifications all apply per ticket. Results are
  * reported per ticket: a refused transition on one never blocks the others.
+ * Reply sends one text reply to every selected ticket (POST /tickets/bulk-reply).
  */
 import { useState } from "react";
-import { X } from "lucide-react";
-import { hdCall } from "../_admin";
+import { MessageSquare, X } from "lucide-react";
+import { Btn, Field, FormError, Modal, Textarea, hdCall } from "../_admin";
 
 type Kind = "status" | "priority" | "team" | "agent";
 
@@ -48,6 +49,7 @@ export function BulkBar({ selected, statuses, priorities, teams, agents, onDone,
   onClear: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [replying, setReplying] = useState(false);
   if (!selected.length) return null;
 
   const run = async (kind: Kind, value: string) => {
@@ -72,7 +74,7 @@ export function BulkBar({ selected, statuses, priorities, teams, agents, onDone,
   );
   const plain = (xs: string[]) => xs.map((x) => ({ v: x, l: x }));
 
-  return (
+  return (<>
     <div role="region" aria-label="Bulk actions"
       className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-xl !bg-[#005B96] px-4 py-2.5 text-white shadow-sm">
       <span className="text-[13px] font-semibold">{selected.length} selected</span>
@@ -80,10 +82,58 @@ export function BulkBar({ selected, statuses, priorities, teams, agents, onDone,
       {pick("priority", "Set priority", plain(priorities))}
       {pick("team", "Assign team", plain(teams))}
       {pick("agent", "Assign agent", agents.map((a) => ({ v: a.email, l: a.label })))}
+      <button onClick={() => setReplying(true)} disabled={busy}
+        className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-white/30 bg-white/10 px-2.5 text-[12.5px] text-white hover:bg-white/20 disabled:opacity-50">
+        <MessageSquare size={14} /> Reply…
+      </button>
       {busy && <span className="text-[12px] opacity-80">Applying…</span>}
       <button onClick={onClear} className="ml-auto inline-flex items-center gap-1 text-[12.5px] opacity-90 hover:opacity-100">
         <X size={14} /> Clear selection
       </button>
     </div>
+    {replying && <BulkReply names={selected} onClose={() => setReplying(false)}
+      onDone={(msg) => { setReplying(false); onDone(msg); }} />}
+  </>);
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** One plain-text reply to every selected ticket; the requester of each gets it like a normal reply. */
+function BulkReply({ names, onClose, onDone }: { names: string[]; onClose: () => void; onDone: (msg: string) => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const send = async () => {
+    if (!text.trim()) return setErr("Write the reply first.");
+    setBusy(true); setErr(null);
+    const r = await hdCall("post", "/helpdesk/tickets/bulk-reply", { ticket_ids: names, message: esc(text.trim()) });
+    setBusy(false);
+    if (!r.ok || r.data?.ok === false) return setErr(r.data?.error || r.error || "The reply couldn't be sent.");
+    const failed: { name: string; error: string }[] = r.data?.failed || [];
+    onDone(failed.length
+      ? `Replied on ${r.data?.replied ?? 0} of ${names.length}. Not sent: ${failed.map((f) => `#${f.name} (${f.error})`).join("; ")}`
+      : `Reply sent on ${r.data?.replied ?? names.length} ticket${names.length === 1 ? "" : "s"}.`);
+  };
+
+  return (
+    <Modal open wide onClose={() => !busy && onClose()} title={`Reply to ${names.length} ticket${names.length === 1 ? "" : "s"}`}
+      subtitle={`#${names.slice(0, 8).join(", #")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}`}
+      footer={<>
+        <Btn onClick={onClose} disabled={busy}>Cancel</Btn>
+        <Btn variant="primary" busy={busy} icon={<MessageSquare size={14} />} onClick={send}>Send to all</Btn>
+      </>}>
+      <FormError msg={err} />
+      <div className="flex flex-col gap-3">
+        <p className="m-0 rounded-lg bg-slate-50 px-3 py-2 text-[12px] text-slate-600">
+          The same reply is posted on every selected ticket and emailed to each requester, exactly like replying on the ticket
+          (first-response SLA and watchers included). Text only: to send files, attach them on each ticket.
+        </p>
+        <Field label="Reply" required>
+          <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} autoFocus maxLength={20000}
+            placeholder="e.g. We've identified the outage and expect service back within the hour." />
+        </Field>
+      </div>
+    </Modal>
   );
 }

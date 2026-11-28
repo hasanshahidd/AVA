@@ -4,7 +4,7 @@
  * Help Desk — the unified ticket list (every process, every department).
  *
  * Reads GET /helpdesk/tickets once and filters client-side. Every filter lives in
- * the URL query (?process=&status=&priority=&team=&agent=&source=&sla=&q=), so a
+ * the URL query (?process=&status=&priority=&team=&agent=&source=&sla=&tag=&q=), so a
  * filtered list survives Back/refresh and can be shared as a link; saved views
  * store the same filter object. Rows can be multi-selected for bulk changes.
  * shortcut: the whole list is loaded and filtered in the browser — fine for a few
@@ -20,6 +20,7 @@ import { downloadCsv, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
+import { TagChip } from "../_tagchip";
 
 const PROCESSES: { v: string; l: string }[] = [
   { v: "incident", l: "Incidents" }, { v: "problem", l: "Problems" }, { v: "change", l: "Changes" },
@@ -33,7 +34,7 @@ const SOURCE_LABEL: Record<string, string> = {
   vulnerability: "Vulnerability finding", linked: "Linked ticket", email: "Email", portal: "Portal",
   agent: "Agent", integration: "Integration", whatsapp: "WhatsApp",
 };
-const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "major", "location", "q"] as const;
+const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "major", "location", "tag", "q"] as const;
 const OPEN = "__open", UNASSIGNED = "__none", ME = "__me";
 const DONE_CATEGORIES = ["resolved", "closed"];
 const PAGE_SIZE = 50;
@@ -80,6 +81,7 @@ function HelpDeskTickets() {
   const { data: teamsData } = useHd<any>("/helpdesk/teams");
   const { data: agentsData } = useHd<any>("/helpdesk/agents");
   const { data: meData } = useHd<any>("/auth/me");
+  const { data: tagsData } = useHd<{ tags: { name: string; color?: string }[] }>("/helpdesk/tags");
   const me: string | null = meData?.user?.email || null;
 
   const [f, setF] = useState<Filters>({});
@@ -127,6 +129,7 @@ function HelpDeskTickets() {
         : f.agent && t.agent !== f.agent) return false;
       if (f.source && t.source_kind !== f.source) return false;
       if (f.location && t.location !== f.location && !(t.location || "").startsWith(`${f.location} › `)) return false; // a site matches its buildings/floors
+      if (f.tag && !(t.tags || []).includes(f.tag)) return false;
       if (f.sla === "breached" && !breached(t)) return false;
       if (f.sla === "at_risk" && (!t.sla_at_risk || breached(t))) return false;
       if (f.major === "major" ? !t.is_major : f.major === "linked" ? !t.is_major && !t.major_parent_id : false) return false;
@@ -153,6 +156,7 @@ function HelpDeskTickets() {
   const locs = useMemo(() => Array.from(new Set(tickets.flatMap((t) => (t.location ? t.location.split(" › ").map((_: string, i: number, a: string[]) => a.slice(0, i + 1).join(" › ")) : []))))
     .sort().map((p) => ({ v: p, l: p })), [tickets]);
   const statuses: string[] = (meta?.statuses || []).map((s: any) => s.name);
+  const tagColor = useMemo(() => new Map((tagsData?.tags || []).map((x) => [x.name, x.color])), [tagsData]);
   const priorities: string[] = meta?.priorities || [];
   const teams: string[] = (teamsData?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name);
   const agents = (agentsData?.agents || []).filter((a: any) => a.is_active)
@@ -220,6 +224,7 @@ function HelpDeskTickets() {
         {pick("agent", "Assignee", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))])}
         {pick("source", "Source", sources)}
         {locs.length > 0 && pick("location", "Location", locs)}
+        {(tagsData?.tags || []).length > 0 && pick("tag", "Tag", plain((tagsData?.tags || []).map((x) => x.name)))}
         {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }, { v: "at_risk", l: "SLA: at risk" }])}
         {pick("major", "Major", [{ v: "major", l: "Major incidents" }, { v: "linked", l: "Major + linked incidents" }])}
         {active && (
@@ -268,6 +273,13 @@ function HelpDeskTickets() {
                     {t.subject || "(no subject)"}
                   </Link>
                   {t.is_major && <span className="ml-2 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">Major</span>}
+                  {(t.tags || []).length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {t.tags.map((g: string) => (
+                        <button key={g} onClick={() => set("tag", g)} title={`Show tickets tagged ${g}`}><TagChip name={g} color={tagColor.get(g)} /></button>
+                      ))}
+                    </div>
+                  )}
                 </td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{PROCESS_LABEL[t.process] || "Incident"}</td>
                 <td className="px-4 py-2.5 text-[12.5px]"><SourceCell t={t} /></td>
