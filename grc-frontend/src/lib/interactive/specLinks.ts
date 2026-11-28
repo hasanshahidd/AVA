@@ -37,7 +37,8 @@ export const advisoriesNamingHref = (name: string) => exploreHref(`type:advisory
  * searched in EVERY module at once (assets, findings, CVEs, advisories, hosts, packages, services, CIS rules…).
  * The event is the kit's GLOBAL_SEARCH_EVENT; components/search/GlobalSearch.tsx listens for it.
  */
-export const searchEverywhere = (text: string) => { window.dispatchEvent(new CustomEvent('idash:global-search', { cancelable: true, detail: { q: text.trim() } })); };
+/** Plain text as the search parser takes it: a value with parentheses or quotes ("Intel(R) Core(TM)") goes as one quoted phrase, or the parser rejects it; a MAC or IP stays bare so it is still recognised as one. */
+const plainText = (text: string) => { const t = text.trim(); return /[()"]/.test(t) ? `"${t.replace(/(["\\])/g, '\\$1')}"` : t; };
+export const searchEverywhere = (text: string) => { window.dispatchEvent(new CustomEvent('idash:global-search', { cancelable: true, detail: { q: plainText(text) } })); };
 /** Plain text in Explore (Explore lists ONE entity: plain text there means assets matching it). */
-// a value with query syntax in it ("Intel(R) Core(TM)", "a:b") goes as one quoted phrase, or the parser rejects it
-export const searchEverywhereHref = (text: string) => { const t = text.trim(); return exploreHref(/[()":<>=]/.test(t) ? `"${t.replace(/(["\\])/g, '\\$1')}"` : t); };
+export const searchEverywhereHref = (text: string) => exploreHref(plainText(text));
