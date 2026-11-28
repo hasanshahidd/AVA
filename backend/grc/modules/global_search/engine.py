@@ -139,7 +139,9 @@ def kit_target(ctx: Ctx, key: str, row: Row, rel: str, ids: Set[Any]) -> Optiona
             filters, kw = {"q": str(row["id"])}, {"search": str(row["id"])}
         else:
             return None
-        same = {v["id"] for v in match_findings(ctx.basis(), ctx.now, RESOLVED_STATUSES, **kw)} == set(ids)
+        # one basis scan per row and store (the palette asks again on every keystroke)
+        kit_ids = ctx.memo(f"kit:{key}:{row['id']}", lambda: {v["id"] for v in match_findings(ctx.basis(), ctx.now, RESOLVED_STATUSES, **kw)})
+        same = kit_ids == set(ids)
         return {"entity": kit, "filters": filters, "title": title} if same else None
     if len(ids) > KIT_ID_LIMIT:
         return None
