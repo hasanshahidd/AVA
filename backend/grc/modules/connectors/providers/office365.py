@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from html import escape
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -86,8 +86,8 @@ class Office365Adapter(CollabAdapter):
             json={
                 "subject": request.subject,
                 "body": {"contentType": "HTML", "content": request.body},
-                "start": {"dateTime": request.start_at.isoformat(), "timeZone": "UTC"},
-                "end":   {"dateTime": end.isoformat(),           "timeZone": "UTC"},
+                "start": {"dateTime": _utc_local(request.start_at), "timeZone": "UTC"},
+                "end":   {"dateTime": _utc_local(end),              "timeZone": "UTC"},
                 "attendees": [
                     {"emailAddress": {"address": e, "name": e}, "type": "required"}
                     for e in (request.attendee_emails or [])
@@ -108,6 +108,13 @@ class Office365Adapter(CollabAdapter):
         # land in Stream / Teams. Use the MS Teams adapter for recording
         # pickup instead.
         return []
+
+
+def _utc_local(dt: datetime) -> str:
+    """Graph dateTimeTimeZone wants a wall-clock time (no offset) read in `timeZone`."""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _format_email_body(message: CollabMessage) -> str:
