@@ -3,10 +3,13 @@
 import { useMemo, useState } from "react";
 import { Headset, Search } from "lucide-react";
 import { Avatar, Chip, AVAIL_CHIP, PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
+import { usePermissions } from "@/hooks/usePermissions";
+import { HelpDeskAccess } from "./_access";
 
 export default function AgentsPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/agents");
   const [q, setQ] = useState("");
+  const canManage = usePermissions().hasPermission("helpdesk:settings:manage");
   const agents: any[] = Array.isArray(data?.agents) ? data.agents : [];
   const rows = useMemo(() => {
     const s = q.toLowerCase();
@@ -25,7 +28,7 @@ export default function AgentsPage() {
           <RefreshBtn onClick={reload} loading={loading} />
         </>} />
       {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="agents" /> : rows.length === 0 ? <Empty icon={Headset} title="No agents found" hint={q ? "Try a different search." : undefined} /> : (
+      {loading ? <Loading what="agents" /> : rows.length === 0 ? <Empty icon={Headset} title="No agents found" hint={q ? "Try a different search." : canManage ? "Switch on Agent for a user under Help Desk access below." : undefined} /> : (
         <Table head={["Agent", "Email", "Team", "Availability", "Status"]}>
           {rows.map((a) => {
             const active = a.is_active !== false && a.is_active !== 0;
@@ -41,6 +44,7 @@ export default function AgentsPage() {
           })}
         </Table>
       )}
+      {canManage && <HelpDeskAccess onAgentsChanged={reload} />}
     </div>
   );
 }
