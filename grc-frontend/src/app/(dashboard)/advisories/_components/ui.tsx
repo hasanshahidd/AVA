@@ -3,6 +3,7 @@
 // Shared types + small badge components for the Advisory pages. Kept inside the
 // feature folder so the whole module stays self-contained.
 import { useState } from 'react';
+import { Drill } from '@/components/interactive';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, RefreshCw, Download, ArrowLeft, Play, History } from 'lucide-react';
 import Link from 'next/link';
@@ -212,13 +213,22 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
         <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed cw-text-muted">{cve.description}</p>
       )}
       <div className="mt-2.5 border-t border-[var(--color-border)] pt-2">
-        <p className="mb-1 text-[11px] font-semibold cw-text-muted">Affected assets ({ap?.affected_count ?? 0})</p>
+        <p className="mb-1 flex flex-wrap items-center gap-x-3 text-[11px] font-semibold cw-text-muted">
+          {/* one chain: CVE -> the assets it lands on -> each asset's open findings */}
+          {affected.length > 0 && affected.length === (ap?.affected_count ?? 0) ? (
+            <Drill as="span" entity="assets" scope="none" filters={{ id: affected.map((a) => a.id).join(',') }} count={affected.length}
+              label={`Assets affected by ${cve.cve_id}`} title={`Assets affected by ${cve.cve_id}`} variant="text" className="cursor-pointer underline decoration-dotted">Affected assets ({ap?.affected_count ?? 0})</Drill>
+          ) : <span>Affected assets ({ap?.affected_count ?? 0})</span>}
+          <a href={`/vulnerabilities?pane=reg&f.q=${encodeURIComponent(cve.cve_id)}&f.match=cve_id`} onClick={(e) => e.stopPropagation()}
+            className="font-medium text-[var(--color-primary)] hover:underline" title={`Findings that carry ${cve.cve_id} in the Vulnerability Register`}>Findings for this CVE →</a>
+        </p>
         {affected.length === 0 ? (
           <span className="text-[11px] cw-text-muted">No asset in the checked scope has a finding for this CVE.</span>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {affected.map((a) => (
-              <span key={a.id} className="inline-flex rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600">{a.name}</span>
+              <Drill as="span" key={a.id} entity="findings" scope="none" filters={{ asset: String(a.id) }} label={`Open findings on ${a.name}`} title={`Open findings on ${a.name}`} variant="none"
+                className="inline-flex cursor-pointer rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600 hover:underline">{a.name}</Drill>
             ))}
           </div>
         )}
