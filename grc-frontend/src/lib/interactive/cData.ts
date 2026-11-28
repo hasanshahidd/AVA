@@ -160,31 +160,39 @@ export type ConnectorEntRow = {
   key: string; kind: 'connector' | 'scanner' | 'cloud'; id: number; provider: string; provider_label: string; category: string;
   name: string; status: string; health: 'healthy' | 'failing' | 'never_synced' | 'inactive'; is_active: boolean;
   last_sync_at: string | null; last_sync_status: string | null; failures: number; sync_days: number | null; console_url: string | null;
+  /** what the last sync imported, in words (from last_sync_stats); empty when nothing is recorded */
+  imported: string;
 };
 const health = (active: boolean, status: string, lastAt: string | null, lastStatus: string | null, failures: number): ConnectorEntRow['health'] => {
   if (!active) return 'inactive';
   if (failures > 0 || /fail|error/i.test(lastStatus || '') || /error|fail|disconnect/i.test(status || '')) return 'failing';
   return lastAt ? 'healthy' : 'never_synced';
 };
+/** "1 new finding · 12 updated findings · 1 updated asset" from a last_sync_stats object (scalar counters only, zeros skipped). */
+export function syncStatsText(stats: unknown): string {
+  if (!stats || typeof stats !== 'object') return '';
+  return Object.entries(stats as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && v > 0)
+    .map(([k, v]) => { const [what, how] = k.split('_'); return `${v} ${how ?? ''} ${what.replace(/s$/, '').replace('vuln', 'finding')}${v === 1 ? '' : 's'}`.replace(/\s+/g, ' ').trim(); }).join(' · ');
+}
 export function toConnectorRows(conn: any[], scanners: any[], cloud: any[], providers: any[] = []): ConnectorEntRow[] {
   const label = (p: string) => providers.find((x) => x.provider === p)?.label ?? p.replace(/_/g, ' ');
   return [
     ...(conn ?? []).map((c): ConnectorEntRow => ({
       key: `connector:${c.id}`, kind: 'connector', id: c.id, provider: c.provider, provider_label: label(c.provider), category: c.category || 'other',
       name: c.connection_name, status: c.status || 'unknown', is_active: c.is_active !== false, last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null,
-      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null,
+      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null, imported: syncStatsText(c.last_sync_stats),
       health: health(c.is_active !== false, c.status, c.last_sync_at, c.last_sync_status, c.consecutive_failures ?? 0),
     })),
     ...(scanners ?? []).map((c): ConnectorEntRow => ({
       key: `scanner:${c.id}`, kind: 'scanner', id: c.id, provider: c.integration_type, provider_label: label(c.integration_type), category: 'scanner',
       name: c.connection_name, status: c.status || 'unknown', is_active: c.is_active !== false, last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null,
-      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null,
+      failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: c.console_url ?? null, imported: syncStatsText(c.last_sync_stats),
       health: health(c.is_active !== false, c.status, c.last_sync_at, c.last_sync_status, c.consecutive_failures ?? 0),
     })),
     ...(cloud ?? []).map((c): ConnectorEntRow => ({
       key: `cloud:${c.id}`, kind: 'cloud', id: c.id, provider: c.provider, provider_label: label(c.provider), category: 'cloud',
       name: c.display_name || c.name || `${c.provider} connector`, status: c.status || c.health_status || 'unknown', is_active: c.is_active !== false && c.enabled !== false,
-      last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null, failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: null,
+      last_sync_at: c.last_sync_at ?? null, last_sync_status: c.last_sync_status ?? null, failures: c.consecutive_failures ?? 0, sync_days: days(c.last_sync_at), console_url: null, imported: syncStatsText(c.last_sync_stats),
       health: health(c.is_active !== false && c.enabled !== false, c.status || c.health_status, c.last_sync_at, c.last_sync_status, c.consecutive_failures ?? 0),
     })),
   ];

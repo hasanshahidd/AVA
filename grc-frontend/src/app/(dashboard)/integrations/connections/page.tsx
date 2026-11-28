@@ -1,6 +1,7 @@
 ﻿'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { integrationsApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -129,6 +130,14 @@ export default function ConnectionsPage() {
     refetchInterval: syncingId != null ? 2500 : false,
   });
   const connections: Connection[] = connectionsData?.data?.connections || [];
+  // Deep link from a connector drill: ?r.conn=<id> opens that connection's panel (its sync runs and what they imported).
+  const urlR = useUrlFilters('r');
+  const wantConn = Number(urlR.text('conn')) || null;
+  useEffect(() => {
+    if (!wantConn || !connections.length) return;
+    const c = connections.find((x) => x.id === wantConn);
+    if (c) { setDetailConn(c); urlR.set('conn', null, 'replace'); }
+  }, [wantConn, connections.length]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const { data: historyData, isLoading: historyLoading } = useQuery({
     queryKey: ['sync-history', detailConn?.id],

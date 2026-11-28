@@ -5,6 +5,8 @@
  *
  * Filter keys: category · provider · kind (connector | scanner | cloud) · status (as stored) ·
  * health (healthy | failing | never_synced | inactive) · sync (days since the last sync).
+ * A scanner row opens that connection's sync runs (Scanner Connections, ?r.conn=<id>); the row's second line
+ * says what the last sync imported, where the connection records it.
  * health: inactive when switched off; failing on any consecutive failure or a failed / errored last sync or
  * status; never_synced when active with no sync yet; otherwise healthy.
  */
@@ -37,7 +39,7 @@ export default localEntity<ConnectorEntRow>({
   load: loadConnectors,
   facets: CONN_FACETS, get: CONN_GET,
   rowKey: (r) => r.key,
-  rowHref: (r) => (r.kind === 'scanner' ? '/integrations/connections' : `/admin/connectors?f.provider=${encodeURIComponent(r.provider)}`),
+  rowHref: (r) => (r.kind === 'scanner' ? `/integrations/connections?r.conn=${r.id}` : `/admin/connectors?f.provider=${encodeURIComponent(r.provider)}`),
   defaultSort: 'name',
   sorts: {
     name: (a, b) => a.name.localeCompare(b.name), provider: (a, b) => a.provider_label.localeCompare(b.provider_label),
@@ -49,7 +51,7 @@ export default localEntity<ConnectorEntRow>({
   title: (f) => ['Connections', f.health && `Health: ${words(f.health, healthLabel)}`, f.category && `Category: ${words(f.category)}`, f.provider && `Provider: ${words(f.provider)}`,
     f.kind && `Kind: ${words(f.kind)}`, f.status && `Status: ${words(f.status)}`, f.sync && (CONN_FACETS[5].options?.find((o) => o.value === f.sync)?.label ?? `Last sync: ${f.sync} days ago`)].filter(Boolean).join(' · '),
   columns: [
-    { key: 'name', label: 'Connection', sort: 'name', text: (r) => r.name, render: (r, { q }) => <Two a={r.name} b={`${cap(r.provider_label)} · ${cap(r.category)}`} q={q} /> },
+    { key: 'name', label: 'Connection', sort: 'name', text: (r) => r.name, render: (r, { q }) => <Two a={r.name} b={`${cap(r.provider_label)} · ${cap(r.category)}${r.imported ? ` · last sync: ${r.imported}` : ''}`} q={q} /> },
     { key: 'health', label: 'Health', width: 96, sort: 'health', text: (r) => healthLabel(r.health), render: (r) => <span className="font-semibold" style={{ color: CONN_HEALTH.find((x) => x.value === r.health)?.color }}>{healthLabel(r.health)}</span> },
     { key: 'status', label: 'Status', width: 90, text: (r) => r.status, render: (r) => <Muted>{cap(r.status)}</Muted> },
     { key: 'last', label: 'Last sync result', width: 104, text: (r) => r.last_sync_status ?? '', render: (r) => <Muted>{r.last_sync_status ? cap(r.last_sync_status) : '—'}</Muted> },
