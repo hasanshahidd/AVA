@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, EasmSourceAdapter
 from ..registry import ProviderField, ProviderMeta

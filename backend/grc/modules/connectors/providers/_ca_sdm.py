@@ -23,7 +23,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-import requests
+from .. import guarded_http as requests
 
 logger = logging.getLogger(__name__)
 

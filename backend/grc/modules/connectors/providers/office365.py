@@ -17,7 +17,7 @@ from html import escape
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import (
     CollabAdapter,

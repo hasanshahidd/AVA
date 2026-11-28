@@ -520,7 +520,7 @@ def _base_url(provider: str) -> str:
 
 def _exchange_oauth_code(provider: str, code: str, creds: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
     import os
-    import requests as _requests
+    from . import guarded_http as _requests
     redirect_uri = f"{_base_url(provider)}/connectors/oauth/callback"
     client_id = creds.get("client_id")
     client_secret = creds.get("client_secret")
