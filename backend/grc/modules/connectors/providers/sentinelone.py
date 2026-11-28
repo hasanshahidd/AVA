@@ -13,8 +13,9 @@ console_url is the tenant management console, e.g.
 It is a config field, not a credential.
 
 Threats: GET {console_url}/web/api/v2.1/threats returns a page of threat
-objects. We pull one page (sorted newest-first) up to `limit`, filtering
-by createdAt when `since` is given, and map each threat → SecurityEvent.
+objects (newest-first, filtered by createdAt__gte when `since` is given);
+pages follow pagination.nextCursor. Devices: GET /web/api/v2.1/agents (same
+cursor paging): networkStatus "disconnected" = the agent is network-quarantined.
 """
 from __future__ import annotations
 
@@ -24,12 +25,14 @@ from typing import Any, Dict, List, Optional
 
 from .. import guarded_http as requests
 
-from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
+from ..base import ConnectionTestResult, EndpointDevice, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._common import first
 
 logger = logging.getLogger(__name__)
 
 _API_PREFIX = "/web/api/v2.1"
+_PAGE = 1000  # API maximum page size
 
 # SentinelOne grades a threat on two axes:
 #   threatInfo.confidenceLevel : suspicious | malicious
@@ -39,8 +42,7 @@ _VERDICT_SEV = {
     "true_positive": "critical",
     "suspicious": "medium",
     "false_positive": "info",
-    "undefined": "low",
-}
+}  # "undefined" = not triaged yet: fall through to the engine's confidence level
 _CONFIDENCE_SEV = {
     "malicious": "high",
     "suspicious": "medium",
@@ -108,31 +110,64 @@ class SentinelOneAdapter(SiemAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
-        # SentinelOne caps threats page size at 1000; keep one page.
         params: Dict[str, Any] = {
-            "limit": max(1, min(limit, 1000)),
+            "limit": max(1, min(limit, _PAGE)),
             "sortBy": "createdAt",
             "sortOrder": "desc",
         }
         if since:
-            params["createdAt__gte"] = (
-                since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            )
-
-        resp = self._get("/threats", params=params)
-        if resp.status_code != 200:
-            # Never echo headers — the API token lives there, not in the body.
-            raise RuntimeError(
-                f"SentinelOne threats query failed "
-                f"({resp.status_code}): {resp.text[:300]}"
-            )
-
+            aware = since if since.tzinfo else since.replace(tzinfo=timezone.utc)  # last_sync_at is naive UTC
+            params["createdAt__gte"] = aware.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         events: List[SecurityEvent] = []
-        for threat in (resp.json() or {}).get("data") or []:
+        for threat in self._paged("/threats", params, limit, "threats query"):
             event = _threat_to_event(threat)
             if event:
                 events.append(event)
         return events
+
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        rows = self._paged("/agents", {"limit": min(limit, _PAGE)}, limit, "agents query")
+        return [_agent_to_device(a) for a in rows]
+
+    def _paged(self, path: str, params: Dict[str, Any], limit: int, action: str) -> List[Dict[str, Any]]:
+        """Follow pagination.nextCursor (max 1000 rows per page) up to `limit` rows."""
+        rows: List[Dict[str, Any]] = []
+        while len(rows) < limit:
+            resp = self._get(path, params=params)
+            if resp.status_code != 200:
+                # Never echo headers — the API token lives there, not in the body.
+                raise RuntimeError(f"SentinelOne {action} failed ({resp.status_code}): {resp.text[:300]}")
+            body = resp.json() or {}
+            rows.extend(body.get("data") or [])
+            cursor = (body.get("pagination") or {}).get("nextCursor")
+            if not cursor:
+                break
+            params = {**params, "cursor": cursor}
+        return rows[:limit]
+
+
+def _agent_to_device(a: Dict[str, Any]) -> EndpointDevice:
+    if a.get("isUninstalled") or a.get("isPendingUninstall"):
+        status = "uninstalled"
+    elif a.get("isDecommissioned"):
+        status = "inactive"
+    elif a.get("isActive") is not None:
+        status = "online" if a["isActive"] else "offline"
+    else:
+        status = None
+    nics = [n for n in a.get("networkInterfaces") or [] if isinstance(n, dict)]
+    net = str(a.get("networkStatus") or "").lower()
+    return EndpointDevice(
+        device_id=str(a.get("id")),
+        host_name=a.get("computerName"),
+        ip_address=a.get("lastIpToMgmt") or (first(nics[0].get("inet")) if nics else None),
+        mac_address=nics[0].get("physical") if nics else None,
+        serial_number=a.get("serialNumber"),
+        os_name=a.get("osName"),
+        agent_status=status,
+        isolated=net in ("disconnected", "disconnecting") if net else None,
+        last_seen=_parse_ts(a["lastActiveDate"]) if a.get("lastActiveDate") else None,
+    )
 
 
 def _parse_ts(value: Any) -> datetime:
@@ -149,7 +184,7 @@ def _severity(info: Dict[str, Any]) -> str:
     if verdict in _VERDICT_SEV:
         return _VERDICT_SEV[verdict]
     confidence = str(info.get("confidenceLevel") or "").lower()
-    return _CONFIDENCE_SEV.get(confidence, "info")
+    return _CONFIDENCE_SEV.get(confidence, "low" if verdict == "undefined" else "info")
 
 
 def _threat_to_event(threat: Dict[str, Any]) -> Optional[SecurityEvent]:
@@ -182,7 +217,7 @@ META = ProviderMeta(
     provider="sentinelone",
     label="SentinelOne",
     category="edr",
-    description="Pull recent endpoint threats from the SentinelOne Singularity console. Malicious detections on hosts in the asset register surface as active-threat signals.",
+    description="Pull recent endpoint threats and the agent inventory (active state, network quarantine) from the SentinelOne Singularity console. Malicious detections on hosts in the asset register surface as active-threat signals.",
     auth_method="api_key",
     fields=[
         ProviderField(key="console_url", label="Management Console URL", kind="url",
@@ -194,7 +229,7 @@ META = ProviderMeta(
                       kind="password", required=True,
                       help_text="Service-user or console API token. Sent as "
                                 "'Authorization: ApiToken <token>'. Needs threats "
-                                "read access."),
+                                "and endpoints (agents) view access."),
     ],
     adapter_cls=SentinelOneAdapter,
     docs_url="https://<your-tenant>.sentinelone.net/api-doc/overview",
