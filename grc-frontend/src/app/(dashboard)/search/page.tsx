@@ -10,7 +10,7 @@
  * module (turn the search around), what the matched records have in common (facets — click to narrow),
  * a group-by, a relation lens on the selected row, CSV export and saved views.
  */
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -129,7 +129,7 @@ function Explore() {
             {data && data.total === 0 && (
               <div className="grid h-full place-items-center p-6 text-center text-[#64748B]" data-explore-empty>
                 <div><p className="m-0 text-[13px] font-semibold text-[#334155]">No {ent?.plural ?? 'records'} match this query</p>
-                  <button type="button" className={`${btn} mt-2`} onClick={() => run(`type:${data.text.split(' ')[0].replace('type:', '')}`)}>Clear conditions</button></div>
+                  <button type="button" className={`${btn} mt-2`} onClick={() => run(data.text.split(' ')[0])}>Clear conditions</button></div>
               </div>
             )}
             {data && data.total > 0 && ent && <ResultTable data={data} columns={ent.columns} lens={lens} onLens={(id) => setParams({ lens: id === lens ? null : id }, 'replace')} onRelation={openRelation} />}
@@ -220,13 +220,12 @@ function ResultTable({ data, columns, lens, onLens, onRelation }: {
   data: ExploreResult; columns: { key: string; label: string }[]; lens: string; onLens: (id: string) => void; onRelation: (r: Hit['relations'][number]) => void;
 }) {
   const th = 'sticky top-0 z-[1] border-b border-[#E2E5EC] bg-[#F6F7FB] px-2 !py-[7px] text-left !text-[10.5px] !font-semibold uppercase tracking-[.04em] text-[#64748B] first:pl-3';
-  const rows = useMemo(() => data.rows, [data.rows]);
   return (
     <table className="w-full table-fixed border-collapse text-[12px]">
       <colgroup><col style={{ width: '23%' }} />{columns.map((c) => <col key={c.key} style={WIDE.includes(c.key) ? { width: '15%' } : undefined} />)}<col style={{ width: '33%' }} /></colgroup>
       <thead><tr><th className={th}>Name</th>{columns.map((c) => <th key={c.key} className={th}>{c.label}</th>)}<th className={th} title="Click a count to open those records">Related</th></tr></thead>
       <tbody>
-        {rows.map((r) => {
+        {data.rows.map((r) => {
           const on = String(r.id) === lens;
           return (
             <tr key={r.id} data-explore-row={r.id} aria-selected={on} onClick={() => onLens(String(r.id))} title="Click the row for its relation lens"
