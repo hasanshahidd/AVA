@@ -772,6 +772,14 @@ export default function CompliancePluginsPage() {
 
       {tab === 'library' && (
         <>
+          {/* Module search: the table below holds at most 500 rules, so text search runs over the whole
+              rule library on the server (rule library page) instead of over the loaded rows. */}
+          <form role="search" aria-label="Search all CIS rules" data-list="cis-module" data-list-scope="all CIS rules (opens the rule library search)" className="mb-3 flex items-center gap-2"
+            onSubmit={(e) => { e.preventDefault(); const q = String(new FormData(e.currentTarget).get('q') ?? '').trim(); if (q) window.location.assign(`/compliance-plugins/library?f.q=${encodeURIComponent(q)}`); }}>
+            <input name="q" type="search" aria-label="Search all CIS rules" placeholder="Search all CIS rules: rule id, title, section, benchmark…"
+              className="h-[34px] flex-1 rounded-lg border border-gray-300 bg-white px-3 text-sm outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[rgba(0,91,150,.18)]" />
+            <button type="submit" className="h-[34px] rounded-lg border border-[#005B96] bg-[#005B96] px-3 text-sm font-semibold text-white hover:bg-[#014A81]">Search rules</button>
+          </form>
           <div className="bg-white border border-gray-200 rounded-lg p-3 mb-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-4">
               {/* Severity filter chips */}

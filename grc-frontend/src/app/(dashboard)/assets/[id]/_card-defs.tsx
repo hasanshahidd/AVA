@@ -245,7 +245,7 @@ export function Spec({ spec, children, className = '' }: { spec: SpecRef; childr
     overlays.showMenu(x ?? r.left, y ?? r.bottom + 4, [
       { label: `Assets with this ${what}`, hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value, spec.version)) },
       ...(spec.version ? [{ label: 'Assets with any version of it', hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value)) }] : []),
-      { label: 'Open findings on assets that have it', hint: 'Explore', onSelect: () => router.push(findingsOnAssetsWithHref(spec.kind, value, spec.version)) },
+      { label: 'Open findings where it is installed', hint: 'Explore', onSelect: () => router.push(findingsOnAssetsWithHref(spec.kind, value, spec.version)) },
       ...(['pkg', 'os', 'vendor', 'model', 'service', 'cpu', 'gpu'].includes(spec.kind) ? [{ label: 'Advisories that name it', hint: 'Explore', onSelect: () => router.push(advisoriesNamingHref(value)) }] : []),
       { separator: true },
       { label: 'Findings on this asset that mention it', hint: 'here', onSelect: () => jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: value }) },

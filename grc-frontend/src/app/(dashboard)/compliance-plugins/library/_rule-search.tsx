@@ -40,14 +40,14 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
     enabled: active, placeholderData: keepPreviousData,
   });
   const sev = useQuery({
-    queryKey: ['cis-rule-search', 'severity', JSON.stringify({ ...s, filters: without(s.filters, 'severity') })],
-    queryFn: () => searchRules(without(s.filters, 'severity'), { ...opts, limit: 1 }, 'severity'),
+    queryKey: ['cis-rule-search', 'severity', JSON.stringify({ ...s, filters: without(s.filters, ['severity']) })],
+    queryFn: () => searchRules(without(s.filters, ['severity']), { ...opts, limit: 1 }, 'severity'),
     placeholderData: keepPreviousData, staleTime: 30_000,
   });
   const sevCount = (k: string) => sev.data?.groups?.find((g) => g.key === k)?.count ?? 0;
   const total = res.data?.total ?? 0;
   const rows: CisRuleRow[] = res.data?.rows ?? [];
-  const toggleSev = (k: string) => setS({ ...s, filters: s.filters.severity === k ? without(s.filters, 'severity') : { ...s.filters, severity: k } });
+  const toggleSev = (k: string) => setS({ ...s, filters: s.filters.severity === k ? without(s.filters, ['severity']) : { ...s.filters, severity: k } });
   const exportCsv = async () => {
     const all = await searchRules(s.filters, { ...opts, sort, skip: 0, limit: 200 });
     downloadText(`cis_rules_${new Date().toISOString().slice(0, 10)}.csv`, toCsv(COLS.map((c) => c.label), all.rows.map((r) => COLS.map((c) => String((r as Record<string, unknown>)[c.key] ?? '')))));
