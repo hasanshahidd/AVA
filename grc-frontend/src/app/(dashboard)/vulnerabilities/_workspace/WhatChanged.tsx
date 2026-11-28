@@ -44,10 +44,10 @@ export default function WhatChanged({ pageFilters, onClose }: { pageFilters: Fil
   if (typeof document === 'undefined') return null;
 
   const column = (title: string, sub: string, tone: string, n: number | undefined, f: Filters, q: typeof inQ, dateOf: (r: FindingRow) => string, kind: string) => (
-    <section data-what-changed={kind} style={{ flex: '1 1 320px', minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+    <section data-what-changed={kind} style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '0 2px 8px' }}>
         <b style={{ fontSize: 22, fontWeight: 700, color: tone, fontVariantNumeric: 'tabular-nums' }}>
-          {n == null ? '…' : <Drill as="span" variant="text" scope="none" entity="findings" filters={f} count={n} label={title} title={title}>{n.toLocaleString()}</Drill>}
+          {n == null ? '…' : <Drill as="span" variant="text" scope="none" entity="findings" filters={f} count={n} label={`${title}: ${sub}`}>{n.toLocaleString()}</Drill>}
         </b>
         <span style={{ fontSize: 13, fontWeight: 600, color: '#0F172A' }}>{title}</span>
         <span style={{ fontSize: 11, color: '#64748B' }}>{sub}</span>
@@ -86,7 +86,7 @@ export default function WhatChanged({ pageFilters, onClose }: { pageFilters: Fil
           {flow.data && <span style={{ fontSize: 11.5, color: '#64748B' }}>{day(flow.data.start_at)} – {day(flow.data.end_at)}{flow.data.mttr_days != null ? ` · mean time to fix ${Math.round(flow.data.mttr_days)}d` : ''}</span>}
           <button type="button" onClick={onClose} aria-label="Close" style={{ all: 'unset', cursor: 'pointer', marginLeft: 'auto', display: 'grid', placeItems: 'center', width: 28, height: 28, borderRadius: 8, border: '1px solid #E2E5EC', color: '#334155' }}><X size={15} /></button>
         </div>
-        <div style={{ display: 'flex', gap: 16, flex: 1, minHeight: 0, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 16, flex: 1, minHeight: 0, overflow: 'hidden' }}>
           {column('Entered', 'first detected in the window', '#C0682F', flow.data?.added, entered, inQ, (r) => day(r.discovered_at), 'entered')}
           {column('Left', 'resolved in the window', '#1F7A54', flow.data?.resolved, left, outQ, (r) => day((r as FindingRow & { resolved_at?: string | null }).resolved_at), 'left')}
         </div>
