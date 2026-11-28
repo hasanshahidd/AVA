@@ -239,8 +239,11 @@ def test_run_sync_feeds_event_details(http):
     """The base-class run_sync is the shared exploitation-signal output."""
     http.route("get", "/api/system", 200, {"version": "6"})
     http.route("post", "/api/events/search", 200, {"events": [{"event": {
-        "id": "e1", "priority": 4, "message": "CVE-2021-44228", "source": "h1"}}]})
+        "id": "e1", "priority": 4, "message": "CVE-2021-44228", "source": "h1",
+        "timestamp": "2026-11-27T08:15:00.000Z"}}]})
     res = _graylog().run_sync(since=SINCE)
     assert res.success and res.items_pulled == 1
     assert res.details["events"][0] == {"id": "e1", "severity": "critical", "cves": ["CVE-2021-44228"],
-                                        "host": "h1", "rule": "CVE-2021-44228"}
+                                        "host": "h1", "ip": None, "rule": "CVE-2021-44228",
+                                        "timestamp": "2026-11-27T08:15:00+00:00",  # the event's time, not the sync's
+                                        "user": None, "mfa": None, "privileged": None}

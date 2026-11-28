@@ -590,7 +590,8 @@ def _apply_ci(asset, ci, integration_type: str, source: str) -> None:
     if hasattr(asset, "platform_properties"):
         props = dict(getattr(asset, "platform_properties", None) or {})
         cmdb = dict(props.get("cmdb") or {})
-        cmdb[integration_type] = {"ci_id": ci.source_id, "ci_type": ci.ci_type}
+        cmdb[integration_type] = {"ci_id": ci.source_id, "ci_type": ci.ci_type, "status": ci.status,
+                                  "owner": ci.owner, "criticality": ci.criticality, "environment": ci.environment}
         props["cmdb"] = cmdb
         asset.platform_properties = props
 
