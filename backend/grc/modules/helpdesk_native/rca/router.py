@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from ....models import HDCommunication, HDTicket, HDTicketComment, HDTicketWorklog, get_db
 from .. import tickets
 from ..audit import hd_audit
+from ..html_sanitize import RICH_MAX, clean_rich  # rte
 from ..common import (
     current_user_email,
     require_edit,
@@ -180,7 +181,7 @@ def start_rca(name: str, db: Session = Depends(get_db), _: bool = Depends(requir
 
 class ApproveRcaIn(BaseModel):
     # the root cause as the analyst accepts it (edited or as the AI wrote it); written to a Problem's Root cause
-    root_cause: str = Field(min_length=1, max_length=10000)
+    root_cause: str = Field(min_length=1, max_length=RICH_MAX)  # rte: editor HTML
 
 
 @router.post("/tickets/{name}/rca/{analysis_id}/approve",
@@ -198,7 +199,7 @@ def approve_rca(name: str, analysis_id: UUID, body: ApproveRcaIn, db: Session = 
         if run.approved_at:
             raise HTTPException(status_code=409, detail=f"This RCA was approved by {run.approved_by}.")
         run.approved_by, run.approved_at = actor, datetime.datetime.utcnow()
-        run.approved_root_cause = body.root_cause.strip()
+        run.approved_root_cause = clean_rich(body.root_cause.strip())  # rte
         session.commit()
         session.refresh(run)
         out = IncidentAnalysisOut.model_validate(run)

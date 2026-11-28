@@ -24,6 +24,7 @@ from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
 from . import change_calendar  # wave-e freeze periods
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX  # rte
 from .common import require_processes_manage, require_processes_view, tenant_id
 
 router = APIRouter(prefix="/helpdesk/changes", tags=["Help Desk (native)"])
@@ -252,8 +253,8 @@ TERMINAL_STATES = {"closed", "cancelled", "rejected"}
 
 class PlanBody(BaseModel):
     """Editable implementation details of a change (shown on the change detail)."""
-    implementation_plan: Optional[str] = Field(None, max_length=20000)
-    backout_plan: Optional[str] = Field(None, max_length=20000)
+    implementation_plan: Optional[str] = Field(None, max_length=RICH_MAX)  # rte: editor HTML
+    backout_plan: Optional[str] = Field(None, max_length=RICH_MAX)
     planned_start: Optional[datetime] = None
     planned_end: Optional[datetime] = None
 

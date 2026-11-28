@@ -48,6 +48,7 @@ from .common import (
     require_tickets_delete,
 )
 from .audit import hd_audit
+from .html_sanitize import clean_rich, is_html, rich_payload  # rte
 
 logger = logging.getLogger(__name__)
 
@@ -775,6 +776,7 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
     taken from payload or derived from the impact/urgency matrix. `process`
     defaults to 'incident' and is set once. Auto-assign is delegated to the
     assignment engine."""
+    payload = rich_payload(payload)  # rte: editor HTML is sanitized before it is stored
     process = (payload.get("process") or "").strip().lower() or "incident"
     if process not in PROCESSES:
         raise HTTPException(status_code=400, detail=f"unknown process '{process}'")
@@ -928,7 +930,7 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
     the notes go to the requester as a public reply (email via reply-via-agent)."""
     if code not in RESOLUTION_CODES:
         return {"ok": False, "error": "pick a resolution code"}
-    notes = (notes or "").strip()
+    notes = clean_rich((notes or "").strip())  # rte
     if not notes:
         return {"ok": False, "error": "resolution notes are required"}
     ticket = _get_ticket(db, tid, name)
@@ -948,7 +950,8 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
     if notify_requester:
         # the resolve is already committed: a failed reply must not turn it into an error
         try:
-            reply(db, tid, name, {"content": f"<p><strong>Resolved — {code}</strong></p><p>{_html_escape(notes)}</p>"},
+            reply(db, tid, name, {"content": f"<p><strong>Resolved — {code}</strong></p>"
+                                 + (notes if is_html(notes) else f"<p>{_html_escape(notes)}</p>")},
                   sender=actor_email)
             notified = True
         except Exception:  # noqa: BLE001
@@ -969,7 +972,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
-    content = body.get("content") or body.get("body") or ""
+    content = clean_rich(body.get("content") or body.get("body") or "")  # rte
     is_public = not body.get("internal")
     if body.get("internal"):
         db.add(HDTicketComment(
@@ -1149,6 +1152,7 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
     approval_state/approved_by/approved_at). `process` is set-once at create and
     is never changed here. Label-based priority/type/status edits go through
     `update()`."""
+    payload = rich_payload(payload)  # rte
     ticket = _get_ticket(db, tid, str(id))
     if not ticket:
         return {"ok": False, "error": "not found"}
@@ -1316,6 +1320,7 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
 
     # dedupe but keep the order the agent picked (api/ticket.py:16)
     ticket_ids = list(dict.fromkeys(ticket_ids))
+    message = clean_rich(message)  # rte
 
     # check every ticket before writing anything (api/ticket.py:20-23): a ticket
     # not in this tenant aborts the whole batch, nothing is written
@@ -1427,6 +1432,7 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
     Running the status change through `_apply_status_change` recomputes the SLA
     (set_resolution_date etc. flow from it), matching the save Frappe triggers.
     Not-found → 200-safe error dict (contract §E)."""
+    content = clean_rich(content)  # rte: rich portal replies / HTML email bodies
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}

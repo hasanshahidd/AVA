@@ -23,6 +23,8 @@ import { ManageCategoriesModal } from "./_categories";
 import { HowThisWorks } from "../_how";
 import { AiSuggest } from "../_ai_assist";
 import { KbTabs } from "./_tabs";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -169,7 +171,7 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
             <Btn variant="ghost" onClick={addCategory} disabled={busy || !newCat.trim()}>Add</Btn>
           </div>
           <AiSuggest form="kb_article" text={{ title, content }} fields={{ title: [title, setTitle], category: [categoryId, setCategoryId] }} />
-          <Field label="Content" hint="Markdown supported — headings (##), **bold**, lists, links.">
+          <Field label="Content" hint="Format with the ribbon: styles, lists, tables, pictures, links. Older Markdown articles open already formatted.">
             <div className="mb-1 flex justify-end">
               <button type="button" onClick={() => setPreview((p) => !p)} className="text-xs font-medium text-[var(--color-base)] hover:underline">
                 {preview ? "Edit" : "Preview"}
@@ -177,11 +179,11 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
             </div>
             {preview ? (
               <div className="prose prose-sm max-w-none min-h-[220px] rounded-lg border border-slate-200 bg-white p-4">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Nothing to preview yet._"}</ReactMarkdown>
+                <RichView value={content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Nothing to preview yet._"}</ReactMarkdown></RichView>
               </div>
             ) : (
-              <Textarea value={content} onChange={(e) => setContent(e.target.value)} rows={12}
-                placeholder={"## Symptom\nWhat the user sees.\n\n## Cause\nWhy it happens.\n\n## Resolution\nStep-by-step fix."} />
+              <RichEditor value={content} onChange={setContent} legacy="markdown" minHeight={260} placeholder="Symptom, cause, then the step-by-step resolution…"
+                uploadImage={savedId ? async (f) => { const r = await uploadKbFile(savedId, f); if (!r.ok || !r.file) throw new Error(r.error || "upload failed"); return `/api/helpdesk/attachments/${r.file.id}/download`; } : undefined} />
             )}
           </Field>
           {/* not <Field>: it is a <label>, and clicking its caption would fire the first file chip */}

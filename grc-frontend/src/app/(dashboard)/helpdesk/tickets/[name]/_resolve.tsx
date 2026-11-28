@@ -11,6 +11,8 @@
 import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useHd } from "../../_ui";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { isHtml } from "@/components/editor/content";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
 
@@ -72,7 +74,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
           </Select>
         </Field>
         <Field label="Resolution notes" required hint="What was wrong and what fixed it. Kept on the ticket.">
-          <Textarea value={notes} maxLength={10000} onChange={(e) => setNotes(e.target.value)} />
+          <RichEditor value={notes} onChange={setNotes} maxChars={10000} minHeight={120} placeholder="What was wrong and what fixed it…" />
         </Field>
         <AiSuggest form="resolve" ticket={t.name} text={{ notes }} fields={{ code: [code, setCode] }} />
         <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">

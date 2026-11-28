@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader2, Mail, Plus, RefreshCw, Save, Send, Trash2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { HowThisWorks } from "../../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 interface EmailAccount {
   id: number;
@@ -461,12 +462,8 @@ export default function HelpDeskEmailSettings() {
           {Object.entries(settings.templates).map(([k, t]) => (
             <div key={k} className={`${card} flex flex-col gap-2`}>
               <span className="text-sm font-medium text-slate-700">{TEMPLATE_LABELS[k] || k}</span>
-              <textarea
-                className={`${input} min-h-[140px] font-mono text-xs`}
-                value={t.content ?? ""}
-                placeholder={t.default}
-                onChange={(e) => setTemplate(k, e.target.value)}
-              />
+              <RichEditor value={t.content ?? ""} onChange={(v) => setTemplate(k, v)} placeholders minHeight={140}
+                placeholder="Blank: the built-in default email is sent." />
               <span className="text-xs text-slate-400">
                 Leave blank to use the built-in default. Placeholders: {"{{ doc.name }}, {{ doc.subject }}, {{ message }}, {{ ticket_url }}, {{ url }}"}.
               </span>

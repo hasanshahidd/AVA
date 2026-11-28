@@ -21,6 +21,7 @@ from ...models import GRCUser, HDRelease, HDReleaseChange, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import tickets
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX, clean_rich  # rte
 from .common import iso, require_processes_manage, require_processes_view, tenant_id
 
 router = APIRouter(prefix="/helpdesk/releases", tags=["Help Desk releases (native)"])
@@ -118,7 +119,7 @@ class ReleaseIn(BaseModel):
     planned_end: Optional[datetime] = None
     status: Literal["planned", "in_progress", "deployed", "rolled_back", "cancelled"] = "planned"
     release_manager: Optional[str] = Field(None, max_length=255)
-    notes: Optional[str] = Field(None, max_length=5000)
+    notes: Optional[str] = Field(None, max_length=RICH_MAX)  # rte: editor HTML
 
 
 class ChangesBody(BaseModel):
@@ -131,7 +132,7 @@ def _clean(body: ReleaseIn) -> dict:
     if not d["name"]:
         raise HTTPException(status_code=400, detail="Name is required")
     d["version"] = (d["version"] or "").strip() or None
-    d["notes"] = (d["notes"] or "").strip() or None
+    d["notes"] = clean_rich((d["notes"] or "").strip()) or None  # rte
     mgr = (d["release_manager"] or "").strip().lower() or None
     if mgr and "@" not in mgr:
         raise HTTPException(status_code=400, detail="The release manager must be a user's email")

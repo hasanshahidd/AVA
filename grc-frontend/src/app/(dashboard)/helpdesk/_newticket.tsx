@@ -41,6 +41,7 @@ import { LocationSelect } from "./_location";
 import { CustomFieldInputs, cfPayload, type CfValues } from "./_customfields";
 import { AiSuggest, ciBinding } from "./_ai_assist";
 import { useRouter } from "next/navigation";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 type Dept = { id: number; name: string; enabled: boolean };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
@@ -616,10 +617,10 @@ export function NewTicketDialog({
         {process === "problem" && (
           <>
             <Field label="Symptom" hint="Optional — what users observe when this problem occurs.">
-              <Textarea value={symptom} onChange={(e) => setSymptom(e.target.value)} placeholder="Observed symptoms / error messages…" />
+              <RichEditor value={symptom} onChange={setSymptom} placeholder="Observed symptoms / error messages…" minHeight={110} />
             </Field>
             <Field label="Root cause" hint="Optional — the suspected or confirmed cause behind these incidents.">
-              <Textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} placeholder="Suspected or confirmed root cause…" />
+              <RichEditor value={rootCause} onChange={setRootCause} placeholder="Suspected or confirmed root cause…" minHeight={110} />
             </Field>
             <div>
               <p className="mb-1 text-[11.5px] font-semibold text-[#475569]">Link related incidents</p>
@@ -674,10 +675,10 @@ export function NewTicketDialog({
               </Field>
             </div>
             <Field label="Implementation plan">
-              <Textarea value={implPlan} onChange={(e) => setImplPlan(e.target.value)} placeholder="Steps to implement the change…" />
+              <RichEditor value={implPlan} onChange={setImplPlan} placeholder="Steps to implement the change…" minHeight={110} />
             </Field>
             <Field label="Backout plan">
-              <Textarea value={backoutPlan} onChange={(e) => setBackoutPlan(e.target.value)} placeholder="How to roll back if it goes wrong…" />
+              <RichEditor value={backoutPlan} onChange={setBackoutPlan} placeholder="How to roll back if it goes wrong…" minHeight={110} />
             </Field>
             <Field label="Addresses problem" hint="Optional — the problem this change was raised to fix. Leave blank for a standalone change.">
               <ComboBoxInput ariaLabel="Addresses problem" value={originProblem} onChange={setOriginProblem}
@@ -688,7 +689,7 @@ export function NewTicketDialog({
         )}
 
         <Field label="Description">
-          <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What's going on? Steps, context, impact…" />
+          <RichEditor value={description} onChange={setDescription} placeholder="What's going on? Steps, context, impact…" />
         </Field>
         <AiSuggest form="ticket" text={{ subject, description }} deps={[process]} context={{ process }} fields={{ subject: [subject, setSubject], ...(lockProcess ? {} : { process: [process, setProcess] }), department: [departmentId, setDepartmentId], category: [catId, setCatId], subcategory: [subcatId, setSubcatId], request_category: [category, setCategory], request_subcategory: [subcategory, setSubcategory], impact: [impact, setImpact], urgency: [urgency, setUrgency], change_type: [changeType, setChangeType], change_risk: [changeRisk, setChangeRisk], implementation_plan: [implPlan, setImplPlan], backout_plan: [backoutPlan, setBackoutPlan], symptom: [symptom, setSymptom], team: [team, setTeam], assignee: [assignee, setAssignee], support_group: [supportGroup, setSupportGroup], ci: ciBinding(ci, setCi) }} />
 

@@ -10,6 +10,7 @@ import { Siren, ExternalLink, X, Megaphone } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, Input, Textarea, hdCall } from "../../_admin";
 import { utcDate } from "../../_ui";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 const httpUrl = (u?: string | null) => (u && /^https?:\/\//i.test(u) ? u : null);
 
@@ -131,8 +132,8 @@ export function MajorIncident({ t, major, name, onChanged }: { t: any; major: an
           </div>
 
           <div className="mt-3">
-            <Textarea aria-label="Major incident update" placeholder="Post an update for everyone affected…" value={msg}
-              maxLength={5000} onChange={(e) => setMsg(e.target.value)} className="!min-h-[70px]" />
+            <RichEditor ariaLabel="Major incident update" placeholder="Post an update for everyone affected…" value={msg}
+              maxChars={5000} onChange={setMsg} compact minHeight={70} />
             <div className="mt-1.5 flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-2 text-[12px] text-slate-600">
                 <input type="checkbox" checked={fanOut} onChange={(e) => setFanOut(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />

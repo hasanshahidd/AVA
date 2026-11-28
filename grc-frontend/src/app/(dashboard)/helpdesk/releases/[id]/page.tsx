@@ -15,6 +15,7 @@ import { Btn, FormError, Modal, Section, hdCall } from "../../_admin";
 import { ApprovalBadge } from "../../changes/_actions";
 import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "../_shared";
 import { HowThisWorks } from "../../_how";
+import { RichView } from "@/components/editor/RichView";
 
 export default function ReleaseDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -93,7 +94,7 @@ export default function ReleaseDetailPage() {
           <PropRow label="Planned end">{fmtWhen(r.planned_end) || "—"}</PropRow>
           <PropRow label="Release manager">{r.release_manager || "—"}</PropRow>
           <PropRow label="Created by">{r.created_by || "—"}</PropRow>
-          {r.notes && <div className="whitespace-pre-wrap border-t border-slate-100 pt-2 text-[12.5px] text-[#475569]">{r.notes}</div>}
+          {r.notes && <RichView value={r.notes} className="border-t border-slate-100 pt-2"><div className="whitespace-pre-wrap border-t border-slate-100 pt-2 text-[12.5px] text-[#475569]">{r.notes}</div></RichView>}
           {!r.readiness?.ready && (
             <p className="m-0 border-t border-slate-100 pt-2 text-[11.5px] text-slate-500">
               {r.readiness?.total ? `Waiting on change${blocking.size === 1 ? "" : "s"} #${Array.from(blocking).join(", #")} to be approved or scheduled.` : "Add at least one change."}

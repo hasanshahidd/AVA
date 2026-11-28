@@ -20,6 +20,7 @@ import { ResolutionField, SimilarIncidents } from "./_rca_similar";
 import { FaultMapBrief } from "./_rca_faultmap";
 import { IncidentReport } from "./_rca_incident_report";
 import { DeliverySection } from "./_rca_delivery";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 const POLL_MS = 4000;
 const AI_OFF = "AI is not configured on the server";
@@ -138,7 +139,7 @@ function Approval({ name, a, canEdit, onApproved }: { name: string; a: IncidentA
           <FormError msg={err} />
           <label className="block">
             <span className="mb-1 block text-[11.5px] font-semibold text-[#475569]">Root cause</span>
-            <Textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={10000} rows={6} aria-label="Root cause" />
+            <RichEditor value={text} onChange={setText} maxChars={10000} minHeight={130} ariaLabel="Root cause" />
           </label>
           <p className="mt-2 text-[12px] text-slate-500">On a Problem this becomes its Root cause.</p>
         </Modal>

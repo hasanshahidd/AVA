@@ -21,6 +21,7 @@ import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
 import { useAiKbSuggestions } from "../_kb_suggest";
 import { PriorityHint } from "../../_priority_hint";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -161,7 +162,7 @@ export default function ReportIssue() {
             </div>
           )}
           <Field label="Tell us more" hint="What happened, when it started, anything you've already tried.">
-            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the issue…" />
+            <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue…" compact />
           </Field>
           <AiSuggest form="portal_report" plain text={{ subject, description }} fields={{ subject: [subject, setSubject], category: [categoryId, setCategoryId], urgency: [urgency, setUrgency] }} />
           <Field label="Screenshots" hint="Optional — a screenshot of the error helps us fix it faster.">

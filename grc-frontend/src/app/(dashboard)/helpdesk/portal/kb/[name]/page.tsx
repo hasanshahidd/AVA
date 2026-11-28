@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
+import { RichView } from "@/components/editor/RichView";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen, ThumbsDown, ThumbsUp } from "lucide-react";
 import { ErrorBanner, Loading, useHd } from "../../../_ui";
@@ -59,7 +60,7 @@ export default function PortalKbArticle() {
         didn't solve your problem, use Report an issue at the bottom.
       </HowThisWorks>
       <article className="prose prose-sm max-w-none rounded-2xl border border-[#EEF1F5] bg-white p-6">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
+        <RichView value={a.content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></RichView>
       </article>
       <KbAttachments files={a.attachments} />
       <Helpful name={name} initial={a.feedback || 0} />

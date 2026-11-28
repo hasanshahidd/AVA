@@ -16,6 +16,7 @@ import { apiClient } from "@/lib/api";
 import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd, utcDate } from "../../../_ui";
 import { RequestActions } from "./_actions";
 import { HowThisWorks } from "../../../_how";
+import { RichComposer } from "../../../RichText";
 
 const fmt = (v?: string | null) => (v && !isNaN(utcDate(v).getTime()) ? utcDate(v).toLocaleString() : "—");
 const doneRe = /resolved|closed/i;
@@ -175,13 +176,7 @@ export default function MyRequestDetail() {
           <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-[#475569]">
             <MessageSquareText size={14} /> Add a reply
           </div>
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            rows={4}
-            placeholder="Type your reply to our team…"
-            className="w-full resize-y rounded-[9px] border border-[#E2E5EC] bg-white p-3 text-[13px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15"
-          />
+          <RichComposer value={draft} onChange={setDraft} ticket={id} placeholder="Type your reply to our team…" />
           <div className="mt-2 flex items-center justify-between">
             <input ref={fileInputRef} type="file" className="hidden"
               accept=".pdf,.png,.jpg,.jpeg,.txt,.csv,.docx,.xlsx" onChange={onPickFile} />

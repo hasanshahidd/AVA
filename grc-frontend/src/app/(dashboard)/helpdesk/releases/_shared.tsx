@@ -7,6 +7,7 @@ import { CheckCircle2, AlertCircle } from "lucide-react";
 import { Chip, useHd, utcDate } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
 import { AiSuggest } from "../_ai_assist";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 export const STATUSES: [string, string][] = [
   ["planned", "Planned"], ["in_progress", "In progress"], ["deployed", "Deployed"],
@@ -97,7 +98,7 @@ export function ReleaseForm({ row, onClose, onSaved }: { row: any | null; onClos
             </Select>
           </Field>
         </div>
-        <Field label="Notes" hint="Scope, deployment steps, rollback contact…"><Textarea value={f.notes} maxLength={5000} onChange={(e) => set({ notes: e.target.value })} /></Field>
+        <Field label="Notes" hint="Scope, deployment steps, rollback contact…"><RichEditor value={f.notes || ""} onChange={(v) => set({ notes: v })} minHeight={110} placeholder="Scope, deployment steps, rollback contact…" /></Field>
         <AiSuggest form="release" text={{ name: f.name, notes: f.notes }} obj={f} keys={["notes", "release_manager"]} patch={set} />
       </div>
     </Modal>
