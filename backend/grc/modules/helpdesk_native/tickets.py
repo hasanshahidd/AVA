@@ -825,7 +825,6 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         department_id=payload.get("department_id"),  # AVA net-new intake department
         customer_id=payload.get("customer_id"),
         contact=payload.get("contact"),
-        assigned_agent=payload.get("assigned_agent"),  # §1c explicit assignee at create
         ci_id=ci_id,
         business_service_id=business_service_id,
         process=process,
@@ -835,10 +834,12 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
     )
     db.add(ticket)
     db.flush()  # assign the PK before auto-assign / return
-    # §1c: an explicit assignee wins — auto_assign is the only caller, so guarding
-    # the call here keeps it from overwriting a provided assigned_agent. Team
-    # routing (agent_group_id) is kept either way; unassigned tickets still route.
-    if not ticket.assigned_agent:
+    # §1c: an explicit assignee wins over auto-assign — if they can take tickets. The
+    # New-ticket form refuses a bad pick with a 400 first; internal creators (CSAT
+    # follow-up, integrations, mail) fall back to auto-assignment via resolve_assignee.
+    if payload.get("assigned_agent"):
+        resolve_assignee(db, tid, ticket, payload["assigned_agent"])
+    else:
         assignment.auto_assign(db, ticket)
     # §A4: compute the SLA now so a brand-new ticket shows response_by/resolution_by/
     # agreement_status immediately (not only on the first status change). Guarded —
@@ -1157,7 +1158,7 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
 def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
     """Why `agent` can't take a ticket (not an agent here / deactivated), else None.
     The one check for every agent-picked assignee: manual + bulk assign and the
-    New-ticket form (router.create_ticket; internal creators keep their own choice)."""
+    New-ticket form (router.create_ticket; internal creators use resolve_assignee)."""
     row = db.query(HDAgent).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
     if not row:
         return f"'{agent}' is not an agent of this workspace"
@@ -1165,6 +1166,25 @@ def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
         return (f"{agent} is an inactive agent and can't be assigned tickets. "
                 "Reactivate them on the Agents page or pick someone else.")
     return None
+
+
+def resolve_assignee(db: Session, tid: int, ticket: HDTicket, agent: str) -> Optional[str]:
+    """Assign `agent` if they are an active agent here; otherwise never fail the flow:
+    auto-assign instead (the team's strategy already skips inactive agents) and write an
+    activity line saying why. Returns the assignee now on the ticket (None = unassigned).
+    For internal creators; caller commits."""
+    row = db.query(HDAgent.is_active).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
+    if row and row[0] is not False:
+        ticket.assigned_agent = agent
+        return agent
+    before = ticket.assigned_agent
+    assignment.auto_assign(db, ticket)
+    got = ticket.assigned_agent
+    why = "is inactive" if row else "is not an agent of this workspace"
+    outcome = (f"auto-assigned to {got}" if got and got != before
+               else f"kept with {got}" if got else "left unassigned (auto-assignment found nobody)")
+    _activity(db, tid, ticket, f"{agent} {why}; {outcome}"[:500])
+    return got
 
 
 # Sentinel so assign() can tell "field omitted" (leave as-is) from "field = null"
