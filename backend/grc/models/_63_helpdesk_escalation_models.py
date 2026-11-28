@@ -25,7 +25,7 @@ class HDEscalationRule(Base):
     process = Column(String(20), nullable=True)
     priority_id = Column(Integer, ForeignKey("grc_hd_ticket_priority.id"), nullable=True)
 
-    # condition: sla_elapsed_pct | unassigned_for_minutes | no_update_for_hours | breached
+    # condition: sla_elapsed_pct | unassigned_for_minutes | no_update_for_hours | breached | similar_incidents
     condition_type = Column(String(30), nullable=False)
     condition_value = Column(Float, default=0, nullable=False)
 
@@ -39,6 +39,10 @@ class HDEscalationRule(Base):
     mark_escalated = Column(Boolean, default=False, nullable=False)
     escalation_reason = Column(String(500), nullable=True)
     open_major_incident = Column(Boolean, default=False, nullable=False)  # via helpdesk_native.major_incident
+    # night-e cluster condition "similar_incidents": N (condition_value) within this window;
+    # cluster_action suggest | declare (helpdesk_native.escalation_cluster). itsm_seed ALTERs them in.
+    cluster_window_minutes = Column(Integer, nullable=True)
+    cluster_action = Column(String(10), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
