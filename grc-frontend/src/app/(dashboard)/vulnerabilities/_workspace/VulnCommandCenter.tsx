@@ -38,14 +38,14 @@
  */
 
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import {
   Activity, Flame, Globe, Server, Clock3, GitBranch,
   ShieldAlert, ShieldCheck, ArrowRight, FileWarning, Crosshair, Layers,
 } from 'lucide-react';
 import { vulnManagementApi } from '@/lib/api';
-import { BarList, Donut, Drill, FilterChips, TileMenu, usePageFilters, type Datum } from '@/components/interactive';
-import { findingsSummary } from '@/lib/interactive/api';
+import { BarList, Donut, Drill, FilterChips, HeatGrid, TileMenu, usePageFilters, type Datum, type GridCol, type GridRow } from '@/components/interactive';
+import { findingsFlow, findingsSummary } from '@/lib/interactive/api';
 import { AGE_OPTIONS } from '@/lib/interactive/entities/findings';
 import { without, type Filters } from '@/lib/interactive/filters';
 import { NotFiltered } from '../../dashboard/_components/ix';
@@ -288,11 +288,6 @@ export default function VulnCommandCenter({
     const assetMax = Math.max(1, ...topAssets.map((a) => a.open_vuln_count));
     const top1 = topAssets[0];
 
-    // ── Severity × asset-criticality heat grid (server) ──
-    const matrix = (threat?.asset_criticality_matrix ?? []).filter((r) => (r.critical + r.high + r.medium + r.low + r.info) > 0);
-    const matrixMax = Math.max(1, ...matrix.flatMap((r) => [r.critical, r.high, r.medium, r.low, r.info]));
-    // The danger corner: Critical/High findings landing on business-critical assets.
-    const dangerCorner = matrix.filter((r) => { const c = (r.asset_criticality || '').toLowerCase(); return c === 'critical' || c === 'high'; }).reduce((s, r) => s + r.critical + r.high, 0);
 
     // ── Discovery-age backlog (server aging_buckets, else client) ──
     const agingSrc = B?.by_age ?? (dashboard?.aging_buckets && Object.keys(dashboard.aging_buckets).length ? dashboard.aging_buckets : null);
@@ -332,13 +327,37 @@ export default function VulnCommandCenter({
     return {
       totalOpen, registerTotal, sevDist, critHigh, exposed, withCve, distinctAssets, hostIds, exposedCritHigh,
       prio, prioMax, prioActionable, domains, domainTotal,
-      topAssets, topShare, assetMax, top1, matrix, matrixMax, dangerCorner,
+      topAssets, topShare, assetMax, top1,
       aging, stubborn, fresh, statusDist, statusTotal, closedCount, fixAvailable, mitigated,
       fixFirst, kev, publicExploit, epssScored, overdue, mttr, slaPct, enriched, enrichBase,
     };
   }, [vulns, dashboard, threat, heatmap, domainsResp, sum.data, ch.data, fam.data, pri.data, life.data, done.data, od.data]);
 
   const closedPct = pct(m.closedCount, m.registerTotal);
+
+  /* Severity × asset criticality, on the basis: one row per criticality of the hosts that carry a matching
+     finding (criticality from the asset heat-map payload) plus "No linked asset"; each row is one summary
+     call filtered to those hosts, so every cell, row total and column header equals its drill total. */
+  const critOf = new Map((heatmap?.assets ?? []).map((a) => [String(a.asset_id), (a.criticality || 'unrated').toLowerCase()]));
+  const hostsBy = new Map<string, string[]>();
+  for (const id of m.hostIds ?? []) { const c = critOf.get(id) ?? 'unrated'; hostsBy.set(c, [...(hostsBy.get(c) ?? []), id]); }
+  const CRIT_ORDER = ['critical', 'high', 'medium', 'low'];
+  const critKeys = [...CRIT_ORDER.filter((c) => hostsBy.has(c)), ...Array.from(hostsBy.keys()).filter((c) => !CRIT_ORDER.includes(c))];
+  const critSpec = [
+    ...critKeys.map((c) => ({ key: c, label: c === 'unrated' ? 'Unrated asset' : `${c[0].toUpperCase()}${c.slice(1)} asset`, asset: hostsBy.get(c)!.join(',') })),
+    { key: 'none', label: 'No linked asset', asset: 'none' },
+  ];
+  const crit = useQueries({ queries: critSpec.map((r) => sumQ(`crit-${r.key}`, { ...P, asset: r.asset })) });
+  const critReady = ready && !!m.hostIds && crit.every((q) => !!q.data);
+  const critRows: GridRow[] = critSpec.map((r, i) => ({ key: r.key, label: r.label, c: AC, filters: { asset: r.asset }, total: crit[i]?.data?.total ?? 0 }));
+  const critCols: GridCol[] = m.sevDist.map((d) => ({ key: d.k, label: d.label, filters: { severity: d.k }, total: d.n }));
+  const critCell = (rowKey: string, sev: string) => crit[critSpec.findIndex((r) => r.key === rowKey)]?.data?.findings.by_severity?.[sev] ?? 0;
+  // The danger corner: Critical/High findings on business-critical (critical / high) assets.
+  const dangerCorner = ['critical', 'high'].filter((c) => hostsBy.has(c)).reduce((s, c) => s + critCell(c, 'critical') + critCell(c, 'high'), 0);
+
+  // "Why did this number change?": what entered and what left the open backlog in the last 7 days.
+  const week = useQuery({ queryKey: ['idash', 'vuln-overview', 'week', P], queryFn: () => findingsFlow(P, 7), staleTime: 60_000, placeholderData: keepPreviousData, retry: 1 });
+  const weekSpan = week.data ? `${week.data.start_at.slice(0, 10)}..${week.data.end_at.slice(0, 10)}` : '';
 
   /* What each mark stands for (KIT §1: the datum's keys override the page filter on the same key). */
   const CH: Filters = { severity: 'critical,high' };
@@ -394,6 +413,12 @@ export default function VulnCommandCenter({
           <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
             <MiniStat label="In register" value={<N f={LIFE} n={m.registerTotal} label="Findings in the register, every state" />} tone={INK} />
             <MiniStat label="Open" value={<N f={{}} n={m.totalOpen} label="Open findings" tone={m.totalOpen ? '#C0682F' : INK} />} tone={INK} />
+            {week.data && (
+              <MiniStat label="Last 7 days" tone={INK} value={<span data-why-changed style={{ fontSize: 13 }} title="What entered and what left the backlog in the last 7 days">
+                <N f={{ first: weekSpan, state: 'all' }} n={week.data.added} label="Findings first detected in the last 7 days" tone="#C0682F">+{week.data.added}</N>{' new · '}
+                <N f={{ resolved: weekSpan, state: 'all', raw: '1' }} n={week.data.resolved} label="Findings resolved in the last 7 days" tone="#1F7A54">−{week.data.resolved}</N>{' resolved'}
+              </span>} />
+            )}
             <MiniStat label="Resolved" value={<N f={{ state: 'closed', status: '' }} n={m.closedCount} label="Resolved findings" tone="#1F7A54">{closedPct}%</N>} tone="#1F7A54" />
           </div>
         </div>
@@ -479,20 +504,17 @@ export default function VulnCommandCenter({
           )}
         </section>
 
-        <section style={{ ...card, padding: '15px 17px', flex: '1 1 360px', minWidth: 0 }}>
-          <CardHead title="Severity × asset criticality" sub="where the blast actually lands" Icon={Crosshair} menu={<NotFiltered />} />
-          {m.matrix.length === 0 ? <Empty>No findings linked to a criticality-rated asset yet.</Empty> : (
+        <section data-tile aria-label="Severity by asset criticality" style={{ ...card, padding: '15px 17px', flex: '1 1 360px', minWidth: 0 }}>
+          <CardHead title="Severity × asset criticality" sub="open findings, by the criticality of the asset they sit on" Icon={Crosshair} menu={menu('Open findings linked to an asset', { asset: '!none' })} />
+          {!critReady ? <Empty>Counting open findings by asset criticality…</Empty> : m.totalOpen === 0 ? <Empty>No open findings.</Empty> : (
             <>
-              <Insight>{m.dangerCorner > 0
-                ? <><b style={{ color: '#C2453F' }}>{m.dangerCorner}</b> Critical/High findings sit on business-critical assets — the danger corner, and where the next remediation cycle should go first.</>
+              <Insight>{dangerCorner > 0
+                ? <><b style={{ color: '#C2453F' }}>{dangerCorner}</b> Critical/High findings sit on business-critical assets — the danger corner, and where the next remediation cycle should go first.</>
                 : <>No Critical/High findings currently land on business-critical assets — the heaviest load sits on lower-value hosts.</>}</Insight>
-              <div style={{ marginTop: 12, overflowX: 'auto', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '92px repeat(5, minmax(42px,1fr))', gridAutoRows: '36px', gap: 4, minWidth: 330 }}>
-                  <span />
-                  {SEV_ORDER.map((k) => <div key={k} style={{ ...cap, fontSize: 9, textAlign: 'center', paddingBottom: 2, color: SEV[k].c }}>{SEV[k].label}</div>)}
-                  {m.matrix.map((r) => <HeatRow key={r.asset_criticality} r={r} max={m.matrixMax} />)}
-                </div>
-                <p style={{ fontSize: 10, color: FAINT, marginTop: 10 }}>Darker = more open findings of that severity on assets of that criticality. Top-left is the danger corner.</p>
+              <div style={{ marginTop: 12, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+                <HeatGrid entity="findings" rows={critRows} cols={critCols} corner="Asset criticality" caption="Open findings by severity and by the criticality of the asset they sit on"
+                  value={(r, c) => critCell(r.key, c.key)} />
+                <p style={{ fontSize: 10, color: FAINT, marginTop: 10 }}>Every cell, row total and severity header opens those findings. A finding on two assets counts in both rows.</p>
               </div>
             </>
           )}
@@ -705,22 +727,5 @@ function MiniStat({ label, value, tone }: { label: string; value: ReactNode; ton
       <div style={{ fontSize: 10.5, color: MUTED, whiteSpace: 'nowrap' }}>{label}</div>
       <b style={{ fontSize: 17, fontWeight: 700, color: tone, ...TNUM }}>{value}</b>
     </div>
-  );
-}
-function HeatRow({ r, max }: { r: { asset_criticality: string; critical: number; high: number; medium: number; low: number; info: number }; max: number }) {
-  const cells = [r.critical, r.high, r.medium, r.low, r.info];
-  // Pure CAIVA blue, light → deep brand #005B96. Same no-murky-middle rule as the treemap:
-  // the old #2E77AB (lum .167) got white text yet looked grey-blue → "white on light grey".
-  // Replaced with #1766A0 (lum .12 → clearly deep, white text reads cleanly).
-  const ramp = ['#EAF2F9', '#CBE0F0', '#9FC4E4', '#5E9BCE', '#1766A0', '#005B96'];
-  const shade = (t: number) => ramp[Math.max(0, Math.min(ramp.length - 1, Math.round(t * (ramp.length - 1))))];
-  return (
-    <>
-      <div style={{ fontSize: 11, color: SEC, display: 'flex', alignItems: 'center', textTransform: 'capitalize', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.asset_criticality}>{r.asset_criticality || 'Unknown'}</div>
-      {cells.map((n, i) => {
-        const t = n / max; const bg = n === 0 ? '#F4F7FA' : shade(t); const white = n > 0 && lum(bg) < 0.22; const fg = n === 0 ? '#6B7787' : white ? '#fff' : INK;
-        return <div key={i} style={{ background: bg, color: fg, borderRadius: 6, height: '100%', minHeight: 34, display: 'grid', placeItems: 'center', fontSize: 12.5, fontWeight: n > 0 ? 700 : 500, boxShadow: n > 0 ? 'inset 0 1px 0 rgba(255,255,255,.18)' : 'none', ...TNUM }}>{n}</div>;
-      })}
-    </>
   );
 }

@@ -208,6 +208,10 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
     if (typeof window !== 'undefined') {
       const u = new URL(window.location.href);
       u.searchParams.set('pane', p);
+      // A page filter chosen on the Overview travels to the register as its f.* filters (shown there as chips).
+      if (p === 'reg') for (const [k, val] of Array.from(u.searchParams.entries())) {
+        if (k.startsWith('pf.')) { u.searchParams.set(`f.${k.slice(3)}`, val); u.searchParams.delete(k); }
+      }
       window.history.replaceState(window.history.state, '', u.toString());
     }
   };
@@ -577,7 +581,11 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                           const depts = (v as any).assigned_departments as string[] | undefined;
                           const assets = v.linked_assets || [];
                           return (
-                            <tr key={v.id} onClick={() => onView(v)} style={{ cursor: 'pointer' }} className="vrow">
+                            /* the opened row stays in the URL (?r.sel): Back from the finding returns to it, highlighted and in view */
+                            <tr key={v.id} data-selected-row={rv('sel') === String(v.id) || undefined} aria-selected={rv('sel') === String(v.id) || undefined}
+                              ref={rv('sel') === String(v.id) ? (el) => { if (el && !el.dataset.seen) { el.dataset.seen = '1'; el.scrollIntoView({ block: 'center' }); } } : undefined}
+                              onClick={() => { rUrl.set('sel', String(v.id), 'replace'); onView(v); }}
+                              style={{ cursor: 'pointer', ...(rv('sel') === String(v.id) ? { background: '#EFF5FA', boxShadow: `inset 3px 0 0 ${AC}` } : null) }} className="vrow">
                               <td style={{ ...td, fontFamily: MONO }}>VULN-{v.id}</td>
                               <td style={{ ...td, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.title}>{shortenVulnTitle(v.title)}{v.kev_flag && <span style={{ ...pill('#C2453F', '#FBEAEA'), fontSize: 9, marginLeft: 6 }}>KEV</span>}{v.scan_mode === 'surface' && <span style={{ ...pill(MUTED, '#EEF1F3'), fontSize: 9, marginLeft: 6 }} title="Surface / Unauthenticated scan">Surface</span>}{v.scan_mode === 'credentialed' && <span style={{ ...pill(ACS, '#EFF5FA'), fontSize: 9, marginLeft: 6 }} title="Authenticated scan">Auth</span>}</td>
                               {/* LINKED ASSET — promoted to a prominent lead field so "this finding → this asset" reads at a glance */}

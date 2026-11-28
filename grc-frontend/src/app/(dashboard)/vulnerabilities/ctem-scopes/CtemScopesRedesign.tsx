@@ -23,6 +23,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ctemScopesApi, vulnManagementApi, apiClient } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiControlProposalsPanel } from './_components/AiControlProposalsPanel';
+import { Drill } from '@/components/interactive';
 import { MobiliseControlCell } from './_components/MobiliseControlCell';
 import {
   Crosshair, Plus, ExternalLink, Square, Play, RefreshCw, ArrowRight,
@@ -768,7 +769,11 @@ export default function CtemScopesRedesign() {
       {sectionDesc(<>A scope is a fixed set of assets. Every stage below counts findings on <b>these machines only</b>; membership freezes into each closed cycle.</>,
         <><Btn sm onClick={() => notify('Edit scope assets — searchable multi-select (coming soon).')}>＋ Edit assets</Btn><Link href="/assets" style={{ textDecoration: 'none' }}><Btn sm>Open in Inventory →</Btn></Link></>)}
       <div style={{ ...STRIP, marginBottom: 12 }}>
-        <div><div style={SK}>Machines</div><div style={SV}>{s.machines.length}</div></div>{SEP}
+        <div><div style={SK}>Machines</div><div style={SV}>
+          {/* the scope's assets, in the drawer (asset count -> assets) */}
+          <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: s.machines.length ? s.machines.map((m) => m.id).join(',') : '0' }} count={s.machines.length}
+            label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.machines.length}</Drill>
+        </div></div>{SEP}
         <div><div style={SK}>Findings on scope</div><div style={SV}>{s.findings}</div></div>{SEP}
         <div><div style={SK}>Internet-exposed</div><div style={{ ...SV, color: exposedCount ? RED : SEC }}>{scopeAssets ? `${exposedCount} of ${s.machines.length}` : '—'}</div></div>
       </div>
