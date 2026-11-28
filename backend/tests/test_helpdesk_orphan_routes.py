@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from grc.models import (
     AuditLog, GRCUser, HDAgent, HDArticle, HDArticleCategory, HDContact, HDCustomer,
-    HDCustomerMember, HDHoliday, HDKPI, HDServiceHolidayList, Role, UserRole,
+    HDCustomerMember, HDHoliday, HDKPI, HDServiceHolidayList, Permission, Role, RolePermission, UserRole,
 )
 from grc.modules.contracts import service as contracts_service
 from grc.modules.contracts.models import Contract, ContractAsset
@@ -32,7 +32,7 @@ ADMIN = SimpleNamespace(email="admin@x", id=99)
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (GRCUser, Role, UserRole, HDAgent, HDContact, HDCustomer, HDCustomerMember, HDKPI,
+    for m in (GRCUser, Role, UserRole, Permission, RolePermission, HDAgent, HDContact, HDCustomer, HDCustomerMember, HDKPI,
               HDServiceHolidayList, HDHoliday, HDArticleCategory, HDArticle, AuditLog,
               Contract, ContractAsset):
         m.__table__.create(engine)
@@ -167,6 +167,44 @@ def test_hd_role_grant_route_audits(db):
                          current_user=SimpleNamespace(email="admin@x", id=None))
     db.rollback()
     assert _actions(db) == ["helpdesk.hd_role.grant"]
+
+
+def test_grant_refuses_a_deactivated_user(db):
+    _presets(db)
+    u = _user(db, "gone@x")
+    u.is_active = False
+    db.flush()
+    _raises(400, people.grant_hd_role, db, T, u.id, "agent", actor_id=None)
+    assert db.query(UserRole).count() == 0 and db.query(HDAgent).count() == 0
+
+
+def test_last_help_desk_admin_cannot_be_revoked(db):
+    _presets(db)
+    a, b, c = _user(db, "a@x"), _user(db, "b@x"), _user(db, "c@x")
+    people.grant_hd_role(db, T, a.id, "admin", actor_id=None)
+    _raises(409, people.revoke_hd_role, db, T, a.id, "admin")
+    people.grant_hd_role(db, T, b.id, "admin", actor_id=None)
+    people.grant_hd_role(db, T, c.id, "admin", actor_id=None)
+    people.revoke_hd_role(db, T, a.id, "admin")          # b and c still hold it
+    c.is_active = False                                  # a deactivated holder doesn't count
+    db.flush()
+    _raises(409, people.revoke_hd_role, db, T, b.id, "admin")
+    people.revoke_hd_role(db, T, a.id, "agent")          # other levels are unaffected
+
+
+def test_grant_reasserts_the_presets_permission_set(db):
+    from grc.modules.helpdesk_native.itsm_seed import _HD_ROLES
+    _presets(db)
+    role = db.query(Role).filter(Role.name == "Help Desk Requester").one()
+    extra = Permission(name="admin:users:manage", resource="admin:users", action="manage")
+    db.add(extra)
+    db.flush()
+    db.add(RolePermission(role_id=role.id, permission_id=extra.id))  # someone widened the preset
+    db.flush()
+    people.grant_hd_role(db, T, _user(db, "r@x").id, "requester", actor_id=None)
+    names = {p.name for p in db.query(Permission).join(RolePermission, RolePermission.permission_id == Permission.id)
+             .filter(RolePermission.role_id == role.id)}
+    assert names == set(_HD_ROLES["Help Desk Requester"]["permissions"])
 
 
 # ─── customer primary contact ────────────────────────────────────────────────

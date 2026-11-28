@@ -43,6 +43,7 @@ from ...models import (
     HDCustomerMember,
     HDTicket,
     Role,
+    RolePermission,
     Team,
     UserRole,
     get_db,
@@ -661,12 +662,29 @@ def _sync_agent(db: Session, tid: int, user: GRCUser, active: bool) -> None:
                        agent_name=user.display_name or user.email, is_active=True))
 
 
+def _reassert_preset(db: Session, role_row: Role, label: str) -> None:
+    """Put the preset back to exactly its seeded permissions before handing it out, so an
+    extra permission someone added to the preset role can't be granted through it."""
+    from ...routers.admin_router import _get_or_create_permission  # lazy: avoid import cycle
+    from .itsm_seed import _HD_ROLES
+    wanted = {p.id for p in (_get_or_create_permission(db, n) for n in _HD_ROLES[label]["permissions"]) if p}
+    have = {pid for (pid,) in db.query(RolePermission.permission_id).filter(RolePermission.role_id == role_row.id)}
+    if have - wanted:
+        db.query(RolePermission).filter(RolePermission.role_id == role_row.id,
+                                        RolePermission.permission_id.in_(have - wanted)).delete(synchronize_session=False)
+    for pid in wanted - have:
+        db.add(RolePermission(role_id=role_row.id, permission_id=pid))
+
+
 def grant_hd_role(db: Session, tid: int, user_id: int, role: str, actor_id: int | None) -> dict:
     label = _hd_role_label(role)
     user = db.query(GRCUser).filter(GRCUser.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="This user account is deactivated; reactivate it first.")
     role_row = _preset_role(db, tid, label)
+    _reassert_preset(db, role_row, label)
     existing = (
         db.query(UserRole)
         .filter(UserRole.tenant_id == tid, UserRole.user_id == user_id,
@@ -687,6 +705,14 @@ def revoke_hd_role(db: Session, tid: int, user_id: int, role: str) -> dict:
     role_row = (
         db.query(Role).filter(Role.tenant_id == tid, Role.name == label).first()
     )
+    if role_row and label == HD_ROLES["admin"]:
+        others = (db.query(UserRole.id).join(GRCUser, GRCUser.id == UserRole.user_id)
+                  .filter(UserRole.tenant_id == tid, UserRole.role_id == role_row.id,
+                          UserRole.user_id != user_id, GRCUser.is_active.is_(True)).count())
+        held = db.query(UserRole.id).filter(UserRole.tenant_id == tid, UserRole.role_id == role_row.id,
+                                            UserRole.user_id == user_id).first()
+        if held and not others:
+            raise HTTPException(status_code=409, detail="This is the last Help Desk Admin. Grant the role to someone else first.")
     if role_row:
         db.query(UserRole).filter(
             UserRole.tenant_id == tid, UserRole.user_id == user_id,
