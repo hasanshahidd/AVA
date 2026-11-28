@@ -25,6 +25,7 @@ import { clean, enc, encodeTarget, merge, type DrillTarget } from '@/lib/interac
 import { nfmt } from '@/lib/interactive/tokens';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Breadcrumbs } from './Breadcrumbs';
+import { DrawerTools } from './DrawerTools';
 import { Drill, InDrawer } from './Drill';
 import { useOverlays } from './overlays';
 import { SmartSearch, type SmartSearchState } from './SmartSearch';
@@ -196,9 +197,8 @@ function Panel({ target }: { target: DrillTarget }) {
                     </select>
                   </label>
                 )}
-                <button type="button" className={ghost} onClick={doExport} disabled={!!exporting || !total} title="Export every matching row as CSV">
-                  {exporting === 'Preparing…' ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}CSV
-                </button>
+                <DrawerTools className={ghost} stack={drill.stack} title={title} pageName={pageName(pathname)} panel={panel}
+                  q={q} matchOn={matchOn} sort={sort} group={group} groupLabel={entity.groupBys.find((g) => g.key === group)?.label} />
                 <a className={`${ghost} !border-[#005B96] !text-[#005B96]`} href={entity.toRegisterUrl(target.filters, { q: q || undefined })}
                   onClick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); router.push(entity.toRegisterUrl(target.filters, { q: q || undefined })); }}
                   data-open-register title={`Open these ${entity.plural} in the register`}>Register<ArrowUpRight size={13} /></a>

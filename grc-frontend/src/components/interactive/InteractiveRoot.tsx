@@ -12,6 +12,7 @@ import { useEffect, type ReactNode } from 'react';
 import { DrillProvider } from '@/lib/interactive/drill';
 import { PageFilterProvider } from '@/lib/interactive/pageFilters';
 import { DrillDrawer } from './DrillDrawer';
+import { ExportHost } from './ExportHost';
 import { OverlayProvider } from './overlays';
 import { DRILL_CSS } from './styles';
 
@@ -35,6 +36,7 @@ export function InteractiveRoot({ children }: { children: ReactNode }) {
           <style dangerouslySetInnerHTML={{ __html: DRILL_CSS }} />
           {children}
           <DrillDrawer />
+          <ExportHost />
         </OverlayProvider>
       </PageFilterProvider>
     </DrillProvider>

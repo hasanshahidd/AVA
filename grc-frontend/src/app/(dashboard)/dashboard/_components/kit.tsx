@@ -7,6 +7,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { ArrowRight } from 'lucide-react';
+import { TileMenu } from '@/components/interactive';
 
 /* Product tokens — grc-frontend/styles/tokens.css */
 export const T = {
@@ -117,7 +118,8 @@ export function Card({ title, sub, href, cta = 'Open', ctaIcon, aside, menu, bus
         {href && (ctaIcon
           ? <Link href={href} className={iconLinkCls} aria-label={cta} title={cta}><ArrowRight size={14} aria-hidden /></Link>
           : <Link href={href} className={linkCls}>{cta}<ArrowRight size={13} aria-hidden /></Link>)}
-        {menu}
+        {/* every tile has the kit's "⋯": download (image / data / PDF), print, customize — even one with no record list */}
+        {menu ?? <TileMenu title={title} />}
       </div>
       <div className={`flex min-h-0 flex-1 flex-col transition-opacity duration-200 ${busy ? 'opacity-50' : ''}`}>{children}</div>
     </section>
