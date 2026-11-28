@@ -32,6 +32,7 @@ import { TicketTags } from "./_tags";
 import { ApplyMacro } from "./_macro";
 import { CreateKbArticle } from "./_kbdraft";
 import { TicketHowTo } from "./_guide";
+import { AgentAssist } from "./_assist";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -363,6 +364,7 @@ export default function TicketDetail() {
 
             {t.process === "problem" && <ProblemCard t={t} onChanged={reload} />}
             <RcaPanel t={t} major={data?.major} name={t.name || name} onChanged={reload} />
+            <AgentAssist name={t.name || name} onUseReply={(html) => { setTab("reply"); setDraft(html); setComposerKey((k) => k + 1); setComposerOpen(true); }} />
 
             {/* Evidence attached to the ticket (at creation or later) — always visible, not only in the composer. */}
             {attachments.length > 0 && (
