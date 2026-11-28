@@ -31,6 +31,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
+import { cisCoverage } from '@/lib/cisCoverage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity, AlertTriangle, ArrowRight, Boxes, CalendarClock, ChevronRight, ClipboardCheck, Cpu, Globe,
@@ -71,7 +72,9 @@ type FleetBand = 'excellent' | 'good' | 'fair' | 'poor';
 type FleetCis = {
   avg: number | null; grade: string | null; scanned: number; unscanned: number;
   bands: Record<FleetBand, number>;
-  worst: { id: number; name: string; score: number; band: FleetBand; criticality?: string | null }[];
+  worst: { id: number; name: string; score: number; band: FleetBand; criticality?: string | null; assessed?: number; rules?: number }[];
+  /** scanned assets whose score rests on fewer than 10% of their rules */
+  low_coverage?: number;
 };
 type InvOverview = {
   no_data?: boolean;
@@ -494,6 +497,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
             <p className="m-0 mt-2 text-[12px] leading-[1.55] text-[#475569]">
               Mean CIS benchmark score across <span className="font-semibold text-[#0F172A]">{nfmt(f.scanned)}</span> scanned {f.scanned === 1 ? 'asset' : 'assets'}
               {f.unscanned > 0 ? <> · <span className="font-semibold text-[#0F172A]">{nfmt(f.unscanned)}</span> not yet scanned</> : null}.
+              {(f.low_coverage ?? 0) > 0 && <span className="block text-[#64748B]" data-cis-low-count={f.low_coverage}> {nfmt(f.low_coverage!)} of them {f.low_coverage === 1 ? 'has' : 'have'} fewer than 10% of {f.low_coverage === 1 ? 'its' : 'their'} rules assessed: a provisional score.</span>}
             </p>
           </div>
         </div>
@@ -525,13 +529,15 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
           ) : (
             <ul className="m-0 flex flex-1 list-none flex-col p-0">
               {f.worst.map((w) => {
-                const b = BAND[w.band];
+                const cov = cisCoverage(w.assessed ?? 0, w.rules ?? 0);
+                const b = cov.low ? { bg: '#F1F5F9', ink: '#64748B' } : BAND[w.band];   // provisional: grey, never a coloured band
                 return (
                   <li key={w.id} className="border-b border-[#F1F3F7] last:border-0">
                     <Link href={`/assets/${w.id}`} className="group flex min-h-[34px] items-center gap-3 py-1 text-[12.5px]">
                       <span aria-hidden className="inline-flex h-[23px] w-[36px] shrink-0 items-center justify-center rounded-[7px] text-[12px] font-semibold tabular-nums"
                         style={{ background: b.bg, color: b.ink }}>{Math.round(w.score)}</span>
-                      <span className="min-w-0 flex-1 truncate font-medium text-[#0F172A] transition group-hover:text-[#005B96]" title={`${w.name}${w.criticality ? ` · ${w.criticality}` : ''}`}>{w.name}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium text-[#0F172A] transition group-hover:text-[#005B96]" title={`${w.name}${w.criticality ? ` · ${w.criticality}` : ''}${w.assessed != null ? ` · ${cov.text}` : ''}${cov.low ? ` · ${cov.note}` : ''}`}>{w.name}</span>
+                      {cov.low && <span className="shrink-0 text-[10.5px] text-[#94A3B8]" data-cis-low="1">provisional</span>}
                       {w.criticality && <span className="shrink-0 text-[10.5px] font-medium uppercase tracking-[.03em] text-[#94A3B8]">{w.criticality}</span>}
                       <ChevronRight size={14} aria-hidden className="shrink-0 text-[#CBD5E1] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" />
                     </Link>

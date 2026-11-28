@@ -34,6 +34,7 @@ import {
   Shield, X, AlertTriangle, Plus, Filter, Layers, ChevronDown, ChevronRight,
 } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
+import { cisCoverage } from '@/lib/cisCoverage';
 import { GuideMarker } from '@/components/guide';
 import { InlineLinkPicker, PageLoader } from '@/components/ui';
 
@@ -369,8 +370,10 @@ function CISCard({ assetId, onOpenCompliance }: { assetId: number; onOpenComplia
       ) : (
         <>
           <div className="flex items-baseline gap-2">
-            <span className="text-[22px] font-semibold text-[#0F1F2B] tabular-nums">{hardening ?? '—'}</span>
-            <span className="text-[12px] text-[#8A95A1]">/ 100 hardening</span>
+            <span className={'text-[22px] font-semibold tabular-nums ' + (cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).low ? 'text-[#8A95A1]' : 'text-[#0F1F2B]')}>{hardening ?? '—'}</span>
+            <span className="text-[12px] text-[#8A95A1]" data-cis-coverage title={cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).note || undefined}>
+              / 100 hardening · {cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).text}{cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).low ? ' · provisional' : ''}
+            </span>
           </div>
           <div className="mt-3 flex flex-wrap gap-4 text-[12.5px]">
             <span className="text-[#1F7A54]"><b>{cis.passed ?? 0}</b> pass</span>

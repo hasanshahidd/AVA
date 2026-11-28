@@ -7,6 +7,14 @@ from datetime import datetime, timedelta
 
 TARGET = 85
 
+CIS_MIN_ASSESSED_SHARE = 0.10  # same threshold as the frontend (lib/cisCoverage.ts)
+
+
+def low_cis_coverage(assessed, rules):
+    """True when a CIS score rests on fewer than 10% of the asset's rules: a provisional score.
+    Unknown rule total (0) is never flagged; the score formula itself is not touched."""
+    return bool(assessed and rules and assessed / rules < CIS_MIN_ASSESSED_SHARE)
+
 
 def _cm(key, label, weight, num, den, formula, inverse=False, empty=None):
     """One metric. inverse=True → score is 1-(n/d) (health). empty → score when
@@ -348,12 +356,23 @@ def score_inventory(db, tids, now=None):
                           or getattr(a, "ip_address", None) or f"Asset {a.id}") for a in assets}
     _crit_by_id = {a.id: getattr(a, "criticality", None) for a in assets}
     per_asset_cis_scores = []  # [(asset_id, score 0-100)] for assets with >=1 definitive check
+    _assessed_by_id = {}       # asset_id -> checks with a pass/fail verdict (what the score rests on)
     for _aid, _pm in per_asset_latest.items():
         _p = sum(1 for _s in _pm.values() if _s == "passed")
         _f = sum(1 for _s in _pm.values() if _s == "failed")
         _den = _p + _f
         if _den:
             per_asset_cis_scores.append((_aid, round(_p / _den * 100, 1)))
+            _assessed_by_id[_aid] = _den
+    # Coverage beside the score (the score formula is unchanged): rules applicable to the asset, where known.
+    _rules_by_id = {}
+    try:
+        for _aid in _assessed_by_id:
+            _key = _os_by_id.get(_aid)
+            if _key and _appl_cache.get(_key):
+                _rules_by_id[_aid] = len(_appl_cache[_key])
+    except NameError:  # the applicable-rule lookup above did not run
+        pass
     _scanned = len(per_asset_cis_scores)
     _avg = round(sum(s for _, s in per_asset_cis_scores) / _scanned, 1) if _scanned else None
     _bands = {"excellent": 0, "good": 0, "fair": 0, "poor": 0}
@@ -367,8 +386,11 @@ def score_inventory(db, tids, now=None):
         "unscanned": max(0, N - _scanned),
         "bands": _bands,
         "worst": [{"id": _aid, "name": _name_by_id.get(_aid, f"Asset {_aid}"),
-                   "score": s, "band": _band(s), "criticality": _crit_by_id.get(_aid)}
+                   "score": s, "band": _band(s), "criticality": _crit_by_id.get(_aid),
+                   "assessed": _assessed_by_id.get(_aid, 0), "rules": _rules_by_id.get(_aid, 0)}
                   for _aid, s in _worst],
+        "low_coverage": sum(1 for _aid, _n in _assessed_by_id.items()
+                            if low_cis_coverage(_n, _rules_by_id.get(_aid, 0))),
     }
 
     sections = {
