@@ -150,6 +150,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.jumpcloud",
         "grc.modules.connectors.providers.auth0",
         "grc.modules.connectors.providers.keycloak",
+        "grc.modules.connectors.providers.onelogin",
         # Directory — cloud IdP user import (on-prem AD/LDAP lives in sso_router)
         "grc.modules.connectors.providers.directories",
         # Pen-test — exploit feed
