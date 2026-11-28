@@ -2,7 +2,9 @@
 
 Pulls alerts from the Graylog Events API:
 
-    POST {graylog}/api/events/search   {"filter": {"alerts": "only"}, ...}
+    POST {graylog}/api/events/search   {"filter": {"alerts": "only"}, "page": n, "per_page": m, ...}
+
+paged until `total_events` is reached.
 
 Auth: a Graylog access token sent as HTTP basic `<token>:token` (Graylog's
 documented token scheme). Write-ish calls need `X-Requested-By`.
@@ -25,6 +27,7 @@ _HEADERS = {"Accept": "application/json", "Content-Type": "application/json",
             "X-Requested-By": "caiva-connector"}
 # Graylog event priority: 1 low, 2 normal/medium, 3 high, 4 critical (6.x).
 _PRIORITY = {1: "low", 2: "medium", 3: "high", 4: "critical"}
+_PAGE = 500
 
 
 class GraylogAdapter(SiemAdapter):
@@ -50,21 +53,32 @@ class GraylogAdapter(SiemAdapter):
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
         start = since_or_default(since)
-        body = {
-            "query": "", "page": 1, "per_page": max(1, min(limit, 500)),
-            "filter": {"alerts": "only"},
-            "sort_by": "timestamp", "sort_direction": "desc",
-            "timerange": {"type": "absolute",
-                          "from": start.astimezone(timezone.utc).isoformat(),
-                          "to": datetime.now(timezone.utc).isoformat()},
-        }
-        resp = requests.post(f"{self.console_url}/api/events/search", auth=self._auth(), headers=_HEADERS,
-                             json=body, verify=self.verify_ssl, timeout=60)
-        if resp.status_code != 200:
-            raise http_error("Graylog events search", resp)
-        payload = resp.json() or {}
-        defs = (payload.get("context") or {}).get("event_definitions") or {}
-        return [_to_event(e.get("event") or {}, defs) for e in payload.get("events") or []]
+        limit = max(1, limit)
+        per_page = min(limit, _PAGE)
+        timerange = {"type": "absolute", "from": start.astimezone(timezone.utc).isoformat(),
+                     "to": datetime.now(timezone.utc).isoformat()}
+        events: List[SecurityEvent] = []
+        page = 1
+        while len(events) < limit:  # 1-based page / per_page, until total_events
+            resp = requests.post(f"{self.console_url}/api/events/search", auth=self._auth(), headers=_HEADERS,
+                                 json={"query": "", "page": page, "per_page": per_page,
+                                       "filter": {"alerts": "only"}, "sort_by": "timestamp",
+                                       "sort_direction": "desc", "timerange": timerange},
+                                 verify=self.verify_ssl, timeout=60)
+            if resp.status_code != 200:
+                raise http_error("Graylog events search", resp)
+            payload = resp.json() or {}
+            defs = (payload.get("context") or {}).get("event_definitions") or {}
+            batch = payload.get("events") or []
+            events.extend(_to_event(e.get("event") or {}, defs) for e in batch)
+            try:
+                total = int(payload.get("total_events"))
+            except (TypeError, ValueError):
+                total = None
+            if len(batch) < per_page or (total is not None and page * per_page >= total):
+                break
+            page += 1
+        return events[:limit]
 
 
 def _to_event(ev: Dict[str, Any], defs: Dict[str, Any]) -> SecurityEvent:
@@ -82,6 +96,7 @@ def _to_event(ev: Dict[str, Any], defs: Dict[str, Any]) -> SecurityEvent:
         cve_ids=find_cves(ev.get("message"), fields),
         affected_host=fields.get("host") or fields.get("source") or ev.get("source"),
         affected_ip=fields.get("src_ip") or fields.get("source_ip"),
+        user=fields.get("user_name") or fields.get("username"),
         message=ev.get("message"),
         raw=ev,
     )

@@ -16,8 +16,9 @@ import requests
 
 
 class FakeResp:
-    def __init__(self, status: int, body: Any = None, text: str = ""):
+    def __init__(self, status: int, body: Any = None, text: str = "", headers: Any = None):
         self.status_code = status
+        self.headers = headers or {}
         self._body = body
         self.text = text or (str(body) if body is not None else "")
 
