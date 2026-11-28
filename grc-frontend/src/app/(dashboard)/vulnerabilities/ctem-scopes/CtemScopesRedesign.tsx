@@ -469,8 +469,8 @@ export default function CtemScopesRedesign() {
   );
   const stageStat = (n: number): React.ReactNode => {
     if (n === 1) return <>{s.machines.length === s.assets ? machinesDrill : s.assets} machine{s.assets === 1 ? '' : 's'}{scopeAssets ? ` · ${exposedCount} internet-facing` : ''}</>;
-    if (n === 2) return g.discover ? <><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /> findings · <ScopeNum n={real} filters={{ ...SC, severity: '!info' }} label={`Real vulnerabilities on scope ${s.name}`} /> real / <ScopeNum n={info} filters={{ ...SC, severity: 'info' }} label={`Informational findings on scope ${s.name}`} /> informational</> : 'not run this cycle';
-    if (n === 3) return g.prioritise ? <><ScopeNum n={real} filters={{ ...SC, severity: '!info' }} label={`Prioritised findings on scope ${s.name}`} /> prioritised · <ScopeNum n={s.dangerous} filters={dangerF} label={`Confirmed reachable findings on scope ${s.name}`} /> confirmed reachable</> : 'runs after Discover';
+    if (n === 2) return g.discover ? <><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /> findings · <ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Real vulnerabilities on scope ${s.name}`} /> real / <ScopeNum n={info} filters={{ ...SC, analysable: '0' }} label={`Informational findings on scope ${s.name}`} /> informational</> : 'not run this cycle';
+    if (n === 3) return g.prioritise ? <><ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Prioritised findings on scope ${s.name}`} /> prioritised · <ScopeNum n={s.dangerous} filters={dangerF} label={`Confirmed reachable findings on scope ${s.name}`} /> confirmed reachable</> : 'runs after Discover';
     if (n === 4) return g.validate ? (aiFailed && s.controls === 0 ? `AI unavailable — ${aiRun?.model_errors ?? 0} model errors` : `${s.controls} controls mapped${awaiting ? ` · ${awaiting} awaiting review` : ''}`) : 'runs after Prioritise';
     return g.dispatch ? 'owners on the hook until re-scan' : 'unlocks when Validate dispatches';
   };
@@ -841,8 +841,8 @@ export default function CtemScopesRedesign() {
           <><Btn sm disabled={!stageReachable(2)} onClick={() => stageReachable(2) && completeStage.mutate({ scopeId: s.id, stage: 'discover' })}>↻ Re-run discovery</Btn><Link href={findingsHref} style={{ textDecoration: 'none' }}><Btn sm>Open in register →</Btn></Link></>)}
         <div style={{ ...STRIP, marginBottom: 12 }}>
           <div><div style={SK}>Total findings</div><div style={SV}><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /></div></div>{SEP}
-          <div><div style={SK}>Real vulnerabilities</div><div style={{ ...SV, color: GREEN }}>{real}</div><div style={{ fontSize: 10, color: FAINT }}>carry a CVE → proceed</div></div>{SEP}
-          <div><div style={SK}>Informational</div><div style={{ ...SV, color: MUTED }}><ScopeNum n={info} filters={{ ...SC, severity: 'info' }} label={`Informational findings on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>nothing to fix · excluded</div></div>
+          <div><div style={SK}>Real vulnerabilities</div><div style={{ ...SV, color: GREEN }}><ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Real vulnerabilities on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>carry a CVE, CWE or CVSS vector → proceed</div></div>{SEP}
+          <div><div style={SK}>Informational</div><div style={{ ...SV, color: MUTED }}><ScopeNum n={info} filters={{ ...SC, analysable: '0' }} label={`Informational findings on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>nothing to fix · excluded</div></div>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 11, color: MUTED }}>Asset</span>
             <select value={discAsset} onChange={(e) => setDiscAsset(e.target.value)} style={{ border: `1px solid ${BORDER}`, borderRadius: 9, padding: '6px 10px', fontSize: 11.5, background: '#fff', cursor: 'pointer' }}>

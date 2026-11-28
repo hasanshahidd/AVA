@@ -56,6 +56,7 @@ const FACETS: Facet[] = [
   { key: 'priority', label: 'Contextual priority', type: 'enum', options: ['critical', 'high', 'medium', 'low', 'unscored'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) },
   { key: 'family', label: 'Finding type', type: 'text' },   // ';'-separated plugin families ('uncategorized' = none)
   { key: 'status', label: 'Status', type: 'text' },
+  { key: 'analysable', label: 'Analysable', type: 'bool', trueLabel: 'Real vulnerability (CVE, CWE or CVSS vector)', falseLabel: 'Informational (nothing to analyse)' },
   { key: 'scope', label: 'CTEM scope', type: 'text' },      // scope id: findings on that scope's assets
   { key: 'ids', label: 'Selected findings', type: 'text' }, // csv of finding ids (a counter that names its findings)
 ];

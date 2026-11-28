@@ -38,7 +38,8 @@ _V_KEYS = ("id", "severity", "status", "source", "discovered_at", "kev_flag", "p
            "title", "affected_url", "affected_component",  # these three: the register's dedup key
            "vuln_id",
            "created_at", "resolved_at", "due_date", "is_exception",  # first-detected / resolved windows, overdue, exceptions
-           "plugin_family", "composite_priority")  # finding type / contextual-priority tier (Vulnerabilities overview)
+           "plugin_family", "composite_priority",  # finding type / contextual-priority tier (Vulnerabilities overview)
+           "cwe_id", "cvss_vector")  # CTEM "real vulnerability" rule (analysable)
 
 
 def sev_of(s: Optional[str]) -> str:
@@ -188,6 +189,7 @@ def match_findings(
     ai_pentest: Optional[bool] = None,   # source is an ai-pentest lane (the exec "pentest" section's rule)
     family: Optional[str] = None,        # ';'-separated plugin families (names contain commas); 'uncategorized' = none
     priority: Optional[str] = None,      # csv of PRIORITY_TIERS
+    analysable: Optional[bool] = None,   # carries a CVE, a CWE or a CVSS vector (CTEM: "real vulnerability" vs informational)
 ) -> List[Dict[str, Any]]:
     """Rows of `basis` passing every given filter. Pure: the same predicates the tiles are counted with."""
     closed = set(resolved)
@@ -252,6 +254,8 @@ def match_findings(
         if exception is not None and bool(v.get("is_exception")) != exception:
             return False
         if ai_pentest is not None and ("ai-pentest" in (v["source"] or "").lower()) != ai_pentest:
+            return False
+        if analysable is not None and any((v.get(k) or "").strip() for k in ("cve_id", "cwe_id", "cvss_vector")) != analysable:
             return False
         if fam_f and family_of(v) not in fam_f:
             return False

@@ -302,6 +302,9 @@ def _when(value: Optional[str], end: bool = False) -> Optional[datetime]:
         raise HTTPException(status_code=400, detail="dates must be YYYY-MM-DD or ISO datetimes")
 
 
+IDS_PATTERN = r"^\d+(,\d+)*$"   # csv of vulnerability ids; anything else is a 422
+
+
 class FindingFacets:
     """Facet filters shared by the findings list and /vulnerabilities/summary (interactive drill-down).
 
@@ -346,14 +349,15 @@ class FindingFacets:
         ai_pentest: Optional[bool] = None,
         family: Optional[str] = Query(None, max_length=600, description="';'-separated plugin families; 'uncategorized' = none"),
         priority: Optional[str] = Query(None, max_length=60, description="csv of contextual-priority tiers critical,high,medium,low,unscored"),
+        analysable: Optional[bool] = Query(None, description="carries a CVE, CWE or CVSS vector (CTEM real vs informational)"),
         scope: Optional[int] = Query(None, ge=1, description="CTEM scope id: findings on that scope's assets (the scope resolver)"),
-        ids: Optional[str] = Query(None, max_length=20000, pattern=r"^\d+(,\d+)*$", description="csv of vulnerability ids (a counter that names its findings)"),
+        ids: Optional[str] = Query(None, max_length=20000, pattern=IDS_PATTERN, description="csv of vulnerability ids (a counter that names its findings)"),
     ):
         self.scope, self.ids = scope, ids
         extra = dict(first_from=_when(first_from), first_to=_when(first_to, end=True),
                      resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
                      department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest,
-                     family=family, priority=priority)
+                     family=family, priority=priority, analysable=analysable)
         self.distinct = distinct
         self.department_id = department_id
         self.state = (f"={status_filter}" if status_filter else "closed" if closed_only
