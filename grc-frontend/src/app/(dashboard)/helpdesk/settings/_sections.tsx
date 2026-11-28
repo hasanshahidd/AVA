@@ -20,6 +20,7 @@ import {
   FormError, Note, Section, hdCall, useConfirmDelete,
 } from "../_admin";
 import { SlaTargetsSection } from "./_sla_targets";
+import { HowThisWorks } from "../_how";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
 function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
@@ -530,11 +531,10 @@ export function TemplatesSection() {
       {loading ? <Loading what="templates" />
         : rows.length === 0 ? <Empty icon={Pencil} title="No templates yet" hint="Create a form template." />
         : (
-          <Table head={["Template", "Fields", "About", ""]}>
+          <Table head={["Template", "About", ""]}>
             {rows.map((t) => (
               <tr key={t.name} className="hover:bg-[#F9FAFC]">
                 <td className="px-4 py-2.5 font-medium text-[#0F172A]">{t.template_name}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{(t.fields || []).length}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.about || "—"}</td>
                 <td className="px-4 py-2.5">
                   <RowActions onEdit={() => { setEdit(t); setOpen(true); }} deleting={del.pending === t.name}
@@ -886,14 +886,29 @@ function HolidayListsSection() {
   const { data, loading, error, reload } = useHd<{ holiday_lists: any[] }>("/helpdesk/holiday-lists");
   const [open, setOpen] = useState(false);
   const del = useConfirmDelete();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actErr, setActErr] = useState<string | null>(null);
   const rows = data?.holiday_lists || [];
+  const act = async (key: string, path: string) => {
+    setBusy(key); setActErr(null);
+    const r = await hdCall("post", path);
+    setBusy(null);
+    if (r.ok) reload(); else setActErr(r.error || "That didn't work. Please try again.");
+  };
 
   return (
     <Section title="Holiday lists" description="Non-working dates that pause SLA clocks."
       action={<NewBtn label="New holiday list" onClick={() => setOpen(true)} />}>
+      <HowThisWorks>
+        SLA clocks stop on every date in a list that an SLA policy uses (pick the list on the policy).{" "}
+        <b>Add weekly offs</b> fills in every chosen weekday (for example each Sunday) between the list&apos;s from and
+        to dates; dates already there are kept. <b>Clear dates</b> empties the list so you can start over. Open
+        tickets on a linked policy get their deadlines recalculated straight away.
+      </HowThisWorks>
+      <FormError msg={actErr} />
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="holiday lists" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No holiday lists yet" hint="Create one to attach to an SLA policy." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No holiday lists yet" hint="Create your first list with a date range and weekly off day, then add its weekly offs." />
         : (
           <Table head={["Name", "From", "To", "Weekly off", "Holidays", ""]}>
             {rows.map((h) => (
@@ -904,8 +919,15 @@ function HolidayListsSection() {
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.weekly_off || "—"}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.total_holidays ?? (h.holidays || []).length}</td>
                 <td className="px-4 py-2.5">
-                  <RowActions deleting={del.pending === h.name}
-                    onDelete={() => del.run(h.name, h.holiday_list_name, () => hdCall("delete", `/helpdesk/holiday-lists/${h.name}`), reload)} />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Btn busy={busy === `w${h.name}`} disabled={!!busy || !h.weekly_off || !h.from_date || !h.to_date}
+                      title={!h.weekly_off || !h.from_date || !h.to_date ? "Set a weekly off day and a from/to date range first" : `Add every ${h.weekly_off} in the range`}
+                      onClick={() => act(`w${h.name}`, `/helpdesk/holiday-lists/${h.name}/weekly-off`)}>Add weekly offs</Btn>
+                    <Btn busy={busy === `c${h.name}`} disabled={!!busy || !(h.total_holidays ?? (h.holidays || []).length)}
+                      onClick={() => { if (window.confirm(`Remove every date from “${h.holiday_list_name}”?`)) act(`c${h.name}`, `/helpdesk/holiday-lists/${h.name}/clear`); }}>Clear dates</Btn>
+                    <RowActions deleting={del.pending === h.name}
+                      onDelete={() => del.run(h.name, h.holiday_list_name, () => hdCall("delete", `/helpdesk/holiday-lists/${h.name}`), reload)} />
+                  </div>
                 </td>
               </tr>
             ))}
@@ -944,7 +966,7 @@ function HolidayListForm({ onClose, onSaved }: { onClose: () => void; onSaved: (
           <Field label="From date"><Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} /></Field>
           <Field label="To date"><Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} /></Field>
         </div>
-        <Field label="Weekly off day" hint="Generate recurring weekly offs from the policy's Business hours later.">
+        <Field label="Weekly off day" hint="After creating the list, use “Add weekly offs” to fill in this day across the date range.">
           <Select value={weeklyOff} onChange={(e) => setWeeklyOff(e.target.value)}>
             <option value="">— None —</option>
             {WEEKDAYS.map((d) => <option key={d} value={d}>{d}</option>)}
