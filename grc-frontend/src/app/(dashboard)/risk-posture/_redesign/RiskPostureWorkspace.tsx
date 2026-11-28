@@ -27,6 +27,7 @@ import { RefreshCw, SlidersHorizontal, Activity, ShieldAlert, Target, Layers } f
 import { riskPostureApi } from '@/lib/api';
 import WeightsPanel from '../_weights-panel';
 import TelemetryCard from '../_telemetry/TelemetryCard';
+import { NotApplied } from '@/components/interactive/NotApplied';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
@@ -380,6 +381,8 @@ export default function RiskPostureWorkspace() {
           <SmartSearch entity="riskAssets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" className="mb-2">
             <span className="whitespace-nowrap text-[11.5px] text-[#64748B]"><b className="tabular-nums text-[#0F172A]" data-register-total={concentration.length}>{nfmt(concentration.length)}</b> hosts</span>
           </SmartSearch>
+          {/* a filter that arrived in ?f.* but this list cannot apply (e.g. a telemetry state) is shown, never dropped silently */}
+          <NotApplied entity="riskAssets" filters={search.filters} onRemove={(k) => setSearch({ ...search, filters: Object.fromEntries(Object.entries(search.filters).filter(([x]) => x !== k)) })} />
           {concentration.length === 0 ? (
             <Empty compact title="No assets match" body={search.q || Object.keys(search.filters).length ? 'Clear the search and filters to see the full estate.' : undefined} />
           ) : (

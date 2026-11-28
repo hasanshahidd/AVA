@@ -72,13 +72,13 @@ export default function TelemetrySettings({ canEdit }: { canEdit: boolean }) {
           onChange={(e) => setCfg({ ...cfg, weight: Number(e.target.value) })} style={{ accentColor: '#005B96', width: '100%' }} className="cursor-pointer disabled:cursor-not-allowed" />
       </div>
 
-      <table className="w-full border-collapse text-[11.5px]">
+      <table className="w-full table-fixed border-collapse text-[11.5px]">
         <thead>
           <tr className="text-left text-[10.5px] text-slate-500">
             <th className="py-1 font-medium">Source · factor</th>
             <th className="w-[36px] py-1 text-center font-medium">On</th>
             <th className="w-[64px] py-1 text-right font-medium">Weight</th>
-            <th className="w-[84px] py-1 text-right font-medium">Fresh for (days)</th>
+            <th className="w-[92px] py-1 text-right font-medium">Fresh (days)</th>
           </tr>
         </thead>
         <tbody>
@@ -88,7 +88,7 @@ export default function TelemetrySettings({ canEdit }: { canEdit: boolean }) {
             const isOpen = !!open[ck];
             return [
               <tr key={ck} data-tel-cat={ck} className="border-t border-slate-200">
-                <td className="py-1.5">
+                <td className="overflow-hidden py-1.5">
                   <button type="button" onClick={() => setOpen({ ...open, [ck]: !isOpen })} aria-expanded={isOpen} className="flex items-center gap-1 border-0 bg-transparent p-0 text-left font-semibold text-slate-800">
                     {isOpen ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}{c.label}
                     <span className="font-normal text-slate-400">· {Object.keys(c.factors).length} factor{Object.keys(c.factors).length === 1 ? '' : 's'}</span>
@@ -121,12 +121,12 @@ export default function TelemetrySettings({ canEdit }: { canEdit: boolean }) {
           <span className="font-normal text-slate-400">{preview.isFetching ? 'computing…' : dirty ? 'not saved yet' : 'saved weights'}</span>
         </div>
         {preview.isError ? <p className="m-0 text-[11px] text-rose-700">Preview unavailable.</p> : (
-          <table className="w-full border-collapse text-[11.5px]">
+          <table className="w-full table-fixed border-collapse text-[11.5px]">
             <thead><tr className="text-left text-[10.5px] text-slate-500"><th className="py-0.5 font-medium">Asset</th><th className="w-[70px] text-right font-medium">Current</th><th className="w-[70px] text-right font-medium">New</th><th className="w-[60px] text-right font-medium">Change</th></tr></thead>
             <tbody>
               {(preview.data?.assets ?? []).map((a) => (
                 <tr key={a.id} data-preview-row={a.id} className="border-t border-slate-200">
-                  <td className="max-w-0 truncate py-1 text-slate-800" title={a.name}>{a.name}<span className="ml-1.5 text-[10px] text-slate-400">telemetry {a.telemetry_state.replace('_', ' ')}</span></td>
+                  <td className="truncate py-1 text-slate-800" title={a.name}>{a.name}<span className="ml-1.5 text-[10px] text-slate-400">telemetry {a.telemetry_state.replace('_', ' ')}</span></td>
                   <td className="text-right tabular-nums text-slate-700">{a.current.score ?? '—'}</td>
                   <td className="text-right font-semibold tabular-nums text-slate-900">{a.proposed.score ?? '—'}</td>
                   <td className={`text-right font-semibold tabular-nums ${!a.delta ? 'text-slate-400' : a.delta > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{a.delta == null ? '—' : a.delta === 0 ? '0' : `${a.delta > 0 ? '+' : ''}${a.delta}`}</td>

@@ -387,3 +387,32 @@ def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
     # the factor's count on an asset row == the records its drill lists
     f = next(x for x in rows[0]["factors"] if x["key"] == "edr.detections") if rows[0]["id"] == 1 else None
     assert f and f["count"] == sum(1 for r in s["records"] if r["asset_id"] == 1 and "edr.detections" in r["factors"] and r["fresh"])
+
+
+# ── the save endpoint: Administrator only, validated, audited ────────────────────────
+
+def test_put_config_is_admin_only_validated_and_audited():
+    from fastapi import HTTPException
+    from grc.models import GRCUser, Role, UserRole
+    from grc.modules.risk_posture import telemetry_router as tr
+    eng = create_engine("sqlite://")
+    ITAsset.__table__.metadata.create_all(eng, tables=[t.__table__ for t in (Tenant, GRCUser, Role, UserRole, AuditLog)])
+    s = sessionmaker(bind=eng, autoflush=False, future=True)()
+    s.add(Tenant(id=1, name="A", slug="a"))
+    s.add_all([GRCUser(id=1, username="admin", email="a@x.test", is_active=True), GRCUser(id=2, username="viewer", email="v@x.test", is_active=True)])
+    s.add_all([Role(id=1, name="Administrator"), Role(id=2, name="Viewer"), UserRole(user_id=1, role_id=1, tenant_id=1), UserRole(user_id=2, role_id=2, tenant_id=1)])
+    s.commit()
+    req = SimpleNamespace(state=SimpleNamespace(), client=None)
+    body = tr.ConfigBody(config={"categories": {"siem": {"weight": 80}}})
+    with pytest.raises(HTTPException) as denied:
+        tr.put_config(body, req, s, s.get(GRCUser, 2))
+    assert denied.value.status_code == 403 and "risk_telemetry" not in (s.get(Tenant, 1).settings or {})
+    with pytest.raises(HTTPException) as invalid:
+        tr.put_config(tr.ConfigBody(config={"weight": 101}), req, s, s.get(GRCUser, 1))
+    assert invalid.value.status_code == 422 and "risk_telemetry" not in (s.get(Tenant, 1).settings or {})
+    out = tr.put_config(body, req, s, s.get(GRCUser, 1))
+    assert out["config"]["categories"]["siem"]["weight"] == 80
+    assert s.get(Tenant, 1).settings["risk_telemetry"]["categories"]["siem"]["weight"] == 80
+    rows = s.query(AuditLog).all()
+    assert len(rows) == 1 and rows[0].user_id == 1 and "risk_telemetry_weights" in str({c.name: getattr(rows[0], c.name) for c in AuditLog.__table__.columns})
+    s.close()

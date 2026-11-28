@@ -100,7 +100,7 @@ export default function TelemetryCard() {
               <ul className="m-0 mt-1.5 flex list-none flex-col gap-[3px] p-0">
                 {s.drivers.filter((d) => n({ factor: d.key }) > 0).slice(0, 6).map((d) => (
                   <Drill key={d.key} as="li" variant="row" entity="telemetryAssets" filters={{ factor: d.key }} count={n({ factor: d.key })}
-                    label={`${d.label}: hosts where it adds risk`} className="flex items-center gap-2.5 py-[4px] text-[12px]">
+                    label={`${d.label}: hosts where it adds risk`} title={`Hosts where "${d.label}" (${d.category_label}) adds risk`} className="flex items-center gap-2.5 py-[4px] text-[12px]">
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[#334155]">{d.label}</span>
                       <span className="block truncate text-[10.5px] text-[#94A3B8]">{d.category_label} · avg {d.avg_points} of 100 telemetry points</span>

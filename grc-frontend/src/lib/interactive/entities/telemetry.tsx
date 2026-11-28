@@ -180,7 +180,7 @@ export const telemetryRecords: EntityDef<TelRecord> = {
   ],
   groupBys: [{ key: 'source', label: 'Source' }, { key: 'severity', label: 'Severity' }, { key: 'fresh', label: 'Fresh / stale' }, { key: 'asset', label: 'Asset' }],
   searchFields: [{ key: 'title', label: 'Record' }, { key: 'host', label: 'Host' }, { key: 'asset_name', label: 'Asset' }, { key: 'provider_label', label: 'Provider' }],
-  title: (f) => `Connector records${f.source ? ` · ${dec.include(f.source).map(srcLabel).join(', ')}` : ''}${f.factor ? ` · feeding ${f.factor}` : ''}${f.fresh === '0' ? ' · stale' : f.fresh === '1' ? ' · fresh' : ''}${f.matched === '0' ? ' · no matching asset' : ''}`,
+  title: (f) => `Connector records${f.source ? ` · ${dec.include(f.source).map(srcLabel).join(', ')}` : ''}${f.factor ? ` · feeding ${f.factor}` : ''}${f.fresh === '0' ? ' · stale' : f.fresh === '1' ? ' · fresh' : ''}${f.matched === '0' ? ' · no matching asset' : ''}${f.scored === '1' ? ' · on a scored host' : ''}`,
   columns: [
     {
       key: 'title', label: 'Record', sort: 'title', text: (r) => r.title,

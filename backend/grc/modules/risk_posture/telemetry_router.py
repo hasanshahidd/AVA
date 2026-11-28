@@ -80,15 +80,17 @@ def put_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)
     settings = dict(tenant.settings or {})
     settings["risk_telemetry"] = cfg
     tenant.settings = settings
-    db.commit()
     from grc.rich_audit import write_rich_audit_log
     request.state.audit_explicit = True   # this row replaces the generic middleware row
+    # the audit writer only attaches its row: it must be in the session BEFORE the commit, so the change
+    # and its audit record are saved together
     write_rich_audit_log(
         db=db, tenant_id=tenant_id, user_id=current_user.id, action="update", resource_type="risk_telemetry_weights",
         resource_name="Connector telemetry weights", resource_url="/risk-posture",
         summary="Changed the connector-telemetry risk weights", before=before, after=cfg,
         ip_address=request.client.host if request.client else None,
     )
+    db.commit()
     return {"config": cfg, "is_custom": True}
 
 
