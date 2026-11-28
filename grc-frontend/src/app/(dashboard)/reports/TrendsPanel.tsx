@@ -13,6 +13,18 @@ import {
   type TrendBreakdown, type TrendCard, type TrendPoint, type TrendStatus, type TrendUnit,
 } from '@/lib/reportingExtrasApi';
 import { ACCENT, Chip, EmptyBlock, PanelShell, btnGhost, btnPrimary, fmtDate, inputCls } from './shared';
+import { Drill } from '@/components/interactive';
+import type { EntityKey } from '@/lib/interactive/entities';
+
+// The live records behind a metric, where the product has a register for them. A trend point is a stored
+// daily number (grc_metric_snapshot keeps no rows), so the drill opens the records as they are TODAY and
+// says so; it does not claim to equal a past point.
+const LIVE: Record<string, { entity: EntityKey; filters: Record<string, string>; what: string }> = {
+  vuln_open: { entity: 'findings', filters: {}, what: 'Open findings today' },
+  vuln_kev_open: { entity: 'findings', filters: { kev: '1' }, what: 'Open CISA KEV findings today' },
+  assets_total: { entity: 'assets', filters: {}, what: 'IT assets today' },
+  assets_high_value: { entity: 'assets', filters: { criticality: 'critical,high' }, what: 'Critical and high-value assets today' },
+};
 
 const RANGES = [
   { days: 30, label: '30 days' },
@@ -422,8 +434,16 @@ function MetricDetail({ card, days }: { card: TrendCard; days: number }) {
           <h3 className="text-sm font-semibold text-[var(--color-text)]">{card.label}</h3>
           <p className="mt-0.5 max-w-2xl text-[13px] text-[var(--color-muted)]">{card.definition}</p>
         </div>
-        <span className="text-xs text-[var(--color-muted)]">
-          {nPoints} data point{nPoints === 1 ? '' : 's'} in this range
+        <span className="flex items-center gap-3 text-xs text-[var(--color-muted)]">
+          {LIVE[card.key] && (
+            <Drill entity={LIVE[card.key].entity} scope="none" filters={LIVE[card.key].filters} label={LIVE[card.key].what} title={LIVE[card.key].what} variant="text"
+              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold underline" style={{ color: ACCENT }}>See the records today</Drill>
+          )}
+          {card.key === 'vuln_open' && (['critical', 'high', 'medium', 'low'] as const).map((sv) => (
+            <Drill key={sv} entity="findings" scope="none" filters={{ severity: sv }} label={`Open findings today · Severity: ${sv}`} variant="text"
+              className="cursor-pointer border-0 bg-transparent p-0 text-xs capitalize underline">{sv}</Drill>
+          ))}
+          <span>{nPoints} data point{nPoints === 1 ? '' : 's'} in this range</span>
         </span>
       </div>
 
