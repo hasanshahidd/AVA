@@ -1154,6 +1154,19 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
     return {"ok": True, "name": str(ticket.id)}
 
 
+def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
+    """Why `agent` can't take a ticket (not an agent here / deactivated), else None.
+    The one check for every agent-picked assignee: manual + bulk assign and the
+    New-ticket form (router.create_ticket; internal creators keep their own choice)."""
+    row = db.query(HDAgent).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
+    if not row:
+        return f"'{agent}' is not an agent of this workspace"
+    if row.is_active is False:
+        return (f"{agent} is an inactive agent and can't be assigned tickets. "
+                "Reactivate them on the Agents page or pick someone else.")
+    return None
+
+
 # Sentinel so assign() can tell "field omitted" (leave as-is) from "field = null"
 # (explicit clear) — a team change must NOT wipe the agent, and vice versa.
 _UNSET = object()
@@ -1163,8 +1176,8 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
            actor_email: Optional[str] = None) -> dict:
     """§A15. agent = HD agent email, team = team name. Each is updated ONLY when
     passed (null clears, omitted leaves unchanged) — so setting the team no longer
-    silently wipes the assignee (bug 1). A non-null agent must be a real agent of
-    this workspace (bug 2); a non-resolving team name is rejected rather than
+    silently wipes the assignee (bug 1). A non-null agent must be a real, ACTIVE agent
+    of this workspace (bug 2); a non-resolving team name is rejected rather than
     silently clearing the team."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
@@ -1174,9 +1187,9 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
 
     if agent is not _UNSET:
         if agent:
-            if not (db.query(HDAgent)
-                    .filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()):
-                return {"ok": False, "error": f"'{agent}' is not an agent of this workspace"}
+            err = _unassignable_reason(db, tid, agent)
+            if err:
+                return {"ok": False, "error": err}
             ticket.assigned_agent = agent
             _activity(db, tid, ticket, f"assigned to {agent}")
             _auto_advance_on_assign(db, tid, ticket)  # New→Assigned where the machine allows

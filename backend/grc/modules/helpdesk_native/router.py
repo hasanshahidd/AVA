@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -208,6 +208,10 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
         team_id = department.resolve_department_team(db, tid, data["department_id"])
         if team_id:
             data["agent_group_id"] = team_id
+    if data.get("assigned_agent"):
+        err = tickets._unassignable_reason(db, tid, data["assigned_agent"])
+        if err:
+            raise HTTPException(status_code=400, detail=err)
     return tickets.create_ticket(db, tid, data, raised_by=current_user.email, enforce_required_fields=True)
 
 
@@ -254,12 +258,15 @@ def assign_ticket(name: str, body: AssignBody, db: Session = Depends(get_db),
     # Only forward the fields the client actually sent, so updating the team doesn't
     # wipe the agent (bug 1). model_fields_set tells "sent as null" from "omitted".
     sent = body.model_fields_set
-    return tickets.assign(
+    res = tickets.assign(
         db, tenant_id(db), name,
         agent=body.agent if "agent" in sent else tickets._UNSET,
         team=body.team if "team" in sent else tickets._UNSET,
         actor_email=current_user.email,
     )
+    if res.get("ok") is False:  # a real HTTP error, so bulk assign (hdCall) reports it per ticket
+        raise HTTPException(status_code=404 if res["error"] == "not found" else 400, detail=res["error"])
+    return res
 
 
 # ─── people (stubs) ────────────────────────────────────────────────────────
