@@ -213,6 +213,7 @@ secondary boxes). Typing is debounced 200 ms before `onChange`.
 | `<BarList>` | ★`entity`, ★`rows`, `max`, `color`, `labelWidth`, `stacked`, `fill` | labelled bars. |
 | `<HeatGrid>` | ★`entity`, ★`rows: GridRow[]`, ★`cols: GridCol[]`, ★`value(row, col)`, ★`caption`, `corner`, `totalLabel`, `cellTitle` | every cell, row header, row total and column header drills. `GridRow.total` / `GridCol.total` override the sums (needed under a cross-filter). |
 | `<Donut>` | ★`entity`, ★`parts`, ★`label`, `size`, `thickness`, `center` | SVG at 1:1; each slice a `<Drill as="path">`. |
+| `<FindingsNum>` (`@/components/interactive/FindingsNum`) | ★`n`, ★`filters`, ★`label` | A findings number counted by some other query (a stamped report count, a legacy dashboard field). It asks the summary for the total behind `filters` and becomes a `<Drill>` only when that total equals `n`; otherwise it stays plain and its tooltip says by how much. |
 | `<Breadcrumbs>` | ★`items: { label, onClick? }[]` | The drawer uses it; reusable. |
 | `<ContextMenu>` | ★`x`, ★`y`, ★`items: MenuItem[]`, ★`onClose` | Usually opened via `useOverlays().showMenu(x, y, items)`. `MenuItem = { label, onSelect, icon?, hint?, disabled?, danger?, checked? } | { separator: true }`. |
 | `<PeekCard>` | ★`x`, ★`y`, ★`target`, `count`, `hint` | Usually via `useOverlays().showPeek(...)`. |
@@ -293,6 +294,11 @@ Target string = `<entity>:<key>=<value>;<key>=<value>` with **keys sorted**; ins
 | `overdue`, `exception`, `ai_pentest` | booleans |
 | `family` | `;`-separated plugin families (finding type); `uncategorized` = none |
 | `priority` | csv of contextual-priority tiers `critical,high,medium,low,unscored` (composite_priority >= 9 / 7 / 4) |
+| `scope`, `ids`, `analysable` | CTEM scope id (its assets' findings) · csv of vulnerability ids · carries a CVE / CWE / CVSS vector |
+| `first_scan`, `last_scan` | scan job id: findings on that run's asset FIRST detected / LAST seen inside the run's window (`run_filters.py`); another tenant's job → 404 |
+| `report` | uploaded vulnerability report id: findings imported from it; another tenant's report → 404 |
+| `reach` | csv of `reachable,undeterminable,severed,not_calculated` (attack-path buckets; inside `scope` = that scope's Prioritise counters); unknown bucket → 400 |
+| `assignee`, `mitigated`, `epss_band` | csv of user ids / `none` · bool · csv of `very_high,high,moderate,low,negligible,unscored` (also `group_by` keys) |
 | `search`, `search_in` | text; fields csv of `title,cve_id,vuln_id,affected_host,asset` |
 | `sort` | whitelist: `created_at discovered_at severity cvss epss priority title status due_date cve id`, `-` prefix = descending; anything else → 400 |
 | `skip`, `limit` | paging |
