@@ -1,21 +1,19 @@
 "use client";
 
-/** The fault map in brief (from Avacom fault-map ui/fault-panel.tsx, without the React Flow graph): what failed,
- *  why the RCA thinks so, the cause, the first fix steps, and the components grouped by module with their state. */
+/** The fault map (from Avacom fault-map ui/fault-panel.tsx and ui/fault-map.tsx): what failed, why the RCA thinks
+ *  so, the cause, the first fix steps, and the system drawn as a graph of its modules and components. */
 import { useHd } from "../../_ui";
 import type { FaultMap } from "./_rca_types";
 import { Block, CARD, CONFIDENCE_TONE, Pill, RISK_TONE, TONE, rcaBase } from "./_rca_parts";
-
-const STATE: Record<string, [string, string]> = {
-  root_cause: ["root cause", TONE.red], affected: ["affected", TONE.amber], ruled_out: ["ruled out", TONE.gray], uninvolved: ["not involved", TONE.gray],
-};
+import { FaultGraph } from "./_rca_faultgraph";
 
 export function FaultMapBrief({ name }: { name: string }) {
   const { data } = useHd<FaultMap>(`${rcaBase(name)}/fault-map`);
   if (!data || data.outcome === "not_analyzed" || (!data.brief && !data.modules?.length)) return null;
   const b = data.brief;
   return (
-    <Block title={`Fault map · ${data.system?.name || "this ticket"}`}>
+    <Block title={`Fault map · ${data.system?.name || "this ticket"}`}
+      intro="The system this ticket hit, from the CMDB and the RCA: red marks the way from the system to the root cause. Drag to pan, use the controls to zoom.">
       <div className={`${CARD} flex flex-col gap-3 p-4 text-[13px] text-slate-600`}>
         {b && (
           <div className="flex flex-col gap-1.5">
@@ -35,24 +33,10 @@ export function FaultMapBrief({ name }: { name: string }) {
           </div>
         )}
         {data.modules?.length > 0 && (
-          <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2">
-            {data.modules.map((m) => (
-              <div key={m.name} className="flex flex-col gap-1">
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{m.name}</span>
-                {m.components.map((c) => {
-                  const [label, cls] = STATE[c.state] ?? [c.state, TONE.gray];
-                  return (
-                    <div key={c.id} className="flex flex-wrap items-center gap-1.5" title={c.reason}>
-                      <span className="text-slate-700">{c.name}</span>
-                      <Pill cls={cls}>{label}</Pill>
-                      {c.fault && <span className="text-[12px] text-slate-400">{c.fault.label || c.fault.name}</span>}
-                      {c.alerts_count > 0 && <span className="text-[12px] text-slate-400">· {c.alerts_count} alert{c.alerts_count === 1 ? "" : "s"}</span>}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-            {data.hidden_components > 0 && <p className="text-[12px] text-slate-400 sm:col-span-2">{data.hidden_components} less involved component{data.hidden_components === 1 ? "" : "s"} left off.</p>}
+          <div className="flex flex-col gap-2 border-t border-slate-100 pt-3">
+            <FaultGraph map={data} />
+            {data.hidden_components > 0 && <p className="text-[12px] text-slate-400">{data.hidden_components} less involved component{data.hidden_components === 1 ? "" : "s"} left off.</p>}
+            {!data.topology && <p className="text-[12px] text-slate-400">The CMDB has no relationships for these components, so the parts come from the tickets and the RCA alone.</p>}
           </div>
         )}
       </div>

@@ -983,6 +983,8 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         _chat_reply(db, tid, ticket, content)
         _emit("reply_added", db, tid, ticket)
         _watchers(db, tid, ticket, "new reply", sender)
+    else:
+        _emit("note_added", db, tid, ticket)
     return {"ok": True}
 
 

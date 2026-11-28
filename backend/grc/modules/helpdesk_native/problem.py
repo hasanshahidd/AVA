@@ -86,6 +86,7 @@ def link_incident(pid: int, body: IncidentLink, db: Session = Depends(get_db),
                  action="problem.link_incident", entity="problem", entity_id=pid,
                  after={"incident_id": body.incident_id, "linked_count": len(ids)})
         db.commit()  # the request session rolls back after the endpoint: persist the audit row
+        tickets._emit("problem_incident_linked", db, tid, ticket)
     return r
 
 

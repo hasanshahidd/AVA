@@ -178,6 +178,7 @@ const navigation: NavEntry[] = [
           { name: 'Approval chains',   href: '/helpdesk/admin/approvals',   icon: ShieldCheck, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Locations',         href: '/helpdesk/admin/locations',   icon: MapPin, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Maintenance',       href: '/helpdesk/admin/maintenance', icon: CalendarClock, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Incident memory',   href: '/helpdesk/admin/memory',      icon: Bot,      requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Integrations',      href: '/helpdesk/integrations',      icon: Plug,     requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Channels',          href: '/helpdesk/admin/channels',    icon: MessageSquareText, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'] },

@@ -138,9 +138,13 @@ def changed(current: ReanalysisSettings, values: dict) -> ReanalysisSettings:
 
 
 def load(tenant_id: str) -> ReanalysisSettings:
+    from dataclasses import replace
+
     from grc.modules.helpdesk_native.rca.compat.db import get_tenant_config
 
-    return from_configuration(get_tenant_config(tenant_id))
+    configuration = get_tenant_config(tenant_id)
+    # CAIVA: on only when the tenant turned "Re-analyse automatically" on (rca_reanalyse_auto, default off)
+    return replace(from_configuration(configuration), enabled=configuration.get("rca_reanalyse_auto") is True)
 
 
 def server_allows() -> bool:
@@ -462,10 +466,7 @@ def _settle(pending: PendingReanalysis, started_at: datetime.datetime, settings:
 
 def _runner_mode() -> bool:
     """Whether the background runner runs this process's analyses (``background_runner.install``)."""
-    from grc.modules.helpdesk_native.rca.compat import background_runner
-    from grc.modules.helpdesk_native.rca.rca import analysis
-
-    return isinstance(analysis._executor, (background_runner.QueuedAnalyses, background_runner.InRequest))
+    return False  # CAIVA: no background runner; the analyses run in the process's own pool
 
 
 def _submit():
@@ -497,19 +498,11 @@ def resume() -> None:
 
 def wake_at(at: datetime.datetime) -> None:
     """On a server, start the due re-analyses at ``at`` in this process. Where the background runner runs the
-    analyses, its pass starts them instead (a timer would stop with the request)."""
-    global _timer, _timer_at
-    if _runner_mode():
-        return
-    with _wake_lock:
-        if _timer is not None and _timer.is_alive() and _timer_at is not None and _timer_at <= at:
-            return
-        if _timer is not None:
-            _timer.cancel()
-        _timer = threading.Timer(max(0.0, (at - _utcnow()).total_seconds()) + 1, _wake)
-        _timer.daemon = True
-        _timer_at = at
-        _timer.start()
+    analyses, its pass starts them instead (a timer would stop with the request).
+
+    CAIVA: the Help Desk's 5-minute beat starts the due rows (``rca.service.start_due_reanalyses``); a process
+    timer would carry no tenant database and be lost with a restart."""
+    return None
 
 
 def _wake() -> None:

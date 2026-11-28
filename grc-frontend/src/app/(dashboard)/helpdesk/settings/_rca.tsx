@@ -10,16 +10,17 @@ import { Btn, FormError, Note, Section, Toggle, hdCall } from "../_admin";
 export { Sparkles as RcaIcon } from "lucide-react";
 
 type RcaSettings = {
-  rca_auto_major: boolean; rca_fixes: boolean; rca_drilldown: boolean; rca_ai_chains: boolean;
+  rca_auto_major: boolean; rca_fixes: boolean; rca_drilldown: boolean; rca_ai_chains: boolean; rca_reanalyse_auto: boolean;
   drilldown_server_allows: boolean; memory_embeddings: boolean; memory_auto_playbooks: boolean; ai_configured: boolean;
 };
-type Key = "rca_auto_major" | "rca_fixes" | "rca_drilldown" | "rca_ai_chains" | "memory_embeddings" | "memory_auto_playbooks";
+type Key = "rca_auto_major" | "rca_fixes" | "rca_drilldown" | "rca_ai_chains" | "rca_reanalyse_auto" | "memory_embeddings" | "memory_auto_playbooks";
 
 const SWITCHES: [Key, string][] = [
   ["rca_auto_major", "Analyse a major incident automatically when it is declared"],
   ["rca_fixes", "Allow fix plans: prepare, approve and run (each run needs approval)"],
   ["rca_drilldown", "Let the AI ask the evidence sources for more while it writes"],
   ["rca_ai_chains", "AI builds the cause chains"],
+  ["rca_reanalyse_auto", "Re-analyse automatically when newer evidence arrives"],
   ["memory_embeddings", "Find similar past tickets by meaning (embeddings), not only by their words"],
   ["memory_auto_playbooks", "Draft playbooks automatically from resolved tickets"],
 ];
@@ -43,7 +44,7 @@ export function RcaSettingsSection() {
 
   return (
     <Section title="AI root cause analysis" description="How the AI analyses Problems and major incidents, and what it may do with the result."
-      action={canManage ? <Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} disabled={!Object.keys(draft).length} onClick={save}>Save changes</Btn> : undefined}>
+      action={canManage ? <Btn variant="primary" busy={busy} disabled={!Object.keys(draft).length} onClick={save}>Save changes</Btn> : undefined}>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
@@ -55,6 +56,13 @@ export function RcaSettingsSection() {
               {canManage
                 ? <Toggle checked={value(k)} onChange={(v) => setDraft((d) => ({ ...d, [k]: v }))} label={label} />
                 : <span className="text-[12.5px] text-[#334155]">{label}: <b>{value(k) ? "on" : "off"}</b></span>}
+              {k === "rca_reanalyse_auto" && (
+                <span className="pl-11 text-[11.5px] text-[#64748B]">
+                  Newer evidence is an incident linked to an analysed major incident or Problem, or a reply or note on an analysed Problem.
+                  The analysis runs again within about 5 minutes of the evidence settling, at most once every 30 minutes and 6 times a day
+                  per ticket. Off: the RCA card only shows a &ldquo;Newer evidence&rdquo; banner and an agent re-analyses by hand.
+                </span>
+              )}
               {k === "rca_drilldown" && data.drilldown_server_allows === false && (
                 <span className="pl-11 text-[11.5px] text-amber-700">The server does not allow the drill-down, so this has no effect.</span>
               )}

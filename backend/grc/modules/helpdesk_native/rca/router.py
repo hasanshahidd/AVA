@@ -6,7 +6,9 @@ running an analysis, hints, recording a resolution, preparing a fix and editing 
 execute:workflows, write:reports) are ``helpdesk:tickets:edit``; approving, rejecting or stopping a fix and
 approving or returning a report (execute:fixes, execute:reports) are ``helpdesk:processes:manage``; the
 memory's episodes and playbooks (write:memory) and every setting are ``helpdesk:settings:manage``.
-Fixes stay refused unless the tenant turned ``rca_fixes`` on. Every mutation is audited (``hd_audit``).
+Sending the RCA to a connected Teams, Slack, Jira or ServiceNow connection (execute:workflows) is
+``helpdesk:tickets:edit``. Fixes stay refused unless the tenant turned ``rca_fixes`` on. Every mutation is audited
+(``hd_audit``).
 """
 from __future__ import annotations
 
@@ -17,9 +19,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from ....models import HDTicket, get_db
+from ....models import HDCommunication, HDTicket, HDTicketComment, HDTicketWorklog, get_db
 from .. import tickets
 from ..audit import hd_audit
 from ..common import (
@@ -33,7 +36,8 @@ from ..common import (
 )
 from . import service
 from .compat.db import existed_or_new_session, get_incident_by_id
-from .compat.models import IncidentAnalysis, IncidentAnalysisTrigger, IncidentEpisode, IncidentFix
+from .compat.models import (Incident, IncidentAnalysis, IncidentAnalysisTrigger, IncidentEpisode, IncidentFix,
+                             IncidentStatus)
 from .compat.sql import col, select
 from .incident_report import draft, lifecycle, templates
 from .incident_report.docx import render_docx
@@ -42,7 +46,7 @@ from .incident_report.values import InvalidValue
 from .memory import causes, embeddings, episodes, playbooks, recall
 from .memory import settings as memory_settings
 from .rca import analysis as rca_analysis
-from .rca import drilldown, fix as fixes, reanalysis
+from .rca import delivery, drilldown, fix as fixes, reanalysis
 from .rca.hints import HintError, add_hint, delete_hint, list_hints
 from .rca.leads import MAX_HINT_CHARS, MAX_QUESTION_CHARS
 from .rca.report import ai_configured
@@ -121,6 +125,25 @@ class AnalysisRun(BaseModel):
     sent_to: list[str] = []
 
 
+def _newer_evidence(db: Session, tid, ticket: HDTicket, latest, incident) -> list[str]:
+    """What the ticket gained after its latest finished analysis started: linked incidents, and its own notes,
+    replies and work logs (the evidence the RCA reads first)."""
+    if latest is None or latest.status != "done":
+        return []
+    found = []
+    linked = (incident.alerts_count if incident else 0) - (latest.alerts_count or 0)
+    if linked > 0:
+        found.append(f"{linked} more linked incident{'' if linked == 1 else 's'}")
+    notes = sum(db.query(func.count(model.id)).filter(model.tenant_id == tid, on == ticket.id,
+                                                      model.created_at > latest.created_at).scalar() or 0
+                for model, on in ((HDTicketComment, HDTicketComment.reference_ticket_id),
+                                  (HDCommunication, HDCommunication.reference_ticket_id),
+                                  (HDTicketWorklog, HDTicketWorklog.ticket_id)))
+    if notes:
+        found.append("1 new note, reply or work log" if notes == 1 else f"{notes} new notes, replies or work logs")
+    return found
+
+
 @router.get("/tickets/{name}/rca", description="The latest analysis: its evidence and root cause analysis")
 def get_rca(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view)):
     tid = tenant_id(db)
@@ -132,6 +155,7 @@ def get_rca(name: str, db: Session = Depends(get_db), _: bool = Depends(require_
             out = out.model_copy(update={"status": "failed", "error": INTERRUPTED})
         incident = get_incident_by_id(tid, ticket.id)
         return {"analysis": out, "incident_alerts_count": incident.alerts_count if incident else 0,
+                "newer_evidence": _newer_evidence(db, tid, ticket, latest, incident),
                 "ai_configured": ai_configured(tid), "switches": service.switches(tid)}
 
 
@@ -663,6 +687,59 @@ def export_report(name: str, version: int, format: Literal["html", "docx"] = Que
                                  "X-Content-Type-Options": "nosniff"})
 
 
+# --- sending the RCA (avacom/api/routes/rca_delivery.py) --------------------------------------------------
+# Avacom's routes are set up by an administrator over its providers; in CAIVA each connected Teams, Slack, Jira or
+# ServiceNow connection is a route of its own, made on its first use and kept in step with the connection.
+class DeliveryIn(BaseModel):
+    connection_id: str = Field(min_length=1, max_length=20, pattern=r"^[0-9]+$")
+
+
+def _delivery_out(item) -> dict:
+    return {"id": str(item.id), "analysis_id": str(item.analysis_id) if item.analysis_id else None,
+            "route_name": item.route_name, "provider_type": item.provider_type, "trigger": item.trigger,
+            "status": item.status, "sent_by": item.sent_by, "sent_at": _utc(item.sent_at),
+            "reference": item.reference, "link": item.link, "error": item.error,
+            "unknown": delivery.is_unknown(item)}  # still "sending" long after the channel had to answer
+
+
+def _route_for(tid, connection_id: str, actor: str):
+    from .compat.providers import route_options
+
+    channel = next((c for c in delivery.channels(tid) if c["provider_id"] == connection_id), None)
+    if channel is None:
+        raise delivery.NotFound("connection not found, or not connected")
+    route = next((r for r in delivery.list_routes(tid) if r.provider_id == connection_id), None)
+    return delivery.save_route(tid, actor, channel["name"], connection_id, route_options(tid, connection_id),
+                               route_id=route.id if route else None)
+
+
+@router.get("/tickets/{name}/rca/deliveries",
+            description="The connections the RCA can be sent to, and where it was sent")
+def get_deliveries(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view)):
+    tid = tenant_id(db)
+    ticket = _ticket(db, tid, name)
+    with service.bound(db):
+        return {"channels": delivery.channels(tid),
+                "deliveries": [_delivery_out(d) for d in delivery.list_deliveries(tid, ticket.id)]}
+
+
+@router.post("/tickets/{name}/rca/deliveries", status_code=201,
+             description="Send the latest RCA to a connected Teams, Slack, Jira or ServiceNow connection")
+def send_rca(name: str, body: DeliveryIn, db: Session = Depends(get_db), _: bool = Depends(require_edit),
+             actor: str = Depends(current_user_email)):
+    tid = tenant_id(db)
+    ticket = _ticket(db, tid, name)
+    with service.bound(db):
+        try:  # the delivery is recorded, audited and on the ticket's activity, sent or not (delivery.send)
+            return _delivery_out(delivery.send(tid, ticket.id, _route_for(tid, body.connection_id, actor).id, actor))
+        except delivery.NotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc).capitalize())
+        except delivery.InvalidRoute as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except delivery.DeliveryError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+
 # --- fault map (avacom/api/routes/fault_map.py) ------------------------------------------------------------
 @router.get("/tickets/{name}/rca/fault-map",
             description="The system the ticket hit, the component at fault and the root cause in brief")
@@ -699,6 +776,7 @@ class SettingsIn(BaseModel):
     rca_fixes: StrictBool | None = None
     rca_drilldown: StrictBool | None = None
     rca_ai_chains: StrictBool | None = None
+    rca_reanalyse_auto: StrictBool | None = None
     memory_embeddings: StrictBool | None = None
     memory_auto_playbooks: StrictBool | None = None
 
@@ -717,7 +795,8 @@ def get_rca_settings(db: Session = Depends(get_db), _: bool = Depends(require_se
         return _settings_out(tid)
 
 
-@router.put("/rca/settings", description="Turn auto-RCA, fixes, the drill-down, AI chains or the memory options on/off")
+@router.put("/rca/settings",
+            description="Turn auto-RCA, fixes, the drill-down, AI chains, re-analysis or the memory options on/off")
 def put_rca_settings(wanted: SettingsIn, db: Session = Depends(get_db), _: bool = Depends(require_settings_manage),
                      actor: str = Depends(current_user_email)):
     from .compat.db import get_tenant_config, write_tenant_config
@@ -746,7 +825,8 @@ def put_rca_settings(wanted: SettingsIn, db: Session = Depends(get_db), _: bool 
 
 
 @router.get("/rca/memory/episodes", description="The episodes in the similar-incident memory, latest first")
-def list_episodes(forgotten: bool = False, limit: int = Query(default=50, ge=1, le=MAX_LISTED),
+def list_episodes(forgotten: bool = False, q: str | None = Query(default=None, max_length=100),
+                  limit: int = Query(default=50, ge=1, le=MAX_LISTED),
                   offset: int = Query(default=0, ge=0), db: Session = Depends(get_db),
                   _: bool = Depends(require_view)):
     tid = tenant_id(db)
@@ -754,6 +834,14 @@ def list_episodes(forgotten: bool = False, limit: int = Query(default=50, ge=1, 
         query = select(IncidentEpisode).where(IncidentEpisode.tenant_id == tid,
                                               col(IncidentEpisode.forgotten_at).is_not(None) if forgotten
                                               else col(IncidentEpisode.forgotten_at).is_(None))
+        words = (q or "").strip()
+        if words:  # the ticket's name or number, what the RCA found, the cause people noted
+            like = f"%{words}%"
+            query = query.where(or_(IncidentEpisode.name.ilike(like), IncidentEpisode.problem_summary.ilike(like),
+                                    IncidentEpisode.rca_cause.ilike(like), IncidentEpisode.note.ilike(like),
+                                    IncidentEpisode.problem_shape.ilike(like),
+                                    *([IncidentEpisode.incident_id == int(words.lstrip("#"))]
+                                      if words.lstrip("#").isdigit() else [])))
         rows = session.exec(query.order_by(col(IncidentEpisode.created_at).desc()).offset(offset)
                             .limit(limit + 1)).all()
         return {"items": [episodes.as_dict(row) for row in rows[:limit]], "more": len(rows) > limit,
@@ -782,6 +870,16 @@ def list_playbooks(db: Session = Depends(get_db), _: bool = Depends(require_view
     tid = tenant_id(db)
     with service.bound(db):
         return {"groups": playbooks.groups(tid), "min_episodes": playbooks.MIN_EPISODES}
+
+
+@router.get("/rca/memory/backfill", description="How many resolved tickets the backfill would add to the memory")
+def backfill_preview(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+    tid = tenant_id(db)
+    with service.bound(db), existed_or_new_session() as session:
+        resolved = set(session.exec(select(Incident.id).where(Incident.tenant_id == tid,
+                                                              Incident.status == IncidentStatus.RESOLVED.value)).all())
+        known = set(session.exec(select(IncidentEpisode.incident_id).where(IncidentEpisode.tenant_id == tid)).all())
+    return {"resolved": len(resolved), "missing": len(resolved - known)}
 
 
 @router.post("/rca/memory/backfill", description="Build the episodes of tickets resolved before the memory existed")
