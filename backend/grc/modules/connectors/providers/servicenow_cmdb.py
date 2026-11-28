@@ -24,7 +24,10 @@ _DEFAULT_TABLE = "cmdb_ci_computer"
 _DEFAULT_QUERY = "operational_status=1"  # Operational CIs only
 _PAGE = 200
 _FIELDS = ("sys_id,name,host_name,fqdn,ip_address,mac_address,serial_number,manufacturer,"
-           "model_id,os,os_version,location,operational_status,sys_class_name")
+           "model_id,os,os_version,location,operational_status,sys_class_name,"
+           # owner / environment ("Used for") / criticality (cmdb_ci_service's busines_criticality,
+           # ServiceNow's own spelling); fields a class lacks are simply absent from the reply.
+           "owned_by,used_for,busines_criticality")
 
 
 class ServiceNowCmdbAdapter(CmdbAdapter):
@@ -78,6 +81,7 @@ def _to_ci(r: Dict[str, Any]) -> ConfigurationItem:
         ci_type=g("sys_class_name"), host_name=g("host_name"), fqdn=g("fqdn"), ip_address=g("ip_address"),
         mac_address=g("mac_address"), serial_number=g("serial_number"), manufacturer=g("manufacturer"),
         model=g("model_id"), os_name=os_name, location=g("location"), status=g("operational_status"), raw=r,
+        owner=g("owned_by"), criticality=g("busines_criticality"), environment=g("used_for"),
     )
 
 
