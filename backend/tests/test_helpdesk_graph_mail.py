@@ -14,14 +14,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import HDEmailAccount, HDTicket
+from grc.models import HDEmailAccount, HDMailBlockedSender, HDMailIntakeLog, HDMailRule, HDTicket
 from grc.modules.helpdesk_native import graph_mail, mail
 
 
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (HDEmailAccount, HDTicket):
+    for m in (HDEmailAccount, HDTicket, HDMailRule, HDMailBlockedSender, HDMailIntakeLog):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s

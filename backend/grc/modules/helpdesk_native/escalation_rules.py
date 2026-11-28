@@ -174,7 +174,7 @@ def _fire(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -> bool:
         notify.notify_users(db, tid, subject=f"Escalation: ticket #{t.id} ({rule.name})",
                             message=f"'{t.subject}' matched escalation rule '{rule.name}'"
                                     + (f": {'; '.join(done)}." if done else "."),
-                            emails=emails, user_ids=ids, kind="warning", ticket_id=t.id)
+                            emails=emails, user_ids=ids, kind="warning", ticket_id=t.id, event="escalated")
         db.commit()
     if any(d != MI_SKIPPED for d in done):
         sla_watch._emit("ticket_escalated", db, tid, t)

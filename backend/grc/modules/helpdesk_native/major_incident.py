@@ -131,7 +131,7 @@ def post_update(db: Session, tid: int, name: str, message: str, actor: Optional[
              entity_id=major.id, after={"children": len(kids), "replied": fanned})
     notify.notify_users(db, tid, subject=f"Major incident #{major.id} update: {major.subject}"[:200],
                         message=message[:500], emails=[c.assigned_agent for c in kids], exclude=[actor],
-                        kind="warning", ticket_id=major.id, send_email=False)
+                        kind="warning", ticket_id=major.id, event="major_incident")  # email: opt-in per agent
     db.commit()
     tickets._emit("major_incident_updated", db, tid, major)
     return {"ok": True, "children": len(kids), "replied": fanned}

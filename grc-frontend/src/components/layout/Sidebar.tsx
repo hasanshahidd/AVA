@@ -159,6 +159,7 @@ const navigation: NavEntry[] = [
           { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Knowledge Base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Canned Responses & Macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'My notifications', href: '/helpdesk/my-notifications', icon: Rss,         requiredPermissions: ['helpdesk:tickets:view'] },
         ],
       },
       {

@@ -314,6 +314,8 @@ def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
     failure is swallowed so it can never break the ticket operation."""
     from .rca.service import on_ticket_event  # AI RCA: episode on resolve, optional auto-RCA (never raises)
     on_ticket_event(db, tid, event, ticket)
+    from .collab_posts import on_event as collab_post  # night-b: Teams/Slack channel posts (never raises)
+    collab_post(db, tid, event, ticket)
     try:
         from grc.modules.itsm_integrations import dispatch
     except ImportError:

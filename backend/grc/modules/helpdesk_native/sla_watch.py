@@ -142,7 +142,7 @@ def write_breaches(db: Session, tid: int, now: datetime) -> int:
             emails, ids = owner(db, t)
             notify.notify_users(db, tid, subject=f"SLA breached: ticket #{t.id}",
                                 message=f"'{t.subject}' has missed its SLA.", emails=emails,
-                                user_ids=ids, kind="warning", ticket_id=t.id)
+                                user_ids=ids, kind="warning", ticket_id=t.id, event="sla_breach")
             db.commit()
             _emit("sla_breached", db, tid, t)
             done += 1
@@ -184,7 +184,7 @@ def send_warnings(db: Session, tid: int, now: datetime) -> int:
                     db, tid, subject=f"SLA warning {level}: ticket #{t.id} {clock} due soon",
                     message=f"'{t.subject}' has used {pct}% of its {clock} time "
                             f"(due {deadline:%Y-%m-%d %H:%M} UTC).",
-                    emails=emails, user_ids=ids, kind="warning", ticket_id=t.id)
+                    emails=emails, user_ids=ids, kind="warning", ticket_id=t.id, event="sla_warning")
                 db.commit()
                 fired.update((t.id, k) for k in keys)
                 sent += 1
