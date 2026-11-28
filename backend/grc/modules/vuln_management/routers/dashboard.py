@@ -16,11 +16,19 @@ from ....schemas import (
     VulnerabilityDashboard, OverdueVulnerabilityResponse, AssetExposureResponse
 )
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant
-from .._adhoc_filter import exclude_adhoc, inventory_assets_only
+from .._adhoc_filter import exclude_adhoc as _exclude_adhoc, inventory_assets_only
 # Single source of truth: RESOLVED_STATUSES + the shared deduped-distinct count helper.
 from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, distinct_vuln_count, real_findings_only  # noqa: F401 (re-exported for callers)
 
 router = APIRouter(prefix="/dashboard", tags=["Vulnerability Dashboard"])
+
+
+def exclude_adhoc(db: Session):
+    """Every dashboard query in this file counts FINDINGS: inventory / manual rows (the shared ad-hoc rule)
+    with template_type NULL - the rows the Standard register lists. A bridged advisory CVE ("Advisory") or an
+    NCA-template row is an advisory with no asset behind it; counted here, a click on "Critical" listed advisories."""
+    from sqlalchemy import and_
+    return and_(_exclude_adhoc(db), Vulnerability.template_type.is_(None))
 
 
 def _register_open_counts(db: Session, tenant_ids: list, asset_ids: Optional[list] = None) -> Dict[int, int]:

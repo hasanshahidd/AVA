@@ -108,7 +108,8 @@ def distinct_vuln_counts(db: Session, user_tenants: list, *, inventory_only: boo
         Vulnerability.affected_component, Vulnerability.severity, Vulnerability.status,
     )).filter(Vulnerability.tenant_id.in_(user_tenants))
     if inventory_only:
-        q = q.filter(exclude_adhoc(db))
+        # findings only (template_type NULL): a bridged advisory / NCA-template row is not a finding
+        q = q.filter(exclude_adhoc(db), Vulnerability.template_type.is_(None))
     vulns = q.all()
     groups, _ = fold_distinct_vulns(db, vulns, inventory_only=inventory_only)
     open_ids = {v.id for v in vulns if (v.status or "") not in RESOLVED_STATUSES}
