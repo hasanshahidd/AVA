@@ -37,7 +37,10 @@ class CensysAdapter(EasmSourceAdapter):
     def test_connection(self) -> ConnectionTestResult:
         token = self.credentials.get("personal_access_token")
         if not token:
-            return ConnectionTestResult(success=False, message="Censys Personal Access Token missing")
+            legacy = self.credentials.get("api_id")  # a row saved before the Platform API move
+            return ConnectionTestResult(success=False, message=(
+                "Censys retired the legacy API ID / secret: edit this connector and add a Platform "
+                "Personal Access Token." if legacy else "Censys Personal Access Token missing"))
         org = (self.credentials.get("organization_id") or "").strip()
         url = (f"{CENSYS_API}/accounts/organizations/{quote(org, safe='')}/credits" if org
                else f"{CENSYS_API}/accounts/users/credits")
