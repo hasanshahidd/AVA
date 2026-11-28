@@ -42,7 +42,9 @@ import {
   CARD_SHADOW, Empty, FONT, Key, Loading, Pill, SEV, Skel, T, Unavailable,
   alpha, nfmt, pctOf, plural, share, type Tone,
 } from '../../dashboard/_components/kit';
-import { BarList, PartLegend, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
+import { BarList, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
+import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, type Datum, type Filters } from '@/components/interactive';
+import { ASSET_FACETS } from '@/lib/interactive/assetBasis';
 
 /* ---------- API shapes (only the fields this page reads; all additive keys optional) ---------- */
 type Named = { label: string; n: number; gap?: boolean };
@@ -95,6 +97,24 @@ const REG = '/assets?tab=inventory';
 function Go({ href, ...rest }: { href: string; className?: string; title?: string; children: ReactNode }) {
   return href.startsWith('/assets?') ? <a href={href} {...rest} /> : <Link href={href} {...rest} />;
 }
+
+/* ---------- drills ----------
+   Every count on this page is over ALL inventory rows (the estate-overview basis = scope=all), and each
+   asset carries the bucket it was counted under on every dimension (GET /estate-overview/tags, same
+   backend pass), so a number and the list its drill opens are the same rows. scope="none": these
+   numbers are server sums, so the page has no cross-filter to merge in. */
+const ALL: Filters = { scope: 'all' };
+const lc = (s: string) => s.trim().toLowerCase();
+/** The filter value behind a server label: the facet option with that label, else the lower-cased label. */
+const facetValue = (key: string, label: string) =>
+  ASSET_FACETS.find((f) => f.key === key)?.options?.find((o) => o.label.toLowerCase() === lc(label))?.value ?? (lc(label) === 'not set' ? 'unset' : lc(label));
+function D({ f, n, label, variant = 'text', as = 'span', className, children }: {
+  f: Filters; n: number; label: string; variant?: 'row' | 'cell' | 'text' | 'none'; as?: string; className?: string; children?: ReactNode;
+}) {
+  return <Drill entity="assets" scope="none" filters={{ ...ALL, ...f }} count={n} label={label} variant={variant} as={as} className={className}>{children ?? nfmt(n)}</Drill>;
+}
+const datums = (rows: Named[] | undefined, key: string, color: string = T.base): Datum[] =>
+  (rows ?? []).map((x) => ({ key: x.label, label: x.label, n: x.n, c: x.gap ? GREY : color, filters: { ...ALL, [key]: facetValue(key, x.label) } }));
 
 /* Colour language — the product's own tokens only. External = base blue, Internal = success
    green (the validated categorical pair the register already uses); gaps / unknowns = grey.
@@ -192,10 +212,10 @@ export default function InventoryOverview() {
         ] : []}
         roots={d?.external.roots}
         stats={d ? [
-          { label: 'Probed outside-in', value: share(d.external.facets.probed, d.external.total) || '0%', sub: `${nfmt(d.external.facets.probed)} of ${nfmt(d.external.total)} names` },
-          { label: 'Behind CDN / WAF', value: nfmt(d.external.facets.cdn_waf), sub: `of ${nfmt(d.external.facets.probed)} probed` },
-          { label: 'TLS certificate expired', value: nfmt(d.external.facets.tls_expired), alarm: d.external.facets.tls_expired > 0 },
-          { label: 'TLS expiring ≤30 days', value: nfmt(d.external.facets.tls_expiring_30d), alarm: d.external.facets.tls_expiring_30d > 0 },
+          { label: 'Probed outside-in', value: share(d.external.facets.probed, d.external.total) || '0%', sub: `${nfmt(d.external.facets.probed)} of ${nfmt(d.external.total)} names`, f: { side: 'external', probed: '1' }, n: d.external.facets.probed },
+          { label: 'Behind CDN / WAF', value: nfmt(d.external.facets.cdn_waf), sub: `of ${nfmt(d.external.facets.probed)} probed`, f: { side: 'external', hosting: 'cdn / waf-fronted' }, n: d.external.facets.cdn_waf },
+          { label: 'TLS certificate expired', value: nfmt(d.external.facets.tls_expired), alarm: d.external.facets.tls_expired > 0, f: { tls_expired: '1' }, n: d.external.facets.tls_expired },
+          { label: 'TLS expiring ≤30 days', value: nfmt(d.external.facets.tls_expiring_30d), alarm: d.external.facets.tls_expiring_30d > 0, f: { tls_expiring: '1' }, n: d.external.facets.tls_expiring_30d },
         ] : []} />
       <SidePanel kind="internal" q={estateQ} className="xl:col-span-6"
         lists={d ? [
@@ -205,9 +225,9 @@ export default function InventoryOverview() {
         note={d ? absentNote(d.internal.classes.filter((c) => !c.n && !INT_CORE.includes(c.label)).map((c) => c.label)) : undefined}
         stats={d ? [
           { label: 'OS profiled', value: share(d.internal.facets.os_profiled, d.internal.total) || '0%', sub: `${nfmt(d.internal.facets.os_profiled)} of ${nfmt(d.internal.total)}` },
-          { label: 'CIS benchmarked', value: share(d.coverage.cis, d.internal.total) || '0%', sub: `${nfmt(d.coverage.cis)} of ${nfmt(d.internal.total)}` },
-          { label: 'End-of-life dated', value: share(d.eol.known, d.internal.total) || '0%', sub: `${nfmt(d.eol.known)} of ${nfmt(d.internal.total)}` },
-          { label: 'Past vendor end-of-life', value: nfmt(d.eol.past), sub: `${nfmt(d.eol.soon)} due ≤90 days`, alarm: d.eol.past > 0 },
+          { label: 'CIS benchmarked', value: share(d.coverage.cis, d.internal.total) || '0%', sub: `${nfmt(d.coverage.cis)} of ${nfmt(d.internal.total)}`, f: { side: 'internal', cis: '1' }, n: d.coverage.cis },
+          { label: 'End-of-life dated', value: share(d.eol.known, d.internal.total) || '0%', sub: `${nfmt(d.eol.known)} of ${nfmt(d.internal.total)}`, f: { eol: 'past,soon,known' }, n: d.eol.known },
+          { label: 'Past vendor end-of-life', value: nfmt(d.eol.past), sub: `${nfmt(d.eol.soon)} due ≤90 days`, alarm: d.eol.past > 0, f: { eol: 'past' }, n: d.eol.past },
         ] : []} />
       <AdvisoryExposureCard className="xl:col-span-12" />
       <ClassMatrix q={estateQ} className="xl:col-span-8" />
@@ -346,8 +366,8 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
   const onboarded = devs.filter((x) => x.in_inventory).length;
   const active = d?.lifecycle.find((l) => l.label === 'active')?.n ?? 0;
   const tone = GRADE_TONE[p?.grade ?? ''] ?? SEV.info;
-  const cells: { key: string; label: string; href: string; loading: boolean; value: ReactNode; sub: ReactNode }[] = [
-    { key: 'estate', label: 'Asset estate', href: REG, loading: estate.isLoading,
+  const cells: { key: string; label: string; href: string; loading: boolean; value: ReactNode; sub: ReactNode; f?: Filters; n?: number }[] = [
+    { key: 'estate', label: 'Asset estate', href: REG, loading: estate.isLoading, f: { rollup: '1' }, n: d ? d.rolled_total ?? d.total : undefined,
       // Headline is the rolled managed-asset count (apex domain = one asset, the
       // Register / Risk Posture basis); hosts shown alongside so "6 assets" and a
       // 12-host estate never read as a contradiction.
@@ -357,24 +377,29 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
       sub: p?.score != null ? 'target 85 · see Risk posture' : inv.data ? 'not scored yet' : 'unavailable' },
     { key: 'onboarded', label: 'Onboarded from discovery', href: '/asset-discovery', loading: devices.isLoading,
       value: devs.length ? `${pctOf(onboarded, devs.length)}%` : '—', sub: devices.data ? (devs.length ? `${nfmt(onboarded)} of ${nfmt(devs.length)} discovered` : 'nothing discovered yet') : 'unavailable' },
-    { key: 'seen', label: 'Seen in last 30 days', href: `${REG}&view=stale`, loading: estate.isLoading,
+    { key: 'seen', label: 'Seen in last 30 days', href: `${REG}&view=stale`, loading: estate.isLoading, f: { seen30: '1' }, n: d?.coverage.seen_30d,
       value: d?.total ? share(d.coverage.seen_30d, d.total) || '0%' : '—', sub: d ? `${nfmt(d.coverage.seen_30d)} of ${nfmt(d.total)} hosts` : 'unavailable' },
-    { key: 'owner', label: 'Owner assigned', href: `${REG}&view=unowned`, loading: estate.isLoading,
+    { key: 'owner', label: 'Owner assigned', href: `${REG}&view=unowned`, loading: estate.isLoading, f: { owned: '1' }, n: d?.coverage.owner,
       value: d?.total ? share(d.coverage.owner, d.total) || '0%' : '—', sub: d ? `${nfmt(d.coverage.owner)} of ${nfmt(d.total)} hosts` : 'unavailable' },
-    { key: 'life', label: 'In active service', href: REG, loading: estate.isLoading,
+    { key: 'life', label: 'In active service', href: REG, loading: estate.isLoading, f: { lifecycle: 'active' }, n: d ? active : undefined,
       value: d?.total ? share(active, d.total) || '0%' : '—', sub: d ? `${nfmt(active)} active · ${nfmt(d.total - active)} other states` : 'unavailable' },
   ];
   return (
     <section aria-label="Estate summary" className={`flex min-w-0 flex-col overflow-hidden rounded-[14px] border border-[#E2E5EC] bg-white lg:flex-row lg:items-stretch ${CARD_SHADOW} ${className}`}>
       <div className="grid min-w-0 flex-1 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
-        {cells.map((c, i) => (
-          <Go key={c.key} href={c.href}
-            className={`group flex min-w-0 flex-col justify-center px-5 py-2.5 transition hover:bg-[#F6F7FB] ${i ? 'border-l border-[#EEF1F5]' : ''}`}>
-            <span className="flex items-center gap-1 truncate text-[11.5px] font-medium text-[#64748B]">{c.label}<ChevronRight size={12} aria-hidden className="text-[#CBD5E1] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" /></span>
-            {c.loading ? <Skel h={24} w="55%" className="my-1" /> : <span className="mt-0.5 truncate text-[22px] font-semibold leading-[1.2] text-[#0F172A]">{c.value}</span>}
-            <span className="truncate text-[11.5px] text-[#64748B]">{c.sub}</span>
-          </Go>
-        ))}
+        {cells.map((c, i) => {
+          const cls = `group flex min-w-0 flex-col justify-center px-5 py-2.5 transition hover:bg-[#F6F7FB] ${i ? 'border-l border-[#EEF1F5]' : ''}`;
+          const inner = (
+            <>
+              <span className="flex items-center gap-1 truncate text-[11.5px] font-medium text-[#64748B]">{c.label}<ChevronRight size={12} aria-hidden className="text-[#CBD5E1] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" /></span>
+              {c.loading ? <Skel h={24} w="55%" className="my-1" /> : <span className="mt-0.5 truncate text-[22px] font-semibold leading-[1.2] text-[#0F172A]">{c.value}</span>}
+              <span className="truncate text-[11.5px] text-[#64748B]">{c.sub}</span>
+            </>
+          );
+          return c.f && c.n != null
+            ? <D key={c.key} as="div" variant="cell" f={c.f} n={c.n} label={c.label} className={cls}>{inner}</D>
+            : <Go key={c.key} href={c.href} className={cls}>{inner}</Go>;
+        })}
       </div>
       <div className="flex items-center justify-end border-t border-[#EEF1F5] py-2 lg:border-l lg:border-t-0 lg:py-0">{stamp}</div>
     </section>
@@ -562,7 +587,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
 const versions = (o: Sub) => (o.subtypes ?? []).filter((s) => s.label !== o.label)
   .map((s) => `${s.label.replace(/^Windows (Server )?/, '')} ×${nfmt(s.n)}`).slice(0, 3).join(' · ');
 
-type Stat = { label: string; value: string; sub?: string; alarm?: boolean };
+type Stat = { label: string; value: string; sub?: string; alarm?: boolean; f?: Filters; n?: number };
 type ListSpec =
   | { title: string; mode: 'class'; rows: Cls[] }
   | { title: string; mode: 'os'; rows: Sub[] }
@@ -586,7 +611,7 @@ function SidePanel({ kind, q, lists, note, stats, roots, className }: {
   );
   const aside = side ? (
     <div className="flex shrink-0 flex-col items-end">
-      <span className="text-[28px] font-semibold leading-none text-[#0F172A]">{nfmt(side.total)}</span>
+      <D f={{ side: kind }} n={side.total} label={s.name} className="text-[28px] font-semibold leading-none text-[#0F172A]" />
       <span className="mt-1 flex items-center gap-3 text-[12px] text-[#64748B]">{share(side.total, d!.total) || '0%'} of estate<MoreLink href={`${REG}&view=${s.view}`}>Register</MoreLink></span>
     </div>
   ) : null;
@@ -613,9 +638,9 @@ function SidePanel({ kind, q, lists, note, stats, roots, className }: {
           </div>
           <div className="flex flex-wrap gap-1.5">
             {roots.top.map((r) => (
-              <span key={r.label} title={`${r.label}: ${plural(r.n, 'name')}`} className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#E6EAF0] bg-white px-2 py-[3px] text-[11px]">
+              <D key={r.label} variant="cell" f={{ side: 'external', root: lc(r.label) }} n={r.n} label={`Names under ${r.label}`} className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#E6EAF0] bg-white px-2 py-[3px] text-[11px]">
                 <span className="max-w-[160px] truncate font-medium text-[#334155]">{r.label}</span><b className="tabular-nums text-[#0F172A]">{nfmt(r.n)}</b>
-              </span>
+              </D>
             ))}
             {roots.more > 0 && <span className="inline-flex items-center rounded-[7px] bg-[#F1F5F9] px-2 py-[3px] text-[11px] font-medium text-[#64748B]">+{nfmt(roots.more)} more</span>}
           </div>
@@ -626,7 +651,7 @@ function SidePanel({ kind, q, lists, note, stats, roots, className }: {
           <div key={st.label} className={`min-w-0 px-3 first:pl-0 ${i ? 'md:border-l md:border-[#EEF1F5]' : ''}`}>
             <dt className="truncate text-[11.5px] text-[#64748B]">{st.label}</dt>
             <dd className="m-0 mt-0.5 flex min-w-0 items-baseline gap-1.5 text-[18px] font-semibold leading-[1.25]" style={{ color: st.alarm ? SEV.critical.ink : T.text }}>
-              {st.alarm && <AlertTriangle size={14} aria-label="Needs attention" className="self-center" />}{st.value}
+              {st.alarm && <AlertTriangle size={14} aria-label="Needs attention" className="self-center" />}{st.f && st.n != null ? <D f={st.f} n={st.n} label={st.label}>{st.value}</D> : st.value}
               {st.sub && <span className="truncate text-[11.5px] font-normal text-[#64748B]">{st.sub}</span>}
             </dd>
           </div>
@@ -656,8 +681,8 @@ function PanelList({ spec, total, color, where }: { spec: ListSpec; total: numbe
 }
 /** Clean two-line bar row — the row content (and, where expandable, the modal trigger's face).
     A chevron marks the rows that open a drill-down pop-up. */
-function BarRowBody({ label, n, total, max, gap, color, expandable }: {
-  label: ReactNode; n: number; total: number; max: number; gap: boolean; color: string; expandable: boolean;
+function BarRowBody({ label, n, total, max, gap, color, expandable, onExpand }: {
+  label: ReactNode; n: number; total: number; max: number; gap: boolean; color: string; expandable: boolean; onExpand?: () => void;
 }) {
   return (
     <>
@@ -665,7 +690,12 @@ function BarRowBody({ label, n, total, max, gap, color, expandable }: {
         <span className={`min-w-0 flex-1 truncate text-[12.5px] ${n ? 'text-[#0F172A]' : 'text-[#94A3B8]'}`}>{label}</span>
         <span className={`w-[40px] text-right text-[13px] font-semibold tabular-nums ${n ? 'text-[#0F172A]' : 'text-[#CBD5E1]'}`}>{nfmt(n)}</span>
         <span className="w-[40px] text-right text-[12px] tabular-nums text-[#64748B]">{n ? share(n, total) : '—'}</span>
-        {expandable ? <ChevronRight size={13} aria-hidden className="w-[16px] shrink-0 text-[#94A3B8]" /> : <span className="w-[16px] shrink-0" />}
+        {/* data-idr-more: the row's <Drill> leaves clicks on this alone, so the chevron keeps opening the breakdown */}
+        {expandable && onExpand
+          ? <span data-idr-more role="button" tabIndex={0} aria-label="Open the breakdown" title="Breakdown: versions, hygiene, criticality"
+              onClick={(e) => { e.stopPropagation(); onExpand(); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onExpand(); } }}
+              className="grid h-[16px] w-[16px] shrink-0 cursor-pointer place-items-center self-center rounded text-[#94A3B8] hover:bg-[#E2E8F0] hover:text-[#0F172A]"><ChevronRight size={13} aria-hidden /></span>
+          : <span className="w-[16px] shrink-0" />}
       </div>
       <div className="h-[6px] rounded-full bg-[#F1F4F8]">
         {n > 0 && <div className="h-full min-w-[6px] rounded-full" style={{ width: `${(n / max) * 100}%`, background: gap ? GREY : color }} />}
@@ -819,11 +849,11 @@ function AssetList({ samples, total, where, eol }: { samples?: Sample[]; total: 
 function ClassBar({ cls, total, max, color, where }: { cls: Cls; total: number; max: number; color: string; where: 'external' | 'internal' }) {
   const [open, setOpen] = useState(false);
   const subs = (cls.subtypes ?? []).filter((s) => s.n > 0);
-  const row = <BarRowBody label={cls.label} n={cls.n} total={total} max={max} gap={cls.gap} color={color} expandable={cls.n > 0} />;
+  const row = <BarRowBody label={cls.label} n={cls.n} total={total} max={max} gap={cls.gap} color={color} expandable={cls.n > 0} onExpand={() => setOpen(true)} />;
   if (cls.n === 0) return <li className="flex min-h-[31px] flex-col justify-center gap-[4px] px-1.5" title={`${cls.label}: 0`}>{row}</li>;
   return (
     <li>
-      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" className={triggerCls}>{row}</button>
+      <D as="div" variant="row" f={{ side: where, cls: lc(cls.label) }} n={cls.n} label={cls.label} className={triggerCls}>{row}</D>
       {open && (
         <DrillModal color={color} onClose={() => setOpen(false)} title={cls.label}
           meta={<>{nfmt(cls.n)} {cls.n === 1 ? 'asset' : 'assets'} · {share(cls.n, total) || '0%'} of {where === 'external' ? 'external surface' : 'internal estate'}</>}>
@@ -846,11 +876,11 @@ function OsBar({ os, total, max, color }: { os: Sub; total: number; max: number;
   const suffix = versions(os);
   const label = <>{os.label}{suffix ? <span className="text-[11.5px] text-[#64748B]"> · {suffix}</span> : null}</>;
   const openable = os.n > 0 && (vers.length > 0 || (os.samples?.length ?? 0) > 0);
-  const row = <BarRowBody label={label} n={os.n} total={total} max={max} gap={os.gap} color={color} expandable={openable} />;
+  const row = <BarRowBody label={label} n={os.n} total={total} max={max} gap={os.gap} color={color} expandable={openable} onExpand={() => setOpen(true)} />;
   if (!openable) return <li className="flex min-h-[31px] flex-col justify-center gap-[4px] px-1.5" title={`${os.label}: ${nfmt(os.n)}${suffix ? ` (${suffix})` : ''}`}>{row}</li>;
   return (
     <li>
-      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" className={triggerCls}>{row}</button>
+      <D as="div" variant="row" f={{ side: 'internal', os: lc(os.label) }} n={os.n} label={os.label} className={triggerCls}>{row}</D>
       {open && (
         <DrillModal color={color} onClose={() => setOpen(false)} title={os.label}
           meta={<>{nfmt(os.n)} {os.n === 1 ? 'host' : 'hosts'}{(os.eol_past ?? 0) > 0 ? <> · <span style={{ color: SEV.critical.ink, fontWeight: 600 }}>{nfmt(os.eol_past)} past end-of-life</span></> : null}</>}>
@@ -865,8 +895,10 @@ function OsBar({ os, total, max, color }: { os: Sub; total: number; max: number;
 }
 function PlainBar({ row, total, max, color }: { row: { label: string; n: number; gap: boolean }; total: number; max: number; color: string }) {
   return (
-    <li className="flex min-h-[31px] flex-col justify-center gap-[4px] px-1.5" title={`${row.label}: ${nfmt(row.n)} · ${share(row.n, total) || '0%'}`}>
-      <BarRowBody label={row.label} n={row.n} total={total} max={max} gap={row.gap} color={color} expandable={false} />
+    <li>
+      <D as="div" variant="row" f={{ side: 'external', verification: lc(row.label) }} n={row.n} label={row.label} className={triggerCls}>
+        <BarRowBody label={row.label} n={row.n} total={total} max={max} gap={row.gap} color={color} expandable={false} />
+      </D>
     </li>
   );
 }
@@ -992,13 +1024,13 @@ function SideRows({ kind, side, estate }: { kind: keyof typeof SIDE; side: Side;
             {none.length > 0 && <span className="truncate text-[11px] font-normal normal-case tracking-normal text-[#94A3B8]" title={`None found: ${none.join(', ')}`}>· {none.length} of {side.classes.length} classes empty</span>}
           </span>
         </td>
-        <td className={`${cell} text-right tabular-nums`}>{nfmt(side.total)}</td>
+        <td className={`${cell} text-right tabular-nums`}><D f={{ side: kind }} n={side.total} label={`${external ? 'External' : 'Internal'} assets`} /></td>
         <td className={`${cell} text-right tabular-nums text-[#64748B]`}>{share(side.total, estate) || '0%'}</td>
-        <td className={cell}><Pct n={sum('seen_30d')} d={side.total} /></td>
-        <td className={cell}><Pct n={sum('owner')} d={side.total} /></td>
-        <td className={cell}><Pct n={external ? null : present.reduce((acc, c) => acc + (c.cis ?? 0), 0)} d={side.total} /></td>
+        <td className={cell}><Pct n={sum('seen_30d')} d={side.total} f={{ side: kind, seen30: '1' }} what="Seen in 30 days" /></td>
+        <td className={cell}><Pct n={sum('owner')} d={side.total} f={{ side: kind, owned: '1' }} what="Owner assigned" /></td>
+        <td className={cell}><Pct n={external ? null : present.reduce((acc, c) => acc + (c.cis ?? 0), 0)} d={side.total} f={{ side: kind, cis: '1' }} what="CIS benchmarked" /></td>
         <td className={`${cell} pl-4`}><CritMix c={sumCrit(present)} /></td>
-        <td className={`${cell} rounded-r-[8px] pr-3 text-right`}><EolCell e={eol} n={side.total} /></td>
+        <td className={`${cell} rounded-r-[8px] pr-3 text-right`}><EolCell e={eol} n={side.total} f={{ side: kind }} /></td>
       </tr>
       {present.map((c) => (
         <tr key={c.label} className="border-b border-[#F1F3F7]">
@@ -1009,26 +1041,26 @@ function SideRows({ kind, side, estate }: { kind: keyof typeof SIDE; side: Side;
               {c.subtypes.map((x, i) => <span key={x.label} className="whitespace-nowrap">{i > 0 && '· '}{x.label} <b className="font-semibold text-[#334155]">{nfmt(x.n)}</b></span>)}
             </span>
           </td>
-          <td className="py-1.5 text-right font-semibold tabular-nums">{nfmt(c.n)}</td>
+          <td className="py-1.5 text-right font-semibold tabular-nums"><D f={{ side: kind, cls: lc(c.label) }} n={c.n} label={c.label} /></td>
           <td className="py-1.5 text-right tabular-nums text-[#64748B]">{share(c.n, side.total)}</td>
-          <td className="py-1.5"><Pct n={c.seen_30d} d={c.n} /></td>
-          <td className="py-1.5"><Pct n={c.owner} d={c.n} /></td>
-          <td className="py-1.5"><Pct n={c.cis} d={c.n} /></td>
+          <td className="py-1.5"><Pct n={c.seen_30d} d={c.n} f={{ side: kind, cls: lc(c.label), seen30: '1' }} what={`${c.label}, seen in 30 days`} /></td>
+          <td className="py-1.5"><Pct n={c.owner} d={c.n} f={{ side: kind, cls: lc(c.label), owned: '1' }} what={`${c.label}, owner assigned`} /></td>
+          <td className="py-1.5"><Pct n={c.cis} d={c.n} f={{ side: kind, cls: lc(c.label), cis: '1' }} what={`${c.label}, CIS benchmarked`} /></td>
           <td className="py-1.5 pl-4"><CritMix c={c.crit} /></td>
-          <td className="py-1.5 pr-3 text-right"><EolCell e={c.eol} n={c.n} /></td>
+          <td className="py-1.5 pr-3 text-right"><EolCell e={c.eol} n={c.n} f={{ side: kind, cls: lc(c.label) }} /></td>
         </tr>
       ))}
     </tbody>
   );
 }
 
-function Pct({ n, d }: { n: number | null; d: number }) {
+function Pct({ n, d, f, what }: { n: number | null; d: number; f?: Filters; what?: string }) {
   if (n == null) return <span className="block text-right text-[12px] text-[#94A3B8]" title="Host benchmarks don't apply to outside-in assets">n/a</span>;
   if (!d) return <span className="block text-right text-[#CBD5E1]">—</span>;
   return (
     <span className="flex items-center justify-end gap-2" title={`${nfmt(n)} of ${nfmt(d)}`}>
       <span className="h-[5px] w-[40px] rounded-full bg-[#EEF1F5]"><span className="block h-full rounded-full" style={{ width: `${pctOf(n, d)}%`, background: T.base }} /></span>
-      <span className="w-[38px] text-right tabular-nums">{share(n, d) || '0%'}</span>
+      {f ? <D f={f} n={n} label={what ?? ''} className="w-[38px] text-right tabular-nums">{share(n, d) || '0%'}</D> : <span className="w-[38px] text-right tabular-nums">{share(n, d) || '0%'}</span>}
     </span>
   );
 }
@@ -1047,16 +1079,16 @@ function CritMix({ c }: { c: Crit }) {
   );
 }
 
-function EolCell({ e, n }: { e: Eol | null; n: number }) {
+function EolCell({ e, n, f }: { e: Eol | null; n: number; f?: Filters }) {
   if (!e) return <span className="text-[12px] text-[#94A3B8]" title="OS end-of-life isn't observable from outside">n/a</span>;
   if (!n) return <span className="text-[#CBD5E1]">—</span>;
   if (!e.known) return <span className="text-[12px] text-[#94A3B8]" title="No EOL date on the register and no OS the vendor table covers">not tracked</span>;
   if (!e.past && !e.soon) return <span className="text-[12px] text-[#475569]" title={`End-of-life known for ${nfmt(e.known)} of ${nfmt(n)} — none past or due within 90 days`}>In support</span>;
   return (
     <span className="whitespace-nowrap text-[12px]" title={`End-of-life known for ${nfmt(e.known)} of ${nfmt(n)}`}>
-      {e.past > 0 && <b className="font-semibold" style={{ color: SEV.critical.ink }}>{nfmt(e.past)} past</b>}
+      {e.past > 0 && <b className="font-semibold" style={{ color: SEV.critical.ink }}><D f={{ ...f, eol: 'past' }} n={e.past} label="Past end-of-life">{nfmt(e.past)} past</D></b>}
       {e.past > 0 && e.soon > 0 && ' · '}
-      {e.soon > 0 && <b className="font-semibold" style={{ color: SEV.high.ink }}>{nfmt(e.soon)} ≤90d</b>}
+      {e.soon > 0 && <b className="font-semibold" style={{ color: SEV.high.ink }}><D f={{ ...f, eol: 'soon' }} n={e.soon} label="End-of-life due within 90 days">{nfmt(e.soon)} ≤90d</D></b>}
     </span>
   );
 }
@@ -1124,7 +1156,7 @@ function ClassificationCard({ q, className }: { q: Q<Estate>; className: string 
     <Box title="Criticality & data sensitivity" icon={<Activity size={15} />} sub="Business criticality rating and data classification across the estate" busy={busy(q)} className={className}>
       {body(q, 'Classification', (d) => {
         const crit = d.governance?.criticality;
-        const parts: Part[] = CRIT.map((x) => ({ key: x.k, label: x.label, n: crit?.[x.k] ?? 0, c: x.c }));
+        const parts: Datum[] = CRIT.map((x) => ({ key: x.k, label: x.label, n: crit?.[x.k] ?? 0, c: x.c, filters: { ...ALL, criticality: x.k === 'unrated' ? 'none' : x.k } }));
         const rated = parts.filter((p) => p.key !== 'unrated').reduce((s, p) => s + p.n, 0);
         const dc = d.governance?.data_classification;
         return (
@@ -1133,12 +1165,12 @@ function ClassificationCard({ q, className }: { q: Q<Estate>; className: string 
               <Eyebrow>Business criticality</Eyebrow>
               <span className="text-[11px] text-[#64748B]">{nfmt(rated)} of {nfmt(d.total)} rated</span>
             </div>
-            <StackBar parts={parts} label="Assets by criticality" height={12} />
-            <div className="mt-2.5"><PartLegend parts={parts} total={d.total} cols={2} /></div>
+            <DStackBar entity="assets" scope="none" parts={parts} label="Assets by criticality" height={12} />
+            <div className="mt-2.5"><DLegendRows entity="assets" scope="none" parts={parts} total={d.total} /></div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Data classification</Eyebrow>
               {dc && dc.some((r) => r.n > 0)
-                ? <BarList fill rows={bars(dc)} />
+                ? <DBarList entity="assets" scope="none" fill rows={datums(dc, 'data_class')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No data classification recorded yet.</p>}
             </div>
           </div>
@@ -1157,18 +1189,18 @@ function LifecycleCard({ q, className }: { q: Q<Estate>; className: string }) {
   return (
     <Box title="Lifecycle & environment" icon={<Radar size={15} />} sub="Where each asset sits in its service life, and which environment it runs in" busy={busy(q)} className={className}>
       {body(q, 'Lifecycle', (d) => {
-        const life = (d.lifecycle ?? []).map((l) => ({ label: LIFE_LABELS[l.label] ?? l.label, n: l.n, gap: l.label === 'unset' }));
+        const life: Datum[] = (d.lifecycle ?? []).map((l) => ({ key: l.label, label: LIFE_LABELS[l.label] ?? l.label, n: l.n, c: l.label === 'unset' ? GREY : T.base, filters: { ...ALL, lifecycle: l.label } }));
         const env = d.governance?.environment;
         return (
           <div className="flex flex-1 flex-col">
             <div className="flex flex-1 flex-col">
               <Eyebrow>Lifecycle state</Eyebrow>
-              {life.length ? <BarList fill rows={bars(life)} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No lifecycle data.</p>}
+              {life.length ? <DBarList entity="assets" scope="none" fill rows={life} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No lifecycle data.</p>}
             </div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Deployment environment</Eyebrow>
               {env && env.some((r) => r.n > 0)
-                ? <BarList fill rows={bars(env)} />
+                ? <DBarList entity="assets" scope="none" fill rows={datums(env, 'environment')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No environment tagged yet.</p>}
             </div>
           </div>
@@ -1187,22 +1219,22 @@ function OwnershipCard({ q, className }: { q: Q<Estate>; className: string }) {
         const o = d.ownership;
         const owned = o?.owned ?? d.coverage.owner;
         const unowned = o?.unowned ?? (d.total - d.coverage.owner);
-        const parts: Part[] = [
-          { key: 'owned', label: 'Has an owner', n: owned, c: T.base },
-          { key: 'un', label: 'No owner', n: unowned, c: GREY },
+        const parts: Datum[] = [
+          { key: 'owned', label: 'Has an owner', n: owned, c: T.base, filters: { ...ALL, owned: '1' } },
+          { key: 'un', label: 'No owner', n: unowned, c: GREY, filters: { ...ALL, owned: '0' } },
         ];
         return (
           <div className="flex flex-1 flex-col justify-center">
             <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
               <Fig label="Owner assigned" value={share(owned, d.total) || '0%'} sub={`${nfmt(owned)} of ${nfmt(d.total)} assets`} />
-              <Fig label="Without an owner" value={nfmt(unowned)} sub="need an accountable owner" alarm={unowned > 0} />
+              <Fig label="Without an owner" value={<D f={{ owned: '0' }} n={unowned} label="Without an owner" />} sub="need an accountable owner" alarm={unowned > 0} />
             </div>
-            <div className="mt-3"><StackBar parts={parts} label="Ownership coverage" /></div>
-            <div className="mt-2"><PartLegend parts={parts} total={d.total} cols={2} /></div>
+            <div className="mt-3"><DStackBar entity="assets" scope="none" parts={parts} label="Ownership coverage" /></div>
+            <div className="mt-2"><DLegendRows entity="assets" scope="none" parts={parts} total={d.total} /></div>
             <div className="mt-3 border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Largest owning teams</Eyebrow>
               {o?.teams && o.teams.length
-                ? <BarList rows={bars(o.teams)} />
+                ? <DBarList entity="assets" scope="none" rows={datums(o.teams, 'team')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No owning team or department recorded yet.</p>}
             </div>
           </div>
@@ -1219,17 +1251,17 @@ function ProvenanceCard({ q, className }: { q: Q<Estate>; className: string }) {
       {body(q, 'Provenance', (d) => {
         const p = d.provenance;
         const managed = p?.managed ?? 0, discovered = p?.discovered ?? 0, baseline = p?.baseline ?? 0;
-        const parts: Part[] = [
-          { key: 'managed', label: 'Operator-confirmed', n: managed, c: T.base },
-          { key: 'disc', label: 'Auto-discovered', n: discovered, c: '#7FA7C9' },
-          { key: 'base', label: 'Pre-existing / manual', n: baseline, c: GREY },
+        const parts: Datum[] = [
+          { key: 'managed', label: 'Operator-confirmed', n: managed, c: T.base, filters: { ...ALL, mgmt: 'managed' } },
+          { key: 'disc', label: 'Auto-discovered', n: discovered, c: '#7FA7C9', filters: { ...ALL, mgmt: 'discovered' } },
+          { key: 'base', label: 'Pre-existing / manual', n: baseline, c: GREY, filters: { ...ALL, mgmt: 'baseline' } },
         ];
         return (
           <div className="flex flex-1 flex-col">
             <div className="flex flex-1 flex-col">
               <Eyebrow>Origin</Eyebrow>
               {p?.origin && p.origin.some((r) => r.n > 0)
-                ? <BarList fill rows={bars(p.origin)} />
+                ? <DBarList entity="assets" scope="none" fill rows={datums(p.origin, 'origin')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">Origin not recorded for any asset yet.</p>}
             </div>
             <div className="mt-3 border-t border-[#EEF1F5] pt-3">
@@ -1237,8 +1269,8 @@ function ProvenanceCard({ q, className }: { q: Q<Estate>; className: string }) {
                 <Eyebrow>Management state</Eyebrow>
                 <span className="text-[11px] text-[#64748B]">{nfmt(managed)} confirmed</span>
               </div>
-              <StackBar parts={parts} label="Management state" />
-              <div className="mt-2.5"><PartLegend parts={parts} total={d.total} /></div>
+              <DStackBar entity="assets" scope="none" parts={parts} label="Management state" />
+              <div className="mt-2.5"><DLegendRows entity="assets" scope="none" parts={parts} total={d.total} /></div>
             </div>
           </div>
         );
@@ -1262,13 +1294,13 @@ function ComplianceCard({ q, className }: { q: Q<Estate>; className: string }) {
         return (
           <div className="flex flex-1 flex-col">
             <div className="grid grid-cols-3 gap-x-4 gap-y-2">
-              <Fig label="In regulatory scope" value={nfmt(inScope)} sub={share(inScope, d.total) || '0%'} />
-              <Fig label="CDE (PCI)" value={nfmt(c.cde ?? 0)} sub="cardholder data" />
-              <Fig label="ePHI (HIPAA)" value={nfmt(c.ephi ?? 0)} sub="health data" />
+              <Fig label="In regulatory scope" value={<D f={{ in_scope: '1' }} n={inScope} label="In a regulatory scope" />} sub={share(inScope, d.total) || '0%'} />
+              <Fig label="CDE (PCI)" value={<D f={{ pci: '1' }} n={c.cde ?? 0} label="In PCI scope (CDE)" />} sub="cardholder data" />
+              <Fig label="ePHI (HIPAA)" value={<D f={{ hipaa: '1' }} n={c.ephi ?? 0} label="In HIPAA scope (ePHI)" />} sub="health data" />
             </div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Regulated data type</Eyebrow>
-              {reg.length ? <BarList fill rows={bars(reg)} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No regulated-data type set.</p>}
+              {reg.length ? <DBarList entity="assets" scope="none" fill rows={datums(reg, 'regulated')} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No regulated-data type set.</p>}
             </div>
             {scopes.length > 0 && (
               <div className="mt-3 border-t border-[#EEF1F5] pt-3">
@@ -1288,14 +1320,19 @@ function ComplianceCard({ q, className }: { q: Q<Estate>; className: string }) {
    each a labelled band of coverage rows. The estate-wide governance/freshness signals sit below
    as a smaller secondary group. Every number is a regrouping of the same /estate-overview
    completeness dims (+ the software products count the query already carries) — nothing invented. */
-type CovDim = { label: string; n: number; of: number; scope?: string; note?: ReactNode };
+type CovDim = { label: string; n: number; of: number; scope?: string; note?: ReactNode; f?: Filters };
+/** The assets a governance / freshness coverage row counts (rows without an entry stay plain). */
+const COV_F: Record<string, Filters> = {
+  classified: { cls: '!unidentified' }, owner: { owned: '1' }, criticality: { criticality: '!none' }, lifecycle: { life_set: '1' },
+  environment: { environment: '!unset' }, seen30: { seen30: '1' },
+};
 function CoverageCard({ q, className }: { q: Q<Estate>; className: string }) {
   return (
     <Box title="Telemetry coverage" icon={<ShieldCheck size={15} />} sub="How complete our knowledge of the estate is — the signal held for each telemetry domain, and where the blind spots are" busy={busy(q)} className={className}>
       {body(q, 'Coverage', (d) => {
         const dims = d.completeness?.dims ?? [];
         if (!dims.length || !d.total) return <Empty icon={<ShieldCheck size={16} />} title="Coverage appears with assets" body="Once the inventory holds assets, this maps how much telemetry each domain carries." href="/asset-discovery" cta="Bring assets in" />;
-        const pick = (k: string): CovDim | undefined => { const x = dims.find((r) => r.key === k); return x ? { label: x.label, n: x.n, of: x.of } : undefined; };
+        const pick = (k: string): CovDim | undefined => { const x = dims.find((r) => r.key === k); return x ? { label: x.label, n: x.n, of: x.of, f: COV_F[k] } : undefined; };
         // Host-signal denominator = the internal estate size (what every internal-scoped dim is measured against).
         const intOf = dims.find((r) => r.scope === 'internal')?.of ?? 0;
         const sw = d.software;
@@ -1419,7 +1456,7 @@ function CovDomain({ label, blurb, rows, params, samples, total }: {
         {real.length === 0
           ? <p className="m-0 flex-1 pt-[9px] text-[11.5px] text-[#94A3B8]">Not collected yet.</p>
           : <ul className={`m-0 min-w-0 flex-1 list-none p-0 ${real.length > 1 ? 'grid grid-cols-1 gap-x-8 sm:grid-cols-2' : ''}`}>
-              {real.map((r) => <CovRow key={r.label} {...r} bare />)}
+              {real.map((r) => <CovRow key={r.label} {...r} f={undefined} bare />)}
             </ul>}
       </button>
       {open && (
@@ -1447,7 +1484,7 @@ function CovDomain({ label, blurb, rows, params, samples, total }: {
     </>
   );
 }
-function CovRow({ label, n, of, scope, bare, note }: { label: string; n: number; of: number; scope?: string; bare?: boolean; note?: ReactNode }) {
+function CovRow({ label, n, of, scope, bare, note, f }: { label: string; n: number; of: number; scope?: string; bare?: boolean; note?: ReactNode; f?: Filters }) {
   const pct = of > 0 ? pctOf(n, of) : 0;
   const low = of > 0 && pct < 50;
   // Two-line row: full label (never truncated) + big % on top, a full-width bar + fraction below.
@@ -1465,13 +1502,14 @@ function CovRow({ label, n, of, scope, bare, note }: { label: string; n: number;
         <span className="h-[7px] min-w-[40px] flex-1 overflow-hidden rounded-full bg-[#EEF1F5]">
           <span className="block h-full rounded-full" style={{ width: `${pct}%`, minWidth: n > 0 ? 3 : 0, background: low ? SEV.medium.c : T.base }} />
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums text-[#64748B]">{nfmt(n)} / {nfmt(of)}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-[#64748B]">{f ? <D f={f} n={n} label={label} className="font-semibold text-[#0F172A]" /> : nfmt(n)} / {nfmt(of)}</span>
       </div>
     </li>
   );
 }
 
 /* ---------- 6a) Obsolescence & freshness ---------- */
+const SEEN_KEYS = ['d7', 'd30', 'd90', 'old', 'never'];   // the order /estate-overview returns freshness.buckets in
 function ObsolescenceCard({ q, className }: { q: Q<Estate>; className: string }) {
   return (
     <Box title="Obsolescence & freshness" icon={<CalendarClock size={15} />} sub="End-of-life exposure and how recently each asset was last seen" busy={busy(q)} className={className}>
@@ -1481,9 +1519,9 @@ function ObsolescenceCard({ q, className }: { q: Q<Estate>; className: string })
         return (
           <div className="flex flex-1 flex-col">
             <div className="grid grid-cols-3 gap-x-4 gap-y-2">
-              <Fig label="Past end-of-life" value={nfmt(eol.past)} sub="no vendor support" alarm={eol.past > 0} />
-              <Fig label="Due ≤90 days" value={nfmt(eol.soon)} sub="plan replacement" alarm={eol.soon > 0} />
-              <Fig label="EOL dated" value={nfmt(eol.known)} sub={`of ${nfmt(d.internal.total)} internal`} />
+              <Fig label="Past end-of-life" value={<D f={{ eol: 'past' }} n={eol.past} label="Past end-of-life" />} sub="no vendor support" alarm={eol.past > 0} />
+              <Fig label="Due ≤90 days" value={<D f={{ eol: 'soon' }} n={eol.soon} label="End-of-life due within 90 days" />} sub="plan replacement" alarm={eol.soon > 0} />
+              <Fig label="EOL dated" value={<D f={{ eol: 'past,soon,known' }} n={eol.known} label="End-of-life dated" />} sub={`of ${nfmt(d.internal.total)} internal`} />
             </div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
@@ -1491,7 +1529,7 @@ function ObsolescenceCard({ q, className }: { q: Q<Estate>; className: string })
                 {fresh && <span className="text-[11px] text-[#64748B]">{nfmt(fresh.stale)} stale (30d+)</span>}
               </div>
               {fresh?.buckets && fresh.buckets.some((b) => b.n > 0)
-                ? <BarList fill rows={fresh.buckets.map((b) => ({ key: b.label, label: b.label, n: b.n, c: b.gap ? '#E0A45E' : T.base, title: b.label }))} />
+                ? <DBarList entity="assets" scope="none" fill rows={fresh.buckets.map((b, i) => ({ key: b.label, label: b.label, n: b.n, c: b.gap ? '#E0A45E' : T.base, filters: { ...ALL, seen: SEEN_KEYS[i] ?? facetValue('seen', b.label) } }))} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No last-seen timestamps yet.</p>}
             </div>
           </div>
@@ -1506,14 +1544,14 @@ function AttentionCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<I
   const d = estate.data;
   const aq = inv.data?.attention_queue;
   const rows = d ? [
-    { label: 'Assets without an owner', n: d.total - d.coverage.owner, href: `${REG}&view=unowned` },
-    { label: 'External names never probed', n: d.external.total - d.external.facets.probed, href: '/asset-discovery' },
+    { label: 'Assets without an owner', n: d.total - d.coverage.owner, href: `${REG}&view=unowned`, f: { owned: '0' } as Filters },
+    { label: 'External names never probed', n: d.external.total - d.external.facets.probed, href: '/asset-discovery', f: { side: 'external', probed: '0' } as Filters },
     { label: 'Not formally assessed', n: aq ? Math.min(aq.assets_unassessed, d.total) : null, href: REG },
     { label: 'Open critical & high vulnerabilities', n: aq ? aq.open_critical_high_vulns : null, href: '/vulnerabilities' },
     { label: 'TLS certificates expired or ≤30 days', n: d.external.facets.tls_expired + d.external.facets.tls_expiring_30d, href: `${REG}&view=external` },
-    { label: 'Past vendor end-of-life', n: d.eol.past, href: `${REG}&view=internal` },
-    { label: 'Not seen in 30+ days', n: d.total - d.coverage.seen_30d, href: `${REG}&view=stale` },
-    { label: 'Unidentified assets', n: d.unidentified, href: REG },
+    { label: 'Past vendor end-of-life', n: d.eol.past, href: `${REG}&view=internal`, f: { eol: 'past' } as Filters },
+    { label: 'Not seen in 30+ days', n: d.total - d.coverage.seen_30d, href: `${REG}&view=stale`, f: { seen30: '0' } as Filters },
+    { label: 'Unidentified assets', n: d.unidentified, href: REG, f: { cls: 'unidentified' } as Filters },
   ].sort((a, b) => (b.n ?? -1) - (a.n ?? -1)) : [];
   let attnBody: ReactNode;
   if (estate.isLoading) attnBody = <Loading rows={8} />;
@@ -1523,12 +1561,18 @@ function AttentionCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<I
     <ul className="m-0 flex flex-1 list-none flex-col p-0">
       {rows.map((r) => (
         <li key={r.label} className="flex flex-1 border-b border-[#F1F3F7] last:border-0">
-          <Go href={r.href} className="group flex min-h-[30px] flex-1 items-center gap-3 text-[12.5px] hover:text-[#005B96]">
-            <span aria-hidden className="h-[8px] w-[8px] shrink-0 rounded-full" style={{ background: r.n ? SEV.high.c : GREY }} />
-            <span className={`min-w-0 flex-1 truncate ${r.n ? 'text-[#334155]' : 'text-[#94A3B8]'}`}>{r.label}</span>
-            <b className="w-[48px] shrink-0 text-right text-[14px] font-semibold tabular-nums" style={{ color: r.n ? T.text : GREY }} title={r.n == null ? 'Source unavailable' : undefined}>{nfmt(r.n)}</b>
-            <ChevronRight size={14} aria-hidden className="shrink-0 text-[#CBD5E1] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" />
-          </Go>
+          {(() => {
+            const cls = 'group flex min-h-[30px] flex-1 items-center gap-3 text-[12.5px] hover:text-[#005B96]';
+            const inner = (
+              <>
+                <span aria-hidden className="h-[8px] w-[8px] shrink-0 rounded-full" style={{ background: r.n ? SEV.high.c : GREY }} />
+                <span className={`min-w-0 flex-1 truncate ${r.n ? 'text-[#334155]' : 'text-[#94A3B8]'}`}>{r.label}</span>
+                <b className="w-[48px] shrink-0 text-right text-[14px] font-semibold tabular-nums" style={{ color: r.n ? T.text : GREY }} title={r.n == null ? 'Source unavailable' : undefined}>{nfmt(r.n)}</b>
+                <ChevronRight size={14} aria-hidden className="shrink-0 text-[#CBD5E1] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" />
+              </>
+            );
+            return 'f' in r && r.f && r.n != null ? <D as="div" variant="row" f={r.f} n={r.n} label={r.label} className={cls}>{inner}</D> : <Go href={r.href} className={cls}>{inner}</Go>;
+          })()}
         </li>
       ))}
     </ul>

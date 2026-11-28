@@ -40,6 +40,7 @@ import CisBenchmark from './_cis/CisBenchmark';
 // Design-handoff theme (warm cream + IBM Plex), scoped under .asset-suite.
 import './_suite/asset-suite.css';
 import { InventoryStats } from './_suite/InventoryStats';
+import { updateUrl } from '@/lib/interactive/useUrlFilters';
 
 type StatusFilter = 'all' | 'active' | 'inactive' | 'decommissioned';
 type CriticalityFilter = 'all' | 'critical' | 'high' | 'medium' | 'low';
@@ -51,14 +52,17 @@ export default function AssetsPage() {
   // Overview (default) ↔ Inventory register ↔ CIS Benchmark tab. Overview is the
   // C-level landing; the register is one click away at ?tab=inventory. Existing
   // deep-links to ?tab=cis (e.g. from the Performance dashboard) still resolve.
-  const [activeView, setActiveView] = useState<'overview' | 'inventory' | 'cis' | 'history'>(() => {
-    const t = searchParams.get('tab');
-    return t === 'cis' || t === 'inventory' || t === 'history' ? t : 'overview';
+  // The view is READ FROM THE URL on every render (not only at mount), so a link that carries register
+  // filters (?f.* / ?r.*, e.g. "Open in register" from any drill drawer) lands on the register, and
+  // browser Back/Forward walk the views. Switching view drops the previous view's filters.
+  const tabParam = searchParams.get('tab');
+  const hasRegisterFilters = Array.from(searchParams.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.') || k === 'view' || k === 'scan_mode' || k === 'scan_depth');
+  const activeView: 'overview' | 'inventory' | 'cis' | 'history' =
+    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'history' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
+  const switchView = (v: 'overview' | 'inventory' | 'cis' | 'history') => updateUrl((p) => {
+    Array.from(p.keys()).filter((k) => /^(f|r|pf|d|h)\./.test(k) || ['drill', 'view', 'scan_mode', 'scan_depth'].includes(k)).forEach((k) => p.delete(k));
+    if (v === 'overview') p.delete('tab'); else p.set('tab', v);
   });
-  const switchView = (v: 'overview' | 'inventory' | 'cis' | 'history') => {
-    setActiveView(v);
-    router.replace(v === 'overview' ? '/assets' : `/assets?tab=${v}`, { scroll: false });
-  };
   // CIS Benchmark sub-view — its Dashboard/Hierarchy toggle renders on the main
   // tab row (right-aligned), so CisBenchmark is a controlled switch on this.
   const [cisView, setCisView] = useState<'dashboard' | 'hierarchy'>('dashboard');

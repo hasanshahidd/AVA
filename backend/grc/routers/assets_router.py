@@ -402,23 +402,31 @@ def _fold_open_counts(pairs, type_by_asset: dict) -> dict:
     return {aid: len(_fold_distinct(rows, type_by_asset.get(aid))) for aid, rows in rows_by_asset.items()}
 
 
-def _open_findings_by_asset(db: Session, assets: list, user_tenants: list) -> dict:
-    """One query over every listed asset's links → per-asset distinct open count (no N+1)."""
+_OPEN_FINDING_COLS = ("id", "cve_id", "title", "severity", "affected_url", "affected_component")
+# extra display columns for GET /assets/{id}/open-findings (the fold only reads the six above)
+_OPEN_FINDING_DETAIL = ("vuln_id", "status", "cvss_score", "epss_score", "kev_flag", "source", "discovered_at")
+
+
+def _open_finding_pairs(db: Session, asset_ids: list, user_tenants: list, extra: tuple = ()) -> list:
+    """[(asset_id, finding row)] for every OPEN finding linked to the given assets — THE rows behind an
+    asset row's `open_findings` (the count folds them, the per-asset drill lists them)."""
     from sqlalchemy import or_
     from grc.models import Vulnerability, VulnerabilityAssetLink
     from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
-    if not assets:
-        return {}
-    q = (db.query(VulnerabilityAssetLink.asset_id, Vulnerability.id, Vulnerability.cve_id,
-                  Vulnerability.title, Vulnerability.severity, Vulnerability.affected_url,
-                  Vulnerability.affected_component)
+    if not asset_ids:
+        return []
+    cols = _OPEN_FINDING_COLS + tuple(extra)
+    q = (db.query(VulnerabilityAssetLink.asset_id, *(getattr(Vulnerability, c) for c in cols))
          .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
-         .filter(VulnerabilityAssetLink.asset_id.in_([a.id for a in assets]),
+         .filter(VulnerabilityAssetLink.asset_id.in_(asset_ids),
                  Vulnerability.tenant_id.in_(user_tenants),
                  or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES))))
-    pairs = [(aid, {"id": vid, "cve_id": cve, "title": title, "severity": sev,
-                    "affected_url": url, "affected_component": comp})
-             for aid, vid, cve, title, sev, url, comp in q.all()]
+    return [(r[0], dict(zip(cols, r[1:]))) for r in q.all()]
+
+
+def _open_findings_by_asset(db: Session, assets: list, user_tenants: list) -> dict:
+    """One query over every listed asset's links → per-asset distinct open count (no N+1)."""
+    pairs = _open_finding_pairs(db, [a.id for a in assets], user_tenants)
     return _fold_open_counts(pairs, {a.id: a.asset_type for a in assets})
 
 
@@ -1972,6 +1980,23 @@ def delete_asset(
             detail=f"Could not delete this asset — it is still referenced: {str(exc)[:300]}",
         )
     return None
+
+
+@router.get("/{asset_id}/open-findings")
+def asset_open_findings(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The DISTINCT open findings on ONE asset — exactly the rows the register's `open_findings`
+    number counts (same query + same _fold_distinct), so the row number and this list always agree,
+    also for uncredentialed sweep hosts that the dashboard basis leaves out. Read-only, tenant-scoped."""
+    from grc.modules.pentest.service import _fold_distinct
+    asset = _get_asset_for_user(asset_id, current_user, db)
+    user_tenants = get_user_tenants(current_user, db)
+    pairs = _open_finding_pairs(db, [asset.id], user_tenants, _OPEN_FINDING_DETAIL)
+    rows = _fold_distinct([row for _, row in pairs], asset.asset_type)
+    return {"asset": {"id": asset.id, "name": asset.name}, "total": len(rows), "findings": rows}
 
 
 @router.get("/{asset_id}/vuln-risk-profile")

@@ -1501,6 +1501,7 @@ def compute_tenant_posture(
     units: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         k = _rollup_unit_key(r)
+        r["unit"] = k   # additive: lets a client list exactly the hosts behind one rolled-up asset
         u = units.get(k)
         if u is None:
             u = {"score": None, "band": "unknown", "external": bool(r.get("is_external"))}
