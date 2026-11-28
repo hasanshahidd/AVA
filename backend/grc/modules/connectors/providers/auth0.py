@@ -35,6 +35,7 @@ _LOW = {"f", "fp", "fu", "fco", "fcph", "fn", "gd_auth_failed", "gd_otp_rate_lim
 # Guardian (Auth0 MFA) outcomes: the event says whether the second factor was satisfied.
 _MFA_OK = {"gd_auth_succeed"}
 _MFA_FAILED = {"gd_auth_failed", "gd_auth_rejected", "gd_otp_rate_limit_exceed"}
+_PER_PAGE = 100  # Auth0 per_page ceiling
 _MAX_PAGES = 10  # 10 x 100 = Auth0's 1,000-result search window
 
 
@@ -74,7 +75,7 @@ class Auth0Adapter(SiemAdapter):
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
         # shortcut: page/per_page search reaches the newest 1,000 log events (Auth0's documented cap);
         # the next sync continues from last_sync_at. Use log streams for higher-volume tenants.
-        per_page = max(1, min(limit, 100))
+        per_page = max(1, min(limit, _PER_PAGE))
         params: Dict[str, Any] = {"per_page": per_page, "sort": "date:-1"}
         if since:
             params["q"] = f"date:[{iso_z(since)} TO *]"

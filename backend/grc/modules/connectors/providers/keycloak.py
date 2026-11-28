@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 VENDOR = "Keycloak"
 _LOCKOUT_ERRORS = {"user_temporarily_disabled", "user_disabled"}
 _MAX_PAGES = 50
+_PAGE = 100
 
 
 class KeycloakAdapter(SiemAdapter):
@@ -73,7 +74,7 @@ class KeycloakAdapter(SiemAdapter):
         return probe(VENDOR, lambda: ok(VENDOR, self._admin_get("/events", {"max": 1}), "event read"))
 
     def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
-        page = max(1, min(limit, 1000))
+        page = max(1, min(limit, _PAGE))
         params: Dict[str, Any] = {"max": page}
         if since:
             params["dateFrom"] = since.strftime("%Y-%m-%d")  # day granularity; filtered precisely below

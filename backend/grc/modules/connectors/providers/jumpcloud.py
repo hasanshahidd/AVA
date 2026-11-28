@@ -29,6 +29,7 @@ VENDOR = "JumpCloud"
 INSIGHTS_URL = "https://api.jumpcloud.com/insights/directory/v1/events"
 CONSOLE_API = "https://console.jumpcloud.com/api"
 _MAX_PAGES = 50
+_PAGE = 1000
 
 
 class JumpCloudAdapter(SiemAdapter):
@@ -44,12 +45,13 @@ class JumpCloudAdapter(SiemAdapter):
         return h
 
     def _events(self, since: datetime, limit: int) -> List[Dict[str, Any]]:
-        page = max(1, min(limit, 10000))
-        query: Dict[str, Any] = {"service": ["all"], "start_time": iso_z(since), "limit": page, "sort": "DESC"}
+        limit = max(1, limit)
+        query: Dict[str, Any] = {"service": ["all"], "start_time": iso_z(since), "sort": "DESC"}
         rows: List[Dict[str, Any]] = []
         for _ in range(_MAX_PAGES):
+            page = min(_PAGE, limit - len(rows))
             resp = requests.post(INSIGHTS_URL, headers=self._headers(), verify=self.verify_ssl,
-                                 timeout=FETCH_TIMEOUT, json=query)
+                                 timeout=FETCH_TIMEOUT, json={**query, "limit": page})
             body = ok(VENDOR, resp, "Directory Insights read").json()
             batch = [r for r in body if isinstance(r, dict)] if isinstance(body, list) else []
             rows.extend(batch)
