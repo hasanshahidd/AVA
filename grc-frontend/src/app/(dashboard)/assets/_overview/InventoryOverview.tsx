@@ -79,7 +79,7 @@ type InvOverview = {
   no_data?: boolean;
   performance?: { score: number | null; grade: string | null };
   attention_queue?: { assets_unassessed: number; open_critical_high_vulns: number };
-  fleet_cis?: FleetCis;
+  fleet_cis?: FleetCis & { scores?: Record<string, number> };
 };
 type Devices = { devices?: { in_inventory?: boolean }[] };
 type Q<X> = { data?: X | null; isLoading: boolean; isError: boolean; isFetching?: boolean };
@@ -108,10 +108,18 @@ const lc = (s: string) => s.trim().toLowerCase();
 /** The filter value behind a server label: the facet option with that label, else the lower-cased label. */
 const facetValue = (key: string, label: string) =>
   ASSET_FACETS.find((f) => f.key === key)?.options?.find((o) => o.label.toLowerCase() === lc(label))?.value ?? (lc(label) === 'not set' ? 'unset' : lc(label));
-function D({ f, n, label, variant = 'text', as = 'span', className, children }: {
+function D({ f, n, label, variant = 'text', as = 'span', className, children, entity = 'assets', title }: {
   f: Filters; n: number; label: string; variant?: 'row' | 'cell' | 'text' | 'none'; as?: string; className?: string; children?: ReactNode;
+  /** what the number counts: assets (default, all-rows basis) or findings */
+  entity?: 'assets' | 'findings'; title?: string;
 }) {
-  return <Drill entity="assets" scope="none" filters={{ ...ALL, ...f }} count={n} label={label} variant={variant} as={as} className={className}>{children ?? nfmt(n)}</Drill>;
+  // an explicit `scope: ''` drops the all-rows basis (for numbers counted over managed assets only)
+  return <Drill entity={entity} scope="none" filters={entity === 'assets' ? { ...ALL, ...f } : f} count={n} label={label} title={title} variant={variant} as={as} className={className}>{children ?? nfmt(n)}</Drill>;
+}
+/** An assets number whose members are a known id list (scores, product hosts). Plain text until the ids are loaded. */
+function Ids({ ids, n, label, title, className, children }: { ids?: (number | string)[]; n: number; label: string; title: string; className?: string; children?: ReactNode }) {
+  if (!ids || ids.length !== n || !n) return <span className={className}>{children ?? nfmt(n)}</span>;
+  return <D f={{ id: ids.join(',') }} n={n} label={label} title={title} className={className}>{children}</D>;
 }
 const datums = (rows: Named[] | undefined, key: string, color: string = T.base): Datum[] =>
   (rows ?? []).map((x) => ({ key: x.label, label: x.label, n: x.n, c: x.gap ? GREY : color, filters: { ...ALL, [key]: facetValue(key, x.label) } }));
@@ -224,7 +232,7 @@ export default function InventoryOverview() {
         ] : []}
         note={d ? absentNote(d.internal.classes.filter((c) => !c.n && !INT_CORE.includes(c.label)).map((c) => c.label)) : undefined}
         stats={d ? [
-          { label: 'OS profiled', value: share(d.internal.facets.os_profiled, d.internal.total) || '0%', sub: `${nfmt(d.internal.facets.os_profiled)} of ${nfmt(d.internal.total)}` },
+          { label: 'OS profiled', value: share(d.internal.facets.os_profiled, d.internal.total) || '0%', sub: `${nfmt(d.internal.facets.os_profiled)} of ${nfmt(d.internal.total)}`, f: { side: 'internal', os: '!os not visible' }, n: d.internal.facets.os_profiled },
           { label: 'CIS benchmarked', value: share(d.coverage.cis, d.internal.total) || '0%', sub: `${nfmt(d.coverage.cis)} of ${nfmt(d.internal.total)}`, f: { side: 'internal', cis: '1' }, n: d.coverage.cis },
           { label: 'End-of-life dated', value: share(d.eol.known, d.internal.total) || '0%', sub: `${nfmt(d.eol.known)} of ${nfmt(d.internal.total)}`, f: { eol: 'past,soon,known' }, n: d.eol.known },
           { label: 'Past vendor end-of-life', value: nfmt(d.eol.past), sub: `${nfmt(d.eol.soon)} due ≤90 days`, alarm: d.eol.past > 0, f: { eol: 'past' }, n: d.eol.past },
@@ -396,6 +404,8 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
               <span className="truncate text-[11.5px] text-[#64748B]">{c.sub}</span>
             </>
           );
+          // "Onboarded from discovery" is a count of DISCOVERED DEVICES, so it opens devices (entity hosts), whose register is Discovery
+          if (c.key === 'onboarded' && devs.length) return <Drill key={c.key} as="div" variant="cell" entity="hosts" scope="none" filters={{ in_inventory: '1' }} count={onboarded} label="Discovered devices already in inventory" className={cls}>{inner}</Drill>;
           return c.f && c.n != null
             ? <D key={c.key} as="div" variant="cell" f={c.f} n={c.n} label={c.label} className={cls}>{inner}</D>
             : <Go key={c.key} href={c.href} className={cls}>{inner}</Go>;
@@ -455,26 +465,28 @@ function AdvisoryExposureCard({ className }: { className: string }) {
   });
   const assetsN: number = q.data?.total ?? 0;
   const cveN: number = (q.data?.assets || []).reduce((n: number, a: any) => n + (a.items?.length || 0), 0);
+  const affectedIds: number[] = (q.data?.assets || []).map((a: any) => a.asset_id).filter(Boolean);
   const hot = assetsN > 0;
   const red = SEV.high.c;
   return (
     <Box title="Advisory exposure" sub="Assets matched to a published security advisory CVE"
       icon={<AlertTriangle size={15} />} accent={hot ? red : T.success} busy={q.isFetching} className={className}>
-      <Link href="/advisories"
-        className="flex items-center gap-7 rounded-[10px] border border-[#E2E5EC] bg-[#FCFDFE] px-4 py-3 no-underline transition-colors hover:bg-[#F6F7FB]">
+      <div className="flex items-center gap-7 rounded-[10px] border border-[#E2E5EC] bg-[#FCFDFE] px-4 py-3">
         <span className="flex flex-col">
-          <span className="text-[26px] font-semibold leading-none" style={{ color: hot ? red : '#0F172A' }}>{assetsN}</span>
+          <span className="text-[26px] font-semibold leading-none" style={{ color: hot ? red : '#0F172A' }}>
+            <Ids ids={affectedIds} n={assetsN} label="Assets affected by a published advisory" title="Assets matched to a published security advisory" />
+          </span>
           <span className="mt-1 text-[11.5px] text-[#64748B]">asset{assetsN !== 1 ? 's' : ''} affected</span>
         </span>
         <span className="h-9 w-px bg-[#E2E5EC]" />
-        <span className="flex flex-col">
+        <Link href="/advisories" className="flex flex-col no-underline" title="Open Advisories">
           <span className="text-[26px] font-semibold leading-none text-[#0F172A]">{cveN}</span>
-          <span className="mt-1 text-[11.5px] text-[#64748B]">advisory CVE{cveN !== 1 ? 's' : ''}</span>
-        </span>
-        <span className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium" style={{ color: hot ? red : T.success }}>
+          <span className="mt-1 text-[11.5px] text-[#64748B]">advisory CVE{cveN !== 1 ? 's' : ''} (asset matches)</span>
+        </Link>
+        <Link href="/advisories" className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium no-underline" style={{ color: hot ? red : T.success }}>
           {hot ? 'Review in Advisories' : 'No exposure'} <ArrowRight size={14} />
-        </span>
-      </Link>
+        </Link>
+      </div>
       {hot
         ? <p className="m-0 mt-2.5 text-[11.5px]" style={{ color: red }}>⚠ {assetsN} asset{assetsN !== 1 ? 's are' : ' is'} affected by a published advisory — review and confirm remediation.</p>
         : <p className="m-0 mt-2.5 text-[11.5px] text-[#64748B]">No assets currently match a published security advisory.</p>}
@@ -495,6 +507,11 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
   );
   else {
     const tone = GRADE_TONE[f.grade ?? ''] ?? SEV.info;
+    // band membership = each scored asset's own score (fleet_cis.scores), banded with the backend's cut-offs
+    const bandOf = (s: number): FleetBand => (s >= 85 ? 'excellent' : s >= 70 ? 'good' : s >= 50 ? 'fair' : 'poor');
+    const scored = Object.entries(f.scores ?? {});
+    const idsOf = (b: string) => (b === 'unscanned' ? undefined : scored.filter(([, s]) => bandOf(s) === b).map(([id]) => id));
+    const allScored = scored.map(([id]) => id);
     const parts: Part[] = [
       { key: 'excellent', label: BAND.excellent.label, n: f.bands.excellent, c: BAND.excellent.c },
       { key: 'good', label: BAND.good.label, n: f.bands.good, c: BAND.good.c },
@@ -517,8 +534,10 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
               <Pill tone={tone}>{tone.label}</Pill>
             </div>
             <p className="m-0 mt-2 text-[12px] leading-[1.55] text-[#475569]">
-              Mean CIS benchmark score across <span className="font-semibold text-[#0F172A]">{nfmt(f.scanned)}</span> scanned {f.scanned === 1 ? 'asset' : 'assets'}
-              {f.unscanned > 0 ? <> · <span className="font-semibold text-[#0F172A]">{nfmt(f.unscanned)}</span> not yet scanned</> : null}.
+              Mean CIS benchmark score across <Ids ids={allScored} n={f.scanned} label="Assets with a CIS score" title="Assets with a CIS benchmark score" className="font-semibold text-[#0F172A]" /> scanned {f.scanned === 1 ? 'asset' : 'assets'}
+              {f.unscanned > 0 ? <> · {allScored.length === f.scanned
+                ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={f.unscanned} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="font-semibold text-[#0F172A]" />
+                : <span className="font-semibold text-[#0F172A]">{nfmt(f.unscanned)}</span>} not yet scanned</> : null}.
             </p>
           </div>
         </div>
@@ -534,7 +553,9 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
               <li key={p.key} className="flex items-center gap-2 text-[12px]">
                 <i aria-hidden className="h-[10px] w-[10px] shrink-0 rounded-[3px]" style={{ background: p.c }} />
                 <span className="min-w-0 flex-1 truncate text-[#334155]">{p.label} <span className="text-[#94A3B8]">{p.range}</span></span>
-                <span className="shrink-0 font-semibold tabular-nums text-[#0F172A]">{nfmt(p.n)}</span>
+                {p.key === 'unscanned' && allScored.length === f.scanned && p.n > 0
+                  ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />
+                  : <Ids ids={idsOf(p.key)} n={p.n} label={`${p.label} CIS score`} title={`Assets with a CIS score: ${p.label} (${p.range})`} className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />}
                 <span className="w-[34px] shrink-0 text-right text-[11px] tabular-nums text-[#64748B]">{share(p.n, total) || '0%'}</span>
               </li>
             ))}
@@ -1094,7 +1115,16 @@ function EolCell({ e, n, f }: { e: Eol | null; n: number; f?: Filters }) {
 }
 
 /* ---------- 3a-bis) Software & versions across the estate ---------- */
+/** The hosts / sites behind each top product row (GET /estate-overview/tags carries them beside the tags). */
+function useProductMembers() {
+  return useQuery<{ software?: Record<string, number[]>; tech?: Record<string, number[]> }>({
+    queryKey: ['assets', 'estate-overview', 'members'],
+    queryFn: async () => { try { return (await apiClient.get('/estate-overview/tags')).data; } catch { return {}; } },
+    staleTime: 60_000,
+  }).data;
+}
 function SoftwareCard({ q, className }: { q: Q<Estate>; className: string }) {
+  const members = useProductMembers();
   return (
     <Box title="Software & versions" icon={<Package size={15} />} sub="Products running across the estate — databases, web & app servers and applications — with their versions and host counts" busy={busy(q)} className={className}
       aside={<MoreLink href={`${REG}&view=internal`}>Internal</MoreLink>}>
@@ -1113,7 +1143,7 @@ function SoftwareCard({ q, className }: { q: Q<Estate>; className: string }) {
                   <Eyebrow>Installed on internal hosts</Eyebrow>
                   <span className="text-[11px] font-medium text-[#64748B]">{plural(sw!.products, 'product')} · {plural(sw!.hosts_reporting, 'host')}</span>
                 </div>
-                <SwGrid rows={inst} more={sw!.more} unit="host" />
+                <SwGrid rows={inst} more={sw!.more} unit="host" members={members?.software} />
               </div>
             )}
             {ext.length > 0 && (
@@ -1122,7 +1152,7 @@ function SoftwareCard({ q, className }: { q: Q<Estate>; className: string }) {
                   <Eyebrow>Internet-facing service software</Eyebrow>
                   <span className="text-[11px] font-medium text-[#64748B]">{plural(sw!.external.products, 'product')} · {plural(sw!.external.sites, 'site')}</span>
                 </div>
-                <SwGrid rows={ext} more={sw!.external.more} unit="site" />
+                <SwGrid rows={ext} more={sw!.external.more} unit="site" members={members?.tech} />
               </div>
             )}
           </div>
@@ -1133,7 +1163,7 @@ function SoftwareCard({ q, className }: { q: Q<Estate>; className: string }) {
 }
 /** Dense two-column product rows (name · version chip · count badge). Far shorter than a tall
     stack of full-width bars, which let this card dwarf its row-partner. */
-function SwGrid({ rows, more, unit }: { rows: SwRow[]; more: number; unit: string }) {
+function SwGrid({ rows, more, unit, members }: { rows: SwRow[]; more: number; unit: string; members?: Record<string, number[]> }) {
   return (
     <>
       <ul className="m-0 grid list-none grid-cols-1 gap-x-6 p-0 sm:grid-cols-2">
@@ -1141,7 +1171,8 @@ function SwGrid({ rows, more, unit }: { rows: SwRow[]; more: number; unit: strin
           <li key={s.key} className="flex items-center gap-2 border-b border-[#F1F4F8] py-[5px] text-[12px]" title={`${s.label}${s.version ? ` ${s.version}` : ''} · ${plural(s.n, unit)}`}>
             <span className="min-w-0 flex-1 truncate text-[#334155]">{s.label}</span>
             {s.version && <span className="shrink-0 rounded bg-[#EEF1F5] px-1 text-[10px] font-medium tabular-nums text-[#475569]">{s.version}</span>}
-            <span className="inline-flex min-w-[24px] shrink-0 items-center justify-center rounded-[5px] bg-[#EAF2F8] px-1.5 text-[11px] font-semibold tabular-nums text-[#005B96]">{nfmt(s.n)}</span>
+            <Ids ids={members?.[s.key]} n={s.n} label={`${unit === 'site' ? 'Sites' : 'Hosts'} running ${s.label}`} title={`${unit === 'site' ? 'Sites' : 'Hosts'} running ${s.label}${s.version ? ` ${s.version}` : ''}`}
+              className="inline-flex min-w-[24px] shrink-0 items-center justify-center rounded-[5px] bg-[#EAF2F8] px-1.5 text-[11px] font-semibold tabular-nums text-[#005B96]" />
           </li>
         ))}
       </ul>
@@ -1325,6 +1356,7 @@ type CovDim = { label: string; n: number; of: number; scope?: string; note?: Rea
 const COV_F: Record<string, Filters> = {
   classified: { cls: '!unidentified' }, owner: { owned: '1' }, criticality: { criticality: '!none' }, lifecycle: { life_set: '1' },
   environment: { environment: '!unset' }, seen30: { seen30: '1' },
+  hardware: { side: 'internal', hw: '1' }, os: { side: 'internal', os: '!os not visible' }, security: { side: 'internal', posture: '1' }, cis: { side: 'internal', cis: '1' },
 };
 function CoverageCard({ q, className }: { q: Q<Estate>; className: string }) {
   return (
@@ -1405,7 +1437,7 @@ function CoverageCard({ q, className }: { q: Q<Estate>; className: string }) {
           { key: 'hw', label: 'Hardware', blurb: 'CPU · RAM · disk telemetry', rows: [pick('hardware')], params: hwParams },
           { key: 'sw', label: 'Software', blurb: 'OS & installed products', rows: [
             pick('os'),
-            sw ? { label: 'Software inventoried', n: sw.hosts_reporting, of: intOf, note: `${nfmt(sw.products)} ${sw.products === 1 ? 'product' : 'products'}` } : undefined,
+            sw ? { label: 'Software inventoried', n: sw.hosts_reporting, of: intOf, note: `${nfmt(sw.products)} ${sw.products === 1 ? 'product' : 'products'}`, f: { side: 'internal', software: '1' } } : undefined,
           ], params: swParams },
           { key: 'sec', label: 'Security', blurb: 'Endpoint posture & hardening', rows: [pick('security'), pick('cis')], params: secParams },
         ];
@@ -1445,20 +1477,21 @@ function CovDomain({ label, blurb, rows, params, samples, total }: {
   const real = rows.filter(Boolean) as CovDim[];
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
-        className="group flex w-full cursor-pointer flex-col gap-0.5 rounded-[8px] text-left transition hover:bg-[#F3F7FB] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96] sm:flex-row sm:items-start sm:gap-5">
-        <div className="shrink-0 pt-[9px] sm:w-[118px]">
+      {/* the domain name opens the telemetry panel; each coverage row's count opens the hosts it counts */}
+      <div className="flex w-full flex-col gap-0.5 rounded-[8px] sm:flex-row sm:items-start sm:gap-5">
+        <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
+          className="group shrink-0 cursor-pointer rounded-[8px] border-0 bg-transparent p-0 pt-[9px] text-left transition hover:bg-[#F3F7FB] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96] sm:w-[118px]">
           <p className="m-0 flex items-center gap-1 text-[11px] font-bold uppercase tracking-[.08em] text-[#0F172A]">
             {label}<ChevronRight size={12} aria-hidden className="text-[#94A3B8] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" />
           </p>
           <p className="m-0 mt-0.5 text-[10.5px] leading-[1.3] text-[#94A3B8]">{blurb}</p>
-        </div>
+        </button>
         {real.length === 0
           ? <p className="m-0 flex-1 pt-[9px] text-[11.5px] text-[#94A3B8]">Not collected yet.</p>
           : <ul className={`m-0 min-w-0 flex-1 list-none p-0 ${real.length > 1 ? 'grid grid-cols-1 gap-x-8 sm:grid-cols-2' : ''}`}>
-              {real.map((r) => <CovRow key={r.label} {...r} f={undefined} bare />)}
+              {real.map((r) => <CovRow key={r.label} {...r} bare />)}
             </ul>}
-      </button>
+      </div>
       {open && (
         <DrillModal color={T.base} onClose={() => setOpen(false)} title={label} meta={blurb}>
           {/* The real telemetry PARAMETERS for this domain (primary), then a one-line coverage summary
@@ -1546,9 +1579,10 @@ function AttentionCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<I
   const rows = d ? [
     { label: 'Assets without an owner', n: d.total - d.coverage.owner, href: `${REG}&view=unowned`, f: { owned: '0' } as Filters },
     { label: 'External names never probed', n: d.external.total - d.external.facets.probed, href: '/asset-discovery', f: { side: 'external', probed: '0' } as Filters },
-    { label: 'Not formally assessed', n: aq ? Math.min(aq.assets_unassessed, d.total) : null, href: REG },
-    { label: 'Open critical & high vulnerabilities', n: aq ? aq.open_critical_high_vulns : null, href: '/vulnerabilities' },
-    { label: 'TLS certificates expired or ≤30 days', n: d.external.facets.tls_expired + d.external.facets.tls_expiring_30d, href: `${REG}&view=external` },
+    // counted over MANAGED assets, one per domain (the register's basis), so the drill drops the all-rows scope
+    { label: 'Not formally assessed', n: aq ? Math.min(aq.assets_unassessed, d.total) : null, href: REG, f: { scope: '', rollup: '1', assessed: '0' } as Filters },
+    { label: 'Open critical & high vulnerabilities', n: aq ? aq.open_critical_high_vulns : null, href: '/vulnerabilities', f: { severity: 'critical,high' } as Filters, entity: 'findings' as const },
+    { label: 'TLS certificates expired or ≤30 days', n: d.external.facets.tls_expired + d.external.facets.tls_expiring_30d, href: `${REG}&view=external`, f: { tls: 'expired,expiring' } as Filters },
     { label: 'Past vendor end-of-life', n: d.eol.past, href: `${REG}&view=internal`, f: { eol: 'past' } as Filters },
     { label: 'Not seen in 30+ days', n: d.total - d.coverage.seen_30d, href: `${REG}&view=stale`, f: { seen30: '0' } as Filters },
     { label: 'Unidentified assets', n: d.unidentified, href: REG, f: { cls: 'unidentified' } as Filters },
@@ -1571,7 +1605,7 @@ function AttentionCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<I
                 <ChevronRight size={14} aria-hidden className="shrink-0 text-[#CBD5E1] transition group-hover:translate-x-0.5 group-hover:text-[#64748B]" />
               </>
             );
-            return 'f' in r && r.f && r.n != null ? <D as="div" variant="row" f={r.f} n={r.n} label={r.label} className={cls}>{inner}</D> : <Go href={r.href} className={cls}>{inner}</Go>;
+            return 'f' in r && r.f && r.n != null ? <D as="div" variant="row" entity={'entity' in r ? r.entity : undefined} f={r.f} n={r.n} label={r.label} className={cls}>{inner}</D> : <Go href={r.href} className={cls}>{inner}</Go>;
           })()}
         </li>
       ))}
@@ -1589,8 +1623,8 @@ function ScaleCard({ q, className }: { q: Q<Estate>; className: string }) {
         const c = d.capacity;
         if (!c || !c.hosts) return <Empty compact icon={<Cpu size={16} />} title="No hardware telemetry collected yet" body="CPU, memory and disk appear once hosts are profiled by a credentialed scan or agent." href="/asset-discovery" cta="Open Discovery" />;
         const cells = [
-          { label: 'Assets in inventory', value: nfmt(d.total), sub: `${nfmt(d.external.total)} external · ${nfmt(d.internal.total)} internal` },
-          { label: 'Hosts hardware-profiled', value: nfmt(c.hosts), sub: share(c.hosts, d.total) || '0%' },
+          { label: 'Assets in inventory', value: <D f={{}} n={d.total} label="Every inventory row" />, sub: `${nfmt(d.external.total)} external · ${nfmt(d.internal.total)} internal` },
+          { label: 'Hosts hardware-profiled', value: <D f={{ capacity: '1' }} n={c.hosts} label="Hosts with CPU, memory or disk recorded" />, sub: share(c.hosts, d.total) || '0%' },
           { label: 'Total compute', value: nfmt(c.vcpu), sub: 'vCPU across the fleet' },
           { label: 'Total memory', value: gb(c.ram_gb), sub: 'RAM across the fleet' },
           { label: 'Total storage', value: gb(c.disk_gb), sub: 'disk across the fleet' },

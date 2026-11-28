@@ -101,7 +101,10 @@ const SEARCH: { key: string; label: string; get: (d: HostRow) => (string | null 
 export function applyHostFilters<T extends HostRow>(all: T[], f: Filters, q?: string, matchOn?: string[]): T[] {
   const tests: ((d: HostRow) => boolean)[] = [];
   for (const [key, raw] of Object.entries(f)) {
-    if (key === 'view') { const views = dec.include(raw).map((v) => HOST_VIEWS[v]).filter(Boolean); if (views.length) tests.push((d) => views.some((v) => v(d))); }
+    if (key === 'view') {
+      const inc = dec.include(raw).map((v) => HOST_VIEWS[v]).filter(Boolean), exc = dec.exclude(raw).map((v) => HOST_VIEWS[v]).filter(Boolean);
+      tests.push((d) => (!inc.length || inc.some((v) => v(d))) && !exc.some((v) => v(d)));
+    }
     else if (key === 'id') tests.push((d) => pass([String(d.observation_id)], raw));
     else if (!DIM.has(key)) continue;                                  // q / match / sort / unknown keys
     else if (DIM.get(key)!.type === 'bool') { const want = dec.bool(raw); tests.push((d) => (hostValues(d, key)[0] === '1') === want); }

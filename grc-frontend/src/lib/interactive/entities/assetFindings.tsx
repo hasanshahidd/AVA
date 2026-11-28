@@ -12,6 +12,7 @@ import apiClient from '@/lib/api';
 import { dec, type Filters } from '../filters';
 import { Mark, matches } from '../mark';
 import { SEV, SEV_ORDER, sevOf, utc } from '../tokens';
+import { registerUrl } from './describe';
 import type { EntityDef, Facet, GroupCount } from './types';
 
 export type AssetFindingRow = {
@@ -64,7 +65,8 @@ const age = (r: AssetFindingRow) => { const d = utc(r.discovered_at); return d ?
 const assetFindings: EntityDef<AssetFindingRow> = {
   key: 'assetFindings', label: 'open finding', plural: 'open findings', implemented: true,
   registerPath: '/assets',
-  toRegisterUrl: (f) => (f.asset ? `/assets/${encodeURIComponent(f.asset)}?tab=vulnerabilities` : '/assets'),
+  // the findings register applies the same asset (and severity / KEV) as removable chips
+  toRegisterUrl: (f, o) => registerUrl('/vulnerabilities', f, o, { pane: 'reg' }),
   fetch: async (f, o) => {
     let rows = await rowsFor(f, o.q, o.matchOn);
     const sort = o.sort ?? '-severity', key = sort.replace(/^-/, ''), desc = sort.startsWith('-');

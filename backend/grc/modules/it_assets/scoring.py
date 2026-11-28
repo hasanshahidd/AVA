@@ -366,6 +366,8 @@ def score_inventory(db, tids, now=None):
         "scanned": _scanned,
         "unscanned": max(0, N - _scanned),
         "bands": _bands,
+        # every scored asset's own score: the drill membership of the bands above (band = _band(score))
+        "scores": {str(_aid): s for _aid, s in per_asset_cis_scores},
         "worst": [{"id": _aid, "name": _name_by_id.get(_aid, f"Asset {_aid}"),
                    "score": s, "band": _band(s), "criticality": _crit_by_id.get(_aid)}
                   for _aid, s in _worst],
