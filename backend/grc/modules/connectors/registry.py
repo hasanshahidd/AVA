@@ -134,6 +134,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.rapid7_insightidr",
         "grc.modules.connectors.providers.sumo_logic",
         "grc.modules.connectors.providers.graylog",
+        "grc.modules.connectors.providers.datadog_siem",
         # Endpoint / EDR — detection pulls
         "grc.modules.connectors.providers.crowdstrike",
         "grc.modules.connectors.providers.sentinelone",

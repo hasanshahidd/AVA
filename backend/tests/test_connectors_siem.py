@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from grc.modules.connectors.providers.datadog_siem import DatadogSiemAdapter
 from grc.modules.connectors.providers.elastic_security import ElasticSecurityAdapter
 from grc.modules.connectors.providers.graylog import GraylogAdapter
 from grc.modules.connectors.providers.qradar import QRadarAdapter
@@ -82,12 +83,13 @@ def test_elastic_connect_and_fetch(http):
                                   "kibana.alert.severity": "critical",
                                   "kibana.alert.reason": "jndi lookup from 10.0.0.9",
                                   "vulnerability": {"id": "CVE-2021-44228"},
-                                  "host": {"name": "app01", "ip": ["10.0.0.5"]}}}]}})
+                                  "host": {"name": "app01", "ip": ["10.0.0.5"]},
+                                  "source": {"ip": "203.0.113.50"}}}]}})
     a = _elastic()
     res = a.test_connection()
     assert res.success and res.server_version == "8.15.0"
     [e] = a.fetch_events(since=SINCE)
-    assert (e.source_event_id, e.severity, e.affected_host, e.affected_ip) == ("a1", "critical", "app01", "10.0.0.5")
+    assert (e.source_event_id, e.severity, e.affected_host, e.affected_ip) == ("a1", "critical", "app01", "203.0.113.50")
     assert e.cve_ids == ["CVE-2021-44228"] and e.rule_name == "Log4Shell exploitation"
     body = http.sent("post", "signals/search")[0]["json"]
     assert {"term": {"kibana.alert.workflow_status": "open"}} in body["query"]["bool"]["filter"]
@@ -191,6 +193,42 @@ def test_graylog_auth_failure(http):
     assert not _graylog().test_connection().success
 
 
+# ─── Datadog Cloud SIEM ─────────────────────────────────────────────
+
+def _dd(**cfg):
+    return DatadogSiemAdapter(console_url=None, credentials={"api_key": "ak", "application_key": "apk"},
+                              config={"site": "datadoghq.eu", **cfg})
+
+
+def test_datadog_connect_and_fetch(http):
+    http.pages("post", "https://api.datadoghq.eu/api/v2/security_monitoring/signals/search",
+               {"data": [], "meta": {"page": {}}},
+               {"data": [{"id": "AAA1", "type": "signal", "attributes": {
+                   "timestamp": "2026-11-20T10:00:00.000Z", "message": "Exploit of CVE-2024-3400",
+                   "tags": ["source:cloudtrail", "host:fw01"],
+                   "custom": {"status": "critical", "title": "PAN-OS exploitation",
+                              "network": {"client": {"ip": "198.51.100.9"}}, "usr": {"name": "svc-vpn"}}}}],
+                "meta": {"page": {"after": "c2"}}},
+               {"data": [], "meta": {"page": {}}})
+    a = _dd(query="status:critical")
+    assert a.test_connection().success
+    [e] = a.fetch_events(since=SINCE)
+    assert (e.source_event_id, e.severity, e.rule_name, e.affected_host, e.affected_ip, e.user) == (
+        "AAA1", "critical", "PAN-OS exploitation", "fw01", "198.51.100.9", "svc-vpn")
+    assert e.cve_ids == ["CVE-2024-3400"] and e.timestamp == datetime(2026, 11, 20, 10, tzinfo=timezone.utc)
+    sent = http.sent("post", "signals/search")
+    assert sent[1]["headers"]["DD-API-KEY"] == "ak" and sent[1]["json"]["filter"]["query"] == "status:critical"
+    assert sent[1]["json"]["filter"]["from"] == "2026-11-01T00:00:00Z" and sent[2]["json"]["page"]["cursor"] == "c2"
+
+
+def test_datadog_auth_failure_and_bad_site(http):
+    http.route("post", "signals/search", 403, {"errors": ["Forbidden"]})
+    res = _dd().test_connection()
+    assert not res.success and "rejected the credentials" in res.message and "apk" not in res.message
+    with pytest.raises(RuntimeError, match="Unknown Datadog site"):
+        _dd(site="evil.example.com").fetch_events()
+
+
 # ─── Fixed existing adapters (QRadar, Wazuh) ────────────────────────
 
 def test_qradar_range_is_a_header_and_cves_harvested(http):
@@ -229,9 +267,9 @@ def test_wazuh_without_indexer_fails_cleanly():
 
 # ─── Catalogue + signal path ────────────────────────────────────────
 
-def test_siem_catalogue_has_eight_non_beta():
+def test_siem_catalogue_has_nine_non_beta():
     siem = [m for m in PROVIDER_REGISTRY.values() if m.category == "siem" and not m.internal]
-    assert len(siem) >= 8
+    assert len(siem) >= 9
     assert not [m.provider for m in siem if m.beta or not m.docs_url or m.docs_url.count("<")]
 
 
