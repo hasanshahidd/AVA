@@ -158,8 +158,9 @@ def get_kb_suggestions(name: str, db: Session = Depends(get_db),
     tid = tenant_id(db)
     ticket = tickets._get_ticket(db, tid, name)
     if not ticket:
-        return {"suggestions": []}
-    return {"suggestions": suggest(db, tid, ticket)}
+        return {"suggestions": [], "ai": False}
+    from .kb_suggest import for_ticket  # ai-kb: AI-ranked, keyword fallback
+    return for_ticket(db, tid, ticket)
 
 
 @router.post("/tickets/{name}/kb-links")
