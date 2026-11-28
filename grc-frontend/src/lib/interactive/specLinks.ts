@@ -39,4 +39,5 @@ export const advisoriesNamingHref = (name: string) => exploreHref(`type:advisory
  */
 export const searchEverywhere = (text: string) => { window.dispatchEvent(new CustomEvent('idash:global-search', { cancelable: true, detail: { q: text.trim() } })); };
 /** Plain text in Explore (Explore lists ONE entity: plain text there means assets matching it). */
-export const searchEverywhereHref = (text: string) => exploreHref(text.trim());
+// a value with query syntax in it ("Intel(R) Core(TM)", "a:b") goes as one quoted phrase, or the parser rejects it
+export const searchEverywhereHref = (text: string) => { const t = text.trim(); return exploreHref(/[()":<>=]/.test(t) ? `"${t.replace(/(["\\])/g, '\\$1')}"` : t); };
