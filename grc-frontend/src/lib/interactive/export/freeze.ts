@@ -82,6 +82,9 @@ export type FreezeOpts = {
 
 export function freeze(src: HTMLElement, o: FreezeOpts = {}): Frozen {
   const P = props();
+  // create the defaults sandbox BEFORE cloning: it is appended to <body>, and a copy of <body> taken first
+  // would have one child fewer than the original it is walked against
+  const spanDef = defaultsOf(document.createElement('span'), P);
   const iTransform = P.indexOf('transform');
   const always = P.map((p) => ALWAYS.test(p));
   const iWrap = P.indexOf('text-wrap-mode');
@@ -96,12 +99,16 @@ export function freeze(src: HTMLElement, o: FreezeOpts = {}): Frozen {
   src.querySelectorAll(KEEP).forEach((k) => {
     const r = k.getBoundingClientRect();
     if (r.height > 0) keeps.push([r.top - rootRect.top + (o.full ? src.scrollTop * zoomOf(src) : 0), r.bottom - rootRect.top + (o.full ? src.scrollTop * zoomOf(src) : 0)]);
+  });
+  // Only the containers of TILES may grow on paper. A scrolling list inside a tile keeps its window
+  // (as on screen) — its full data goes out as rows — so nothing can spill over the tile below it.
+  src.querySelectorAll('[data-tile],[data-print-keep]').forEach((k) => {
     for (let a = k.parentElement; a && a !== src.parentElement && !holdsKeep.has(a); a = a.parentElement) holdsKeep.add(a);
   });
-  const spanDef = defaultsOf(document.createElement('span'), P);
   let n = 0;
 
-  const walk = (a: Element, b: Element, parent: string[] | null, shift: { x: number; y: number } | null) => {
+  const walk = (a: Element, b: Element | undefined, parent: string[] | null, shift: { x: number; y: number } | null) => {
+    if (!b) return;
     if (DROP.has(a.localName) || a.hasAttribute('data-no-export')) { drop.push(b); return; }
     const cs = getComputedStyle(a);
     if (cs.display === 'none') { drop.push(b); return; }
@@ -132,6 +139,8 @@ export function freeze(src: HTMLElement, o: FreezeOpts = {}): Frozen {
       }
       if (one) out.push('white-space:nowrap');
     }
+    // a label that fits on screen must not gain an ellipsis from a sub-pixel difference at another scale
+    if (parent && cs.textOverflow === 'ellipsis' && a.scrollWidth <= a.clientWidth) out.push('text-overflow:clip');
     // a still picture has no scrollbars: the scroll position is already carried by the translate above
     if (/(auto|scroll)/.test(cs.overflowX + cs.overflowY)) out.push('overflow:hidden');
     if (o.flow && parent) {
