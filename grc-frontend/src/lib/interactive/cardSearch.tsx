@@ -54,6 +54,15 @@ function facetsWithOptions<R>(def: ListDef<R>, rows: R[]): Facet[] {
   });
 }
 
+/**
+ * THE one export function of the in-page search bars (CSV for now). Every "Export" in the list bars, the
+ * rule library and the pages built on them calls this, so the merge can point it at the kit's
+ * download/print (agent F) by changing this body only.
+ */
+export function exportRows(title: string, columns: string[], rows: string[][]): void {
+  downloadText(`${title.replace(/[^\w.-]+/g, '_').slice(0, 80)}_${new Date().toISOString().slice(0, 10)}.csv`, toCsv(columns, rows));
+}
+
 export type SortState = { key: string; dir: 1 | -1 } | null;
 const cmp = (a: unknown, b: unknown) => (typeof a === 'number' && typeof b === 'number' ? a - b : cell(a).localeCompare(cell(b), undefined, { numeric: true, sensitivity: 'base' }));
 
@@ -76,7 +85,7 @@ export function useListSearch<R>(def: ListDef<R>, all: R[]) {
     if (!active) { el.style.minHeight = ''; tall.current = el.offsetHeight; } else if (tall.current) el.style.minHeight = `${tall.current}px`;
   });
   return {
-    s, setS, rows, total: all.length, facets, active, box, sort,
+    s, setS, rows, total: all.length, facets, active, box, sort, setSort,
     q: s.q,
     clear: () => setS(EMPTY_SEARCH),
     /** one-click filter from a summary count: toggles `key = value` */
@@ -87,16 +96,15 @@ export function useListSearch<R>(def: ListDef<R>, all: R[]) {
 export type ListSearch<R = any> = ReturnType<typeof useListSearch<R>>;
 
 /** The bar: search, Match on, Filter, the "N of M" count and a "⋯" menu (export the filtered rows, copy link, clear). */
-export function ListBar<R>({ def, list, className = '', slash = false, views, children }: { def: ListDef<R>; list: ListSearch<R>; className?: string; slash?: boolean; /** saved-views scope: lets the user save this search + filters by name */ views?: string; children?: ReactNode }) {
+export function ListBar<R>({ def, list, className = '', slash = false, views, sortMenu = false, children }: { def: ListDef<R>; list: ListSearch<R>; className?: string; slash?: boolean; /** lists that are not a table (cards, chips): a "Sort" button listing the fields */ sortMenu?: boolean; /** saved-views scope: lets the user save this search + filters by name */ views?: string; children?: ReactNode }) {
   const overlays = useOverlays();
-  const exportCsv = () => downloadText(`${def.scope.replace(/[^\w.-]+/g, '_').slice(0, 80)}_${new Date().toISOString().slice(0, 10)}.csv`,
-    toCsv(def.fields.map((f) => f.label), list.rows.map((r) => def.fields.map((f) => cell(f.get(r))))));
+  const exportCsv = () => exportRows(def.scope, def.fields.map((f) => f.label), list.rows.map((r) => def.fields.map((f) => cell(f.get(r)))));
   const menu = (e: React.MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
     overlays.showMenu(r.left, r.bottom + 4, [
       { label: `Export ${list.rows.length.toLocaleString()} row${list.rows.length === 1 ? '' : 's'} to CSV`, onSelect: exportCsv, disabled: !list.rows.length },
       { label: 'Copy link to this view', onSelect: () => { void navigator.clipboard?.writeText(window.location.href); } },
-      { label: list.q.trim() ? `Search “${list.q.trim().slice(0, 30)}” in every module` : 'Search in every module', hint: 'Explore', disabled: !list.q.trim(), onSelect: () => { window.location.assign(searchEverywhereHref(list.q)); } },
+      { label: list.q.trim() ? `Open “${list.q.trim().slice(0, 30)}” in Explore (assets matching the text)` : 'Open the search text in Explore', hint: 'Explore', disabled: !list.q.trim(), onSelect: () => { window.location.assign(searchEverywhereHref(list.q)); } },
       { separator: true },
       { label: 'Clear search and filters', onSelect: list.clear, disabled: !list.active },
     ], def.scope);
@@ -108,6 +116,21 @@ export function ListBar<R>({ def, list, className = '', slash = false, views, ch
           data-list-count={list.rows.length} data-list-total={list.total}>
           <b className="font-semibold text-[#0F172A]">{list.rows.length.toLocaleString()}</b> of {list.total.toLocaleString()}
         </span>
+        {sortMenu && (
+          <button type="button" data-list-sort aria-haspopup="menu" title="Sort this list" onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            overlays.showMenu(r.left, r.bottom + 4, [
+              { label: 'Original order', checked: !list.sort, onSelect: () => list.setSort(null) },
+              { separator: true },
+              ...def.fields.flatMap((f) => [
+                { label: `${f.label} (A to Z, low to high)`, checked: list.sort?.key === f.key && list.sort.dir === 1, onSelect: () => list.setSort({ key: f.key, dir: 1 }) },
+                { label: `${f.label} (Z to A, high to low)`, checked: list.sort?.key === f.key && list.sort.dir === -1, onSelect: () => list.setSort({ key: f.key, dir: -1 }) },
+              ]),
+            ], 'Sort');
+          }} className="inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1 rounded-[8px] border border-[#E2E5EC] bg-white px-2 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]">
+            {list.sort ? (list.sort.dir === 1 ? <ArrowUp size={12} /> : <ArrowDown size={12} />) : null}Sort{list.sort ? `: ${def.fields.find((f) => f.key === list.sort!.key)?.label ?? ''}` : ''}
+          </button>
+        )}
         {children}
         {views && <SavedViews scope={views} current={list.s as unknown as Record<string, unknown>} onApply={(p) => list.setS({ q: String(p.q ?? ''), matchOn: Array.isArray(p.matchOn) ? (p.matchOn as string[]) : [], filters: (p.filters ?? {}) as Record<string, string> })} />}
         <button type="button" onClick={menu} aria-haspopup="menu" aria-label={`More actions for ${def.scope}`} title="Export, copy link, clear"

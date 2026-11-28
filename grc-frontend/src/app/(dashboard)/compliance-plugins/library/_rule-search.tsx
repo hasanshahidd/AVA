@@ -14,7 +14,7 @@ import { SavedViews } from '@/components/interactive/SavedViews';
 import { Mark } from '@/lib/interactive/mark';
 import { without } from '@/lib/interactive/filters';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
-import { downloadText, toCsv } from '@/lib/interactive/csv';
+import { exportRows } from '@/lib/interactive/cardSearch';
 import { prettyBenchmark, searchRules, type CisRuleRow } from '@/lib/interactive/entities/cisRules';
 
 const PAGE = 50;
@@ -48,13 +48,23 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
   const total = res.data?.total ?? 0;
   const rows: CisRuleRow[] = res.data?.rows ?? [];
   const toggleSev = (k: string) => setS({ ...s, filters: s.filters.severity === k ? without(s.filters, ['severity']) : { ...s.filters, severity: k } });
+  // every matching rule, 200 a request (the endpoint's page limit), in the order on screen
+  const [exporting, setExporting] = useState(false);
   const exportCsv = async () => {
-    const all = await searchRules(s.filters, { ...opts, sort, skip: 0, limit: 200 });
-    downloadText(`cis_rules_${new Date().toISOString().slice(0, 10)}.csv`, toCsv(COLS.map((c) => c.label), all.rows.map((r) => COLS.map((c) => String((r as Record<string, unknown>)[c.key] ?? '')))));
+    setExporting(true);
+    try {
+      const all: CisRuleRow[] = [];
+      for (let skip = 0; skip < 50000; skip += 200) {
+        const page = await searchRules(s.filters, { ...opts, sort, skip, limit: 200 });
+        all.push(...page.rows);
+        if (!page.rows.length || all.length >= page.total) break;
+      }
+      exportRows('cis_rules', COLS.map((c) => c.label), all.map((r) => COLS.map((c) => String((r as Record<string, unknown>)[c.key] ?? ''))));
+    } finally { setExporting(false); }
   };
 
   return (
-    <div className="space-y-3" data-list="cis-rules" data-list-scope={SCOPE} role="search" aria-label={`Search ${SCOPE}`}>
+    <div className={active ? 'flex min-h-0 flex-1 flex-col gap-3' : 'flex flex-col gap-3'} data-list="cis-rules" data-list-scope={SCOPE} role="search" aria-label={`Search ${SCOPE}`}>
       <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
         <SmartSearch entity="cisRules" value={s} onChange={setS} placeholder={`Search ${SCOPE}: rule id, title, section, benchmark…`}>
           {active && (
@@ -82,7 +92,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
       </div>
 
       {active && (
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm" aria-busy={res.isFetching}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm" aria-busy={res.isFetching}>
           {res.isError ? (
             <div className="flex items-center justify-center gap-2 p-6 text-sm text-red-700">Could not search the rule library. <button type="button" className="font-semibold underline" onClick={() => res.refetch()}>Retry</button></div>
           ) : res.isLoading ? (
@@ -91,7 +101,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
             <div className="flex items-center justify-center gap-2 p-6 text-sm text-gray-600">No {SCOPE} match. <button type="button" className="font-semibold text-[#005B96] hover:underline" onClick={() => setS(EMPTY_SEARCH)}>Clear filters</button></div>
           ) : (
             <>
-              <div className="max-h-[calc(100vh-330px)] min-h-[200px] overflow-auto">
+              <div className="min-h-0 flex-1 overflow-auto">
                 <table className="w-full table-fixed border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 bg-gray-50 text-[10.5px] uppercase tracking-wide text-gray-500">
                     <tr>{COLS.map((c) => {
@@ -123,7 +133,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
               <div className="flex items-center justify-between gap-2 border-t border-gray-100 px-3 py-2 text-[11.5px] text-gray-600">
                 <span>Showing <b className="tabular-nums text-gray-900">{(page * PAGE + 1).toLocaleString()}–{(page * PAGE + rows.length).toLocaleString()}</b> of <b className="tabular-nums text-gray-900" data-register-total={total}>{total.toLocaleString()}</b> rules</span>
                 <span className="flex items-center gap-1.5">
-                  <button type="button" onClick={exportCsv} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50" title="Export the first 200 matching rules in this order">Export CSV</button>
+                  <button type="button" onClick={exportCsv} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50" disabled={exporting} title={`Export all ${total.toLocaleString()} matching rules in this order`}>{exporting ? 'Exporting…' : 'Export CSV'}</button>
                   <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-40">Previous</button>
                   <button type="button" disabled={(page + 1) * PAGE >= total} onClick={() => setPage(page + 1)} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-40">Next</button>
                 </span>

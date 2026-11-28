@@ -114,7 +114,7 @@ export default function RuleLibraryPage() {
   }, [tree, search, showEol]);
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="px-6 py-2 max-w-7xl mx-auto flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-gray-900">
@@ -194,7 +194,7 @@ export default function RuleLibraryPage() {
       )}
 
       {!ruleSearchActive && !isLoading && filtered.length > 0 && (
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="overflow-auto flex-1 min-h-0 rounded-lg border border-gray-200 bg-white shadow-sm">
           <ul className="divide-y divide-gray-100">
             {filtered.map(node => (
               <TreeRow key={node.key} node={node} depth={0} expanded={expanded} onToggle={toggle} onClickRule={setDrawerRuleId} />
