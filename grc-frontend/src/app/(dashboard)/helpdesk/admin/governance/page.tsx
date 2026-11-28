@@ -865,7 +865,7 @@ function RolesTab() {
     <Section title="Roles" description="Maps each Help Desk role to a CAIVA RBAC preset."
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       <Gate hd={hd} what="roles">
-        {roles.length === 0 ? <Empty icon={KeyRound} title="No roles" hint="Roles appear once the ITSM workbook has been imported." /> : (
+        {roles.length === 0 ? <Empty icon={KeyRound} title="No roles" hint="Roles come from the ITSM baseline your CAIVA administrator loads when the workspace is set up. If this stays empty, ask them to load it; you can then map each role to a preset here." /> : (
           <Table head={["Code", "Name", "RBAC preset", "Description", ""]}>
             {roles.map((r) => (
               <tr key={r.id} className="hover:bg-slate-50/60">
@@ -902,7 +902,7 @@ function SupportGroupsTab() {
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="support groups">
-        {groups.length === 0 ? <Empty icon={Users} title="No support groups" hint="Support groups appear once the ITSM workbook has been imported." /> : (
+        {groups.length === 0 ? <Empty icon={Users} title="No support groups" hint="Support groups come from the ITSM baseline your CAIVA administrator loads when the workspace is set up. If this stays empty, ask them to load it; you can then map each group to a team here." /> : (
           <Table head={["Code", "Name", "CAIVA team"]}>
             {groups.map((g) => (
               <tr key={g.id} className="hover:bg-slate-50/60">

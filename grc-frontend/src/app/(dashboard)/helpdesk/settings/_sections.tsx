@@ -1024,12 +1024,7 @@ export function GeneralSection() {
   const save = async () => {
     setBusy(true); setErr(null); setMsg(null);
     const r = await hdCall("post", "/helpdesk/settings", {
-      brand_name: s.brand_name ?? null,
-      prefer_knowledge_base: !!s.prefer_knowledge_base,
-      is_feedback_mandatory: !!s.is_feedback_mandatory,
       restrict_tickets_by_agent_group: !!s.restrict_tickets_by_agent_group,
-      assign_within_team: !!s.assign_within_team,
-      allow_anyone_to_create_tickets: !!s.allow_anyone_to_create_tickets,
       default_ticket_status_id: s.default_ticket_status_id ? Number(s.default_ticket_status_id) : null,
       default_agent_status_id: s.default_agent_status_id ? Number(s.default_agent_status_id) : null,
       assignment_strategy: s.assignment_strategy || "round_robin",
@@ -1039,7 +1034,7 @@ export function GeneralSection() {
   };
 
   return (
-    <Section title="General" description="Branding, intake rules and the defaults new tickets and agents start from."
+    <Section title="General" description="The defaults new tickets and agents start from, and how tickets are shared among a team."
       action={<Btn variant="primary" busy={busy} onClick={save}>Save changes</Btn>}>
       <HowThisWorks id="settings-general">
         These are workspace-wide defaults and take effect when you press Save changes. Auto-assignment decides how a
@@ -1054,7 +1049,6 @@ export function GeneralSection() {
       {msg && <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
       {loading ? <Loading what="settings" /> : (
         <div className="flex max-w-xl flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4">
-          <Field label="Brand name"><Input value={s.brand_name || ""} onChange={(e) => set({ brand_name: e.target.value })} placeholder="Your Help Desk name" /></Field>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Default ticket status">
               <Select value={s.default_ticket_status_id || ""} onChange={(e) => set({ default_ticket_status_id: e.target.value })}>
@@ -1070,11 +1064,7 @@ export function GeneralSection() {
             </Field>
           </div>
           <div className="flex flex-col gap-2.5 border-t border-[#EEF1F5] pt-3">
-            <Toggle checked={!!s.allow_anyone_to_create_tickets} onChange={(v) => set({ allow_anyone_to_create_tickets: v })} label="Allow anyone to create tickets" />
-            <Toggle checked={!!s.is_feedback_mandatory} onChange={(v) => set({ is_feedback_mandatory: v })} label="Feedback mandatory on close" />
             <Toggle checked={!!s.restrict_tickets_by_agent_group} onChange={(v) => set({ restrict_tickets_by_agent_group: v })} label="Restrict tickets by team" />
-            <Toggle checked={!!s.assign_within_team} onChange={(v) => set({ assign_within_team: v })} label="Assign within team only" />
-            <Toggle checked={!!s.prefer_knowledge_base} onChange={(v) => set({ prefer_knowledge_base: v })} label="Prefer knowledge base" />
           </div>
           <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
