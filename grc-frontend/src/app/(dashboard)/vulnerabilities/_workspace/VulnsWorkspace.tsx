@@ -24,6 +24,7 @@ import { ColumnFilter, type ColSection } from './ColumnFilter';
 import { Drill, FilterChips, SavedViews } from '@/components/interactive';
 import { writeNs, type Filters } from '@/lib/interactive/filters';
 import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { OneWindow } from '@/components/interactive/OneWindow';
 
 // Sentinels for the two "absence" column-filter choices (no real value collides).
 const NO_ASSET = '__none__', UNASSIGNED_OWNER = '__unassigned__';
@@ -461,7 +462,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
             </div>
           ) : pane === 'cmd' ? (
             <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
-              <div><VulnCommandCenter vulns={all} dashboard={dashboard} onView={onView} /></div>
+              <OneWindow><VulnCommandCenter vulns={all} dashboard={dashboard} onView={onView} /></OneWindow>
             </div>
           ) : (
           <>

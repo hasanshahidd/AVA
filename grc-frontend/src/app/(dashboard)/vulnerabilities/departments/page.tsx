@@ -4,7 +4,7 @@
 import { PageLoader } from '@/components/ui';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { vulnManagementApi } from '@/lib/api';
+import apiClient, { vulnManagementApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Drill } from '@/components/interactive';
 import { findingsSummary } from '@/lib/interactive/api';
@@ -102,8 +102,10 @@ export default function DepartmentsManagementPage() {
     queryKey: ['department-members', selectedDepartment?.id],
     queryFn: async () => {
       if (!selectedDepartment) return [];
-      const response = await vulnManagementApi.departments.getMembers(selectedDepartment.id);
-      return response.data as DepartmentMember[];
+      // the members ride on the department detail (the backend has no GET .../members: that call was a 405,
+      // so this list always read "No members")
+      const response = await apiClient.get(`/vuln-management/departments/${selectedDepartment.id}`);
+      return (response.data?.members ?? []) as DepartmentMember[];
     },
     enabled: !!selectedDepartment && showMemberModal,
   });
@@ -344,7 +346,8 @@ export default function DepartmentsManagementPage() {
               <div className="flex items-center gap-4 text-sm mb-4">
                 <div className="flex items-center gap-1.5 cw-text-muted">
                   <Users size={14} />
-                  <span>{dept.member_count || 0} members</span>
+                  <button type="button" data-dept-members={dept.member_count || 0} onClick={() => { setSelectedDepartment(dept); setShowMemberModal(true); }}
+                    title={`${dept.member_count || 0} members of ${dept.name}: open the member list`} className="hover:underline">{dept.member_count || 0} members</button>
                 </div>
                 <div className="flex items-center gap-1.5 cw-text-muted">
                   <Bug size={14} />

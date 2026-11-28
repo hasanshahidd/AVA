@@ -26,6 +26,7 @@ import { AiControlProposalsPanel } from './_components/AiControlProposalsPanel';
 import { useQuery as useIxQuery } from '@tanstack/react-query';
 import { Drill } from '@/components/interactive';
 import { findingsSummary } from '@/lib/interactive/api';
+import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import type { Filters } from '@/lib/interactive/filters';
 import { rememberName } from '@/lib/interactive/names';
 
@@ -481,7 +482,11 @@ export default function CtemScopesRedesign() {
   // Portfolio strip: with one scope the total IS that scope's list. shortcut: with several scopes the strip is a
   // sum of the cards below (a finding in two scopes counts twice), so it stays a number; drill from a card.
   const one = SCOPES.length === 1 ? SCOPES[0] : null;
-  const sumTip = (n: React.ReactNode) => <span title="Sum over the scopes below: open a scope's own number for its list">{n}</span>;
+  // Several scopes: the strip counts each finding once across the scopes (their union), read from the same
+  // list it opens, so a finding that sits in two scopes is not counted twice.
+  const allScopes = SCOPES.map((x) => x.id).join(',');
+  const unionIds = (pick: (x: Scope) => number[] | undefined) => idsOf(Array.from(new Set(SCOPES.flatMap((x) => pick(x) ?? []))));
+  const unionN = (extra: Filters, what: string) => <FindingsTotal filters={{ scope: allScopes, raw: '1', ...extra }} label={`${what} across all ${SCOPES.length} scopes (each finding once)`} />;
   // Scopes / Open cycles / Overdue filter the Sessions column (the list those three numbers count).
   const sessBtn = (id: typeof sessFilter, n: number, what: string) => (
     <button type="button" data-sess-filter={id} aria-pressed={sessFilter === id} onClick={() => setSessFilter(sessFilter === id ? 'all' : id)}
@@ -579,7 +584,7 @@ export default function CtemScopesRedesign() {
           ) : <div style={{ fontSize: 11.5, color: MUTED, padding: '8px 4px' }}>No cycles yet — open one and the trend starts here.</div>)}
         {chartCard('Fixed ✓ by re-scan', 'the only thing that moves the score',
           <>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: GREEN }}>{one ? fixedN(one) : sumTip(portfolio.fixed)}</b><span style={{ fontSize: 11, color: MUTED }}>re-scan-verified closures · Cycle {w?.cycleNo ?? 1} live</span></div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: GREEN }}>{one ? fixedN(one) : unionN({ status: 'auto_closed_fixed' }, 'Scanner-verified fixed findings')}</b><span style={{ fontSize: 11, color: MUTED }}>re-scan-verified closures · Cycle {w?.cycleNo ?? 1} live</span></div>
             <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>Closed cycles will add rows here — per-cycle fixed counts aren&apos;t frozen in the snapshot yet.</div>
           </>)}
         {chartCard('Control coverage', 'share of real vulns with an addressing control',
@@ -700,10 +705,10 @@ export default function CtemScopesRedesign() {
             {kpiCell('Scopes', portfolio.scopes)}{SEP}
             {kpiCell('Open cycles', portfolio.openCycles, ACS)}{SEP}
             {kpiCell('Overdue', portfolio.overdue, portfolio.overdue ? RED : GREEN)}{SEP}
-            {kpiCell('Findings', one ? findN(one) : sumTip(portfolio.findings))}{ARROW}
-            {kpiCell('Dangerous', one ? dangN(one) : sumTip(portfolio.dangerous), REDD)}{ARROW}
-            {kpiCell('Mobilised', one ? mobN(one) : sumTip(portfolio.mobilised), BLUE)}{ARROW}
-            {kpiCell('Fixed ✓', one ? fixedN(one) : sumTip(portfolio.fixed), GREEN)}
+            {kpiCell('Findings', one ? findN(one) : unionN({}, 'Open findings'))}{ARROW}
+            {kpiCell('Dangerous', one ? dangN(one) : unionN({ ids: unionIds((x) => x.dangerousIds) }, 'Confirmed reachable findings'), REDD)}{ARROW}
+            {kpiCell('Mobilised', one ? mobN(one) : unionN({ ids: unionIds((x) => x.mobilisedIds) }, 'Findings assigned to an owner'), BLUE)}{ARROW}
+            {kpiCell('Fixed ✓', one ? fixedN(one) : unionN({ status: 'auto_closed_fixed' }, 'Scanner-verified fixed findings'), GREEN)}
           </div>
           <div style={{ fontSize: 10.5, color: FAINT, margin: '0 4px 10px' }}>Findings → dangerous → mobilised → fixed ✓ across all scopes · only a re-scan closure moves the score.</div>
         </div>
@@ -1319,10 +1324,10 @@ export default function CtemScopesRedesign() {
         {kpiCell('Scopes', sessBtn('all', portfolio.scopes, 'scopes'))}{SEP}
         {kpiCell('Open cycles', sessBtn('open', portfolio.openCycles, 'scopes with an open cycle'), ACS)}{SEP}
         {kpiCell('Overdue', sessBtn('overdue', portfolio.overdue, 'scopes past their cycle deadline'), portfolio.overdue ? RED : GREEN)}{SEP}
-        {kpiCell('Findings', one ? findN(one) : sumTip(portfolio.findings))}{ARROW}
-        {kpiCell('Dangerous', one ? dangN(one) : sumTip(portfolio.dangerous), REDD)}{ARROW}
-        {kpiCell('Mobilised', one ? mobN(one) : sumTip(portfolio.mobilised), BLUE)}{ARROW}
-        {kpiCell('Fixed ✓', one ? fixedN(one) : sumTip(portfolio.fixed), GREEN)}
+        {kpiCell('Findings', one ? findN(one) : unionN({}, 'Open findings'))}{ARROW}
+        {kpiCell('Dangerous', one ? dangN(one) : unionN({ ids: unionIds((x) => x.dangerousIds) }, 'Confirmed reachable findings'), REDD)}{ARROW}
+        {kpiCell('Mobilised', one ? mobN(one) : unionN({ ids: unionIds((x) => x.mobilisedIds) }, 'Findings assigned to an owner'), BLUE)}{ARROW}
+        {kpiCell('Fixed ✓', one ? fixedN(one) : unionN({ status: 'auto_closed_fixed' }, 'Scanner-verified fixed findings'), GREEN)}
       </div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '14px 2px 8px' }}><b style={{ fontSize: 14 }}>Trends</b><span style={{ fontSize: 11.5, color: 'var(--muted)' }}>across closed cycles · provable period over period</span></div>
       {trends()}

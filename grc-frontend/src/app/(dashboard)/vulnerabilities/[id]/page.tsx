@@ -13,10 +13,12 @@
 
 import { useParams } from 'next/navigation';
 import FindingDetail from './_redesign/FindingDetail';
+import { OneWindow } from '@/components/interactive/OneWindow';
 
 export default function VulnerabilityDetailPage() {
   const params = useParams();
   const vulnId = Number(params?.id);
   if (!Number.isFinite(vulnId)) return null;
-  return <FindingDetail vulnId={vulnId} />;
+  // FindingDetail bleeds 16px into the shell padding (margin -16): the window bleeds the same way so nothing is clipped
+  return <OneWindow style={{ margin: -16 }}><div style={{ padding: 16 }}><FindingDetail vulnId={vulnId} /></div></OneWindow>;
 }

@@ -78,6 +78,8 @@ const FACETS: Facet[] = [
   { key: 'assignee', label: 'Assignee', type: 'text' },                   // user id list, 'none' = unassigned
   { key: 'mitigated', label: 'Mitigation', type: 'bool', trueLabel: 'With mitigations', falseLabel: 'Without mitigations' },
   { key: 'epss_band', label: 'EPSS band', type: 'enum', options: EPSS_BAND_OPTIONS },
+  { key: 'enriched', label: 'Threat-intel enrichment', type: 'bool', trueLabel: 'Enriched (NVD, EPSS, KEV or exploit feed)', falseLabel: 'Not enriched yet' },
+  { key: 'changed', label: 'Status changed', type: 'date' },               // a workflow status change in that window
 ];
 const facet = (k: string) => FACETS.find((f) => f.key === k);
 
@@ -108,6 +110,8 @@ function title(f: Filters): string {
   if (f.assignee) parts.push(f.assignee === 'none' ? 'unassigned' : `assigned to ${nameOf('assignee', f.assignee)}`);
   if (f.mitigated) parts.push(valueLabel(facet('mitigated'), f.mitigated).toLowerCase());
   if (f.epss_band) parts.push(valueLabel(facet('epss_band'), f.epss_band));
+  if (f.enriched) parts.push(valueLabel(facet('enriched'), f.enriched).toLowerCase());
+  if (f.changed) parts.push(`status changed ${valueLabel(facet('changed'), f.changed)}`);
   if (f.status) parts.push(f.status.replace(/_/g, ' '));
   if (f.priority) parts.push(`${valueLabel(facet('priority'), f.priority)} contextual priority`);
   if (f.family) parts.push(`type ${f.family.replace(/;/g, ', ')}`);

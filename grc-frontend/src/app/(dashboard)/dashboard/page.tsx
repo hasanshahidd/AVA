@@ -42,6 +42,7 @@ import { dnsName, externalUnitKey } from '@/lib/domains';
 import { EXTRAS_KEYS, useHelpDeskKpis } from '@/lib/dashboardExtrasApi';
 import { HelpDeskKpisLens } from './_components/HelpDeskKpisLens';
 import { periodRange } from '@/lib/helpdeskPeriod';
+import { OneWindow } from '@/components/interactive/OneWindow';
 
 /** Opened vs resolved, weekly, plus the two 30-day windows for the period compare. */
 type Flow = {
@@ -174,6 +175,7 @@ export default function PerformancePage() {
   const refresh = () => { [...ALL_KEYS, [...EXTRAS_KEYS.helpdesk]].forEach((queryKey) => qc.invalidateQueries({ queryKey, refetchType: 'all' })); };
 
   return (
+    <OneWindow>
     <div data-exec-dash className="mx-auto w-full max-w-[1950px] text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 /* one knob: page at 80% so a window shows more; max-w = 1560/0.8 */ }}>
       {/* Slightly greyer canvas on this page only, so the white cards lift off it. */}
       <style>{'main:has([data-exec-dash]){background:#EDF0F5}'}</style>
@@ -270,6 +272,7 @@ export default function PerformancePage() {
       </div>
       </div>
     </div>
+    </OneWindow>
   );
 }
 
@@ -456,7 +459,7 @@ function FlowCard({ q, flow, history, historyLoading }: {
   const inBrush = (w: Week) => !!brush && w.from >= bFrom && w.to <= bTo;
   // A week inside the brushed range carries the range itself, so it reads as selected (Ctrl+click clears it).
   const drillOf: FlowDrill = (w, kind) => (kind === 'added'
-    ? { filters: NEW(w.from, w.to), pageDatum: { first: inBrush(w) ? brush : span(w.from, w.to) }, title: `Findings first detected ${fmtRange(w.from, w.to)}` }
+    ? { filters: NEW(w.from, w.to), pageDatum: { first: inBrush(w) ? brush : span(w.from, w.to) } as Filters, title: `Findings first detected ${fmtRange(w.from, w.to)}` }
     : { filters: RES(w.from, w.to), pageDatum: {} as Filters, title: `Findings resolved ${fmtRange(w.from, w.to)}` });
   let body: ReactNode;
   if (q.isLoading) body = <Loading rows={6} />;

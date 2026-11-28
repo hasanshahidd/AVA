@@ -45,7 +45,8 @@ import { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Drill, useRechartsDrill } from '@/components/interactive';
-import { FindingsNum } from '@/components/interactive/FindingsNum';
+import { FindingsNum, FindingsTotal } from '@/components/interactive/FindingsNum';
+import { AssetsNum } from '@/components/interactive/AssetsNum';
 import type { Filters } from '@/lib/interactive/filters';
 
 /* Interactive wiring (docs/interactive/KIT.md). Every count on this page is a count of findings: N() opens the
@@ -119,6 +120,7 @@ interface ThreatIntelDashboard {
     kev_flag: boolean;
     composite_priority?: number | null;
     linked_asset_count: number;
+    linked_asset_ids?: number[];
     status: string;
   }>;
   enrichment_coverage: {
@@ -426,7 +428,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
           Threat Intelligence &amp; Real-World Risk
         </h3>
         <div className="text-xs text-gray-500">
-          Enrichment coverage: <span className="font-semibold text-gray-700" title="Open findings with a KEV or EPSS lookup stored (no list filter for this yet)">{enriched}</span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings ({enrichedPct}%)
+          Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings ({enrichedPct}%) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
           {data.enrichment_coverage.kev_count > 0 && (
             <> · <span className="font-semibold text-red-700"><N n={data.enrichment_coverage.kev_count} f={{ kev: '1' }} label="Open findings in CISA KEV" /></span> actively exploited</>
           )}
@@ -604,7 +606,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
                       <td className="py-1.5 pr-2 text-right text-gray-700">
                         {typeof v.epss_score === 'number' ? v.epss_score.toFixed(2) : '—'}
                       </td>
-                      <td className="py-1.5 pr-2 text-right text-gray-700"><a href={`/vulnerabilities/${v.id}`} className="hover:underline" title={`Open the finding: its ${v.linked_asset_count} linked asset${v.linked_asset_count === 1 ? ' is' : 's are'} listed there`}>{v.linked_asset_count}</a></td>
+                      <td className="py-1.5 pr-2 text-right text-gray-700">{v.linked_asset_ids ? <AssetsNum ids={v.linked_asset_ids} label={`Assets carrying ${v.title}`} /> : v.linked_asset_count}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1224,8 +1226,9 @@ export default function VulnerabilityDashboardPage() {
             </p>
           </div>
           <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
-            <p className="text-[10px] uppercase tracking-wide text-gray-500">Status changes</p>
-            <p className="text-lg font-bold text-indigo-600" title="Workflow events in the window (one finding can change status several times): an activity count, not a list of findings. The chart on the right shows when they happened.">{trends?.summary?.total_status_changes ?? 0}</p>
+            <p className="text-[10px] uppercase tracking-wide text-gray-500">Status changes · events</p>
+            <p className="text-lg font-bold text-indigo-600"><span title="Workflow events in the window. One finding can change status several times, so this is an activity count; the findings they happened on are the number on the right.">{trends?.summary?.total_status_changes ?? 0}</span>
+              {trends?.summary?.start && <span className="ml-1.5 text-[11px] font-medium text-gray-500">on <FindingsTotal filters={{ ...ALL, changed: `${trends.summary.start.slice(0, 10)}..${trends.summary.end.slice(0, 10)}` }} label="Findings whose status changed in the selected window" /> findings</span>}</p>
           </div>
         </div>
 
