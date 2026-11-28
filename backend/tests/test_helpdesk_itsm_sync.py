@@ -1,5 +1,5 @@
 """Two-way Help Desk <-> ITSM sync (itsm_integrations.sync_engine) against strict, stateful
-mocks of all eight ticketing connectors (tests/itsm_sync_mocks.py + the real-HTTP CA SDM
+mocks of all nine ticketing connectors (tests/itsm_sync_mocks.py + the real-HTTP CA SDM
 mock): outbound create + update, comments both ways, inbound poll, loop prevention,
 conflict rules, failure + retry, webhook verification (accepted / rejected) per provider,
 and the vulnerability-ticket path. The Help Desk write operations (set_status / update /
@@ -30,7 +30,7 @@ from tests import itsm_sync_mocks as M
 
 TID = 1
 PROVIDERS = sorted(M.MOCKS) + ["broadcom_service_desk"]
-assert len(PROVIDERS) == 8
+assert len(PROVIDERS) == 9
 
 
 @pytest.fixture()
@@ -232,7 +232,8 @@ def test_round_trip_out_in_without_echo(db, hd, tool):
     assert not [l for l in logs(db, result="error")]
 
 
-@pytest.mark.parametrize("tool", ["servicenow", "jira_service_management", "zendesk", "freshservice", "halo_itsm"], indirect=True)
+@pytest.mark.parametrize("tool", ["servicenow", "jira_service_management", "zendesk", "freshservice", "halo_itsm", "topdesk"],
+                         indirect=True)
 def test_attachments_go_out(db, hd, tool, tmp_path, monkeypatch):
     from grc.modules.helpdesk_native import attachments
     monkeypatch.setattr(attachments, "ATTACH_ROOT", str(tmp_path))
@@ -387,7 +388,7 @@ def _signed(mode, secret, body):
 _PAYLOAD = {"servicenow": lambda rid: {"number": rid}, "jira_service_management": lambda rid: {"issue": {"key": rid}},
             "zendesk": lambda rid: {"ticket_id": rid}, "freshservice": lambda rid: {"ticket_id": rid},
             "manageengine_sdp": lambda rid: {"request_id": rid}, "halo_itsm": lambda rid: {"id": int(rid)},
-            "bmc_remedy": lambda rid: {"incident_number": rid}}
+            "bmc_remedy": lambda rid: {"incident_number": rid}, "topdesk": lambda rid: {"id": rid}}
 
 
 @pytest.mark.parametrize("tool", PROVIDERS, indirect=True)

@@ -32,6 +32,7 @@ SETUP_HINT = {
     "halo_itsm": "In Halo (Configuration, Integrations, Webhooks) add this URL with a custom header X-CAIVA-Token, for the ticket updated and action added events.",
     "freshservice": "Add a Workflow Automator rule (ticket updated) with a Trigger Webhook action: POST to this URL, header X-CAIVA-Token, body {\"ticket_id\": \"{{ticket.id_numeric}}\"}.",
     "manageengine_sdp": "Add a custom trigger (request updated) with a webhook action: POST to this URL, header X-CAIVA-Token, body {\"request_id\": \"${id}\"}.",
+    "topdesk": "Add an automated action (incident changed) that runs an action sequence with an HTTP request step: POST to this URL, header X-CAIVA-Token, body {\"id\": \"<the incident's id>\"} (insert the id from the variable list).",
 }
 
 
