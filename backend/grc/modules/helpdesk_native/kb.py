@@ -36,7 +36,7 @@ from typing import Optional
 
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...models import (GRCUser, HDAgent, HDArticle, HDArticleCategory,
@@ -193,8 +193,9 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
     }
 
 
-def get_categories(db: Session, tid: int) -> dict:
-    """knowledge_base.get_categories: published counts, drop empties, sort desc."""
+def get_categories(db: Session, tid: int, include_empty: bool = False) -> dict:
+    """knowledge_base.get_categories: published counts, drop empties, sort desc.
+    include_empty keeps categories with no published article (KB admin move target)."""
     rows = (
         db.query(HDArticleCategory)
         .filter(HDArticleCategory.tenant_id == tid)
@@ -209,7 +210,7 @@ def get_categories(db: Session, tid: int) -> dict:
                     HDArticle.status == "Published")
             .count()
         )
-        if count > 0:
+        if count > 0 or include_empty:
             out.append({
                 "name": str(c.id),
                 "category_name": c.category_name,
@@ -379,10 +380,13 @@ def move_to_category(db: Session, tid: int, category: str, articles: list[str]) 
         raise HTTPException(status_code=404, detail="category not found")
     for name in articles:
         a = _get_article(db, tid, name)
-        if not a:
+        if not a or a.category_id == target.id:
             continue
         if _category_article_count(db, tid, a.category_id) == 1:
-            raise HTTPException(status_code=400, detail="Category must have atleast one article")
+            src = a.category.category_name if a.category else "its category"
+            raise HTTPException(status_code=400, detail=(
+                f"“{a.title}” is the last article in {src}; a category must keep at least one "
+                "article, so it can't be moved out."))
         a.category_id = target.id
     db.commit()
     return {"ok": True}
@@ -467,8 +471,8 @@ class CategoryCreate(BaseModel):
 
 
 class MoveBody(BaseModel):
-    category: str
-    articles: list[str]
+    category: str = Field(max_length=40)
+    articles: list[str] = Field(min_length=1, max_length=500)
 
 
 class MergeBody(BaseModel):
@@ -548,8 +552,12 @@ def r_increment_views(name: str, db: Session = Depends(get_db), _: bool = Depend
 
 
 @kb_write_router.get("/kb/categories")
-def r_get_categories(db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
-    return get_categories(db, tenant_id(db))
+def r_get_categories(all: bool = False, db: Session = Depends(get_db),
+                     user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_view)):
+    tid = tenant_id(db)
+    # empty (draft-only) categories are staff detail; requesters keep the published view
+    from .dashboard import _is_manager  # lazy: dashboard → analytics → … import order
+    return get_categories(db, tid, include_empty=all and (_is_agent(db, tid, user.email) or _is_manager(db, user)))
 
 
 @kb_write_router.get("/kb/categories/{category}/title")
@@ -569,8 +577,14 @@ def r_create_category(body: CategoryCreate, db: Session = Depends(get_db),
 
 
 @kb_write_router.post("/kb/categories/move")
-def r_move_to_category(body: MoveBody, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return move_to_category(db, tenant_id(db), body.category, body.articles)
+def r_move_to_category(body: MoveBody, db: Session = Depends(get_db),
+                       user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    res = move_to_category(db, tid, body.category, body.articles)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.articles_move", entity="kb_category",
+             entity_id=body.category, after={"articles": body.articles})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @kb_write_router.post("/kb/categories/merge")

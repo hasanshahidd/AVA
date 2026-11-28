@@ -13,11 +13,12 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X } from "lucide-react";
+import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput } from "lucide-react";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd } from "../_ui";
 import { Modal, Field, Input, Textarea, Select, Btn, NewBtn, hdCall } from "../_admin";
 import { apiClient } from "@/lib/api";
 import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFile } from "../_kbfiles";
+import { MoveArticlesModal } from "./_move";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -217,6 +218,7 @@ export default function KnowledgeBasePage() {
   const catsRes = useHd<any>("/helpdesk/kb/categories");
   const [q, setQ] = useState("");
   const [compose, setCompose] = useState<{ id: string | null } | null>(null);
+  const [moving, setMoving] = useState(false);
 
   const articles: any[] = Array.isArray(data?.articles) ? data.articles : [];
   const categories: Cat[] = useMemo(
@@ -245,6 +247,7 @@ export default function KnowledgeBasePage() {
               className="w-72 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
+          {articles.length > 1 && <Btn icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Move articles</Btn>}
           <NewBtn label="New article" onClick={() => setCompose({ id: null })} />
         </>} />
       {error && <ErrorBanner msg={error} />}
@@ -290,6 +293,7 @@ export default function KnowledgeBasePage() {
         </div>
       )}
       {compose && <ComposeModal articleId={compose.id} categories={categories} onClose={() => setCompose(null)} onSaved={onSaved} />}
+      {moving && <MoveArticlesModal articles={articles} onClose={() => setMoving(false)} onMoved={() => { setMoving(false); reload(); catsRes.reload(); }} />}
     </div>
   );
 }
