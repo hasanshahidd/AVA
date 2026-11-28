@@ -8,7 +8,7 @@ import Link from "next/link";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
 import { useHd, utcDate } from "../../_ui";
 import type { EpisodeFix, Playbook, PlaybookItem, RcaVerdict, ResolutionAnswer, ResolutionIn, ResolvedBy, SimilarAnswer, SimilarIncident } from "./_rca_types";
-import { Block, CARD, Callout, PRIMARY, Pill, TONE, rcaBase } from "./_rca_parts";
+import { Block, CARD, Callout, Pill, TONE, rcaBase } from "./_rca_parts";
 
 const VERDICT: Record<string, [string, string]> = {
   right: ["its RCA was right", TONE.green], partly: ["its RCA was partly right", TONE.amber], wrong: ["its RCA was wrong", TONE.red],
@@ -125,7 +125,7 @@ function ResolveDialog({ name, data, onClose, onDone }: { name: string; data: Re
   };
   return (
     <Modal open onClose={onClose} title="What resolved it" subtitle="Optional: what you record here teaches the next root cause analyses. You can change it later."
-      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn className={PRIMARY} busy={busy} onClick={save}>Save</Btn></>}>
+      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" busy={busy} onClick={save}>Save</Btn></>}>
       <FormError msg={err} />
       <div className="flex flex-col gap-4">
         <Field label="Confirmed cause">
@@ -140,7 +140,7 @@ function ResolveDialog({ name, data, onClose, onDone }: { name: string; data: Re
           <div className="flex gap-2" role="radiogroup" aria-label="Was the RCA right?">
             {(Object.keys(VERDICT_LABELS) as RcaVerdict[]).map((v) => (
               <Btn key={v} type="button" role="radio" aria-checked={values.rca_verdict === v} disabled={!data.rca}
-                className={values.rca_verdict === v ? PRIMARY : ""} onClick={() => set({ rca_verdict: values.rca_verdict === v ? null : v })}>
+                variant={values.rca_verdict === v ? "primary" : "ghost"} onClick={() => set({ rca_verdict: values.rca_verdict === v ? null : v })}>
                 {VERDICT_LABELS[v]}
               </Btn>
             ))}

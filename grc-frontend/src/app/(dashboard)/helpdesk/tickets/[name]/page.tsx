@@ -348,7 +348,7 @@ export default function TicketDetail() {
             )}
 
             {t.process === "problem" && <ProblemCard t={t} onChanged={reload} />}
-            <RcaPanel t={t} name={t.name || name} onChanged={reload} />
+            <RcaPanel t={t} major={data?.major} name={t.name || name} onChanged={reload} />
 
             {/* Evidence attached to the ticket (at creation or later) — always visible, not only in the composer. */}
             {attachments.length > 0 && (

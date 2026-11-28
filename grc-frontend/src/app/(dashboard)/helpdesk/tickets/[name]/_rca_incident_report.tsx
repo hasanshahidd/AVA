@@ -11,7 +11,7 @@ import { apiClient } from "@/lib/api";
 import { Btn, FormError, Input, Select, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
 import type { FieldValue, IncidentReportAnswer, ReportStage, ReportVersion } from "./_rca_report_types";
-import { Block, CARD, Callout, PRIMARY, Pill, TONE, rcaBase } from "./_rca_parts";
+import { Block, CARD, Callout, Pill, TONE, rcaBase } from "./_rca_parts";
 import { FieldEditor, Facts, dueBy, utc } from "./_rca_report_fields";
 
 const STATUS: Record<string, [string, string]> = { draft: ["Draft", TONE.gray], in_review: ["In review", TONE.amber], approved: ["Approved", TONE.green] };
@@ -51,7 +51,7 @@ function StartControls({ answer, report, busy, onStart }: {
       <Select className="!w-auto" aria-label="Stage" value={stage} onChange={(e) => setStage(e.target.value as ReportStage)}>
         <option value="initial">Initial report</option><option value="final">Final report</option>
       </Select>
-      <Btn className={PRIMARY} icon={<FileText size={14} />} disabled={busy} onClick={() => onStart(template, stage)}>
+      <Btn variant="primary" icon={<FileText size={14} />} disabled={busy} onClick={() => onStart(template, stage)}>
         {report ? `Start version ${report.version + 1}` : "Generate incident report"}
       </Btn>
     </div>
@@ -95,7 +95,7 @@ function Decision({ report, me, busy, onApprove, onReturn }: {
       {blocked && <p className="text-[13px] font-medium text-amber-800">You wrote or changed this version: another manager approves it.</p>}
       <div className="flex flex-wrap gap-2">
         <Input className="min-w-[16rem] flex-1" aria-label="Review comment" placeholder="Comment" value={comment} onChange={(e) => setComment(e.target.value)} />
-        <Btn className={PRIMARY} disabled={busy || blocked} onClick={() => onApprove(comment)}>Approve</Btn>
+        <Btn variant="primary" disabled={busy || blocked} onClick={() => onApprove(comment)}>Approve</Btn>
         <Btn disabled={busy} onClick={() => onReturn(comment)}>Return to its authors</Btn>
       </div>
     </div>
@@ -157,7 +157,7 @@ function ReportView({ name, answer, report, latest, act, busyName, canEdit, canD
         <Callout title="Someone changed this draft while you were typing">
           <span className="block">Your changes are still in the fields. Read what changed, then save yours over it or discard them.</span>
           <span className="mt-2 flex gap-2">
-            <Btn className={PRIMARY} disabled={busy} onClick={() => save(undefined, report.revision)}>Save mine over it</Btn>
+            <Btn variant="primary" disabled={busy} onClick={() => save(undefined, report.revision)}>Save mine over it</Btn>
             <Btn disabled={busy} onClick={discard}>Discard my changes</Btn>
           </span>
         </Callout>
@@ -176,7 +176,7 @@ function ReportView({ name, answer, report, latest, act, busyName, canEdit, canD
           <span className="flex-1" />
           {dirty > 0 && <span className="text-[12px] text-amber-800">{dirty} unsaved change{dirty === 1 ? "" : "s"}</span>}
           <Btn disabled={busy || dirty === 0 || conflict} onClick={() => save()}>Save</Btn>
-          <Btn className={PRIMARY} disabled={busy || dirty > 0 || report.missing.length > 0 || report.unreviewed.length > 0}
+          <Btn variant="primary" disabled={busy || dirty > 0 || report.missing.length > 0 || report.unreviewed.length > 0}
             onClick={() => act("submit", "post", `${at}/submit`, { revision: report.revision })}>Submit for review</Btn>
         </div>
       )}
@@ -266,7 +266,7 @@ export function IncidentReport({ name, canEdit, canDecide }: { name: string; can
           <nav aria-label="Versions" className="flex flex-wrap items-center gap-2 text-[13px]">
             <span className="text-slate-400">Versions:</span>
             {answer.versions.map((v) => (
-              <Btn key={v.version} className={v.version === (viewing?.version ?? latest.version) ? PRIMARY : ""} onClick={() => showVersion(v.version)}>
+              <Btn key={v.version} variant={v.version === (viewing?.version ?? latest.version) ? "primary" : "ghost"} onClick={() => showVersion(v.version)}>
                 {`${v.version} · ${v.stage} · ${(STATUS[v.status]?.[0] ?? v.status).toLowerCase()}`}
               </Btn>
             ))}

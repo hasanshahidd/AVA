@@ -40,7 +40,6 @@ export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" :
 // ── layout ──────────────────────────────────────────────────────────────────
 export const CARD = "rounded-xl border border-slate-200 bg-white";
 export const ROW = "border-b border-slate-100 py-3 last:border-b-0";
-export const PRIMARY = "!bg-[#005B96] !text-white";
 
 /** A white card holding rows split by hairlines; give each row the `ROW` classes. */
 export function Rows({ children, as: As = "ul" }: { children: ReactNode; as?: "ul" | "ol" }) {

@@ -7,7 +7,7 @@ import { Btn, FormError, Textarea, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
 import type { IncidentAnalysis, IncidentHint, LeadReview, OncallQuestion } from "./_rca_types";
 import { MAX_HINT_CHARS } from "./_rca_types";
-import { Block, Citations, PRIMARY, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, Citations, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
 
 const VERDICT = {
   confirmed: { label: "Confirmed by evidence", cls: TONE.green },
@@ -109,7 +109,7 @@ export function LeadsInput({ name, analysis, mayWrite, onReanalyze, reanalyzing 
             })}
           </Rows>
           {mayWrite && answered.length > 0 && (
-            <Btn className={`self-start ${PRIMARY}`} busy={reanalyzing} onClick={onReanalyze}>Re-analyse with the answers</Btn>
+            <Btn variant="primary" className="self-start" busy={reanalyzing} onClick={onReanalyze}>Re-analyse with the answers</Btn>
           )}
         </Block>
       )}

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { Btn, FormError, Input, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
 import type { FixStep, IncidentFix } from "./_rca_types";
-import { Block, CARD, Callout, PRIMARY, Pill, RISK_TONE, ROW, Rows, TONE, plural, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, CARD, Callout, Pill, RISK_TONE, ROW, Rows, TONE, plural, rcaBase, utcDateTime } from "./_rca_parts";
 
 const POLL_MS = 3000;
 const MOVING = ["approved", "running"];
@@ -77,7 +77,7 @@ function Step({ fix, step, next, busy, canEdit, act, url }: {
         {waitingHere && canEdit && (
           <div className="mt-2 flex flex-wrap gap-2">
             <Input className="min-w-[16rem] flex-1" value={note} onChange={(e) => setNote(e.target.value)} placeholder="What was done (optional)" aria-label="What was done" />
-            <Btn className={PRIMARY} disabled={busy} onClick={() => act("post", `${url}/steps/${step.number}/done`, { comment: note || null })}>Mark done, continue</Btn>
+            <Btn variant="primary" disabled={busy} onClick={() => act("post", `${url}/steps/${step.number}/done`, { comment: note || null })}>Mark done, continue</Btn>
           </div>
         )}
       </div>
@@ -98,7 +98,7 @@ function Decision({ fix, busy, act, url }: { fix: IncidentFix; busy: boolean; ac
       <div className="flex flex-wrap gap-2">
         <Input className="!w-48" value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="Change ticket" aria-label="Change ticket" />
         <Input className="min-w-[16rem] flex-1" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Comment" aria-label="Comment" />
-        <Btn className={PRIMARY} disabled={busy} onClick={() => act("post", `${url}/approve`, { revision: fix.revision, comment: comment || null, change_ticket: ticket.trim() || null })}>Approve and run</Btn>
+        <Btn variant="primary" disabled={busy} onClick={() => act("post", `${url}/approve`, { revision: fix.revision, comment: comment || null, change_ticket: ticket.trim() || null })}>Approve and run</Btn>
         <Btn variant="danger" disabled={busy} onClick={() => act("post", `${url}/reject`, { comment: comment || null })}>Reject</Btn>
       </div>
     </div>
@@ -168,7 +168,7 @@ export function FixSection({ name, hasSteps, canEdit, canDecide }: { name: strin
       {!open && hasSteps && canEdit && (
         <div className={`${CARD} flex flex-wrap items-center justify-between gap-4 p-4`}>
           <p className="text-[13px] text-slate-500">Turn the fix steps into a plan a manager approves; CAIVA then runs its commands in order and records every result on the ticket.</p>
-          <Btn className={PRIMARY} disabled={busy || off} title={off ? FIXES_OFF : undefined} onClick={() => act("post", base)}>Prepare fix</Btn>
+          <Btn variant="primary" disabled={busy || off} title={off ? FIXES_OFF : undefined} onClick={() => act("post", base)}>Prepare fix</Btn>
         </div>
       )}
     </>

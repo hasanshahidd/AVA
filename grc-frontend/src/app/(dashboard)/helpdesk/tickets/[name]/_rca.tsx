@@ -10,7 +10,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, FormError, Modal, Textarea, hdCall } from "../../_admin";
 import { timeAgo, useHd } from "../../_ui";
 import type { AnalysisHistory, AnalysisRun, IncidentAnalysis, RcaAnswer } from "./_rca_types";
-import { Block, CARD, Callout, CONFIDENCE_TONE, PRIMARY, Pill, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, CARD, Callout, CONFIDENCE_TONE, Pill, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
 import { ReportSection } from "./_rca_report";
 import { CorrelationSection } from "./_rca_chains";
 import { EvidenceSection } from "./_rca_evidence";
@@ -129,12 +129,12 @@ function Approval({ name, a, canEdit, onApproved }: { name: string; a: IncidentA
     <div className="flex flex-wrap items-center gap-2">
       <Pill cls={TONE.amber}>Draft — awaiting analyst approval</Pill>
       {canEdit && (
-        <Btn className={PRIMARY} onClick={() => { setText(a.report?.probable_cause?.statement || ""); setErr(null); setOpen(true); }}>Approve RCA</Btn>
+        <Btn variant="primary" onClick={() => { setText(a.report?.probable_cause?.statement || ""); setErr(null); setOpen(true); }}>Approve RCA</Btn>
       )}
       {open && (
         <Modal open onClose={() => setOpen(false)} title="Approve the root cause analysis" subtitle="Check the root cause, edit it if needed, then approve."
           footer={<><Btn onClick={() => setOpen(false)} disabled={busy}>Cancel</Btn>
-            <Btn className={PRIMARY} busy={busy} disabled={!text.trim()} onClick={approve}>Approve RCA</Btn></>}>
+            <Btn variant="primary" busy={busy} disabled={!text.trim()} onClick={approve}>Approve RCA</Btn></>}>
           <FormError msg={err} />
           <label className="block">
             <span className="mb-1 block text-[11.5px] font-semibold text-[#475569]">Root cause</span>
@@ -173,7 +173,7 @@ function Analysis({ name, canEdit, canDecide, onChanged }: { name: string; canEd
 
   const aiOff = data.ai_configured === false;
   const button = canEdit ? (
-    <Btn className={PRIMARY} icon={<Sparkles size={14} />} busy={starting || running} disabled={aiOff} title={aiOff ? AI_OFF : undefined} onClick={start}>
+    <Btn variant="primary" icon={<Sparkles size={14} />} busy={starting || running} disabled={aiOff} title={aiOff ? AI_OFF : undefined} onClick={start}>
       {analysis ? "Analyse again" : "Run RCA"}
     </Btn>
   ) : null;
@@ -249,7 +249,8 @@ function Panel({ name, onChanged }: { name: string; onChanged?: () => void }) {
 }
 
 /** Rendered only on a Problem or a declared major incident (the API answers 400 on anything else). */
-export function RcaPanel({ t, name, onChanged }: { t: any; name: string; onChanged?: () => void }) {
-  if (!(t?.process === "problem" || t?.is_major)) return null;
+export function RcaPanel({ t, major, name, onChanged }: { t: any; major?: any; name: string; onChanged?: () => void }) {
+  // is_major lives on the detail payload's `major` block, not on `ticket`
+  if (!(t?.process === "problem" || major?.is_major)) return null;
   return <Panel name={name} onChanged={onChanged} />;
 }
