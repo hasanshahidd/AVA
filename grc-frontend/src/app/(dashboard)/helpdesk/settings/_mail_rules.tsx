@@ -210,7 +210,7 @@ function RuleForm({ row, masters, onClose, onSaved }: { row: any | null; masters
 
   return (
     <Modal open wide onClose={() => !busy && onClose()} title={row ? "Edit mailbox rule" : "New mailbox rule"}
-      subtitle="Conditions are not case-sensitive. Regex is checked against the first 500 characters."
+      subtitle="Conditions are not case-sensitive. Regex is checked against the first 500 characters, gets 50 ms per condition (a slow one counts as no match), and can't repeat a group that already repeats, like (a+)+."
       footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Save rule</Btn></>}>
       <FormError msg={err} />
       <div className="flex flex-col gap-4">

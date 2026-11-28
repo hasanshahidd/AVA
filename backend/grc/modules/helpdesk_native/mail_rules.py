@@ -10,9 +10,12 @@ reply that threads onto an existing ticket is never re-routed.
 Every inbound mail leaves one intake-log row (created / threaded / ignored / blocked /
 spam / loop_guard) so an admin can see what happened to a mail that never became a ticket.
 
-Regex conditions run on the `regex` engine with a timeout, on a length-capped subject
-and at most VALUES_CAP recipients / header values, and one mail's whole evaluation has a
-time budget (EVAL_BUDGET), so a pathological pattern can't stall the mail poller.
+Regex conditions run on the `regex` engine with a real timeout per CONDITION (REGEX_TIMEOUT,
+shrunk to whatever is left of the mail's EVAL_BUDGET), on length-capped values (VALUE_CAP chars,
+at most VALUES_CAP recipients / header values). A condition that times out is a no-match and is
+logged; once the budget is spent no further rule runs. Patterns are checked at save time
+(compiles, at most PATTERN_CAP chars, no nested quantifier like `(a+)+`), so a pathological
+pattern can't stall the mail poller.
 
 block_sender only adds the sender to the blocklist when the receiving server's
 Authentication-Results shows the From domain authenticated (dmarc=pass, or spf=pass and
@@ -52,7 +55,9 @@ ROUTE = (("process", "set_process"), ("ticket_type_id", "set_ticket_type_id"),
          ("priority_id", "set_priority_id"), ("department_id", "set_department_id"),
          ("agent_group_id", "set_team_id"))
 SUBJECT_CAP = 500          # chars of subject a condition ever looks at
-REGEX_TIMEOUT = 0.05       # seconds per regex test
+VALUE_CAP = SUBJECT_CAP    # chars of any value (sender, recipient, header) a condition looks at
+PATTERN_CAP = 200          # chars of a regex pattern
+REGEX_TIMEOUT = 0.05       # seconds per regex CONDITION (all its values together)
 LOG_KEEP_DAYS = 30
 VALUES_CAP = 50            # recipients / header values a condition ever looks at
 EVAL_BUDGET = 0.5          # seconds for one mail's rule evaluation; later rules are skipped
@@ -74,7 +79,8 @@ def sample(headers: Message, subject: str, sender: Optional[str], mailbox: Optio
     to = [a.strip().lower() for _, a in getaddresses(headers.get_all("To", []) + headers.get_all("Cc", [])) if a]
     if mailbox:
         to.append(mailbox.strip().lower())
-    return Sample((sender or "").strip().lower(), (subject or "")[:SUBJECT_CAP], to, headers, mailbox)
+    return Sample((sender or "").strip().lower()[:VALUE_CAP], (subject or "")[:SUBJECT_CAP],
+                  [a[:VALUE_CAP] for a in to], headers, mailbox)
 
 
 def _values(cond: dict, s: Sample) -> List[str]:
@@ -88,11 +94,13 @@ def _values(cond: dict, s: Sample) -> List[str]:
     if f == "to":
         return s.to[:VALUES_CAP]
     if f == "header":
-        return [str(v)[:SUBJECT_CAP] for v in s.headers.get_all(cond.get("header") or "", [])[:VALUES_CAP]]
+        return [str(v)[:VALUE_CAP] for v in s.headers.get_all(cond.get("header") or "", [])[:VALUES_CAP]]
     return []
 
 
-def cond_matches(cond: dict, s: Sample) -> bool:
+def cond_matches(cond: dict, s: Sample, deadline: Optional[float] = None) -> bool:
+    """`deadline` (a _now() value) is the mail's evaluation budget; a regex condition gets at
+    most REGEX_TIMEOUT of it, across all its values."""
     vals, op, want = _values(cond, s), cond.get("op"), (cond.get("value") or "").lower()
     if op == "present":
         return any(v.strip() for v in vals)
@@ -101,21 +109,83 @@ def cond_matches(cond: dict, s: Sample) -> bool:
     if op == "contains":
         return bool(want) and any(want in v.lower() for v in vals)
     if op == "regex":
+        pattern = (cond.get("value") or "")[:PATTERN_CAP]
+        stop = _now() + REGEX_TIMEOUT if deadline is None else min(_now() + REGEX_TIMEOUT, deadline)
         try:
-            return any(regex.search(cond.get("value") or "", v, regex.IGNORECASE, timeout=REGEX_TIMEOUT)
-                       for v in vals)
+            for v in vals:
+                left = stop - _now()
+                if left <= 0:
+                    raise TimeoutError
+                if regex.search(pattern, v, regex.IGNORECASE, timeout=left):
+                    return True
         except (TimeoutError, regex.error):
-            logger.warning("helpdesk.mail_rules regex skipped (timeout/invalid)")
-            return False
+            logger.warning("helpdesk.mail_rules regex condition skipped (timeout/invalid): no match")
+        return False
     return False
 
 
-def rule_matches(rule: HDMailRule, s: Sample) -> bool:
+def rule_matches(rule: HDMailRule, s: Sample, deadline: Optional[float] = None) -> bool:
     conds = rule.conditions or []
     if not conds:
         return False
-    hits = (cond_matches(c, s) for c in conds)
+    hits = (cond_matches(c, s, deadline) for c in conds)
     return any(hits) if rule.match == "any" else all(hits)
+
+
+_BRACES = re.compile(r"\{\d*,?\d*\}")
+
+
+def nested_quantifier(p: str) -> bool:
+    """True when a repeated group itself contains a repeat — `(a+)+`, `(a*)*`, `(\w+\s?)*`,
+    `((ab)+)+`: the classic catastrophic-backtracking shape. `(a+)?` is fine (at most once)."""
+    stack, i, closed = [False], 0, None  # per open group: holds a quantifier?
+    while i < len(p):
+        c = p[i]
+        if c == "\\":
+            i, closed = i + 2, None
+            continue
+        if c == "[":  # skip a character class; its contents are literals
+            j = i + 1 + (p[i + 1:i + 2] == "^")
+            j += p[j:j + 1] == "]"
+            while j < len(p) and p[j] != "]":
+                j += 2 if p[j] == "\\" else 1
+            i, closed = j + 1, None
+            continue
+        if c == "(":
+            stack.append(False)
+            i, closed = i + 1 + (p[i + 1:i + 2] == "?"), None  # (?: (?= (?P<..>: not a quantifier
+            continue
+        if c == ")":
+            closed = stack.pop() if len(stack) > 1 else False
+            stack[-1] = stack[-1] or closed
+            i += 1
+            continue
+        brace = _BRACES.match(p, i) if c == "{" else None
+        if c in "*+?" or brace:
+            if closed and c != "?":
+                return True
+            stack[-1] = True
+            i = brace.end() if brace else i + 1
+            if i < len(p) and p[i] in "?+":  # lazy / possessive modifier, not a new repeat
+                i += 1
+        else:
+            i += 1
+        closed = None
+    return False
+
+
+def pattern_problem(p: str) -> Optional[str]:
+    """Why a regex can't be saved, else None (the save routes turn it into a 400)."""
+    if len(p) > PATTERN_CAP:
+        return f"the regular expression is too long (at most {PATTERN_CAP} characters)"
+    try:
+        regex.compile(p)
+    except regex.error as e:
+        return f"invalid regular expression: {e}"
+    if nested_quantifier(p):
+        return ("this regular expression repeats a group that already repeats (like (a+)+), which can "
+                "take forever on some mail. Rewrite it without the nested repeat, e.g. a+ instead of (a+)+")
+    return None
 
 
 # ─── defaults ─────────────────────────────────────────────────────────────────
@@ -201,7 +271,7 @@ def evaluate(db: Session, tid: int, s: Sample, dry_run: bool = False) -> Verdict
         if _now() > deadline:
             logger.warning("helpdesk.mail_rules time budget spent: %d rule(s) skipped", len(rules) - i)
             break
-        if not rule_matches(r, s):
+        if not rule_matches(r, s, deadline):
             continue
         v.matched.append(r)
         v.rule = v.rule or r
@@ -256,7 +326,7 @@ def prune(db: Session, tid: int) -> None:
 class Cond(BaseModel):
     field: Literal["from", "from_domain", "subject", "to", "header"]
     op: Literal["contains", "equals", "regex", "present"]
-    value: str = Field("", max_length=200)
+    value: str = Field("", max_length=1000)  # the save routes enforce PATTERN_CAP with a clear 400
     header: Optional[str] = Field(None, max_length=80, pattern=r"^[A-Za-z0-9-]*$")
 
     @model_validator(mode="after")
@@ -265,11 +335,6 @@ class Cond(BaseModel):
             raise ValueError("a header condition needs the header name")
         if self.op != "present" and not self.value.strip():
             raise ValueError("this condition needs a value")
-        if self.op == "regex":
-            try:
-                regex.compile(self.value)
-            except regex.error as e:
-                raise ValueError(f"invalid regular expression: {e}")
         return self
 
 
@@ -315,6 +380,16 @@ def rule_dict(r: HDMailRule) -> dict:
             "set_team_id": r.set_team_id, "add_tag": r.add_tag}
 
 
+def _check_values(b: RuleBody) -> None:
+    """Condition values as a 400 with a plain message (a 422 shows the admin nothing useful)."""
+    for n, c in enumerate(b.conditions, 1):
+        why = (pattern_problem(c.value) if c.op == "regex"
+               else f"the value is too long (at most {PATTERN_CAP} characters)" if len(c.value) > PATTERN_CAP
+               else None)
+        if why:
+            raise HTTPException(status_code=400, detail=f"Condition {n}: {why}")
+
+
 def _check_refs(db: Session, tid: int, b: RuleBody) -> None:
     """Every routing target must exist in THIS tenant (a drop rule's targets are discarded)."""
     if b.action != "route":
@@ -358,6 +433,7 @@ def list_rules(db: Session = Depends(get_db), _: bool = Depends(require_settings
 def create_rule(body: RuleBody, request: Request, db: Session = Depends(get_db),
                 actor: str = Depends(current_user_email), _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
+    _check_values(body)
     _check_refs(db, tid, body)
     last = db.query(HDMailRule.position).filter(HDMailRule.tenant_id == tid).order_by(HDMailRule.position.desc()).first()
     r = HDMailRule(tenant_id=tid, position=(last[0] + 10) if last else 10)
@@ -376,6 +452,7 @@ def update_rule(rule_id: int, body: RuleBody, request: Request, db: Session = De
                 actor: str = Depends(current_user_email), _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     r = _get(db, tid, rule_id)
+    _check_values(body)
     _check_refs(db, tid, body)
     before = {"action": r.action, "enabled": bool(r.enabled)}
     _write(r, body)
