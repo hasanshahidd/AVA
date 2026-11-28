@@ -36,7 +36,8 @@ def notify_watchers(db: Session, tid: int, ticket: HDTicket, what: str,
             return
         notify.notify_users(db, tid, subject=f"Ticket #{ticket.id}: {what}"[:200],
                             message=f"'{ticket.subject}': {what}" + (f" by {actor}" if actor else "") + ".",
-                            emails=emails, exclude=[actor], ticket_id=ticket.id)
+                            emails=emails, exclude=[actor], ticket_id=ticket.id,
+                            event="status_change" if what == "resolved" or what.startswith("status") else "reply")
         db.commit()
     except Exception:  # noqa: BLE001 — a watcher alert must never break the ticket operation
         db.rollback()

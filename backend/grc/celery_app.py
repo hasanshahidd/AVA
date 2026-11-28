@@ -90,6 +90,7 @@ celery_app = Celery(
         "grc.tasks.contracts_renewal",
         # Help Desk preventive maintenance (recurring scheduled tickets), beat-driven.
         "grc.tasks.helpdesk_maintenance",
+        "grc.tasks.helpdesk_digest",  # Help Desk per-agent daily digest email (night-b)
     ],
 )
 
@@ -178,6 +179,7 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
         "grc.tasks.contracts_renewal.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_maintenance.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_digest.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -285,6 +287,13 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_maintenance.run_schedules",
             "schedule": 5 * 60,
             "options": {"queue": "parsing", "expires": 280},
+        },
+        # Help Desk daily digest: every 15 minutes; each agent's digest goes out in their chosen
+        # hour (tenant time zone), once a day (digest_last_sent_on). No-op without a mailbox.
+        "helpdesk-daily-digest": {
+            "task": "grc.tasks.helpdesk_digest.send_digests",
+            "schedule": 15 * 60,
+            "options": {"queue": "parsing", "expires": 840},
         },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {

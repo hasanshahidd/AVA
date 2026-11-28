@@ -327,6 +327,9 @@ def notify_reply_to_agents(db: Session, tid: int, ticket: HDTicket, message: str
         return {"sent": False, "reason": "disabled"}
     if not ticket.assigned_agent:
         return {"sent": False, "reason": "no_agent"}
+    from . import notify  # lazy: notify imports this module lazily too
+    if not notify.wants_email(db, tid, ticket.assigned_agent, "reply"):  # the agent's preference
+        return {"sent": False, "reason": "agent_preference"}
     ctx = {"doc": _doc(ticket), "message": message or "",
            "ticket_url": _portal_url(f"/helpdesk/tickets/{ticket.id}")}
     html = render(st.reply_email_to_agent_content, "reply_to_agents", ctx)
