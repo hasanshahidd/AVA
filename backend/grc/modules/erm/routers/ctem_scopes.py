@@ -361,7 +361,7 @@ def mobilise_finding(
 ):
     """Assign a dangerous finding to a person inside the platform.
 
-    Creates a workflow-engine approval + in-app/email notify. Does not mark
+    Starts the built-in CTEM workflow (optional approval) + in-app/email notify. Does not mark
     the finding verified — that stays the Nessus re-scan. ServiceNow tickets
     remain a separate, optional path.
     """
@@ -398,36 +398,29 @@ def decide_mobilise_approval(
     current_user: GRCUser = Depends(require_auth),
     _perm: bool = _edit,
 ):
-    """Approve or reject a CTEM in-platform assignment. Same records the
-    workflow-engine inbox writes; this route exists so a CTEM owner can decide
-    without a separate workflow-engine permission."""
-    from ....models import ApprovalRequest
+    """Approve or reject a CTEM in-platform assignment (the same wf_approvals row the
+    Workflows approvals inbox shows); this route lets a CTEM owner decide without a
+    separate workflows permission."""
+    from ...workflows import engine as wf_engine
+    from ...workflows.models import WfApproval
 
     s = _scope_or_404(db, scope_id, current_user)
-    approval = db.query(ApprovalRequest).filter(
-        ApprovalRequest.id == approval_id,
-        ApprovalRequest.tenant_id == s.tenant_id,
+    approval = db.query(WfApproval).filter(
+        WfApproval.id == approval_id,
+        WfApproval.tenant_id == s.tenant_id,
     ).first()
     if not approval:
         raise HTTPException(status_code=404, detail="Approval request not found")
-    meta = approval.request_metadata or {}
-    if meta.get("kind") != mobilise_svc.KIND or meta.get("scope_id") != s.id:
+    meta = approval.meta or {}
+    if meta.get("kind") != mobilise_svc.KIND or str(meta.get("scope_id")) != str(s.id):
         raise HTTPException(status_code=404, detail="Approval request not found")
     if approval.status != "pending":
         raise HTTPException(status_code=400, detail="Approval request already decided")
-    if approval.approver_user_id and approval.approver_user_id != current_user.id:
+    if current_user.id not in (approval.approver_user_ids or []):
         raise HTTPException(status_code=403, detail="You are not assigned to this approval request")
 
-    approval.status = "approved" if body.decision == "approve" else "rejected"
-    approval.responded_at = datetime.utcnow()
-    approval.decision_comment = body.comment
-    if approval.approver_user_id is None:
-        approval.approver_user_id = current_user.id
-    if body.decision == "approve":
-        approval.received_approvals = (approval.received_approvals or 0) + 1
-
-    mobilise_svc.apply_approval_decision(db, approval, current_user)
-    db.commit()
+    wf_engine.decide_approval(db, approval, approve=body.decision == "approve",
+                              user_id=current_user.id, comment=body.comment)
     _audit(db, s.tenant_id, current_user.id, "ctem.mobilise_decided", s.id, {
         "approval_id": approval.id,
         "decision": approval.status,
@@ -436,5 +429,5 @@ def decide_mobilise_approval(
     return {
         "status": approval.status,
         "approval_request_id": approval.id,
-        "workflow_instance_id": approval.workflow_instance_id,
+        "workflow_instance_id": approval.run_id,
     }

@@ -52,7 +52,7 @@ _workflow_actor_workflow_id: ContextVar[Optional[int]] = ContextVar(
 @contextmanager
 def workflow_actor_context(
     source: str = "workflow",
-    actor_type: str = "workflow_engine",
+    actor_type: str = "workflow",
     actor_workflow_id: Optional[int] = None,
 ) -> Iterator[None]:
     """Mark the current call stack as workflow-originated so any audit rows

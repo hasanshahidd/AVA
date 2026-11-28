@@ -170,9 +170,9 @@ def send_with_attachment(
     subject: str,
     text: str,
     html: str,
-    filename: str,
-    data: bytes,
-    mimetype: str,
+    filename: str = "",
+    data: Optional[bytes] = None,
+    mimetype: str = "",
 ) -> Dict[str, Any]:
     """Send ONE message (all recipients on the To line, a single copy of the
     attachment). Returns {"success", "message", "refused"}; never raises for
@@ -199,17 +199,18 @@ def send_with_attachment(
     alt.attach(MIMEText(html, "html", "utf-8"))
     msg.attach(alt)
 
-    maintype, _, subtype = (mimetype or "application/octet-stream").partition("/")
-    part = MIMEBase(maintype or "application", subtype or "octet-stream")
-    part.set_payload(data)
-    encoders.encode_base64(part)
-    part.add_header("Content-Disposition", "attachment", filename=filename)
-    msg.attach(part)
+    if data:  # attachment is optional (workflow emails send none)
+        maintype, _, subtype = (mimetype or "application/octet-stream").partition("/")
+        part = MIMEBase(maintype or "application", subtype or "octet-stream")
+        part.set_payload(data)
+        encoders.encode_base64(part)
+        part.add_header("Content-Disposition", "attachment", filename=filename)
+        msg.attach(part)
     raw = msg.as_string()
 
     logger.info(
         "report_scheduler.email.start source=%s host=%s port=%s tls=%s recipients=%d bytes=%d",
-        smtp.source, smtp.host, smtp.port, smtp.use_tls, len(recipients), len(data),
+        smtp.source, smtp.host, smtp.port, smtp.use_tls, len(recipients), len(data or b""),
     )
     try:
         if smtp.use_tls:

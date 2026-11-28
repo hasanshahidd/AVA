@@ -1,0 +1,439 @@
+"""/workflows API.
+
+Workflows   GET/POST /workflows, GET/PUT/DELETE /workflows/{id}, POST /workflows/{id}/validate,
+            POST /workflows/{id}/run (manual / test run), POST /workflows/{id}/webhook-secret
+Catalog     GET /workflows/catalog, GET /workflows/users
+Runs        GET /workflows/runs, GET /workflows/runs/{id}, POST /workflows/runs/{id}/cancel
+Approvals   GET /workflows/approvals, POST /workflows/approvals/{id}/decide
+Bell        GET /workflows/notifications, POST /workflows/notifications/{id}/read, POST .../read-all
+Webhook     POST /workflows/hooks/{tenant_slug}/{workflow_id}   (no login; HMAC signed)
+Health      GET /workflows/runtime/status
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from collections import defaultdict, deque
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
+
+from grc.models import GRCUser, get_db
+from grc.routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
+
+from . import actions as A
+from . import engine, runtime
+from .models import WfApproval, WfNotification, WfRun, WfStep, WfWorkflow
+from .triggers import TRIGGERS
+
+router = APIRouter(prefix="/workflows", tags=["Workflows"])
+
+can_view = require_tenant_permission("workflows:definitions:view")
+can_edit = require_tenant_permission("workflows:definitions:edit")
+can_run = require_tenant_permission("workflows:runs:execute")
+
+
+def _tenant(user: GRCUser, db: Session) -> int:
+    tid = get_user_primary_tenant(user, db)
+    if not tid:
+        raise HTTPException(status_code=400, detail="User is not assigned to any tenant.")
+    return tid
+
+
+def _wf(db: Session, tid: int, wf_id: int) -> WfWorkflow:
+    wf = db.query(WfWorkflow).filter(WfWorkflow.id == wf_id, WfWorkflow.tenant_id == tid).first()
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return wf
+
+
+def _ser_wf(wf: WfWorkflow, last_run: Optional[WfRun] = None, full: bool = True) -> dict:
+    d = {"id": wf.id, "name": wf.name, "description": wf.description, "enabled": wf.enabled,
+         "system": bool(wf.system_key), "trigger_type": wf.trigger_type, "trigger_event": wf.trigger_event,
+         "trigger_filter": wf.trigger_filter or {}, "schedule_cron": wf.schedule_cron,
+         "next_run_at": wf.next_run_at.isoformat() if wf.next_run_at else None,
+         "has_webhook_secret": bool(wf.webhook_secret), "version": wf.version,
+         "last_run_at": wf.last_run_at.isoformat() if wf.last_run_at else None,
+         "updated_at": wf.updated_at.isoformat() if wf.updated_at else None,
+         "last_run_status": last_run.status if last_run else None}
+    if full:
+        d["graph"] = wf.graph or {"nodes": [], "edges": []}
+    return d
+
+
+def _ser_run(r: WfRun, wf_name: Optional[str] = None) -> dict:
+    return {"id": r.id, "workflow_id": r.workflow_id, "workflow_name": wf_name, "status": r.status,
+            "trigger_type": r.trigger_type, "event_name": r.event_name, "error": r.error,
+            "current_node_id": r.current_node_id, "parent_run_id": r.parent_run_id,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "resume_at": r.resume_at.isoformat() if r.resume_at else None}
+
+
+def _ser_appr(a: WfApproval) -> dict:
+    return {"id": a.id, "run_id": a.run_id, "node_id": a.node_id, "title": a.title, "message": a.message,
+            "approver_user_ids": a.approver_user_ids or [], "status": a.status,
+            "due_at": a.due_at.isoformat() if a.due_at else None, "decided_by_id": a.decided_by_id,
+            "decided_at": a.decided_at.isoformat() if a.decided_at else None, "comment": a.comment,
+            "created_at": a.created_at.isoformat() if a.created_at else None}
+
+
+# ── catalog ────────────────────────────────────────────────────────────────
+
+@router.get("/catalog")
+def catalog(_: bool = Depends(can_view)):
+    return {"triggers": TRIGGERS, "actions": A.public_catalog(), "node_types": sorted(engine.NODE_TYPES),
+            "operators": sorted(engine.OPS)}
+
+
+@router.get("/users")
+def users(db: Session = Depends(get_db), _: bool = Depends(can_view)):
+    rows = db.query(GRCUser).order_by(GRCUser.id).limit(1000).all()
+    return [{"id": u.id, "name": getattr(u, "display_name", None) or u.username, "email": u.email}
+            for u in rows if getattr(u, "is_active", True)]
+
+
+@router.get("/runtime/status")
+def runtime_status(_: bool = Depends(can_view)):
+    return {"running": runtime.is_running()}
+
+
+# ── workflows ──────────────────────────────────────────────────────────────
+
+class WorkflowBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: Optional[str] = None
+    description: Optional[str] = None
+    enabled: Optional[bool] = None
+    trigger_type: Optional[str] = None
+    trigger_event: Optional[str] = None
+    trigger_filter: Optional[Dict[str, Any]] = None
+    schedule_cron: Optional[str] = None
+    graph: Optional[Dict[str, Any]] = None
+
+
+def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int) -> None:
+    sent = body.model_fields_set
+    if wf.system_key and sent - {"enabled"}:
+        raise HTTPException(status_code=400, detail="Built-in workflows can only be enabled or disabled")
+    for k in ("name", "description", "trigger_type", "trigger_event", "trigger_filter", "schedule_cron"):
+        if k in sent:
+            setattr(wf, k, getattr(body, k))
+    if "graph" in sent and (body.graph or {}) != (wf.graph or {}):
+        wf.graph = body.graph or {}
+        wf.version = (wf.version or 0) + 1
+    if "name" in sent and not (wf.name or "").strip():
+        raise HTTPException(status_code=400, detail="Name is required")
+    if "enabled" in sent:
+        wf.enabled = bool(body.enabled)
+    if wf.enabled and not wf.system_key:
+        errs = engine.validate(_ser_wf(wf))
+        if errs:
+            raise HTTPException(status_code=400, detail={"message": "Fix these before enabling", "errors": errs})
+    wf.next_run_at = engine.next_fire(wf.schedule_cron, datetime.utcnow()) if (
+        wf.enabled and wf.trigger_type == "schedule") else None
+    wf.updated_by_id = user_id
+    wf.updated_at = datetime.utcnow()
+
+
+@router.get("")
+def list_workflows(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth), _: bool = Depends(can_view)):
+    tid = _tenant(user, db)
+    wfs = db.query(WfWorkflow).filter(WfWorkflow.tenant_id == tid).order_by(WfWorkflow.name).all()
+    out = []
+    for wf in wfs:
+        last = db.query(WfRun).filter(WfRun.workflow_id == wf.id).order_by(WfRun.id.desc()).first()
+        out.append(_ser_wf(wf, last, full=False))
+    return out
+
+
+@router.post("")
+def create_workflow(body: WorkflowBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                    _: bool = Depends(can_edit)):
+    tid = _tenant(user, db)
+    wf = WfWorkflow(tenant_id=tid, name=(body.name or "Untitled workflow").strip(), enabled=False,
+                    trigger_type="manual", graph={"nodes": [{"id": "trigger", "type": "trigger", "label": "Trigger",
+                                                              "config": {}, "position": {"x": 0, "y": 0}}],
+                                                   "edges": []},
+                    created_by_id=user.id)
+    db.add(wf)
+    db.flush()
+    _apply(wf, body.model_copy(update={"name": wf.name}), user.id)
+    db.commit()
+    return _ser_wf(wf)
+
+
+@router.get("/runs")
+def list_runs(workflow_id: Optional[int] = None, status: Optional[str] = None, limit: int = 100,
+              db: Session = Depends(get_db), user: GRCUser = Depends(require_auth), _: bool = Depends(can_view)):
+    tid = _tenant(user, db)
+    q = db.query(WfRun).filter(WfRun.tenant_id == tid)
+    if workflow_id:
+        q = q.filter(WfRun.workflow_id == workflow_id)
+    if status:
+        q = q.filter(WfRun.status == status)
+    runs = q.order_by(WfRun.id.desc()).limit(min(max(limit, 1), 500)).all()
+    names = {w.id: w.name for w in db.query(WfWorkflow.id, WfWorkflow.name).filter(WfWorkflow.tenant_id == tid)}
+    return [_ser_run(r, names.get(r.workflow_id)) for r in runs]
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+            _: bool = Depends(can_view)):
+    tid = _tenant(user, db)
+    r = db.query(WfRun).filter(WfRun.id == run_id, WfRun.tenant_id == tid).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Run not found")
+    wf = db.query(WfWorkflow).filter(WfWorkflow.id == r.workflow_id).first()
+    steps = db.query(WfStep).filter(WfStep.run_id == r.id).order_by(WfStep.id).all()
+    apprs = db.query(WfApproval).filter(WfApproval.run_id == r.id).order_by(WfApproval.id).all()
+    return {**_ser_run(r, wf.name if wf else None), "payload": r.payload, "vars": r.vars, "graph": r.graph,
+            "steps": [{"id": s.id, "node_id": s.node_id, "node_type": s.node_type, "label": s.label,
+                       "status": s.status, "edge": s.edge, "output": s.output, "error": s.error,
+                       "started_at": s.started_at.isoformat() if s.started_at else None,
+                       "finished_at": s.finished_at.isoformat() if s.finished_at else None} for s in steps],
+            "approvals": [_ser_appr(a) for a in apprs]}
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+               _: bool = Depends(can_run)):
+    tid = _tenant(user, db)
+    r = db.query(WfRun).filter(WfRun.id == run_id, WfRun.tenant_id == tid).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Run not found")
+    engine.cancel(db, r)
+    return _ser_run(r)
+
+
+@router.get("/approvals")
+def list_approvals(status: str = "pending", mine: bool = True, db: Session = Depends(get_db),
+                   user: GRCUser = Depends(require_auth)):
+    tid = _tenant(user, db)
+    q = db.query(WfApproval).filter(WfApproval.tenant_id == tid, WfApproval.status == status).order_by(WfApproval.id.desc())
+    if mine:
+        # filter before limiting, or my approvals beyond the newest 200 tenant-wide would vanish.
+        # ponytail: JSON column filtered in Python; use a JSONB containment query if pending approvals grow large.
+        rows = [a for a in q.all() if user.id in (a.approver_user_ids or [])][:200]
+    else:
+        rows = q.limit(200).all()
+    return [_ser_appr(a) for a in rows]
+
+
+class DecideBody(BaseModel):
+    decision: str  # approve | reject
+    comment: Optional[str] = None
+
+
+@router.post("/approvals/{approval_id}/decide")
+def decide(approval_id: int, body: DecideBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    tid = _tenant(user, db)
+    a = db.query(WfApproval).filter(WfApproval.id == approval_id, WfApproval.tenant_id == tid).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if user.id not in (a.approver_user_ids or []):
+        raise HTTPException(status_code=403, detail="You are not an approver for this request")
+    if body.decision not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be 'approve' or 'reject'")
+    try:
+        run = engine.decide_approval(db, a, approve=body.decision == "approve", user_id=user.id, comment=body.comment)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"approval": _ser_appr(a), "run": _ser_run(run)}
+
+
+@router.get("/notifications")
+def notifications(limit: int = 20, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    q = db.query(WfNotification).filter(WfNotification.user_id == user.id)
+    rows = q.order_by(WfNotification.id.desc()).limit(min(max(limit, 1), 100)).all()
+    unread = q.filter(WfNotification.read_at.is_(None)).count()
+    return {"unread": unread, "items": [
+        {"id": n.id, "title": n.title, "message": n.message, "level": n.level, "link": n.link,
+         "read": n.read_at is not None, "created_at": n.created_at.isoformat() if n.created_at else None}
+        for n in rows]}
+
+
+@router.post("/notifications/read-all")
+def read_all(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    db.query(WfNotification).filter(WfNotification.user_id == user.id, WfNotification.read_at.is_(None)).update(
+        {"read_at": datetime.utcnow()}, synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/notifications/{notification_id}/read")
+def read_one(notification_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
+    n = db.query(WfNotification).filter(WfNotification.id == notification_id, WfNotification.user_id == user.id).first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    n.read_at = n.read_at or datetime.utcnow()
+    db.commit()
+    return {"ok": True}
+
+
+# ── webhook (public, signed) ───────────────────────────────────────────────
+
+_hits: Dict[tuple, deque] = defaultdict(deque)
+WEBHOOK_MAX_BYTES = 256 * 1024
+WEBHOOK_PER_MINUTE = 60
+WEBHOOK_MAX_SKEW = 300
+
+
+@router.post("/hooks/{tenant_slug}/{workflow_id}")
+async def webhook(tenant_slug: str, workflow_id: int, request: Request):
+    """Sign with: X-Caiva-Timestamp: <unix seconds>
+                  X-Caiva-Signature: sha256=<hex hmac_sha256(secret, f"{timestamp}.{raw body}")>"""
+    from grc.db import open_tenant_session
+
+    body = await request.body()
+    if len(body) > WEBHOOK_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    now = time.time()
+    ts = request.headers.get("x-caiva-timestamp", "")
+    sig = request.headers.get("x-caiva-signature", "").removeprefix("sha256=")
+    if not ts.isdigit() or abs(now - int(ts)) > WEBHOOK_MAX_SKEW:
+        raise HTTPException(status_code=401, detail="Missing or stale timestamp")
+    try:
+        db = open_tenant_session(tenant_slug)
+    except Exception:  # noqa: BLE001 — unknown tenant looks like a bad signature
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    try:
+        wf = db.query(WfWorkflow).filter(WfWorkflow.id == workflow_id).first()
+        if not wf or not wf.webhook_secret:
+            raise HTTPException(status_code=401, detail="Invalid signature")
+        expected = hmac.new(wf.webhook_secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise HTTPException(status_code=401, detail="Invalid signature")
+        # Rate limit only signed calls, per tenant+workflow, so unsigned junk can't use up the sender's quota.
+        # ponytail: in-memory per process; move to Redis if several API processes serve webhooks.
+        q = _hits[(tenant_slug, workflow_id)]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= WEBHOOK_PER_MINUTE:
+            raise HTTPException(status_code=429, detail="Too many requests")
+        q.append(now)
+        # Replay guard: a signature is accepted once (the timestamp check bounds how long we must remember).
+        replay_key = f"webhook:{sig}"
+        if db.query(WfRun.id).filter(WfRun.workflow_id == wf.id, WfRun.correlation_id == replay_key).first():
+            raise HTTPException(status_code=409, detail="This request was already received (replay)")
+        if not wf.enabled or wf.trigger_type != "webhook":
+            raise HTTPException(status_code=409, detail="Workflow is not an enabled webhook workflow")
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Body must be JSON")
+        if not isinstance(payload, dict):
+            payload = {"data": payload}
+        if not engine.eval_rules(wf.trigger_filter, {"payload": payload}):
+            return {"accepted": False, "reason": "filtered"}
+        run = engine.start_run(db, wf, trigger_type="webhook", payload=payload, run_now=False,
+                               correlation_id=replay_key)
+        return {"accepted": True, "run_id": run.id}
+    finally:
+        db.close()
+
+
+# ── template library ───────────────────────────────────────────────────────
+
+@router.get("/templates")
+def list_templates(_: bool = Depends(can_view)):
+    from .templates import TEMPLATES
+    return [{k: t[k] for k in ("key", "name", "module", "description", "trigger_type", "trigger_event",
+                               "schedule_cron", "setup")} | {"steps": len(t["graph"]["nodes"]) - 1}
+            for t in TEMPLATES]
+
+
+@router.post("/templates/{key}/use")
+def use_template(key: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                 _: bool = Depends(can_edit)):
+    """Create the caller's own (disabled) workflow from a template."""
+    import copy
+    from .templates import get as get_template
+    t = get_template(key)
+    if not t:
+        raise HTTPException(status_code=404, detail="Template not found")
+    wf = WfWorkflow(tenant_id=_tenant(user, db), name=t["name"], description=t["description"], enabled=False,
+                    trigger_type=t["trigger_type"], trigger_event=t["trigger_event"],
+                    trigger_filter=copy.deepcopy(t["trigger_filter"]), schedule_cron=t["schedule_cron"],
+                    graph=copy.deepcopy(t["graph"]), created_by_id=user.id, updated_by_id=user.id)
+    db.add(wf)
+    db.commit()
+    return _ser_wf(wf)
+
+
+# ── single workflow (keep these after the static paths above) ──────────────
+
+@router.get("/{wf_id}")
+def get_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                 _: bool = Depends(can_view)):
+    wf = _wf(db, _tenant(user, db), wf_id)
+    last = db.query(WfRun).filter(WfRun.workflow_id == wf.id).order_by(WfRun.id.desc()).first()
+    return _ser_wf(wf, last)
+
+
+@router.put("/{wf_id}")
+def update_workflow(wf_id: int, body: WorkflowBody, db: Session = Depends(get_db),
+                    user: GRCUser = Depends(require_auth), _: bool = Depends(can_edit)):
+    wf = _wf(db, _tenant(user, db), wf_id)
+    _apply(wf, body, user.id)
+    db.commit()
+    return _ser_wf(wf)
+
+
+@router.delete("/{wf_id}")
+def delete_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                    _: bool = Depends(can_edit)):
+    wf = _wf(db, _tenant(user, db), wf_id)
+    if wf.system_key:
+        raise HTTPException(status_code=400, detail="Built-in workflows cannot be deleted (disable it instead)")
+    active = db.query(WfRun).filter(WfRun.workflow_id == wf.id, WfRun.status.in_(["queued", "running", "waiting"]))
+    for r in active.all():
+        engine.cancel(db, r)
+    db.delete(wf)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{wf_id}/validate")
+def validate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                      _: bool = Depends(can_view)):
+    wf = _wf(db, _tenant(user, db), wf_id)
+    return {"errors": engine.validate(_ser_wf(wf))}
+
+
+class RunBody(BaseModel):
+    payload: Optional[Dict[str, Any]] = None
+
+
+@router.post("/{wf_id}/run")
+def run_now(wf_id: int, body: RunBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+            _: bool = Depends(can_run)):
+    """Manual run (works for any trigger type: a test run with sample payload)."""
+    wf = _wf(db, _tenant(user, db), wf_id)
+    # validate as a manual workflow: the trigger's event/schedule settings don't matter for a test run
+    errs = engine.validate({**_ser_wf(wf), "trigger_type": "manual"})
+    if errs:
+        raise HTTPException(status_code=400, detail={"message": "Fix these before running", "errors": errs})
+    run = engine.start_run(db, wf, trigger_type="manual", payload=body.payload or {}, user_id=user.id)
+    return _ser_run(run, wf.name)
+
+
+@router.post("/{wf_id}/webhook-secret")
+def rotate_secret(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                  _: bool = Depends(can_edit)):
+    """Create/rotate the webhook signing secret. Returned ONCE; store it in the sender."""
+    wf = _wf(db, _tenant(user, db), wf_id)
+    if wf.system_key:
+        raise HTTPException(status_code=400, detail="Built-in workflows have no webhook")
+    wf.webhook_secret = secrets.token_hex(32)
+    db.commit()
+    return {"secret": wf.webhook_secret,
+            "path": f"/workflows/hooks/{{tenant_slug}}/{wf.id}",
+            "headers": {"X-Caiva-Timestamp": "<unix seconds>",
+                        "X-Caiva-Signature": "sha256=<hex hmac_sha256(secret, timestamp + '.' + body)>"}}

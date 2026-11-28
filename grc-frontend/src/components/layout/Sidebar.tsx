@@ -199,6 +199,8 @@ const navigation: NavEntry[] = [
   },
   // Reports — its own top-level module.
   { name: 'Reports', href: '/reports', icon: FileText, requiredPermissions: ['assets:asset_inventory:*'] },
+  // Workflows — CAIVA automation (modules/workflows).
+  { name: 'Workflows', href: '/workflows', icon: Workflow, activeMatch: '/workflows', requiredPermissions: ['workflows:definitions:view'] },
 ];
 
 function isGroup(item: NavEntry): item is NavGroup {
@@ -677,7 +679,7 @@ export default function Sidebar() {
     }, []);
   // CAIVA is a cybersecurity-assurance product only. Show just that section; the
   // rest of the cloned GRC nav (Governance, Compliance, ERM, …) is hidden.
-  const CYBER_SECTIONS = new Set(['Performance', 'IT Asset', 'Cybersecurity', 'Help Desk', 'Reports']);
+  const CYBER_SECTIONS = new Set(['Performance', 'IT Asset', 'Cybersecurity', 'Help Desk', 'Reports', 'Workflows']);
   const filteredNavigation: NavEntry[] = loaded
     ? filterEntries(navigation).filter((e) => CYBER_SECTIONS.has(e.name))
     : [];

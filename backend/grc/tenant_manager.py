@@ -65,14 +65,6 @@ def _seed_tenant_database(session: Session) -> None:
         logger.exception("seed_frameworks failed for new tenant DB")
         raise
 
-    # Workflow engine defaults.
-    try:
-        from .seed_workflow_engine_defaults import seed_workflow_engine_defaults
-        seed_workflow_engine_defaults(session=session)
-    except Exception:
-        logger.exception("seed_workflow_engine_defaults failed for new tenant DB")
-        raise
-
     # CIS Benchmark built-in plugin catalog (36 hand-curated AWS + Ubuntu rules).
     # Idempotent UPSERT on plugin_key; safe to re-run on already-seeded DBs.
     # Tenant_id=NULL in the seeded rows marks them as catalog/built-in so they
