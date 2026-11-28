@@ -15,6 +15,7 @@ import { ArrowLeft, Send, MessageSquareText, Paperclip, Download, Server, Users,
 import { apiClient } from "@/lib/api";
 import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd, utcDate } from "../../../_ui";
 import { RequestActions } from "./_actions";
+import { HowThisWorks } from "../../../_how";
 
 const fmt = (v?: string | null) => (v && !isNaN(utcDate(v).getTime()) ? utcDate(v).toLocaleString() : "—");
 const doneRe = /resolved|closed/i;
@@ -127,6 +128,13 @@ export default function MyRequestDetail() {
         )}
       </div>
 
+      <HowThisWorks>
+        This is your request and the conversation with the support team. Our replies appear below; type in “Add a reply”
+        and press Send reply to answer, or attach a file. If the status says Awaiting your reply, the team is waiting
+        for you before they can carry on. Once it is resolved you can rate how we did, and if it is not really fixed you
+        can reopen it for 7 days. You can cancel a request while it is still open if you no longer need it.
+      </HowThisWorks>
+
       {data?.approval && <ApprovalBanner ap={data.approval} />}
 
       {note && <div className="rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
@@ -134,7 +142,7 @@ export default function MyRequestDetail() {
 
       <div className="space-y-4 rounded-2xl border border-[#EEF1F5] bg-white p-5">
         {replies.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-300">No messages yet.</div>
+          <div className="py-8 text-center text-xs text-slate-400">{done ? "No messages on this request." : "No messages yet. The team will reply here; you can add more details below in the meantime."}</div>
         ) : replies.map((m, i) => <TimelineItem key={i} m={m} />)}
         {attachments.length > 0 && (
           <div className="border-t border-[#EEF1F5] pt-3">

@@ -10,6 +10,7 @@ import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle } from "../../_admin";
 import { KpisTab } from "./_kpis";
+import { HowThisWorks } from "../../_how";
 
 // Help Desk governance + org-mapping admin: the ITSM rules (priority matrix, SLA
 // targets, change types, risk matrix, CAB model, state transitions, incident
@@ -950,6 +951,13 @@ export default function GovernancePage() {
   return (
     <div className="space-y-5 p-6">
       <PageHeader icon={ShieldCheck} title="Governance & Org Mapping" subtitle="ITSM rules, lifecycle and the mapping of Help Desk roles, groups and departments to CAIVA" />
+      <HowThisWorks>
+        These are the rules every ticket follows. The tabs on the left set how a ticket behaves: its priority from impact
+        and urgency, its SLA, which status moves are allowed, and how changes are typed, risk-scored and sent to CAB. The{" "}
+        <b>Org mapping</b> tabs tie Help Desk departments, roles and support groups to your CAIVA teams and permissions, so
+        routing and approvals reach real people. Changes apply to new actions straight away; existing tickets are not
+        rewritten. Start with the Priority matrix and Departments.
+      </HowThisWorks>
       <div role="tablist" aria-label="Governance sections" className="flex flex-wrap items-end gap-1 border-b border-slate-200">
         {TABS.map((t, idx) => {
           const Icon = t.icon;

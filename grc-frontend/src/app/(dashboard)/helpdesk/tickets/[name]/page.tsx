@@ -31,6 +31,7 @@ import { ChangeRelease } from "./_release";
 import { TicketTags } from "./_tags";
 import { ApplyMacro } from "./_macro";
 import { CreateKbArticle } from "./_kbdraft";
+import { TicketHowTo } from "./_guide";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -165,7 +166,11 @@ export default function TicketDetail() {
       // Surface the backend reason and don't claim success / don't reload.
       if (res?.data?.ok === false) { setNote(res.data.error || "That action couldn't be completed."); return false; }
       setNote(ok); reload(); return true;
-    } catch { setNote("Action isn't available yet — the engine connector may be read-only."); return false; }
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail;
+      setNote(typeof detail === "string" && detail ? detail : "Action isn't available yet — the engine connector may be read-only.");
+      return false;
+    }
   };
   const send = async () => {
     const isComment = tab === "comment";
@@ -241,6 +246,7 @@ export default function TicketDetail() {
           </div>
         </div>
         {note && <div className="mt-2 rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
+        <TicketHowTo />
         {resolving && (
           <ResolveDialog t={t} canAuthorKb={hasPermission("helpdesk:kb:author")}
             onClose={() => setResolving(false)}

@@ -14,6 +14,7 @@ import remarkGfm from "remark-gfm";
 import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
 import { KbAttachments } from "../../_kbfiles";
+import { HowThisWorks } from "../../_how";
 
 const fmtDate = (v?: string | null) =>
   v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
@@ -61,6 +62,11 @@ export default function KbArticle() {
         </div>
         <Chip value={a.status || "Draft"} />
       </div>
+      <HowThisWorks>
+        This is the agent view of one knowledge article. Agents see Draft and Archived articles too; requesters only see
+        Published ones in the portal. The eye and thumb counts are reader views and helpful / not helpful votes. To change the text,
+        category or status, go back to the Knowledge Base list and use Edit on this article.
+      </HowThisWorks>
       <article className="prose prose-sm max-w-none rounded-2xl border border-slate-200 bg-white p-6">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
       </article>

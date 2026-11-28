@@ -11,6 +11,7 @@ import { ClipboardList, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
+import { HowThisWorks } from "../_how";
 
 export default function HelpDeskServiceRequests() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/service-requests");
@@ -34,6 +35,13 @@ export default function HelpDeskServiceRequests() {
       <PageHeader icon={ClipboardList} title="Service Requests" subtitle="Catalog requests — hardware, access, onboarding & more"
         actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New request</Btn>} />
 
+      <HowThisWorks>
+        A service request is a standard ask, such as new hardware, access or onboarding, rather than something broken. Requesters
+        pick an item from the service catalogue in the portal, or an agent uses <b>New request</b>; the category and subcategory
+        come from that catalogue item. Items that need sign-off wait for approval before work starts. Open a row to fulfil the
+        request and resolve it.
+      </HowThisWorks>
+
       {error && <ErrorBanner msg={error} />}
 
       <div className="relative max-w-sm">
@@ -52,7 +60,7 @@ export default function HelpDeskServiceRequests() {
         <Empty
           icon={Inbox}
           title={q ? "No service requests match your search" : "No service requests yet"}
-          hint={q ? "Try a different term." : "Requests raised from the service catalog show up here."}
+          hint={q ? "Try a different term or clear the search box." : "Use New request to log one, or point staff to the portal Request page; catalogue requests land here."}
         />
       ) : (
         <Table head={["#", "Subject", "Status", "Priority", "Category", "Subcategory", "Team", "Assignee", "SLA", "Created"]}>

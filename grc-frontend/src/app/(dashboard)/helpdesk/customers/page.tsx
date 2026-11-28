@@ -7,6 +7,7 @@ import { PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } fro
 import { NewBtn, hdCall } from "../_admin";
 import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
 import { CustomerContactsModal } from "./_members";
+import { HowThisWorks } from "../_how";
 
 // Writes are gated on helpdesk:settings:manage (people.py customer endpoints).
 const FIELDS: FieldSpec[] = [
@@ -41,6 +42,11 @@ export default function CustomersPage() {
           <RefreshBtn onClick={reload} loading={loading} />
           {canWrite && <NewBtn label="New customer" onClick={() => setEditing(null)} />}
         </>} />
+      <HowThisWorks id="customers-page">
+        Customers are the organisations you support. A ticket can be linked to a customer from its side panel, and
+        contracts can be held against a customer. Open <b>manage</b> in the Contacts column to choose which contacts belong
+        to the customer and who the primary contact is. Deleting a customer keeps its tickets; they only lose the link.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title={q ? "No customers found" : "No customers yet"} hint={q ? "Try a different search." : canWrite ? "Add your first customer, then open its contacts to set a primary contact." : undefined} /> : (
         <Table head={canWrite ? ["Customer", "Domain", "Contacts", ""] : ["Customer", "Domain", "Contacts"]}>

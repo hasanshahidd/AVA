@@ -21,6 +21,7 @@ import { useState } from "react";
 import { ShieldCheck, ThumbsUp, ThumbsDown, Clock, User, CheckCircle2, X, Server } from "lucide-react";
 import { Avatar, Chip, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn, Modal, Field, Textarea, FormError, hdCall } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 const KIND_LABEL: Record<string, string> = {
   request: "Service request",
@@ -95,6 +96,13 @@ export default function MyApprovals() {
         }
         actions={<RefreshBtn onClick={reload} loading={loading} />}
       />
+
+      <HowThisWorks>
+        Requests and changes that need your sign-off show up here, and you get a notification when a new one arrives.
+        Read the summary on the card, then press Approve or Reject; you can add a comment for the requester. One
+        rejection stops the request. When it needs more than one approver, the bar shows how many have approved so far,
+        and it goes ahead once enough people approve. You can't approve a request you raised yourself.
+      </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
       {notice && (

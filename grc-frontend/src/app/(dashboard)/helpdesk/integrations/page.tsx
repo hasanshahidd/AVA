@@ -9,6 +9,7 @@ import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Tog
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
 import { NmsSetup } from "./_nms";
 import { PowerBiFeed } from "./_powerbi";
+import { HowThisWorks } from "../_how";
 
 type Meta = { scopes: string[]; events: string[]; kinds: string[] };
 const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery", "reporting:read": "Power BI / OData (read-only)" };
@@ -221,11 +222,18 @@ export default function IntegrationsPage() {
   return (
     <div className="space-y-8 p-6">
       <PageHeader icon={Plug} title="Integrations" subtitle="API keys for tools that raise tickets or alerts, and webhooks that send Help Desk events out" />
+      <HowThisWorks>
+        This screen connects the Help Desk to other systems. <b>API keys</b> let a monitoring tool, SIEM or script raise
+        tickets or alerts (a repeat of the same alert adds a note to its open ticket). <b>Webhooks</b> post an event to
+        another system or a Teams channel each time it happens; use <b>Test</b> to check delivery. Below are the Power BI
+        feed, network monitoring templates and directory sync. Keys and signing secrets are shown once, so copy them when
+        they appear.
+      </HowThisWorks>
       {meta.error && <ErrorBanner msg={meta.error} />}
 
       <Section title="API keys" description="A monitoring tool, SIEM or script sends its key in the X-API-Key header."
         action={meta.data && <NewBtn label="New API key" onClick={() => setDialog("key")} />}>
-        {keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? <Empty icon={KeyRound} title="No API keys yet" /> : (
+        {keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? <Empty icon={KeyRound} title="No API keys yet" hint="Create one with New API key, then give it to the tool that will raise tickets." /> : (
           <Table head={["Name", "Key", "Allowed to", "Last used", ""]}>
             {keyRows.map((k) => (
               <tr key={k.id} className={k.revoked ? "opacity-50" : "hover:bg-slate-50"}>
@@ -252,7 +260,7 @@ export default function IntegrationsPage() {
 
       <Section title="Webhooks" description="Each event is sent once, in the background; the last result is shown here."
         action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog("hook")} />}>
-        {hooks.loading ? <Loading what="webhooks" /> : hookRows.length === 0 ? <Empty icon={Webhook} title="No webhooks yet" /> : (
+        {hooks.loading ? <Loading what="webhooks" /> : hookRows.length === 0 ? <Empty icon={Webhook} title="No webhooks yet" hint="Add one with New webhook to send ticket events to another system or a Teams channel." /> : (
           <Table head={["Name", "Sends to", "Events", "Last result", "On", ""]}>
             {hookRows.map((h) => (
               <tr key={h.id} className="hover:bg-slate-50">

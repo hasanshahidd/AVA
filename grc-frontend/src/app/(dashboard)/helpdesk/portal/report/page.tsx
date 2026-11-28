@@ -17,6 +17,7 @@ import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_a
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
+import { HowThisWorks } from "../../_how";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -120,6 +121,14 @@ export default function ReportIssue() {
         title="Report an issue"
         subtitle="Tell us what's wrong and we'll get it sorted."
       />
+
+      <HowThisWorks>
+        Use this page when something you use for work is broken or not behaving as it should. Start with a short title:
+        if we have a help article that matches, we show it straight away, and it may fix things faster. Everything below
+        the title is optional, but details, a screenshot and where you are help us fix it sooner. When you press Submit
+        request, it goes to the support team and you get a request number. Follow it, read our replies and answer us from
+        My Requests.
+      </HowThisWorks>
 
       <div className="rounded-2xl border border-[#EEF1F5] bg-white p-5">
         <FormError msg={err} />

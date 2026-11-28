@@ -18,6 +18,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
+import { HowThisWorks } from "../_how";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
 import { TagChip } from "../_tagchip";
@@ -203,6 +204,13 @@ function HelpDeskTickets() {
           <NewBtn label="New ticket" onClick={() => setShowNew(true)} />
         </>} />
 
+      <HowThisWorks>
+        Every ticket from every process and department is listed here, most recently updated first. The tabs split it by type (incident, service
+        request, problem, change); the dropdowns narrow it further, and every filter is kept in the page address so you can bookmark
+        or share a filtered list. <b>Save view</b> stores the current filters for one-click reuse. Tick rows to change status,
+        priority, team or assignee, or send one reply, for all of them at once. <b>Export CSV</b> downloads whatever the filters currently show.
+      </HowThisWorks>
+
       {error && <ErrorBanner msg={error} />}
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -251,7 +259,7 @@ function HelpDeskTickets() {
         <Loading what="tickets" />
       ) : rows.length === 0 ? (
         <Empty icon={Inbox} title={active ? "No tickets match these filters" : "No tickets yet"}
-          hint={active ? "Change or clear the filters." : "Create your first ticket with the New ticket button."} />
+          hint={active ? "Change the filters or use Clear filters above." : "Create your first ticket with the New ticket button, or let requesters raise one from the portal."} />
       ) : (
         <div className="overflow-x-auto">
           <label className="mb-2 inline-flex items-center gap-2 text-[12.5px] text-[#475569]">

@@ -9,6 +9,7 @@ import Link from "next/link";
 import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, PRIORITY_CHIP, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd, timeAgo, PropRow } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Select, Textarea, Toggle } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 
 const BASE = "/helpdesk/admin/cmdb";
@@ -110,6 +111,13 @@ export default function CmdbAdminPage() {
   return (
     <div className="space-y-5 p-6">
       <PageHeader icon={Boxes} title="CMDB" subtitle="Configuration items, their types, and how they relate" />
+      <HowThisWorks>
+        The CMDB holds the configuration items (CIs) that incidents, problems and changes are raised against. Most CIs
+        come from the AVA asset inventory: on <b>Configuration Items</b>, use <b>Preview sync</b> to see what would be
+        created, updated or retired, then <b>Confirm sync</b>. Synced CIs are read-only here; change them in the inventory.
+        Add CIs by hand only for things the inventory does not track, after defining their <b>CI Type</b>. Relationships
+        link CIs (for example an application runs on a server) and the Graph shows them.
+      </HowThisWorks>
       <div role="tablist" aria-label="CMDB sections" className="flex flex-wrap gap-1 border-b border-slate-200">
         {TABS.map((t) => {
           const Icon = t.icon;

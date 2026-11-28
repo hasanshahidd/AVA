@@ -2,7 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { Users, Search } from "lucide-react";
+import Link from "next/link";
 import { Avatar, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, useHd } from "../_ui";
+import { HowThisWorks } from "../_how";
 
 export default function TeamsPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/teams");
@@ -24,8 +26,15 @@ export default function TeamsPage() {
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
         </>} />
+      <HowThisWorks>
+        These are the routing teams tickets can be assigned to. They are the platform teams from{" "}
+        <Link href="/admin/teams" className="font-medium text-[#005B96] hover:underline">Administration → Teams</Link>;
+        the Help Desk only reads them, so create a team or change its members there. A ticket&apos;s Team field, the
+        department default team and auto-assignment all pick from this list. Inactive teams stay listed but should not
+        receive new work.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="teams" /> : rows.length === 0 ? <Empty icon={Users} title="No teams found" hint={q ? "Try a different search." : undefined} /> : (
+      {loading ? <Loading what="teams" /> : rows.length === 0 ? <Empty icon={Users} title={q ? "No teams found" : "No teams yet"} hint={q ? "Try a different search." : "Create your first team in Administration → Teams, then add agents to it."} /> : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {rows.map((t) => {
             const members: any[] = Array.isArray(t.members) ? t.members : [];

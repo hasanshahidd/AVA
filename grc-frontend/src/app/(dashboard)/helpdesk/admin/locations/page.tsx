@@ -8,6 +8,7 @@ import { Building2, Layers, MapPin, Pencil, Plus, Trash2 } from "lucide-react";
 import { Empty, ErrorBanner, Loading, PageHeader, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, hdCall, useConfirmDelete } from "../../_admin";
 import type { Loc } from "../../_location";
+import { HowThisWorks } from "../../_how";
 
 const CHILD: Record<string, "building" | "floor" | undefined> = { site: "building", building: "floor" };
 const ICON = { site: MapPin, building: Building2, floor: Layers } as const;
@@ -50,11 +51,17 @@ export default function LocationsPage() {
   return (
     <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
       <PageHeader icon={MapPin} title="Locations" subtitle="Sites, buildings and floors that tickets can be tagged with." />
+      <HowThisWorks>
+        Locations are the places a ticket can be tagged with, so agents know where to go. Requesters pick one on the
+        portal Report and Request forms, and agents set it on the New ticket form or the ticket&apos;s Location card. Start
+        with <b>New site</b>, then use <b>+ building</b> and <b>+ floor</b> on each row. A location that tickets use, or that
+        has locations inside it, cannot be deleted; rename it instead.
+      </HowThisWorks>
       <Section title="Location tree" description="A site holds buildings; a building holds floors."
         action={<NewBtn label="New site" onClick={() => setEdit({ mode: "create", level: "site", parent: null })} />}>
         {error && <ErrorBanner msg={error} />}
         {loading ? <Loading what="locations" />
-          : all.length === 0 ? <Empty icon={MapPin} title="No locations yet" hint="Add a site, then its buildings and floors." />
+          : all.length === 0 ? <Empty icon={MapPin} title="No locations yet" hint="Add your first site with New site, then its buildings and floors." />
           : <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">{kids(null).map((s) => row(s, 0))}</div>}
       </Section>
       {edit && <LocationEditor edit={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
