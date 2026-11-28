@@ -18,6 +18,9 @@ import {
 import apiClient, { discoveryApi } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTabParam } from '@/lib/useTabParam';
+import { Drill, FilterChips, type Filters } from '@/components/interactive';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { HOST_VIEWS, applyHostFilters, credInv, isExternalHost } from '@/lib/interactive/entities/hosts';
 import ConnectWizardPage, { PLATFORMS, PLATFORM_GROUPS, type Platform } from '../admin/integrations/connect/page';
 import AgentsAdminPage from '../admin/agents/page';
 import '../assets/_suite/asset-suite.css';
@@ -223,8 +226,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
   // scan would otherwise collapse the whole estate to one run's count (the "reports
   // 1 entity" bug). Split internal vs external by discovery source.
   const allDevices: any[] = radarDevQ.data?.devices ?? [];
-  const isExternalDev = (d: any) => (d.discovery_sources || []).some((s: any) => /shodan|censys|securitytrail|crt|\bct\b/i.test(String(s)));
-  const easmSeen = allDevices.filter(isExternalDev).length;
+  const easmSeen = allDevices.filter(isExternalHost).length;
   const netSeen = allDevices.length - easmSeen;
   const observed = allDevices.length;
   const linkedTotal = allDevices.filter((d: any) => d.in_inventory).length;
@@ -253,9 +255,9 @@ function Overview({ go }: { go: (t?: string) => void }) {
   const sevClass = (n: number) => (n >= 5 ? 'high' : n >= 2 ? 'medium' : 'low');
 
   const KPIS = [
-    { span: 'Observed entities', b: observed, em: 'live', emC: 'up', cap: `${netSeen} internal hosts · ${easmSeen} public hostnames`, risk: false },
+    { span: 'Observed entities', b: <H n={observed} label="Observed entities" />, em: 'live', emC: 'up', cap: <><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts" /> internal hosts · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: false },
     { span: 'Coverage freshness', b: coverage + '%', em: coverage >= 80 ? 'Healthy' : 'Watch', emC: coverage >= 80 ? 'up' : 'risk', cap: `${covered} of ${camps.length} scopes scanned in policy`, risk: coverage < 80 },
-    { span: 'Inventory linkage', b: linkage + '%', em: `${linkedTotal} linked`, emC: 'neutral', cap: `${inboxCount} findings still need a decision`, risk: false },
+    { span: 'Inventory linkage', b: linkage + '%', em: <><H f={{ in_inventory: '1' }} n={linkedTotal} label="Already an inventory asset" /> linked</>, emC: 'neutral', cap: `${inboxCount} findings still need a decision`, risk: false },
     { span: 'Exposure changes', b: inboxCount, em: inboxCount ? 'Review' : 'Clear', emC: inboxCount ? 'risk' : 'up', cap: `${netWait} awaiting login · ${easmSeen} public hostnames`, risk: !!inboxCount },
   ];
   const SPARKS = [
@@ -297,19 +299,19 @@ function Overview({ go }: { go: (t?: string) => void }) {
         </div>
         <div className="ovhero-r">
           <div className="radar-card estate-card">
-            <div className="rc-head"><span className="estate-eyebrow">Managed estate</span><code>{estHosts} hosts · {estAssets} assets</code></div>
+            <div className="rc-head"><span className="estate-eyebrow">Managed estate</span><code><H entity="assets" f={{ scope: 'all' }} n={estHosts} label="Inventory hosts" /> hosts · <H entity="assets" f={{ scope: 'all', rollup: '1' }} n={estAssets} label="Inventory assets" /> assets</code></div>
             <div className="estate">
               {([
-                { label: 'External hosts', n: estExt, cls: 'bar-easm' },
-                { label: 'Internal hosts', n: estInt, cls: 'bar-net' },
-              ] as { label: string; n: number; cls: string }[]).map((r) => (
+                { label: 'External hosts', n: estExt, cls: 'bar-easm', side: 'external' },
+                { label: 'Internal hosts', n: estInt, cls: 'bar-net', side: 'internal' },
+              ] as { label: string; n: number; cls: string; side: string }[]).map((r) => (
                 <div className="estate-row" key={r.label}>
-                  <div className="estate-top"><span>{r.label}</span><b>{r.n}</b></div>
+                  <div className="estate-top"><span>{r.label}</span><b><H entity="assets" f={{ scope: 'all', side: r.side }} n={r.n} label={r.label} /></b></div>
                   <div className="estate-track"><i className={r.cls} style={{ width: `${estHosts ? Math.max(r.n > 0 ? 4 : 0, Math.round((r.n / estHosts) * 100)) : 0}%` }}></i></div>
                 </div>
               ))}
               <div className="estate-row">
-                <div className="estate-top"><span>Onboarded from discovery</span><b>{linkedTotal}<em>{linkage}%</em></b></div>
+                <div className="estate-top"><span>Onboarded from discovery</span><b><H f={{ in_inventory: '1' }} n={linkedTotal} label="Onboarded from discovery" /><em>{linkage}%</em></b></div>
                 <div className="estate-track"><i className="bar-linked" style={{ width: `${observed ? Math.max(linkedTotal > 0 ? 4 : 0, Math.round((linkedTotal / observed) * 100)) : 0}%` }}></i></div>
               </div>
               <div className="estate-row">
@@ -317,7 +319,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
                 <div className="estate-track"><i className="bar-wait" style={{ width: `${observed ? Math.max(inboxCount > 0 ? 4 : 0, Math.round((inboxCount / observed) * 100)) : 0}%` }}></i></div>
               </div>
             </div>
-            <div className="rc-foot"><b>{observed}</b> discovered across this estate · <b>{coverage}%</b> scope coverage</div>
+            <div className="rc-foot"><b><H n={observed} label="Discovered devices" /></b> discovered across this estate · <b>{coverage}%</b> scope coverage</div>
           </div>
         </div>
       </div>
@@ -335,7 +337,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
               <div className="run-state"><i></i><span>{netRun ? `Latest run ${netRun.status}` : 'Never run'}<small>{netRun ? fmt(netRun.finished_at || netRun.created_at) : '—'}</small></span></div>
             </div>
             <div className="surface-numbers">
-              <div><b>{netSeen}</b><span>Hosts seen</span></div>
+              <div><b><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts seen" /></b><span>Hosts seen</span></div>
               <div><b>{netEvid}</b><span>Evidence-only</span></div>
               <div><b>{netConn}</b><span>Connected</span></div>
               <div><b style={{ color: 'var(--amber)' }}>{netWait}</b><span>Need review</span></div>
@@ -355,12 +357,12 @@ function Overview({ go }: { go: (t?: string) => void }) {
           </header>
           {!easmScope ? <Empty text="No external scope monitored yet." hint="Add a domain campaign in Discover → Connect." /> : (<>
             <div className="surface-scope">
-              <div><span>Monitored apex</span><b>{scopeText(easmScope)}</b><code>{easmSeen} hostnames seen</code></div>
+              <div><span>Monitored apex</span><b>{scopeText(easmScope)}</b><code><H f={{ side: 'external' }} n={easmSeen} label="Public hostnames seen" /> hostnames seen</code></div>
               <div className="run-state"><i></i><span>{easmRun ? `Run ${easmRun.status}` : 'Never run'}<small>{easmRun ? fmt(easmRun.finished_at || easmRun.created_at) : '—'}</small></span></div>
             </div>
             <div className="domain-preview">
               <div className="apex-preview"><span className="domain-icon">◎</span><div><b>{scopeText(easmScope)}</b><small>Apex · certificate + DNS evidence</small></div><em>Owned</em></div>
-              <div className="child-preview"><span>↳</span><b>{easmSeen} hostname(s) discovered</b><em>{easmRun?.in_inventory ?? 0} adopted</em></div>
+              <div className="child-preview"><span>↳</span><b><H f={{ side: 'external' }} n={easmSeen} label="Public hostnames discovered" /> hostname(s) discovered</b><em>{easmRun?.in_inventory ?? 0} adopted</em></div>
               <div className="child-preview"><span>↳</span><b>{easmRun?.awaiting_login ?? 0} awaiting a decision</b><em className="attention">Review</em></div>
               <div className="child-preview muted" onClick={() => go('discover')}><span>↳</span><b>Open the full domain tree</b><em>View tree →</em></div>
             </div>
@@ -2000,8 +2002,12 @@ function CsDeviceRow({ d, checked, onToggle, onConnect, onAdopt, adopting }: any
   );
 }
 
-// In inventory WITH a working login. `managed` absent (older backend) → old behaviour.
-const credInv = (d: any) => !!d.in_inventory && d.managed !== false;
+/** A discovery count that drills into the devices (or inventory assets) behind it. These numbers are
+    plain sums over the loaded backlog, so scope="none": there is no page cross-filter to merge in. */
+function H({ f = {}, n, label, entity = 'hosts', children }: { f?: Filters; n: number; label: string; entity?: 'hosts' | 'assets'; children?: React.ReactNode }) {
+  // inherit: the discovery stylesheet styles bare <span>s inside its number blocks as small captions
+  return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
+}
 
 function DiscoveredQueue({ seg, setSeg, counts }: {
   seg: 'login' | 'adopt' | 'inventory' | 'all' | 'logins';
@@ -2019,7 +2025,11 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   const [bulkMethod, setBulkMethod] = useState<'auto' | 'host' | 'wmi' | 'snmp'>('auto');
   const [bulkCommunity, setBulkCommunity] = useState('public');
   const toggleCred = (id: number) => setSelectedCreds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const [search, setSearch] = useState('');
+  // ?f.* = filters handed over by a drill ("Open in register"); ?r.q = this list's own search box.
+  const uf = useUrlFilters('f');
+  const ur = useUrlFilters('r');
+  const search = ur.text('q');
+  const setSearch = (v: string) => ur.set('q', v || null, 'replace');
   const [ftype, setFtype] = useState('');
   const [fstatus, setFstatus] = useState('');
   const [runFilter, setRunFilter] = useState<number | undefined>(undefined);
@@ -2148,7 +2158,9 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   // Type-filter options come from the CURRENT tab's devices only, so a pick can't
   // dead-end (e.g. "Windows host" never appears under Adopt-only).
   const types = Array.from(new Set(devices.filter(segMatch).map(discType))).sort();
+  const urlIds = uf.active ? new Set(applyHostFilters(devices, uf.filters).map((d: any) => d.observation_id)) : null;
   const shown = devices.filter((d) => {
+    if (urlIds && !urlIds.has(d.observation_id)) return false;
     if (!segMatch(d)) return false;
     if (fstatus && qStatus(d) !== fstatus) return false;
     if (ftype && discType(d) !== ftype) return false;
@@ -2322,7 +2334,14 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
       {runConnect.isError && <div style={{ padding: '8px 16px', fontSize: 12, color: 'var(--red)' }}>{(runConnect.error as any)?.response?.data?.detail || 'Could not start connect.'}</div>}
       {runAdopt.isError && <div style={{ padding: '8px 16px', fontSize: 12, color: 'var(--red)' }}>{(runAdopt.error as any)?.response?.data?.detail || 'Could not adopt one or more devices.'}</div>}
 
-      <div className="table-wrap">
+      {uf.active && (
+        <div style={{ padding: '0 16px 8px' }}>
+          <FilterChips entity="hosts" filters={uf.filters} onRemove={(k) => uf.set(k, null)} onClear={() => uf.clear()}>
+            <b>{shown.length}</b> hosts
+          </FilterChips>
+        </div>
+      )}
+      <div className="table-wrap" data-register-total={q.isLoading ? undefined : shown.length}>
         {q.isLoading ? <div style={{ padding: 26, textAlign: 'center', color: 'var(--muted)' }}>Loading…</div>
           : shown.length === 0 ? <div style={{ padding: 26, textAlign: 'center', color: 'var(--muted)' }}>{devices.length === 0 ? 'Nothing discovered yet — run a Campaign under Discovery.' : 'No device matches these filters.'}</div>
           : (
@@ -2622,15 +2641,19 @@ function ConnectionsTab() {
   const [showAdd, setShowAdd] = useState(false);
   // ONE tab row: the device views (login / adopt / inventory / all) and saved
   // logins live together, so there's no tabs-under-tabs and no duplicate button.
-  const [view, setView] = useState<'login' | 'adopt' | 'inventory' | 'all' | 'logins'>('login');
+  // The view lives in the URL (?r.view=). A link that carries drill filters (?f.*) opens on "All", so its total is the drawer's.
+  type View = 'login' | 'adopt' | 'inventory' | 'all' | 'logins';
+  const uf = useUrlFilters('f');
+  const ur = useUrlFilters('r');
+  const urlView = ur.text('view') as View;
+  const view: View = ['login', 'adopt', 'inventory', 'all', 'logins'].includes(urlView) ? urlView : uf.active ? 'all' : 'login';
+  const setView = (v: View) => ur.set('view', v);
   const devQ = useQuery({ queryKey: ['disc-discovered-devices', 'all'], queryFn: async () => (await discoveryApi.discoveredDevices()).data as any });
   const credQ = useQuery({ queryKey: ['disc-creds'], queryFn: async () => (await discoveryApi.listCredentials()).data.credentials as any[] });
   const devices = (devQ.data?.devices ?? []) as any[];
-  const _att = (d: any) => d.transport === 'windows' || d.transport === 'linux' || (d.service_suggestions || []).length > 0;
-  const _nt = (d: any) => !d.in_inventory && d.resolution !== 'review';
-  const cLogin = devices.filter((d) => !credInv(d) && d.resolution !== 'review' && _att(d)).length;
-  const cAdopt = devices.filter((d) => _nt(d) && !_att(d)).length;
-  const cInv = devices.filter((d) => d.in_inventory).length;
+  const cLogin = devices.filter(HOST_VIEWS.login).length;
+  const cAdopt = devices.filter(HOST_VIEWS.adopt).length;
+  const cInv = devices.filter(HOST_VIEWS.inventory).length;
   const savedCount = (credQ.data ?? []).length;
   return (
     // Bounded flex column: header + sub-tabs stay fixed, the content below fills the rest and
