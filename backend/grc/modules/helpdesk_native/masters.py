@@ -35,7 +35,6 @@ from ...models import (
     HDTicketType,
     HDTicketPriority,
     HDTicketTemplate,
-    HDTicketTemplateField,
     HDTicketFeedbackOption,
     HDServiceLevelAgreement,
     HDSettings,
@@ -48,33 +47,6 @@ CLOSED = "Closed"
 
 # ─── template constants (helpdesk/consts.py) ───────────────────────────────
 DEFAULT_TICKET_TEMPLATE = "Default"
-# never display data — the key authenticates guest feedback links (consts.py)
-NEVER_CUSTOMER_VISIBLE_FIELDS = ("key",)
-# set by the server; a customer reads but never submits these (consts.py)
-SERVER_COMPUTED_FIELDS = [
-    "last_customer_response", "last_agent_response", "first_responded_on", "sla",
-    "response_by", "resolution_by", "resolution_date", "status_category",
-    "on_hold_since", "first_response_time", "resolution_time",
-    "first_response_failed_by", "resolution_failed_by",
-]
-# `validate_unallowed_fields` (hd_ticket_template.py)
-UNALLOWED_TEMPLATE_FIELDS = ("status", "agreement_status", "subject")
-# `verify_field_exists` → frappe.get_meta("HD Ticket").has_field. The native
-# equivalent of the meta fieldname set is the forked HD Ticket DocType's own
-# fieldnames (helpdesk-app/.../doctype/hd_ticket/hd_ticket.json, data fields).
-HD_TICKET_FIELDS = frozenset({
-    "subject", "raised_by", "status", "priority", "ticket_type", "agent_group",
-    "ticket_split_from", "description", "template", "sla", "response_by",
-    "agreement_status", "resolution_by", "service_level_agreement_creation",
-    "on_hold_since", "total_hold_time", "first_response_time", "first_responded_on",
-    "avg_response_time", "resolution_details", "opening_date", "opening_time",
-    "resolution_date", "resolution_time", "user_resolution_time", "contact",
-    "customer", "email_account", "via_customer_portal", "feedback_extra",
-    "feedback", "feedback_rating", "summary", "is_merged", "merged_with", "key",
-    "status_category", "last_agent_response", "last_customer_response",
-    "raised_outside_working_hours", "first_response_failed_by", "resolution_failed_by",
-})
-
 # `allowed_ratings` (hd_ticket_feedback_option.py)
 ALLOWED_RATINGS = [0.2, 0.4, 0.6, 0.8, 1.0]
 
@@ -474,20 +446,10 @@ def delete_ticket_type(tyid: int, db: Session = Depends(get_db),
 # ═══════════════════════════════════════════════════════════════════════════
 # HD Ticket Template (+ Template Field child)  (CRUD + validate() guards)
 # ═══════════════════════════════════════════════════════════════════════════
-class TemplateField(BaseModel):
-    fieldname: Optional[str] = None
-    required: Optional[bool] = None
-    visible_to: Optional[str] = None                # Everyone | Agents
-    editable_after_creation: Optional[bool] = None
-    url_method: Optional[str] = None
-    placeholder: Optional[str] = None
-
-
 class TemplateBody(BaseModel):
     template_name: Optional[str] = None
     about: Optional[str] = None
     description_template: Optional[str] = None
-    fields: Optional[List[TemplateField]] = None
 
 
 def _get_template(db: Session, tid: int, tpid: int) -> HDTicketTemplate:
@@ -499,50 +461,6 @@ def _get_template(db: Session, tid: int, tpid: int) -> HDTicketTemplate:
     if not row:
         raise HTTPException(status_code=404, detail="not found")
     return row
-
-
-def _validate_template_fields(fields: List[TemplateField]) -> None:
-    """HD Ticket Template.validate() field guards (order preserved)."""
-    for f in fields:
-        # verify_field_exists: the fieldname must be a real HD Ticket field.
-        if f.fieldname and f.fieldname not in HD_TICKET_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` does not exist in Ticket")
-    for f in fields:
-        # validate_unallowed_fields.
-        if f.fieldname in UNALLOWED_TEMPLATE_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` is not allowed in Ticket Template")
-    for f in fields:
-        # validate_customer_visible_fields: a field a customer can see (not
-        # Agents-only) may not be a secret or a server-computed field. Frappe's
-        # permlevel-based "internal field" check maps to visible_to here — an
-        # internal field is marked `Agents`, so this gate (visible_to != Agents)
-        # already excludes it; the remaining checks are the two name sets.
-        if not f.fieldname or f.visible_to == "Agents":
-            continue
-        if f.fieldname in NEVER_CUSTOMER_VISIBLE_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` is a secret and can never be shown to customers.")
-        if f.fieldname in SERVER_COMPUTED_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` is set by the system and cannot be shown to customers.")
-    # warn_customer_hidden_fields: advisory msgprint only (no DB effect, depends
-    # on Frappe meta permlevels native has no store for) — not ported.
-
-
-def _replace_fields(db: Session, row: HDTicketTemplate, fields: List[TemplateField]) -> None:
-    row.fields.clear()  # delete-orphan cascade removes the old child rows
-    for i, f in enumerate(fields):
-        row.fields.append(HDTicketTemplateField(
-            idx=i,
-            fieldname=f.fieldname,
-            required=bool(f.required),
-            visible_to=f.visible_to,
-            editable_after_creation=True if f.editable_after_creation is None else f.editable_after_creation,
-            url_method=f.url_method,
-            placeholder=f.placeholder,
-        ))
 
 
 @router.get("/ticket-templates")
@@ -559,14 +477,6 @@ def list_ticket_templates(db: Session = Depends(get_db), _: bool = Depends(requi
         "template_name": t.template_name,
         "about": t.about,
         "description_template": t.description_template,
-        "fields": [{
-            "fieldname": f.fieldname,
-            "required": bool(f.required),
-            "visible_to": f.visible_to,
-            "editable_after_creation": bool(f.editable_after_creation),
-            "url_method": f.url_method,
-            "placeholder": f.placeholder,
-        } for f in t.fields],
     } for t in rows]}
 
 
@@ -574,15 +484,12 @@ def list_ticket_templates(db: Session = Depends(get_db), _: bool = Depends(requi
 def create_ticket_template(body: TemplateBody, db: Session = Depends(get_db),
                            _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
-    fields = body.fields or []
-    _validate_template_fields(fields)
     row = HDTicketTemplate(
         tenant_id=tid,
         template_name=body.template_name or "Untitled",
         about=body.about,
         description_template=body.description_template,
     )
-    _replace_fields(db, row, fields)
     db.add(row)
     db.commit()
     return {"ok": True}
@@ -594,9 +501,6 @@ def update_ticket_template(tpid: int, body: TemplateBody, db: Session = Depends(
     tid = tenant_id(db)
     row = _get_template(db, tid, tpid)
     data = body.model_dump(exclude_unset=True)
-    if body.fields is not None:
-        _validate_template_fields(body.fields)
-        _replace_fields(db, row, body.fields)
     for k in ("template_name", "about", "description_template"):
         if k in data:
             setattr(row, k, data[k])

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ErrorBanner, Loading, useHd } from "../_ui";
 import { Btn, FormError, Note, Section, Toggle, hdCall } from "../_admin";
+import { HowThisWorks } from "../_how";
 
 export { Sparkles as RcaIcon } from "lucide-react";
 
@@ -45,6 +46,14 @@ export function RcaSettingsSection() {
   return (
     <Section title="AI root cause analysis" description="How the AI analyses Problems and major incidents, and what it may do with the result."
       action={canManage ? <Btn variant="primary" busy={busy} disabled={!Object.keys(draft).length} onClick={save}>Save changes</Btn> : undefined}>
+      <HowThisWorks id="settings-rca">
+        Agents run an analysis from the root cause analysis card on a Problem or major incident ticket; the AI reads the ticket&apos;s evidence
+        and writes a likely cause and supporting chain for an agent to review. These switches turn the optional parts
+        on or off for the whole workspace: running it automatically when a major incident is declared, re-running it
+        when newer evidence arrives, letting it build cause chains, and allowing fix plans, where every run still
+        needs an approval. Changes apply to the next analysis; finished analyses are not changed. Nothing here works
+        until AI is configured on the server.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}

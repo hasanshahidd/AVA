@@ -66,10 +66,17 @@ export function DepartmentsSection() {
   return (
     <Section title="Departments" description="Generic service-desk groups (Sales, Finance, IT…). Tickets routed to a department flow to its default team."
       action={<NewBtn label="New department" onClick={() => start()} />}>
+      <HowThisWorks id="settings-departments">
+        A department is what a requester or agent picks when raising a ticket (Sales, Finance, IT...). Give each one a
+        default team: a new ticket for that department is put on that team, then auto-assignment picks one of the
+        team&apos;s active agents. A team picked by hand on the New ticket form wins over the department&apos;s default.
+        Changing the default team only affects tickets raised after you save. Start by creating your teams in
+        Administration → Teams, then add a department here and choose its default team.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       <Note>Teams are managed in Administration → Teams.</Note>
       {loading ? <Loading what="departments" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No departments yet" hint="Create one so new tickets can be routed." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No departments yet" hint="Add your first department with New department so new tickets can be routed to a team." />
         : (
           <Table head={["Name", "Description", "Default team", "Enabled", ""]}>
             {rows.map((d) => (
@@ -148,10 +155,17 @@ export function AgentsSection() {
   return (
     <Section title="Agents" description="People who work tickets. Invite an agent, set their availability, or toggle them active."
       action={<NewBtn label="New agent" onClick={() => setOpen(true)} disabled={enabledStatuses.length === 0} />}>
+      <HowThisWorks id="settings-agents">
+        An agent is a user who works tickets; add them by their login email. Only active agents can be assigned:
+        a manual, bulk or macro assignment to an inactive agent is refused and auto-assignment skips them, so use
+        Deactivate when someone leaves (their existing tickets stay with them until you reassign). Availability
+        (Active, Away...) is shown next to the agent but does not change who auto-assignment picks. To receive
+        auto-assigned tickets an agent must also be a member of a team in Administration → Teams.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {enabledStatuses.length === 0 && <Note>Create at least one enabled <b>Agent status</b> (below) before adding agents — a new agent must be given a status.</Note>}
       {loading ? <Loading what="agents" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No agents yet" hint="Invite your first agent." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No agents yet" hint="Add your first agent with New agent, using their login email." />
         : (
           <Table head={["Agent", "Email", "Availability", "Active", ""]}>
             {rows.map((a) => (
@@ -225,9 +239,15 @@ export function AgentStatusesSection() {
   return (
     <Section title="Agent statuses" description="The availability states agents can be in (Active, Away, Unavailable…)."
       action={<NewBtn label="New status" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      <HowThisWorks id="settings-agent-statuses">
+        These are the availability choices an agent can be set to; every new agent must be given one, so create at
+        least one enabled status before adding agents. Each status belongs to a category (Active, Away or
+        Unavailable) that sets how it is shown in agent lists. Disabling a status moves every agent on it to the
+        default agent status (chosen under General), and the default itself can&apos;t be disabled or deleted.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="statuses" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No agent statuses yet" hint="Create one so agents can be given a status." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No agent statuses yet" hint="Add one with New status (for example Active) so agents can be given a status." />
         : (
           <Table head={["Status", "Category", "Enabled", "Default", ""]}>
             {rows.map((s) => (
@@ -304,9 +324,16 @@ export function TicketStatusesSection() {
   return (
     <Section title="Ticket statuses" description="The workflow states a ticket moves through. Each belongs to a category (Open / Paused / Resolved)."
       action={<NewBtn label="New status" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      <HowThisWorks id="settings-ticket-statuses">
+        A status&apos;s category decides what it means: Open statuses keep the SLA clock running, Paused statuses stop
+        it until the ticket moves on, and Resolved statuses end it. A new ticket starts at the enabled Open status
+        with the lowest order for its process, so set the order to put your statuses in sequence. Statuses are
+        disabled rather than deleted; a disabled status is no longer offered, and one used as a default or reopen
+        status by an SLA policy or the General settings can&apos;t be disabled.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="statuses" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No ticket statuses yet" hint="Create the states your tickets flow through." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No ticket statuses yet" hint="Add your first status with New status, starting with an Open one such as New." />
         : (
           <Table head={["Agent label", "Category", "Order", "Enabled", ""]}>
             {rows.map((s) => (
@@ -382,9 +409,14 @@ export function TicketTypesSection() {
   return (
     <Section title="Ticket types" description="Categories a ticket can be filed under (Question, Incident, Bug…)."
       action={<NewBtn label="New type" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      <HowThisWorks id="settings-ticket-types">
+        A ticket type is a label agents can file a ticket under (Question, Bug...); it is offered in the ticket&apos;s
+        type picker and as a macro action. Disabling a type hides it from new choices but leaves tickets that already
+        carry it unchanged. System types come with the Help Desk and can&apos;t be deleted.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="ticket types" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No ticket types yet" hint="Create the first type." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No ticket types yet" hint="Add your first type with New type, for example Question." />
         : (
           <Table head={["Type", "Description", "System", "Disabled", ""]}>
             {rows.map((t) => (
@@ -451,9 +483,15 @@ export function PrioritiesSection() {
   return (
     <Section title="Priorities" description="The urgency levels tickets can carry."
       action={<NewBtn label="New priority" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      <HowThisWorks id="settings-priorities">
+        Each priority is a level a ticket can carry; when an agent gives impact and urgency instead, the priority
+        matrix (Service Desk Admin → Governance) works it out. SLA policies set a response and resolution target per
+        priority, so add your priorities before creating an SLA policy. Disabling a priority hides it from new
+        choices; tickets that already have it keep it.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="priorities" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No priorities yet" hint="Create the urgency levels tickets can carry." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No priorities yet" hint="Add your first priority with New priority, for example High." />
         : (
           <Table head={["Priority", "Level", "Description", "Disabled", ""]}>
             {rows.map((p) => (
@@ -511,13 +549,8 @@ function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// TICKET TEMPLATES / FORMS  (full CRUD + fields)
+// TICKET TEMPLATES  (name / about CRUD; the request library the New ticket form pre-fills from)
 // ════════════════════════════════════════════════════════════════════════════
-const HD_TICKET_FIELDS = [
-  "subject", "raised_by", "priority", "ticket_type", "agent_group", "description",
-  "customer", "contact", "status", "resolution_details", "feedback",
-];
-
 export function TemplatesSection() {
   const { data, loading, error, reload } = useHd<{ ticket_templates: any[] }>("/helpdesk/ticket-templates");
   const [edit, setEdit] = useState<any | null>(null);
@@ -526,11 +559,18 @@ export function TemplatesSection() {
   const rows = data?.ticket_templates || [];
 
   return (
-    <Section title="Ticket templates / forms" description="How the ticket form is composed — a template's fields define what agents fill in."
+    <Section title="Ticket templates" description="The templates agents pick to pre-fill a Service Request on the New ticket form."
       action={<NewBtn label="New template" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      <HowThisWorks id="settings-templates">
+        Each template here is offered in the template picker when an agent raises a Service Request on the New
+        ticket form. Picking one fills in the subject (the template name if it has no default subject),
+        description, category and impact/urgency it carries; the agent can still change anything before saving. Rename a template to change how it is listed, or delete one you no longer want offered
+        (Default can&apos;t be deleted). To collect extra information on every ticket, or make a field required,
+        add it under Custom fields instead.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="templates" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No templates yet" hint="Create a form template." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No templates yet" hint="Add one with New template so agents can pre-fill the New ticket form." />
         : (
           <Table head={["Template", "About", ""]}>
             {rows.map((t) => (
@@ -554,18 +594,13 @@ export function TemplatesSection() {
 function TemplateForm({ row, onClose, onSaved }: { row: any | null; onClose: () => void; onSaved: () => void }) {
   const [templateName, setTemplateName] = useState(row?.template_name || "");
   const [about, setAbout] = useState(row?.about || "");
-  const [fields, setFields] = useState<any[]>(row?.fields ? row.fields.map((f: any) => ({ ...f })) : []);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-
-  const addField = () => setFields([...fields, { fieldname: "subject", required: false, visible_to: "Everyone" }]);
-  const setField = (i: number, patch: any) => setFields(fields.map((f, idx) => (idx === i ? { ...f, ...patch } : f)));
-  const rmField = (i: number) => setFields(fields.filter((_, idx) => idx !== i));
 
   const save = async () => {
     if (!templateName.trim()) { setErr("Template name is required."); return; }
     setBusy(true); setErr(null);
-    const body = { template_name: templateName.trim(), about: about.trim() || null, fields };
+    const body = { template_name: templateName.trim(), about: about.trim() || null };
     const r = row ? await hdCall("put", `/helpdesk/ticket-templates/${row.name}`, body) : await hdCall("post", "/helpdesk/ticket-templates", body);
     setBusy(false);
     r.ok ? onSaved() : setErr(r.error || "Save failed.");
@@ -577,29 +612,7 @@ function TemplateForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Template name" required><Input value={templateName} onChange={(e) => setTemplateName(e.target.value)} autoFocus /></Field>
-        <Field label="About"><Textarea value={about} onChange={(e) => setAbout(e.target.value)} /></Field>
-        <div>
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11.5px] font-semibold text-[#475569]">Form fields</span>
-            <Btn onClick={addField}>Add field</Btn>
-          </div>
-          {fields.length === 0 ? <p className="text-[12px] text-[#94A3B8]">No fields — the template uses the default form.</p> : (
-            <div className="flex flex-col gap-2">
-              {fields.map((f, i) => (
-                <div key={i} className="flex flex-wrap items-center gap-2 rounded-lg border border-[#EEF1F5] bg-[#FAFBFD] p-2">
-                  <Select value={f.fieldname} onChange={(e) => setField(i, { fieldname: e.target.value })} className="max-w-[180px]">
-                    {HD_TICKET_FIELDS.map((fn) => <option key={fn} value={fn}>{fn}</option>)}
-                  </Select>
-                  <Select value={f.visible_to || "Everyone"} onChange={(e) => setField(i, { visible_to: e.target.value })} className="max-w-[140px]">
-                    {["Everyone", "Agents"].map((v) => <option key={v} value={v}>{v}</option>)}
-                  </Select>
-                  <Toggle checked={!!f.required} onChange={(v) => setField(i, { required: v })} label="Required" />
-                  <button onClick={() => rmField(i)} className="ml-auto grid h-7 w-7 place-items-center rounded-lg text-rose-500 hover:bg-rose-50"><Trash2 size={14} /></button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <Field label="About" hint="A note for admins; it isn't shown on the ticket form."><Textarea value={about} onChange={(e) => setAbout(e.target.value)} /></Field>
       </div>
     </Modal>
   );
@@ -619,9 +632,15 @@ export function FeedbackSection() {
   return (
     <Section title="Feedback options" description="The rating choices customers pick from when they rate a resolved ticket."
       action={<NewBtn label="New option" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      <HowThisWorks id="settings-feedback">
+        When a ticket is resolved the requester rates it by picking one of the enabled options here, shown by its
+        label on their request page; each option stands for a rating from 0.2 (lowest) to 1.0 (highest). Every rating
+        must keep at least one enabled option. The low-rating follow-up below can open a follow-up ticket when a
+        rating is poor.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="feedback options" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No feedback options yet" hint="Add the rating choices." />
+        : rows.length === 0 ? <Empty icon={Pencil} title="No feedback options yet" hint="Add an option with New option for each rating requesters can give." />
         : (
           <Table head={["Label", "Rating", "Disabled", ""]}>
             {rows.map((o) => (
@@ -697,13 +716,21 @@ export function SlaSection() {
   return (
     <Section title="SLA policies & business hours" description="Response/resolution targets per priority, the working days they're measured against, and holiday lists."
       action={<NewBtn label="New SLA policy" onClick={() => setEdit({ row: null })} disabled={priorityMap.length === 0} />}>
+      <HowThisWorks id="settings-sla">
+        An SLA policy sets a response and a resolution target for each priority, counted only on its working days and
+        hours and skipping the dates in its holiday list. The policy marked Default applies to tickets; when no policy
+        applies, the per-process targets further down are used around the clock. Deadlines are worked out when a
+        ticket is created and again when its status or other fields change, so an edited policy reaches existing
+        tickets the next time they change. Pre-breach warnings alert the assignee before a deadline is missed. Start
+        by adding your priorities, then a Default policy.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {priorityMap.length === 0 && (
         <Note>Create at least one <b>Priority</b> first — an SLA policy sets a target for each priority to track.</Note>
       )}
 
       {loading ? <Loading what="SLA policies" />
-        : slas.length === 0 ? <Empty icon={Pencil} title="No SLA policies yet" hint="Define response and resolution targets." />
+        : slas.length === 0 ? <Empty icon={Pencil} title="No SLA policies yet" hint="Add your first policy with New SLA policy and mark it Default." />
         : (
           <Table head={["Policy", "Default", "Targets (response / resolution)", "Working days", "Holiday list", "Enabled", ""]}>
             {slas.map((s) => (
@@ -901,7 +928,7 @@ function HolidayListsSection() {
   return (
     <Section title="Holiday lists" description="Non-working dates that pause SLA clocks."
       action={<NewBtn label="New holiday list" onClick={() => setOpen(true)} />}>
-      <HowThisWorks>
+      <HowThisWorks id="settings-holidays">
         SLA clocks stop on every date in a list that an SLA policy uses (pick the list on the policy).{" "}
         <b>Add weekly offs</b> fills in every chosen weekday (for example each Sunday) between the list&apos;s from and
         to dates; dates already there are kept. <b>Clear dates</b> empties the list so you can start over. Open
@@ -1014,6 +1041,14 @@ export function GeneralSection() {
   return (
     <Section title="General" description="Branding, intake rules and the defaults new tickets and agents start from."
       action={<Btn variant="primary" busy={busy} onClick={save}>Save changes</Btn>}>
+      <HowThisWorks id="settings-general">
+        These are workspace-wide defaults and take effect when you press Save changes. Auto-assignment decides how a
+        ticket that lands on a team is shared among that team&apos;s active agents: round robin takes turns, load
+        balanced picks whoever has the fewest open tickets, and skills-based picks the least-busy agent with the
+        required skills (falling back to round robin). Default ticket status is where a ticket goes when the requester
+        writes again before any agent has replied. Default agent status is where agents are moved when their status is
+        disabled. Restrict tickets by team limits team-scoped saved replies to members of that team.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
       {msg && <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
@@ -1102,6 +1137,13 @@ export function EmailSection() {
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
       {msg && <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
+      <HowThisWorks id="settings-email">
+        These switches decide which emails the Help Desk sends: the acknowledgement when a ticket is created, the reply
+        notice to the assigned agent, the requester&apos;s copy of an agent reply and the feedback request after
+        resolution. &quot;Turn the email workflow off entirely&quot; stops all of them. Each template box replaces the
+        built-in wording; leave it blank to keep the default. Mail only goes out once a mailbox is added under Email
+        accounts, so add that first; inbound mail rules and the intake log are on the other two tabs.
+      </HowThisWorks>
       {loading ? <Loading what="email settings" /> : (
         <div className="flex max-w-2xl flex-col gap-4">
           <Note>Delivery needs an outbound mail (SMTP) account configured for this workspace. Until one is, these choices are saved but no mail is sent.</Note>

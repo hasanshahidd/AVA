@@ -8,6 +8,7 @@ import { Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../_admin";
 import type { CustomFieldDef } from "../_customfields";
+import { HowThisWorks } from "../_how";
 
 const R = "/helpdesk/custom-fields";
 const TYPES: [CustomFieldDef["field_type"], string][] = [
@@ -27,9 +28,16 @@ export function CustomFieldsSection() {
   return (
     <Section title="Custom fields" description="Extra typed fields agents fill in on tickets. Required ones must be filled when an agent raises a ticket."
       action={<NewBtn label="New field" onClick={() => setEdit({ ...BLANK, sort_order: (rows.length + 1) * 10 })} />}>
+      <HowThisWorks id="settings-custom-fields">
+        Each enabled field appears on the agent New ticket form and in the Custom fields card on the ticket, for every
+        ticket or only the process you choose under Applies to. A required field must be filled before an agent can
+        raise the ticket and can&apos;t be cleared later; tickets from the portal and email don&apos;t ask for these
+        fields. The value is checked against the field&apos;s type and, for a dropdown, its options. Disable a field to
+        stop asking for it; deleting it hides any values already stored.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="custom fields" />
-        : rows.length === 0 ? <Empty icon={SlidersHorizontal} title="No custom fields yet" hint="Add one, e.g. an asset tag or a cost centre dropdown." />
+        : rows.length === 0 ? <Empty icon={SlidersHorizontal} title="No custom fields yet" hint="Add your first field with New field, for example an asset tag or a cost centre dropdown." />
         : (
           <Table head={["Order", "Label", "Type", "Applies to", "Required", "Status", ""]}>
             {rows.map((f) => (
