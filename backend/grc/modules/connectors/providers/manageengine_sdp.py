@@ -14,7 +14,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from ..base import ConnectionTestResult, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
@@ -30,6 +30,9 @@ _PRIORITY = {"critical": "High", "high": "High", "medium": "Medium", "low": "Low
 
 class ManageEngineSdpAdapter(TicketingAdapter):
     provider = "manageengine_sdp"
+    readable = writable = frozenset({"status", "priority", "assignee", "group", "resolution"})
+    status_defaults = {"new": "Open", "in_progress": "In Progress", "on_hold": "Onhold", "resolved": "Resolved"}
+    priority_defaults = dict(_PRIORITY)
 
     def _call(self, method: str, path: str, action: str, input_data: Optional[Dict[str, Any]] = None,
               ok=(200, 201)):
@@ -101,6 +104,43 @@ class ManageEngineSdpAdapter(TicketingAdapter):
                 extra={"sdp_status": name},
             ))
         return out
+
+    # ── two-way sync ──
+
+    def get_record(self, external_id: str):
+        resp = self._call("GET", f"/api/v3/requests/{external_id}", "read", ok=(200, 404))
+        if resp.status_code == 404:
+            return None
+        r = resp.json().get("request") or {}
+        notes = self._call("GET", f"/api/v3/requests/{external_id}/notes", "read notes",
+                           {"list_info": {"row_count": 100}}).json().get("notes") or []
+        name = ((r.get("status") or {}).get("name") or "").strip()
+        return ExternalRecord(
+            external_id=external_id, status=name or None, normalised_status=_STATUS.get(name.lower(), "in_progress"),
+            priority=(r.get("priority") or {}).get("name"), assignee=(r.get("technician") or {}).get("email_id"),
+            group=(r.get("group") or {}).get("name"), resolution=(r.get("resolution") or {}).get("content") or None,
+            updated_at=parse_dt(_ms(r.get("last_updated_time"))),
+            comments=[ExternalComment(id=str(n.get("id")), body=(n.get("description") or "").strip(),
+                                      public=bool(n.get("show_to_requester")),
+                                      author=(n.get("created_by") or {}).get("email_id"),
+                                      created_at=parse_dt(_ms(n.get("created_time")))) for n in notes],
+        )
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        fields: Dict[str, Any] = {k: {"name": changes[k]} for k in ("status", "priority", "group") if k in changes}
+        if "assignee" in changes:
+            fields["technician"] = {"email_id": changes["assignee"]}
+        if "resolution" in changes:
+            fields["resolution"] = {"content": changes["resolution"]}
+        if fields:
+            self.update_ticket(external_id, fields)
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        self._call("POST", f"/api/v3/requests/{external_id}/notes", "add note",
+                   {"note": {"description": text, "show_to_requester": public}})
+
+    def record_url(self, external_id: str):
+        return f"{(self.console_url or '').rstrip('/')}/WorkOrder.do?woMode=viewWO&woID={external_id}"
 
 
 def _ms(v: Any) -> Any:

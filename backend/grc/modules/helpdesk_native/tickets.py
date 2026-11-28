@@ -318,6 +318,8 @@ def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
     collab_post(db, tid, event, ticket)
     from .kb_capture import on_event as kb_capture  # ai-kb: AI knowledge draft from a resolved ticket (never raises)
     kb_capture(db, tid, event, ticket)
+    from grc.modules.itsm_integrations.sync_engine import on_event as itsm_sync  # two-way ITSM sync (never raises)
+    itsm_sync(db, tid, event, ticket)
     try:
         from grc.modules.itsm_integrations import dispatch
     except ImportError:
@@ -1130,6 +1132,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
             before={k: _before.get(k) for k in _changed}, after=_changed,
         )
         db.commit()  # the request session rolls back after the endpoint: persist the audit row
+        _emit("ticket_updated", db, tid, ticket)  # priority/team edits reach the two-way ITSM sync
     return {"ok": True}
 
 

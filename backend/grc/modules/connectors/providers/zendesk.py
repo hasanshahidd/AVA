@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from ..base import ConnectionTestResult, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
@@ -27,15 +27,67 @@ _PRIORITY = {"critical": "urgent", "high": "high", "medium": "normal", "low": "l
 
 class ZendeskAdapter(TicketingAdapter):
     provider = "zendesk"
+    # Zendesk has no resolution field: resolution notes go out as a comment.
+    readable = writable = frozenset({"status", "priority", "assignee", "group"})
+    supports_attachments = True
+    webhook_mode = "zendesk"
+    status_defaults = {"new": "new", "in_progress": "open", "on_hold": "pending", "resolved": "solved"}
+    priority_defaults = dict(_PRIORITY)
 
-    def _call(self, method: str, path: str, action: str, **kw):
+    def _call(self, method: str, path: str, action: str, ok=(200, 201, 202, 204), headers=None, **kw):
         email, token = self.credentials.get("email"), self.credentials.get("api_token")
         if not (email and token):
             raise RuntimeError(f"{LABEL}: credentials missing email/API token")
         resp = http(method, f"{base_url(self.console_url, LABEL)}{path}", label=LABEL,
                     verify=self.verify_ssl, auth=(f"{email}/token", token),
-                    headers={"Accept": "application/json", "Content-Type": "application/json"}, **kw)
-        return check(resp, LABEL, action)
+                    headers=headers or {"Accept": "application/json", "Content-Type": "application/json"}, **kw)
+        return check(resp, LABEL, action, ok=ok)
+
+    # ── two-way sync ──
+
+    def get_record(self, external_id: str):
+        resp = self._call("GET", f"/api/v2/tickets/{external_id}.json", "read", ok=(200, 404),
+                          params={"include": "users"})
+        if resp.status_code == 404:
+            return None
+        body = resp.json()
+        t = body.get("ticket") or {}
+        emails = {u.get("id"): u.get("email") for u in body.get("users") or []}
+        comments = self._call("GET", f"/api/v2/tickets/{external_id}/comments.json", "read comments").json()
+        raw = (t.get("status") or "").lower()
+        return ExternalRecord(
+            external_id=external_id, status=raw or None, normalised_status=_STATUS.get(raw),
+            priority=t.get("priority"), assignee=emails.get(t.get("assignee_id")),
+            group=str(t["group_id"]) if t.get("group_id") else None, updated_at=parse_dt(t.get("updated_at")),
+            comments=[ExternalComment(id=str(c.get("id")), body=(c.get("plain_body") or c.get("body") or "").strip(),
+                                      public=bool(c.get("public")), author=str(c.get("author_id") or ""),
+                                      created_at=parse_dt(c.get("created_at")))
+                      for c in comments.get("comments") or []],
+        )
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        fields: Dict[str, Any] = {k: changes[k] for k in ("status", "priority") if k in changes}
+        if "assignee" in changes:
+            fields["assignee_email"] = changes["assignee"]
+        if "group" in changes:
+            fields["group_id"] = int(changes["group"])
+        if fields:
+            self.update_ticket(external_id, fields)
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        self.update_ticket(external_id, {"comment": {"body": text, "public": public}})
+
+    def add_attachment(self, external_id: str, filename: str, content: bytes, content_type: str) -> None:
+        up = self._call("POST", "/api/v2/uploads.json", "upload", params={"filename": filename}, data=content,
+                        headers={"Accept": "application/json", "Content-Type": content_type or "application/binary"}).json()
+        token = (up.get("upload") or {}).get("token")
+        if not token:
+            raise RuntimeError(f"{LABEL}: upload returned no token")
+        self.update_ticket(external_id, {"comment": {"body": f"Attachment from the CAIVA Help Desk: {filename}",
+                                                     "uploads": [token], "public": False}})
+
+    def record_url(self, external_id: str):
+        return f"{(self.console_url or '').rstrip('/')}/agent/tickets/{external_id}"
 
     def test_connection(self) -> ConnectionTestResult:
         def run():

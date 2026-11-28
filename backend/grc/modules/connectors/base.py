@@ -115,9 +115,87 @@ class TicketStatus:
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class ExternalComment:
+    """One comment / work note on an external record, as plain text."""
+    id: str
+    body: str
+    public: bool = True
+    author: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+@dataclass
+class ExternalRecord:
+    """An external record's two-way-sync fields. status / priority / group are the
+    tool's own raw values (what the mapping screen's "external" column holds);
+    assignee is an email."""
+    external_id: str
+    status: Optional[str] = None
+    normalised_status: Optional[str] = None   # new | in_progress | on_hold | resolved | closed | cancelled
+    priority: Optional[str] = None
+    assignee: Optional[str] = None
+    group: Optional[str] = None
+    resolution: Optional[str] = None
+    updated_at: Optional[datetime] = None
+    comments: List[ExternalComment] = field(default_factory=list)
+
+
+_WEBHOOK_ID_KEYS = ("ticket_id", "request_id", "incident_number", "number", "key", "id")
+
+
 class TicketingAdapter(BaseConnectorAdapter):
     """Outbound ticket push + bidirectional status sync."""
     category = "ticketing"
+
+    # ── Two-way Help Desk sync (itsm_integrations.sync_engine) ──────────
+    # Fields the tool exposes (status, priority, assignee, group, resolution). A field
+    # not in `readable` is never diffed inbound; one not in `writable` is never pushed
+    # (a resolution then goes out as a public comment).
+    readable: frozenset = frozenset()
+    writable: frozenset = frozenset()
+    supports_attachments: bool = False
+    # Inbound webhook check: "token" (X-CAIVA-Token or X-CAIVA-Signature HMAC header),
+    # "hub_sha256" (X-Hub-Signature), "zendesk" (Zendesk signed webhooks), None = poll only.
+    webhook_mode: Optional[str] = "token"
+    # Suggested mapping rows: normalised status -> raw status; severity -> raw priority.
+    status_defaults: Dict[str, str] = {}
+    priority_defaults: Dict[str, str] = {}
+
+    def get_record(self, external_id: str) -> Optional[ExternalRecord]:
+        """Current two-way fields + comments of one record; None when it no longer exists."""
+        raise NotImplementedError("two-way sync is not supported by this connector")
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        """Write raw values for fields in `writable` (keys: status, priority, assignee,
+        group, resolution). Raises on failure."""
+        raise NotImplementedError("two-way sync is not supported by this connector")
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        """Add a public comment (public=True) or an internal work note."""
+        raise NotImplementedError("two-way sync is not supported by this connector")
+
+    def add_attachment(self, external_id: str, filename: str, content: bytes, content_type: str) -> None:
+        raise NotImplementedError("this connector cannot receive attachments")
+
+    def record_url(self, external_id: str) -> Optional[str]:
+        """Link to the record in the tool's own UI, when it has a stable one."""
+        return None
+
+    @staticmethod
+    def webhook_record_id(payload: Any) -> Optional[str]:
+        """The record id a webhook body names: issue.key (Jira), ticket.id / detail.id,
+        or a top-level ticket_id / request_id / incident_number / number / key / id."""
+        if not isinstance(payload, dict):
+            return None
+        for outer, inner in (("issue", "key"), ("ticket", "id"), ("detail", "id")):
+            nested = payload.get(outer)
+            if isinstance(nested, dict) and nested.get(inner) not in (None, ""):
+                return str(nested[inner])
+        for k in _WEBHOOK_ID_KEYS:
+            if payload.get(k) not in (None, "") and not isinstance(payload[k], (dict, list)):
+                return str(payload[k]).strip()
+        return None
 
     @abstractmethod
     def create_ticket(self, request: TicketRequest) -> str:

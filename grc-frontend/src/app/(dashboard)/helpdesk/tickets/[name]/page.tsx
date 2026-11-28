@@ -34,6 +34,7 @@ import { ApplyMacro } from "./_macro";
 import { CreateKbArticle } from "./_kbdraft";
 import { TicketHowTo } from "./_guide";
 import { AgentAssist } from "./_assist";
+import { ItsmSyncCard } from "./_itsmsync";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -532,6 +533,7 @@ export default function TicketDetail() {
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <WatchersCard name={t.name || name} />
           <TimeCard name={t.name || name} />
+          <ItsmSyncCard name={t.name || name} />
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
           <PropRow label="Source">
             {t.source_kind === "vulnerability" && t.source_finding_id ? (

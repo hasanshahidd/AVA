@@ -26,7 +26,8 @@ from tests import ca_sdm_mock as mock
 
 
 @pytest.fixture()
-def sdm():
+def sdm(monkeypatch):
+    monkeypatch.setenv("ALLOW_PRIVATE_CONNECTOR_HOSTS", "127.0.0.1")  # the mock is on loopback (url_guard)
     srv, state, url = mock.serve()
     yield state, url
     srv.shutdown()

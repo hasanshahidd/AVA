@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from ..base import ConnectionTestResult, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
@@ -35,20 +35,38 @@ def _adf(text: str) -> Dict[str, Any]:
     return {"type": "doc", "version": 1, "content": paras or [{"type": "paragraph", "content": []}]}
 
 
+def _adf_text(node: Any) -> str:
+    """ADF document (or a plain string) -> text, one line per block."""
+    if isinstance(node, str):
+        return node
+    if not isinstance(node, dict):
+        return ""
+    if node.get("type") == "text":
+        return node.get("text") or ""
+    inner = "".join(_adf_text(c) for c in node.get("content") or [])
+    return inner + "\n" if node.get("type") in ("paragraph", "heading", "listItem") else inner
+
+
 def _truthy(v: Any) -> bool:
     return v is True or str(v or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 class JiraServiceManagementAdapter(TicketingAdapter):
     provider = "jira_service_management"
+    # Jira has no assignment group; the resolution field is a category, so notes go out as a comment.
+    readable = writable = frozenset({"status", "priority", "assignee"})
+    supports_attachments = True
+    webhook_mode = "hub_sha256"
+    status_defaults = {"new": "To Do", "in_progress": "In Progress", "on_hold": "Pending", "resolved": "Done"}
+    priority_defaults = dict(_PRIORITY)
 
-    def _call(self, method: str, path: str, action: str, ok=(200, 201, 204), **kw):
+    def _call(self, method: str, path: str, action: str, ok=(200, 201, 204), headers=None, **kw):
         email, token = self.credentials.get("email"), self.credentials.get("api_token")
         if not (email and token):
             raise RuntimeError(f"{LABEL}: credentials missing email/API token")
         resp = http(method, f"{base_url(self.console_url, LABEL)}{path}", label=LABEL,
                     verify=self.verify_ssl, auth=(email, token),
-                    headers={"Accept": "application/json", "Content-Type": "application/json"}, **kw)
+                    headers=headers or {"Accept": "application/json", "Content-Type": "application/json"}, **kw)
         return check(resp, LABEL, action, ok=ok)
 
     def test_connection(self) -> ConnectionTestResult:
@@ -109,6 +127,60 @@ class JiraServiceManagementAdapter(TicketingAdapter):
                 issues = [x for x in (self._one(k) for k in chunk) if x]
             out.extend(self._status(x) for x in issues)
         return out
+
+    # ── two-way sync ──
+
+    def get_record(self, external_id: str):
+        resp = self._call("GET", f"/rest/api/3/issue/{external_id}", "read", ok=(200, 404),
+                          params={"fields": "status,priority,assignee,updated,comment"})
+        if resp.status_code == 404:
+            return None
+        issue = resp.json()
+        f = issue.get("fields") or {}
+        st = self._status(issue)
+        return ExternalRecord(
+            external_id=external_id, status=st.status or None, normalised_status=st.normalised_status,
+            priority=(f.get("priority") or {}).get("name"), assignee=(f.get("assignee") or {}).get("emailAddress"),
+            updated_at=st.last_updated_at,
+            comments=[ExternalComment(id=str(c.get("id")), body=_adf_text(c.get("body")).strip(),
+                                      public=c.get("jsdPublic", True) is not False,
+                                      author=(c.get("author") or {}).get("displayName"), created_at=parse_dt(c.get("created")))
+                      for c in (f.get("comment") or {}).get("comments") or []],
+        )
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        if "priority" in changes:
+            self.update_ticket(external_id, {"priority": {"name": changes["priority"]}})
+        if "assignee" in changes:
+            users = self._call("GET", "/rest/api/3/user/search", "find user", params={"query": changes["assignee"]}).json()
+            match = next((u for u in users or [] if (u.get("emailAddress") or "").lower() == changes["assignee"].lower()), None)
+            match = match or (users[0] if len(users or []) == 1 else None)
+            if not match:
+                raise RuntimeError(f"{LABEL}: no Jira user with that email")
+            self._call("PUT", f"/rest/api/3/issue/{external_id}/assignee", "assign", json={"accountId": match["accountId"]})
+        if "status" in changes:
+            wanted = str(changes["status"]).strip().lower()
+            transitions = self._call("GET", f"/rest/api/3/issue/{external_id}/transitions",
+                                     "transitions").json().get("transitions") or []
+            t = next((t for t in transitions if ((t.get("to") or {}).get("name") or "").lower() == wanted
+                      or (t.get("name") or "").lower() == wanted), None)
+            if not t:
+                raise RuntimeError(f"{LABEL}: no transition to '{changes['status']}' from the issue's current status")
+            self._call("POST", f"/rest/api/3/issue/{external_id}/transitions", "transition",
+                       json={"transition": {"id": t["id"]}})
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        # JSM reads the sd.public.comment property; plain Jira projects ignore it.
+        self._call("POST", f"/rest/api/3/issue/{external_id}/comment", "comment", json={
+            "body": _adf(text), "properties": [{"key": "sd.public.comment", "value": {"internal": not public}}]})
+
+    def add_attachment(self, external_id: str, filename: str, content: bytes, content_type: str) -> None:
+        self._call("POST", f"/rest/api/3/issue/{external_id}/attachments", "attach",
+                   headers={"Accept": "application/json", "X-Atlassian-Token": "no-check"},
+                   files={"file": (filename, content, content_type or "application/octet-stream")})
+
+    def record_url(self, external_id: str):
+        return f"{(self.console_url or '').rstrip('/')}/browse/{external_id}"
 
     def _one(self, key: str):
         resp = self._call("GET", f"/rest/api/3/issue/{key}", "fetch_status", ok=(200, 404),

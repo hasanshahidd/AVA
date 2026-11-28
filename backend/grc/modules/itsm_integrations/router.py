@@ -213,3 +213,6 @@ def run_directory_sync(body: DirRunBody, db: Session = Depends(get_db), current_
 
 
 router.include_router(odata.router)
+
+from . import sync_router  # noqa: E402 — two-way ITSM sync (itsm-sync)
+router.include_router(sync_router.router)
