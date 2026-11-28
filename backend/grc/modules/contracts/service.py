@@ -110,6 +110,9 @@ def _apply(row: Contract, data: Dict[str, Any]) -> None:
         if k in data:
             v = data[k]
             setattr(row, k, (str(v).strip() or None) if v is not None else None)
+    if "notes" in data:  # rte: notes are editor HTML; lazy import keeps the HD router out of load order
+        from grc.modules.helpdesk_native.html_sanitize import clean_rich
+        row.notes = clean_rich(row.notes)
     for k in _DATES:
         if k in data:
             setattr(row, k, _date(data[k]))

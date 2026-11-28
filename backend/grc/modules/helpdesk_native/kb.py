@@ -44,6 +44,7 @@ from ...models import (GRCUser, HDAgent, HDArticle, HDArticleCategory,
 from ...routers.auth_router import require_auth
 from .attachments import article_attachments
 from .audit import hd_audit
+from .html_sanitize import clean_rich  # rte
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
 
 GENERAL = "General"
@@ -302,7 +303,7 @@ def create_article(db: Session, tid: int, email: Optional[str], payload: dict) -
         title=payload.get("title") or "New Article",
         category_id=payload.get("category_id"),
         status=payload.get("status") or "Draft",
-        content=payload.get("content"),
+        content=clean_rich(payload.get("content")),  # rte
         author=email,
     )
     _apply_save_hooks(a)
@@ -328,7 +329,7 @@ def update_article(db: Session, tid: int, name: str, email: Optional[str],
     if payload.get("title") is not None:
         a.title = payload["title"]
     if "content" in payload:
-        a.content = payload["content"]
+        a.content = clean_rich(payload["content"])  # rte
     if payload.get("status") is not None:
         a.status = payload["status"]
 

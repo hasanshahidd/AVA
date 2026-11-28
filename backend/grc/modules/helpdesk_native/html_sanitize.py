@@ -139,6 +139,17 @@ def _clean_attrs(tag: Tag, name: str, allow_placeholders: bool) -> None:
         tag["disabled"] = ""
 
 
+def message_html(value: Optional[str]) -> str:
+    """A message for an HTML email body: editor HTML sanitized, plain text escaped
+    with its line breaks kept."""
+    if not value:
+        return ""
+    if is_html(value):
+        return sanitize_html(value)
+    import html as _html
+    return _html.escape(value).replace("\n", "<br>")
+
+
 def clean_rich(value: Optional[str], *, allow_placeholders: bool = False) -> Optional[str]:
     """Sanitize a rich-text field on save: HTML is cleaned, anything else (old plain
     text / Markdown, None) is returned unchanged."""
@@ -150,12 +161,13 @@ def clean_rich(value: Optional[str], *, allow_placeholders: bool = False) -> Opt
 _BLOCK_BREAK = re.compile(r"\n{3,}")
 
 
-def html_to_text(value: Optional[str]) -> str:
+def html_to_text(value: Optional[str], *, force: bool = False) -> str:
     """Readable plain text of a rich field (email text/plain part, LLM prompts,
-    WhatsApp). Non-HTML values come back unchanged."""
+    WhatsApp). Non-HTML values come back unchanged unless `force` (a whole email
+    body, which may start with text before its first tag)."""
     if not value:
         return ""
-    if not is_html(value):
+    if not force and not is_html(value):
         return value
     soup = BeautifulSoup(value, "html.parser")
     for t in soup.find_all(list(DROP_TAGS)):
@@ -175,3 +187,15 @@ def html_to_text(value: Optional[str]) -> str:
     text = soup.get_text()
     lines = [ln.rstrip() for ln in text.replace("\xa0", " ").split("\n")]
     return _BLOCK_BREAK.sub("\n\n", "\n".join(lines)).strip()
+
+
+# HDTicket columns the editor writes (description + the process-extension text fields).
+RICH_TICKET_FIELDS = (
+    "description", "symptom", "root_cause", "workaround", "problem_resolution",
+    "implementation_plan", "backout_plan", "resolution_details",
+)
+
+
+def rich_payload(payload: dict) -> dict:
+    """A copy of a ticket create/update payload with its rich-text fields cleaned."""
+    return {**payload, **{k: clean_rich(payload[k]) for k in RICH_TICKET_FIELDS if isinstance(payload.get(k), str)}}

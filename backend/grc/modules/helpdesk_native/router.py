@@ -37,6 +37,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
 )
 from . import locations, custom_fields, change_calendar  # wave-e
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
+from .html_sanitize import RICH_MAX  # rte
 from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from . import maintenance  # rfp-b: preventive maintenance schedules
 from . import skills, escalation_cluster, releases  # night-e: skills routing, cluster escalation, releases
@@ -133,7 +134,7 @@ class TicketCreate(BaseModel):
 
 class SavedReplyBody(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
-    message: str = Field("", max_length=50000)
+    message: str = Field("", max_length=RICH_MAX)  # rte: editor HTML
     # night-a macros: [{"action_type": "Set Status", "value": "Open"}, ...]; None = leave as is
     actions: Optional[list[dict]] = Field(None, max_length=20)
 
@@ -223,7 +224,7 @@ def set_ticket_status(name: str, body: StatusUpdate, db: Session = Depends(get_d
 
 class ResolveBody(BaseModel):
     resolution_code: str = Field(..., max_length=60)
-    notes: str = Field(..., max_length=10000)
+    notes: str = Field(..., max_length=RICH_MAX)  # rte: editor HTML
     notify_requester: bool = False
 
 

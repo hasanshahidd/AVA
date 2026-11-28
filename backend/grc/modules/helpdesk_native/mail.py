@@ -53,6 +53,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...crypto import decrypt_secret, encrypt_secret
+from .html_sanitize import html_to_text, message_html  # rte
 from ...models import HDEmailAccount, HDSettings, HDTicket, get_db
 from . import tickets
 from .audit import hd_audit
@@ -256,7 +257,8 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
     msg["To"] = ", ".join(recipients)
     for k, v in (headers or {}).items():
         msg[k] = v
-    msg.attach(MIMEText(html, "html", "utf-8"))
+    msg.attach(MIMEText(html_to_text(html, force=True), "plain", "utf-8"))  # rte: text alternative first
+    msg.attach(MIMEText(html, "html", "utf-8"))  # ...the HTML part last = preferred
 
     password = decrypt_secret(acc.smtp_password) or ""
     port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
@@ -313,7 +315,7 @@ def notify_reply_via_agent(db: Session, tid: int, ticket: HDTicket, message: str
     st = _settings(db, tid)
     if not st or st.skip_email_workflow or not st.enable_reply_email_via_agent:
         return {"sent": False, "reason": "disabled"}
-    ctx = {"doc": _doc(ticket), "message": message or "",
+    ctx = {"doc": _doc(ticket), "message": message_html(message),  # rte: sanitized HTML / escaped text
            "ticket_url": _portal_url(f"/helpdesk/tickets/{ticket.id}")}
     html = render(st.reply_via_agent_email_content, "reply_via_agent", ctx)
     return send(db, tid, [ticket.raised_by], f"Re: {ticket.subject}", html, ticket_id=ticket.id)
@@ -330,7 +332,7 @@ def notify_reply_to_agents(db: Session, tid: int, ticket: HDTicket, message: str
     from . import notify  # lazy: notify imports this module lazily too
     if not notify.wants_email(db, tid, ticket.assigned_agent, "reply"):  # the agent's preference
         return {"sent": False, "reason": "agent_preference"}
-    ctx = {"doc": _doc(ticket), "message": message or "",
+    ctx = {"doc": _doc(ticket), "message": message_html(message),  # rte: sanitized HTML / escaped text
            "ticket_url": _portal_url(f"/helpdesk/tickets/{ticket.id}")}
     html = render(st.reply_email_to_agent_content, "reply_to_agents", ctx)
     return send(db, tid, [ticket.assigned_agent],

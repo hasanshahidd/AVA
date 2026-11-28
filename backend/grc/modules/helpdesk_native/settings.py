@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 from ...models import GRCUser, HDAgentStatus, HDSettings, HDTicketStatus, get_db
 from ...routers.auth_router import require_auth
 from .audit import hd_audit
+from .html_sanitize import sanitize_html  # rte
 from .common import require_settings_manage, require_settings_view, tenant_id
 
 router = APIRouter()
@@ -220,6 +221,8 @@ def update_email_settings(body: EmailSettingsBody, db: Session = Depends(get_db)
     allowed = set(_EMAIL_FLAGS) | set(_EMAIL_TEMPLATES)
     for k, val in body.model_dump().items():
         if k in allowed:
+            if k in _EMAIL_TEMPLATES and isinstance(val, str) and val:
+                val = sanitize_html(val, allow_placeholders=True)  # rte: templates are editor HTML
             setattr(s, k, val)
     _validate(db, tid, s)
     db.commit()

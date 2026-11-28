@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ...models import HDTicket, HDTicketComment, get_db
 from . import notify, tickets
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX, clean_rich, html_to_text, is_html  # rte
 from .common import current_user_email, iso, require_edit, require_processes_manage, tenant_id
 
 router = APIRouter(prefix="/helpdesk/tickets", tags=["Help Desk major incident (native)"])
@@ -121,7 +122,9 @@ def post_update(db: Session, tid: int, name: str, message: str, actor: Optional[
     if _norm(actor) not in owners:
         raise HTTPException(status_code=403,
                             detail="Only the major incident's owner, declarer or comms owner can post updates.")
-    html = f"<p><strong>Major incident #{major.id} update</strong></p><p>{tickets._html_escape(message)}</p>"
+    message = clean_rich(message)  # rte: the update composer sends editor HTML
+    html = (f"<p><strong>Major incident #{major.id} update</strong></p>"
+            + (message if is_html(message) else f"<p>{tickets._html_escape(message)}</p>"))
     db.add(HDTicketComment(tenant_id=tid, reference_ticket_id=major.id, content=html, commented_by=actor))
     tickets._activity(db, tid, major, "posted a major incident update")
     kids = _children(db, tid, major)
@@ -132,7 +135,7 @@ def post_update(db: Session, tid: int, name: str, message: str, actor: Optional[
     hd_audit(db, tenant_id=tid, actor_email=actor, action="major_incident.update", entity="ticket",
              entity_id=major.id, after={"children": len(kids), "replied": fanned})
     notify.notify_users(db, tid, subject=f"Major incident #{major.id} update: {major.subject}"[:200],
-                        message=message[:500], emails=[c.assigned_agent for c in kids], exclude=[actor],
+                        message=html_to_text(message)[:500], emails=[c.assigned_agent for c in kids], exclude=[actor],
                         kind="warning", ticket_id=major.id, event="major_incident")  # email: opt-in per agent
     db.commit()
     tickets._emit("major_incident_updated", db, tid, major)
@@ -198,7 +201,7 @@ class ChildrenBody(BaseModel):
 
 
 class UpdateBody(BaseModel):
-    message: str = Field(..., min_length=1, max_length=5000)
+    message: str = Field(..., min_length=1, max_length=RICH_MAX)  # rte: editor HTML
     notify_children: bool = True
 
 

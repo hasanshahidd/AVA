@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 
 from grc.models import HDBusinessService, HDConfigurationItem, HDTicket, HDTicketCI, ITAsset
 
+from ...html_sanitize import html_to_text  # rte: rich fields reach the LLM as plain text
+
 MAX_MEMBERS = 1000
 # the tickets of the analysis running in this context: the Help Desk source always reads their own timeline
 ANALYSED: contextvars.ContextVar[tuple] = contextvars.ContextVar("hd_rca_analysed_tickets", default=())
@@ -104,8 +106,8 @@ def services_of(session, ticket) -> list[str]:
 
 def ticket_notes(ticket) -> str:
     """The ticket's own record of the problem: its symptom, workaround, resolution notes and description."""
-    parts = [f"{label}: {getattr(ticket, field)}" for field, label in _NOTES if getattr(ticket, field, None)]
-    return " | ".join(parts + ([ticket.description] if ticket.description else []))
+    parts = [f"{label}: {html_to_text(getattr(ticket, field))}" for field, label in _NOTES if getattr(ticket, field, None)]
+    return " | ".join(parts + ([html_to_text(ticket.description)] if ticket.description else []))
 
 
 def _iso(moment):

@@ -190,7 +190,8 @@ class RcaIncident(Base):
 
     @property
     def user_summary(self):
-        return self.symptom or self.description
+        from ...html_sanitize import html_to_text  # rte: rich fields reach the LLM as plain text
+        return html_to_text(self.symptom or self.description)
 
     @property
     def sources(self):

@@ -63,6 +63,7 @@ from ...models import (
 from ...routers.auth_router import require_auth
 from . import tickets  # read-only reuse of the ticket-update path (§ field sets)
 from .audit import hd_audit
+from .html_sanitize import clean_rich  # rte
 from .common import iso, require_edit, require_view, tenant_id
 
 
@@ -427,7 +428,7 @@ def create_saved_reply(db: Session, tid: int, payload: dict, actor_email: Option
     reply = HDSavedReply(
         tenant_id=tid,
         title=title,
-        message=payload.get("message") or "",
+        message=clean_rich(payload.get("message") or "", allow_placeholders=True),  # rte
         scope=payload.get("scope") or "Global",
         actions=actions,
     )
@@ -452,7 +453,7 @@ def update_saved_reply(db: Session, tid: int, name: str, payload: dict,
         _title_taken(db, tid, title, r.id)
         r.title = title
     if payload.get("message") is not None:
-        r.message = payload["message"]
+        r.message = clean_rich(payload["message"], allow_placeholders=True)  # rte
     if payload.get("scope"):
         r.scope = payload["scope"]
     if payload.get("actions") is not None:
@@ -623,7 +624,7 @@ def _apply_tags(db: Session, tid: int, ticket, added: list[str], removed: list[s
 def _add_comment(db: Session, tid: int, ticket, content: str, author: Optional[str]) -> None:
     """Native HD Ticket.new_comment: an internal note (HDTicketComment) + activity."""
     db.add(HDTicketComment(
-        tenant_id=tid, reference_ticket_id=ticket.id, content=content, commented_by=author,
+        tenant_id=tid, reference_ticket_id=ticket.id, content=clean_rich(content), commented_by=author,  # rte
     ))
     db.add(HDTicketActivity(tenant_id=tid, ticket_id=ticket.id, action="added an internal note"))
     db.commit()
