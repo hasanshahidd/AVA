@@ -36,7 +36,7 @@ from typing import Optional
 import jinja2
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
@@ -537,23 +537,44 @@ def get_rendered_saved_reply(db: Session, tid: int, ticket_id: str,
     (has_permission), renders the body as a template against ticket+user, and
     returns only the still-valid actions (stale ones are dropped so an agent never
     stages one that fails after the email is already sent)."""
+    reply = _readable_reply(db, tid, saved_reply_id, user)
+    ticket = tickets._get_ticket(db, tid, ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="ticket not found")
+    actions = [a for a in parse_actions(reply.actions)
+               if is_action_valid(db, tid, a.get("action_type"), a.get("value"))]
+    _require_assign_if_needed(db, user, actions)  # refuse before the reply email goes out
+    return {
+        "title": reply.title,
+        "message": _render(reply.message or "", _render_context(ticket, user)),
+        "actions": [serialize_action(db, tid, a) for a in actions],
+    }
+
+
+def _readable_reply(db: Session, tid: int, saved_reply_id, user: Optional[GRCUser]) -> HDSavedReply:
     reply = _get_reply(db, tid, saved_reply_id)
     if not reply:
         raise HTTPException(status_code=404, detail="saved reply not found")
     if not can_read_saved_reply(db, tid, reply, user):
         raise HTTPException(status_code=403, detail="not permitted")
-    ticket = tickets._get_ticket(db, tid, ticket_id)
-    if not ticket:
-        raise HTTPException(status_code=404, detail="ticket not found")
-    return {
-        "title": reply.title,
-        "message": _render(reply.message or "", _render_context(ticket, user)),
-        "actions": [
-            serialize_action(db, tid, a)
-            for a in parse_actions(reply.actions)
-            if is_action_valid(db, tid, a.get("action_type"), a.get("value"))
-        ],
-    }
+    return reply
+
+
+_ASSIGN_REFUSED = ("This macro assigns the ticket, and you don't have the Help Desk "
+                   "'assign tickets' permission. Nothing was applied.")
+
+
+def _can_assign(db: Session, user: Optional[GRCUser]) -> bool:
+    if user is None:
+        return False
+    from ...routers.admin_router import check_permission
+    return bool(check_permission(user, db, "helpdesk:tickets:assign"))
+
+
+def _require_assign_if_needed(db: Session, user: Optional[GRCUser], actions: list[dict]) -> None:
+    """Assign Agent / Assign to Me need the same gate as POST /assign (require_tickets_assign)."""
+    if any(ACTIONS.get(a.get("action_type"), {}).get("kind") == "assignment" for a in actions)             and not _can_assign(db, user):
+        raise HTTPException(status_code=403, detail=_ASSIGN_REFUSED)
 
 
 def _assign_agent(db: Session, tid: int, ticket, agent: str) -> None:
@@ -609,13 +630,16 @@ def _add_comment(db: Session, tid: int, ticket, content: str, author: Optional[s
 
 
 def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
-                              actions, user: Optional[GRCUser]) -> dict:
-    """api/saved_replies.py:apply_saved_reply_actions. Apply the actions AFTER the
-    reply email is sent: now-invalid or duplicate actions are SKIPPED (not raised)
-    because the email is already out. Field sets go through the ticket-update path
-    in one save, the agent assignment runs after that save, then tags, then the
-    comment."""
-    parsed = parse_actions(actions)
+                              saved_reply_id, user: Optional[GRCUser]) -> dict:
+    """api/saved_replies.py:apply_saved_reply_actions. Runs the actions STORED on the
+    saved reply (never client-supplied ones), AFTER the reply email is sent:
+    now-invalid or duplicate actions are SKIPPED (not raised) because the email is
+    already out. An assignment action without helpdesk:tickets:assign refuses the
+    whole macro (403) before anything changes. Field sets go through the
+    ticket-update path in one save, the agent assignment runs after that save,
+    then tags, then the comment."""
+    parsed = parse_actions(_readable_reply(db, tid, saved_reply_id, user).actions)
+    _require_assign_if_needed(db, user, parsed)
     ticket = tickets._get_ticket(db, tid, ticket_id)
     if not ticket:
         return {"applied": [], "skipped": [], "error": "ticket not found"}
@@ -686,7 +710,7 @@ actions_router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 
 
 class ApplyActionsBody(BaseModel):
-    actions: list[dict] = []
+    saved_reply_id: str = Field(..., min_length=1, max_length=20)  # actions come from the stored reply
 
 
 @actions_router.get("/saved-replies/{saved_reply_id}/rendered")
@@ -702,7 +726,7 @@ def apply_actions(ticket_id: str, body: ApplyActionsBody,
                   db: Session = Depends(get_db),
                   current_user: GRCUser = Depends(require_auth),
                   _: bool = Depends(require_edit)):
-    return apply_saved_reply_actions(db, tenant_id(db), ticket_id, body.actions, current_user)
+    return apply_saved_reply_actions(db, tenant_id(db), ticket_id, body.saved_reply_id, current_user)
 
 
 if __name__ == "__main__":  # pure validation/scope logic (no DB needed)

@@ -110,33 +110,84 @@ def test_rendered_preview_fills_the_ticket_and_drops_stale_actions(db):
         replies.get_rendered_saved_reply(db, 1, "2", str(_reply(db).id), None)  # tenant 2's ticket
 
 
-def test_apply_runs_every_action_and_audits(db, monkeypatch):
+def _saved(db, actions):
+    db.add(HDSavedReply(tenant_id=1, title=f"m{db.query(HDSavedReply).count()}", message="", actions=actions))
+    db.commit()
+    return str(db.query(HDSavedReply).order_by(HDSavedReply.id.desc()).first().id)
+
+
+@pytest.fixture
+def can_assign(monkeypatch):
+    monkeypatch.setattr(replies, "_can_assign", lambda _db, _u: True)
+
+
+def test_apply_runs_every_action_and_audits(db, monkeypatch, can_assign):
     seen = []
     monkeypatch.setattr(tickets, "update", lambda _db, tid, name, payload, actor_email=None: seen.append((tid, name, payload)))
-    res = replies.apply_saved_reply_actions(db, 1, "1", MACRO + [{"action_type": "Set Status", "value": "Nope"}], None)
+    rid = _saved(db, MACRO + [{"action_type": "Set Status", "value": "Nope"}])
+    res = replies.apply_saved_reply_actions(db, 1, "1", rid, None)
     assert [a["action_type"] for a in res["applied"]] == [a["action_type"] for a in MACRO]
     assert res["skipped"] == [{"action_type": "Set Status", "value": "Nope"}]
     assert seen == [(1, "1", {"status": "Pending"})]
     db.expire_all()
     t = db.get(HDTicket, 1)
     assert t.assigned_agent == "agent@x"
-    assert [x.name for x in db.query(HDTag).join(HDTicketTag).filter(HDTicketTag.ticket_id == 1)] == \
-        ["waiting-on-customer"]
+    assert [x.name for x in db.query(HDTag).join(HDTicketTag).filter(HDTicketTag.ticket_id == 1)] ==         ["waiting-on-customer"]
     assert db.query(HDTicketComment).one().content == "Asked for logs"
     assert db.query(AuditLog).filter(AuditLog.action == "ticket.macro_apply").count() == 1
 
 
-def test_refused_field_update_is_reported_as_skipped(db, monkeypatch):
+def test_refused_field_update_is_reported_as_skipped(db, monkeypatch, can_assign):
     monkeypatch.setattr(tickets, "update", lambda *a, **k: {"ok": False, "error": "illegal transition"})
-    res = replies.apply_saved_reply_actions(db, 1, "1", MACRO, None)
+    res = replies.apply_saved_reply_actions(db, 1, "1", _saved(db, MACRO), None)
     assert [a["action_type"] for a in res["applied"]] == ["Assign Agent", "Add Tag", "Add Comment"]
     assert res["skipped"] == [{"action_type": "Set Status", "value": "Pending", "reason": "illegal transition"}]
 
 
-def test_apply_on_other_tenant_ticket_does_nothing(db):
-    res = replies.apply_saved_reply_actions(db, 1, "2", MACRO, None)
+def test_apply_on_other_tenant_ticket_does_nothing(db, can_assign):
+    res = replies.apply_saved_reply_actions(db, 1, "2", _saved(db, MACRO), None)
     assert res["applied"] == [] and res["error"] == "ticket not found"
     assert db.query(HDTicketComment).count() == 0
+
+
+def test_assignment_macro_without_assign_permission_is_refused_whole(db, monkeypatch):
+    """Security fix: Assign Agent / Assign to Me need helpdesk:tickets:assign, like POST /assign."""
+    monkeypatch.setattr(tickets, "update", lambda *a, **k: pytest.fail("field set ran"))
+    rid = _saved(db, MACRO)
+    for call in (lambda: replies.apply_saved_reply_actions(db, 1, "1", rid, None),
+                 lambda: replies.get_rendered_saved_reply(db, 1, "1", rid, None)):  # refused before the email
+        with pytest.raises(HTTPException) as e:
+            call()
+        assert e.value.status_code == 403 and "assign" in e.value.detail
+    db.expire_all()
+    assert db.get(HDTicket, 1).assigned_agent is None
+    assert db.query(HDTicketComment).count() == db.query(HDTicketTag).count() == 0
+    # a macro without an assignment still runs for the same user
+    res = replies.apply_saved_reply_actions(db, 1, "1", _saved(db, [{"action_type": "Add Comment", "value": "n"}]), None)
+    assert [a["action_type"] for a in res["applied"]] == ["Add Comment"]
+
+
+def test_real_permission_check_denies_a_role_less_user(db):
+    from grc.models import GRCUser, Role, Tenant, UserRole, Permission, RolePermission
+    eng = db.get_bind()
+    for m in (Tenant, Role, UserRole, Permission, RolePermission):
+        m.__table__.create(eng, checkfirst=True)
+    assert replies._can_assign(db, GRCUser(id=77, email="agent@x")) is False
+    assert replies._can_assign(db, None) is False
+
+
+def test_apply_ignores_client_supplied_actions_and_checks_reply_scope(db):
+    body = replies.ApplyActionsBody(saved_reply_id="5", actions=[{"action_type": "Assign Agent", "value": "x"}])
+    assert not hasattr(body, "actions")
+    with pytest.raises(HTTPException) as e:
+        replies.apply_saved_reply_actions(db, 1, "1", "999", None)
+    assert e.value.status_code == 404
+    db.add(HDSavedReply(id=50, tenant_id=1, title="p", message="", scope="Personal",
+                        actions=[{"action_type": "Add Comment", "value": "x"}]))
+    db.commit()
+    with pytest.raises(HTTPException) as e:
+        replies.apply_saved_reply_actions(db, 1, "1", "50", None)  # not readable by this user
+    assert e.value.status_code == 403
 
 
 def test_bulk_reply_refuses_attachments_and_foreign_tickets(db, monkeypatch):
