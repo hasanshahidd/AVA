@@ -569,6 +569,7 @@ def portfolio(db: Session, tenant_id: int) -> Dict[str, Any]:
             "fixesOpen": mob.get("open", 0),
             "closedVerified": closed_verified,
             "tasks": mob.get("assignments", 0),
+            "mobilisedIds": mob.get("ids", []),
             # per-scope FAIR: REAL (non-[DEMO]) risks linked to the scope's assets, summed
             # over each risk's latest completed FAIR run. Null when nothing real is linked.
             **_scope_fair(db, tenant_id, asset_ids),
@@ -885,8 +886,8 @@ def _cc_mobilise(db: Session, tenant_id: int, vuln_ids: List[int]) -> Dict[str, 
     if not vuln_ids:
         return {"assignments": 0, "open": 0}
     from .ctem_mobilise import task_index
-    n = len(task_index(db, tenant_id, vuln_ids))
-    return {"assignments": n, "open": n}
+    ids = sorted(task_index(db, tenant_id, vuln_ids))
+    return {"assignments": len(ids), "open": len(ids), "ids": ids}   # ids: the findings behind the counter
 
 
 def _cc_quantify(db: Session, tenant_id: int) -> Optional[Dict[str, Any]]:

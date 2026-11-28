@@ -28,7 +28,11 @@ AGE_BUCKETS: Tuple[Tuple[str, Optional[int], Optional[int]], ...] = (
 # from the C-level view) — change both together.
 ASSESSMENTS = {"vulnerability_scan": "Vulnerability scan", "web_application_scan": "Web application scan",
                "penetration_test": "Penetration test"}
-GROUP_BYS = ("severity", "age", "assessment", "source", "status", "asset", "department", "cve", "family", "priority")
+GROUP_BYS = ("severity", "age", "assessment", "source", "status", "asset", "department", "cve", "family", "priority",
+             "assignee", "mitigated", "epss_band")
+# EPSS bands: the cut-offs of /dashboard/threat-intel epss_bands - change both together.
+EPSS_BANDS = {"very_high": "Very high (>= 0.50)", "high": "High (0.10 - 0.50)", "moderate": "Moderate (0.01 - 0.10)",
+              "low": "Low (< 0.01)", "negligible": "Negligible (0)", "unscored": "Not yet scored"}
 # Contextual-priority tiers of composite_priority (0-10): the cut-offs of /dashboard/threat-intel priority_buckets.
 PRIORITY_TIERS = ("critical", "high", "medium", "low", "unscored")
 SEARCH_FIELDS = ("title", "cve_id", "vuln_id", "affected_host", "asset")
@@ -39,7 +43,8 @@ _V_KEYS = ("id", "severity", "status", "source", "discovered_at", "kev_flag", "p
            "vuln_id",
            "created_at", "resolved_at", "due_date", "is_exception",  # first-detected / resolved windows, overdue, exceptions
            "plugin_family", "composite_priority",  # finding type / contextual-priority tier (Vulnerabilities overview)
-           "cwe_id", "cvss_vector")  # CTEM "real vulnerability" rule (analysable)
+           "cwe_id", "cvss_vector",  # CTEM "real vulnerability" rule (analysable)
+           "assigned_to")  # owner (assignee facet)
 
 
 def sev_of(s: Optional[str]) -> str:
@@ -57,6 +62,11 @@ def age_bucket(days: int) -> Tuple[str, Optional[int], Optional[int]]:
 
 def priority_tier(p: Optional[float]) -> str:
     return "unscored" if p is None else "critical" if p >= 9 else "high" if p >= 7 else "medium" if p >= 4 else "low"
+
+
+def epss_band_of(s: Optional[float]) -> str:
+    return ("unscored" if s is None else "very_high" if s >= 0.5 else "high" if s >= 0.1
+            else "moderate" if s >= 0.01 else "low" if s > 0 else "negligible")
 
 
 def family_of(v: Dict[str, Any]) -> str:
@@ -82,6 +92,8 @@ class Basis:
     raw_links: List[Tuple[int, int]] = field(default_factory=list)
     depts: Dict[int, Set[int]] = field(default_factory=dict)      # row id -> departments it is routed to
     dept_names: Dict[int, str] = field(default_factory=dict)
+    mitigated: Set[int] = field(default_factory=set)              # row ids with at least one mitigation recorded
+    assignee_names: Dict[int, str] = field(default_factory=dict)  # user id -> display name
 
 
 def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
@@ -114,8 +126,14 @@ def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
     by_vuln: Dict[int, Set[int]] = {}
     for vid, d, _ in routed:
         by_vuln.setdefault(vid, set()).add(d)
+    from grc.models import GRCUser as U, VulnerabilityMitigation as M
+    mit_rows = {r[0] for r in db.query(M.vulnerability_id).join(V, V.id == M.vulnerability_id)
+                .filter(V.tenant_id.in_(tenant_ids)).distinct().all()}
+    who = {v["assigned_to"] for v in vulns if v.get("assigned_to")}
+    names = {i: (n or f"User #{i}") for i, n in db.query(U.id, U.display_name).filter(U.id.in_(who)).all()} if who else {}
     if not distinct:
-        return Basis(vulns, links, assets, {v["id"]: [v["id"]] for v in vulns}, vulns, links, by_vuln, dept_names)
+        return Basis(vulns, links, assets, {v["id"]: [v["id"]] for v in vulns}, vulns, links, by_vuln, dept_names,
+                     mit_rows, names)
     real = [v for v in vulns if v["status"] not in NOT_A_FINDING_STATUSES + RETIRED_STATUSES]
     groups, _ = fold_distinct_vulns(db, [SimpleNamespace(**v) for v in real])
     id_groups = [g["ids"] for g in groups.values()]
@@ -123,7 +141,10 @@ def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
     rep_ids = {r["id"] for r in reps}
     members = {next(i for i in g if i in rep_ids): list(g) for g in id_groups if any(i in rep_ids for i in g)}
     depts = {rep: set().union(*(by_vuln.get(i, set()) for i in ids)) for rep, ids in members.items()}
-    return Basis(reps, rep_links, assets, members, vulns, links, {k: v for k, v in depts.items() if v}, dept_names)
+    # a distinct finding is mitigated when any row it stands for carries a mitigation
+    mitigated = {rep for rep, ids in members.items() if mit_rows.intersection(ids)}
+    return Basis(reps, rep_links, assets, members, vulns, links, {k: v for k, v in depts.items() if v}, dept_names,
+                 mitigated, names)
 
 
 def raw_basis(basis: Basis) -> Basis:
@@ -132,8 +153,9 @@ def raw_basis(basis: Basis) -> Basis:
     for rep, ds in basis.depts.items():
         for i in basis.members.get(rep, [rep]):
             depts[i] = ds  # shortcut: a member inherits its group's departments; split per row if that ever matters
+    mit = {i for rep in basis.mitigated for i in basis.members.get(rep, [rep])}  # same shortcut as depts
     return Basis(basis.raw_rows or basis.rows, basis.raw_links or basis.links, basis.assets,
-                 depts=depts, dept_names=basis.dept_names)
+                 depts=depts, dept_names=basis.dept_names, mitigated=mit, assignee_names=basis.assignee_names)
 
 
 def first_detected(basis: Basis) -> Dict[int, datetime]:
@@ -190,6 +212,9 @@ def match_findings(
     family: Optional[str] = None,        # ';'-separated plugin families (names contain commas); 'uncategorized' = none
     priority: Optional[str] = None,      # csv of PRIORITY_TIERS
     analysable: Optional[bool] = None,   # carries a CVE, a CWE or a CVSS vector (CTEM: "real vulnerability" vs informational)
+    assignee: Optional[str] = None,      # csv of assigned user ids; 'none' = unassigned
+    mitigated: Optional[bool] = None,    # at least one mitigation recorded
+    epss_band: Optional[str] = None,     # csv of EPSS_BANDS keys
 ) -> List[Dict[str, Any]]:
     """Rows of `basis` passing every given filter. Pure: the same predicates the tiles are counted with."""
     closed = set(resolved)
@@ -198,6 +223,7 @@ def match_findings(
         linked.setdefault(vid, set()).add(aid)
     sev_f, src_f, asm_f, ast_f = split_csv(severity), split_csv(source), split_csv(assessment), split_csv(asset)
     dep_f, cve_f, pri_f = split_csv(department), split_csv(cve), split_csv(priority)
+    asg_f, eb_f = split_csv(assignee), split_csv(epss_band)
     fam_f = {p.strip().lower() for p in (family or "").split(";") if p.strip()}
     first = first_detected(basis) if (first_from or first_to) else {}
     not_real = {"false_positive", "auto_closed_decommissioned"}   # dedup_count NOT_A_FINDING + RETIRED statuses
@@ -258,6 +284,12 @@ def match_findings(
         if analysable is not None and any((v.get(k) or "").strip() for k in ("cve_id", "cwe_id", "cvss_vector")) != analysable:
             return False
         if fam_f and family_of(v) not in fam_f:
+            return False
+        if assignee and not _passes(str(v.get("assigned_to") or "none"), asg_f):
+            return False
+        if mitigated is not None and (v["id"] in basis.mitigated) != mitigated:
+            return False
+        if epss_band and not _passes(epss_band_of(v.get("epss_score")), eb_f):
             return False
         if priority and not _passes(priority_tier(v.get("composite_priority")), pri_f):
             return False
@@ -354,6 +386,15 @@ def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetim
             add((c or "none").lower(), c or "No CVE")
         elif by == "family":
             add(family_of(v), (v.get("plugin_family") or "Uncategorized").strip())
+        elif by == "assignee":
+            a = v.get("assigned_to")
+            add(str(a or "none"), basis.assignee_names.get(a, f"User #{a}") if a else "Unassigned")
+        elif by == "mitigated":
+            m = v["id"] in basis.mitigated
+            add("1" if m else "0", "With mitigations" if m else "Without mitigations")
+        elif by == "epss_band":
+            b = epss_band_of(v.get("epss_score"))
+            add(b, EPSS_BANDS[b])
         elif by == "priority":
             t = priority_tier(v.get("composite_priority"))
             add(t, t.capitalize())
@@ -367,6 +408,8 @@ def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetim
         return [out[s] for s in SEVS if s in out]
     if by == "priority":
         return [out[t] for t in PRIORITY_TIERS if t in out]
+    if by == "epss_band":
+        return [out[t] for t in EPSS_BANDS if t in out]
     if by == "age":
         order = [f"{'' if lo is None else lo}..{'' if hi is None else hi}" for _, lo, hi in AGE_BUCKETS]
         return [out[k] for k in order if k in out]
@@ -430,4 +473,8 @@ if __name__ == "__main__":  # pure self-check — no DB
     assert m(family="web servers") == [1] and m(family="uncategorized") == [2, 4] and m(priority="critical") == [1] and m(priority="unscored") == [2, 4]
     assert [(g["key"], g["count"]) for g in group_counts(b.rows, b, "priority", now_)] == [("critical", 1), ("unscored", 3)]
     assert fl["added"] == 2 and fl["resolved"] == 0 and sum(x["added"] for x in fl["days"]) == 2
+    b.rows[0]["assigned_to"], b.rows[0]["epss_score"], b.mitigated = 5, 0.6, {2}
+    assert m(assignee="5") == [1] and m(assignee="none") == [2, 4] and m(mitigated=True) == [2] and m(mitigated=False) == [1, 4]
+    assert m(epss_band="very_high") == [1] and epss_band_of(0.0) == "negligible" and epss_band_of(0.005) == "low"
+    assert [(g["key"], g["count"]) for g in group_counts(b.rows, b, "mitigated", now_)] == [("0", 3), ("1", 1)]
     print("finding_basis self-check OK")

@@ -1,0 +1,72 @@
+"""Id sets behind the findings facets that name a run of something: a scan run (`first_scan` / `last_scan`),
+an uploaded report (`report`) and a reachability bucket (`reach`).
+
+Each returns the vulnerability ids to keep (the facet loader intersects them with the finding basis), or
+None when the named record is not in the caller's tenants - the caller turns that into a 404, never into an
+unfiltered list. Nothing here builds SQL from input: ids are integers, bucket names are whitelisted.
+"""
+from datetime import datetime
+from typing import List, Optional, Set
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+
+def scan_run_window(job) -> tuple:
+    """[start, end] of a scan run. A run still in flight ends "now"."""
+    return job.started_at or job.created_at, job.finished_at or datetime.utcnow()
+
+
+def scan_run_ids(db: Session, tenant_ids: List[int], job_id: int, mode: str) -> Optional[Set[int]]:
+    """Findings on the scan run's asset that the run saw FIRST (`mode='first'`: first detection inside the
+    run's window) or saw LAST (`mode='last'`: last_seen inside the window - every scan ingest stamps
+    last_seen, so a later run on the same asset takes its findings over).
+
+    shortcut: the run is matched by asset + time window because findings carry no scan-job id; two runs
+    overlapping on one asset would share findings. Store the job id on the finding if that ever matters.
+    """
+    from ...models import PentestScanJob, Vulnerability as V, VulnerabilityAssetLink as L
+    if mode not in ("first", "last"):
+        raise ValueError("mode must be 'first' or 'last'")
+    job = db.query(PentestScanJob).filter(PentestScanJob.id == job_id, PentestScanJob.tenant_id.in_(tenant_ids)).first()
+    if job is None:
+        return None
+    start, end = scan_run_window(job)
+    # a run that stopped without an end time (cancelled, failed before finishing) has no window to claim
+    if job.asset_id is None or start is None or (job.finished_at is None and job.status not in ("queued", "running")):
+        return set()
+    col = func.coalesce(V.first_detected, V.discovered_at, V.created_at) if mode == "first" else V.last_seen
+    return {r[0] for r in db.query(V.id).join(L, L.vulnerability_id == V.id).filter(
+        V.tenant_id == job.tenant_id, L.asset_id == job.asset_id, col >= start, col <= end).all()}
+
+
+def report_ids(db: Session, tenant_ids: List[int], report_id: int) -> Optional[Set[int]]:
+    """Findings imported from one uploaded vulnerability report."""
+    from ...models import Vulnerability as V, VulnerabilityReport as R
+    rep = db.query(R.id, R.tenant_id).filter(R.id == report_id, R.tenant_id.in_(tenant_ids)).first()
+    if rep is None:
+        return None
+    return {r[0] for r in db.query(V.id).filter(V.tenant_id == rep.tenant_id, V.report_id == report_id).all()}
+
+
+def reach_ids(db: Session, tenant_ids: List[int], reach: str, scope_id: Optional[int] = None) -> Set[int]:
+    """Findings in the named reachability buckets (csv of choke_points.REACH_BUCKETS). With a CTEM scope:
+    that scope's open findings, bucketed exactly as its Prioritise counters; without: every finding of the
+    tenants. Unknown bucket -> ValueError (the router answers 400)."""
+    from ...models import CtemScope
+    from ...services.choke_points import REACH_BUCKETS, reach_bucket_ids
+    from ...services.ctem_scopes import scope_vulnerability_ids
+    wanted = [b.strip() for b in reach.split(",") if b.strip()]
+    if not wanted or any(b not in REACH_BUCKETS for b in wanted):
+        raise ValueError(f"reach must be a csv of {', '.join(REACH_BUCKETS)}")
+    out: Set[int] = set()
+    if scope_id:
+        sc = db.query(CtemScope).filter(CtemScope.id == scope_id, CtemScope.tenant_id.in_(tenant_ids)).first()
+        if sc is None:
+            return out
+        buckets = reach_bucket_ids(db, sc.tenant_id, scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule))
+        return out.union(*(buckets[b] for b in wanted))
+    for t in tenant_ids:
+        buckets = reach_bucket_ids(db, t)
+        out |= set().union(*(buckets[b] for b in wanted))
+    return out

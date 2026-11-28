@@ -34,6 +34,18 @@ export const assessmentOf = (source?: string | null): string => {
   return s.includes('pentestgpt') ? 'penetration_test' : s.includes('zap') ? 'web_application_scan' : 'vulnerability_scan';
 };
 
+/** Reachability buckets of the attack-path engine. MIRRORS choke_points.REACH_BUCKETS (backend). */
+export const REACH_OPTIONS = [
+  { value: 'reachable', label: 'Confirmed reachable' }, { value: 'undeterminable', label: 'Can\u2019t tell yet' },
+  { value: 'severed', label: 'Blocked / severed' }, { value: 'not_calculated', label: 'Path not calculated' },
+];
+/** EPSS bands. MIRRORS finding_basis.EPSS_BANDS (backend), the cut-offs of the threat-intel card. */
+export const EPSS_BAND_OPTIONS = [
+  { value: 'very_high', label: 'EPSS very high (\u2265 0.50)' }, { value: 'high', label: 'EPSS high (0.10\u20130.50)' },
+  { value: 'moderate', label: 'EPSS moderate (0.01\u20130.10)' }, { value: 'low', label: 'EPSS low (< 0.01)' },
+  { value: 'negligible', label: 'EPSS negligible (0)' }, { value: 'unscored', label: 'EPSS not yet scored' },
+];
+
 const FACETS: Facet[] = [
   { key: 'severity', label: 'Severity', type: 'enum', options: SEV_ORDER.map((s) => ({ value: s, label: SEV[s].label, color: SEV[s].c })) },
   { key: 'age', label: 'Age', type: 'range', unit: 'days', options: AGE_OPTIONS },
@@ -59,6 +71,13 @@ const FACETS: Facet[] = [
   { key: 'analysable', label: 'Analysable', type: 'bool', trueLabel: 'Real vulnerability (CVE, CWE or CVSS vector)', falseLabel: 'Informational (nothing to analyse)' },
   { key: 'scope', label: 'CTEM scope', type: 'text' },      // scope id: findings on that scope's assets
   { key: 'ids', label: 'Selected findings', type: 'text' }, // csv of finding ids (a counter that names its findings)
+  { key: 'first_scan', label: 'First seen by scan run', type: 'text' },   // scan job id
+  { key: 'last_scan', label: 'Last seen by scan run', type: 'text' },     // scan job id
+  { key: 'report', label: 'Imported from report', type: 'text' },         // uploaded report id
+  { key: 'reach', label: 'Reachability', type: 'enum', options: REACH_OPTIONS },
+  { key: 'assignee', label: 'Assignee', type: 'text' },                   // user id list, 'none' = unassigned
+  { key: 'mitigated', label: 'Mitigation', type: 'bool', trueLabel: 'With mitigations', falseLabel: 'Without mitigations' },
+  { key: 'epss_band', label: 'EPSS band', type: 'enum', options: EPSS_BAND_OPTIONS },
 ];
 const facet = (k: string) => FACETS.find((f) => f.key === k);
 
@@ -82,6 +101,13 @@ function title(f: Filters): string {
   if (f.asset) parts.push(f.asset === 'none' ? 'no linked asset' : f.asset === '!none' ? 'linked to an asset' : `on ${nameOf('asset', f.asset)}`);
   if (f.scope) parts.push(`CTEM scope ${nameOf('scope', f.scope)}`);
   if (f.ids) parts.push(`${f.ids.split(',').length} selected`);
+  if (f.first_scan) parts.push(`first seen by scan run #${f.first_scan}`);
+  if (f.last_scan) parts.push(`last seen by scan run #${f.last_scan}`);
+  if (f.report) parts.push(`imported from ${nameOf('report', f.report)}`);
+  if (f.reach) parts.push(valueLabel(facet('reach'), f.reach).toLowerCase());
+  if (f.assignee) parts.push(f.assignee === 'none' ? 'unassigned' : `assigned to ${nameOf('assignee', f.assignee)}`);
+  if (f.mitigated) parts.push(valueLabel(facet('mitigated'), f.mitigated).toLowerCase());
+  if (f.epss_band) parts.push(valueLabel(facet('epss_band'), f.epss_band));
   if (f.status) parts.push(f.status.replace(/_/g, ' '));
   if (f.priority) parts.push(`${valueLabel(facet('priority'), f.priority)} contextual priority`);
   if (f.family) parts.push(`type ${f.family.replace(/;/g, ', ')}`);
@@ -115,6 +141,7 @@ const findings: EntityDef<FindingRow> = {
     { key: 'asset', label: 'Asset' }, { key: 'source', label: 'Source' }, { key: 'status', label: 'Status' },
     { key: 'department', label: 'Department' }, { key: 'cve', label: 'CVE' },
     { key: 'priority', label: 'Contextual priority' }, { key: 'family', label: 'Finding type' },
+    { key: 'assignee', label: 'Assignee' }, { key: 'mitigated', label: 'Mitigation' }, { key: 'epss_band', label: 'EPSS band' },
   ],
   searchFields: [
     { key: 'title', label: 'Title' }, { key: 'cve_id', label: 'CVE' }, { key: 'vuln_id', label: 'Finding ID' },

@@ -352,12 +352,22 @@ class FindingFacets:
         analysable: Optional[bool] = Query(None, description="carries a CVE, CWE or CVSS vector (CTEM real vs informational)"),
         scope: Optional[int] = Query(None, ge=1, description="CTEM scope id: findings on that scope's assets (the scope resolver)"),
         ids: Optional[str] = Query(None, max_length=20000, pattern=IDS_PATTERN, description="csv of vulnerability ids (a counter that names its findings)"),
+        # --- scan run / reachability / report / owner drill-downs ---
+        first_scan: Optional[int] = Query(None, ge=1, description="scan job id: findings FIRST seen by that scan run"),
+        last_scan: Optional[int] = Query(None, ge=1, description="scan job id: findings LAST seen by that scan run"),
+        reach: Optional[str] = Query(None, max_length=80, description="csv of reachable,undeterminable,severed,not_calculated (within `scope` when given)"),
+        report: Optional[int] = Query(None, ge=1, description="uploaded vulnerability report id: findings imported from it"),
+        assignee: Optional[str] = Query(None, max_length=200, pattern=r"^!?(none|\d+)(,!?(none|\d+))*$", description="csv of assigned user ids; 'none' = unassigned"),
+        mitigated: Optional[bool] = Query(None, description="has at least one mitigation recorded"),
+        epss_band: Optional[str] = Query(None, max_length=80, description="csv of very_high,high,moderate,low,negligible,unscored"),
     ):
         self.scope, self.ids = scope, ids
+        self.first_scan, self.last_scan, self.reach, self.report = first_scan, last_scan, reach, report
         extra = dict(first_from=_when(first_from), first_to=_when(first_to, end=True),
                      resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
                      department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest,
-                     family=family, priority=priority, analysable=analysable)
+                     family=family, priority=priority, analysable=analysable,
+                     assignee=assignee, mitigated=mitigated, epss_band=epss_band)
         self.distinct = distinct
         self.department_id = department_id
         self.state = (f"={status_filter}" if status_filter else "closed" if closed_only
@@ -370,7 +380,8 @@ class FindingFacets:
         # The basis path is taken only when asked for (distinct) or when a facet the plain SQL list
         # does not know is present — every existing caller keeps its old query untouched.
         self.use_basis = bool(
-            distinct or department_id or asset or search_in or scope or ids or any(v is not None for v in extra.values())
+            distinct or department_id or asset or search_in or scope or ids or first_scan or last_scan or reach or report
+            or any(v is not None for v in extra.values())
             or any(v is not None for v in (age_min, age_max, kev, epss_min, has_cve, internet_facing, source, assessment))
             or (severity and ("," in severity or "!" in severity)))
 
@@ -393,6 +404,23 @@ class FindingFacets:
             if not sc:   # another tenant's scope reads as missing; never fall through to unscoped findings
                 raise HTTPException(status_code=404, detail="CTEM scope not found")
             member_ids = narrow(scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule, include_closed=True))
+        from ..run_filters import reach_ids, report_ids, scan_run_ids
+        for job_id, mode in ((self.first_scan, "first"), (self.last_scan, "last")):
+            if job_id:
+                got = scan_run_ids(db, tenant_ids, job_id, mode)
+                if got is None:   # another tenant's scan job reads as missing
+                    raise HTTPException(status_code=404, detail="Scan run not found")
+                member_ids = narrow(got)
+        if self.report:
+            got = report_ids(db, tenant_ids, self.report)
+            if got is None:
+                raise HTTPException(status_code=404, detail="Report not found")
+            member_ids = narrow(got)
+        if self.reach:
+            try:   # inside a scope: the scope's own buckets (the CTEM Prioritise counters); else the tenant's
+                member_ids = narrow(reach_ids(db, tenant_ids, self.reach, self.scope))
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
         return basis, dict(state=self.state, member_ids=member_ids, **self.match)
 
     def rows(self, db: Session, tenant_ids: List[int], now: datetime):
@@ -453,6 +481,33 @@ def findings_summary(
     if group_by:
         out["groups"] = group_counts(rows, basis, group_by, now)
     return out
+
+
+@router.get("/vulnerabilities/scan-run-counts")
+def scan_run_counts(
+    limit: int = Query(100, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """{job id: {first, last}} for the newest scan runs: distinct findings FIRST seen / LAST seen by each run,
+    counted with the same rule and basis as the `first_scan` / `last_scan` list filters (so a number on the
+    Scan page equals the list it opens). Read-only."""
+    from ....models import PentestScanJob
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import load_basis, match_findings
+    from ..run_filters import scan_run_ids
+    tenant_ids = get_user_tenants(current_user, db)
+    if not tenant_ids:
+        return {"runs": {}}
+    basis, now = load_basis(db, tenant_ids, distinct=True), datetime.utcnow()
+    out = {}
+    for (job_id,) in db.query(PentestScanJob.id).filter(PentestScanJob.tenant_id.in_(tenant_ids)) \
+            .order_by(PentestScanJob.id.desc()).limit(limit).all():
+        out[job_id] = {mode: len(match_findings(basis, now, RESOLVED_STATUSES, state="all",
+                                                member_ids=scan_run_ids(db, tenant_ids, job_id, mode) or set()))
+                       for mode in ("first", "last")}
+    return {"runs": out}
 
 
 @router.get("/vulnerabilities/flow")

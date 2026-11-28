@@ -44,13 +44,15 @@ export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] }
     if (to) p[`${k}_to`] = to;
   }
   for (const k of ['department', 'cve', 'family', 'priority', 'scope', 'ids'] as const) if (f[k]) p[k] = f[k];
+  // run / owner facets: a scan run, an uploaded report, a reachability bucket, the assignee, the EPSS band
+  for (const k of ['first_scan', 'last_scan', 'report', 'reach', 'assignee', 'epss_band'] as const) if (f[k]) p[k] = f[k];
   for (const k of ['severity', 'assessment', 'source', 'asset'] as const) if (f[k]) p[k] = f[k];
   const age = dec.range(f.age);
   if (age?.min != null) p.age_min = age.min;
   if (age?.max != null) p.age_max = age.max;
   const epss = dec.range(f.epss);
   if (epss?.min != null) p.epss_min = epss.min;
-  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest', 'analysable'] as const) {
+  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest', 'analysable', 'mitigated'] as const) {
     const b = dec.bool(f[k]);
     if (b != null) p[k] = b;
   }
@@ -80,8 +82,13 @@ export async function findingsSummary(f: Filters, groupBy?: string, o: { q?: str
   const data = r.data as { total: number; findings: FindingCounts; groups?: GroupCount[] };
   // remember the names this payload carries, for chips and drawer titles (names.ts)
   for (const a of data.findings?.top_assets ?? []) rememberName('asset', a.asset_id, a.name);
-  if (groupBy === 'asset' || groupBy === 'department') for (const g of data.groups ?? []) rememberName(groupBy, g.key, g.label);
+  if (groupBy === 'asset' || groupBy === 'department' || groupBy === 'assignee') for (const g of data.groups ?? []) rememberName(groupBy, g.key, g.label);
   return data;
+}
+
+/** Distinct findings first seen / last seen by each of the newest scan runs (same rule as the first_scan / last_scan filters). */
+export async function scanRunCounts(limit = 100): Promise<Record<string, { first: number; last: number }>> {
+  return (await apiClient.get('/vuln-management/vulnerabilities/scan-run-counts', { params: { limit } })).data?.runs ?? {};
 }
 
 /* ---------------- saved views ---------------- */
