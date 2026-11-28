@@ -5,7 +5,8 @@
  *   - MoreMenu     header "More ▾": Watch / Unwatch, Merge into…, Split a message…,
  *                  plus "Merged into #N" / "Split from #N" link chips.
  *   - WatchersCard right-rail list of followers (add by email, remove).
- *   - TimeCard     right-rail worklog: total, entries, log time, delete own.
+ *   - TimeCard     right-rail worklog: total, entries, log time, delete own; which
+ *                  contract hours bank billable time draws from (night-f).
  * Endpoints: /helpdesk/tickets/{id}/watch|watchers|worklogs|merge|split.
  */
 import { useEffect, useMemo, useState } from "react";
@@ -206,7 +207,8 @@ export function TimeCard({ name }: { name: string }) {
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission("helpdesk:tickets:edit");
   const base = `/helpdesk/tickets/${encodeURIComponent(name)}/worklogs`;
-  const { data, reload } = useHd<{ worklogs: any[]; total_minutes: number; billable_minutes: number }>(base);
+  const { data, reload } = useHd<{ worklogs: any[]; total_minutes: number; billable_minutes: number; draws_from: any; contract_refs: Record<string, string> }>(base);
+  const bank = data?.draws_from;
   const { data: me } = useHd<any>("/auth/me");
   const myEmail = (me?.user?.email || "").toLowerCase();
   const [adding, setAdding] = useState(false);
@@ -235,6 +237,14 @@ export function TimeCard({ name }: { name: string }) {
         {!!data?.billable_minutes && <span className="font-normal normal-case">({fmtMinutes(data.billable_minutes)} billable)</span>}
         {canEdit && <button onClick={() => setAdding(true)} className="ml-auto font-semibold normal-case text-[var(--color-base)] hover:underline">Log time</button>}
       </div>
+      {bank && (
+        <p className="mb-1.5 text-[11.5px] text-slate-500">
+          Billable time draws from <Link href="/helpdesk/contracts" className="font-semibold text-[var(--color-base)] hover:underline">{bank.reference}</Link>:{" "}
+          <span className={bank.remaining_minutes < 0 ? "font-semibold text-rose-600" : ""}>
+            {bank.remaining_minutes < 0 ? `over by ${fmtMinutes(-bank.remaining_minutes)}` : `${fmtMinutes(bank.remaining_minutes)} left`}
+          </span>{bank.period === "one_off" ? "" : ` this ${bank.period === "yearly" ? "year" : "month"}`}.
+        </p>
+      )}
       {rows.length === 0 && <p className="text-xs text-slate-400">No time logged yet.</p>}
       <ul className="space-y-1.5">
         {rows.map((w) => (
@@ -242,6 +252,7 @@ export function TimeCard({ name }: { name: string }) {
             <div className="flex items-center gap-1.5">
               <span className="font-semibold text-slate-700">{fmtMinutes(w.minutes)}</span>
               {w.billable && <span className="rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700">BILLABLE</span>}
+              {w.contract_id && data?.contract_refs?.[w.contract_id] && <span className="rounded bg-blue-50 px-1 text-[10px] font-semibold text-blue-700" title="Drawn from this contract's hours bank">{data.contract_refs[w.contract_id]}</span>}
               <span className="min-w-0 flex-1 truncate text-slate-400" title={w.agent}>{w.agent} · {w.work_date}</span>
               {canEdit && (w.agent || "").toLowerCase() === myEmail && (confirmId === w.id ? (
                 <span className="flex gap-1 text-[11px]">
@@ -267,6 +278,7 @@ export function TimeCard({ name }: { name: string }) {
           </div>
           <Field label="Note"><Textarea maxLength={2000} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></Field>
           <Toggle checked={form.billable} onChange={(v) => setForm({ ...form, billable: v })} label="Billable" />
+          {form.billable && <p className="m-0 text-[12px] text-slate-500">{bank ? `Billable time is taken from contract ${bank.reference}'s pre-paid hours.` : "No contract with pre-paid hours covers this ticket, so this time is not taken from any hours bank."}</p>}
         </div>
       </Modal>
     </div>

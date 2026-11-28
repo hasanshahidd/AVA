@@ -40,6 +40,7 @@ const EMPTY = {
   start_date: "", end_date: "", auto_renew: false, notice_days: "30",
   value: "", currency: "USD", notes: "", asset_ids: [] as number[],
   parent_id: "", relation: "addendum", alert_days: "90,60,30",
+  hours_total: "", hours_period: "monthly", hours_rollover: false,
   accountable_type: "", accountable_id: "", responsible_type: "", responsible_id: "",
   primary_contact: CONTACT as Contact, secondary_contact: CONTACT as Contact,
 };
@@ -53,6 +54,7 @@ function fromRow(c: any): Form {
     ...EMPTY,
     ...Object.fromEntries(Object.keys(EMPTY).map((k) => [k, s(c[k])])),
     auto_renew: !!c.auto_renew,
+    hours_rollover: !!c.hours_rollover, hours_period: c.hours_period || "monthly",
     relation: c.relation || "addendum",
     primary_contact: { ...CONTACT, ...(c.primary_contact || {}) },
     secondary_contact: { ...CONTACT, ...(c.secondary_contact || {}) },
@@ -88,7 +90,7 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
   const save = async () => {
     setErr(null); setBusy(true);
     const body: Record<string, any> = { ...f, notice_days: f.notice_days || "30" };
-    if (isSupplier) { body.customer_id = null; body.department_id = null; body.sla_id = null; }
+    if (isSupplier) { body.customer_id = null; body.department_id = null; body.sla_id = null; body.hours_total = null; }
     else { body.supplier_name = null; }
     if (f.kind !== "customer") body.customer_id = null;
     if (f.kind !== "internal") body.department_id = null;
@@ -168,6 +170,19 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
               {(options?.slas || []).map((s) => <option key={s.id} value={s.id}>{s.name}{s.enabled ? "" : " (disabled)"}</option>)}
             </Select>
           </Field>
+          <Field label="Pre-paid hours" hint="Billable time logged on covered tickets is taken from this bank. Blank = no hours bank.">
+            <Input type="number" min={0} step="0.5" value={f.hours_total} onChange={(e) => set("hours_total", e.target.value)} placeholder="e.g. 40" />
+          </Field>
+          {f.hours_total ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Hours per">
+                <Select value={f.hours_period} onChange={(e) => set("hours_period", e.target.value)}>
+                  <option value="monthly">Month</option><option value="yearly">Year</option><option value="one_off">Whole contract (one-off)</option>
+                </Select>
+              </Field>
+              <div className="flex items-end pb-2">{f.hours_period !== "one_off" && <Toggle checked={f.hours_rollover} onChange={(v) => set("hours_rollover", v)} label="Roll over unused hours" />}</div>
+            </div>
+          ) : <div className="hidden sm:block" />}
         </>)}
 
         <Field label="Start date"><Input type="date" value={f.start_date} onChange={(e) => set("start_date", e.target.value)} /></Field>

@@ -4,12 +4,13 @@
 // internal OLAs (what the service desk owes). Every figure comes from /contracts;
 // expired / expiring are worked out on the server from the dates.
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FileSignature, FileUp, Pencil, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock, FileSignature, FileUp, Pencil, Search, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, NewBtn, hdCall, useConfirmDelete } from "../_admin";
 import { Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../_ui";
 import { ContractForm, KIND_LABEL, RELATION_LABEL, TYPE_LABEL, type Options } from "./_form";
 import { ContractImport } from "./_import";
+import { ContractHours, PERIOD_LABEL } from "./_hours";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
@@ -42,6 +43,7 @@ export default function ContractsPage() {
   const [status, setStatus] = useState("");
   const [editing, setEditing] = useState<{ key: number; row?: any } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [hoursFor, setHoursFor] = useState<any>(null);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
 
   const reload = () => { list.reload(); sum.reload(); };
@@ -105,6 +107,7 @@ export default function ContractsPage() {
         <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${KIND_CHIP[c.kind] || ""}`}>{KIND_LABEL[c.kind] || c.kind}</span></td>
         <td className="px-4 py-2.5 text-slate-600" title={(c.assets || []).map((a: any) => a.name).join(", ")}>
           {(c.assets || []).length ? `${c.assets.length} asset${c.assets.length === 1 ? "" : "s"}` : "—"}
+          {c.hours_total && <div className="text-[12px] text-slate-500">{c.hours_total} h {(PERIOD_LABEL[c.hours_period] || "").toLowerCase()}</div>}
         </td>
         <td className="px-4 py-2.5 text-slate-600">
           {fmtDay(c.next_end_date)}
@@ -112,11 +115,14 @@ export default function ContractsPage() {
         </td>
         <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span></td>
         <td className="px-4 py-2.5 text-right">
-          {canManage && <div className="flex justify-end gap-1">
+          <div className="flex justify-end gap-1">
+            {c.kind !== "supplier" && <Btn variant="subtle" icon={<Clock size={14} />} aria-label={`Hours bank of ${c.reference}`} onClick={() => setHoursFor(c)}>Hours</Btn>}
+          {canManage && <>
             <Btn variant="subtle" icon={<Pencil size={14} />} aria-label={`Edit ${c.reference}`} onClick={() => setEditing({ key: Date.now(), row: c })}>Edit</Btn>
             <Btn variant="danger" icon={<Trash2 size={14} />} aria-label={`Delete ${c.reference}`} busy={del.pending === String(c.id)}
               onClick={() => del.run(String(c.id), c.reference, () => hdCall("delete", `/contracts/${c.id}`), reload)}>Delete</Btn>
-          </div>}
+          </>}
+          </div>
         </td>
       </tr>
     );
@@ -126,7 +132,7 @@ export default function ContractsPage() {
   return (
     <div className="space-y-5 p-6">
       <PageHeader icon={FileSignature} title="Contracts"
-        subtitle="Supplier contracts, customer SLAs and internal OLAs, with the assets they cover"
+        subtitle="Supplier contracts, customer SLAs and internal OLAs, with the assets they cover and any pre-paid hours bank"
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -172,6 +178,7 @@ export default function ContractsPage() {
           onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
       )}
       {importing && <ContractImport onClose={() => setImporting(false)} onDone={reload} />}
+      {hoursFor && <ContractHours contract={hoursFor} onClose={() => setHoursFor(null)} />}
     </div>
   );
 }
