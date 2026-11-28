@@ -21,6 +21,7 @@ import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFi
 import { MoveArticlesModal } from "./_move";
 import { ManageCategoriesModal } from "./_categories";
 import { HowThisWorks } from "../_how";
+import { AiSuggest } from "../_ai_assist";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -166,6 +167,7 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
             </div>
             <Btn variant="ghost" onClick={addCategory} disabled={busy || !newCat.trim()}>Add</Btn>
           </div>
+          <AiSuggest form="kb_article" text={{ title, content }} fields={{ title: [title, setTitle], category: [categoryId, setCategoryId] }} />
           <Field label="Content" hint="Markdown supported — headings (##), **bold**, lists, links.">
             <div className="mb-1 flex justify-end">
               <button type="button" onClick={() => setPreview((p) => !p)} className="text-xs font-medium text-[var(--color-base)] hover:underline">

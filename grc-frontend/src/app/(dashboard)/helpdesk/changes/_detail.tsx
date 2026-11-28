@@ -10,6 +10,7 @@ import { useState } from "react";
 import { Pencil, ShieldCheck } from "lucide-react";
 import { PropRow, utcDate } from "../_ui";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
@@ -97,6 +98,7 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
       <div className="mt-3.5 space-y-3.5">
         <Field label="Implementation plan"><Textarea value={impl} onChange={(e) => setImpl(e.target.value)} /></Field>
         <Field label="Backout plan"><Textarea value={backout} onChange={(e) => setBackout(e.target.value)} /></Field>
+        <AiSuggest form="change_plan" text={{ subject: t.subject, description: t.description, implementation_plan: impl, backout_plan: backout }} fields={{ implementation_plan: [impl, setImpl], backout_plan: [backout, setBackout] }} />
       </div>
     </Modal>
   );

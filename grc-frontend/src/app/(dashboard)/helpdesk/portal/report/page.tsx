@@ -18,6 +18,7 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
+import { AiSuggest } from "../../_ai_assist";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -159,6 +160,7 @@ export default function ReportIssue() {
           <Field label="Tell us more" hint="What happened, when it started, anything you've already tried.">
             <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the issue…" />
           </Field>
+          <AiSuggest form="portal_report" plain text={{ subject, description }} fields={{ subject: [subject, setSubject], category: [categoryId, setCategoryId], urgency: [urgency, setUrgency] }} />
           <Field label="Screenshots" hint="Optional — a screenshot of the error helps us fix it faster.">
             <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
           </Field>

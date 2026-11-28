@@ -76,7 +76,7 @@ export default function CustomersPage() {
           ))}
         </Table>
       )}
-      <EditModal open={editing !== undefined} title={editing ? "Edit customer" : "New customer"}
+      <EditModal ai="customer" open={editing !== undefined} title={editing ? "Edit customer" : "New customer"}
         fields={FIELDS} row={editing ?? null} onClose={() => setEditing(undefined)}
         save={(v) => (editing
           ? hdCall("post", `/helpdesk/customers/${encodeURIComponent(editing.name)}/update`, v)

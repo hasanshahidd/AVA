@@ -67,7 +67,7 @@ export default function ContactsPage() {
           ))}
         </Table>
       )}
-      <EditModal open={editing !== undefined} title={editing ? "Edit contact" : "New contact"}
+      <EditModal ai="contact" open={editing !== undefined} title={editing ? "Edit contact" : "New contact"}
         fields={FIELDS} row={editing ?? null} onClose={() => setEditing(undefined)}
         save={(v) => (editing
           ? hdCall("post", `/helpdesk/contacts/${encodeURIComponent(editing.name)}`, v)

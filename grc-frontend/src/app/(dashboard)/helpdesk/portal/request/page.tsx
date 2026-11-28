@@ -29,6 +29,7 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
+import { AiRequestFinder, AiSuggest } from "../../_ai_assist";
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -455,6 +456,7 @@ export default function RequestSomething() {
             {step === 0 && (
               <div className="flex flex-col gap-4">
                 <StepHead title="What kind of request is it?" hint="Choose a category and we'll show you the services in it." />
+                <AiRequestFinder onPick={(k) => { const i = items.find((x) => x.key === k); if (i) { setCategoryKey(i.categoryKey); setCategoryName(i.category); setServiceKey(i.serviceKey); setServiceName(i.service); pickItem(i); setStep(3); } }} />
                 <div className="grid gap-3 sm:grid-cols-2">
                   {categories.map((c) => {
                     const sel = categoryKey === c.key;
@@ -673,6 +675,7 @@ export default function RequestSomething() {
                       placeholder={item.defaultDescription || "Add any details…"}
                     />
                   </Field>
+                  <AiSuggest form="portal_request_details" plain text={{ notes, request: notes ? item.name : "" }} fields={{ urgency: [urgency, setUrgency] }} />
 
                   <Field label="Attachments" hint="Optional — screenshots or documents that support the request.">
                     <EvidencePicker files={files} onChange={setFiles} disabled={busy} />

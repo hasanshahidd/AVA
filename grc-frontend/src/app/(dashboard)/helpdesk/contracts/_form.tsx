@@ -6,6 +6,7 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, Note, Select, Textarea, Toggle, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 import { ContractDocuments } from "./_docs";
 
 export type Opt = { id: number; name: string };
@@ -113,6 +114,7 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Contract number" required><Input value={f.reference} onChange={(e) => set("reference", e.target.value)} placeholder="e.g. CISCO-SNT-2026-014" /></Field>
         <Field label="Title" required><Input value={f.title} onChange={(e) => set("title", e.target.value)} placeholder="e.g. Core network SmartNet 24x7" /></Field>
+        <div className="sm:col-span-2"><AiSuggest form="contract" text={{ title: f.title, reference: f.reference, notes: f.notes }} obj={f} keys={["kind", "contract_type", "supplier_name", "supplier_terms"]} patch={(p) => setF((x) => ({ ...x, ...p }))} /></div>
         <Field label="Kind" required hint="Supplier = vendor contract. Customer / internal = your service commitment.">
           <Select value={f.kind} onChange={(e) => set("kind", e.target.value)}>
             {(options?.kinds || ["supplier", "customer", "internal"]).map((k) => <option key={k} value={k}>{KIND_LABEL[k] || k}</option>)}

@@ -9,6 +9,7 @@ import { Gauge, Pencil, Plus, Trash2 } from "lucide-react";
 import { ErrorBanner, Loading, RefreshBtn, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { AiSuggest } from "../../_ai_assist";
 
 const G = "/helpdesk/admin/governance/kpis";
 const PROCESSES: [string, string][] = [
@@ -60,6 +61,7 @@ function KpiModal({ row, onClose, onSaved }: { row: Kpi | null; onClose: () => v
         <Field label="Definition" hint="How it is measured, so everyone reads the number the same way.">
           <Textarea value={definition} maxLength={4000} onChange={(e) => setDefinition(e.target.value)} />
         </Field>
+        <AiSuggest form="kpi" text={{ kpi }} context={{ process }} fields={{ definition: [definition, setDefinition], target: [target, setTarget], frequency: [frequency, setFrequency] }} />
       </div>
     </Modal>
   );
