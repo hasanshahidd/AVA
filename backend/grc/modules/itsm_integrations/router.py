@@ -12,6 +12,8 @@ Machine callers (header X-API-Key, plus X-Tenant-Slug unless the tenant host is 
   POST /itsm-integrations/intake/tickets        scope tickets:create
   POST /itsm-integrations/intake/alerts         scope alerts:ingest (generic, Wazuh, Splunk, NMS: SolarWinds,
                                                 PRTG, Zabbix, Nagios/Icinga, OpManager); + alerts:auto_resolve
+  GET  /itsm-integrations/odata/{tenant}/...    scope reporting:read: read-only OData feed (odata.py)
+  GET  /itsm-integrations/reporting-feed        (admin) the tenant + entity sets for the Power BI card
 """
 from __future__ import annotations
 
@@ -26,7 +28,9 @@ from sqlalchemy.orm import Session
 from grc.models import GRCUser, get_db
 from grc.routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
 
-from . import directory_sync, dispatch, service
+from grc.modules.helpdesk_native.audit import hd_audit
+
+from . import directory_sync, dispatch, odata, service
 
 router = APIRouter(prefix="/itsm-integrations", tags=["Help Desk Integrations"])
 _can_manage = require_tenant_permission("helpdesk:settings:manage")
@@ -104,6 +108,9 @@ def list_keys(db: Session = Depends(get_db), current_user: GRCUser = Depends(req
 def create_key(body: KeyBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user)))
+    hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_create",
+             entity="itsm_api_key", entity_id=row.id, after={"scopes": row.scopes})
+    db.commit()
     return {"id": row.id, "key": raw, "note": "Copy this key now. It is not shown again."}
 
 
@@ -111,7 +118,17 @@ def create_key(body: KeyBody, db: Session = Depends(get_db), current_user: GRCUs
 def revoke_key(key_id: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     _call(lambda: service.revoke_key(db, tid, key_id))
+    hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_revoke",
+             entity="itsm_api_key", entity_id=key_id)
+    db.commit()
     return {"ok": True}
+
+
+@router.get("/reporting-feed", dependencies=[Depends(_can_manage)])
+def reporting_feed(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    _tenant(current_user, db)
+    return {"tenant": db.info.get("tenant_slug"), "entity_sets": list(odata.SETS), "page_max": odata.PAGE_MAX,
+            "fields": {n: [p.name for p in es.props] for n, es in odata.SETS.items()}}
 
 
 @router.get("/webhooks", dependencies=[Depends(_can_manage)])
@@ -193,3 +210,6 @@ def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db)
 def run_directory_sync(body: DirRunBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     return _call(lambda: directory_sync.run(db, tid, body.password or "", body.dry_run, _actor(current_user), force=body.force))
+
+
+router.include_router(odata.router)
