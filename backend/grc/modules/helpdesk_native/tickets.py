@@ -1268,32 +1268,17 @@ def _has_agent_replied(db: Session, tid: int, ticket: HDTicket) -> bool:
     )
 
 
-# ─── attachments (api/ticket.py:39 link_attachments_to_tickets) ──────────────
-def link_attachments_to_tickets(db: Session, tid: int,
-                                attachments: Optional[list], ticket_ids: list) -> None:
-    """api/ticket.py:39. Frappe attaches the uploaded File rows to ticket_ids[0]
-    then copies them to the remaining tickets (one upload, many tickets).
-
-    AVA has NO native attachment/File store (no File model in the helpdesk-native
-    models, nor a generic one in the repo — see REPORT). Until one exists this is a
-    marked no-op so the reply flow is faithful end-to-end without inventing a store.
-    """
-    if not attachments or not ticket_ids:
-        return
-    # TODO(attachments): wire to AVA's attachment store once one exists. Frappe's
-    # fan-out: attach each File to ticket_ids[0], then frappe.copy_doc() per file
-    # onto ticket_ids[1:]. No store to target yet, so nothing is persisted.
-    return
-
-
 # ─── bulk reply (api/ticket.py:7 bulk_reply) ─────────────────────────────────
 def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
                attachments: Optional[list] = None, sender: Optional[str] = None) -> dict:
     """api/ticket.py:7. Dedupe preserving the agent's order; resolve EVERY ticket
     first (tenant-scoped — the native equivalent of Frappe's per-doc write
-    permission check) so one bad ticket doesn't leave the batch half done; fan out
-    attachments once; then reply to each as a public agent reply, logging and
+    permission check) so one bad ticket doesn't leave the batch half done; then reply to each as a public agent reply, logging and
     continuing past a per-ticket failure (Frappe's try/except + frappe.log_error)."""
+    # Files are uploaded per ticket (POST /tickets/{name}/attachments); bulk reply
+    # never stored them, so refuse rather than drop them silently.
+    if attachments:
+        raise HTTPException(status_code=400, detail="Bulk reply does not take attachments. Upload files on each ticket instead.")
     if not ticket_ids:
         return {"ok": True, "replied": 0, "failed": []}
 
@@ -1309,7 +1294,6 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
             return {"ok": False, "error": f"not found: {tkid}"}
         tickets.append(t)
 
-    link_attachments_to_tickets(db, tid, attachments, ticket_ids)
 
     failed: list = []
     for t in tickets:

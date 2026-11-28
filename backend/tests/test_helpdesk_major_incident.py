@@ -141,3 +141,10 @@ def test_bridge_url_must_be_http():
     with pytest.raises(ValueError):
         mi.DeclareBody(bridge_url="javascript:alert(1)")
     assert mi.DeclareBody(bridge_url="https://teams.example/x").bridge_url
+
+
+def test_bulk_reply_refuses_attachments_instead_of_dropping_them(db):
+    with pytest.raises(HTTPException) as e:
+        tickets.bulk_reply(db, 1, ["2", "3"], "hello", attachments=["file-1"])
+    assert e.value.status_code == 400
+    assert db.query(HDCommunication).count() == 0  # nothing half-sent
