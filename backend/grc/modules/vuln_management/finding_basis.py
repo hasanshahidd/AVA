@@ -94,11 +94,14 @@ def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
 
     if not tenant_ids:
         return Basis([], [], {})
+    # Findings only: template_type IS NULL, the rows the Standard register lists. A bridged advisory CVE
+    # (template_type "Advisory") or an NCA-template row is an ADVISORY with no asset behind it - it belongs to
+    # the Advisories module / NCA register, and counting it here made a click on "Critical findings" open advisories.
     vulns = [dict(zip(_V_KEYS, r)) for r in db.query(*(getattr(V, k) for k in _V_KEYS))
-             .filter(V.tenant_id.in_(tenant_ids), exclude_adhoc(db)).all()]
+             .filter(V.tenant_id.in_(tenant_ids), V.template_type.is_(None), exclude_adhoc(db)).all()]
     links = [tuple(r) for r in db.query(L.vulnerability_id, L.asset_id).join(V, V.id == L.vulnerability_id)
              .join(A, A.id == L.asset_id)
-             .filter(V.tenant_id.in_(tenant_ids), *inventory_assets_only(A), *not_uncredentialed(A)).all()]
+             .filter(V.tenant_id.in_(tenant_ids), V.template_type.is_(None), *inventory_assets_only(A), *not_uncredentialed(A)).all()]
     ids = {a for _, a in links}
     assets = {i: (n, bool(f1) or bool(f2)) for i, n, f1, f2 in
               db.query(A.id, A.name, A.internet_facing, A.is_internet_facing)

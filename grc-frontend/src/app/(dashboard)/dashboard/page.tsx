@@ -418,9 +418,10 @@ function PostureHero({ risk, assetsN, units }: { risk: Qs<RiskDash>; assetsN: nu
               {x.top.map((a) => {
                 const b = BAND[toBand(a.band?.label, a.score)];
                 return (
-                  /* click = this asset's open findings · Ctrl+click = filter the page by the asset · menu = risk breakdown */
-                  <Drill key={a.id} as="li" variant="row" more entity="findings" filters={{ asset: String(a.id) }} label={a.name} title={`Open findings on ${a.name}`}
-                    actions={[{ label: 'Open risk breakdown', onSelect: () => router.push(`/risk-posture/asset/${a.id}`) }, { label: 'Open asset page', onSelect: () => router.push(`/assets/${a.id}`) }]}
+                  /* The row is an ASSET (card: risk posture, list: highest risk), so the click opens that asset;
+                     its findings and its risk breakdown are one step away in the menu. */
+                  <Drill key={a.id} as="li" variant="row" more entity="assets" scope="none" filters={idFilter([a.id])} count={1} label={a.name} title={`${a.name} · risk ${(a.score as number).toFixed(1)}`}
+                    actions={[{ label: 'Open risk breakdown', onSelect: () => router.push(`/risk-posture/asset/${a.id}`) }, { label: 'Open asset page', onSelect: () => router.push(`/assets/${a.id}`) }, { label: 'Open its findings in the register', onSelect: () => router.push(`/vulnerabilities?pane=reg&f.asset=${a.id}`) }]}
                     className="flex items-center gap-2.5 py-[5px] text-[12px]">
                     <span className="min-w-0 flex-1 truncate font-medium text-[#0F172A]" title={a.name}>{a.name}</span>
                     <span className="shrink-0 text-[10.5px] font-medium uppercase tracking-[.04em] text-[#94A3B8]">{isExternalAsset(a) ? 'External' : 'Internal'}</span>
