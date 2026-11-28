@@ -183,6 +183,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.revai",
         "grc.modules.connectors.providers.assemblyai",
         "grc.modules.connectors.providers.speechmatics",
+        "grc.modules.connectors.providers.gladia",
         # EASM passive sources — pull-only; read by the asset_discovery collector.
         "grc.modules.connectors.providers.shodan",
         "grc.modules.connectors.providers.censys",
