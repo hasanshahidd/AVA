@@ -122,6 +122,18 @@ Bases: assets = `GET /assets` (inventory, no ad-hoc pentest targets) · findings
 (distinct by `dedup_key`, real findings only) · hosts = one row per discovered machine.
 Check: `node C:/Users/HP/idash-tools/flows/d-counts.mjs`.
 
+### A click opens what the heading says (owner rule, 00-COMMON §9 / §9a)
+
+| Where | Element | Opens |
+|---|---|---|
+| palette group heading + count | "See all N" | Explore on the same entity with the same query: N records |
+| palette hit | the row | the record it names: asset / finding / advisory / CIS rule / ticket / pentest run pages; a CVE, discovered host, package, service or agent opens Explore on exactly that one record (`type:package id="git@2.52.0"`) |
+| any result | a relation chip "N open findings" | those N records of the entity the chip names (drawer when the bases agree, Explore otherwise); the drawer title names entity and record ("Open findings · web-01") |
+| Explore | "Open in register" | the module register with the query's filters as `?f.*` (chips there). Conditions the register cannot apply are counted and named on the button ("2 not applied there"), never dropped silently. Mapping: `components/search/registerLink.ts` |
+
+Findings are counted **open** by default, so headings, chips, hops and drawer titles say "open findings"; with an
+explicit `is:` the wording is plain "findings". Check: `node C:/Users/HP/idash-tools/flows/d-open.mjs`.
+
 ## 4. API
 
 | Endpoint | Purpose |

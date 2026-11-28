@@ -18,6 +18,7 @@ import { ArrowLeftRight, Download, ExternalLink, Loader2, Play, X } from 'lucide
 import { SavedViews, downloadText, toCsv, updateUrl } from '@/components/interactive';
 import { QueryBuilder } from '@/components/search/QueryBuilder';
 import { RelationChips, relationOpensDrawer, useOpenRelation } from '@/components/search/RelationChips';
+import { registerLink } from '@/components/search/registerLink';
 import { explore, searchError, searchSchema, type Cond, type ExploreResult, type FacetValue, type Hit, type QTree } from '@/lib/interactive/search-api';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
 
@@ -76,6 +77,7 @@ function Explore() {
       ));
     } finally { setExporting(false); }
   };
+  const reg = data && ent ? registerLink(data.query, ent) : null;
   const lensRow = data?.rows.find((r) => String(r.id) === lens);
   const stale = res.isFetching && !!data;
   const error = buildError || (res.isError ? searchError(res.error) : '');
@@ -98,7 +100,7 @@ function Explore() {
         <section className={`${card} flex min-w-0 flex-1 flex-col overflow-hidden`} aria-busy={stale}>
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#F1F3F7] px-3 py-2">
             {data ? (
-              <span className={stale ? 'opacity-60' : ''}><b className="text-[15px] font-bold tabular-nums" data-explore-total={data.total} data-loading={stale ? '' : undefined}>{data.total.toLocaleString()}</b> {data.total === 1 ? ent?.label : ent?.plural} <span className="text-[#94A3B8]">· {data.took_ms} ms</span></span>
+              <span className={stale ? 'opacity-60' : ''}><b className="text-[15px] font-bold tabular-nums" data-explore-total={data.total} data-explore-entity={data.entity} data-loading={stale ? '' : undefined}>{data.total.toLocaleString()}</b> {data.counting} <span className="text-[#94A3B8]">· {data.took_ms} ms</span></span>
             ) : <span className="text-[#64748B]">{res.isError ? 'No result' : 'Searching…'}</span>}
             {stale && <Loader2 size={13} className="animate-spin text-[#005B96]" aria-hidden />}
             <span className="ml-auto" />
@@ -115,6 +117,12 @@ function Explore() {
                     {ent.fields.filter((f) => f.facet).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
                   </select>
                 </label>
+                {reg && (
+                  <Link href={reg.href} className={btn} data-open-register data-dropped={reg.dropped.length}
+                    title={reg.dropped.length ? `Opens the ${ent.plural} register with the filters it can apply. Not applied there: ${reg.dropped.join(', ')}.` : `Open these ${ent.plural} in the register with the same filters`}>
+                    <ExternalLink size={13} />Open in register{reg.dropped.length > 0 && <span className="text-[#B45309]"> · {reg.dropped.length} not applied there</span>}
+                  </Link>
+                )}
                 <button type="button" className={btn} onClick={exportCsv} disabled={exporting || !data?.total} title={`Export every matching row (up to ${EXPORT_LIMIT.toLocaleString()}) as CSV`}><Download size={13} />{exporting ? 'Exporting…' : 'Export CSV'}</button>
               </>
             )}
@@ -162,7 +170,7 @@ function Explore() {
           )}
           {data?.pivots && (
             <div data-pivots>
-              <p className={head}>These {data.total.toLocaleString()} {ent?.plural} relate to</p>
+              <p className={head}>These {data.total.toLocaleString()} {data.counting} relate to</p>
               <ul className="m-0 mt-1 list-none p-0">
                 {data.pivots.map((p) => (
                   <li key={p.rel}>

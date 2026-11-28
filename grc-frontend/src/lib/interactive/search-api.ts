@@ -26,6 +26,7 @@ export type GlobalResult = { q: string; type: string | null; groups: HitGroup[];
 export type FacetValue = { value: string; count: number; cond: Cond };
 export type ExploreResult = {
   query: QTree; text: string; entity: string; total: number; sort: string; rows: Hit[];
+  counting: string;              // what `total` counts, in words: "open findings", "assets"
   facets?: { key: string; label: string; group: string; values: FacetValue[] }[];
   pivots?: { rel: string; label: string; count: number; q: string | null }[];
   group_by?: string; groups?: FacetValue[]; took_ms: number;

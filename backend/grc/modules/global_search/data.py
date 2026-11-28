@@ -146,6 +146,13 @@ def explore_href(text: str) -> str:
     return "/search?q=" + quote(text, safe=":,")
 
 
+def record_href(type_alias: str, row_id: Any) -> str:
+    """Explore on exactly one record. A result opens the record it names (a package opens that package,
+    with its assets one click away), never a different entity."""
+    quoted = str(row_id).replace("\\", "\\\\").replace('"', '\\"')
+    return explore_href(f'type:{type_alias} id="{quoted}"')
+
+
 # ------------------------------------------------------------------ loaders
 
 def _assets(ctx: Ctx) -> List[Row]:
@@ -312,7 +319,7 @@ def _hosts(ctx: Ctx) -> List[Row]:
         asset_ids = {o.resolved_asset_id for o in grp if o.resolved_asset_id}
         title = _s(rep.host_name) or _s(rep.fqdn) or (ips[0] if ips else f"Device #{rep.id}")
         out.append({
-            "id": rep.id, "title": title, "subtitle": " · ".join(_vals(ips[:1], macs[:1], raw.get("vendor"))), "href": "/asset-discovery",
+            "id": rep.id, "title": title, "subtitle": " · ".join(_vals(ips[:1], macs[:1], raw.get("vendor"))), "href": record_href("host", rep.id),
             "name": _vals(rep.host_name, rep.fqdn), "ip": ips, "mac": macs, "vendor": _s(raw.get("vendor")), "os": _s(raw.get("os_guess")),
             "port": [float(p) for p in ports], "kind": _s(raw.get("device_type")), "inventory": bool(asset_ids),
             "source": _s(rep.source), "asset_ids": asset_ids,
@@ -331,9 +338,8 @@ def _packages(ctx: Ctx) -> List[Row]:
             p["asset_ids"].add(a["id"])
     out = []
     for (lname, version), p in agg.items():
-        exact = f'type:asset pkg="{p["name"]}"' + (f'="{version}"' if version else "")
         out.append({
-            "id": f"{lname}@{version}", "title": p["name"], "subtitle": " · ".join(_vals(version, p["publisher"])), "href": explore_href(exact),
+            "id": f"{lname}@{version}", "title": p["name"], "subtitle": " · ".join(_vals(version, p["publisher"])), "href": record_href("package", f"{lname}@{version}"),
             "pkg": [(p["name"], version, p["publisher"])], "version": _vals(version), "publisher": p["publisher"], "asset_ids": p["asset_ids"],
             "cells": {"version": version, "publisher": p["publisher"]},
         })
@@ -352,7 +358,7 @@ def _services(ctx: Ctx) -> List[Row]:
                 if x and x not in v[k]:
                     v[k].append(x)
     return [{
-        "id": key, "title": v["display"] or v["name"], "subtitle": v["name"], "href": explore_href(f'type:asset service="{v["name"]}"'),
+        "id": key, "title": v["display"] or v["name"], "subtitle": v["name"], "href": record_href("service", key),
         "service": _vals(v["name"], v["display"]), "state": v["state"], "start": v["start"], "account": v["account"], "asset_ids": v["asset_ids"],
         "cells": {"state": ", ".join(v["state"]), "start": ", ".join(v["start"]), "account": ", ".join(v["account"])},
     } for key, v in agg.items()]
@@ -365,7 +371,7 @@ def _agents(ctx: Ctx) -> List[Row]:
         G.tenant_id.in_(ctx.tids), G.revoked_at.is_(None))
     return [{
         "id": g.id, "title": _s(g.agent_name) or _s(g.hostname) or f"Agent #{g.id}", "subtitle": " · ".join(_vals(g.hostname, g.ip_address)),
-        "href": "/assets?tab=agents", "name": _vals(g.agent_name, g.hostname), "ip": _vals(g.ip_address), "status": _s(g.status),
+        "href": record_href("agent", g.id), "name": _vals(g.agent_name, g.hostname), "ip": _vals(g.ip_address), "status": _s(g.status),
         "os": _s(g.os_family), "version": _vals(g.agent_version), "asset_ids": {g.asset_id} if g.asset_id else set(),
         "cells": {"status": _s(g.status), "os": _s(g.os_family), "version": _s(g.agent_version), "ip": _s(g.ip_address)},
     } for g in q.all()]

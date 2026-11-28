@@ -118,6 +118,15 @@ def related(ctx: Ctx, key: str, rel: str, row_id: Any) -> Set[Any]:
     return ctx.edge(key, rel).get(row_id, _NONE) & default_ids(ctx, rel)
 
 
+def _words(key: str, n: int = 2, node: Optional[Dict[str, Any]] = None) -> str:
+    """The entity in words, saying what is counted: findings are OPEN findings unless the query says `is:`
+    (a heading and its number must describe the same records)."""
+    ent = ENTITIES[key]
+    name = ent.label if n == 1 else ent.plural
+    explicit = node is not None and any(c["field"] == "is" for c in node.get("where") or [])
+    return f"open {name}" if key == "findings" and not explicit else name
+
+
 def _id_cond(row_id: Any) -> Dict[str, Any]:
     return {"field": "id", "op": "eq", "value": str(row_id), "not": False}
 
@@ -129,7 +138,7 @@ def kit_target(ctx: Ctx, key: str, row: Row, rel: str, ids: Set[Any]) -> Optiona
     kit = ENTITIES[rel].kit
     if not kit or not ids:
         return None
-    title = f"{ENTITIES[rel].plural.capitalize()} · {row['title']}"[:120]
+    title = f"{_words(rel).capitalize()} · {row['title']}"[:120]
     if rel == "findings":
         from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
         from grc.modules.vuln_management.finding_basis import match_findings
@@ -158,7 +167,7 @@ def present(ctx: Ctx, key: str, row: Row, only: Optional[Iterable[str]] = None) 
             continue
         ids = related(ctx, key, rel, row["id"])
         item: Dict[str, Any] = {
-            "rel": rel, "count": len(ids), "label": target.label if len(ids) == 1 else target.plural,
+            "rel": rel, "count": len(ids), "label": _words(rel, len(ids)),
             "q": to_text({"entity": rel, **EMPTY_NODE, "relations": [{"rel": key, "mode": "have", "where": [_id_cond(row["id"])], "q": "", "relations": []}]}),
         }
         drill = kit_target(ctx, key, row, rel, ids)
@@ -270,7 +279,7 @@ def pivots(ctx: Ctx, tree: Dict[str, Any], rows: List[Row]) -> List[Dict[str, An
         edge, keep = ctx.edge(key, rel), default_ids(ctx, rel)
         ids = set().union(*(edge.get(r["id"], _NONE) for r in rows)) & keep if rows else set()
         q = to_text({"entity": rel, **EMPTY_NODE, "relations": [{**inner, "rel": key, "mode": "have"}]}) if _depth(tree) < MAX_DEPTH else None
-        out.append({"rel": rel, "label": target.plural, "count": len(ids), "q": q})
+        out.append({"rel": rel, "label": _words(rel), "count": len(ids), "q": q})
     return out
 
 
@@ -281,6 +290,7 @@ def explore(ctx: Ctx, tree: Dict[str, Any], *, skip: int = 0, limit: int = 50, s
     ordered = sort_rows(ctx, key, rows, sort)
     out: Dict[str, Any] = {
         "query": tree, "text": to_text(tree), "entity": key, "total": len(rows),
+        "counting": _words(key, len(rows), tree),
         "sort": sort or ENTITIES[key].default_sort,
         "rows": [present(ctx, key, r) for r in ordered[skip:skip + limit]],
     }
@@ -326,7 +336,7 @@ def global_search(ctx: Ctx, text: str, scope: Optional[str] = None, limit: int =
             continue
         ranked = sorted(sort_rows(ctx, key, rows, None), key=lambda r: _relevance(r, needle))
         out["groups"].append({
-            "key": key, "label": ent.plural.capitalize() if ent.plural[0].islower() else ent.plural, "total": len(rows),
+            "key": key, "label": (lambda w: w[0].upper() + w[1:])(_words(key, 2, tree)), "total": len(rows),
             "q": to_text(tree), "page": ent.page,
             "hits": [present(ctx, key, r, PALETTE_RELATIONS.get(key, ())) for r in ranked[:limit]],
         })
