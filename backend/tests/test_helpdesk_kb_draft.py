@@ -57,3 +57,13 @@ def test_empty_ticket_still_gives_an_editable_outline():
     t = HDTicket(id=9, subject="x")
     body = kb_draft.draft_content(t)
     assert "_Describe what the user sees._" in body and "_Describe the fix step by step._" in body
+
+
+def test_second_call_returns_the_existing_draft(db):
+    first = kb_draft.create_draft(db, 1, "1", "agent@x")
+    again = kb_draft.create_draft(db, 1, "1", "other@x")
+    assert again == {"ok": True, "article": first["article"], "existing": True}
+    assert db.query(HDArticle).count() == 1 and db.query(HDTicketKBLink).count() == 1
+    db.get(HDArticle, int(first["article"])).status = "Published"  # once published, a fresh draft may be made
+    db.commit()
+    assert kb_draft.create_draft(db, 1, "1", "agent@x")["article"] != first["article"]
