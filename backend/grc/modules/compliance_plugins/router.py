@@ -3460,6 +3460,28 @@ def _scan_lock_release(tenant_id: int, asset_id: Optional[int]) -> None:
         _ACTIVE_SCANS.pop(key, None)
 
 
+def _emit_cis_scan_completed(db, tenant_id, asset_id, started_at) -> None:
+    """Workflows trigger `cis.scan_completed` with pass/fail counts. Never raises."""
+    try:
+        from ..workflows import emit
+        q = db.query(CompliancePluginRun.status, func.count(CompliancePluginRun.id)).filter(
+            CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.started_at >= started_at)
+        if asset_id is not None:
+            q = q.filter(CompliancePluginRun.asset_id == asset_id)
+        counts = dict(q.group_by(CompliancePluginRun.status).all())
+        done = counts.get("passed", 0) + counts.get("failed", 0)
+        emit(db, tenant_id, "cis.scan_completed", {
+            "asset_id": asset_id, "scope": "asset" if asset_id else "tenant",
+            "passed": counts.get("passed", 0), "failed": counts.get("failed", 0), "errors": counts.get("error", 0),
+            "skipped": counts.get("skipped", 0),
+            "pass_rate": round(100.0 * counts.get("passed", 0) / done, 1) if done else None,
+            "started_at": started_at.isoformat()})
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("cis.scan_completed event not recorded", exc_info=True)
+
+
 @router.post("/scan-all", status_code=202)
 def scan_all(
     benchmark: Optional[str] = Query(None),
@@ -3624,6 +3646,9 @@ def scan_all(
     tenant_engine = db.get_bind()
     actor_user_id = current_user.id  # capture before request session closes
 
+    from datetime import datetime as _dt
+    scan_started_at = _dt.utcnow()
+
     def _scan_in_background():
         from sqlalchemy.orm import sessionmaker
         from ...models import GRCUser as _GRCUser
@@ -3676,6 +3701,7 @@ def scan_all(
         except Exception:
             logger.exception("scan-all background worker failed")
         finally:
+            _emit_cis_scan_completed(worker_db, tenant_id, asset_id, scan_started_at)
             worker_db.close()
             _scan_lock_release(tenant_id, asset_id)
 

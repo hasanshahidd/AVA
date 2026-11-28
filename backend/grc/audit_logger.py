@@ -24,9 +24,7 @@ AUDIT_EXCLUDED_PATH_PREFIXES = (
 # (method, path-substring) pairs — match if the request method equals the
 # entry's method and the path contains the substring.
 _AUDIT_DROPPED_POLLING = (
-    ("GET", "/workflow-engine/notifications/in-app"),
-    ("GET", "/workflow-engine/notifications/unread-count"),
-    ("GET", "/workflow-engine/executions/instances/active"),
+    ("GET", "/workflows/notifications"),
     ("GET", "/auth/me"),
     ("GET", "/admin/audit-logs"),  # don't log views of the audit log itself
     # Don't log writes to internal audit-log admin endpoints (e.g. AI summary
@@ -128,7 +126,7 @@ _MODULE_RESOURCE_ALIASES: dict[str, str] = {
     "vendor-risk": "vendor_risk",
     "chatbot": "chatbot",
     "integrations": "integrations",
-    "workflow-engine": "workflow",
+    "workflows": "workflow",
 }
 
 
@@ -278,7 +276,7 @@ def should_audit_request(request: Request) -> bool:
 
 # Resource type → tuple of payload keys that, when present in the request body,
 # should be promoted to the audit log's resource_id column. Lets us tag rows
-# like POST /workflow-engine/executions/trigger with the workflow_definition_id
+# like POST /workflows/{id}/run with the workflow id
 # the user actually triggered, so the audit log says "Workflow #1644" instead
 # of just "Workflow Action".
 _PAYLOAD_RESOURCE_ID_KEYS: dict[str, tuple[str, ...]] = {
@@ -354,7 +352,7 @@ _HUMAN_VERBS = {
 
 _HUMAN_RESOURCE = {
     "workflow": "workflow",
-    "workflow_engine": "workflow",
+    "workflows": "workflow",
     "risks": "risk",
     "evidence": "evidence item",
     "vulnerabilities": "vulnerability",

@@ -8,7 +8,7 @@ The fix in router.py:3218 now skips these scans entirely, but the
 historical runs are still in the table. This script purges them so:
   - per-asset pass rate stops showing 14% on a never-validly-scanned asset
   - the Compliance tab's "Scan sessions" history stops listing them
-  - the workflow_engine pass-rate-dropped trigger stops firing on noise
+  - CIS pass-rate dashboards stop counting noise runs
 
 Targets:
   - runs whose asset has os_normalized IS NULL

@@ -696,7 +696,7 @@ def get_me(
         allowed_modules = [
             "dashboard", "risks", "erm", "controls", "compliance",
             "vulnerabilities", "assets", "reports",
-            "admin", "integrations", "workflow_engine",
+            "admin", "integrations", "workflows",
             "pentest", "helpdesk",
         ]
     else:

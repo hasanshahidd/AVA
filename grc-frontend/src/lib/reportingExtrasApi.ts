@@ -8,7 +8,7 @@
  *                                                     grc/modules/report_scheduler)
  *
  * Lives in its own file so the shared api.ts stays untouched. It reuses the shared axios
- * instance (bearer token, X-Tenant-Slug, 401 handling) exactly like workflowEngineApi.ts does.
+ * instance (bearer token, X-Tenant-Slug, 401 handling) exactly like the other API modules do.
  * The Report Builder's own dataset catalog / export (`reportingApi`) and the canned
  * `/reports/*` downloads (`reportsApi`) already exist in api.ts and are not repeated here.
  */

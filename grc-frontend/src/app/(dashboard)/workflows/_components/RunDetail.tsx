@@ -1,0 +1,101 @@
+'use client';
+
+// One run: status, trigger data and the step-by-step trace (each node, the edge it took, its output or error).
+import React from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, Clock, Loader2, Square, X, XCircle } from 'lucide-react';
+import { useToast } from '@/components/ui';
+import { STATUS_TONE, workflowsApi, wfError } from '@/lib/workflowsApi';
+import { btnRow, fmtWhen } from '../../reports/shared';
+
+export function StatusChip({ status }: { status: string }) {
+  return (
+    <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize"
+      style={{ color: STATUS_TONE[status] ?? 'var(--color-muted)', background: 'var(--color-subtle)' }}>
+      {status}
+    </span>
+  );
+}
+
+const STEP_ICON: Record<string, React.ReactNode> = {
+  completed: <CheckCircle2 size={15} style={{ color: 'var(--color-success)' }} />,
+  failed: <XCircle size={15} style={{ color: 'var(--color-danger)' }} />,
+  waiting: <Clock size={15} style={{ color: 'var(--color-warning)' }} />,
+};
+
+export default function RunDetail({ runId, onClose }: { runId: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { data: run, isLoading } = useQuery({
+    queryKey: ['wf-run', runId],
+    queryFn: () => workflowsApi.runDetail(runId),
+    refetchInterval: (q) => (['completed', 'failed', 'cancelled'].includes(q.state.data?.status ?? '') ? false : 3000),
+  });
+
+  const cancel = async () => {
+    try {
+      await workflowsApi.cancelRun(runId);
+      qc.invalidateQueries({ queryKey: ['wf-run', runId] });
+      qc.invalidateQueries({ queryKey: ['wf-runs'] });
+    } catch (e) {
+      toast({ title: 'Could not cancel', message: wfError(e), type: 'error' });
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-[var(--color-overlay)]" onClick={onClose}>
+      <aside className="h-full w-full max-w-xl overflow-y-auto bg-[var(--color-surface)] p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">Run #{runId}</div>
+            <h2 className="text-lg font-semibold text-[var(--color-text)]">{run?.workflow_name ?? '…'}</h2>
+          </div>
+          <button className={btnRow} onClick={onClose} aria-label="Close"><X size={14} /></button>
+        </div>
+        {isLoading || !run ? (
+          <div className="flex items-center gap-2 text-sm text-[var(--color-muted)]"><Loader2 size={16} className="animate-spin" /> Loading…</div>
+        ) : (
+          <>
+            <div className="mb-4 grid grid-cols-2 gap-2 text-sm">
+              <div>Status: <StatusChip status={run.status} /></div>
+              <div>Trigger: <b>{run.event_name ?? run.trigger_type}</b></div>
+              <div>Started: {fmtWhen(run.created_at)}</div>
+              <div>Finished: {fmtWhen(run.finished_at)}</div>
+              {run.resume_at && <div className="col-span-2">Resumes: {fmtWhen(run.resume_at)}</div>}
+            </div>
+            {run.error && (
+              <div className="mb-4 rounded-lg border border-[var(--color-danger)] bg-[var(--color-danger-soft)] p-3 text-sm text-[var(--color-danger)]">{run.error}</div>
+            )}
+            {['queued', 'running', 'waiting'].includes(run.status) && (
+              <button className={`${btnRow} mb-4`} onClick={cancel}><Square size={12} /> Cancel run</button>
+            )}
+            <h3 className="mb-2 text-sm font-semibold text-[var(--color-text)]">Steps</h3>
+            <ol className="space-y-2">
+              {run.steps.map((s) => (
+                <li key={s.id} className="rounded-lg border border-[var(--color-border)] p-3">
+                  <div className="flex items-center gap-2 text-sm">
+                    {STEP_ICON[s.status]}
+                    <span className="font-medium text-[var(--color-text)]">{s.label || s.node_id}</span>
+                    <span className="text-xs text-[var(--color-muted)]">{s.node_type}</span>
+                    {s.edge ? <span className="ml-auto rounded bg-[var(--color-subtle)] px-1.5 text-[11px]">→ {s.edge}</span> : null}
+                  </div>
+                  {s.error && <div className="mt-1 text-xs text-[var(--color-danger)]">{s.error}</div>}
+                  {s.output != null && (
+                    <pre className="mt-2 max-h-40 overflow-auto rounded bg-[var(--color-subtle)] p-2 text-[11px] text-[var(--color-text)]">
+                      {JSON.stringify(s.output, null, 2)}
+                    </pre>
+                  )}
+                </li>
+              ))}
+              {run.steps.length === 0 && <li className="text-sm text-[var(--color-muted)]">No steps yet.</li>}
+            </ol>
+            <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Trigger data</h3>
+            <pre className="max-h-60 overflow-auto rounded bg-[var(--color-subtle)] p-2 text-[11px] text-[var(--color-text)]">
+              {JSON.stringify(run.payload, null, 2)}
+            </pre>
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}

@@ -806,3 +806,28 @@ def drop_tenant_database(slug: str) -> None:
     db_name = tenant_db_name(slug)
     _drop_database(POSTGRES_ADMIN_URL, db_name)
     logger.info("Tenant database %s dropped for slug=%s", db_name, slug)
+
+
+def iter_tenant_sessions(include_inactive: bool = False):
+    """Yield (tenant_id, slug, session) for every tenant DB; each session is closed after
+    the caller's loop body. A tenant whose DB can't be opened is logged and skipped."""
+    from .models import Tenant
+
+    master = MasterSession()
+    try:
+        q = master.query(Tenant.id, Tenant.slug)
+        if not include_inactive:
+            q = q.filter(Tenant.is_active.is_(True))
+        rows = [(t.id, t.slug) for t in q.all() if t.slug]
+    finally:
+        master.close()
+    for tid, slug in rows:
+        try:
+            sess = open_tenant_session(slug)
+        except Exception:  # noqa: BLE001
+            logger.warning("iter_tenant_sessions: cannot open tenant %s", slug, exc_info=True)
+            continue
+        try:
+            yield tid, slug, sess
+        finally:
+            sess.close()
