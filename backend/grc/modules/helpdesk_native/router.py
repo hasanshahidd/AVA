@@ -139,11 +139,6 @@ def dashboard_view(db: Session = Depends(get_db), _: bool = Depends(require_view
     return dashboard.recent(db, tenant_id(db))
 
 
-@router.get("/dashboard-analytics")
-def dashboard_analytics(db: Session = Depends(get_db), _: bool = Depends(require_view)):
-    return dashboard.analytics(db, tenant_id(db))
-
-
 # ─── tickets (CORE — converted) ────────────────────────────────────────────
 @router.get("/tickets")
 def list_tickets(status: Optional[str] = None, q: Optional[str] = None,
@@ -337,7 +332,7 @@ helpdesk_native_router = APIRouter()
 helpdesk_native_router.include_router(router)                               # ticket core + reads
 helpdesk_native_router.include_router(masters.router, prefix="/helpdesk")   # status/type/template/feedback CRUD
 helpdesk_native_router.include_router(sla.config_router, prefix="/helpdesk")  # SLA + holiday-list config CRUD
-helpdesk_native_router.include_router(tickets.extra_router)                 # bulk-reply/assign-agent/customer-reply/delete
+helpdesk_native_router.include_router(tickets.extra_router)                 # bulk-reply/delete
 helpdesk_native_router.include_router(people.people_write_router)           # agent/customer/membership write
 helpdesk_native_router.include_router(agent_status.router)                  # /helpdesk/agent-statuses
 helpdesk_native_router.include_router(contacts.router)                      # /helpdesk/contacts (store)

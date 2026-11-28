@@ -45,7 +45,7 @@ from . import sla, assignment, cmdb_admin, sla_watch
 from . import locations, custom_fields  # wave-e
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
-    require_tickets_assign, require_tickets_delete,
+    require_tickets_delete,
 )
 from .audit import hd_audit
 
@@ -1322,45 +1322,6 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
     return {"ok": True, "replied": len(tickets) - len(failed), "failed": failed}
 
 
-# ─── assign to agent (api/ticket.py:61 assign_ticket_to_agent) ───────────────
-def assign_ticket_to_agent(db: Session, tid: int, name: str,
-                           agent: Optional[str] = None,
-                           current_user_email: Optional[str] = None) -> dict:
-    """api/ticket.py:61. agent defaults to the caller (self-assign); the assignee
-    must be an HD Agent of this tenant, else "Tickets can only be assigned to
-    agents" (api/ticket.py:72). Stamps the single-assignee store + activity."""
-    ticket = _get_ticket(db, tid, name)
-    if not ticket:
-        return {"ok": False, "error": "not found"}
-
-    agent = agent or current_user_email  # assign to self (api/ticket.py:67-69)
-    if not agent:
-        return {"ok": False, "error": "no agent"}
-
-    is_agent = (
-        db.query(HDAgent)
-        .filter(HDAgent.tenant_id == tid, HDAgent.user == agent)
-        .first()
-        is not None
-    )
-    if not is_agent:
-        return {"ok": False, "error": "Tickets can only be assigned to agents"}
-
-    old_agent = ticket.assigned_agent
-    ticket.assigned_agent = agent
-    _activity(db, tid, ticket, f"assigned to {agent}")
-    _auto_advance_on_assign(db, tid, ticket)  # New→Assigned on taking ownership
-    db.commit()
-    hd_audit(
-        db, tenant_id=tid, actor_email=current_user_email,
-        action="ticket.assign", entity="ticket", entity_id=ticket.id,
-        before={"agent": old_agent}, after={"agent": agent},
-    )
-    if agent != old_agent:  # self-assign is excluded inside (actor == assignee)
-        _event("ticket_assigned", db, tid, ticket, actor=current_user_email)
-    return {"ok": True, "name": str(ticket.id), "agent": agent}
-
-
 # ─── delete (api/ticket.py:78 delete_ticket) ─────────────────────────────────
 def delete_ticket(db: Session, tid: int, name: str,
                   actor_email: Optional[str] = None) -> dict:
@@ -1586,37 +1547,12 @@ class BulkReplyBody(BaseModel):
     attachments: Optional[list] = None
 
 
-class AssignAgentBody(BaseModel):
-    agent: Optional[str] = None  # None => self-assign (caller)
-
-
-class CustomerReplyBody(BaseModel):
-    content: str = ""
-    sender: Optional[str] = None
-
-
 @extra_router.post("/tickets/bulk-reply")
 def _bulk_reply(body: BulkReplyBody, db: Session = Depends(get_db),
                 current_user: GRCUser = Depends(require_auth),
                 _: bool = Depends(require_edit)):
     return bulk_reply(db, tenant_id(db), body.ticket_ids, body.message,
                       body.attachments, sender=current_user.email)
-
-
-@extra_router.post("/tickets/{name}/assign-agent")
-def _assign_agent(name: str, body: AssignAgentBody, db: Session = Depends(get_db),
-                  current_user: GRCUser = Depends(require_auth),
-                  _: bool = Depends(require_tickets_assign)):
-    return assign_ticket_to_agent(db, tenant_id(db), name, body.agent,
-                                  current_user_email=current_user.email)
-
-
-@extra_router.post("/tickets/{name}/customer-reply")
-def _customer_reply(name: str, body: CustomerReplyBody, db: Session = Depends(get_db),
-                    current_user: GRCUser = Depends(require_auth),
-                    _: bool = Depends(require_edit)):
-    return receive_customer_reply(db, tenant_id(db), name, body.content, body.sender,
-                                  actor_email=current_user.email)
 
 
 @extra_router.delete("/tickets/{name}")

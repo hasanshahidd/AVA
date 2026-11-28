@@ -5,7 +5,7 @@ write surface converted 1:1 from the forked Frappe app:
 
   * helpdesk/api/knowledge_base.py — get_article, delete_articles, create_category,
     move_to_category, get_categories, get_category_articles, merge_category,
-    get_general_category, get_category_title, increment_views
+    get_category_title, increment_views (get_general_category dropped: no caller)
   * helpdesk/.../hd_article/hd_article.py — set_feedback, and the save-hooks
     (published_on stamp, archive-nulls-category, content-required-on-publish,
     ">=1 article per category" invariant) folded into create/update/delete.
@@ -240,12 +240,6 @@ def get_category_articles(db: Session, tid: int, category: str) -> dict:
         "author": a.author,  # GAP: raw string, not Frappe avatar-info dict
         "content": str(BeautifulSoup(a.content or "", "html.parser").text)[:100],
     } for a in rows]}
-
-
-def get_general_category(db: Session, tid: int) -> Optional[str]:
-    """knowledge_base.get_general_category: the General category's id, or None."""
-    c = _general_category(db, tid)
-    return str(c.id) if c else None
 
 
 def get_category_title(db: Session, tid: int, category: str) -> Optional[str]:
@@ -556,11 +550,6 @@ def r_increment_views(name: str, db: Session = Depends(get_db), _: bool = Depend
 @kb_write_router.get("/kb/categories")
 def r_get_categories(db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
     return get_categories(db, tenant_id(db))
-
-
-@kb_write_router.get("/kb/general-category")
-def r_general_category(db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
-    return {"category": get_general_category(db, tenant_id(db))}
 
 
 @kb_write_router.get("/kb/categories/{category}/title")

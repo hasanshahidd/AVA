@@ -134,7 +134,7 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     """§A2. KPIs + trend + 4 donuts, matching compute_analytics().
 
     With no dates: KPIs/breakdowns over ALL tickets + a 30-day trailing trend
-    (unchanged — this is what /dashboard-analytics serves). When from_date and/or
+    (what /dashboard-overview serves without dates). When from_date and/or
     to_date are given (the 7/30/90-day selector, via /dashboard-overview), the
     KPIs + breakdowns are scoped to tickets CREATED in [from, to] and the trend
     spans those days. Empty → zeros/None/empty, never 4xx (§E)."""
@@ -575,7 +575,7 @@ def dashboard_data(
 ):
     """§ get_dashboard_data. Agent/team scoped. A non-manager may read the
     tenant-wide aggregate (no agent, no team — read-only, same rollup the ungated
-    /dashboard-analytics already exposes) and their OWN agent data, but not
+    /dashboard-overview already exposes) and their OWN agent data, but not
     another agent's or a team's (403). Resolve @me FIRST so an agent reading
     their own stats passes the gate."""
     if agent == "@me":
@@ -605,8 +605,8 @@ def dashboard_overview(
     db: Session = Depends(get_db),
     _: bool = Depends(require_view),
 ):
-    """Tenant-wide analytics() with an optional window — the range-aware twin of
-    /dashboard-analytics that backs the UI's 7/30/90-day selector. Same shape;
+    """Tenant-wide analytics() with an optional window — backs the UI's
+    7/30/90-day selector (no dates = all tickets + 30-day trend). Same shape;
     KPIs + breakdowns scoped to the window, trend spans it. Ungated read-only."""
     return analytics(db, tenant_id(db), from_date, to_date)
 

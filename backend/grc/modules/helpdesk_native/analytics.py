@@ -1,9 +1,11 @@
 """Analytics — native FastAPI port of the Frappe Helpdesk analytics APIs.
 
 1:1 conversions (DATA shapes; frappe-ui chart config stays on the AVA FE):
-  * api/analytics_utils.py  -> get_avg_time / get_avg_time_metric
-  * api/ticket_stats.py     -> per-entity feedback / SLA-violation / avg-time
-                               stats + validate_agent_access (manager gate)
+  * api/ticket_stats.py     -> tenant-wide feedback + SLA-violation series (the
+                               HD dashboard's CSAT + breach-trend cards). The
+                               per-customer/contact stat endpoints were removed:
+                               no screen called them and /dashboard-overview
+                               already serves avg first-response / resolution.
   * api/dashboard_tags.py   -> tag_charts (Top-10 bar + Top-5 daily trend)
   * api/ticket_analytics.py -> get_ticket_analytics (per-ticket SLA timeline)
 
@@ -20,7 +22,7 @@ from types import SimpleNamespace
 from typing import Optional
 
 from dateutil.relativedelta import relativedelta
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -36,13 +38,11 @@ from ...models import (
     HDTicketTag,
     get_db,
 )
-from ...routers.auth_router import require_auth
 from . import sla as sla_mod
 from .common import require_view, tenant_id
 from .dashboard import (
     NativeDashboard,
     _bar,
-    _is_manager,
     _status_ids_by_category,
     sla_verdict,
     pct_change,
@@ -51,13 +51,8 @@ from .dashboard import (
 # periods → trailing-day counts (ticket_stats.periods / analytics_utils)
 PERIODS = {"last week": 7, "last month": 30, "last 3 months": 90, "last 6 months": 180}
 
-# ticket_stats.DT_FIELD_MAP — the per-entity doctypes the stats endpoints accept.
-DT_FIELD_MAP = {"HD Customer": "customer", "Contact": "contact",
-                "customer": "customer", "contact": "contact"}
-
-
 # ═══════════════════════════════════════════════════════════════════════════
-# analytics_utils.py  →  get_avg_time / get_avg_time_metric
+# analytics_utils.py  →  scope helpers (agent / customer / contact / all)
 # ═══════════════════════════════════════════════════════════════════════════
 def _resolve_customer_id(db: Session, tid: int, name) -> Optional[int]:
     row = (db.query(HDCustomer)
@@ -81,98 +76,9 @@ def _scope_match(t, scope: str, identifier, customer_id: Optional[int]) -> bool:
     return False
 
 
-def get_avg_time(db: Session, tid: int, from_date: date, to_date: date,
-                 time_field: str, scope: str, identifier, resolved_ids: set,
-                 group_by_date: bool = False) -> list:
-    """analytics_utils.get_avg_time — average of `time_field` (seconds) over
-    HD Ticket rows in [from_date, to_date] matching scope. Durations are only
-    meaningful under a policy, so sla must be set; resolution_time additionally
-    restricts to Resolved-category statuses. group_by_date → [{date, avg_time}]."""
-    lo = datetime.combine(from_date, datetime.min.time())
-    hi = datetime.combine(to_date + timedelta(days=1), datetime.min.time())
-    customer_id = _resolve_customer_id(db, tid, identifier) if scope == "customer" else None
-
-    buckets: dict = {}
-    flat: list = []
-    for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid).all():
-        if t.created_at is None or not (lo <= t.created_at < hi):
-            continue
-        val = getattr(t, time_field, None)
-        if val is None or t.sla_id is None:
-            continue
-        if time_field == "resolution_time" and t.status_id not in resolved_ids:
-            continue
-        if not _scope_match(t, scope, identifier, customer_id):
-            continue
-        if group_by_date:
-            buckets.setdefault(t.created_at.date(), []).append(val)
-        else:
-            flat.append(val)
-
-    if group_by_date:
-        return [{"date": d.isoformat(), "avg_time": sum(v) / len(v)}
-                for d in sorted(buckets) for v in [buckets[d]]]
-    return [{"avg_time": (sum(flat) / len(flat)) if flat else None}]
-
-
-def _scalar_avg_time(db, tid, from_date, to_date, time_field, scope, identifier,
-                     resolved_ids) -> float:
-    r = get_avg_time(db, tid, from_date, to_date, time_field, scope, identifier,
-                     resolved_ids, group_by_date=False)
-    return r[0]["avg_time"] if r and r[0]["avg_time"] is not None else 0.0
-
-
-def get_avg_time_metric(db: Session, tid: int, period: str, time_field: str,
-                        scope: str, identifier) -> dict:
-    """analytics_utils.get_avg_time_metric — {data[], average, percentage_change}
-    for the period, zero-filled across every day."""
-    resolved_ids = _status_ids_by_category(db, tid).get("Resolved", set())
-    days = PERIODS.get(period, 7)
-    today = datetime.utcnow().date()
-    current_from = today - timedelta(days=days - 1)
-    current_to = today
-    previous_from = today - timedelta(days=2 * days - 1)
-    previous_to = today - timedelta(days=days)
-
-    current_series = get_avg_time(db, tid, current_from, current_to, time_field,
-                                  scope, identifier, resolved_ids, group_by_date=True)
-    current_avg = _scalar_avg_time(db, tid, current_from, current_to, time_field,
-                                   scope, identifier, resolved_ids)
-    previous_avg = _scalar_avg_time(db, tid, previous_from, previous_to, time_field,
-                                    scope, identifier, resolved_ids)
-
-    date_dict: dict = {}
-    cur = current_from
-    while cur <= current_to:
-        date_dict[cur.isoformat()] = 0
-        cur += timedelta(days=1)
-    for row in current_series:
-        date_dict[str(row["date"])] = round(row["avg_time"] or 0, 2)
-
-    data = [{"date": d, "avg_time": v} for d, v in sorted(date_dict.items())]
-    return {"data": data, "average": round(current_avg, 2),
-            "percentage_change": pct_change(current_avg, previous_avg)}
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # ticket_stats.py  →  per-entity feedback / SLA violations / avg-time
 # ═══════════════════════════════════════════════════════════════════════════
-def _resolve_scope(dt: str) -> str:
-    if dt not in DT_FIELD_MAP:
-        raise HTTPException(status_code=400,
-                            detail=f"Unsupported doctype '{dt}' for ticket stats.")
-    return DT_FIELD_MAP[dt]
-
-
-def validate_agent_access(db: Session, user: GRCUser, scope: str, value) -> None:
-    """ticket_stats.validate_agent_access — only the agent themselves or a
-    manager may read an agent's stats."""
-    viewing_other = scope == "agent" and value and value != user.email
-    if viewing_other and not _is_manager(db, user):
-        raise HTTPException(status_code=403,
-                            detail="You are not allowed to view another agent's stats.")
-
-
 def get_feedback_received(db: Session, tid: int, scope: str, value) -> dict:
     """ticket_stats.get_feedback_received — 1–5 star distribution + weighted avg."""
     customer_id = _resolve_customer_id(db, tid, value) if scope == "customer" else None
@@ -253,19 +159,6 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
 
     return {"data": data, "total": current_total,
             "percentage_change": pct_change(current_total, previous_total)}
-
-
-def get_ticket_stats(db: Session, tid: int, scope: str, value,
-                     period: str = "last month") -> dict:
-    """ticket_stats.get_ticket_stats — the four per-entity stat blocks."""
-    return {
-        "feedback_received": get_feedback_received(db, tid, scope, value),
-        "sla_violations": get_sla_violations(db, tid, scope, value, period),
-        "avg_first_response_time": get_avg_time_metric(
-            db, tid, period, "first_response_time", scope, value),
-        "avg_resolution_time": get_avg_time_metric(
-            db, tid, period, "resolution_time", scope, value),
-    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -700,46 +593,6 @@ def get_ticket_analytics(db: Session, tid: int, name: str) -> dict:
 # scope for this conversion).
 # ═══════════════════════════════════════════════════════════════════════════
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk analytics (native)"])
-
-
-@router.get("/analytics/ticket-stats")
-def ticket_stats(dt: str, dn: str, period: str = "last month",
-                 db: Session = Depends(get_db),
-                 current_user: GRCUser = Depends(require_auth),
-                 _: bool = Depends(require_view)):
-    scope = _resolve_scope(dt)
-    validate_agent_access(db, current_user, scope, dn)
-    return get_ticket_stats(db, tenant_id(db), scope, dn, period)
-
-
-@router.get("/analytics/sla-violations")
-def sla_violations(dt: str, dn: str, period: str = "last month",
-                   db: Session = Depends(get_db),
-                   current_user: GRCUser = Depends(require_auth),
-                   _: bool = Depends(require_view)):
-    scope = _resolve_scope(dt)
-    validate_agent_access(db, current_user, scope, dn)
-    return get_sla_violations(db, tenant_id(db), scope, dn, period)
-
-
-@router.get("/analytics/avg-first-response")
-def avg_first_response(dt: str, dn: str, period: str = "last month",
-                       db: Session = Depends(get_db),
-                       current_user: GRCUser = Depends(require_auth),
-                       _: bool = Depends(require_view)):
-    scope = _resolve_scope(dt)
-    validate_agent_access(db, current_user, scope, dn)
-    return get_avg_time_metric(db, tenant_id(db), period, "first_response_time", scope, dn)
-
-
-@router.get("/analytics/avg-resolution")
-def avg_resolution(dt: str, dn: str, period: str = "last month",
-                   db: Session = Depends(get_db),
-                   current_user: GRCUser = Depends(require_auth),
-                   _: bool = Depends(require_view)):
-    scope = _resolve_scope(dt)
-    validate_agent_access(db, current_user, scope, dn)
-    return get_avg_time_metric(db, tenant_id(db), period, "resolution_time", scope, dn)
 
 
 @router.get("/analytics/sla-violations-overview")
