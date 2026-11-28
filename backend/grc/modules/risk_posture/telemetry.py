@@ -469,7 +469,8 @@ def asset_telemetry(asset, index: Dict[str, Any], cfg: Dict[str, Any], *, is_ext
                     row.update(state=state, score=round(score, 4), value=value, count=len(use),
                                providers=sorted({r["provider"] for r in use}), connections=sorted({r["connection"] for r in use}),
                                last_seen=seen.isoformat() if seen else None)
-            if row["state"] == "measured" or (row["state"] == "stale" and cat_state == "not_measured"):
+            # a switched-off factor is still listed, but it does not make the asset "measured" or "stale"
+            if on and (row["state"] == "measured" or (row["state"] == "stale" and cat_state == "not_measured")):
                 cat_state = row["state"]
             row["provider_labels"] = [provider_label(p) for p in row["providers"]]
             factors.append(row)

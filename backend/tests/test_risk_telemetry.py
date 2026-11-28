@@ -140,6 +140,7 @@ def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
     ext = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"external_probe": {"probed_at": NOW.isoformat(), "tls_expired": True, "live": True}}})
     t = tel.asset_telemetry(ext, _idx(), CFG, is_external=True, cat=CAT)
     assert _factor(t, "easm_source.tls_expired")["score"] == 1.0 and t["known"] is False
+    assert (t["state"], t["by_category"]["easm_source"]) == ("not_measured", "not_measured")   # an off source is not coverage
     on = tel.validate_config({"categories": {"easm_source": {"enabled": True}}}, CAT)
     assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == 1.0
 

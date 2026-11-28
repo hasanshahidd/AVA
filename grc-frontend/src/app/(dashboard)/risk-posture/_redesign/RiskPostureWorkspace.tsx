@@ -26,6 +26,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, SlidersHorizontal, Activity, ShieldAlert, Target, Layers } from 'lucide-react';
 import { riskPostureApi } from '@/lib/api';
 import WeightsPanel from '../_weights-panel';
+import TelemetryCard from '../_telemetry/TelemetryCard';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
@@ -509,6 +510,9 @@ export default function RiskPostureWorkspace() {
             </div>
           </div>
         </Card>
+
+        {/* Row 5 — Connector telemetry (coverage by source, measured / stale / not measured, top drivers) */}
+        <TelemetryCard />
 
       </div></div>
     </Shell>

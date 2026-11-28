@@ -26,6 +26,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, X, RefreshCw, Sparkles, ExternalLink, SlidersHorizontal } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
 import { Drill } from '@/components/interactive';
+import AssetTelemetry from '../_telemetry/AssetTelemetry';
 import { useToast } from '@/components/ui/ToastProvider';
 
 // ── shared design tokens (copied from RiskPostureWorkspace so the landing stays untouched) ──
@@ -429,6 +430,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
           })}
           <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Observed from outside via EASM — no agent on this asset. Unknown signals are excluded, never zeroed.</div>
         </Card>
+        <AssetTelemetry assetId={d.asset?.id} name={d.asset?.name ?? 'this asset'} telemetry={(d as any).telemetry} points={d.contributions?.telemetry} />
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(280px,100%),1fr))', gap: 12, alignItems: 'stretch' }}>
           <Card title="Top contributors" sub="fix these to shrink the external surface" grow>
@@ -471,7 +473,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   const per = comp.vuln.effective_risk?.per_vuln ?? [];
   const kev = per.filter((v) => v.kev_flag).length;
   const known = (k: keyof Internal['components']) => comp[k].known;
-  const effWeight = (['vuln', 'cis', 'cia', 'ctrl', 'risk'] as const).reduce((s, k) => s + (known(k) ? d.weights[k] : 0), 0) || 1;
+  const effWeight = (['vuln', 'cis', 'cia', 'ctrl', 'risk'] as const).reduce((s, k) => s + (known(k) ? d.weights[k] : 0), 0) + ((d.weights as Record<string, number>).telemetry ?? 0) || 1;
   const effPct = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk') => Math.round((d.weights[k] / effWeight) * 100);
 
   const DIMS: { key: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk'; label: string; desc: string }[] = [
@@ -560,6 +562,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
         })}
         <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Excluded dimensions are left out of the score rather than counted as zero, so the number isn&apos;t artificially low. Data quality {d.data_quality}% · {d.known_dimensions.length} of 5 signals known.</div>
       </Card>
+      <AssetTelemetry assetId={asset.id} name={asset.name} telemetry={(d as any).telemetry} points={(d.contributions as Record<string, number>).telemetry} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(300px,100%),1fr))', gap: 12, alignItems: 'stretch' }}>
         {/* Top contributors — the real findings adding the most risk */}
