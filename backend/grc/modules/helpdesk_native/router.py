@@ -43,6 +43,7 @@ from . import skills, escalation_cluster, releases  # night-e: skills routing, c
 from . import kb_draft  # night-a: KB article from a resolved ticket
 from . import mail_rules, notify_prefs, collab_posts  # night-b: mailbox rules, my notifications + digest, channel posts
 from . import ai_assist  # ai-fill: AI form suggestions + email-ticket AI category
+from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, AI KB suggestions, agent assist
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -226,6 +227,7 @@ class ResolveBody(BaseModel):
     resolution_code: str = Field(..., max_length=60)
     notes: str = Field(..., max_length=10000)
     notify_requester: bool = False
+    publish_kb: bool = False  # ai-kb: publish the captured article (auto-publish mode, KB authors)
 
 
 @router.get("/resolution-codes")
@@ -236,8 +238,13 @@ def resolution_codes(_: bool = Depends(require_view)):
 @router.post("/tickets/{name}/resolve")
 def resolve_ticket(name: str, body: ResolveBody, db: Session = Depends(get_db),
                    current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
-    return tickets.resolve(db, tenant_id(db), name, body.resolution_code, body.notes,
-                           body.notify_requester, actor_email=current_user.email)
+    tid = tenant_id(db)
+    queued = body.publish_kb and attachments._has_perm(db, current_user, "helpdesk:kb:author")         and kb_capture.request_publish(db, tid, name, current_user.email)  # ai-kb
+    res = tickets.resolve(db, tid, name, body.resolution_code, body.notes,
+                          body.notify_requester, actor_email=current_user.email)
+    if queued and not res.get("ok"):
+        kb_capture.drop_request(db, tid, name)
+    return res
 
 
 @router.post("/tickets/{name}/reply")
@@ -396,5 +403,8 @@ helpdesk_native_router.include_router(mail_rules.router)                     # /
 helpdesk_native_router.include_router(notify_prefs.router)                   # /helpdesk/my-notifications + digest preview (night-b)
 helpdesk_native_router.include_router(collab_posts.router)                   # /helpdesk/collab-posts (night-b)
 helpdesk_native_router.include_router(ai_assist.router)                      # /helpdesk/ai/* + tickets/{id}/ai-suggestions (ai-fill)
+helpdesk_native_router.include_router(kb_capture.router)                     # /helpdesk/kb/captured + kb/capture-settings (ai-kb)
+helpdesk_native_router.include_router(kb_suggest.router)                     # /helpdesk/portal/kb/suggest + ai/kb-status (ai-kb)
+helpdesk_native_router.include_router(agent_assist.router)                   # /helpdesk/tickets/{id}/ai/summary|reply-draft (ai-kb)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*

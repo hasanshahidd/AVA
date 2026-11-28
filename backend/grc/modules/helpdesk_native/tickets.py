@@ -316,6 +316,8 @@ def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
     on_ticket_event(db, tid, event, ticket)
     from .collab_posts import on_event as collab_post  # night-b: Teams/Slack channel posts (never raises)
     collab_post(db, tid, event, ticket)
+    from .kb_capture import on_event as kb_capture  # ai-kb: AI knowledge draft from a resolved ticket (never raises)
+    kb_capture(db, tid, event, ticket)
     try:
         from grc.modules.itsm_integrations import dispatch
     except ImportError:

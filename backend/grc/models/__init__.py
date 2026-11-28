@@ -53,3 +53,4 @@ from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause ana
 from ._76_helpdesk_routing_release_models import *  # noqa: F401,F403 - HD skills routing, cluster suggestions, releases (night-e)
 from ._73_helpdesk_mail_notify_models import *  # noqa: F401,F403 - HD mailbox rules, notification prefs/digest, collab posts (night-b)
 from ._78_helpdesk_ai_assist_models import *  # noqa: F401,F403 - HD AI form suggestions + pending ticket suggestions (ai-fill)
+from ._79_helpdesk_ai_kb_models import *  # noqa: F401,F403 - HD knowledge captured from resolved tickets (ai-kb)

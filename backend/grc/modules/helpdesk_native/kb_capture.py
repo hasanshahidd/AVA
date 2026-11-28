@@ -1,0 +1,354 @@
+"""Capture resolved tickets as knowledge (ai-kb).
+
+When a ticket reaches a Resolved-category status (the Resolve dialog, the status
+picker, a merge or a bulk close: every path fires ``ticket_resolved`` through
+``tickets._emit``), a background worker asks the tenant's AI to turn the masked
+ticket thread into a KB article draft (``kb_draft.create_draft(require_ai=True)``,
+which keeps its one-draft-per-ticket rule) and links it to the ticket. Knowledge
+Base → "From resolved tickets" lists the drafts; KB authors edit, publish or
+discard them there.
+
+Settings (Knowledge Base → From resolved tickets → Settings, helpdesk:settings:manage):
+  * mode: off | draft (default: the draft waits for review) | auto_publish (published
+    straight away when the resolving KB author ticks "Publish" in the Resolve dialog);
+  * min_agent_replies: replies + internal notes a ticket needs (default 1);
+  * skip_codes: resolution codes never captured (default Duplicate, Cancelled by requester:
+    merged duplicates carry "Duplicate"; spam mail never becomes a ticket, see mail_rules).
+One capture row per ticket (unique), so a reopened and re-resolved ticket is not drafted twice.
+"""
+from __future__ import annotations
+
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ...models import (GRCUser, HDArticle, HDCommunication, HDKBCapture, HDKBCaptureSettings, HDTicket,
+                       HDTicketComment, HDTicketKBLink, get_db)
+from ...routers.auth_router import require_auth
+from . import kb, kb_ai, kb_draft, tickets
+from .audit import hd_audit
+from .common import _require_any, iso, require_kb_author, require_kb_view, require_settings_manage, tenant_id
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/helpdesk", tags=["Help Desk KB capture (native)"])
+
+MODES = ("off", "draft", "auto_publish")
+DEFAULT_SKIP = ["Duplicate", "Cancelled by requester"]
+ACTOR = "system:ai-kb"
+MAX_ROWS = 200
+_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hd-kb-capture")
+
+
+# ─── settings ───────────────────────────────────────────────────────────────
+def settings(db: Session, tid) -> HDKBCaptureSettings:
+    """The tenant's row, or an unsaved one with the defaults (reads never write)."""
+    row = db.query(HDKBCaptureSettings).filter(HDKBCaptureSettings.tenant_id == tid).first()
+    return row or HDKBCaptureSettings(tenant_id=tid, mode="draft", min_agent_replies=1, skip_codes=list(DEFAULT_SKIP))
+
+
+def settings_dict(db: Session, tid) -> dict:
+    s = settings(db, tid)
+    return {"mode": s.mode or "draft", "min_agent_replies": s.min_agent_replies if s.min_agent_replies is not None else 1,
+            "skip_codes": list(s.skip_codes if s.skip_codes is not None else DEFAULT_SKIP),
+            "codes": list(tickets.RESOLUTION_CODES), "ai": kb_ai.ai_on(db, tid), "ai_note": kb_ai.OFF_NOTE,
+            "updated_by": s.updated_by, "updated_at": iso(s.updated_at)}
+
+
+class SettingsBody(BaseModel):
+    mode: Literal["off", "draft", "auto_publish"]
+    min_agent_replies: int = Field(1, ge=0, le=20)
+    skip_codes: list[str] = Field(default_factory=list, max_length=20)
+
+
+def save_settings(db: Session, tid, body: SettingsBody, actor: Optional[str]) -> dict:
+    unknown = [c for c in body.skip_codes if c not in tickets.RESOLUTION_CODES]
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unknown resolution code: {unknown[0]}")
+    row = db.query(HDKBCaptureSettings).filter(HDKBCaptureSettings.tenant_id == tid).first()
+    if row is None:
+        row = HDKBCaptureSettings(tenant_id=tid)
+        db.add(row)
+    before = {"mode": row.mode, "min_agent_replies": row.min_agent_replies, "skip_codes": row.skip_codes}
+    row.mode, row.min_agent_replies = body.mode, body.min_agent_replies
+    row.skip_codes, row.updated_by = sorted(set(body.skip_codes)), actor
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.settings", entity="kb_capture_settings",
+             entity_id=row.id, before=before,
+             after={"mode": row.mode, "min_agent_replies": row.min_agent_replies, "skip_codes": row.skip_codes})
+    db.commit()
+    return settings_dict(db, tid)
+
+
+# ─── capture ────────────────────────────────────────────────────────────────
+def _row(db: Session, tid, ticket_id) -> Optional[HDKBCapture]:
+    return db.query(HDKBCapture).filter(HDKBCapture.tenant_id == tid, HDKBCapture.ticket_id == ticket_id).first()
+
+
+def skip_reason(db: Session, tid, ticket: HDTicket, s: HDKBCaptureSettings) -> Optional[str]:
+    """Why this ticket holds nothing worth an article, or None."""
+    codes = s.skip_codes if s.skip_codes is not None else DEFAULT_SKIP
+    if ticket.resolution_code and ticket.resolution_code in codes:
+        return f"Resolution code “{ticket.resolution_code}” is set to be skipped"
+    work = (db.query(HDCommunication).filter(HDCommunication.tenant_id == tid,
+                                             HDCommunication.reference_ticket_id == ticket.id,
+                                             HDCommunication.sent_or_received == "Sent").count()
+            + db.query(HDTicketComment).filter(HDTicketComment.tenant_id == tid,
+                                               HDTicketComment.reference_ticket_id == ticket.id).count())
+    wanted = s.min_agent_replies if s.min_agent_replies is not None else 1
+    if work < wanted:
+        return f"Fewer than {wanted} agent repl{'y' if wanted == 1 else 'ies'} or notes"
+    if work == 0 and not kb_ai.plain(ticket.resolution_details):
+        return "Nothing was recorded about the fix"
+    link = db.query(HDTicketKBLink.article_id).filter(HDTicketKBLink.tenant_id == tid,
+                                                      HDTicketKBLink.ticket_id == ticket.id).first()
+    if link:
+        return f"Already linked to KB article #{link[0]}"
+    return None
+
+
+def capture(db: Session, tid, ticket_id: int, *, force: bool = False, actor: str = ACTOR) -> Optional[HDKBCapture]:
+    """Draft the ticket's article once. ``force`` (Retry / Capture anyway) ignores the mode and skip rules."""
+    s = settings(db, tid)
+    if s.mode == "off" and not force:
+        return None
+    ticket = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id == ticket_id).first()
+    if ticket is None or ticket.status_category != tickets.RESOLVED:
+        return None
+    row = _row(db, tid, ticket.id)
+    if row is not None and row.state != "queued" and not force:
+        return row  # captured (or skipped) before: one article per ticket
+    if row is None:
+        row = HDKBCapture(tenant_id=tid, ticket_id=ticket.id, state="queued")
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:  # another worker claimed this ticket first
+            db.rollback()
+            return _row(db, tid, ticket.id)
+    reason = None if force else skip_reason(db, tid, ticket, s)
+    if reason:
+        row.state, row.reason = "skipped", reason[:255]
+        db.commit()
+        return row
+    try:
+        made = kb_draft.create_draft(db, tid, str(ticket.id), actor, author=ticket.assigned_agent, require_ai=True)
+    except (kb_ai.AIError, HTTPException) as exc:
+        db.rollback()
+        row = _row(db, tid, ticket.id)
+        off = isinstance(exc, kb_ai.AIError) and str(exc) == kb_ai.OFF_NOTE
+        row.state = "skipped" if off else "failed"
+        row.reason = (str(exc) if isinstance(exc, kb_ai.AIError) else str(exc.detail))[:255]
+        db.commit()
+        logger.info("kb capture %s ticket=%s: %s", row.state, ticket.id, row.reason)
+        return row
+    row.article_id, row.tags = int(made["article"]), made.get("tags") or row.tags
+    row.state, row.reason = "drafted", None
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.drafted", entity="ticket",
+             entity_id=ticket.id, after={"article_id": row.article_id})
+    db.commit()
+    db.refresh(row)  # the resolving agent may have asked to publish meanwhile
+    if row.publish_requested and s.mode == "auto_publish":
+        publish(db, tid, row, row.reviewed_by or actor)
+    return row
+
+
+def _spawn(fn, *args) -> None:
+    _POOL.submit(fn, *args)
+
+
+def _run(engine, info: dict, tid, ticket_id: int) -> None:
+    db = Session(bind=engine, info=info)
+    try:
+        capture(db, tid, ticket_id)
+    except Exception:  # noqa: BLE001 — a background capture never surfaces anywhere but the log
+        db.rollback()
+        logger.warning("kb capture failed ticket=%s", ticket_id, exc_info=True)
+    finally:
+        db.close()
+
+
+def on_event(db: Session, tid, event: str, ticket) -> None:
+    """``tickets._emit`` hook: queue the capture of a newly resolved ticket. Never raises."""
+    if event != "ticket_resolved":
+        return
+    try:
+        if settings(db, tid).mode == "off":
+            return
+        _spawn(_run, db.get_bind(), dict(db.info), tid, ticket.id)
+    except Exception:  # noqa: BLE001
+        db.rollback()  # the ticket change is committed already; keep the session usable
+        logger.warning("kb capture hook failed ticket=%s", getattr(ticket, "id", None), exc_info=True)
+
+
+def request_publish(db: Session, tid, name: str, actor: Optional[str]) -> bool:
+    """Before a resolve: the KB author ticked "Publish", so the coming capture publishes its article."""
+    if settings(db, tid).mode != "auto_publish":
+        return False
+    ticket = tickets._get_ticket(db, tid, name)
+    if ticket is None or ticket.status_category == tickets.RESOLVED:
+        return False
+    row = _row(db, tid, ticket.id)
+    if row is not None and row.state != "queued":
+        return False  # captured on an earlier resolve
+    if row is None:
+        row = HDKBCapture(tenant_id=tid, ticket_id=ticket.id, state="queued")
+        db.add(row)
+    row.publish_requested, row.reviewed_by = True, actor
+    db.commit()
+    return True
+
+
+def drop_request(db: Session, tid, name: str) -> None:
+    """The resolve was refused: forget the publish request so a later resolve does not publish unasked."""
+    ticket = tickets._get_ticket(db, tid, name)
+    row = _row(db, tid, ticket.id) if ticket else None
+    if row is not None and row.state == "queued" and row.article_id is None:
+        db.delete(row)
+        db.commit()
+
+
+# ─── review ─────────────────────────────────────────────────────────────────
+def publish(db: Session, tid, row: HDKBCapture, actor: Optional[str], fields: Optional[dict] = None) -> None:
+    article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
+    if article is None:
+        raise HTTPException(status_code=404, detail="The draft article no longer exists.")
+    kb.update_article(db, tid, str(article.id), actor, {**(fields or {}), "status": "Published"})  # commits
+    row.state, row.reviewed_by = "published", actor
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.publish", entity="article",
+             entity_id=article.id, after={"ticket_id": row.ticket_id, "edited": sorted(fields or {})})
+    db.commit()
+
+
+def discard(db: Session, tid, row: HDKBCapture, actor: Optional[str]) -> None:
+    article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
+    if article is not None and article.status != "Draft":
+        raise HTTPException(status_code=400, detail="Only a draft can be discarded; archive a published article instead.")
+    article_id = row.article_id
+    if article is not None:
+        db.query(HDTicketKBLink).filter(HDTicketKBLink.tenant_id == tid,
+                                        HDTicketKBLink.article_id == article.id).delete()
+        db.delete(article)
+    row.article_id, row.state, row.reviewed_by = None, "discarded", actor
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.discard", entity="ticket",
+             entity_id=row.ticket_id, before={"article_id": article_id})
+    db.commit()
+
+
+def _status(row: HDKBCapture, article: Optional[HDArticle]) -> str:
+    if row.state == "queued":
+        return "writing"
+    if row.state in ("drafted", "published"):
+        if article is None:
+            return "discarded"
+        return "published" if article.status == "Published" else "review"
+    return row.state  # skipped | failed | discarded
+
+
+_VIEWS = {"review": ("writing", "review"), "published": ("published",),
+          "skipped": ("skipped", "failed", "discarded")}
+
+
+def list_captured(db: Session, tid, view: str = "review") -> dict:
+    rows = (db.query(HDKBCapture).filter(HDKBCapture.tenant_id == tid)
+            .order_by(HDKBCapture.id.desc()).limit(MAX_ROWS).all())
+    art_ids = [r.article_id for r in rows if r.article_id]
+    arts = {a.id: a for a in db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.id.in_(art_ids)).all()} \
+        if art_ids else {}
+    tix = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid,
+                                                      HDTicket.id.in_([r.ticket_id for r in rows])).all()} if rows else {}
+    counts = {k: 0 for k in _VIEWS}
+    items = []
+    for r in rows:
+        a, status = arts.get(r.article_id), _status(r, arts.get(r.article_id))
+        group = next(k for k, v in _VIEWS.items() if status in v)
+        counts[group] += 1
+        if group != view:
+            continue
+        t = tix.get(r.ticket_id)
+        items.append({
+            "id": r.id, "status": status, "reason": r.reason, "tags": r.tags or [],
+            "publish_requested": bool(r.publish_requested), "reviewed_by": r.reviewed_by,
+            "created": iso(r.created_at), "updated": iso(r.updated_at),
+            "ticket": {"name": str(r.ticket_id), "subject": t.subject if t else None,
+                       "resolution_code": t.resolution_code if t else None},
+            "article": None if a is None else {"name": str(a.id), "title": a.title, "status": a.status,
+                                               "category": a.category.category_name if a.category else None,
+                                               "category_id": a.category_id, "author": a.author},
+        })
+    return {"items": items, "counts": counts, "settings": settings_dict(db, tid)}
+
+
+def _get_row(db: Session, tid, capture_id: int) -> HDKBCapture:
+    row = db.query(HDKBCapture).filter(HDKBCapture.tenant_id == tid, HDKBCapture.id == capture_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return row
+
+
+# ─── routes ─────────────────────────────────────────────────────────────────
+require_capture_view = _require_any("helpdesk:tickets:view", "helpdesk:kb:view")
+
+
+class PublishBody(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    content: Optional[str] = Field(None, min_length=1, max_length=100_000)
+    category_id: Optional[int] = None
+
+
+@router.get("/kb/capture-settings")
+def r_get_settings(db: Session = Depends(get_db), _: bool = Depends(require_capture_view)):
+    return settings_dict(db, tenant_id(db))
+
+
+@router.put("/kb/capture-settings")
+def r_put_settings(body: SettingsBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                   _: bool = Depends(require_settings_manage)):
+    return save_settings(db, tenant_id(db), body, user.email)
+
+
+@router.get("/kb/captured")
+def r_list(view: Literal["review", "published", "skipped"] = "review", db: Session = Depends(get_db),
+           _: bool = Depends(require_kb_view)):
+    return list_captured(db, tenant_id(db), view)
+
+
+@router.post("/kb/captured/{capture_id}/publish")
+def r_publish(capture_id: int, body: PublishBody, db: Session = Depends(get_db),
+              user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    if body.category_id is not None and kb._get_category(db, tid, str(body.category_id)) is None:
+        raise HTTPException(status_code=400, detail="That category does not exist.")
+    publish(db, tid, _get_row(db, tid, capture_id), user.email, body.model_dump(exclude_none=True))
+    return {"ok": True}
+
+
+@router.post("/kb/captured/{capture_id}/discard")
+def r_discard(capture_id: int, db: Session = Depends(get_db),
+              user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    discard(db, tid, _get_row(db, tid, capture_id), user.email)
+    return {"ok": True}
+
+
+@router.post("/kb/captured/{capture_id}/retry")
+def r_retry(capture_id: int, db: Session = Depends(get_db),
+            user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    """Capture a skipped, failed or discarded ticket anyway (runs now, in this request)."""
+    tid = tenant_id(db)
+    row = _get_row(db, tid, capture_id)
+    if row.state not in ("skipped", "failed", "discarded"):
+        raise HTTPException(status_code=400, detail="This ticket already has its article.")
+    row = capture(db, tid, row.ticket_id, force=True, actor=user.email)
+    if row is None:
+        raise HTTPException(status_code=400, detail="The ticket is no longer resolved.")
+    if row.state != "drafted":
+        raise HTTPException(status_code=502, detail=row.reason or "The AI could not write the article.")
+    return {"ok": True, "article": str(row.article_id)}
