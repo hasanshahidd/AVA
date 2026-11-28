@@ -3,7 +3,9 @@
 Every call goes through `requests.request` with a timeout and the adapter's
 `verify_ssl`, transport errors become a clean RuntimeError (never a stack trace
 or a secret in the message), and 401/403 become an "authentication rejected"
-error. URLs are validated as http/https before use.
+error. URLs are validated as http/https with a public (or allow-listed on-prem)
+host before use, redirects are not followed, and error messages carry the status
+code only, never the response body.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import requests
 
 from ..base import ConnectionTestResult, TicketRequest
 from ..registry import ProviderField
+from ..url_guard import check_url
 
 logger = logging.getLogger(__name__)
 
@@ -23,20 +26,22 @@ HTTP_TIMEOUT = 30
 
 
 def base_url(url: Optional[str], label: str) -> str:
-    """Validate an operator-supplied base URL (http/https + host) and strip the
-    trailing slash."""
+    """Validate an operator-supplied base URL (http/https + a host that is not
+    internal, see url_guard) and strip the trailing slash."""
     text = (url or "").strip().rstrip("/")
     if not text:
         raise RuntimeError(f"{label}: base URL is not configured")
     parsed = urlparse(text)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise RuntimeError(f"{label}: base URL must be an http(s) URL")
-    return text
+    return check_url(text, label)
 
 
 def http(method: str, url: str, *, label: str, verify: bool = True,
          timeout: int = HTTP_TIMEOUT, **kwargs) -> requests.Response:
-    """`requests.request` with a timeout; transport failures → RuntimeError."""
+    """`requests.request` with a timeout and no redirects (a 3xx could bounce to an
+    internal host); transport failures → RuntimeError."""
+    kwargs.setdefault("allow_redirects", False)
     try:
         return requests.request(method, url, verify=verify, timeout=timeout, **kwargs)
     except requests.RequestException as exc:
@@ -50,7 +55,7 @@ def check(resp: requests.Response, label: str, action: str, ok=(200, 201, 202, 2
         return resp
     if resp.status_code in (401, 403):
         raise RuntimeError(f"{label}: authentication rejected ({resp.status_code}) — check the credentials and permissions")
-    raise RuntimeError(f"{label} {action} failed ({resp.status_code}): {(resp.text or '')[:200]}")
+    raise RuntimeError(f"{label} {action} failed ({resp.status_code})")  # never echo the body
 
 
 def probe(label: str, fn: Callable[[], Any], message: str) -> ConnectionTestResult:

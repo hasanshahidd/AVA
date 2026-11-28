@@ -37,6 +37,7 @@ from ...services.connector_credentials import (
     has_master_key,
 )
 from .registry import PROVIDER_REGISTRY, ProviderMeta, build_adapter, list_providers
+from .url_guard import UnsafeURL, check_url
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,10 @@ def _check_urls(meta: ProviderMeta, fields: Dict[str, Any], console_url: Optiona
         scheme = urlparse(str(value).strip()).scheme.lower()
         if scheme not in ("http", "https"):
             raise HTTPException(status_code=400, detail=f"URL must start with http:// or https:// (got {str(value)[:80]!r})")
+        try:
+            check_url(str(value).strip(), meta.label)
+        except UnsafeURL as exc:  # internal / metadata host (SSRF) — on-prem hosts need the allow-list
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ─── Provider catalogue ─────────────────────────────────────────────

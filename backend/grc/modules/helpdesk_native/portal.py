@@ -75,8 +75,9 @@ class ReasonBody(BaseModel):
 
 
 class FeedbackSubmit(BaseModel):
-    rating: float                          # option rating (0..1)
-    comment: Optional[str] = None
+    # same scale as the emailed CSAT link (mail.py): 1-5 stars arrive as 0.2-1.0; NaN/inf refused
+    rating: float = Field(..., gt=0, le=1, allow_inf_nan=False)
+    comment: Optional[str] = Field(None, max_length=2000)
 
 
 class PortalVote(BaseModel):

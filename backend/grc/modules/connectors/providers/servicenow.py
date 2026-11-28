@@ -23,6 +23,8 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from ..url_guard import check_url
+
 from ..base import (
     ConnectionTestResult,
     TicketingAdapter,
@@ -72,14 +74,14 @@ class ServiceNowAdapter(TicketingAdapter):
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         auth, hdrs = self._auth()
-        url = f"{self.console_url}{path}"
+        url = check_url(f"{self.console_url}{path}", "ServiceNow")  # SSRF guard (on-prem: allow-list the host)
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         headers.update(hdrs)
         if "headers" in kwargs:
             headers.update(kwargs.pop("headers"))
         resp = requests.request(
             method, url, auth=auth, headers=headers,
-            verify=self.verify_ssl, timeout=30, **kwargs,
+            verify=self.verify_ssl, timeout=30, allow_redirects=False, **kwargs,
         )
         return resp
 

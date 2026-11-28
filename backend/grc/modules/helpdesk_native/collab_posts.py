@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 
 from ...models import HDCollabPost, HDTicket, IntegrationConnection, get_db
@@ -70,13 +71,24 @@ def _adapter(db: Session, tid: int, connection_id: int):
                          oauth_tokens=decrypt_credentials(conn.oauth_tokens) or {})
 
 
+def safe_error(exc: Exception) -> str:
+    """What we store / return about a failed post: our own setup errors as written, else the
+    HTTP status (or error class) only. An adapter's message can carry the service's response body."""
+    from ..connectors.url_guard import UnsafeURL
+    if isinstance(exc, (LookupError, UnsafeURL)):
+        return str(exc)[:300]
+    code = re.search(r"\b([1-5]\d\d)\b", str(exc))
+    return (f"the channel answered HTTP {code.group(1)}" if code
+            else f"the post could not be delivered ({type(exc).__name__})")
+
+
 def deliver(adapter, channel_id: Optional[str], msg) -> tuple:
     """Post once. Returns (status, error)."""
     try:
         adapter.send_message(channel_id or "", msg)
         return "ok", None
     except Exception as exc:  # noqa: BLE001
-        return "failed", str(exc)[:500]
+        return "failed", safe_error(exc)
 
 
 def _record(make_session, post_id: int, status: str, error: Optional[str]) -> None:
@@ -100,8 +112,11 @@ def _run(make_session, post_id: int, adapter, channel_id, msg) -> None:
         logger.warning("helpdesk collab post %s: recording result failed", post_id, exc_info=True)
 
 
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hd-collab-post")  # bounded: a burst of events queues
+
+
 def _spawn(fn, *args) -> None:
-    threading.Thread(target=fn, args=args, daemon=True).start()
+    _POOL.submit(fn, *args)
 
 
 def on_event(db: Session, tid: int, event: str, ticket) -> int:
@@ -120,7 +135,7 @@ def on_event(db: Session, tid: int, event: str, ticket) -> int:
             try:
                 adapter = _adapter(db, tid, p.connection_id)
             except Exception as exc:  # noqa: BLE001
-                _record(make_session, p.id, "failed", str(exc)[:500])
+                _record(make_session, p.id, "failed", safe_error(exc))
                 continue
             _spawn(_run, make_session, p.id, adapter, p.channel_id, msg)
             queued += 1
@@ -137,6 +152,13 @@ class PostBody(BaseModel):
     channel_id: Optional[str] = Field(None, max_length=200, pattern=r"^[A-Za-z0-9@:._#-]*$")
     events: List[str] = Field(..., min_length=1, max_length=len(EVENTS))
     enabled: bool = True
+
+    @field_validator("channel_id")
+    @classmethod
+    def _no_dot_dot(cls, v: Optional[str]) -> Optional[str]:
+        if v and ".." in v:
+            raise ValueError("channel id must not contain '..'")
+        return v
 
 
 def post_dict(p: HDCollabPost, names: dict) -> dict:
@@ -232,7 +254,7 @@ def test_post(post_id: int, db: Session = Depends(get_db), _: bool = Depends(req
     try:
         status, error = deliver(_adapter(db, tid, p.connection_id), p.channel_id, msg)
     except Exception as exc:  # noqa: BLE001
-        status, error = "failed", str(exc)[:500]
+        status, error = "failed", safe_error(exc)
     p.last_status, p.last_error, p.last_sent_at = status, error, datetime.utcnow()
     db.commit()
     return {"status": status, "error": error}
