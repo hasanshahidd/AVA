@@ -1,0 +1,148 @@
+# Connector telemetry in the risk score
+
+Owner requirement: "Connectors from the leading platforms: their data and telemetry go into the risk posture
+score of each asset and into the overall score, and it will be custom."
+
+- Code: `backend/grc/modules/risk_posture/telemetry.py` (reader, factors, score hook, roll-up) and
+  `telemetry_router.py` (API). Tests: `backend/tests/test_risk_telemetry.py`.
+- It is a **read-only consumer** of what connectors store. It does not touch providers, adapters, the
+  registry or the sync code (owned by the Help Desk session).
+- It maps by **category** and by a **normalised record shape**, never by provider name. A provider the Help
+  Desk session adds to an existing category feeds the score with no change here. A brand-new category gets a
+  generic "Alerts on the host" factor automatically (`telemetry.catalog()`), until someone gives it its own.
+
+## 1. What each connector category stores today
+
+Verified in `connectors/sync_runner.py`, `connectors/base.py` and the provider files on `idash/b` (28 Nov).
+
+| Category | Providers registered | Stored where | Keyed how | Per-record fields stored |
+|---|---|---|---|---|
+| `siem` | Splunk, Wazuh, QRadar | `SyncHistory.sync_metadata.events[]` (one row per sync run; `SiemAdapter.run_sync`) | host name only | `id`, `severity`, `cves`, `host`, `rule` |
+| `edr` | CrowdStrike, SentinelOne, Defender | same (`events[]`; the adapters subclass `SiemAdapter`) | host name only | same five fields |
+| `identity` | Okta, Entra ID | same (`events[]`) | **nothing usable**: both adapters set `affected_host=None` | same five fields, `host` is null |
+| `pentest` | Metasploit, Core Impact | `SyncHistory.sync_metadata.exploits[]` (`PenTestAdapter.run_sync`) | host name only | `id`, `host`, `cves`, `exploit` |
+| `cmdb` | Broadcom CMDB | the asset itself: `ITAsset` identity fields, `source_system`, `platform_properties.cmdb.<provider> = {ci_id, ci_type}` (`_sync_cmdb` / `_apply_ci`) | serial, MAC, FQDN, host name, IP, name | CI id and type only. Owner, criticality, lifecycle and environment are **not** stored |
+| `easm_source` | Shodan, Censys, SecurityTrails | nothing through the connector (it only holds the API key). The discovery collector writes `ITAsset.platform_properties.external_probe` | the asset | TLS, HTTPS, headers, email auth, `probed_at` |
+| `vuln_scanner` | Nessus and others | `Vulnerability` + `VulnerabilityAssetLink` | asset link | **already the `vuln` dimension: not read here, so not counted twice** |
+| `ticketing`, `collab`, `transcribe` | (various) | not asset telemetry | | not read |
+
+Every connection also has `IntegrationConnection.last_sync_at / last_sync_status / last_sync_stats`
+(`pushed / pulled / updated / closed / errors`): counts only, no per-asset data.
+
+### Gaps in what is stored (for the Help Desk session; nothing here changes them)
+
+1. **The event's IP and timestamp are dropped.** `SiemAdapter.run_sync` keeps only `id, severity, cves, host,
+   rule`. `SecurityEvent.affected_ip` and `.timestamp` never reach the database. So a record's time is the sync
+   run's `completed_at`, and an event with an IP but no host name cannot be matched.
+2. **Identity events cannot be matched to an asset today.** Okta and Entra set `affected_host=None`; with the IP
+   dropped (gap 1) the stored record has no identity at all. Identity factors therefore read "not measured" on
+   real data until the providers store a host, IP or device id.
+3. **EDR stores detections only.** No device inventory, so "agent missing / stale" and "isolated" cannot be
+   derived. A host with no detections is "not measured", not "clean".
+4. **CMDB stores no CI status, owner, criticality or environment.**
+
+The reader already understands the richer shape (section 2), so each gap closes the day a provider stores the
+field. No code change is needed here.
+
+## 2. The normalised record
+
+`telemetry.normalise_records()` reads **every list of objects** in `sync_metadata` (today `events` and
+`exploits`) and folds well-known aliases into one shape:
+
+| Field | Read from (first present) |
+|---|---|
+| `host` | `host`, `hostname`, `host_name`, `affected_host`, `target_host`, `device_name`, `computer_name` |
+| `ip` | `ip`, `ip_address`, `affected_ip`, `target_ip` |
+| `mac`, `serial` | `mac` / `mac_address`, `serial` / `serial_number` |
+| `severity` | `severity` (lower-cased) |
+| `title` | `rule`, `rule_name`, `exploit`, `exploit_name`, `title`, `name` |
+| `id` | `id`, `source_id`, `source_event_id` |
+| `observed_at` | `timestamp`, `observed_at`, `last_seen`; else the sync run's `completed_at` |
+| `agent_status`, `isolated`, `mfa`, `privileged`, `user` | same names (not stored by any provider yet) |
+
+A record pulled again by a later sync (same connection, list and id) is counted once, at its latest sighting.
+Failed and running sync runs are skipped. At most the newest 2,000 runs within 365 days are read per request.
+
+## 3. Matching a record to an inventory asset
+
+`telemetry.match_asset()` calls the connector framework's own matcher, `sync_runner._match_ci_asset`
+(serial, then MAC, then FQDN, then host name, then IP, then name; exact, case-insensitive). There is **no new
+fuzzy matcher**: `srv01.corp.local` does not match an asset named `SRV01`. A `host` that is an IP address is
+matched as an IP. Loopback and link-local addresses are never an identity (`service._is_groupable_ip`, the same
+rule as the CIS room grouping). Records that match nothing are kept and reported as unmatched on the Telemetry
+card; they are never silently dropped. Agent id and cloud id are not stored by any connector sync, so they are
+not match keys.
+
+## 4. Factors
+
+Severity points: critical 10, high 5, medium 2, low 1, info 0; a factor is at its maximum (1.0) at 20 points.
+
+| Category (default weight, freshness) | Factor | Source field | Points (factor score 0-1) | Default weight in category | Measurable on real data today |
+|---|---|---|---|---|---|
+| EDR (30, 7 days) | Active detections | `events[].severity` | severity points / 20 | 60 | yes |
+| | EDR agent missing or stale | `devices[].agent_status` | missing / stale / offline = 1, healthy = 0 | 25 | no (gap 3) |
+| | Host isolated by EDR | `devices[].isolated` | isolated = 1 | 15 | no (gap 3) |
+| SIEM (20, 7 days) | Alerts on the host | `events[].severity` | severity points / 20 | 100 | yes |
+| Identity (15, 14 days) | Risky sign-ins to the host | `events[].severity` | severity points / 20 | 50 | no (gap 2) |
+| | Privileged accounts logging in | `events[].privileged` | 1 account = 0.5, 2 or more = 1 | 25 | no |
+| | Sign-ins without MFA | `events[].mfa` | any = 1 | 25 | no |
+| Penetration test (25, 90 days) | Confirmed-exploitable findings | `exploits[]` | any = 1 | 100 | yes |
+| CMDB (10, 30 days) | Not registered in the CMDB | `asset.platform_properties.cmdb` | no CI = 1, registered = 0 | 60 | yes, once a CMDB connector has synced; internal hardware assets only |
+| | Retired in the CMDB but still live | `...cmdb.<provider>.status` | retired / decommissioned = 1 | 40 | no (gap 4) |
+| EASM (10, 30 days, **off by default**) | Expired TLS certificate | `external_probe.tls_expired` | expired = 1 | 60 | yes |
+| | Live service without HTTPS | `external_probe.https_available` | live and no HTTPS = 1 | 40 | yes |
+
+EASM is off by default because the outside-in model already scores TLS and transport for external assets;
+switching it on counts them twice, and the settings screen says so. CMDB owner / criticality / environment feed
+asset value through the existing business-impact dimension once the CMDB sync writes them to the asset; they are
+not a telemetry factor, so they cannot be counted twice.
+
+## 5. Scoring
+
+- Factor state: **measured** (fresh record or attribute), **stale** (only records older than the category's
+  freshness window: shown with its last value, **not counted**), **not measured** (no record: never "safe"),
+  **off** (tenant switched the factor or its category off).
+- Telemetry dimension score = weighted mean of the measured, switched-on factors, each weighted
+  `category weight x factor weight / 100`.
+- The dimension joins the composite exactly like the others: `score = sum(w x s) / sum(w)` over the known
+  dimensions. Its default weight is 15 (relative to the other dimensions, which total 100).
+- **No telemetry, stale only, weight 0 or switched off -> the asset's score, band, contributions and data
+  quality are byte-for-byte what they were** (`with_telemetry`; tests
+  `test_defaults_leave_the_score_unchanged_without_telemetry`, `test_stale_only_...`).
+- The overall posture rolls up from the per-asset scores as before (`compute_tenant_posture` calls the same
+  scorer), so the mean, the bands and "highest risk" all include telemetry.
+- "Why this score": `GET /risk-posture/asset/{id}` now carries `telemetry.factors[]`, one row per factor with
+  `category`, `label`, `state`, `value`, `count`, `providers`, `connections`, `score`, `weight`,
+  `telemetry_points` (0-100 inside the dimension), `points` (added to the composite), `last_seen`,
+  `fresh_days`, `source`, `rule`.
+- Not stored: the daily risk snapshot table has no telemetry column (`dim_*`), so history charts show the
+  total only. Adding one needs a column, so it was left out.
+
+## 6. Settings
+
+Stored in `Tenant.settings['risk_telemetry']`, the same per-tenant settings store the risk model already
+reads for the room-scan criticality weights (`composite_weights`). No migration, no manual ALTER on production.
+
+```json
+{ "enabled": true, "weight": 15,
+  "categories": { "edr": { "enabled": true, "weight": 30, "fresh_days": 7,
+                           "factors": { "detections": { "enabled": true, "weight": 60 } } } } }
+```
+
+Validation (`validate_config`): weights 0-100, `fresh_days` 1-365, unknown category / factor / key rejected (400).
+
+| Endpoint | Does | Permission |
+|---|---|---|
+| `GET /risk-posture/telemetry/summary` | the Telemetry card: categories, totals, drivers, per-asset rows, records | `erm:risks:view` (router gate); owner-scoped like the dashboard |
+| `GET /risk-posture/telemetry/config` | config, defaults, catalog, `can_edit` | `erm:risks:view` |
+| `PUT /risk-posture/telemetry/config` | save; audited with before / after (`risk_telemetry_weights`) | Administrator role, the same rule as `PUT /risk-posture/weights` |
+| `POST /risk-posture/telemetry/preview` | current vs proposed score for up to 10 assets; saves nothing | `erm:risks:view` |
+
+## 7. Local fixture
+
+`backend/scripts/load_telemetry_fixture.py` (see its header). It calls no external service, builds each
+payload through the real `run_sync()` of the connector base classes, writes only tagged, inactive connections
+and their sync runs, never edits an asset, and has `--remove`.
+
+Note: the fixture's identity record carries a host name. The base class allows that, but Okta and Entra do not
+fill it today (gap 2); it is there to show the stale state, not to claim identity matching works on real data.

@@ -1547,3 +1547,15 @@ def compute_tenant_posture(
         },
         "weights": weights,
     }
+
+
+# ── Connector telemetry dimension (telemetry.py). Appended as a wrapper so the scorer above stays untouched:
+# every caller of compute_asset_risk (and the tenant sweep) gets the telemetry-aware result; an asset with
+# no connector telemetry gets the base result back unchanged.
+from .telemetry import with_telemetry as _with_telemetry  # noqa: E402
+
+_compute_asset_risk_base = compute_asset_risk
+
+
+def compute_asset_risk(db: Session, tenant_id: int, asset: ITAsset, *, persist: bool = True) -> Dict[str, Any]:  # noqa: F811
+    return _with_telemetry(db, tenant_id, asset, _compute_asset_risk_base(db, tenant_id, asset, persist=persist))

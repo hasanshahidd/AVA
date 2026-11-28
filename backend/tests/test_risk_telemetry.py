@@ -1,0 +1,313 @@
+"""Connector telemetry -> risk factors (grc/modules/risk_posture/telemetry.py).
+
+Covers: matching a record to an asset, each factor's points, weights and on/off, freshness / stale,
+"no telemetry = score unchanged", tenant isolation, config validation, and the "why this score" rows."""
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from grc.models import AuditLog, IntegrationConnection, ITAsset, SyncHistory, Tenant
+from grc.modules.connectors.base import ExploitConfirmation, PenTestAdapter, SecurityEvent, SiemAdapter
+from grc.modules.risk_posture import telemetry as tel
+
+NOW = datetime(2026, 11, 28, 12, 0, 0)
+CAT = dict(tel.CATALOG)          # the static catalog: independent of which providers are registered
+CFG = tel.default_config(CAT)
+
+
+def _idx(by_asset=None, **kw):
+    return {"now": NOW, "records": [], "by_asset": by_asset or {}, "connections": [], "cmdb_synced_at": None, "cmdb_providers": [], **kw}
+
+
+def _rec(category, days_old=0, **kw):
+    base = {"category": category, "provider": "p1", "connection_id": 1, "connection": "c1", "kind": "events", "id": "e",
+            "title": "t", "severity": None, "host": "h", "ip": None, "agent_status": None, "isolated": None, "mfa": None,
+            "privileged": None, "user": None, "observed_at": NOW - timedelta(days=days_old)}
+    return {**base, **kw}
+
+
+ASSET = SimpleNamespace(id=1, name="srv", host_name="srv", ip_address="10.0.0.5", primary_mac=None, serial_number=None, fqdn=None, platform_properties=None)
+
+
+def _factor(t, key):
+    return next(f for f in t["factors"] if f["key"] == key)
+
+
+# ── records: the adapters' own run_sync payload is what gets normalised ──────────────
+
+class _Siem(SiemAdapter):
+    provider = "mock"
+
+    def test_connection(self):
+        raise NotImplementedError
+
+    def fetch_events(self, *, since=None, limit=500):
+        return [SecurityEvent(source_event_id="E1", timestamp=NOW, severity="high", rule_name="Ransomware behaviour", affected_host="SRV01")]
+
+
+class _Pentest(PenTestAdapter):
+    provider = "mock"
+
+    def test_connection(self):
+        raise NotImplementedError
+
+    def fetch_exploits(self, *, since=None, limit=500):
+        return [ExploitConfirmation(source_id="X1", timestamp=NOW, cve_ids=["CVE-2024-1"], target_host="10.0.0.5", exploit_name="ms17_010")]
+
+
+def test_normalises_the_stored_siem_and_pentest_payloads():
+    ev = tel.normalise_records("siem", "mock", 7, "Mock SIEM", _Siem(console_url="", credentials={}).run_sync().details, NOW)
+    assert [(r["id"], r["severity"], r["host"], r["title"], r["observed_at"]) for r in ev] == [("E1", "high", "SRV01", "Ransomware behaviour", NOW)]
+    ex = tel.normalise_records("pentest", "mock", 8, "Mock PT", _Pentest(console_url="", credentials={}).run_sync().details, NOW)
+    assert (ex[0]["kind"], ex[0]["host"], ex[0]["title"], ex[0]["cves"]) == ("exploits", "10.0.0.5", "ms17_010", ["CVE-2024-1"])
+
+
+def test_record_timestamp_wins_over_the_sync_time():
+    r = tel.normalise_records("edr", "p", 1, "c", {"devices": [{"hostname": "h", "agent_status": "Offline", "last_seen": "2026-11-01T00:00:00Z"}]}, NOW)[0]
+    assert r["observed_at"] == datetime(2026, 11, 1) and r["agent_status"] == "offline"
+
+
+# ── each factor's points ─────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("sevs,score", [(["critical"], 0.5), (["high", "medium", "low"], 0.4), (["critical"] * 3, 1.0), (["info"], 0.0)])
+def test_severity_factor_points(sevs, score):
+    t = tel.asset_telemetry(ASSET, _idx({1: [_rec("siem", id=str(i), severity=s) for i, s in enumerate(sevs)]}), CFG, cat=CAT)
+    f = _factor(t, "siem.alerts")
+    assert (f["state"], f["score"], f["count"]) == ("measured", score, len(sevs))
+
+
+def test_edr_agent_isolation_identity_and_pentest_factors():
+    recs = [
+        _rec("edr", id="d", kind="devices", agent_status="offline", isolated=True),
+        _rec("identity", id="s1", mfa=False, privileged=True, user="adm"),
+        _rec("identity", id="s2", mfa=True, privileged=False, user="bob"),
+        _rec("pentest", id="x", kind="exploits"),
+    ]
+    t = tel.asset_telemetry(ASSET, _idx({1: recs}), CFG, cat=CAT)
+    assert _factor(t, "edr.agent_health")["score"] == 1.0
+    assert _factor(t, "edr.isolation")["score"] == 1.0
+    assert (_factor(t, "edr.detections")["state"], _factor(t, "edr.detections")["score"]) == ("measured", 0.0)   # covered host, no detections
+    assert (_factor(t, "identity.mfa_gap")["score"], _factor(t, "identity.mfa_gap")["value"]) == (1.0, "1 of 2 sign-ins without MFA")
+    assert _factor(t, "identity.privileged_logons")["score"] == 0.5
+    assert _factor(t, "identity.risky_signins")["state"] == "not_measured"   # no severity on those sign-ins
+    assert _factor(t, "pentest.confirmed_exploits")["score"] == 1.0
+
+
+def test_cmdb_unregistered_needs_a_synced_cmdb_and_a_hardware_identity():
+    assert _factor(tel.asset_telemetry(ASSET, _idx(), CFG, cat=CAT), "cmdb.unregistered")["state"] == "not_measured"
+    idx = _idx(cmdb_synced_at=NOW, cmdb_providers=["broadcom_cmdb"])
+    assert _factor(tel.asset_telemetry(ASSET, idx, CFG, cat=CAT), "cmdb.unregistered")["score"] == 1.0
+    reg = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"cmdb": {"broadcom_cmdb": {"ci_id": "CI-9", "status": "Retired"}}}})
+    t = tel.asset_telemetry(reg, idx, CFG, cat=CAT)
+    assert _factor(t, "cmdb.unregistered")["score"] == 0.0 and _factor(t, "cmdb.lifecycle")["score"] == 1.0
+    assert _factor(tel.asset_telemetry(ASSET, idx, CFG, is_external=True, cat=CAT), "cmdb.unregistered")["state"] == "not_measured"
+
+
+# ── missing = not measured, old = stale, off = off ───────────────────────────────────
+
+def test_no_telemetry_is_not_measured_not_safe():
+    t = tel.asset_telemetry(ASSET, _idx(), CFG, cat=CAT)
+    assert (t["known"], t["state"], t["score"]) == (False, "not_measured", 0.0)
+    assert {f["state"] for f in t["factors"]} == {"not_measured"} and all(f["score"] is None for f in t["factors"])
+
+
+def test_old_telemetry_is_stale_shown_and_not_counted():
+    t = tel.asset_telemetry(ASSET, _idx({1: [_rec("siem", days_old=8, severity="critical")]}), CFG, cat=CAT)
+    f = _factor(t, "siem.alerts")
+    assert (f["state"], f["score"], f["value"], f["telemetry_points"]) == ("stale", 0.5, "1 critical", 0.0)
+    assert (t["known"], t["state"], t["by_category"]["siem"]) == (False, "stale", "stale")
+    wider = tel.validate_config({"categories": {"siem": {"fresh_days": 30}}}, CAT)
+    assert _factor(tel.asset_telemetry(ASSET, _idx({1: [_rec("siem", days_old=8, severity="critical")]}), wider, cat=CAT), "siem.alerts")["state"] == "measured"
+
+
+def test_weights_and_on_off():
+    recs = [_rec("siem", id="a", severity="critical"), _rec("pentest", id="x", kind="exploits")]   # siem 0.5, pentest 1.0
+    t = tel.asset_telemetry(ASSET, _idx({1: recs}), CFG, cat=CAT)
+    assert t["score"] == round((20 * 0.5 + 25 * 1.0) / 45, 4)                                       # default category weights 20 / 25
+    heavy = tel.validate_config({"categories": {"siem": {"weight": 75}}}, CAT)
+    assert tel.asset_telemetry(ASSET, _idx({1: recs}), heavy, cat=CAT)["score"] == round((75 * 0.5 + 25 * 1.0) / 100, 4)
+    off = tel.validate_config({"categories": {"pentest": {"enabled": False}}}, CAT)
+    t_off = tel.asset_telemetry(ASSET, _idx({1: recs}), off, cat=CAT)
+    assert t_off["score"] == 0.5 and _factor(t_off, "pentest.confirmed_exploits")["enabled"] is False
+    f_off = tel.validate_config({"categories": {"siem": {"factors": {"alerts": {"enabled": False}}}}}, CAT)
+    assert tel.asset_telemetry(ASSET, _idx({1: recs}), f_off, cat=CAT)["score"] == 1.0
+
+
+def test_easm_is_off_by_default_so_the_outside_in_model_is_not_double_counted():
+    ext = SimpleNamespace(**{**vars(ASSET), "platform_properties": {"external_probe": {"probed_at": NOW.isoformat(), "tls_expired": True, "live": True}}})
+    t = tel.asset_telemetry(ext, _idx(), CFG, is_external=True, cat=CAT)
+    assert _factor(t, "easm_source.tls_expired")["score"] == 1.0 and t["known"] is False
+    on = tel.validate_config({"categories": {"easm_source": {"enabled": True}}}, CAT)
+    assert tel.asset_telemetry(ext, _idx(), on, is_external=True, cat=CAT)["score"] == 1.0
+
+
+# ── config validation ────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("bad", [
+    {"nope": 1}, {"weight": 101}, {"weight": -1}, {"weight": "15"}, {"enabled": "yes"},
+    {"categories": {"quantum": {}}}, {"categories": {"siem": {"weight": 500}}}, {"categories": {"siem": {"fresh_days": 0}}},
+    {"categories": {"siem": {"fresh_days": 400}}}, {"categories": {"siem": {"colour": "red"}}},
+    {"categories": {"siem": {"factors": {"ghost": {}}}}}, {"categories": {"siem": {"factors": {"alerts": {"weight": 101}}}}},
+    {"categories": {"siem": {"factors": {"alerts": {"boost": 2}}}}}, [],
+])
+def test_config_rejects_unknown_keys_and_out_of_range(bad):
+    with pytest.raises(ValueError):
+        tel.validate_config(bad, CAT)
+
+
+def test_config_merges_a_partial_over_the_defaults():
+    cfg = tel.validate_config({"weight": 40, "categories": {"edr": {"factors": {"isolation": {"weight": 5}}}}}, CAT)
+    assert cfg["weight"] == 40 and cfg["categories"]["edr"]["factors"]["isolation"] == {"enabled": True, "weight": 5.0}
+    assert cfg["categories"]["siem"] == CFG["categories"]["siem"] and tel.validate_config(None, CAT) == CFG
+
+
+def test_a_category_added_to_the_registry_later_is_picked_up(monkeypatch):
+    from grc.modules.connectors import registry
+    monkeypatch.setitem(registry.PROVIDER_REGISTRY, "newndr", registry.ProviderMeta(provider="newndr", label="New NDR", category="ndr", description="", auth_method="api_key"))
+    cat = tel.catalog()
+    assert "alerts" in cat["ndr"]["factors"] and "ticketing" not in cat and "vuln_scanner" not in cat
+    assert tel.validate_config({"categories": {"ndr": {"weight": 12}}}, cat)["categories"]["ndr"]["weight"] == 12
+
+
+# ── database: matching, tenant isolation, the score hook, the tenant roll-up ─────────
+
+@pytest.fixture()
+def db():
+    eng = create_engine("sqlite://")
+    ITAsset.__table__.metadata.create_all(eng, tables=[t.__table__ for t in (Tenant, ITAsset, AuditLog, IntegrationConnection, SyncHistory)])
+    s = sessionmaker(bind=eng, autoflush=False, future=True)()
+    s.add_all([Tenant(id=1, name="A", slug="a"), Tenant(id=2, name="B", slug="b")])
+    s.add_all([
+        ITAsset(id=1, tenant_id=1, name="SRV01", host_name="SRV01", ip_address="10.0.0.5", asset_type="server"),
+        ITAsset(id=2, tenant_id=1, name="web", host_name="web", fqdn="web.bank.example", serial_number="SN-1", primary_mac="AA:BB:CC:00:11:22", asset_type="server"),
+        ITAsset(id=3, tenant_id=1, name="quiet", host_name="quiet", ip_address="10.0.0.9", asset_type="server"),
+        ITAsset(id=4, tenant_id=2, name="SRV01", host_name="SRV01", ip_address="10.0.0.5", asset_type="server"),
+    ])
+    s.commit()
+    yield s
+    s.close()
+
+
+def _sync(db, tenant_id, category, provider, payload, days_old=0, status="success"):
+    c = IntegrationConnection(tenant_id=tenant_id, integration_type=provider, category=category, connection_name=f"{provider}-{tenant_id}-{days_old}",
+                              console_url="https://fixture.invalid", is_active=False, last_sync_at=NOW)
+    db.add(c)
+    db.flush()
+    db.add(SyncHistory(tenant_id=tenant_id, connection_id=c.id, sync_type="manual", status=status,
+                       completed_at=NOW - timedelta(days=days_old), sync_metadata=payload))
+    db.commit()
+    return c
+
+
+@pytest.mark.parametrize("rec,asset_id", [
+    ({"host": "srv01"}, 1), ({"host": "10.0.0.5"}, 1), ({"ip": "10.0.0.5"}, 1), ({"host": "web.bank.example"}, 2),
+    ({"serial": "SN-1"}, 2), ({"mac": "aa:bb:cc:00:11:22"}, 2), ({"host": "srv01.corp.local"}, None),
+    ({"host": "127.0.0.1"}, None), ({"host": "unknown-host"}, None), ({}, None),
+])
+def test_match_uses_the_connector_matcher_and_never_guesses(db, rec, asset_id):
+    a = tel.match_asset(db, 1, rec)
+    assert (a.id if a else None) == asset_id
+
+
+def test_index_reads_runs_once_dedups_and_skips_failed(db):
+    ev = {"events": [{"id": "E1", "severity": "high", "host": "SRV01", "rule": "r"}]}
+    _sync(db, 1, "edr", "crowdstrike", ev)
+    c = _sync(db, 1, "siem", "splunk", ev, days_old=2)
+    db.add(SyncHistory(tenant_id=1, connection_id=c.id, sync_type="manual", status="success", completed_at=NOW, sync_metadata=ev))   # same event re-pulled
+    _sync(db, 1, "siem", "qradar", ev, status="failed")
+    _sync(db, 1, "ticketing", "servicenow", {"created": [{"external_id": "INC1", "host": "SRV01"}]})                               # not telemetry
+    db.commit()
+    idx = tel.load_index(db, 1, NOW)
+    assert sorted((r["category"], r["provider"], r["observed_at"]) for r in idx["records"]) == [("edr", "crowdstrike", NOW), ("siem", "splunk", NOW)]
+    assert set(idx["by_asset"]) == {1} and tel.load_index(db, 1) is idx
+
+
+def test_tenant_isolation(db):
+    _sync(db, 2, "siem", "splunk", {"events": [{"id": "E9", "severity": "critical", "host": "SRV01"}]})
+    assert tel.load_index(db, 1, NOW)["records"] == []
+    idx2 = tel.load_index(db, 2, NOW)
+    assert set(idx2["by_asset"]) == {4}   # tenant 2's own SRV01, not tenant 1's
+
+
+BASE = {
+    "score": 50.0, "band": {"label": "elevated", "description": "Remediate soon"}, "data_quality": 75.0,
+    "weights": {"cis": 0.25, "vuln": 0.30, "cia": 0.15, "ctrl": 0.15, "risk": 0.15},
+    "known_dimensions": ["vuln", "cia", "ctrl", "risk"],
+    "components": {"cis": {"score": 0.0, "known": False}, "vuln": {"score": 0.5, "known": True}, "cia": {"score": 0.5, "known": True},
+                   "ctrl": {"score": 1.0, "known": True}, "risk": {"score": 0.0, "known": True}},
+    "contributions": {"cis": 0.0, "vuln": 20.0, "cia": 10.0, "ctrl": 20.0, "risk": 0.0},
+}
+
+
+def test_defaults_leave_the_score_unchanged_without_telemetry(db):
+    asset = db.get(ITAsset, 3)
+    out = tel.with_telemetry(db, 1, asset, BASE)
+    assert {k: out[k] for k in BASE} == BASE                                     # every existing field identical
+    assert out["telemetry"]["counted"] is False and out["telemetry"]["state"] == "not_measured"
+    assert "telemetry" not in out["components"] and "telemetry" not in out["weights"]
+
+
+def test_stale_only_telemetry_also_leaves_the_score_unchanged(db):
+    _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "critical", "host": "quiet"}]}, days_old=30)
+    tel.load_index(db, 1, NOW)
+    out = tel.with_telemetry(db, 1, db.get(ITAsset, 3), BASE)
+    assert {k: out[k] for k in BASE} == BASE and out["telemetry"]["state"] == "stale"
+
+
+def test_telemetry_moves_the_score_and_explains_it(db):
+    _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "critical", "host": "SRV01", "rule": "Lateral movement"},
+                                               {"id": "E2", "severity": "critical", "host": "SRV01", "rule": "C2 beacon"}]})
+    tel.load_index(db, 1, NOW)
+    asset = db.get(ITAsset, 1)
+    out = tel.with_telemetry(db, 1, asset, BASE)
+    # base: known weights 0.75 carrying 0.375 (= 50.0); telemetry scores 1.0 at weight 0.15
+    assert out["score"] == round((0.375 + 0.15 * 1.0) / 0.90 * 100, 1) == 58.3
+    assert out["band"]["label"] == "elevated" and out["known_dimensions"][-1] == "telemetry"
+    assert out["contributions"]["telemetry"] == round(0.15 / 0.90 * 100, 1)
+    assert abs(sum(out["contributions"].values()) - out["score"]) <= 0.2          # the rows add up to the total
+    assert out["data_quality"] == round(0.90 / 1.15 * 100, 1)
+    f = _factor(out["telemetry"], "siem.alerts")
+    assert (f["providers"], f["connections"], f["value"], f["count"], f["points"], f["weight"], f["last_seen"]) == \
+        (["splunk"], ["splunk-1-0"], "2 critical", 2, out["contributions"]["telemetry"], 20.0, NOW.isoformat())
+    assert BASE["score"] == 50.0 and "telemetry" not in BASE["components"]       # the base result is not mutated
+    # a tenant weight of 0, or the dimension switched off, takes it back out
+    for cfg in (tel.validate_config({"weight": 0}), tel.validate_config({"enabled": False})):
+        assert tel.with_telemetry(db, 1, asset, BASE, cfg)["score"] == 50.0
+    assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config({"weight": 60}))["score"] > out["score"]
+
+
+def test_outside_in_result_gets_the_dimension_too(db):
+    _sync(db, 1, "pentest", "metasploit", {"exploits": [{"id": "X1", "host": "web.bank.example", "exploit": "sqli"}]})
+    tel.load_index(db, 1, NOW)
+    easm = {"mode": "easm", "score": 20.0, "band": {"label": "contained"}, "data_quality": 100.0,
+            "components": {"hygiene": {"score": 0.2, "weight": 1.0, "known": True, "weight_pct": 100}},
+            "weights": {"hygiene": 1.0}, "known_dimensions": ["hygiene"], "contributions": {"hygiene": 20.0}}
+    out = tel.with_telemetry(db, 1, db.get(ITAsset, 2), easm)
+    assert out["score"] == round((0.2 + 0.15) / 1.15 * 100, 1) and out["data_quality"] == 100.0
+    assert out["components"]["telemetry"]["label"] == "Connector telemetry" and out["components"]["hygiene"]["weight_pct"] == 87
+
+
+def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
+    monkeypatch.setattr(tel, "inventory_assets", lambda d, t, owner_id=None: d.query(ITAsset).filter(ITAsset.tenant_id == t).all())
+    _sync(db, 1, "edr", "crowdstrike", {"events": [{"id": "D1", "severity": "high", "host": "SRV01", "rule": "Mimikatz"}]})
+    _sync(db, 1, "identity", "okta", {"events": [{"id": "S1", "severity": "medium", "host": "web.bank.example"}]}, days_old=40)
+    _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "low", "host": "ghost-host"}]})
+    s = tel.tenant_summary(db, 1)
+    rows = s["assets"]
+    assert s["totals"] == {"assets": 3, "measured": 1, "stale": 1, "not_measured": 1}
+    for c in s["categories"]:
+        for state in ("measured", "stale", "not_measured"):
+            assert c[state] == sum(1 for r in rows if r["by_category"][c["key"]] == state)
+    edr = next(c for c in s["categories"] if c["key"] == "edr")
+    assert (edr["measured"], edr["records"], edr["records_matched"], [x["provider"] for x in edr["connections"]]) == (1, 1, 1, ["crowdstrike"])
+    assert next(c for c in s["categories"] if c["key"] == "siem")["records_matched"] == 0      # the unmatched record is reported, not hidden
+    assert [(d["key"], d["assets"]) for d in s["drivers"]] == [("edr.detections", 1)]
+    recs = {r["title"]: r for r in s["records"]}
+    assert recs["Mimikatz"]["factors"] == ["edr.detections"] and recs["Mimikatz"]["fresh"] and recs["Mimikatz"]["asset_id"] == 1
+    assert not next(r for r in s["records"] if r["category"] == "identity")["fresh"]
+    # the factor's count on an asset row == the records its drill lists
+    f = next(x for x in rows[0]["factors"] if x["key"] == "edr.detections") if rows[0]["id"] == 1 else None
+    assert f and f["count"] == sum(1 for r in s["records"] if r["asset_id"] == 1 and "edr.detections" in r["factors"] and r["fresh"])
