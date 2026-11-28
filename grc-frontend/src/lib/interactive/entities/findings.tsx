@@ -7,6 +7,7 @@
  * has_exploit · kev (bools) · epss (range, min only) · state (open|closed|all) · status · asset (id list,
  * 'none') · source (list) · department (id list, 'none') · cve (exact id list, 'none') · first / resolved
  * (date or 'from..to': first detected / resolved in that window) · overdue · exception · ai_pentest (bools) ·
+ * priority (contextual-priority tier list) · family (';'-separated finding types) ·
  * raw=1 (count stored rows, not distinct findings) · q / match (search text / fields, register URL only).
  */
 import { findingsParams, findingsSummary, listFindings, type FindingRow } from '../api';
@@ -51,6 +52,9 @@ const FACETS: Facet[] = [
   { key: 'department', label: 'Department', type: 'text' },
   { key: 'cve', label: 'CVE', type: 'text' },
   { key: 'ai_pentest', label: 'AI pentest', type: 'bool', trueLabel: 'Raised by AI pentest', falseLabel: 'Not from AI pentest' },
+  { key: 'priority', label: 'Contextual priority', type: 'enum', options: ['critical', 'high', 'medium', 'low', 'unscored'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) },
+  { key: 'family', label: 'Finding type', type: 'text' },   // ';'-separated plugin families ('uncategorized' = none)
+  { key: 'status', label: 'Status', type: 'text' },
 ];
 const facet = (k: string) => FACETS.find((f) => f.key === k);
 
@@ -73,6 +77,8 @@ function title(f: Filters): string {
   if (f.department) parts.push(f.department === 'none' ? 'no department' : `department ${f.department}`);
   if (f.asset) parts.push(f.asset === 'none' ? 'no linked asset' : `asset ${f.asset}`);
   if (f.status) parts.push(f.status.replace(/_/g, ' '));
+  if (f.priority) parts.push(`${valueLabel(facet('priority'), f.priority)} contextual priority`);
+  if (f.family) parts.push(`type ${f.family.replace(/;/g, ', ')}`);
   if (inc.length && f.state === 'closed') parts.push('closed');
   if (f.q) parts.push(`matching “${f.q}”`);
   return [head, ...parts].join(' · ');
@@ -102,6 +108,7 @@ const findings: EntityDef<FindingRow> = {
     { key: 'severity', label: 'Severity' }, { key: 'age', label: 'Age' }, { key: 'assessment', label: 'Assessment' },
     { key: 'asset', label: 'Asset' }, { key: 'source', label: 'Source' }, { key: 'status', label: 'Status' },
     { key: 'department', label: 'Department' }, { key: 'cve', label: 'CVE' },
+    { key: 'priority', label: 'Contextual priority' }, { key: 'family', label: 'Finding type' },
   ],
   searchFields: [
     { key: 'title', label: 'Title' }, { key: 'cve_id', label: 'CVE' }, { key: 'vuln_id', label: 'Finding ID' },

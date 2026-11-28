@@ -233,3 +233,19 @@ def test_top_assets_ride_along_and_lift_their_own_filter():
     assert len(f["top_assets"]) > 1   # asset filter lifted on its own tile
     for a in f["top_assets"]:
         assert a["open"] == _count(b, severity="critical", asset=str(a["asset_id"]))
+
+
+def test_family_and_priority_groups_select_exactly_their_group():
+    b = _basis()
+    fams = [None, "Web Servers", "General", "Windows : Microsoft Bulletins"]
+    for r in b.rows:
+        r["plugin_family"] = fams[r["id"] % 4]
+        r["composite_priority"] = [None, 9.5, 7.0, 4.2, 0.5][r["id"] % 5]
+    rows = match_findings(b, NOW, RESOLVED_STATUSES)
+    for by in ("family", "priority"):
+        groups = group_counts(rows, b, by, NOW)
+        assert sum(g["count"] for g in groups) == len(rows)
+        assert all(g["count"] == _count(b, **{by: g["key"]}) for g in groups)
+    assert [g["key"] for g in group_counts(rows, b, "priority", NOW)] == ["critical", "high", "medium", "low", "unscored"]
+    assert _count(b, family="web servers;general") == _count(b, family="web servers") + _count(b, family="general")
+    assert _count(b, priority="critical,high") == _count(b, priority="critical") + _count(b, priority="high")

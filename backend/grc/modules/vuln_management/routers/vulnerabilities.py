@@ -344,10 +344,13 @@ class FindingFacets:
         overdue: Optional[bool] = None,
         exception: Optional[bool] = None,
         ai_pentest: Optional[bool] = None,
+        family: Optional[str] = Query(None, max_length=600, description="';'-separated plugin families; 'uncategorized' = none"),
+        priority: Optional[str] = Query(None, max_length=60, description="csv of contextual-priority tiers critical,high,medium,low,unscored"),
     ):
         extra = dict(first_from=_when(first_from), first_to=_when(first_to, end=True),
                      resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
-                     department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest)
+                     department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest,
+                     family=family, priority=priority)
         self.distinct = distinct
         self.department_id = department_id
         self.state = (f"={status_filter}" if status_filter else "closed" if closed_only

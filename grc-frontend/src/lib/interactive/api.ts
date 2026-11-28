@@ -42,7 +42,7 @@ export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] }
     if (from) p[`${k}_from`] = from;
     if (to) p[`${k}_to`] = to;
   }
-  for (const k of ['department', 'cve'] as const) if (f[k]) p[k] = f[k];
+  for (const k of ['department', 'cve', 'family', 'priority'] as const) if (f[k]) p[k] = f[k];
   for (const k of ['severity', 'assessment', 'source', 'asset'] as const) if (f[k]) p[k] = f[k];
   const age = dec.range(f.age);
   if (age?.min != null) p.age_min = age.min;

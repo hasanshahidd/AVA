@@ -28,14 +28,17 @@ AGE_BUCKETS: Tuple[Tuple[str, Optional[int], Optional[int]], ...] = (
 # from the C-level view) — change both together.
 ASSESSMENTS = {"vulnerability_scan": "Vulnerability scan", "web_application_scan": "Web application scan",
                "penetration_test": "Penetration test"}
-GROUP_BYS = ("severity", "age", "assessment", "source", "status", "asset", "department", "cve")
+GROUP_BYS = ("severity", "age", "assessment", "source", "status", "asset", "department", "cve", "family", "priority")
+# Contextual-priority tiers of composite_priority (0-10): the cut-offs of /dashboard/threat-intel priority_buckets.
+PRIORITY_TIERS = ("critical", "high", "medium", "low", "unscored")
 SEARCH_FIELDS = ("title", "cve_id", "vuln_id", "affected_host", "asset")
 
 _V_KEYS = ("id", "severity", "status", "source", "discovered_at", "kev_flag", "public_exploit_count",
            "exploitdb_count", "epss_score", "cve_id", "affected_host", "nvd_last_synced_at", "public_exploit_synced_at",
            "title", "affected_url", "affected_component",  # these three: the register's dedup key
            "vuln_id",
-           "created_at", "resolved_at", "due_date", "is_exception")  # first-detected / resolved windows, overdue, exceptions
+           "created_at", "resolved_at", "due_date", "is_exception",  # first-detected / resolved windows, overdue, exceptions
+           "plugin_family", "composite_priority")  # finding type / contextual-priority tier (Vulnerabilities overview)
 
 
 def sev_of(s: Optional[str]) -> str:
@@ -49,6 +52,14 @@ def age_days(discovered_at: Optional[datetime], now: datetime) -> int:
 
 def age_bucket(days: int) -> Tuple[str, Optional[int], Optional[int]]:
     return next(b for b in AGE_BUCKETS if b[2] is None or days <= b[2])
+
+
+def priority_tier(p: Optional[float]) -> str:
+    return "unscored" if p is None else "critical" if p >= 9 else "high" if p >= 7 else "medium" if p >= 4 else "low"
+
+
+def family_of(v: Dict[str, Any]) -> str:
+    return (v.get("plugin_family") or "uncategorized").strip().lower()
 
 
 def assessment_of(source: Optional[str]) -> str:
@@ -172,6 +183,8 @@ def match_findings(
     overdue: Optional[bool] = None,      # past due_date and still open
     exception: Optional[bool] = None,    # is_exception flag
     ai_pentest: Optional[bool] = None,   # source is an ai-pentest lane (the exec "pentest" section's rule)
+    family: Optional[str] = None,        # ';'-separated plugin families (names contain commas); 'uncategorized' = none
+    priority: Optional[str] = None,      # csv of PRIORITY_TIERS
 ) -> List[Dict[str, Any]]:
     """Rows of `basis` passing every given filter. Pure: the same predicates the tiles are counted with."""
     closed = set(resolved)
@@ -179,7 +192,8 @@ def match_findings(
     for vid, aid in basis.links:
         linked.setdefault(vid, set()).add(aid)
     sev_f, src_f, asm_f, ast_f = split_csv(severity), split_csv(source), split_csv(assessment), split_csv(asset)
-    dep_f, cve_f = split_csv(department), split_csv(cve)
+    dep_f, cve_f, pri_f = split_csv(department), split_csv(cve), split_csv(priority)
+    fam_f = {p.strip().lower() for p in (family or "").split(";") if p.strip()}
     first = first_detected(basis) if (first_from or first_to) else {}
     not_real = {"false_positive", "auto_closed_decommissioned"}   # dedup_count NOT_A_FINDING + RETIRED statuses
     needle = (search or "").strip().lower()
@@ -235,6 +249,10 @@ def match_findings(
         if exception is not None and bool(v.get("is_exception")) != exception:
             return False
         if ai_pentest is not None and ("ai-pentest" in (v["source"] or "").lower()) != ai_pentest:
+            return False
+        if fam_f and family_of(v) not in fam_f:
+            return False
+        if priority and not _passes(priority_tier(v.get("composite_priority")), pri_f):
             return False
         if member_ids is not None and not (set(basis.members.get(v["id"], [v["id"]])) & member_ids):
             return False
@@ -327,6 +345,11 @@ def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetim
         elif by == "cve":
             c = v["cve_id"]
             add((c or "none").lower(), c or "No CVE")
+        elif by == "family":
+            add(family_of(v), (v.get("plugin_family") or "Uncategorized").strip())
+        elif by == "priority":
+            t = priority_tier(v.get("composite_priority"))
+            add(t, t.capitalize())
         else:  # asset
             on = linked.get(v["id"])
             for a in on or ():
@@ -335,6 +358,8 @@ def group_counts(rows: List[Dict[str, Any]], basis: Basis, by: str, now: datetim
                 add("none", "No linked asset")
     if by == "severity":
         return [out[s] for s in SEVS if s in out]
+    if by == "priority":
+        return [out[t] for t in PRIORITY_TIERS if t in out]
     if by == "age":
         order = [f"{'' if lo is None else lo}..{'' if hi is None else hi}" for _, lo, hi in AGE_BUCKETS]
         return [out[k] for k in order if k in out]
@@ -394,5 +419,8 @@ if __name__ == "__main__":  # pure self-check — no DB
     b.depts = {1: {7}}
     assert m(department="7") == [1] and m(department="none") == [2, 4] and m(ai_pentest=True) == [2, 4]
     fl = flow(b, now_, ["closed"], 30)
+    b.rows[0]["plugin_family"], b.rows[0]["composite_priority"] = "Web Servers", 9.5
+    assert m(family="web servers") == [1] and m(family="uncategorized") == [2, 4] and m(priority="critical") == [1] and m(priority="unscored") == [2, 4]
+    assert [(g["key"], g["count"]) for g in group_counts(b.rows, b, "priority", now_)] == [("critical", 1), ("unscored", 3)]
     assert fl["added"] == 2 and fl["resolved"] == 0 and sum(x["added"] for x in fl["days"]) == 2
     print("finding_basis self-check OK")
