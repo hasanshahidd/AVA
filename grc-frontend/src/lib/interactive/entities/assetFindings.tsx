@@ -65,8 +65,18 @@ const age = (r: AssetFindingRow) => { const d = utc(r.discovered_at); return d ?
 const assetFindings: EntityDef<AssetFindingRow> = {
   key: 'assetFindings', label: 'open finding', plural: 'open findings', implemented: true,
   registerPath: '/assets',
-  // the findings register applies the same asset (and severity / KEV) as removable chips
-  toRegisterUrl: (f, o) => registerUrl('/vulnerabilities', f, o, { pane: 'reg' }),
+  // "Open in register" = the asset's own findings list (Vulnerabilities tab), which counts on THIS per-asset basis, so
+  // the drawer total and the list agree for every asset. The estate findings register is on the dashboard basis, which
+  // leaves an uncredentialed sweep host out (asset 296 locally: 104 here, 0 there), so it is used only for filters the
+  // asset list cannot apply (KEV, has-CVE), where the asset + filters travel as removable chips.
+  toRegisterUrl: (f, o) => {
+    const other = Object.keys(f).filter((k) => k !== 'asset' && k !== 'severity');
+    if (!f.asset || !/^\d+$/.test(f.asset) || other.length) return registerUrl('/vulnerabilities', f, o, { pane: 'reg' });
+    const p = new URLSearchParams({ tab: 'vulnerabilities' });
+    if (f.severity) p.set('c.vulns.severity', f.severity);
+    if (o?.q) p.set('c.vulns.q', o.q);
+    return `/assets/${f.asset}?${p.toString()}`;
+  },
   fetch: async (f, o) => {
     let rows = await rowsFor(f, o.q, o.matchOn);
     const sort = o.sort ?? '-severity', key = sort.replace(/^-/, ''), desc = sort.startsWith('-');

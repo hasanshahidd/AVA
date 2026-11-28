@@ -181,7 +181,8 @@ function Palette({ onClose, initialScope = null, initialQ = '' }: { onClose: () 
       key: g.key, label: g.label, total: g.total, allHref: g.q ? exploreHref(g.q) : undefined,
       items: g.hits.map((h) => ({ kind: 'hit', id: `${g.key}:${h.id}`, hit: h })),
     }));
-    if (tickets.data?.length) {
+    // Help Desk tickets are their own module: inside another module's scope they are not listed
+    if (tickets.data?.length && (!scope || scope === 'tickets')) {
       out.push({ key: 'tickets', label: 'Help Desk tickets', total: tickets.data.length, allHref: '/helpdesk/tickets', items: tickets.data.slice(0, 6).map((t) => ({
         kind: 'hit', id: `tickets:${t.name}`,
         hit: { type: 'tickets', id: t.name, title: t.subject || `Ticket ${t.name}`, subtitle: [`#${t.name}`, t.process, t.status, t.priority].filter(Boolean).join(' · '), href: `/helpdesk/tickets/${encodeURIComponent(t.name)}`, relations: [] },

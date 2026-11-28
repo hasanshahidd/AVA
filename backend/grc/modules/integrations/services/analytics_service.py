@@ -54,7 +54,7 @@ def scanner_asset_rows(db: Session, tenant_id: int, connection_id: Optional[int]
         .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
         .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
         .filter(Vulnerability.tenant_id == tenant_id, ITAsset.tenant_id == tenant_id,
-                Vulnerability.source.in_(SCANNER_SOURCES))
+                Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None))
     )
     if connection_id:
         q = q.filter(Vulnerability.connection_id == connection_id)
@@ -72,7 +72,7 @@ def scanner_findings_query(db: Session, tenant_id: int, *, connection_id: Option
     `severity` is a csv of known severities; anything unknown is ignored (never reaches SQL)."""
     q = db.query(Vulnerability).filter(
         Vulnerability.tenant_id == tenant_id,
-        Vulnerability.source.in_(SCANNER_SOURCES),
+        Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
     )
     if connection_id:
         q = q.filter(Vulnerability.connection_id == connection_id)
@@ -117,7 +117,7 @@ class AnalyticsService:
     def get_overview(db: Session, tenant_id: int, connection_id: Optional[int] = None) -> Dict[str, Any]:
         base_filter = [
             Vulnerability.tenant_id == tenant_id,
-            Vulnerability.source.in_(SCANNER_SOURCES),
+            Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
         ]
         if connection_id:
             base_filter.append(Vulnerability.connection_id == connection_id)
@@ -182,7 +182,7 @@ class AnalyticsService:
 
         base_filter = [
             Vulnerability.tenant_id == tenant_id,
-            Vulnerability.source.in_(SCANNER_SOURCES),
+            Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
         ]
         if connection_id:
             base_filter.append(Vulnerability.connection_id == connection_id)
@@ -226,7 +226,7 @@ class AnalyticsService:
     ) -> Dict[str, Any]:
         base_filter = [
             Vulnerability.tenant_id == tenant_id,
-            Vulnerability.source.in_(SCANNER_SOURCES),
+            Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
             Vulnerability.closed_at.isnot(None),
         ]
         if connection_id:
@@ -271,7 +271,7 @@ class AnalyticsService:
         now = datetime.utcnow()
         base_filter = [
             Vulnerability.tenant_id == tenant_id,
-            Vulnerability.source.in_(SCANNER_SOURCES),
+            Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
             Vulnerability.due_date.isnot(None),
         ]
         if connection_id:
@@ -381,7 +381,7 @@ class AnalyticsService:
             vuln_count = db.query(func.count(Vulnerability.id)).filter(
                 Vulnerability.tenant_id == tenant_id,
                 Vulnerability.connection_id == conn.id,
-                Vulnerability.source.in_(SCANNER_SOURCES),
+                Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
             ).scalar() or 0
 
             conn_asset_ids = sorted(r[0] for r in scanner_asset_rows(db, tenant_id, conn.id))
@@ -459,7 +459,7 @@ class AnalyticsService:
     ) -> Dict[str, Any]:
         base_filter = [
             Vulnerability.tenant_id == tenant_id,
-            Vulnerability.source.in_(SCANNER_SOURCES),
+            Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
             _SCORE.isnot(None),
         ]
         if connection_id:
