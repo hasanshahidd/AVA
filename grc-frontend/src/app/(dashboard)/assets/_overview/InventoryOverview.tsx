@@ -536,7 +536,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
             <p className="m-0 mt-2 text-[12px] leading-[1.55] text-[#475569]">
               Mean CIS benchmark score across <Ids ids={allScored} n={f.scanned} label="Assets with a CIS score" title="Assets with a CIS benchmark score" className="font-semibold text-[#0F172A]" /> scanned {f.scanned === 1 ? 'asset' : 'assets'}
               {f.unscanned > 0 ? <> · {allScored.length === f.scanned
-                ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={f.unscanned} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="font-semibold text-[#0F172A]" />
+                ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={f.unscanned} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="font-semibold text-[#0F172A]" />
                 : <span className="font-semibold text-[#0F172A]">{nfmt(f.unscanned)}</span>} not yet scanned</> : null}.
             </p>
           </div>
@@ -554,7 +554,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
                 <i aria-hidden className="h-[10px] w-[10px] shrink-0 rounded-[3px]" style={{ background: p.c }} />
                 <span className="min-w-0 flex-1 truncate text-[#334155]">{p.label} <span className="text-[#94A3B8]">{p.range}</span></span>
                 {p.key === 'unscanned' && allScored.length === f.scanned && p.n > 0
-                  ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />
+                  ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />
                   : <Ids ids={idsOf(p.key)} n={p.n} label={`${p.label} CIS score`} title={`Assets with a CIS score: ${p.label} (${p.range})`} className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />}
                 <span className="w-[34px] shrink-0 text-right text-[11px] tabular-nums text-[#64748B]">{share(p.n, total) || '0%'}</span>
               </li>
@@ -1580,7 +1580,7 @@ function AttentionCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<I
     { label: 'Assets without an owner', n: d.total - d.coverage.owner, href: `${REG}&view=unowned`, f: { owned: '0' } as Filters },
     { label: 'External names never probed', n: d.external.total - d.external.facets.probed, href: '/asset-discovery', f: { side: 'external', probed: '0' } as Filters },
     // counted over MANAGED assets, one per domain (the register's basis), so the drill drops the all-rows scope
-    { label: 'Not formally assessed', n: aq ? Math.min(aq.assets_unassessed, d.total) : null, href: REG, f: { scope: '', rollup: '1', assessed: '0' } as Filters },
+    { label: 'Not formally assessed', n: aq ? Math.min(aq.assets_unassessed, d.total) : null, href: REG, f: { scope: '', rollup: '1', formally_assessed: '0' } as Filters },
     // the inventory counts findings LINKED to an inventory asset (asset=!none); the label says so, because the
     // estate-wide critical + high figure on Performance also counts findings with no linked asset
     { label: 'Open critical & high findings on inventory assets', n: aq ? aq.open_critical_high_vulns : null, href: '/vulnerabilities', f: { severity: 'critical,high', asset: '!none' } as Filters, entity: 'findings' as const },

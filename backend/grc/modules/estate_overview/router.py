@@ -124,4 +124,19 @@ def _overview(db: Session, current_user: GRCUser, tags_out=None, members_out=Non
                 R.tenant_id.in_(tids), R.is_leaked.is_(False), R.asset_id.isnot(None)).distinct()}
         except Exception:  # noqa: BLE001 — CIS table not provisioned yet: nothing benchmarked
             db.rollback()
-    return summarize(assets, cis_ids, ports, dtypes, now, tags_out, members_out)
+    out = summarize(assets, cis_ids, ports, dtypes, now, tags_out, members_out)
+    if tags_out is not None and ids:
+        # fa = "formally assessed": the asset's roll-up unit has an APPROVED criticality assessment on any of its
+        # names - the rule behind the overview's "Not formally assessed" count (it_assets.scoring), so that
+        # number and the assets it opens are the same units.
+        try:
+            from grc.models import InfoSystemCriticalityItem as ISCA, InfraAssetCriticalityItem as IACA
+            from grc.modules.it_assets.asset_rollup import unit_key_for
+            approved = {aid for M in (ISCA, IACA) for (aid,) in db.query(M.linked_asset_id).filter(
+                M.tenant_id.in_(tids), M.approval_status == "approved", M.linked_asset_id.isnot(None))}
+            units = {unit_key_for(a) for a in assets if a.id in approved}
+            for a in assets:
+                tags_out.setdefault(a.id, {})["fa"] = unit_key_for(a) in units   # same int key summarize() writes
+        except Exception:  # noqa: BLE001 - assessment tables not provisioned: nothing is formally assessed
+            db.rollback()
+    return out
