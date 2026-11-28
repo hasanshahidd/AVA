@@ -12,23 +12,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
-import { exportEntityCsv } from '@/lib/interactive/csv';
 import { useDrill } from '@/lib/interactive/drill';
 import { getEntity, titleFor, type EntityKey } from '@/lib/interactive/entities';
 import type { Filters } from '@/lib/interactive/filters';
 import type { MenuItem } from './ContextMenu';
 import { useDrillTarget } from './Drill';
 import { useOverlays } from './overlays';
+import { useTileTools } from './tileTools';
 
 export function TileMenu({ entity: entityKey, filters, title, actions, className = '' }: {
-  entity: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; className?: string;
+  /** Omit for a tile with no record list behind it: it still gets image, print, PDF, customize. */
+  entity?: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; className?: string;
 }) {
-  const entity = getEntity(entityKey);
+  const entity = entityKey ? getEntity(entityKey) : undefined;
   const drill = useDrill();
   const overlays = useOverlays();
-  const target = useDrillTarget(entityKey, filters);
+  const target = useDrillTarget(entityKey ?? 'findings', filters);
   const btn = useRef<HTMLButtonElement>(null);
   const [focused, setFocused] = useState<HTMLElement | null>(null);
+  const has = !!entity?.implemented;
+  // Download (image, CSV, Excel, PDF) · Copy image · Print · Customize · Reset · Hide — docs/interactive/KIT.md §10
+  const tools = useTileTools(btn, { title, entity: has ? entity : undefined, filters: has ? target.filters : {} });
 
   useEffect(() => {
     if (!focused) return;
@@ -38,22 +42,22 @@ export function TileMenu({ entity: entityKey, filters, title, actions, className
     return () => { focused.removeAttribute('data-tile-focus'); window.removeEventListener('keydown', esc); };
   }, [focused]);
 
-  if (!entity?.implemented) return null;
-  const name = title ?? titleFor(entity, target.filters);
+  const name = title ?? (has ? titleFor(entity, target.filters) : 'Tile');
   const open = () => {
     const r = btn.current!.getBoundingClientRect();
     overlays.showMenu(r.right - 208, r.bottom + 4, [
-      { label: 'View as table', onSelect: () => drill.open({ ...target, title: name }) },
-      { label: 'Export CSV', onSelect: () => { void exportEntityCsv(entity, target.filters, { name }); } },
+      ...(has ? [{ label: 'View as table', onSelect: () => drill.open({ ...target, title: name }) }] : []),
       { label: focused ? 'Exit focus' : 'Focus', hint: focused ? 'Esc' : undefined, onSelect: () => setFocused(focused ? null : btn.current!.closest<HTMLElement>('[data-tile]')) },
-      { label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(drill.linkFor({ ...target, title: name })); } },
+      ...(has ? [{ label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(drill.linkFor({ ...target, title: name })); } }] : []),
+      { separator: true as const },
+      ...tools.items,
       ...(actions?.length ? [{ separator: true as const }, ...actions] : []),
     ], `${name} — tile menu`);
   };
   return (
     <>
-      <button ref={btn} type="button" onClick={open} aria-haspopup="menu" aria-label={`${name}: tile menu`} title="View as table · Export CSV · Focus · Copy link" data-tile-menu
-        className={`grid h-[24px] w-[24px] shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[#64748B] hover:bg-[#F6F7FB] hover:text-[#0F172A] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#005B96] ${className}`}>
+      <button ref={btn} type="button" onClick={open} aria-haspopup="menu" aria-label={`${name}: tile menu`} title="View as table · Focus · Download · Print · Customize" data-tile-menu data-custom={tools.isCustom ? '' : undefined}
+        className={`relative grid h-[24px] w-[24px] shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[#64748B] hover:bg-[#F6F7FB] hover:text-[#0F172A] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#005B96] ${className}`}>
         <MoreHorizontal size={15} aria-hidden />
       </button>
       {focused && createPortal(<div aria-hidden onClick={() => setFocused(null)} className="fixed inset-0 z-[65] bg-[rgba(15,23,42,.45)]" />, document.body)}

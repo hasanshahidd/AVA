@@ -14,7 +14,18 @@ export { TileMenu } from './TileMenu';
 export { Breadcrumbs, type Crumb } from './Breadcrumbs';
 export { SmartSearch, Mark, matches, applySmartSearch, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from './SmartSearch';
 export { SavedViews } from './SavedViews';
-export { StackBar, LegendRows, StatRows, BarList, HeatGrid, Donut, share, type Datum, type GridRow, type GridCol } from './charts';
+// The charts are exported through ./customizable: same names and props, plus the viewer's own
+// form / sort / top-N / legend / values from the tile's "⋯" -> Customize.
+export { StackBar, LegendRows, StatRows, BarList, HeatGrid, Donut } from './customizable';
+export { share, type Datum, type GridRow, type GridCol } from './charts';
+// download · print · customize (docs/interactive/KIT.md §10)
+export { ExportHost } from './ExportHost';
+export { DrawerTools } from './DrawerTools';
+export { PageTools } from './PageTools';
+export { useTileTools, sourceOfTile } from './tileTools';
+export { picture, pagePicture, dataFile, pdfFile, printOut, pagePdf, pagePrint, pageWorkbook, pathWorkbook, type Source } from '@/lib/interactive/export/actions';
+export { runJob } from '@/lib/interactive/export/jobs';
+export { useCustom, type Custom, type TilePrefs } from '@/lib/interactive/export/custom';
 
 // state + data (src/lib/interactive)
 export { useDrill, DrillProvider } from '@/lib/interactive/drill';
