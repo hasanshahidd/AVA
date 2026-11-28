@@ -486,23 +486,25 @@ export function PrioritiesSection() {
   const rows = data?.priorities || [];
 
   return (
-    <Section title="Priorities" description="The urgency levels tickets can carry."
+    <Section title="Priorities" description="The five priorities tickets carry, P1 – Critical to P5 – Planning, from your ITSM workbook."
       action={<NewBtn label="New priority" onClick={() => { setEdit(null); setOpen(true); }} />}>
       <HowThisWorks id="settings-priorities">
-        Each priority is a level a ticket can carry; when an agent gives impact and urgency instead, the priority
-        matrix (Service Desk Admin → Governance) works it out. SLA policies set a response and resolution target per
-        priority, so add your priorities before creating an SLA policy. Disabling a priority hides it from new
-        choices; tickets that already have it keep it.
+        Every ticket carries one of these priorities, and the same name shows everywhere: the portal, the ticket,
+        lists, reports, emails and SLA targets. When an agent or requester gives impact and urgency, the priority
+        matrix (Service Desk Admin → Governance) picks the priority. The priority sets the SLA clock: its response and
+        resolution times are in Settings → SLA &amp; business hours → Priority targets. Support tiers L1/L2/L3 are not
+        priorities; they are who the ticket escalates to. Disabling a priority hides it from new choices; tickets
+        that already have it keep it.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="priorities" />
         : rows.length === 0 ? <Empty icon={Pencil} title="No priorities yet" hint="Add your first priority with New priority, for example High." />
         : (
-          <Table head={["Priority", "Level", "Description", "Disabled", ""]}>
-            {rows.map((p) => (
+          <Table head={["Priority", "Code", "Description", "Disabled", ""]}>
+            {[...rows].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)).map((p) => (
               <tr key={p.id} className="hover:bg-[#F9FAFC]">
                 <td className="px-4 py-2.5 font-medium text-[#0F172A]">{p.name}</td>
-                <td className="px-4 py-2.5"><Chip value={p.level} /></td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{p.code || "—"}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{p.description || "—"}</td>
                 <td className="px-4 py-2.5">{yesNo(!!p.disabled)}</td>
                 <td className="px-4 py-2.5">
@@ -540,7 +542,7 @@ function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
       footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Save</Btn></>}>
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
-        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. High" autoFocus /></Field>
+        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. P2 – High" autoFocus /></Field>
         <AiSuggest form="priority" text={{ name }} fields={{ level: [level, setLevel], description: [description, setDescription] }} />
         <Field label="Level" required>
           <Select value={level} onChange={(e) => setLevel(e.target.value)}>
@@ -723,12 +725,13 @@ export function SlaSection() {
     <Section title="SLA policies & business hours" description="Response/resolution targets per priority, the working days they're measured against, and holiday lists."
       action={<NewBtn label="New SLA policy" onClick={() => setEdit({ row: null })} disabled={priorityMap.length === 0} />}>
       <HowThisWorks id="settings-sla">
-        An SLA policy sets a response and a resolution target for each priority, counted only on its working days and
-        hours and skipping the dates in its holiday list. The policy marked Default applies to tickets; when no policy
-        applies, the per-process targets further down are used around the clock. Deadlines are worked out when a
-        ticket is created and again when its status or other fields change, so an edited policy reaches existing
-        tickets the next time they change. Pre-breach warnings alert the assignee before a deadline is missed. Start
-        by adding your priorities, then a Default policy.
+        The priority sets the clock; the support tiers are who gets the ticket when the clock runs out. Each process
+        (Incident, Service request, Change, Problem) has a policy whose times per priority are the Priority targets
+        further down: edit either one and the other follows, so the ticket, the portal and this screen always agree.
+        A policy counts only its working days and hours and skips its holiday list, unless the priority&apos;s target is
+        24x7. Deadlines are worked out when a ticket is created and again when its status or other fields change.
+        Pre-breach warnings alert the assignee before a deadline is missed; a missed deadline escalates the ticket to
+        the next support tier (L1 → L2 → L3, see the bottom of this page).
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {priorityMap.length === 0 && (

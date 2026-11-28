@@ -81,7 +81,7 @@ export default function EscalationRulesPage() {
         subtitle="Notify, reassign or raise priority when tickets age, go unassigned or run out of SLA time." />
       <Section title="Rules" description="Checked every 5 minutes, top to bottom. Each rule acts on a ticket at most once."
         action={<NewBtn label="New rule" onClick={() => setEdit({ ...BLANK, sort_order: (rules.length + 1) * 10 })} />}>
-        <Note>The built-in SLA escalation (L1 → L2 → L3 via the GRP-…-L1/L2/L3 support groups in Governance) always runs; these rules add to it.</Note>
+        <Note>The built-in SLA escalation always runs: a missed deadline moves the ticket up the support tiers L1 → L2 → L3 (escalation), via the GRP-…-L1/L2/L3 support groups in Governance. Tiers are who handles the ticket, not its priority (P1–P5). These rules add to it.</Note>
         <div className="rounded-lg border border-[#E2E5EC] bg-white px-3.5 py-2.5 text-[12.5px] text-[#475569]">
           <b className="text-[#0F172A]">Outage detection:</b> pick the condition <i>Similar incidents reach</i> to catch one outage that is producing many tickets.
           Incidents are similar when they have the same incident category <b>and</b> the same affected CI, business service or location.

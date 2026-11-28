@@ -406,5 +406,7 @@ helpdesk_native_router.include_router(ai_assist.router)                      # /
 helpdesk_native_router.include_router(kb_capture.router)                     # /helpdesk/kb/captured + kb/capture-settings (ai-kb)
 helpdesk_native_router.include_router(kb_suggest.router)                     # /helpdesk/portal/kb/suggest + ai/kb-status (ai-kb)
 helpdesk_native_router.include_router(agent_assist.router)                   # /helpdesk/tickets/{id}/ai/summary|reply-draft (ai-kb)
+from . import sla_unify  # noqa: E402 — sla-unify: one priority scale + requester priority preview
+helpdesk_native_router.include_router(sla_unify.router)                      # /helpdesk/priority-preview (sla-unify)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*

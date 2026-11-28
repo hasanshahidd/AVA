@@ -20,11 +20,12 @@ import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
 import { useAiKbSuggestions } from "../_kb_suggest";
+import { PriorityHint } from "../../_priority_hint";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
   { value: "medium", label: "Soon — it's slowing me down" },
-  { value: "high", label: "Urgent — I can't work until it's fixed" },
+  { value: "high", label: "Right away — I can't work until it's fixed" },
 ];
 
 const hiddenRe = /draft|archiv/i;
@@ -178,6 +179,7 @@ export default function ReportIssue() {
             <Select value={urgency} onChange={(e) => setUrgency(e.target.value)}>
               {URGENCY.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
             </Select>
+            <PriorityHint impact={urgency} urgency={urgency} process="incident" />
           </Field>
           <Field label="Which asset is this about?" hint="Optional — if it's a specific device or system, link it so we have the details.">
             <AssetPicker value={asset} onChange={setAsset} />

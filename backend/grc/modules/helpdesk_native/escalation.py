@@ -138,7 +138,7 @@ def escalate(db: Session, ticket: HDTicket, level: int, why: str,
     for uid in recipients:
         db.add(WorkflowNotification(
             tenant_id=ticket.tenant_id, user_id=uid, notification_type="warning",
-            subject=f"Ticket #{ticket.id} escalated to L{level}",
+            subject=f"Ticket #{ticket.id} escalated to support tier L{level}",
             message=f"'{ticket.subject}': {cause}{moved}.",
         ))
 

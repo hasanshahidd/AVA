@@ -30,6 +30,7 @@ import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../..
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
 import { AiRequestFinder, AiSuggest } from "../../_ai_assist";
+import { PriorityHint } from "../../_priority_hint";
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -60,7 +61,7 @@ const GENERAL = "__general";
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
   { value: "medium", label: "Soon — it's slowing me down" },
-  { value: "high", label: "Urgent — I can't work without it" },
+  { value: "high", label: "Right away — I can't work without it" },
 ];
 const urgencyLabel = (v: string) => URGENCY.find((u) => u.value === v)?.label || v;
 
@@ -715,6 +716,7 @@ export default function RequestSomething() {
                         );
                       })}
                     </div>
+                    <PriorityHint impact={item.impact} urgency={urgency} process="service_request" />
                   </div>
                 </div>
               </div>

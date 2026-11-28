@@ -54,6 +54,7 @@ from ...models import (
 )
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
 from .audit import hd_audit
+from . import sla_unify
 from ...routers.auth_router import require_auth
 
 router = APIRouter(prefix="/helpdesk/admin/governance", tags=["Help Desk Governance Admin (native)"])
@@ -257,6 +258,20 @@ def _sla_dup(db: Session, tid: int, process: str, label: str, window: Optional[s
     return q.first() is not None
 
 
+def _code_taken(db: Session, tid: int, process: str, code: Optional[str], exclude_id: Optional[int] = None) -> None:
+    """One row per process x priority code (sla_unify): a second P2 row would make
+    the screen and the engine disagree about which one counts."""
+    if not code:
+        return
+    q = db.query(HDSLATarget.id).filter(HDSLATarget.tenant_id == tid, HDSLATarget.process == process,
+                                        HDSLATarget.priority_code == code)
+    if exclude_id is not None:
+        q = q.filter(HDSLATarget.id != exclude_id)
+    if q.first():
+        raise HTTPException(status_code=409, detail=f"{process} already has a {sla_unify.NAMES.get(code, code)} "
+                            "target; edit that row instead")
+
+
 def list_sla_targets(db: Session, tid: int, process: Optional[str] = None) -> dict:
     q = db.query(HDSLATarget).filter(HDSLATarget.tenant_id == tid)
     if process:
@@ -278,7 +293,15 @@ def _check_sla_text_lengths(data: dict) -> None:
                                 detail=f"{field} must be at most {limit} characters")
 
 
-def create_sla_target(db: Session, tid: int, body: SLATargetCreate) -> dict:
+_SLA_AUDIT = ("process", "priority_code", "service_window", "response_minutes", "resolution_minutes")
+
+
+def _sla_audit(db: Session, tid: int, actor: Optional[str], action: str, row, before: Optional[dict]) -> None:
+    hd_audit(db, tenant_id=tid, actor_email=actor, action=action, entity="sla_target", entity_id=row.id,
+             before=before or {}, after={} if action.endswith("delete") else {k: getattr(row, k) for k in _SLA_AUDIT})
+
+
+def create_sla_target(db: Session, tid: int, body: SLATargetCreate, actor_email: Optional[str] = None) -> dict:
     _check_sla_text_lengths(body.model_dump())
     process = _check_process(body.process)
     label = _req_text(body.priority_label, "priority_label")
@@ -289,19 +312,26 @@ def create_sla_target(db: Session, tid: int, body: SLATargetCreate) -> dict:
             status_code=409,
             detail=f"SLA target for {process}/{label}/{body.service_window or '-'} already exists",
         )
+    code = (body.priority_code or "").upper() or sla_unify.code_for(label)
+    _code_taken(db, tid, process, code)
     row = HDSLATarget(
         tenant_id=tid, process=process, priority_label=label,
-        priority_code=body.priority_code, service_window=body.service_window,
+        priority_code=code, service_window=body.service_window,
         response_minutes=body.response_minutes, resolution_minutes=body.resolution_minutes,
         notes=body.notes, sort_order=body.sort_order,
     )
     db.add(row)
+    db.flush()
+    sla_unify.sync_policy_from_targets(db, tid, process)  # the engine reads the policy rows
+    _sla_audit(db, tid, actor_email, "sla_target.create", row, None)
     db.commit()
     return {"ok": True, "target": _sla_row(row)}
 
 
-def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate) -> dict:
+def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate,
+                      actor_email: Optional[str] = None) -> dict:
     row = _get_or_404(db, HDSLATarget, tid, sid, "SLA target")
+    before = {k: getattr(row, k) for k in _SLA_AUDIT}
     data = body.model_dump(exclude_unset=True)
     _check_sla_text_lengths(data)
     if "process" in data:
@@ -320,14 +350,26 @@ def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate) ->
             status_code=409,
             detail=f"SLA target for {process}/{label}/{window or '-'} already exists",
         )
+    if "priority_code" in data or "priority_label" in data:
+        data["priority_code"] = (data.get("priority_code") or "").upper() or sla_unify.code_for(label)
+    _code_taken(db, tid, process, data.get("priority_code", row.priority_code), exclude_id=row.id)
+    old_process = row.process
     for k, v in data.items():
         setattr(row, k, v)
+    db.flush()
+    for p in {old_process, row.process}:
+        sla_unify.sync_policy_from_targets(db, tid, p)  # the engine reads the policy rows
+    _sla_audit(db, tid, actor_email, "sla_target.update", row, before)
     db.commit()
     return {"ok": True, "target": _sla_row(row)}
 
 
-def delete_sla_target(db: Session, tid: int, sid: int) -> dict:
+def delete_sla_target(db: Session, tid: int, sid: int, actor_email: Optional[str] = None) -> dict:
     row = _get_or_404(db, HDSLATarget, tid, sid, "SLA target")
+    if row.priority_code in sla_unify.NAMES:
+        raise HTTPException(status_code=409, detail="Every process keeps one target per priority (P1–P5), "
+                            "so this row can't be deleted. Edit its times instead.")
+    _sla_audit(db, tid, actor_email, "sla_target.delete", row, {k: getattr(row, k) for k in _SLA_AUDIT})
     db.delete(row)
     db.commit()
     return {"ok": True}
@@ -341,20 +383,23 @@ def r_list_sla_targets(process: Optional[str] = Query(None), db: Session = Depen
 
 @router.post("/sla-targets")
 def r_create_sla_target(body: SLATargetCreate, db: Session = Depends(get_db),
+                        current_user: GRCUser = Depends(require_auth),
                         _: bool = Depends(require_settings_manage)):
-    return create_sla_target(db, tenant_id(db), body)
+    return create_sla_target(db, tenant_id(db), body, current_user.email)
 
 
 @router.patch("/sla-targets/{sid}")
 def r_update_sla_target(sid: int, body: SLATargetUpdate, db: Session = Depends(get_db),
+                        current_user: GRCUser = Depends(require_auth),
                         _: bool = Depends(require_settings_manage)):
-    return update_sla_target(db, tenant_id(db), sid, body)
+    return update_sla_target(db, tenant_id(db), sid, body, current_user.email)
 
 
 @router.delete("/sla-targets/{sid}")
 def r_delete_sla_target(sid: int, db: Session = Depends(get_db),
+                        current_user: GRCUser = Depends(require_auth),
                         _: bool = Depends(require_settings_manage)):
-    return delete_sla_target(db, tenant_id(db), sid)
+    return delete_sla_target(db, tenant_id(db), sid, current_user.email)
 
 
 # ═══════════════════════════════════════════════════════════════════════════

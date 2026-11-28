@@ -300,7 +300,7 @@ function SlaSummaryTab() {
         )}
       </Gate>
       <Gate hd={tgt} what="process targets">
-        <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Process targets (used when no policy matches)</h3>
+        <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Priority targets (the policies above mirror these)</h3>
         {targets.length === 0 ? <p className="text-sm text-slate-400">No process targets.</p> : (
           <Table head={["Process", "Priority", "Response", "Resolution"]}>
             {targets.map((t) => (
@@ -906,10 +906,11 @@ function SupportGroupsTab() {
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="support groups">
         {groups.length === 0 ? <Empty icon={Users} title="No support groups" hint="Support groups come from the ITSM baseline your CAIVA administrator loads when the workspace is set up. If this stays empty, ask them to load it; you can then map each group to a team here." /> : (
-          <Table head={["Code", "Name", "CAIVA team"]}>
+          <Table head={["Code", "Name", "Tier", "CAIVA team"]}>
             {groups.map((g) => (
               <tr key={g.id} className="hover:bg-slate-50/60">
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{g.code}</td>
+                <td className="px-4 py-2.5 text-xs text-slate-600">{/L([1-3])$/i.test(g.code || "") ? `Support tier L${(g.code as string).slice(-1)} (escalation)` : <Muted>—</Muted>}</td>
                 <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{g.name || <Muted>—</Muted>}</td>
                 <td className="w-72 px-4 py-2">
                   <Select value={g.team_id != null ? String(g.team_id) : ""} disabled={busy === `g${g.id}`}

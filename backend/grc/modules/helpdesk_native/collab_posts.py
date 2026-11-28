@@ -33,7 +33,7 @@ router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native) — Channel pos
 EVENTS = {
     "major_incident_declared": "Major incident declared",
     "major_incident_updated": "Major incident update",
-    "p1_created": "P1 ticket created",
+    "p1_created": "P1 – Critical ticket created",
     "sla_breached": "SLA breached",
 }
 PROVIDERS = ("msteams", "slack", "webex", "mattermost", "rocketchat")  # collab adapters that post messages

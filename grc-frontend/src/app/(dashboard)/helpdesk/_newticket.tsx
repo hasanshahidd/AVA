@@ -100,9 +100,9 @@ const PROCESS_BADGE: Record<Process, { label: string; cls: string }> = {
 
 // §4 priority matrix (impact row × urgency column). Backend is authoritative.
 const MATRIX: Record<string, Record<string, string>> = {
-  high: { high: "Urgent", medium: "High", low: "Medium" },
-  medium: { high: "High", medium: "Medium", low: "Low" },
-  low: { high: "Medium", medium: "Low", low: "Low" },
+  high: { high: "P1 – Critical", medium: "P2 – High", low: "P3 – Medium" },
+  medium: { high: "P2 – High", medium: "P3 – Medium", low: "P4 – Low" },
+  low: { high: "P3 – Medium", medium: "P4 – Low", low: "P5 – Planning" },
 };
 const derivePriority = (impact: string, urgency: string): string | null =>
   impact && urgency ? MATRIX[impact]?.[urgency] ?? null : null;
@@ -209,7 +209,7 @@ export function NewTicketDialog({
   // §A5 real SLA target for the chosen process + derived priority (fallback Medium).
   // Keyed on process/priority only — display-only, never writes form state.
   const slaPrev = useHd<{ policy?: string | null; response?: string | null; resolution?: string | null }>(
-    `/helpdesk/sla-preview?process=${encodeURIComponent(process)}&priority=${encodeURIComponent(derived || "Medium")}`,
+    `/helpdesk/sla-preview?process=${encodeURIComponent(process)}&priority=${encodeURIComponent(derived || "P3 – Medium")}`,
   );
   const slaResp = slaPrev.data?.response;
   const slaRes = slaPrev.data?.resolution;
@@ -435,7 +435,7 @@ export function NewTicketDialog({
             </span>
           )}
           <span className="ml-auto text-[11px] text-[#94A3B8]">
-            {activeBadge.label} · {derived || "Medium"} priority
+            {activeBadge.label} · {derived || "P3 – Medium"}
           </span>
         </div>
 

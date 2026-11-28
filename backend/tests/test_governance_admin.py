@@ -26,6 +26,9 @@ from grc.models import (
     HDTicketPriority,
     HDTicketStatus,
     Team,
+    AuditLog,
+    HDServiceLevelAgreement,
+    HDServiceLevelPriority,
 )
 from grc.modules.helpdesk_native import governance_admin as ga
 
@@ -47,6 +50,9 @@ ALL_TABLES = (
     HDRoleMap,
     HDSupportGroupMap,
     HDKPI,
+    AuditLog,
+    HDServiceLevelAgreement,
+    HDServiceLevelPriority,
 )
 
 
@@ -163,8 +169,11 @@ def test_sla_target_patch_and_delete(db):
     # patching into another existing key collides -> 409
     ga.create_sla_target(db, TENANT, ga.SLATargetCreate(process="incident", priority_label="P3", service_window="24x7"))
     _raises(409, ga.update_sla_target, db, TENANT, sid, ga.SLATargetUpdate(priority_label="P3"))
-    ga.delete_sla_target(db, TENANT, sid)
-    _raises(404, ga.update_sla_target, db, TENANT, sid, ga.SLATargetUpdate(notes="x"))
+    # a priority row is permanent (one per P-code); a type row can be deleted
+    _raises(409, ga.delete_sla_target, db, TENANT, sid)
+    tid_ = ga.create_sla_target(db, TENANT, ga.SLATargetCreate(process="change", priority_label="Standard"))["target"]["id"]
+    ga.delete_sla_target(db, TENANT, tid_)
+    _raises(404, ga.update_sla_target, db, TENANT, tid_, ga.SLATargetUpdate(notes="x"))
 
 
 # ─── change types ──────────────────────────────────────────────────────────

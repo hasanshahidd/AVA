@@ -42,6 +42,7 @@ from ...models import (
 from ...routers.auth_router import require_auth
 from .audit import hd_audit
 from .common import iso, require_view, require_masterdata_view, tenant_id
+from . import sla_unify
 try:  # Agent-1 adds this to common.py; resolves at runtime, fallback pre-merge
     from .common import require_settings_manage
 except ImportError:  # pragma: no cover
@@ -653,6 +654,8 @@ def recompute(db: Session, ticket, *, prev_status_category: Optional[str] = None
     ticket.sla_id = sla.id
     holidays = _holidays(sla)
     workdays = _workdays(sla)
+    if sla_unify.round_the_clock(db, ticket, sla):  # the priority target says 24x7
+        holidays, workdays = set(), sla_unify._ALL_DAY
     tz = _sla_tz()
 
     # 1. set_default_priority
@@ -761,13 +764,15 @@ def config(db: Session, tid: int) -> dict:
 
 
 def sla_preview(db: Session, tid: int, process: Optional[str] = None,
-                priority: str = "Medium") -> dict:
+                priority: str = "P3 – Medium") -> dict:
     """§A5 — the SLA that WOULD apply to a new ticket of this `process`, for the
     given `priority` (default Medium). Matches the per-process SLA by evaluating
     each enabled SLA's `condition` against a doc carrying only `process` (so the
     seeded `doc.process == '<x>'` policies match), falling back to the default
     SLA. 200-safe: nulls when nothing matches or the priority has no target row."""
-    priority = priority or "Medium"
+    priority = priority or "P3 – Medium"
+    # accept the canonical name, the code or a legacy name ('Medium' -> 'P3 – Medium')
+    want = {priority, sla_unify.canonical_name(priority)}
     slas = (
         db.query(HDServiceLevelAgreement)
         .filter(HDServiceLevelAgreement.tenant_id == tid,
@@ -791,7 +796,7 @@ def sla_preview(db: Session, tid: int, process: Optional[str] = None,
     if not chosen:
         return {"policy": None, "response": None, "resolution": None}
     prow = next((p for p in chosen.priorities
-                 if ((p.priority.name or p.priority.level) if p.priority else None) == priority),
+                 if ((p.priority.name or p.priority.level) if p.priority else None) in want),
                 None)
     if not prow:
         prow = next((p for p in chosen.priorities if p.default_priority), None)
@@ -1166,6 +1171,7 @@ def update_sla(db: Session, tid: int, name: str, payload: dict) -> dict:
         sla.service_days = _build_service_day_rows(payload["service_days"])
     warns = _validate_and_finalize_sla(
         db, tid, sla, bool(sla.apply_sla_for_resolution), before=before)
+    sla_unify.sync_targets_from_policy(db, tid, sla)  # keep Priority targets identical
     db.commit()
     return {"ok": True, "name": str(sla.id), "warnings": warns}
 
