@@ -31,10 +31,11 @@ import re
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...models import (
+    GRCUser,
     HDCABConfig,
     HDChangeRiskMatrix,
     HDChangeType,
@@ -52,6 +53,8 @@ from ...models import (
     get_db,
 )
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
+from .audit import hd_audit
+from ...routers.auth_router import require_auth
 
 router = APIRouter(prefix="/helpdesk/admin/governance", tags=["Help Desk Governance Admin (native)"])
 
@@ -602,11 +605,11 @@ def r_delete_cab(cid: int, db: Session = Depends(get_db),
 # KPIs (sheet 29) — definition rows the Insights views report against
 # ═══════════════════════════════════════════════════════════════════════════
 class KPIPut(BaseModel):
-    process: str
-    kpi: str
-    definition: Optional[str] = None
-    target: Optional[str] = None
-    frequency: Optional[str] = None
+    process: str = Field(max_length=40)
+    kpi: str = Field(max_length=200)
+    definition: Optional[str] = Field(None, max_length=4000)
+    target: Optional[str] = Field(None, max_length=120)
+    frequency: Optional[str] = Field(None, max_length=60)
     sort_order: Optional[int] = None
 
 
@@ -659,14 +662,28 @@ def r_list_kpis(process: Optional[str] = Query(None), db: Session = Depends(get_
 
 @router.put("/kpis")
 def r_put_kpi(body: KPIPut, db: Session = Depends(get_db),
+              current_user: GRCUser = Depends(require_auth),
               _: bool = Depends(require_settings_manage)):
-    return put_kpi(db, tenant_id(db), body)
+    tid = tenant_id(db)
+    res = put_kpi(db, tid, body)
+    k = res["kpi"]
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email,
+             action="kpi.create" if res["created"] else "kpi.update", entity="kpi", entity_id=k["id"],
+             after={f: k[f] for f in ("process", "kpi", "target", "frequency")})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @router.delete("/kpis/{kid}")
 def r_delete_kpi(kid: int, db: Session = Depends(get_db),
+                 current_user: GRCUser = Depends(require_auth),
                  _: bool = Depends(require_settings_manage)):
-    return delete_kpi(db, tenant_id(db), kid)
+    tid = tenant_id(db)
+    res = delete_kpi(db, tid, kid)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="kpi.delete",
+             entity="kpi", entity_id=kid)
+    db.commit()
+    return res
 
 
 # ═══════════════════════════════════════════════════════════════════════════
