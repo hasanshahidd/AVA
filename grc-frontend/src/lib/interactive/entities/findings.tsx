@@ -13,6 +13,7 @@
 import { findingsParams, findingsSummary, listFindings, type FindingRow } from '../api';
 import { dec, type Filters } from '../filters';
 import { Mark } from '../mark';
+import { nameOf } from '../names';
 import { SEV, SEV_ORDER, sevOf, utc } from '../tokens';
 import { registerUrl, valueLabel } from './describe';
 import type { EntityDef, Facet } from './types';
@@ -55,6 +56,8 @@ const FACETS: Facet[] = [
   { key: 'priority', label: 'Contextual priority', type: 'enum', options: ['critical', 'high', 'medium', 'low', 'unscored'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) },
   { key: 'family', label: 'Finding type', type: 'text' },   // ';'-separated plugin families ('uncategorized' = none)
   { key: 'status', label: 'Status', type: 'text' },
+  { key: 'scope', label: 'CTEM scope', type: 'text' },      // scope id: findings on that scope's assets
+  { key: 'ids', label: 'Selected findings', type: 'text' }, // csv of finding ids (a counter that names its findings)
 ];
 const facet = (k: string) => FACETS.find((f) => f.key === k);
 
@@ -74,8 +77,10 @@ function title(f: Filters): string {
   if (f.resolved) parts.push(`resolved ${valueLabel(facet('resolved'), f.resolved)}`);
   for (const k of ['overdue', 'exception', 'ai_pentest']) if (f[k]) parts.push(valueLabel(facet(k), f[k]).toLowerCase());
   if (f.cve) parts.push(f.cve === 'none' ? 'no CVE' : f.cve.toUpperCase());
-  if (f.department) parts.push(f.department === 'none' ? 'no department' : `department ${f.department}`);
-  if (f.asset) parts.push(f.asset === 'none' ? 'no linked asset' : `asset ${f.asset}`);
+  if (f.department) parts.push(f.department === 'none' ? 'no department' : `department ${nameOf('department', f.department)}`);
+  if (f.asset) parts.push(f.asset === 'none' ? 'no linked asset' : f.asset === '!none' ? 'linked to an asset' : `on ${nameOf('asset', f.asset)}`);
+  if (f.scope) parts.push(`CTEM scope ${nameOf('scope', f.scope)}`);
+  if (f.ids) parts.push(`${f.ids.split(',').length} selected`);
   if (f.status) parts.push(f.status.replace(/_/g, ' '));
   if (f.priority) parts.push(`${valueLabel(facet('priority'), f.priority)} contextual priority`);
   if (f.family) parts.push(`type ${f.family.replace(/;/g, ', ')}`);

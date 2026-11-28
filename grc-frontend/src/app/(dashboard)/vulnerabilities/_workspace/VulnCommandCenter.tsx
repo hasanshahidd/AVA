@@ -37,7 +37,7 @@
  * natural-height + overflowX:hidden (no inner scroll container).
  */
 
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import {
   Activity, Flame, Globe, Server, Clock3, GitBranch,
@@ -49,6 +49,7 @@ import { findingsFlow, findingsSummary } from '@/lib/interactive/api';
 import { AGE_OPTIONS } from '@/lib/interactive/entities/findings';
 import { without, type Filters } from '@/lib/interactive/filters';
 import { NotFiltered } from '../../dashboard/_components/ix';
+import WhatChanged from './WhatChanged';
 import { shortenVulnTitle, deBrandDomain, type Vulnerability } from './lib';
 
 // ── CAIVA palette (literal, matching the workspace) ──
@@ -357,6 +358,7 @@ export default function VulnCommandCenter({
 
   // "Why did this number change?": what entered and what left the open backlog in the last 7 days.
   const week = useQuery({ queryKey: ['idash', 'vuln-overview', 'week', P], queryFn: () => findingsFlow(P, 7), staleTime: 60_000, placeholderData: keepPreviousData, retry: 1 });
+  const [whyOpen, setWhyOpen] = useState(false);
   const weekSpan = week.data ? `${week.data.start_at.slice(0, 10)}..${week.data.end_at.slice(0, 10)}` : '';
 
   /* What each mark stands for (KIT §1: the datum's keys override the page filter on the same key). */
@@ -420,6 +422,8 @@ export default function VulnCommandCenter({
                 <N f={{ resolved: weekSpan, state: 'all', raw: '1' }} n={week.data.resolved} label="Findings resolved in the last 7 days" tone="#1F7A54">−{week.data.resolved}</N>{' resolved'}
               </span>} />
             )}
+            <button type="button" data-why-button onClick={() => setWhyOpen(true)} title="What entered and what left the open backlog, as two dated lists (7 / 30 / 90 days)"
+              style={{ all: 'unset', cursor: 'pointer', fontSize: 11.5, fontWeight: 600, color: AC, border: `1px solid ${AC}40`, borderRadius: 8, padding: '4px 9px', whiteSpace: 'nowrap' }}>What changed?</button>
             <MiniStat label="Resolved" value={<N f={{ state: 'closed', status: '' }} n={m.closedCount} label="Resolved findings" tone="#1F7A54">{closedPct}%</N>} tone="#1F7A54" />
           </div>
         </div>
@@ -643,6 +647,7 @@ export default function VulnCommandCenter({
         </section>
       </div>
 
+      {whyOpen && <WhatChanged pageFilters={P} onClose={() => setWhyOpen(false)} />}
       <style>{`.ccrow:hover{background:#F6FAFD}.ccrow:hover td:first-child{box-shadow:inset 3px 0 0 ${AC}}`}</style>
     </div>
     </Ready.Provider>

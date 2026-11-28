@@ -5,6 +5,7 @@ import { PageLoader } from '@/components/ui';
 export const dynamic = 'force-dynamic';
 
 import { useQuery } from '@tanstack/react-query';
+import { findingsSummary } from '@/lib/interactive/api';
 import { vulnManagementApi } from '@/lib/api';
 import { Abbr } from '@/components/common/Abbr';
 import {
@@ -764,6 +765,10 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
 
 export default function VulnerabilityDashboardPage() {
   const [selectedSeverity, setSelectedSeverity] = useState<string | null>(null);
+  // Severity Exposure Radar: REAL counts per severity on the finding basis (open vs closed distinct findings).
+  // It used to multiply each severity's total by the register-wide active / resolved ratio: an estimate.
+  const radarOpen = useQuery({ queryKey: ['idash', 'radar-open'], queryFn: () => findingsSummary({}), staleTime: 60_000 });
+  const radarClosed = useQuery({ queryKey: ['idash', 'radar-closed'], queryFn: () => findingsSummary({ state: 'closed' }), staleTime: 60_000 });
   const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>('90d');
   const [reportDownloading, setReportDownloading] = useState(false);
   // Custom date-range state — when both are set and validates, the trend
@@ -1233,25 +1238,22 @@ export default function VulnerabilityDashboardPage() {
       {/* -- Severity Exposure Radar -- */}
       {(() => {
         const sevOrder = ['critical','high','medium','low','info'] as const;
-        const activeRatio  = total > 0 ? ((byStat['open'] ?? 0) + (byStat['in_progress'] ?? 0)) / total : 0;
-        const resolvedRatio = total > 0 ? RESOLVED_STATUSES.reduce((s, k) => s + (byStat[k] ?? 0), 0) / total : 0;
+        const openBy = radarOpen.data?.findings.by_severity ?? {};
+        const closedBy = radarClosed.data?.findings.by_severity ?? {};
         const radarData = sevOrder
-          .filter((s) => (bySev[s] ?? 0) > 0)
-          .map((sev) => {
-            const count = bySev[sev] ?? 0;
-            return {
-              subject: sev.charAt(0).toUpperCase() + sev.slice(1),
-              active:   Math.round(count * activeRatio),
-              resolved: Math.round(count * resolvedRatio),
-              total:    count,
-            };
-          });
+          .map((sev) => ({
+            subject: sev.charAt(0).toUpperCase() + sev.slice(1),
+            active: openBy[sev] ?? 0,          // counted, not estimated
+            resolved: closedBy[sev] ?? 0,
+            total: (openBy[sev] ?? 0) + (closedBy[sev] ?? 0),
+          }))
+          .filter((d) => d.total > 0);
         return (
           <div className="bg-white border border-gray-200 rounded-xl p-4">
             <div className="flex items-start justify-between mb-1">
               <div>
                 <h3 className="text-sm font-semibold text-gray-700">Severity Exposure Radar</h3>
-                <p className="text-xs text-gray-400 mt-0.5">Active vs resolved vulnerabilities across all severity levels</p>
+                <p className="text-xs text-gray-400 mt-0.5">Open vs resolved distinct findings per severity (counted)</p>
               </div>
               <div className="flex items-center gap-4 text-xs">
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: '#ef4444' }} />Active</span>

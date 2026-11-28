@@ -4,6 +4,7 @@
  */
 import apiClient from '@/lib/api';
 import { dec, type Filters } from './filters';
+import { rememberName } from './names';
 import type { FetchOpts, GroupCount, Page } from './entities/types';
 
 /* ---------------- findings ---------------- */
@@ -42,7 +43,7 @@ export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] }
     if (from) p[`${k}_from`] = from;
     if (to) p[`${k}_to`] = to;
   }
-  for (const k of ['department', 'cve', 'family', 'priority'] as const) if (f[k]) p[k] = f[k];
+  for (const k of ['department', 'cve', 'family', 'priority', 'scope', 'ids'] as const) if (f[k]) p[k] = f[k];
   for (const k of ['severity', 'assessment', 'source', 'asset'] as const) if (f[k]) p[k] = f[k];
   const age = dec.range(f.age);
   if (age?.min != null) p.age_min = age.min;
@@ -76,7 +77,11 @@ export async function findingsSummary(f: Filters, groupBy?: string, o: { q?: str
   const r = await apiClient.get('/vuln-management/vulnerabilities/summary', {
     params: { ...findingsParams(f, o), ...(groupBy ? { group_by: groupBy } : {}) },
   });
-  return r.data as { total: number; findings: FindingCounts; groups?: GroupCount[] };
+  const data = r.data as { total: number; findings: FindingCounts; groups?: GroupCount[] };
+  // remember the names this payload carries, for chips and drawer titles (names.ts)
+  for (const a of data.findings?.top_assets ?? []) rememberName('asset', a.asset_id, a.name);
+  if (groupBy === 'asset' || groupBy === 'department') for (const g of data.groups ?? []) rememberName(groupBy, g.key, g.label);
+  return data;
 }
 
 /* ---------------- saved views ---------------- */

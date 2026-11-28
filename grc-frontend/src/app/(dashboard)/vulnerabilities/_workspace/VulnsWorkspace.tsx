@@ -21,7 +21,7 @@ import CtemScopesRedesign from '../ctem-scopes/CtemScopesRedesign';
 import VulnCommandCenter from './VulnCommandCenter';
 import ScanWorkspace from './ScanWorkspace';
 import { ColumnFilter, type ColSection } from './ColumnFilter';
-import { FilterChips, SavedViews } from '@/components/interactive';
+import { Drill, FilterChips, SavedViews } from '@/components/interactive';
 import { writeNs, type Filters } from '@/lib/interactive/filters';
 import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
 
@@ -237,15 +237,10 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   // Contextual-priority band tally (real composite_priority) — prefer server, else derive.
   const agg = useMemo(() => {
     const d = dashboard ?? {};
-    const ctx = d.contextual_priority ?? {};
-    const derive = () => ({ urgent: count((v) => ctxScore(v) >= 55), moderate: count((v) => ctxScore(v) >= 25 && ctxScore(v) < 55), low: count((v) => ctxScore(v) < 25) });
-    const dv = (ctx.urgent == null) ? derive() : { urgent: ctx.urgent ?? 0, moderate: ctx.moderate ?? 0, low: ctx.low ?? 0 };
     return {
-      total: d.total_vulnerabilities ?? all.length,
-      kev: d.kev_count ?? count((v) => !!v.kev_flag),
+      distinct: d.total_vulnerabilities ?? null,   // distinct findings (dedup_key), the number every dashboard shows
       mttr: d.mttr_days,
       slaRate: d.sla_compliance ? Math.round((Object.values(d.sla_compliance).reduce((s, x) => s + (x.compliance_rate || 0), 0) / Math.max(1, Object.values(d.sla_compliance).length))) : null,
-      ...dv,
     };
   }, [dashboard, all]);
 
@@ -262,8 +257,11 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   const DOM_RAIL = Array.from(domGroups.entries()).sort((a, b) => b[1].n - a[1].n).slice(0, 6)
     .map(([label, e]) => ({ key: `dom-${label}` as TriageView, label, n: e.n, sw: SEV[e.worst].dot }));
 
-  const rows = useMemo(() => {
-    const r = (filteredVulns ?? []).filter((v) =>
+  const fBand = rv('band');                                  // ribbon: contextual-priority band ('' | urgent | moderate | low)
+  // One predicate for the table AND the ribbon counts: a ribbon number is counted with every other filter
+  // applied and its own lifted, so clicking it shows exactly that many rows.
+  const passes = (v: Vulnerability, skip: '' | 'band' | 'exploit' = '') =>
+      (skip === 'band' || !fBand || band(ctxScore(v)) === fBand) &&
       (!fSev || normSev(v.severity) === fSev) &&
       (!fDom || deBrandDomain(domainOf(v)) === fDom) &&
       (!fStatus || (v.status || 'open').toLowerCase() === fStatus) &&
@@ -271,18 +269,30 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
       (!fAsset || (fAsset === NO_ASSET ? !((v.linked_assets?.length ?? 0) > 0) : (v.linked_assets ?? []).includes(fAsset))) &&
       (!fExposed || isExposed(v)) &&
       (!fCve || (fCve === 'has' ? !!v.cve_id : !v.cve_id)) &&
-      (!fExploit || (fExploit === 'exploit' ? hasExploit(v) : fExploit === 'kev' ? !!v.kev_flag : !hasExploit(v))) &&
+      (skip === 'exploit' || !fExploit || (fExploit === 'exploit' ? hasExploit(v) : fExploit === 'kev' ? !!v.kev_flag : !hasExploit(v))) &&
       (!fEpss || (fEpss === 'high' ? (v.epss_score ?? 0) >= 0.1 : (v.epss_score ?? 0) < 0.1)) &&
-      (!fOwner || (fOwner === UNASSIGNED_OWNER ? isUnassigned(v) : _ownerOf(v) === fOwner)));
+      (!fOwner || (fOwner === UNASSIGNED_OWNER ? isUnassigned(v) : _ownerOf(v) === fOwner));
+  const rows = useMemo(() => {
+    const r = (filteredVulns ?? []).filter((v) => passes(v));
     const cmp = SORTERS[sort] || SORTERS.after;
     return [...r].sort((a, b) => cmp(a, b) * dir);
-  }, [filteredVulns, fSev, fDom, fStatus, scanMode, fAsset, fExposed, fCve, fExploit, fEpss, fOwner, sort, dir]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredVulns, fBand, fSev, fDom, fStatus, scanMode, fAsset, fExposed, fCve, fExploit, fEpss, fOwner, sort, dir]);
+  const ribbon = useMemo(() => {
+    const list = filteredVulns ?? [];
+    const inBand = list.filter((v) => passes(v, 'band'));
+    const n = (k: string) => inBand.filter((v) => band(ctxScore(v)) === k).length;
+    return { records: list.length, urgent: n('urgent'), moderate: n('moderate'), low: n('low'), bandTotal: inBand.length, kev: list.filter((v) => passes(v, 'exploit') && !!v.kev_flag).length };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredVulns, fBand, fSev, fDom, fStatus, scanMode, fAsset, fExposed, fCve, fExploit, fEpss, fOwner]);
+  const clearLocal = () => rUrl.patch({ band: null, sev: null, dom: null, status: null, asset: null, exposed: null, cve: null, exploit: null, epss: null, owner: null, mode: null }, 'replace');
+  const ribbonBtn: React.CSSProperties = { all: 'unset', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 7, borderRadius: 6, padding: '1px 5px' };
   // Click a header: same column flips direction; a new column sorts text A→Z, metrics high→low.
   const sortBy = (k: string) => { if (sort === k) setDir(dir === 1 ? -1 : 1); else rUrl.patch({ sort: k === 'after' ? null : k, dir: TEXT_SORTS.has(k) ? 'asc' : null }, 'replace'); };
 
   const assetActive = !!assetFilter && assetFilter !== 'all';
-  const anyFilter = !!(fSev || fDom || fStatus || assetActive || fExposed || fCve || fExploit || fEpss || fOwner) || scanMode !== 'all';
-  const activeCount = (fSev ? 1 : 0) + (fDom ? 1 : 0) + (fStatus ? 1 : 0) + (assetActive ? 1 : 0) + (fExposed ? 1 : 0) + (fCve ? 1 : 0) + (fExploit ? 1 : 0) + (fEpss ? 1 : 0) + (fOwner ? 1 : 0) + (scanMode !== 'all' ? 1 : 0);
+  const anyFilter = !!(fBand || fSev || fDom || fStatus || assetActive || fExposed || fCve || fExploit || fEpss || fOwner) || scanMode !== 'all';
+  const activeCount = (fBand ? 1 : 0) + (fSev ? 1 : 0) + (fDom ? 1 : 0) + (fStatus ? 1 : 0) + (assetActive ? 1 : 0) + (fExposed ? 1 : 0) + (fCve ? 1 : 0) + (fExploit ? 1 : 0) + (fEpss ? 1 : 0) + (fOwner ? 1 : 0) + (scanMode !== 'all' ? 1 : 0);
 
   // Distinct column values + counts, computed once over the fetched list (`all`). Every option
   // counts the same population, so the numbers stay internally consistent within a funnel.
@@ -383,6 +393,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
     // the header AND the VulnCommandCenter dashboard (which renders inside this root) uniformly.
     // Bounded panes (register/CTEM/NCA) are height:100%, which would only fill 80% once zoomed,
     // so they compensate to 100%/0.8 = 125% layout height → exactly one viewport after zoom.
+    <div data-vulns-window style={pageScroll ? undefined : { height: '100%', overflow: 'hidden' }}>
     <div className="inv2" style={{ background: '#F4F6F7', zoom: 0.8, height: pageScroll ? 'auto' : 'calc(100% / 0.8)', minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: pageScroll ? 'visible' : 'auto', overflowX: pageScroll ? 'visible' : 'hidden', padding: '10px 10px 0', fontSize: 13.5, color: INK }}>
       {/* header — hidden on the CTEM/Scan panes (they carry their own) */}
       {pane !== 'ctem' && pane !== 'scan' && (
@@ -390,7 +401,12 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
         <div>
           <h1 style={{ fontSize: 19, letterSpacing: '-.025em', margin: 0 }}>{isNca ? 'NCA Vulnerability Register' : 'Vulnerability Register'}</h1>
           <div style={{ fontSize: 12.5, color: MUTED, marginTop: 3, display: 'flex', alignItems: 'center', gap: 7 }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: AC }} />{agg.total} findings · triage by real-world priority, not raw CVSS
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: AC }} />
+            {/* The register lists stored RECORDS (one per finding per scan lane); dashboards count DISTINCT findings.
+                Both numbers are shown and each opens its own list. */}
+            <button type="button" data-register-records={ribbon.records} onClick={clearLocal} title="Every record in this register: clears the column and ribbon filters" style={{ all: 'unset', cursor: 'pointer', fontWeight: 600, color: SEC }}>{ribbon.records.toLocaleString()} records</button>
+            {!isNca && !scoped && !fUrl.active && agg.distinct != null && <>· <Drill as="span" variant="text" scope="none" entity="findings" filters={{ state: 'all' }} count={agg.distinct} label="Distinct findings, every state" title="Distinct findings (one per finding, however many scans recorded it)" style={{ fontWeight: 600, color: SEC }}>{agg.distinct.toLocaleString()} distinct findings</Drill></>}
+            <span>· triage by real-world priority, not raw CVSS</span>
           </div>
         </div>
         {/* Two clean zones: [ which register ] │ [ import ▾ ] [ + Add (primary) ].
@@ -454,19 +470,24 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
             <div style={{ padding: '10px 16px', flex: 1, minWidth: 320 }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 5 }}><span style={{ fontSize: 12, color: MUTED, fontWeight: 500 }}>Contextual priority</span><span style={{ fontSize: 10.5, color: FAINT }}>raw severity ≠ real priority</span></div>
               <div style={{ display: 'flex', height: 9, borderRadius: 999, overflow: 'hidden', background: '#EAEEF1' }}>
-                {[['urgent', agg.urgent, '#C2453F'], ['moderate', agg.moderate, '#E0AF33'], ['low', agg.low, '#005B96']].map(([k, n, c]) => <i key={k as string} style={{ width: `${(Number(n) / Math.max(1, agg.total)) * 100}%`, background: c as string }} />)}
+                {([['urgent', ribbon.urgent, '#C2453F'], ['moderate', ribbon.moderate, '#E0AF33'], ['low', ribbon.low, '#005B96']] as [string, number, string][]).map(([k, n, c]) => <i key={k} style={{ width: `${(n / Math.max(1, ribbon.bandTotal)) * 100}%`, background: c, opacity: fBand && fBand !== k ? 0.3 : 1 }} />)}
               </div>
-              <div style={{ display: 'flex', gap: 16, marginTop: 6, flexWrap: 'wrap', fontSize: 12 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><span style={{ width: 8, height: 8, borderRadius: 2, background: '#C2453F' }} />Urgent <b className="num" style={{ color: INK }}>{agg.urgent}</b></span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><span style={{ width: 8, height: 8, borderRadius: 2, background: '#E0AF33' }} />Moderate <b className="num" style={{ color: INK }}>{agg.moderate}</b></span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><span style={{ width: 8, height: 8, borderRadius: 2, background: '#005B96' }} />Low <b className="num" style={{ color: INK }}>{agg.low}</b></span>
+              <div style={{ display: 'flex', gap: 10, marginTop: 6, flexWrap: 'wrap', fontSize: 12 }}>
+                {/* each band is a filter (?r.band=): click to show exactly those records, click again to clear */}
+                {([['urgent', 'Urgent', ribbon.urgent, '#C2453F'], ['moderate', 'Moderate', ribbon.moderate, '#E0AF33'], ['low', 'Low', ribbon.low, '#005B96']] as [string, string, number, string][]).map(([k, label, n, c]) => (
+                  <button key={k} type="button" data-ribbon={k} data-ribbon-count={n} aria-pressed={fBand === k} onClick={() => rUrl.set('band', fBand === k ? null : k)}
+                    title={`${n} ${n === 1 ? 'record' : 'records'} at ${label.toLowerCase()} contextual priority — click to ${fBand === k ? 'clear the filter' : 'show them'}`}
+                    style={{ ...ribbonBtn, background: fBand === k ? ACSOFT : 'transparent', boxShadow: fBand === k ? `inset 0 0 0 1px ${AC}55` : 'none', opacity: fBand && fBand !== k ? 0.55 : 1 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 2, background: c }} />{label} <b className="num" style={{ color: INK }}>{n}</b>
+                  </button>
+                ))}
                 <span style={{ color: FAINT, fontSize: 11 }}>most &ldquo;critical-looking&rdquo; findings are internal, unexploited, low-EPSS</span>
               </div>
             </div>
             <div style={{ width: 1, background: BORDER2, margin: '10px 0' }} />
             <div style={{ display: 'flex', alignItems: 'center', gap: 22, padding: '10px 18px', flexWrap: 'wrap' }}>
-              <div><div style={{ fontSize: 11.5, color: MUTED }}>Total findings</div><b className="num" style={{ fontSize: 17, fontWeight: 600 }}>{agg.total}</b></div>
-              <div><div style={{ fontSize: 11.5, color: MUTED }}>Actively exploited</div><b className="num" style={{ fontSize: 17, fontWeight: 600, color: agg.kev > 0 ? '#B23A3A' : INK }}>{agg.kev}</b></div>
+              <button type="button" data-ribbon="total" data-ribbon-count={ribbon.records} onClick={clearLocal} title="Every record in this register — click to clear the column and ribbon filters" style={{ all: 'unset', cursor: 'pointer' }}><div style={{ fontSize: 11.5, color: MUTED }}>Total records</div><b className="num" style={{ fontSize: 17, fontWeight: 600 }}>{ribbon.records}</b></button>
+              <button type="button" data-ribbon="kev" data-ribbon-count={ribbon.kev} aria-pressed={fExploit === 'kev'} onClick={() => setFExploit(fExploit === 'kev' ? '' : 'kev')} title="Records on the CISA KEV list (actively exploited) — click to show them" style={{ all: 'unset', cursor: 'pointer', borderRadius: 6, boxShadow: fExploit === 'kev' ? `inset 0 0 0 1px ${AC}55` : 'none' }}><div style={{ fontSize: 11.5, color: MUTED }}>Actively exploited</div><b className="num" style={{ fontSize: 17, fontWeight: 600, color: ribbon.kev > 0 ? '#B23A3A' : INK }}>{ribbon.kev}</b></button>
               <div><div style={{ fontSize: 11.5, color: MUTED }}>MTTR</div><b className="num" style={{ fontSize: 17, fontWeight: 600 }}>{agg.mttr != null ? `${agg.mttr}d` : '—'}</b></div>
               <div><div style={{ fontSize: 11.5, color: MUTED }}>SLA</div><b className="num" style={{ fontSize: 17, fontWeight: 600, color: agg.slaRate != null && agg.slaRate < 80 ? '#B23A3A' : INK }}>{agg.slaRate != null ? `${agg.slaRate}%` : '—'}</b></div>
             </div>
@@ -638,6 +659,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
         </>
       )}
       <style>{`.inv2 .vrow:hover{background:#F7FBFA}.inv2 .imp-item:hover{background:#F2F7FB}.inv2 .colf-opt:hover{background:#F2F7FB}`}</style>
+    </div>
     </div>
   );
 }

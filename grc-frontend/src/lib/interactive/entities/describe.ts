@@ -1,5 +1,6 @@
 /** Human wording for filters, shared by chips, drawer titles, tooltips and menus. Pure. */
 import { dec, type Filters } from '../filters';
+import { nameOf } from '../names';
 import type { EntityDef, Facet } from './types';
 
 const rangeText = (v: string, unit?: string) => {
@@ -31,7 +32,8 @@ export function valueLabel(facet: Facet | undefined, value: string): string {
     const inc = dec.include(value).map(opt), exc = dec.exclude(value).map(opt);
     return [inc.join(' or '), exc.length ? `not ${exc.join(', ')}` : ''].filter(Boolean).join(' · ');
   }
-  return value;
+  if (facet.key === 'ids') return `${value.split(',').length} selected`;
+  return nameOf(facet.key, value);   // id-valued text facets read as names once known (names.ts)
 }
 
 export type Chip = { key: string; label: string; value: string; text: string };
