@@ -18,6 +18,7 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
+import { useAiKbSuggestions } from "../_kb_suggest";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
@@ -59,10 +60,11 @@ export default function ReportIssue() {
 
   const kb = useHd<{ articles: any[] }>("/helpdesk/portal/kb");
   const cats = useHd<{ categories: { id: number; name: string }[] }>("/helpdesk/portal/incident-categories");
-  const suggestions = useMemo(
+  const keywordSuggestions = useMemo(
     () => suggestArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
     [subject, kb.data],
   );
+  const suggestions = useAiKbSuggestions(`${subject} ${description}`, keywordSuggestions); // ai-kb: AI-ranked, keyword fallback
 
   const submit = async () => {
     if (!subject.trim()) { setErr("Please give your issue a short title."); return; }
