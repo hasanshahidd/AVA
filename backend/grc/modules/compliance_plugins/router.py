@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any, List, Optional
+from .services.utc_iso import utc_iso
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -248,8 +249,8 @@ def _run_to_dict(r: CompliancePluginRun, plugin: Optional[CompliancePlugin] = No
         "triggered_by": r.triggered_by,
         "triggered_by_user": _user_label(triggered_by_user),
         "triggered_by_user_id": getattr(r, "triggered_by_user_id", None),
-        "started_at": r.started_at.isoformat() if r.started_at else None,
-        "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+        "started_at": utc_iso(r.started_at),
+        "completed_at": utc_iso(r.completed_at),
         "error_message": r.error_message,
     }
 
@@ -839,7 +840,7 @@ def assets_overview(
             "runner_type": matched_conn.integration_type if matched_conn else None,
             "connection_id": matched_conn.id if matched_conn else None,
             "has_connection": matched_conn is not None,
-            "last_scan_at": last_scan.isoformat() if last_scan else None,
+            "last_scan_at": utc_iso(last_scan),
             "scanned_rules": scanned,
             "passed": passed,
             "failed": failed,
@@ -979,7 +980,7 @@ def per_asset_coverage(
             "runner_type": p.runner_type,
             "status": status,
             "result_summary": r.result_summary if r else None,
-            "started_at": r.started_at.isoformat() if (r and r.started_at) else None,
+            "started_at": utc_iso(r.started_at) if r else None,
             "run_id": r.id if r else None,
         })
 
@@ -1025,7 +1026,7 @@ def per_asset_coverage(
             "running": counts["running"],
             "never_run": counts["never_run"],
             "pass_rate": pass_rate,
-            "last_scan_at": last_scan.isoformat() if last_scan else None,
+            "last_scan_at": utc_iso(last_scan),
             "matched_benchmark": matched_benchmark,
             # the reason most errored rules share (e.g. "OpenSCAP is not installed…") so the page can say WHY
             "top_error": max(error_msgs, key=error_msgs.get) if error_msgs else None,
@@ -3136,7 +3137,7 @@ def asset_manual_checks(
                 status_by_plugin[r.plugin_id] = {
                     "status": r.status,
                     "note": r.result_summary,
-                    "at": (r.completed_at or r.started_at).isoformat()
+                    "at": utc_iso(r.completed_at or r.started_at)
                     if (r.completed_at or r.started_at) else None,
                 }
 

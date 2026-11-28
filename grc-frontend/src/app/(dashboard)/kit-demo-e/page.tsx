@@ -13,6 +13,8 @@ import { Mark } from '@/lib/interactive/mark';
 import { AI_RUNS, INGEST_JOBS, MAPPED_CONTROLS, PLUGIN_MAPPINGS, PLUGIN_RUNS, REVIEW_QUEUE, SCAN_ACTIVITY, SCAN_RUNS } from '@/lib/interactive/pageLists';
 import AttachmentsPanel from '../assets/[id]/_tabs/AttachmentsPanel';
 import { AiCallsList } from '../admin/ai-usage/_calls';
+import { useState } from 'react';
+import { EntitlementsTable, PositionsTable, posKey } from '../licenses/_components/RegisterTables';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -43,8 +45,41 @@ const FX = {
   scanActivity: rows(20, (i) => ({ id: `s-${i + 1}`, startedAt: Date.parse(iso(i)), when: new Date(iso(i)).toLocaleString(), outcome: i === 0 ? 'running' : 'completed', passed: 300 + ((i * 17) % 90), failed: (i * 13) % 40, error: i % 5 === 0 ? 3 : 0 })),
 };
 
+const PRODUCTS = ['Windows Server 2022', 'SQL Server 2022', 'Office LTSC', 'Acrobat Pro', 'Visio'];
+const LIC = {
+  positions: PRODUCTS.map((product, i) => {
+    const consumed = 3 + i * 2;
+    return { publisher: i < 3 ? 'Microsoft' : i === 3 ? 'Adobe' : 'Microsoft', product, edition: null, license_metric: 'per_device', entitled: 6 + i, consumed, position: 6 + i - consumed, status: 6 + i >= consumed ? 'compliant' : 'over_deployed', nearest_expiry: null, measured: true, consuming_assets_total: consumed, consuming_assets: rows(consumed, (k) => ({ asset_id: 9000 + i * 20 + k, name: `fx-host-${i + 1}-${k + 1}` })) };
+  }),
+};
+const LIC_ENT = rows(20, (i) => { const p = LIC.positions[i % 5]; return { id: i + 1, publisher: p.publisher, product: p.product, edition: null, license_type: 'perpetual', license_metric: 'per_device', total_quantity: 1 + (i % 4), consumed: p.consumed, position: p.position, status: p.status, product_entitled: p.entitled, measured: true, unit_cost: null, currency: 'USD' }; });
+
+function LicenceDrill() {
+  const [open, setOpen] = useState<{ product: string; key: string } | null>(null);
+  return (
+    <section className="rounded-[12px] border border-[#E2E5EC] bg-white" data-fixture="licences">
+      <header className="flex flex-wrap items-center gap-2 border-b border-[#F1F3F7] px-4 py-2.5">
+        <h2 className="m-0 text-[13px] font-semibold text-[#0F172A]">Licence entitlements: Consumed opens the consuming assets</h2><Tag />
+        <span className="text-[11px] text-[#94A3B8]">product page: Licences (the product&apos;s own two tables; the page itself switches view and puts the product in the URL)</span>
+      </header>
+      <div className="max-h-[260px] overflow-auto">
+        <EntitlementsTable rows={LIC_ENT as any} sort={{ key: 'status', dir: 'asc' } as any} onSort={noop} canEdit={false} canDelete={false} deletingId={null} onOpen={noop} onDelete={noop}
+          onConsumed={(e) => setOpen({ product: e.product, key: posKey(e) })} />
+      </div>
+      {open && (
+        <div className="border-t border-[#E2E5EC]">
+          <p className="m-0 px-4 py-2 text-[12px] text-[#334155]">License position of <b>{open.product}</b> and the assets consuming it</p>
+          <PositionsTable key={open.key} openKey={open.key} rows={LIC.positions.filter((p) => p.product === open.product) as any} currency="USD" />
+        </div>
+      )}
+    </section>
+  );
+}
+
 const TH = 'border-b border-[#E2E5EC] bg-[#F8FAFC] px-3 py-1.5 text-left text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#64748B]';
 const TD = 'border-b border-[#F1F3F7] px-3 py-1.5 text-[12px] text-[#334155]';
+
+const noop = () => {};
 
 function Tag() {
   return <span className="rounded-[5px] bg-[#FEF3C7] px-1.5 py-[1px] text-[10px] font-bold uppercase tracking-[0.05em] text-[#92400E]">fixture</span>;
@@ -77,8 +112,6 @@ function FixtureList({ title, where, def, data }: { title: string; where: string
   );
 }
 
-const noop = () => {};
-
 export default function KitDemoE() {
   return (
     <div className="mx-auto flex max-w-[1180px] flex-col gap-4 pb-10">
@@ -100,6 +133,8 @@ export default function KitDemoE() {
       <FixtureList title="AI runs" where="Administration › Usage monitoring" def={AI_RUNS} data={FX.aiRuns} />
       <FixtureList title="Rule results of an asset's scans" where="asset › Compliance › Scan sessions" def={SCAN_RUNS} data={FX.scanRuns} />
       <FixtureList title="Scan activity of an asset" where="asset › Compliance › Activity" def={SCAN_ACTIVITY} data={FX.scanActivity} />
+
+      <LicenceDrill />
 
       <section data-fixture="ai-calls">
         <div className="flex items-center gap-2"><h2 className="m-0 text-[13px] font-semibold text-[#0F172A]">AI calls behind a token-usage figure</h2><Tag /><span className="text-[11px] text-[#94A3B8]">product page: Administration › Token usage (the product&apos;s own list)</span></div>

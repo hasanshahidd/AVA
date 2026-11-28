@@ -37,6 +37,7 @@
 
 import { useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
+import { cisCoverage as cisScoreCoverage } from '@/lib/cisCoverage';   // the name cisCoverage here is the entity helper (entities/cis)
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { AlertTriangle, ClipboardCheck, ServerCog, ShieldCheck } from 'lucide-react';
 import { compliancePluginsApi } from '@/lib/api';
@@ -79,6 +80,7 @@ type AssetRow = {
   id: number; name: string; host_name?: string | null; ip_address?: string | null;
   os_family?: string | null; matched_benchmark?: string | null; last_scan_at?: string | null;
   scanned_rules?: number; passed?: number; failed?: number; errored?: number; criticality?: string | null;
+  applicable_rules?: number;
 };
 type Group = { os_family: string; label: string; count: number; assets: AssetRow[] };
 type Overview = {
@@ -202,7 +204,8 @@ function WorstList({ rows }: { rows: { a: FlatAsset; r: number | null }[] }) {
             </b>
             <span className="block text-[10px] text-[#94A3B8]">failing</span>
           </span>
-          <span className="w-[52px] shrink-0 text-right"><Pill tone={rateTone(r)} /></span>
+          {(() => { const cov = cisScoreCoverage((a.passed || 0) + (a.failed || 0), a.applicable_rules || 0);   // a provisional score is never a green badge
+            return <span className="w-[52px] shrink-0 text-right" data-cis-low={cov.low ? '1' : '0'} title={`${cov.text}. ${cov.note}`}><Pill tone={cov.low && r != null ? { ...SEV.info, label: `${r}%` } : rateTone(r)} /></span>; })()}
         </li>
       ))}
     </ul>

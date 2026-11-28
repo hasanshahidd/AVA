@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { cisCoverage } from '@/lib/cisCoverage';
 import { ListBar, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
@@ -334,11 +335,12 @@ export default function ComplianceAssetDashboardPage() {
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Pass Rate</div>
-          <div className="mt-1 text-2xl font-semibold text-blue-700">
+          <div className={`mt-1 text-2xl font-semibold ${cisCoverage(totals.passed + totals.failed, totals.total_rules).low ? 'text-gray-400' : 'text-blue-700'}`}
+            title={cisCoverage(totals.passed + totals.failed, totals.total_rules).note || undefined} data-cis-low={cisCoverage(totals.passed + totals.failed, totals.total_rules).low ? '1' : '0'}>
             {totals.pass_rate}%
           </div>
-          <div className="text-xs text-gray-500 mt-0.5">
-            of {totals.total_rules} rules
+          <div className="text-xs text-gray-500 mt-0.5" data-cis-coverage>
+            {cisCoverage(totals.passed + totals.failed, totals.total_rules).text}{cisCoverage(totals.passed + totals.failed, totals.total_rules).low ? ' · provisional' : ''}
           </div>
         </div>
         <button type="button" data-status-tile="passed" data-count={totals.passed} aria-pressed={statusFilter === 'passed'} onClick={() => L.toggle('status', 'passed')}

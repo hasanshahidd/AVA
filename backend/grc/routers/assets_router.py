@@ -402,6 +402,24 @@ def _fold_open_counts(pairs, type_by_asset: dict) -> dict:
     return {aid: len(_fold_distinct(rows, type_by_asset.get(aid))) for aid, rows in rows_by_asset.items()}
 
 
+def _open_findings_basis(vulns, asset_type) -> list:
+    """THE open-finding basis for one asset: the Vulnerabilities badge, the tab's list and the
+    trajectory map all count this. Findings only (template_type IS NULL: an advisory/template row is
+    not a finding), not closed (RESOLVED_STATUSES), DISTINCT by dedup_key. Returns the representative
+    Vulnerability objects, so a number built on it always equals the rows drawn from it. Pure."""
+    from grc.modules.pentest.service import _fold_distinct
+    from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    live = [v for v in vulns if v is not None and not getattr(v, "template_type", None)
+            and (v.status or "open").lower() not in RESOLVED_STATUSES]
+    by_id = {v.id: v for v in live}
+    reps = _fold_distinct(
+        [{"id": v.id, "cve_id": v.cve_id, "title": v.title, "severity": v.severity,
+          "affected_url": getattr(v, "affected_url", None),
+          "affected_component": getattr(v, "affected_component", None)} for v in live],
+        asset_type)
+    return [by_id[r["id"]] for r in reps]
+
+
 _OPEN_FINDING_COLS = ("id", "cve_id", "title", "severity", "affected_url", "affected_component")
 # extra display columns for GET /assets/{id}/open-findings (the fold only reads the six above)
 _OPEN_FINDING_DETAIL = ("vuln_id", "status", "cvss_score", "epss_score", "kev_flag", "source", "discovered_at")
@@ -2448,7 +2466,8 @@ def get_asset_detail(
             return f"_id:{v.id}"
     for link in vuln_links:
         vuln = link.vulnerability
-        if vuln:
+        # findings only: an advisory/template row (template_type set) belongs to the Advisories tab
+        if vuln and not getattr(vuln, "template_type", None):
             linked_vulnerabilities.append({
                 "link_id": link.id,
                 "vulnerability_id": vuln.id,
@@ -2473,16 +2492,7 @@ def get_asset_detail(
 
     # DISTINCT open findings — same dedup_key fold as the pentest view / register, so
     # the Vulnerabilities tab badge reads the deduped truth (788), not raw rows (864).
-    _CLOSED_V = {"remediated", "verified", "closed", "resolved", "accepted",
-                 "false_positive", "auto_closed_decommissioned", "auto_closed_fixed"}
-    from grc.modules.pentest.service import _fold_distinct
-    _open_v = [l.vulnerability for l in vuln_links
-               if l.vulnerability and (l.vulnerability.status or "open").lower() not in _CLOSED_V]
-    vuln_count_distinct = len(_fold_distinct(
-        [{"id": v.id, "cve_id": v.cve_id, "title": v.title, "severity": v.severity,
-          "affected_url": getattr(v, "affected_url", None),
-          "affected_component": getattr(v, "affected_component", None)} for v in _open_v],
-        asset.asset_type))
+    vuln_count_distinct = len(_open_findings_basis([l.vulnerability for l in vuln_links], asset.asset_type))
 
     risk_assessments = []
     for assessment in asset.risk_assessments:
@@ -2856,10 +2866,15 @@ def get_asset_trajectory(
         VulnerabilityAssetLink.asset_id == asset_id,
     ).all()
 
-    open_vals = [
-        l for l in val_rows
-        if l.vulnerability is not None and l.vulnerability.status in ("open", "in_progress")
-    ]
+    # Same basis as the Vulnerabilities tab badge (_open_findings_basis): findings only, not closed,
+    # distinct by dedup_key, so the map draws exactly the findings the badge counts.
+    _basis_ids = {v.id for v in _open_findings_basis([l.vulnerability for l in val_rows], asset.asset_type)}
+    _seen_v: set = set()
+    open_vals = []
+    for l in val_rows:
+        if l.vulnerability_id in _basis_ids and l.vulnerability_id not in _seen_v:
+            _seen_v.add(l.vulnerability_id)
+            open_vals.append(l)
     vuln_ids = [l.vulnerability_id for l in open_vals]
 
     vulnerabilities_payload = []

@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
+import { cisCoverage } from '@/lib/cisCoverage';
 import ScanProgressModal from './_scan-progress-modal';
 
 type AssetRow = {
@@ -27,6 +28,7 @@ type AssetRow = {
   failed: number;
   errored: number;
   pass_rate: number;
+  applicable_rules?: number;
 };
 
 type AssetGroup = {
@@ -386,7 +388,9 @@ export default function AssetsPanel() {
                               <div className="flex-1 bg-gray-200 rounded-full h-1.5 w-20 overflow-hidden">
                                 <div
                                   className={`h-full ${
-                                    a.pass_rate >= 80
+                                    cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low
+                                      ? 'bg-gray-400'
+                                      : a.pass_rate >= 80
                                       ? 'bg-green-500'
                                       : a.pass_rate >= 50
                                       ? 'bg-yellow-500'
@@ -395,8 +399,10 @@ export default function AssetsPanel() {
                                   style={{ width: `${a.pass_rate}%` }}
                                 />
                               </div>
-                              <span className="text-xs font-medium text-gray-700">
+                              <span className="text-xs font-medium text-gray-700" data-cis-coverage data-cis-low={cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low ? '1' : '0'}
+                                title={`${cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).text}. ${cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).note}`}>
                                 {a.pass_rate}%
+                                <span className="block text-[10px] font-normal text-gray-500">{cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).text}{cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low ? ' · provisional' : ''}</span>
                               </span>
                             </div>
                           ) : (
