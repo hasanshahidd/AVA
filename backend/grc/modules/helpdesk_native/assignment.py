@@ -30,7 +30,7 @@ from __future__ import annotations
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ...models import HDAgent, HDSettings, HDTicket
+from ...models import HDAgent, HDSettings, HDTicket, HDTicketActivity
 
 # Status whose label is exactly "Open" — the core assign_condition keys on the
 # status *label* string `status == 'Open'` (hd_team.py:assign_condition), and the
@@ -138,17 +138,35 @@ _STRATEGIES = {
 }
 
 
-_SETTING_STRATEGY = {"round_robin": "Round Robin", "load_balanced": "Load Balancing"}
+_SETTING_STRATEGY = {"round_robin": "Round Robin", "load_balanced": "Load Balancing", "skills": "Skills"}
+
+
+def _skills(db: Session, ticket, team, members: list):
+    """Least-loaded member holding every required skill; else round robin. Returns
+    (agent, timeline note) so the ticket records why it went where it did."""
+    from . import skills  # lazy: skills imports the API layer
+    need = skills.required_for_ticket(db, ticket)
+    if not need:
+        return (_round_robin(db, ticket, team, members),
+                "Skills routing: this ticket's category, type and service need no skills; used round robin")
+    fit = skills.qualified(db, ticket.tenant_id, members, need)
+    if fit:
+        agent = _load_balanced(db, ticket, team, fit)
+        return agent, f"Skills routing: assigned to {agent}, the least-loaded agent with {skills.label(need)}"
+    return (_round_robin(db, ticket, team, members),
+            f"Skills routing: nobody in {team.name} has {skills.label(need)}; fell back to round robin")
 
 
 def _select(db: Session, ticket, team, members: list):
-    # Strategy: a per-team column if one ever exists, else HD Settings
-    # assignment_strategy (round_robin default | load_balanced).
+    """(agent, note or None). Strategy: a per-team column if one ever exists, else HD
+    Settings assignment_strategy (round_robin default | load_balanced | skills)."""
     setting = (db.query(HDSettings.assignment_strategy)
                .filter(HDSettings.tenant_id == ticket.tenant_id).scalar())
     strategy = (getattr(team, "assignment_strategy", None)
                 or _SETTING_STRATEGY.get(setting or "", "Round Robin"))
-    return _STRATEGIES.get(strategy, _round_robin)(db, ticket, team, members)
+    if strategy == "Skills":
+        return _skills(db, ticket, team, members)
+    return _STRATEGIES.get(strategy, _round_robin)(db, ticket, team, members), None
 
 
 # ─── entry points (called by tickets.py) ─────────────────────────────────────
@@ -172,9 +190,11 @@ def auto_assign(db: Session, ticket) -> None:
     members = _members(db, ticket.tenant_id, team)
     if not members:
         return
-    agent = _select(db, ticket, team, members)
+    agent, note = _select(db, ticket, team, members)
     if agent:
         ticket.assigned_agent = agent  # agent_group (team) is kept as set
+    if note and ticket.id:
+        db.add(HDTicketActivity(tenant_id=ticket.tenant_id, ticket_id=ticket.id, action=note[:500]))
 
 
 def remove_if_not_in_team(db: Session, ticket) -> None:
