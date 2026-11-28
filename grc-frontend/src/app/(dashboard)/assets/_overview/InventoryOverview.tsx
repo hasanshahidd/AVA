@@ -1583,7 +1583,9 @@ function AttentionCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<I
     { label: 'External names never probed', n: d.external.total - d.external.facets.probed, href: '/asset-discovery', f: { side: 'external', probed: '0' } as Filters },
     // counted over MANAGED assets, one per domain (the register's basis), so the drill drops the all-rows scope
     { label: 'Not formally assessed', n: aq ? Math.min(aq.assets_unassessed, d.total) : null, href: REG, f: { scope: '', rollup: '1', assessed: '0' } as Filters },
-    { label: 'Open critical & high vulnerabilities', n: aq ? aq.open_critical_high_vulns : null, href: '/vulnerabilities', f: { severity: 'critical,high' } as Filters, entity: 'findings' as const },
+    // the inventory counts findings LINKED to an inventory asset (asset=!none); the label says so, because the
+    // estate-wide critical + high figure on Performance also counts findings with no linked asset
+    { label: 'Open critical & high findings on inventory assets', n: aq ? aq.open_critical_high_vulns : null, href: '/vulnerabilities', f: { severity: 'critical,high', asset: '!none' } as Filters, entity: 'findings' as const },
     { label: 'TLS certificates expired or ≤30 days', n: d.external.facets.tls_expired + d.external.facets.tls_expiring_30d, href: `${REG}&view=external`, f: { tls: 'expired,expiring' } as Filters },
     { label: 'Past vendor end-of-life', n: d.eol.past, href: `${REG}&view=internal`, f: { eol: 'past' } as Filters },
     { label: 'Not seen in 30+ days', n: d.total - d.coverage.seen_30d, href: `${REG}&view=stale`, f: { seen30: '0' } as Filters },
