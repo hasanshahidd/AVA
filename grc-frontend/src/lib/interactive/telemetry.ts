@@ -36,7 +36,7 @@ export type TelAssetRow = {
 export type TelRecord = {
   key: string; category: string; category_label: string; provider: string; provider_label: string; connection: string; kind: string;
   title: string; severity: string | null; host: string | null; user: string | null; asset_id: number | null; asset_name: string | null;
-  matched: boolean; fresh: boolean; observed_at: string | null; factors: string[];
+  matched: boolean; scored: boolean; fresh: boolean; observed_at: string | null; factors: string[];
 };
 export type TelCategory = {
   key: string; label: string; enabled: boolean; weight: number; fresh_days: number; providers: { provider: string; label: string }[];

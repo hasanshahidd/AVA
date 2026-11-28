@@ -280,6 +280,17 @@ def test_telemetry_moves_the_score_and_explains_it(db):
     assert tel.with_telemetry(db, 1, asset, BASE, tel.validate_config({"weight": 60}))["score"] > out["score"]
 
 
+def test_factor_points_add_up_to_the_telemetry_points(db):
+    _sync(db, 1, "siem", "splunk", {"events": [{"id": "E1", "severity": "critical", "host": "SRV01"}]})          # 0.5
+    _sync(db, 1, "pentest", "metasploit", {"exploits": [{"id": "X1", "host": "SRV01", "exploit": "x"}]})          # 1.0
+    tel.load_index(db, 1, NOW)
+    out = tel.with_telemetry(db, 1, db.get(ITAsset, 1), BASE)
+    pts = {f["key"]: f["points"] for f in out["telemetry"]["factors"] if f["points"]}
+    assert set(pts) == {"siem.alerts", "pentest.confirmed_exploits"}
+    assert abs(sum(pts.values()) - out["contributions"]["telemetry"]) <= 0.1
+    assert abs(pts["pentest.confirmed_exploits"] / pts["siem.alerts"] - (25 * 1.0) / (20 * 0.5)) < 0.05           # in proportion to weight x score
+
+
 def test_outside_in_result_gets_the_dimension_too(db):
     _sync(db, 1, "pentest", "metasploit", {"exploits": [{"id": "X1", "host": "web.bank.example", "exploit": "sqli"}]})
     tel.load_index(db, 1, NOW)
@@ -308,6 +319,7 @@ def test_tenant_summary_numbers_equal_their_rows(db, monkeypatch):
     assert [(d["key"], d["assets"]) for d in s["drivers"]] == [("edr.detections", 1)]
     recs = {r["title"]: r for r in s["records"]}
     assert recs["Mimikatz"]["factors"] == ["edr.detections"] and recs["Mimikatz"]["fresh"] and recs["Mimikatz"]["asset_id"] == 1
+    assert recs["Mimikatz"]["scored"] and edr["records_matched"] == sum(1 for r in s["records"] if r["category"] == "edr" and r["scored"])
     assert not next(r for r in s["records"] if r["category"] == "identity")["fresh"]
     # the factor's count on an asset row == the records its drill lists
     f = next(x for x in rows[0]["factors"] if x["key"] == "edr.detections") if rows[0]["id"] == 1 else None

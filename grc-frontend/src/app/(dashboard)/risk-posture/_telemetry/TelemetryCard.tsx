@@ -51,14 +51,14 @@ export default function TelemetryCard() {
                 <tr className="text-left text-[10.5px] text-[#64748B]">
                   <th className="py-1 pr-2 font-medium">Source</th>
                   {TEL_STATES.map((st) => <th key={st} className="w-[74px] py-1 text-right font-medium">{TEL_STATE[st].label}</th>)}
-                  <th className="w-[150px] py-1 pl-3 text-right font-medium">Records matched to a host</th>
+                  <th className="w-[150px] py-1 pl-3 text-right font-medium">Records on a scored host</th>
                 </tr>
               </thead>
               <tbody>
                 {s.categories.map((c) => {
                   const recs = applyRecordFilters(s.records, { source: c.key });
-                  // unfiltered: matched to any asset; under a page filter: matched to one of the filtered hosts (the drill carries them)
-                  const matched = recs.filter((r) => (pf.active ? r.asset_id != null && inScope.has(r.asset_id) : r.matched)).length;
+                  // on a scored host; under a page filter: on one of the filtered hosts (the drill carries them)
+                  const matched = recs.filter((r) => (pf.active ? r.asset_id != null && inScope.has(r.asset_id) : r.scored)).length;
                   const names = c.connections.map((x) => c.providers.find((p) => p.provider === x.provider)?.label ?? x.provider);
                   return (
                     <tr key={c.key} className="border-t border-[#F0F3F5]" style={{ opacity: c.enabled ? 1 : 0.55 }}>
@@ -77,8 +77,8 @@ export default function TelemetryCard() {
                       <td className="py-[5px] pl-3 text-right text-[#64748B]">
                         {recs.length === 0 ? <span className="text-[#94A3B8]">no records</span> : (
                           <>
-                            <Drill entity="telemetryRecords" scope="none" filters={{ source: c.key, matched: '1', ...(pf.active ? { asset: Array.from(inScope).join(',') || 'none' } : {}) }} count={matched}
-                              label={`${c.label} records matched to a scored host`} variant="text" className="font-semibold tabular-nums text-[#0F172A]">{nfmt(matched)}</Drill>
+                            <Drill entity="telemetryRecords" scope="none" filters={{ source: c.key, scored: '1', ...(pf.active ? { asset: Array.from(inScope).join(',') || 'none' } : {}) }} count={matched}
+                              label={`${c.label} records on a scored host`} variant="text" className="font-semibold tabular-nums text-[#0F172A]">{nfmt(matched)}</Drill>
                             {' of '}
                             <Drill entity="telemetryRecords" scope="none" filters={{ source: c.key }} count={recs.length} label={`All ${c.label} records`} variant="text" className="font-semibold tabular-nums text-[#0F172A]">{nfmt(recs.length)}</Drill>
                           </>

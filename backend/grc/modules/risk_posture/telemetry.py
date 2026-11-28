@@ -521,7 +521,7 @@ def with_telemetry(db, tenant_id: int, asset, res: Dict[str, Any], cfg: Optional
     for k in known + ["telemetry"]:
         contributions[k] = round(weights[k] / total * comps[k]["score"] * 100, 1)
     for f in tel["factors"]:   # each factor's share of the telemetry points in the composite
-        f["points"] = round(contributions["telemetry"] * f["telemetry_points"] / 100.0, 1) if tel["score"] > 0 else 0.0
+        f["points"] = round(contributions["telemetry"] * f["telemetry_points"] / (tel["score"] * 100.0), 1) if tel["score"] > 0 else 0.0
     out.update(
         score=composite, band=_band_for(composite), components=comps, weights=weights,
         known_dimensions=known + ["telemetry"], contributions=contributions,
@@ -563,7 +563,7 @@ def public_record(r: Dict[str, Any], cat: Dict[str, Dict[str, Any]], cfg: Dict[s
         "key": f"{r['connection_id']}:{r['kind']}:{r['id']}", "category": r["category"], "category_label": c["label"],
         "provider": r["provider"], "provider_label": provider_label(r["provider"]), "connection": r["connection"], "kind": r["kind"], "title": r["title"], "severity": r["severity"],
         "host": r.get("host") or r.get("ip"), "user": r.get("user"), "asset_id": r.get("asset_id"), "asset_name": r.get("asset_name"),
-        "matched": r.get("asset_id") is not None, "fresh": fresh, "observed_at": _iso(r.get("observed_at")), "factors": feeds,
+        "matched": r.get("asset_id") is not None, "scored": False, "fresh": fresh, "observed_at": _iso(r.get("observed_at")), "factors": feeds,
     }
 
 
@@ -618,5 +618,6 @@ def tenant_summary(db, tenant_id: int, owner_id: Optional[int] = None, cfg: Opti
         "totals": {"assets": len(rows), "measured": count(lambda r: r["state"] == "measured"),
                    "stale": count(lambda r: r["state"] == "stale"), "not_measured": count(lambda r: r["state"] == "not_measured")},
         "categories": categories, "drivers": drivers, "assets": rows,
-        "records": [public_record(r, cat, cfg, index["now"]) for r in all_records],
+        # `scored`: the record sits on one of the hosts Risk Posture scores (a match can also be an ad-hoc or sweep-only asset)
+        "records": [{**public_record(r, cat, cfg, index["now"]), "scored": r.get("asset_id") in ids} for r in all_records],
     }

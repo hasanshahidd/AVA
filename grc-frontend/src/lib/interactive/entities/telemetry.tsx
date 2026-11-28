@@ -8,7 +8,7 @@
  *    factor           "<category>.<factor>": hosts where that factor adds telemetry points
  *    + every riskAssets facet (band, criticality, side, ...), so the Risk Posture page cross-filter applies.
  *  telemetryRecords  one row per stored connector record (a detection, alert, sign-in, confirmed exploit).
- *    asset · source · factor · fresh · matched · severity
+ *    asset · source · factor · fresh · matched · scored (on a host Risk Posture scores) · severity
  */
 import { dec, type Filters } from '../filters';
 import { Mark, matches } from '../mark';
@@ -130,12 +130,12 @@ export const telemetryAssets: EntityDef<TelAssetRow> = {
 };
 
 export function applyRecordFilters(rows: TelRecord[], f: Filters, q?: string, matchOn?: string[]): TelRecord[] {
-  const fresh = dec.bool(f.fresh), matched = dec.bool(f.matched);
+  const fresh = dec.bool(f.fresh), matched = dec.bool(f.matched), scored = dec.bool(f.scored);
   const fields = matchOn?.length ? matchOn : ['title', 'host', 'asset_name', 'provider_label'];
   return rows.filter((r) =>
     pass(String(r.asset_id ?? 'none'), f.asset) && pass(r.category, f.source) && pass(r.severity ?? 'none', f.severity) &&
     (!f.factor || r.factors.includes(f.factor)) &&
-    (fresh == null || r.fresh === fresh) && (matched == null || r.matched === matched) &&
+    (fresh == null || r.fresh === fresh) && (matched == null || r.matched === matched) && (scored == null || r.scored === scored) &&
     matches((q ?? '').trim(), ...fields.map((k) => (r as Record<string, unknown>)[k] as string)),
   );
 }
@@ -174,6 +174,7 @@ export const telemetryRecords: EntityDef<TelRecord> = {
     { key: 'severity', label: 'Severity', type: 'enum', options: [...(['critical', 'high', 'medium', 'low', 'info'] as const).map((s) => ({ value: s, label: SEV[s].label, color: SEV[s].c })), { value: 'none', label: 'No severity' }] },
     { key: 'fresh', label: 'Freshness', type: 'bool', trueLabel: 'Fresh (counted)', falseLabel: 'Stale (not counted)' },
     { key: 'matched', label: 'Asset match', type: 'bool', trueLabel: 'Matched to an asset', falseLabel: 'No matching asset' },
+    { key: 'scored', label: 'Scored host', type: 'bool', trueLabel: 'On a scored host', falseLabel: 'Not on a scored host' },
     { key: 'factor', label: 'Feeds factor', type: 'text' },
     { key: 'asset', label: 'Asset', type: 'text' },
   ],
@@ -196,7 +197,7 @@ export const telemetryRecords: EntityDef<TelRecord> = {
       render: (r, { q }) => (
         <span className="block min-w-0">
           <span className="block truncate text-[#334155]"><Mark text={r.host ?? '—'} q={q} /></span>
-          <span className="block truncate text-[10.5px]" style={{ color: r.matched ? '#94A3B8' : '#B45309' }}>{r.matched ? `asset: ${r.asset_name}` : 'no matching asset'}</span>
+          <span className="block truncate text-[10.5px]" style={{ color: r.matched ? '#94A3B8' : '#B45309' }}>{r.matched ? `asset: ${r.asset_name}${r.scored ? '' : ' (not a scored host)'}` : 'no matching asset'}</span>
         </span>
       ),
     },

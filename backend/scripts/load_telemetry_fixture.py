@@ -63,7 +63,7 @@ def _ev(i, sev, rule, host):
     return SecurityEvent(source_event_id=f"FX-{i}", timestamp=NOW, severity=sev, rule_name=rule, affected_host=host)
 
 
-def fixture(win: str, web: str, ext: str):
+def fixture(win: str, web: str, ext: str, mail: str):
     """(category, provider, label, days since the sync, adapter). Hosts are real local assets."""
     return [
         ("edr", "crowdstrike", "CrowdStrike Falcon", 0, _Events([
@@ -77,8 +77,10 @@ def fixture(win: str, web: str, ext: str):
             _ev("siem-4", "low", "Failed logons above baseline", win),
             _ev("siem-5", "medium", "Beaconing to a rare domain", "legacy-fs01"),   # no such asset: stays unmatched
         ])),
+        # Okta / Entra do not store a host today (RISK-TELEMETRY.md gap 2); these two exist to show the STALE state.
         ("identity", "entra", "Microsoft Entra ID", 40, _Events([      # 40 days old: beyond the 14-day window = stale
             _ev("idp-1", "medium", "Risky sign-in: unfamiliar location", win),
+            _ev("idp-2", "medium", "Risky sign-in: impossible travel", mail),
         ])),
         ("pentest", "metasploit", "Metasploit", 0, _Exploits([
             ExploitConfirmation(source_id="FX-pt-1", timestamp=NOW, cve_ids=[], target_host=ext, exploit_name="Confirmed: outdated TLS endpoint exploit"),
@@ -105,6 +107,7 @@ def main() -> None:
     ap.add_argument("--win", default="DESKTOP-CE3EFJB")
     ap.add_argument("--web", default="demo.testfire.net")
     ap.add_argument("--ext", default="www.liztek.ca")
+    ap.add_argument("--mail", default="mail.liztek.ca")
     args = ap.parse_args()
 
     db = open_tenant_session(args.tenant)
@@ -113,10 +116,10 @@ def main() -> None:
         print(f"removed {remove(db, tenant_id)} earlier fixture connection(s)")
         if args.remove:
             return
-        for host in (args.win, args.web, args.ext):
+        for host in (args.win, args.web, args.ext, args.mail):
             hit = db.query(ITAsset.id, ITAsset.status).filter(ITAsset.tenant_id == tenant_id, ITAsset.host_name == host).all()
             print(f"  target {host}: asset(s) {[tuple(h) for h in hit] or 'NOT FOUND'}")
-        plan = fixture(args.win, args.web, args.ext)
+        plan = fixture(args.win, args.web, args.ext, args.mail)
         if args.cmdb:
             plan.append(("cmdb", "broadcom_cmdb", "Broadcom CMDB", 0, None))
         for category, provider, label, days, adapter in plan:
