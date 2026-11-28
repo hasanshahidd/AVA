@@ -280,6 +280,8 @@ from .modules.connectors.router import router as connectors_router  # noqa: E402
 app.include_router(connectors_router)
 # Phase 9 — cross-domain power search + exception-aging analytics.
 app.include_router(search_router)
+from .modules.global_search.router import router as global_search_router  # noqa: E402
+app.include_router(global_search_router)
 # Teams — admin CRUD for org teams + asset owning-team dropdown.
 app.include_router(teams_router)
 # Notes, History, derived Alerts for assets + vulnerabilities.
