@@ -143,6 +143,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.carbon_black",
         "grc.modules.connectors.providers.trend_vision_one",
         "grc.modules.connectors.providers.cybereason",
+        "grc.modules.connectors.providers.bitdefender_gravityzone",
         # Identity — sign-in / audit telemetry pulls
         "grc.modules.connectors.providers.okta",
         "grc.modules.connectors.providers.entra",
