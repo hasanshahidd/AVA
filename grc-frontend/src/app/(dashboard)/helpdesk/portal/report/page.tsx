@@ -18,11 +18,8 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
-<<<<<<< HEAD
 import { AiSuggest } from "../../_ai_assist";
-=======
 import { useAiKbSuggestions } from "../_kb_suggest";
->>>>>>> hd/ai-kb
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
