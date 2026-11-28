@@ -49,6 +49,8 @@ export function LayoutEditor() {
     const mark = over?.id === t.id && canDrop;
     return createPortal(
       <div data-no-export data-layout-handle={t.id} draggable={t.movable}
+        // a tile can be a link (KPI tiles): a click on its handle must never follow that link
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
         onDragStart={(e) => { e.dataTransfer.setData('text/plain', t.id); e.dataTransfer.effectAllowed = 'move'; setDrag(t.id); }}
         onDragEnd={() => { setDrag(null); setOver(null); }}
         onDragOver={(e) => {
