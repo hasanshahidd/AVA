@@ -50,6 +50,7 @@ import {
   KeyRound,
   type LucideIcon,
   FileSignature,
+  Search,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
@@ -106,6 +107,8 @@ const extractModuleFromPerm = (perm: string): string => {
 const navigation: NavEntry[] = [
   // Cross-product home — no perm gate: always visible.
   { name: 'Performance', href: '/dashboard', icon: LayoutDashboard },
+  // Explore: cross-module search (the page checks each module's own view permission).
+  { name: 'Explore', href: '/search', icon: Search },
   {
     name: 'IT Asset',
     icon: Server,

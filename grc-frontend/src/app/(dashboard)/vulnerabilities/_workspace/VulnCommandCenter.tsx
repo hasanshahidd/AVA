@@ -269,7 +269,7 @@ export default function VulnCommandCenter({
         domMap.set(label, { n: (cur?.n ?? 0) + 1, sev: cur ? worseSev(cur.sev, v.severity) : normSev(v.severity) });
       }
     }
-    const domains = [...domMap.entries()].map(([label, x]) => ({ label, n: x.n, sev: x.sev, c: SEV[x.sev].c, keys: x.keys })).sort((a, b) => b.n - a.n).slice(0, 7);
+    const domains = Array.from(domMap.entries()).map(([label, x]) => ({ label, n: x.n, sev: x.sev, c: SEV[x.sev].c, keys: x.keys })).sort((a, b) => b.n - a.n).slice(0, 7);
     const domainMax = Math.max(1, ...domains.map((d) => d.n));
     const domainTotal = domains.reduce((s, d) => s + d.n, 0);
 

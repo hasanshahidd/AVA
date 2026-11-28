@@ -240,11 +240,11 @@ function Panel({ target }: { target: DrillTarget }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {(rows.data?.rows ?? []).map((r) => {
+                    {(rows.data?.rows ?? []).map((r, ri) => {
                       const deeper = !!entity.rowDrill?.(r), href = entity.rowHref?.(r) ?? null;
                       const name = entity.columns[0].text(r);
                       return (
-                        <tr key={entity.rowKey(r)} role="button" tabIndex={0} data-drill-row aria-label={`${name}. Press Enter to ${deeper ? 'drill deeper' : 'open'}.`}
+                        <tr key={entity.rowKey(r) ?? `row-${ri}`} role="button" tabIndex={0} data-drill-row aria-label={`${name}. Press Enter to ${deeper ? 'drill deeper' : 'open'}.`}
                           onClick={() => openRow(r)}
                           onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r); } }}
                           onContextMenu={(e) => {

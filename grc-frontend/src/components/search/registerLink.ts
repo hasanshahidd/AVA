@@ -30,7 +30,7 @@ const MAP: Record<string, Record<string, To>> = {
   assets: { crit: list('criticality'), kind: exact('asset_type'), scan: list('scan_mode'), exposed: bool('internet_facing'), id: exact('id') },
 };
 
-export type RegisterLink = { href: string; dropped: string[] };
+export type RegisterLink = { href: string; dropped: string[]; entity: string; filters: Filters };
 
 export function registerLink(tree: QTree, ent: SchemaEntity): RegisterLink | null {
   const kit = ent.kit ? getEntity(ent.kit) : undefined;
@@ -47,5 +47,5 @@ export function registerLink(tree: QTree, ent: SchemaEntity): RegisterLink | nul
   }
   for (const r of tree.relations) dropped.push(`${r.mode === 'have' ? 'has' : 'has no'} ${r.rel.replace(/_/g, ' ')}`);
   const clean = Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
-  return { href: kit.toRegisterUrl(clean, { q: tree.q || undefined }), dropped };
+  return { href: kit.toRegisterUrl(clean, { q: tree.q || undefined }), dropped, entity: kit.key, filters: clean };
 }

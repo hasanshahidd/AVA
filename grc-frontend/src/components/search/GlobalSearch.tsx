@@ -332,7 +332,7 @@ function Row({ it, on, q, relFocus, onHover, onChoose, onRelation, onUnsave }: {
       {hit ? <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: hit.sev ? SEV[sevOf(hit.sev)].c : '#CBD5E1' }} title={hit.sev ?? undefined} />
         : Icon && <Icon size={14} className="shrink-0 text-[#64748B]" aria-hidden />}
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium text-[#0F172A]">{hit ? <Mark text={hit.title} q={q} /> : it.kind === 'text' ? <span className="font-mono text-[12px]">{it.label}</span> : it.label}</span>
+        <span className="block truncate font-medium text-[#0F172A]">{hit ? <Mark text={hit.title} q={q} /> : it.kind === 'text' ? <span className="font-mono text-[12px]">{it.label}</span> : it.kind === 'link' ? it.label : null}</span>
         {(hit?.subtitle || (it.kind === 'link' && it.sub)) && <span className="block truncate text-[11px] text-[#64748B]">{hit ? <Mark text={hit.subtitle} q={q} /> : it.kind === 'link' ? it.sub : ''}</span>}
       </span>
       {hit && <RelationChips relations={hit.relations} focused={relFocus} onOpen={onRelation} className="max-w-[58%] justify-end" />}

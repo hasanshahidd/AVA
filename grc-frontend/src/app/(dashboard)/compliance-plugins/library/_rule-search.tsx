@@ -14,7 +14,7 @@ import { SavedViews } from '@/components/interactive/SavedViews';
 import { Mark } from '@/lib/interactive/mark';
 import { without } from '@/lib/interactive/filters';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
-import { downloadText, toCsv } from '@/lib/interactive/csv';
+import { dataFile, getEntity } from '@/components/interactive';
 import { prettyBenchmark, searchRules, type CisRuleRow } from '@/lib/interactive/entities/cisRules';
 
 const PAGE = 50;
@@ -48,10 +48,8 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
   const total = res.data?.total ?? 0;
   const rows: CisRuleRow[] = res.data?.rows ?? [];
   const toggleSev = (k: string) => setS({ ...s, filters: s.filters.severity === k ? without(s.filters, ['severity']) : { ...s.filters, severity: k } });
-  const exportCsv = async () => {
-    const all = await searchRules(s.filters, { ...opts, sort, skip: 0, limit: 200 });
-    downloadText(`cis_rules_${new Date().toISOString().slice(0, 10)}.csv`, toCsv(COLS.map((c) => c.label), all.rows.map((r) => COLS.map((c) => String((r as Record<string, unknown>)[c.key] ?? '')))));
-  };
+  // the kit's export path (KIT.md §10): EVERY matching rule in this order, with the header block and a progress toast
+  const exportRows = (kind: 'csv' | 'xlsx') => { void dataFile(kind, { title: 'CIS rules', entity: getEntity('cisRules'), filters: s.filters, query: { ...opts, sort } }); };
 
   return (
     <div className="space-y-3" data-list="cis-rules" data-list-scope={SCOPE} role="search" aria-label={`Search ${SCOPE}`}>
@@ -123,7 +121,8 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
               <div className="flex items-center justify-between gap-2 border-t border-gray-100 px-3 py-2 text-[11.5px] text-gray-600">
                 <span>Showing <b className="tabular-nums text-gray-900">{(page * PAGE + 1).toLocaleString()}–{(page * PAGE + rows.length).toLocaleString()}</b> of <b className="tabular-nums text-gray-900" data-register-total={total}>{total.toLocaleString()}</b> rules</span>
                 <span className="flex items-center gap-1.5">
-                  <button type="button" onClick={exportCsv} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50" title="Export the first 200 matching rules in this order">Export CSV</button>
+                  <button type="button" onClick={() => exportRows('csv')} data-rules-download="csv" className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50" title="Download every matching rule in this order (CSV)">Download CSV</button>
+                  <button type="button" onClick={() => exportRows('xlsx')} data-rules-download="xlsx" className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50" title="Download every matching rule in this order (Excel)">Excel</button>
                   <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-40">Previous</button>
                   <button type="button" disabled={(page + 1) * PAGE >= total} onClick={() => setPage(page + 1)} className="rounded-md border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-40">Next</button>
                 </span>

@@ -43,7 +43,7 @@ import {
   alpha, nfmt, pctOf, plural, share, type Tone,
 } from '../../dashboard/_components/kit';
 import { BarList, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
-import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, type Datum, type Filters } from '@/components/interactive';
+import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, type Datum, type Filters } from '@/components/interactive';
 import { ASSET_FACETS } from '@/lib/interactive/assetBasis';
 
 /* ---------- API shapes (only the fields this page reads; all additive keys optional) ---------- */
@@ -258,7 +258,7 @@ function Box({ title, sub, icon, aside, accent, busy: dim, className = '', child
   title: ReactNode; sub?: ReactNode; icon?: ReactNode; aside?: ReactNode; accent?: string; busy?: boolean; className?: string; children: ReactNode;
 }) {
   return (
-    <section aria-busy={dim || undefined}
+    <section aria-busy={dim || undefined} data-tile data-tile-title={typeof title === 'string' ? title : undefined}
       className={`flex min-w-0 flex-col rounded-[14px] border border-[#E2E5EC] bg-white p-[18px] ${CARD_SHADOW} ${className}`}
       style={accent ? { borderTop: `3px solid ${accent}` } : undefined}>
       <header className="mb-3 flex items-start gap-2.5">
@@ -268,6 +268,8 @@ function Box({ title, sub, icon, aside, accent, busy: dim, className = '', child
           {sub && <p className="m-0 mt-0.5 truncate text-[11.5px] text-[#64748B]">{sub}</p>}
         </div>
         {aside}
+        {/* the tile's records = every inventory row (the basis of every count on this page) */}
+        <TileMenu entity="assets" scope="none" filters={ALL} title={typeof title === 'string' ? title : undefined} />
       </header>
       <div className={`flex min-h-0 flex-1 flex-col transition-opacity duration-200 ${dim ? 'opacity-50' : ''}`}>{children}</div>
     </section>

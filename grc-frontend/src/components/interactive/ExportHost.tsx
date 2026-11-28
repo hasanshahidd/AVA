@@ -4,6 +4,7 @@
  * <ExportHost> — mounted once by InteractiveRoot. Everything a page gets for free:
  *   ExportStage   the paper document (print + PDF)          ExportToasts  progress · Cancel · Retry
  *   TileRuntime   finds the tiles, applies the saved layout  TilePanel     "⋯" -> Customize
+ *   AutoTiles     every card nobody marked becomes a tile with the "⋯" (download · print · customize on every page)
  *   PageTools     Download ▾ · Customize layout · Views in the top bar
  *   LayoutEditor  drag / resize / hide tiles
  * and Ctrl+P on a page with tiles prints the exact page instead of a clipped app shell.
@@ -17,6 +18,7 @@ import { FORMS, FORM_LABEL } from './customizable';
 import { SIZES, prefsOf, resetTile, scanTiles, setTilePrefs, tileIsCustom, uiStore, useCustom, useTiles, useUi, type Form, type Size, type TilePrefs } from '@/lib/interactive/export/custom';
 import { jobStore, type Job } from '@/lib/interactive/export/jobs';
 import { ExportStage, STAGE_CSS, isPrinting } from './ExportStage';
+import { AUTO_TILE_CSS, AutoTiles } from './AutoTiles';
 import { LayoutEditor } from './LayoutEditor';
 import { PageTools } from './PageTools';
 import { FONT } from './styles';
@@ -172,7 +174,8 @@ export function ExportHost() {
   }, [path]);
   return (
     <>
-      <style dangerouslySetInnerHTML={{ __html: STAGE_CSS + EXTRA_CSS }} />
+      <style dangerouslySetInnerHTML={{ __html: STAGE_CSS + EXTRA_CSS + AUTO_TILE_CSS }} />
+      <AutoTiles />
       <TileRuntime />
       <PageTools />
       <LayoutEditor />

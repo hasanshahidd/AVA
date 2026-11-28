@@ -10,22 +10,23 @@
  * module (turn the search around), what the matched records have in common (facets — click to narrow),
  * a group-by, a relation lens on the selected row, CSV export and saved views.
  */
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Download, ExternalLink, Loader2, Play, X } from 'lucide-react';
-import { SavedViews, downloadText, toCsv, updateUrl } from '@/components/interactive';
+import { SavedViews, updateUrl, useOverlays, useTileTools, type MenuItem } from '@/components/interactive';
 import { CrossSearch, recordQueries } from '@/components/search/CrossSearch';
 import { QueryBuilder } from '@/components/search/QueryBuilder';
 import { RelationChips, relationOpensDrawer, useOpenRelation } from '@/components/search/RelationChips';
-import { registerLink } from '@/components/search/registerLink';
-import { explore, searchError, searchSchema, type Cond, type ExploreResult, type FacetValue, type Hit, type QTree } from '@/lib/interactive/search-api';
+import { registerLink, type RegisterLink } from '@/components/search/registerLink';
+import { addToReportItem } from '@/lib/interactive/addToReport';
+import { exploreEntity } from '@/lib/interactive/entities/_search';
+import { explore, exploreHref, searchError, searchSchema, type Cond, type ExploreResult, type FacetValue, type Hit, type QTree, type SchemaEntity } from '@/lib/interactive/search-api';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
 
 const DEFAULT_Q = 'type:asset';
 const PAGE = 50;
-const EXPORT_LIMIT = 5000;
 const WIDE = ['os', 'cve', 'ref'];           // result columns that need more room than a status or a number
 const card = 'rounded-[12px] border border-[#E2E5EC] bg-white';
 const btn = 'inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] disabled:cursor-default disabled:opacity-50 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
@@ -48,7 +49,6 @@ function Explore() {
   const [text, setText] = useState(q);
   const [limit, setLimit] = useState(PAGE);
   const [buildError, setBuildError] = useState('');
-  const [exporting, setExporting] = useState(false);
   useEffect(() => { setText(q); setLimit(PAGE); setBuildError(''); }, [q]);
 
   const schema = useQuery({ queryKey: ['idash', 'search-schema'], queryFn: searchSchema, staleTime: 5 * 60_000 });
@@ -66,18 +66,6 @@ function Explore() {
     try { setBuildError(''); run((await explore({ query: tree, limit: 1, extras: false })).text); } catch (e) { setBuildError(searchError(e)); }
   };
   const addCond = (cond: Cond) => data && applyTree({ ...data.query, where: [...data.query.where, cond] });
-  const exportCsv = async () => {
-    if (!data || !ent) return;
-    setExporting(true);
-    try {
-      const all = await explore({ q, sort: sort || undefined, limit: EXPORT_LIMIT, extras: false });
-      const rels = ent.relations.map((r) => r.key);
-      downloadText(`explore-${ent.plural.replace(/\s+/g, '-')}.csv`, toCsv(
-        ['Name', 'Detail', ...ent.columns.map((c) => c.label), ...ent.relations.map((r) => r.label)],
-        all.rows.map((r) => [r.title, r.subtitle, ...ent.columns.map((c) => r.cells?.[c.key] ?? ''), ...rels.map((k) => String(r.relations.find((x) => x.rel === k)?.count ?? 0))]),
-      ));
-    } finally { setExporting(false); }
-  };
   const reg = data && ent ? registerLink(data.query, ent) : null;
   const lensRow = data?.rows.find((r) => String(r.id) === lens);
   const stale = (res.isFetching || res.isPlaceholderData) && !!data;      // the rows on screen belong to the previous query
@@ -99,7 +87,7 @@ function Explore() {
       </div>
 
       <div className="flex min-h-0 flex-1 gap-3">
-        <section className={`${card} flex min-w-0 flex-1 flex-col overflow-hidden`} aria-busy={stale}>
+        <section className={`${card} flex min-w-0 flex-1 flex-col overflow-hidden`} aria-busy={stale} data-tile data-tile-title="Explore results">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#F1F3F7] px-3 py-2">
             {data ? (
               <span className={stale ? 'opacity-60' : ''}><b className="text-[15px] font-bold tabular-nums" data-explore-total={data.total} data-explore-entity={data.entity} data-explore-for={data.text} data-loading={stale ? '' : undefined}>{data.total.toLocaleString()}</b> {data.counting} <span className="text-[#94A3B8]">· {data.took_ms} ms</span></span>
@@ -125,7 +113,7 @@ function Explore() {
                     <ExternalLink size={13} />Open in register{reg.dropped.length > 0 && <span className="text-[#B45309]"> · {reg.dropped.length} not applied there</span>}
                   </Link>
                 )}
-                <button type="button" className={btn} onClick={exportCsv} disabled={exporting || !data?.total} title={`Export every matching row (up to ${EXPORT_LIMIT.toLocaleString()}) as CSV`}><Download size={13} />{exporting ? 'Exporting…' : 'Export CSV'}</button>
+                {data && <ResultTools ent={ent} data={data} q={q} sort={sort} reg={reg} />}
               </>
             )}
           </div>
@@ -169,7 +157,7 @@ function Explore() {
                 ))}
               </ul>
               <p className={`${head} mt-2`}>Cross-search from this record</p>
-              <CrossSearch queries={recordQueries(data.entity, lensRow.id)} className="mt-1" />
+              <CrossSearch queries={recordQueries(data!.entity, lensRow.id)} className="mt-1" />
             </div>
           )}
           {data?.pivots && (
@@ -205,6 +193,31 @@ function Explore() {
   );
 }
 
+/**
+ * "Download" of the result table — the kit's own export path (image, CSV, Excel, PDF, print: every matching
+ * row with the header block and the progress toast), plus "Add to a report" where the Report Builder has
+ * a dataset for these records.
+ */
+function ResultTools({ ent, data, q, sort, reg }: { ent: SchemaEntity; data: ExploreResult; q: string; sort: string; reg: RegisterLink | null }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const overlays = useOverlays();
+  const def = useMemo(() => exploreEntity(ent, sort || data.sort), [ent, sort, data.sort]);
+  const tools = useTileTools(ref, { title: `Explore: ${data.counting}`, entity: def, filters: { query: q } });
+  const open = () => {
+    const r = ref.current!.getBoundingClientRect();
+    const report: MenuItem = reg
+      ? addToReportItem(reg.entity, reg.dropped.length ? { ...reg.filters, ...Object.fromEntries(reg.dropped.map((d) => [d, 'not applied'])) } : reg.filters, `Explore: ${data.words}`.slice(0, 120))
+      : { label: 'Add to a report: no dataset for these records', disabled: true, onSelect: () => undefined };
+    overlays.showMenu(r.right - 250, r.bottom + 4, [...tools.items.slice(0, 6), { separator: true }, report], 'Download, print or report these results');
+  };
+  return (
+    <button ref={ref} type="button" className={btn} onClick={open} disabled={!data.total} aria-haspopup="menu" data-explore-download
+      title="Download or print every matching row (image, CSV, Excel, PDF), or add this view to a report">
+      <Download size={13} />Download
+    </button>
+  );
+}
+
 const labelOf = (ent: { relations: { key: string; label: string }[]; fields: { key: string; label: string }[] }, key: string) =>
   key === 'title' ? 'Name' : ent.relations.find((r) => r.key === key)?.label ?? ent.fields.find((f) => f.key === key)?.label ?? key;
 
@@ -231,6 +244,24 @@ function Bars({ values, total, onPick, empty }: { values: FacetValue[]; total: n
 function ResultTable({ data, columns, lens, onLens, onRelation }: {
   data: ExploreResult; columns: { key: string; label: string }[]; lens: string; onLens: (id: string) => void; onRelation: (r: Hit['relations'][number]) => void;
 }) {
+  const overlays = useOverlays();
+  /** Right-click / Shift+F10 on a row: open the record, its relation lens, each relation, cross-search, copy. */
+  const rowMenu = (e: React.MouseEvent<HTMLElement>, r: Hit) => {
+    e.preventDefault();
+    const kb = e.clientX === 0 && e.clientY === 0, b = e.currentTarget.getBoundingClientRect();
+    const items: MenuItem[] = [
+      { label: 'Open record', onSelect: () => { window.location.href = r.href; } },
+      { label: 'Open in new tab', onSelect: () => { window.open(r.href, '_blank', 'noopener'); } },
+      { label: String(r.id) === lens ? 'Close relation lens' : 'Relation lens', hint: 'click', onSelect: () => onLens(String(r.id)) },
+      { separator: true },
+      ...r.relations.filter((x) => x.count > 0).map((x): MenuItem => ({ label: `Open ${x.count.toLocaleString()} ${x.label}`, hint: relationOpensDrawer(x) ? 'drill-down' : 'Explore', onSelect: () => onRelation(x) })),
+      { separator: true },
+      { label: 'Search everywhere for this name', onSelect: () => { window.location.href = exploreHref(r.title); } },
+      { label: 'Copy name', onSelect: () => { void navigator.clipboard?.writeText(r.title); } },
+      { label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(new URL(r.href, window.location.origin).toString()); } },
+    ];
+    overlays.showMenu(kb ? b.left + 24 : e.clientX, kb ? b.bottom : e.clientY, items, r.title);
+  };
   const th = 'sticky top-0 z-[1] border-b border-[#E2E5EC] bg-[#F6F7FB] px-2 !py-[7px] text-left !text-[10.5px] !font-semibold uppercase tracking-[.04em] text-[#64748B] first:pl-3';
   return (
     <table className="w-full table-fixed border-collapse text-[12px]">
@@ -240,7 +271,9 @@ function ResultTable({ data, columns, lens, onLens, onRelation }: {
         {data.rows.map((r) => {
           const on = String(r.id) === lens;
           return (
-            <tr key={r.id} data-explore-row={r.id} aria-selected={on} onClick={() => onLens(String(r.id))} title="Click the row for its relation lens"
+            <tr key={r.id} data-explore-row={r.id} aria-selected={on} tabIndex={0} onClick={() => onLens(String(r.id))} onContextMenu={(e) => rowMenu(e, r)}
+              onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') onLens(String(r.id)); }}
+              title="Click the row for its relation lens · right-click for more"
               className={`cursor-pointer border-b border-[#F1F3F7] ${on ? 'bg-[#EFF5FA]' : 'hover:bg-[#F8FAFC]'}`}>
               <td className="!py-1.5 pl-3 pr-2">
                 <span className="flex min-w-0 items-center gap-2">

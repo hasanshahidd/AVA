@@ -1,9 +1,4 @@
-/**
- * packages — NOT IMPLEMENTED YET (stub, already registered in index.ts).
- * Owner: Inventory agent (software telemetry). Replace the export below with a real EntityDef — copy findings.tsx (server-side
- * filters + total) or assets.tsx (small list filtered in the browser). Do not edit index.ts.
- * While this is a stub, <Drill entity="packages"> renders its children as plain, non-interactive content.
- */
-import { stubEntity } from './types';
+/** packages — installed packages (name + version), answered by the search engine. See ./_search.tsx. */
+import { searchEntity } from './_search';
 
-export default stubEntity('packages', 'installed package', 'installed packages', '/assets');
+export default searchEntity({ key: 'packages', type: 'package', label: 'installed package', plural: 'installed packages', second: 'Version · publisher' });

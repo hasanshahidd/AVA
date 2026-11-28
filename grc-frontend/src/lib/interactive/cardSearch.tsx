@@ -21,8 +21,8 @@ import { ArrowDown, ArrowUp, MoreHorizontal } from 'lucide-react';
 import { SmartSearch, applySmartSearch, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from '@/components/interactive/SmartSearch';
 import { useOverlays } from '@/components/interactive/overlays';
 import { SavedViews } from '@/components/interactive/SavedViews';
-import { downloadText, toCsv } from './csv';
-import type { Facet } from './entities/types';
+import type { EntityDef, Facet } from './entities/types';
+import { dataFile } from './export/actions';
 import { searchEverywhereHref } from './specLinks';
 
 export type ListField<R> = { key: string; label: string; get: (r: R) => unknown };
@@ -89,12 +89,23 @@ export type ListSearch<R = any> = ReturnType<typeof useListSearch<R>>;
 /** The bar: search, Match on, Filter, the "N of M" count and a "⋯" menu (export the filtered rows, copy link, clear). */
 export function ListBar<R>({ def, list, className = '', slash = false, views, children }: { def: ListDef<R>; list: ListSearch<R>; className?: string; slash?: boolean; /** saved-views scope: lets the user save this search + filters by name */ views?: string; children?: ReactNode }) {
   const overlays = useOverlays();
-  const exportCsv = () => downloadText(`${def.scope.replace(/[^\w.-]+/g, '_').slice(0, 80)}_${new Date().toISOString().slice(0, 10)}.csv`,
-    toCsv(def.fields.map((f) => f.label), list.rows.map((r) => def.fields.map((f) => cell(f.get(r))))));
+  // One export behaviour in the whole product (KIT.md §10): the rows on screen as an entity, through the kit's
+  // data-file path (header block with the search and filters, progress toast, CSV or Excel).
+  const exportRows = (kind: 'csv' | 'xlsx') => {
+    const rows = list.rows;
+    const entity: EntityDef<R> = {
+      key: 'packages', label: 'row', plural: 'rows', implemented: true, registerPath: '', toRegisterUrl: () => '',
+      fetch: async (_f, o) => ({ rows: rows.slice(o.skip, o.skip + o.limit), total: rows.length }),
+      columns: def.fields.map((f) => ({ key: f.key, label: f.label, text: (r: R) => cell(f.get(r)), render: (r: R) => cell(f.get(r)) })),
+      rowKey: () => '', facets: list.facets, groupBys: [], searchFields: [],
+    };
+    void dataFile(kind, { title: def.scope.replace(/^./, (c) => c.toUpperCase()), entity, filters: list.s.filters, query: { q: list.q.trim() || undefined } });
+  };
   const menu = (e: React.MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
     overlays.showMenu(r.left, r.bottom + 4, [
-      { label: `Export ${list.rows.length.toLocaleString()} row${list.rows.length === 1 ? '' : 's'} to CSV`, onSelect: exportCsv, disabled: !list.rows.length },
+      { label: `Download ${list.rows.length.toLocaleString()} row${list.rows.length === 1 ? '' : 's'} (CSV)`, onSelect: () => exportRows('csv'), disabled: !list.rows.length },
+      { label: `Download ${list.rows.length.toLocaleString()} row${list.rows.length === 1 ? '' : 's'} (Excel)`, onSelect: () => exportRows('xlsx'), disabled: !list.rows.length },
       { label: 'Copy link to this view', onSelect: () => { void navigator.clipboard?.writeText(window.location.href); } },
       { label: list.q.trim() ? `Search “${list.q.trim().slice(0, 30)}” in every module` : 'Search in every module', hint: 'Explore', disabled: !list.q.trim(), onSelect: () => { window.location.assign(searchEverywhereHref(list.q)); } },
       { separator: true },

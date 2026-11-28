@@ -456,7 +456,7 @@ function FlowCard({ q, flow, history, historyLoading }: {
   // A week inside the brushed range carries the range itself, so it reads as selected (Ctrl+click clears it).
   const drillOf: FlowDrill = (w, kind) => (kind === 'added'
     ? { filters: NEW(w.from, w.to), pageDatum: { first: inBrush(w) ? brush : span(w.from, w.to) }, title: `Findings first detected ${fmtRange(w.from, w.to)}` }
-    : { filters: RES(w.from, w.to), pageDatum: {}, title: `Findings resolved ${fmtRange(w.from, w.to)}` });
+    : { filters: RES(w.from, w.to), pageDatum: {} as Filters, title: `Findings resolved ${fmtRange(w.from, w.to)}` });
   let body: ReactNode;
   if (q.isLoading) body = <Loading rows={6} />;
   else if (!flow) body = <Unavailable what="Finding trend" href="/vulnerabilities" />;
