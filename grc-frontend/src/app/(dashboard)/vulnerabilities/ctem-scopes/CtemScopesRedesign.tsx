@@ -458,7 +458,12 @@ export default function CtemScopesRedesign() {
   const info = s.analysable?.informational ?? findingsArr.filter((v: any) => v.severity === 'info').length;
   const awaiting = s.pipeline?.low_awaiting_review ?? 0;
   const assetByName = new Map((scopeAssets ?? []).map((a) => [a.name, a]));
-  const exposedCount = s.machines.filter((m) => assetByName.get(m.name)?.internet_facing).length;
+  const exposedIds = s.machines.filter((m) => assetByName.get(m.name)?.internet_facing).map((m) => m.id);
+  const exposedCount = exposedIds.length;
+  const exposedN = (
+    <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: exposedIds.join(',') || '0' }} count={exposedCount}
+      label={`Internet-facing assets in scope ${s.name}`} title={`Internet-facing assets in scope ${s.name}`}>{exposedCount}</Drill>
+  );
 
   // What each stage counter stands for, as findings filters on this scope.
   const SC: Filters = { scope: String(s.id), raw: '1' };
@@ -489,7 +494,7 @@ export default function CtemScopesRedesign() {
       label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.assets}</Drill>
   );
   const stageStat = (n: number): React.ReactNode => {
-    if (n === 1) return <>{s.machines.length === s.assets ? machinesDrill : s.assets} machine{s.assets === 1 ? '' : 's'}{scopeAssets ? ` · ${exposedCount} internet-facing` : ''}</>;
+    if (n === 1) return <>{s.machines.length === s.assets ? machinesDrill : s.assets} machine{s.assets === 1 ? '' : 's'}{scopeAssets ? <> · {exposedN} internet-facing</> : ''}</>;
     if (n === 2) return g.discover ? <><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /> findings · <ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Real vulnerabilities on scope ${s.name}`} /> real / <ScopeNum n={info} filters={{ ...SC, analysable: '0' }} label={`Informational findings on scope ${s.name}`} /> informational</> : 'not run this cycle';
     if (n === 3) return g.prioritise ? <><ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Prioritised findings on scope ${s.name}`} /> prioritised · <ScopeNum n={s.dangerous} filters={dangerF} label={`Confirmed reachable findings on scope ${s.name}`} /> confirmed reachable</> : 'runs after Discover';
     if (n === 4) return g.validate ? (aiFailed && s.controls === 0 ? `AI unavailable — ${aiRun?.model_errors ?? 0} model errors` : <><span role="button" tabIndex={0} data-ctem-controls title={`${s.controls} controls mapped: open the By control list`} style={{ cursor: 'pointer', textDecoration: 'underline dotted' }}
@@ -568,13 +573,13 @@ export default function CtemScopesRedesign() {
             </svg>
           ) : n === 1 ? (
             <>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: BLUE }}>{pts[0].v}</b><span style={{ fontSize: 11, color: MUTED }}>findings · Cycle {pts[0].no} live</span></div>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: BLUE }}>{w && w.cycleOpen && pts[0].v === w.findings ? findN(w) : pts[0].v}</b><span style={{ fontSize: 11, color: MUTED }}>findings · Cycle {pts[0].no} live</span></div>
               <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>The trend line builds as you close cycles — each close freezes a point.</div>
             </>
           ) : <div style={{ fontSize: 11.5, color: MUTED, padding: '8px 4px' }}>No cycles yet — open one and the trend starts here.</div>)}
         {chartCard('Fixed ✓ by re-scan', 'the only thing that moves the score',
           <>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: GREEN }}>{portfolio.fixed}</b><span style={{ fontSize: 11, color: MUTED }}>re-scan-verified closures · Cycle {w?.cycleNo ?? 1} live</span></div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: GREEN }}>{one ? fixedN(one) : sumTip(portfolio.fixed)}</b><span style={{ fontSize: 11, color: MUTED }}>re-scan-verified closures · Cycle {w?.cycleNo ?? 1} live</span></div>
             <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>Closed cycles will add rows here — per-cycle fixed counts aren&apos;t frozen in the snapshot yet.</div>
           </>)}
         {chartCard('Control coverage', 'share of real vulns with an addressing control',
@@ -821,7 +826,7 @@ export default function CtemScopesRedesign() {
             label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.machines.length}</Drill>
         </div></div>{SEP}
         <div><div style={SK}>Findings on scope</div><div style={SV}><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /></div></div>{SEP}
-        <div><div style={SK}>Internet-exposed</div><div style={{ ...SV, color: exposedCount ? RED : SEC }}>{scopeAssets ? `${exposedCount} of ${s.machines.length}` : '—'}</div></div>
+        <div><div style={SK}>Internet-exposed</div><div style={{ ...SV, color: exposedCount ? RED : SEC }}>{scopeAssets ? <>{exposedN} of {s.machines.length}</> : '—'}</div></div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(250px,100%),1fr))', gap: 10 }}>
         {s.machines.map((m) => {
