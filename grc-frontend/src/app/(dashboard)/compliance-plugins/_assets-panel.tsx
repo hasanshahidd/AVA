@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
 import ScanProgressModal from './_scan-progress-modal';
 
@@ -104,6 +106,23 @@ type ScanProgress = {
   total: number;
 };
 
+/** What the search on the CIS assets view looks through: the inventory assets with their CIS coverage. */
+const CIS_ASSETS: ListDef<AssetRow & { family: string; familyLabel: string }> = {
+  key: 'cis-assets', scope: 'assets and their CIS coverage',
+  fields: [
+    { key: 'name', label: 'Asset', get: (a) => a.name }, { key: 'host', label: 'Host / IP', get: (a) => [a.host_name, a.ip_address] },
+    { key: 'owner_name', label: 'Owner', get: (a) => a.owner_name }, { key: 'familyLabel', label: 'OS group', get: (a) => a.familyLabel },
+  ],
+  facets: [
+    { key: 'family', label: 'OS group', type: 'enum', get: (a) => a.familyLabel },
+    { key: 'criticality', label: 'Criticality', type: 'enum', get: (a) => a.criticality },
+    { key: 'scanned', label: 'CIS scan', type: 'bool', trueLabel: 'Scanned assets', falseLabel: 'Assets never scanned', get: (a) => !!a.last_scan_at },
+    { key: 'has_connection', label: 'Connection', type: 'bool', trueLabel: 'Assets with a saved connection', falseLabel: 'Assets with no connection', get: (a) => !!a.has_connection },
+    { key: 'has_failures', label: 'Failed rules', type: 'bool', trueLabel: 'Assets with failed rules', falseLabel: 'Assets with no failed rule', get: (a) => (a.failed ?? 0) > 0 },
+    { key: 'pass_rate', label: 'Pass rate', type: 'range', unit: '%', options: [{ value: '..50', label: 'Below 50 %' }, { value: '50..80', label: '50–80 %' }, { value: '80..', label: '80 % or more' }], get: (a) => (a.last_scan_at ? a.pass_rate : NaN) },
+  ],
+};
+
 export default function AssetsPanel() {
   const qc = useQueryClient();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -186,7 +205,13 @@ export default function AssetsPanel() {
   });
 
   const totals = q.data?.totals;
-  const groups = q.data?.groups ?? [];
+  const allGroups = useMemo(() => q.data?.groups ?? [], [q.data]);
+  // One search over every asset of every OS group (URL: ?c.cis-assets.*); the groups below show what matches.
+  const flat = useMemo(() => allGroups.flatMap((g) => g.assets.map((a) => ({ ...a, family: g.os_family, familyLabel: g.label }))), [allGroups]);
+  const L = useListSearch(CIS_ASSETS, flat);
+  const groups = useMemo(() => allGroups
+    .map((g) => { const assets = L.rows.filter((a) => a.family === g.os_family); return { ...g, assets, count: assets.length }; })
+    .filter((g) => !L.active || g.assets.length > 0), [allGroups, L.rows, L.active]);
 
   // Asset name for the modal's "Currently scanning" line — looked up
   // from the overview groups so the modal labels the right host without
@@ -221,18 +246,14 @@ export default function AssetsPanel() {
             {totals?.assets ?? '—'}
           </div>
         </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
-          <div className="text-xs uppercase tracking-wide text-gray-500">Scanned</div>
-          <div className="mt-1 text-2xl font-semibold text-green-700">
-            {totals?.scanned ?? '—'}
-          </div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
-          <div className="text-xs uppercase tracking-wide text-gray-500">Unscanned</div>
-          <div className="mt-1 text-2xl font-semibold text-amber-700">
-            {totals?.unscanned ?? '—'}
-          </div>
-        </div>
+        {([['1', 'Scanned', 'text-green-700', totals?.scanned], ['0', 'Unscanned', 'text-amber-700', totals?.unscanned]] as const).map(([v, label, color, n]) => (
+          <button key={v} type="button" data-scan-tile={v} data-count={n ?? ''} aria-pressed={L.s.filters.scanned === v} onClick={() => L.toggle('scanned', v)}
+            title={`${n ?? 0} ${label.toLowerCase()} assets — click to ${L.s.filters.scanned === v ? 'clear the filter' : 'list them below'}`}
+            className={`bg-white border rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400 ${L.s.filters.scanned === v ? 'border-blue-500 ring-1 ring-blue-300' : 'border-gray-200'}`}>
+            <div className="text-xs uppercase tracking-wide text-gray-500">{label}</div>
+            <div className={`mt-1 text-2xl font-semibold ${color}`}>{n ?? '—'}</div>
+          </button>
+        ))}
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Avg Pass Rate</div>
           <div className="mt-1 text-2xl font-semibold text-blue-700">
@@ -244,11 +265,14 @@ export default function AssetsPanel() {
         </div>
       </div>
 
+      {flat.length > 0 && <ListBar def={CIS_ASSETS} list={L} slash />}
+      <ListEmpty def={CIS_ASSETS} list={L} />
+
       {q.isLoading && (
         <div className="text-sm text-gray-500">Loading assets…</div>
       )}
 
-      {!q.isLoading && groups.length === 0 && (
+      {!q.isLoading && allGroups.length === 0 && (
         <div className="bg-white border border-dashed border-gray-300 rounded-lg p-10 text-center">
           <div className="text-4xl mb-3">📋</div>
           <h3 className="text-lg font-medium text-gray-900 mb-1">
@@ -317,7 +341,7 @@ export default function AssetsPanel() {
                             href={`/compliance-plugins/asset/${a.id}`}
                             className="font-medium text-blue-700 hover:underline"
                           >
-                            {a.name}
+                            <Mark text={a.name} q={L.q} />
                           </Link>
                           {a.owner_name && (
                             <div className="text-xs text-gray-500 mt-0.5">

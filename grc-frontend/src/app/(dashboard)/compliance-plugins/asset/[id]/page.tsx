@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
 import ScanProgressModal from '../../_scan-progress-modal';
 
@@ -57,6 +59,16 @@ type Coverage = {
   rules: RuleRow[];
 };
 
+/** What the rule search on this page looks through. */
+const CIS_RESULTS: ListDef<RuleRow> = {
+  key: 'cis-results', scope: 'CIS rule results of this asset',
+  fields: [{ key: 'rule_id', label: 'Rule ID', get: (r) => r.rule_id }, { key: 'title', label: 'Title', get: (r) => r.title }, { key: 'result_summary', label: 'Result detail', get: (r) => r.result_summary }],
+  facets: [
+    { key: 'status', label: 'Result', type: 'enum', options: [{ value: 'passed', label: 'Passed' }, { value: 'failed', label: 'Failed' }, { value: 'error', label: 'Errored' }, { value: 'never_run', label: 'Never run' }, { value: 'running', label: 'Running' }], get: (r) => r.status },
+    { key: 'severity', label: 'Severity', type: 'enum', options: [{ value: 'critical', label: 'Critical' }, { value: 'high', label: 'High' }, { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Low' }], get: (r) => r.severity },
+  ],
+};
+
 const STATUS_COLORS: Record<string, string> = {
   passed: 'bg-green-100 text-green-800',
   failed: 'bg-red-100 text-red-800',
@@ -99,9 +111,6 @@ export default function ComplianceAssetDashboardPage() {
   const params = useParams() as { id: string };
   const assetId = params ? Number(params.id) : 0;
   const qc = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<string>('');
-  const [severityFilter, setSeverityFilter] = useState<string>('');
-  const [searchQ, setSearchQ] = useState('');
   // Pagination — 424 rules in one DOM is sluggish, especially with
   // failed-summary text wrapping. Default 50 per page.
   const [page, setPage] = useState(0);
@@ -182,22 +191,19 @@ export default function ComplianceAssetDashboardPage() {
     },
   });
 
-  const filtered = useMemo(() => {
-    const rules = q.data?.rules ?? [];
-    return rules.filter((r) => {
-      if (statusFilter && r.status !== statusFilter) return false;
-      if (severityFilter && r.severity !== severityFilter) return false;
-      if (searchQ) {
-        const hay = `${r.rule_id} ${r.title}`.toLowerCase();
-        if (!hay.includes(searchQ.toLowerCase())) return false;
-      }
-      return true;
-    });
-  }, [q.data, statusFilter, severityFilter, searchQ]);
+  // Search + filters over this asset's CIS rule results, in the URL (?c.cis-results.q= &c.cis-results.status= ...).
+  const allRules = useMemo(() => q.data?.rules ?? [], [q.data]);
+  const L = useListSearch(CIS_RESULTS, allRules);
+  const filtered = L.rows as RuleRow[];
+  const statusFilter = L.s.filters.status ?? '';
+  const severityFilter = L.s.filters.severity ?? '';
+  const setStatusFilter = (v: string) => { if (v) L.toggle('status', v); else if (statusFilter) L.toggle('status', statusFilter); };
+  const setSeverityFilter = (v: string) => { if (v) L.toggle('severity', v); else if (severityFilter) L.toggle('severity', severityFilter); };
 
   // Reset to page 0 whenever filters change so the user doesn't land
   // on an empty page after narrowing the dataset.
-  useEffect(() => { setPage(0); }, [statusFilter, severityFilter, searchQ]);
+  const searchKey = JSON.stringify(L.s);
+  useEffect(() => { setPage(0); }, [searchKey]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = useMemo(
@@ -335,24 +341,30 @@ export default function ComplianceAssetDashboardPage() {
             of {totals.total_rules} rules
           </div>
         </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+        <button type="button" data-status-tile="passed" data-count={totals.passed} aria-pressed={statusFilter === 'passed'} onClick={() => L.toggle('status', 'passed')}
+          title={`${totals.passed} rules passed on this asset — click to ${statusFilter === 'passed' ? 'clear the filter' : 'list them below'}`}
+          className={`bg-white border rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400 ${statusFilter === 'passed' ? 'border-blue-500 ring-1 ring-blue-300' : 'border-gray-200'}`}>
           <div className="text-xs uppercase tracking-wide text-gray-500">Passed</div>
           <div className="mt-1 text-2xl font-semibold text-green-700">
             {totals.passed}
           </div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+        </button>
+        <button type="button" data-status-tile="failed" data-count={totals.failed} aria-pressed={statusFilter === 'failed'} onClick={() => L.toggle('status', 'failed')}
+          title={`${totals.failed} rules failed on this asset — click to ${statusFilter === 'failed' ? 'clear the filter' : 'list them below'}`}
+          className={`bg-white border rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400 ${statusFilter === 'failed' ? 'border-blue-500 ring-1 ring-blue-300' : 'border-gray-200'}`}>
           <div className="text-xs uppercase tracking-wide text-gray-500">Failed</div>
           <div className="mt-1 text-2xl font-semibold text-red-700">
             {totals.failed}
           </div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+        </button>
+        <button type="button" data-status-tile="error" data-count={totals.error} aria-pressed={statusFilter === 'error'} onClick={() => L.toggle('status', 'error')}
+          title={`${totals.error} rules errored on this asset — click to ${statusFilter === 'error' ? 'clear the filter' : 'list them below'}`}
+          className={`bg-white border rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400 ${statusFilter === 'error' ? 'border-blue-500 ring-1 ring-blue-300' : 'border-gray-200'}`}>
           <div className="text-xs uppercase tracking-wide text-gray-500">Errored</div>
           <div className="mt-1 text-2xl font-semibold text-gray-700">
             {totals.error}
           </div>
-        </div>
+        </button>
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Skipped</div>
           <div className="mt-1 text-2xl font-semibold text-gray-500">
@@ -423,14 +435,8 @@ export default function ComplianceAssetDashboardPage() {
               </button>
             ))}
           </div>
-          <div className="flex-1" />
-          <input
-            value={searchQ}
-            onChange={(e) => setSearchQ(e.target.value)}
-            placeholder="Search rule…"
-            className="px-3 py-1.5 text-sm border border-gray-300 rounded-md w-64"
-          />
         </div>
+        <ListBar def={CIS_RESULTS} list={L} slash className="mt-3" views="cis.asset-results" />
       </div>
 
       {/* Rules table */}
@@ -439,10 +445,10 @@ export default function ComplianceAssetDashboardPage() {
           <table className="w-full text-sm">
             <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-600">
               <tr>
-                <th className="text-left px-4 py-2 w-32">Rule ID</th>
-                <th className="text-left px-4 py-2">Title</th>
-                <th className="text-left px-4 py-2 w-24">Severity</th>
-                <th className="text-left px-4 py-2 w-24">Status</th>
+                <th className="text-left px-4 py-2 w-32"><SortBtn list={L} k="rule_id">Rule ID</SortBtn></th>
+                <th className="text-left px-4 py-2"><SortBtn list={L} k="title">Title</SortBtn></th>
+                <th className="text-left px-4 py-2 w-24"><SortBtn list={L} k="severity">Severity</SortBtn></th>
+                <th className="text-left px-4 py-2 w-24"><SortBtn list={L} k="status">Status</SortBtn></th>
                 <th className="text-left px-4 py-2 w-32">Last Run</th>
                 <th className="text-right px-4 py-2 w-24">Action</th>
               </tr>
@@ -460,10 +466,10 @@ export default function ComplianceAssetDashboardPage() {
               {paged.map((r) => (
                 <tr key={r.plugin_id} className="hover:bg-gray-50">
                   <td className="px-4 py-2 font-mono text-xs text-gray-700">
-                    {r.rule_id}
+                    <Mark text={r.rule_id} q={L.q} />
                   </td>
                   <td className="px-4 py-2">
-                    <div className="text-gray-900">{r.title}</div>
+                    <div className="text-gray-900"><Mark text={r.title} q={L.q} /></div>
                     {r.result_summary && r.status === 'failed' && (
                       <div className="text-xs text-red-600 mt-0.5 line-clamp-1">
                         {r.result_summary}
