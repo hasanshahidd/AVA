@@ -230,7 +230,8 @@ class HaloAdapter(TicketingAdapter):
         team = request.assignment_group or self._default_team()
         if team:
             ticket["team"] = team
-        ticket.update(request.extra_fields or {})
+        # CAIVA's own references (vuln_id / cve_id) are not Halo fields.
+        ticket.update({k: v for k, v in (request.extra_fields or {}).items() if k not in ("vuln_id", "cve_id")})
 
         resp = self._request("POST", "/api/Tickets", json=[ticket])
         if resp.status_code not in (200, 201):
