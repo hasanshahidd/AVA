@@ -1,4 +1,4 @@
-"""Strict, stateful, offline mocks of seven ticketing tools for the two-way sync tests
+"""Strict, stateful, offline mocks of eight ticketing tools for the two-way sync tests
 (Broadcom / CA SDM uses the real-HTTP tests/ca_sdm_mock.py).
 
 Same idea as ca_sdm_mock: each mock keeps records the way the tool does, speaks the
@@ -635,4 +635,124 @@ class Bmc(Mock):
                                        "View Access": "Public" if public else "Internal", "Submitter": "jane"})
 
 
-MOCKS = {m.provider: m for m in (ServiceNow, Jira, Freshservice, Zendesk, Sdp, Halo, Bmc)}
+# ── TOPdesk (/tas/api incident API) ─────────────────────────────────────────
+
+class Topdesk(Mock):
+    provider = "topdesk"
+    base = "https://acme.topdesk.net"
+    credentials = {"username": "caiva.operator", "app_password": SECRET}
+    config = {"caller_name": "CAIVA"}
+    # processing statuses: name -> (id, processingState) as GET /incidents/statuses lists them
+    statuses = {"Logged": ("st-1", "logged"), "In progress": ("st-2", "in_progress"),
+                "Waiting for user": ("st-3", "on_hold"), "Completed": ("st-4", "completed")}
+    priorities = {f"P{i}": f"pr-{i}" for i in range(1, 5)}
+    operators = {AGENT: "op-7"}
+    op_groups = {GROUP: "og-3"}
+    PUT_FIELDS = {"processingStatus", "priority", "operator", "operatorGroup", "action", "actionInvisibleForCaller",
+                  "completed", "closed"}
+
+    def authed(self, m, p, kw):
+        return kw.get("auth") == ("caiva.operator", SECRET)
+
+    def _set_status(self, r, name):
+        state = self.statuses[name][1]
+        r.update(status=name, onHold=state == "on_hold", completed=state == "completed")
+
+    def route(self, m, p, q, kw):
+        body = kw.get("json") or {}
+        parts = p.split("/")
+        if p == "/tas/api/incidents" and m == "POST":
+            if not body.get("briefDescription") or len(body["briefDescription"]) > 80 or \
+                    not (body.get("caller") or {}).get("dynamicName"):
+                return Resp(400, [{"message": "briefDescription and a caller are mandatory"}])
+            iid = f"{self.new_id():0>8}-0000-4000-8000-000000000000"
+            self.recs[iid] = {"number": f"I 2611 {self.seq}", "priority": None, "operator": None, "group": None,
+                              "actions": [], "files": [], "closed": False}
+            self._set_status(self.recs[iid], "Logged")
+            return Resp(201, {"id": iid, "number": self.recs[iid]["number"]})
+        if p == "/tas/api/incidents/statuses":
+            return Resp(200, [{"id": i, "name": n, "processingState": st} for n, (i, st) in self.statuses.items()])
+        if p == "/tas/api/incidents/priorities":
+            return Resp(200, [{"id": i, "name": n} for n, i in self.priorities.items()])
+        if p == "/tas/api/operators" and m == "GET":
+            want = re.fullmatch(r'email=="(.+)"', q.get("query", ""))
+            if not want:
+                return Resp(400, [{"message": "Invalid FIQL query"}])
+            hits = [{"id": i, "email": e} for e, i in self.operators.items() if e == want.group(1)]
+            return Resp(200, hits) if hits else Resp(204)
+        if p.startswith("/tas/api/operators/id/"):
+            e = next((e for e, i in self.operators.items() if i == parts[5]), None)
+            return Resp(200, {"id": parts[5], "email": e}) if e else Resp(404, [{"message": "not found"}])
+        if p == "/tas/api/operatorgroups" and m == "GET":
+            want = re.fullmatch(r'groupName=="(.+)"', q.get("query", ""))
+            if not want:
+                return Resp(400, [{"message": "Invalid FIQL query"}])
+            hits = [{"id": i, "groupName": n} for n, i in self.op_groups.items() if n == want.group(1)]
+            return Resp(200, hits) if hits else Resp(204)
+        if p.startswith("/tas/api/incidents/id/"):
+            r = self.recs.get(parts[5])
+            if r is None:
+                return Resp(404, [{"message": "Incident not found"}])
+            tail = "/".join(parts[6:])
+            if tail == "" and m == "GET":
+                op_id = self.operators.get(r["operator"]) if r["operator"] else None
+                grp = {"id": self.op_groups[r["group"]], "name": r["group"]} if r["group"] else None
+                return Resp(200, {"id": parts[5], "number": r["number"],
+                                  "processingStatus": {"id": self.statuses[r["status"]][0], "name": r["status"]},
+                                  "priority": {"id": self.priorities[r["priority"]], "name": r["priority"]} if r["priority"] else None,
+                                  "operator": {"id": op_id, "name": "Agent"} if op_id else grp, "operatorGroup": grp,
+                                  "onHold": r["onHold"], "completed": r["completed"], "closed": r["closed"],
+                                  "modificationDate": "2026-11-28T10:00:00.000+0000"})
+            if tail == "" and m == "PUT":
+                if set(body) - self.PUT_FIELDS:
+                    return Resp(400, [{"message": "Unknown field"}])
+                refs = (("processingStatus", {i: n for n, (i, _) in self.statuses.items()}),
+                        ("priority", {i: n for n, i in self.priorities.items()}),
+                        ("operator", {i: e for e, i in self.operators.items()}),
+                        ("operatorGroup", {i: n for n, i in self.op_groups.items()}))
+                for f, known in refs:  # documented: linked records are set by id
+                    if f in body and (set(body[f]) != {"id"} or body[f]["id"] not in known):
+                        return Resp(400, [{"message": f"Invalid {f}"}])
+                for f, known in refs:
+                    if f in body:
+                        name = known[body[f]["id"]]
+                        if f == "processingStatus":
+                            self._set_status(r, name)
+                        else:
+                            r[{"operatorGroup": "group"}.get(f, f)] = name
+                if body.get("action"):
+                    r["actions"].append({"id": f"ac-{self.new_id()}", "memoText": html.escape(body["action"]).replace("\n", "<br>"),
+                                         "plainText": body["action"], "invisibleForCaller": bool(body.get("actionInvisibleForCaller")),
+                                         "operator": {"id": "op-svc", "name": "CAIVA"}, "entryDate": _now()})
+                return Resp(200, {"id": parts[5]})
+            if tail == "actions" and m == "GET":
+                start, size = int(q.get("start", 0)), int(q.get("page_size", 10))
+                page = r["actions"][start:start + size]
+                return Resp(206 if start + size < len(r["actions"]) else 200, page) if page else Resp(204)
+            if tail == "attachments" and m == "POST":
+                f = (kw.get("files") or {}).get("file")
+                if not f or "Content-Type" in (kw.get("headers") or {}):  # multipart: requests sets the boundary
+                    return Resp(400, [{"message": "file is mandatory"}])
+                r["files"].append(f[0])
+                return Resp(200, {"id": f"at-{self.new_id()}", "fileName": f[0]})
+        return Resp(404, [{"message": f"no route {m} {p}"}])
+
+    def view(self, rid):
+        r = self.recs[rid]
+        return {"status": r["status"], "priority": r["priority"], "assignee": r["operator"], "group": r["group"],
+                "resolution": None, "comments": [(a["plainText"], not a["invisibleForCaller"]) for a in r["actions"]],
+                "files": r["files"]}
+
+    def ext_set(self, rid, f, v):
+        r = self.recs[rid]
+        if f == "status":
+            self._set_status(r, v)
+        else:
+            r[{"assignee": "operator"}.get(f, f)] = v
+
+    def ext_comment(self, rid, text, public):
+        self.recs[rid]["actions"].append({"id": f"ac-{self.new_id()}", "memoText": html.escape(text), "plainText": text,
+                                          "invisibleForCaller": not public, "person": {"name": "Jane"}, "entryDate": _now()})
+
+
+MOCKS = {m.provider: m for m in (ServiceNow, Jira, Freshservice, Zendesk, Sdp, Halo, Bmc, Topdesk)}
