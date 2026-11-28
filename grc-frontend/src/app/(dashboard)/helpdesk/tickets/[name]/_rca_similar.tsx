@@ -66,7 +66,7 @@ function Items({ title, items, counted }: { title: string; items: PlaybookItem[]
 }
 
 /** A playbook: what the past tickets of one kind of problem or cause teach together. */
-function PlaybookView({ playbook: p }: { playbook: Playbook }) {
+export function PlaybookView({ playbook: p }: { playbook: Playbook }) {
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-slate-200 p-3">
       <div className="flex flex-wrap items-center gap-2">
