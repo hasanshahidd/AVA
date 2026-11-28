@@ -7,7 +7,7 @@ pen-test adapters feed.
 
 Auth: `X-Auth: <API key>` (Profile → API Key). Vulnerabilities:
 GET {url}/api/v1/vulnerabilities?q=status:open&l=100&c=<cursor>, cursor paging
-via pagination.next_cursor. Docs: https://www.acunetix.com/support/docs/api/
+via pagination.cursors ([current, next]; a single entry = last page). Docs: https://www.acunetix.com/support/docs/api/
 """
 from __future__ import annotations
 
@@ -55,7 +55,8 @@ class AcunetixAdapter(PenTestAdapter):
                     out.append(conf)
                     if len(out) >= limit:
                         return out
-            cursor = (body.get("pagination") or {}).get("next_cursor")
+            cursors = (body.get("pagination") or {}).get("cursors") or []
+            cursor = cursors[1] if len(cursors) > 1 else None  # [current, next]
             if not cursor:
                 break
             params = {**params, "c": cursor}
