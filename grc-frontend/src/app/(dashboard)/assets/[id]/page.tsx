@@ -60,6 +60,7 @@ import AdvisoriesPanel from './_tabs/AdvisoriesPanel';
 import AttachmentsPanel from './_tabs/AttachmentsPanel';
 import CompliancePanel from './_tabs/CompliancePanel';
 import ScopeAuthorizationCard from './_ScopeAuthorizationCard';
+import AssetContractsCard from '@/components/contracts/AssetContractsCard';
 import TrajectoryPanel from './_tabs/TrajectoryPanel';
 import SbpInventoryPanel from './_tabs/SbpInventoryPanel';
 import CriticalityPanel from './_tabs/CriticalityPanel';
@@ -909,6 +910,7 @@ export default function AssetDetailPage() {
                   </button>
                 )}
                 <AssetOverviewDesign A={overviewData} surface={surfaceFacts} riskProfile={riskProfile} />
+                <AssetContractsCard assetId={assetId} />
               </>
             )}
             {activeTab === 'trajectory' && <TrajectoryPanel assetId={assetId} />}
