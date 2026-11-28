@@ -30,17 +30,17 @@ export function EscalateButton({ t, esc, onDone }: {
     setBusy(false);
     if (!r.ok) return setErr(r.error || "Couldn't escalate this ticket.");
     setOpen(false); setReason("");
-    onDone(`Escalated to L${r.data?.level}${r.data?.team ? ` (${r.data.team})` : ""}.`);
+    onDone(`Escalated to support tier L${r.data?.level}${r.data?.team ? ` (${r.data.team})` : ""}.`);
   };
 
   return (
     <>
-      <button onClick={() => setOpen(true)} title={`Currently L${esc.level}`}
+      <button onClick={() => setOpen(true)} title={`Currently support tier L${esc.level} (escalation)`}
         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-[13px] font-medium text-amber-700 hover:bg-amber-100">
         <ArrowUpCircle size={14} /> Escalate
       </button>
       {open && (
-        <Modal open onClose={() => { if (!busy) setOpen(false); }} title={`Escalate #${t.name} to L${esc.level + 1}`}
+        <Modal open onClose={() => { if (!busy) setOpen(false); }} title={`Escalate #${t.name} to support tier L${esc.level + 1}`}
           subtitle={t.subject || undefined}
           footer={<>
             <Btn onClick={() => setOpen(false)} disabled={busy}>Cancel</Btn>

@@ -1,22 +1,30 @@
 "use client";
 
 /**
- * ITSM process SLA targets (grc_hd_sla_target, /helpdesk/admin/governance/sla-targets).
- * These drive the clock for any ticket that no SLA policy above matches (per process +
- * priority, 24x7 minutes). Moved here from Governance so every SLA lives on one screen;
- * Governance now shows a read-only summary that links back.
+ * Priority targets (grc_hd_sla_target, /helpdesk/admin/governance/sla-targets): THE place
+ * response/resolution times live. Each process has exactly one row per priority
+ * (P1 – Critical … P5 – Planning); the per-process SLA policies above mirror these rows, so
+ * the ticket, the portal and this screen always show the same times. Change / request /
+ * problem TYPE rows (Emergency, Normal, Standard) are listed separately: they are not
+ * priorities. Support tiers L1/L2/L3 are explained at the bottom (escalation only).
  */
 import { useMemo, useState } from "react";
-import { Pencil, Timer, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Pencil, Timer, Trash2 } from "lucide-react";
 import { Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
 import {
   Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, hdCall, useConfirmDelete,
 } from "../_admin";
+import { HowThisWorks } from "../_how";
 
 const G = "/helpdesk/admin/governance/sla-targets";
 export const SLA_PROCESSES: [string, string][] = [
   ["incident", "Incident"], ["problem", "Problem"], ["change", "Change"], ["service_request", "Service request"],
 ];
+const TYPE_ROWS: Record<string, string> = {
+  incident: "Incident types", problem: "Problem types", change: "Change types", service_request: "Request types",
+};
+const WINDOWS: [string, string][] = [["24x7", "24x7 (round the clock)"], ["business hours", "Business hours (policy working days)"]];
 export const procLabel = (p?: string | null) => SLA_PROCESSES.find((x) => x[0] === p)?.[1] || p || "—";
 export function fmtMin(m?: number | null): string {
   if (m === null || m === undefined) return "—";
@@ -26,6 +34,7 @@ export function fmtMin(m?: number | null): string {
   return h ? `${d}d ${h}h` : `${d}d`;
 }
 const numOrNull = (s: string) => (s.trim() && Number.isFinite(Number(s)) ? Number(s) : null);
+const windowLabel = (w?: string | null) => WINDOWS.find((x) => x[0] === (w || "").toLowerCase())?.[1] || w || "—";
 
 export function SlaTargetsSection() {
   const { data, loading, error, reload } = useHd<{ targets: any[] }>(G);
@@ -34,55 +43,109 @@ export function SlaTargetsSection() {
   const groups = useMemo(() => {
     const m = new Map<string, any[]>();
     (data?.targets || []).forEach((t) => m.set(t.process, [...(m.get(t.process) || []), t]));
-    return Array.from(m.entries());
+    return SLA_PROCESSES.filter(([p]) => m.has(p)).map(([p]) => [p, m.get(p) || []] as [string, any[]]);
   }, [data]);
 
+  const rowActions = (t: any) => (
+    <div className="flex justify-end gap-1">
+      <button aria-label="Edit target" onClick={() => setEdit({ target: t })} className="grid h-7 w-7 place-items-center rounded-lg text-[#64748B] hover:bg-[#F6F7FB]"><Pencil size={14} /></button>
+      {!t.priority_code && (
+        <button aria-label="Delete target" disabled={del.pending === String(t.id)}
+          onClick={() => del.run(String(t.id), `${procLabel(t.process)} ${t.priority_label}`, () => hdCall("delete", `${G}/${t.id}`), reload)}
+          className="grid h-7 w-7 place-items-center rounded-lg text-rose-500 hover:bg-rose-50 disabled:opacity-40"><Trash2 size={14} /></button>
+      )}
+    </div>
+  );
+  const cells = (t: any) => (
+    <>
+      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{windowLabel(t.service_window)}</td>
+      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtMin(t.response_minutes)}</td>
+      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtMin(t.resolution_minutes)}</td>
+      <td className="max-w-[240px] truncate px-4 py-2.5 text-[12.5px] text-[#64748B]" title={t.notes || ""}>{t.notes || "—"}</td>
+      <td className="px-4 py-2.5">{rowActions(t)}</td>
+    </>
+  );
+
   return (
-    <Section title="Process targets (ITSM)" description="Used when no SLA policy above matches a ticket: response and resolution minutes per process and priority, around the clock."
-      action={<NewBtn label="New target" onClick={() => setEdit({ target: null })} />}>
+    <Section title="Priority targets" description="Response and resolution time for each priority, per process. Tickets, the portal and the policies above all use these numbers."
+      action={<NewBtn label="New type target" onClick={() => setEdit({ target: null })} />}>
+      <HowThisWorks id="settings-sla-targets">
+        Every ticket has one of five priorities, <b>P1 – Critical</b> to <b>P5 – Planning</b>, the same names the portal,
+        the ticket and reports show. <b>The priority sets the clock</b>: its row here gives the response and resolution
+        time for that process. A 24x7 row counts round the clock; a business-hours row counts only the working days and
+        holidays of the process&apos;s SLA policy above. Edit a row and new tickets get the new time straight away
+        (existing tickets pick it up the next time they change). Change, request and problem <b>types</b> (Emergency,
+        Normal, Standard) are listed under their own heading: they describe the kind of work, not its priority.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="process targets" />
-        : groups.length === 0 ? <Empty icon={Timer} title="No process targets" hint="Add one to give tickets without a policy a deadline." />
+      {loading ? <Loading what="priority targets" />
+        : groups.length === 0 ? <Empty icon={Timer} title="No priority targets yet" hint="They are created for every process when the Help Desk starts; reload in a moment, or add a type target." />
         : (
-          <div className="space-y-4">
-            {groups.map(([p, list]) => (
-              <div key={p}>
-                <h3 className="mb-2 text-[12.5px] font-semibold text-[#334155]">{procLabel(p)}</h3>
-                <Table head={["Priority", "Code", "Service window", "Response", "Resolution", "Notes", ""]}>
-                  {list.map((t) => (
-                    <tr key={t.id} className="hover:bg-[#F9FAFC]">
-                      <td className="px-4 py-2.5 font-medium text-[#0F172A]">{t.priority_label}</td>
-                      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.priority_code || "—"}</td>
-                      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.service_window || "—"}</td>
-                      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtMin(t.response_minutes)}</td>
-                      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtMin(t.resolution_minutes)}</td>
-                      <td className="max-w-[240px] truncate px-4 py-2.5 text-[12.5px] text-[#64748B]" title={t.notes || ""}>{t.notes || "—"}</td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex justify-end gap-1">
-                          <button aria-label="Edit target" onClick={() => setEdit({ target: t })} className="grid h-7 w-7 place-items-center rounded-lg text-[#64748B] hover:bg-[#F6F7FB]"><Pencil size={14} /></button>
-                          <button aria-label="Delete target" disabled={del.pending === String(t.id)}
-                            onClick={() => del.run(String(t.id), `${procLabel(t.process)} ${t.priority_label}`, () => hdCall("delete", `${G}/${t.id}`), reload)}
-                            className="grid h-7 w-7 place-items-center rounded-lg text-rose-500 hover:bg-rose-50 disabled:opacity-40"><Trash2 size={14} /></button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </Table>
-              </div>
-            ))}
+          <div className="space-y-5">
+            {groups.map(([p, list]) => {
+              const prio = list.filter((t) => t.priority_code).sort((a, b) => String(a.priority_code).localeCompare(String(b.priority_code)));
+              const types = list.filter((t) => !t.priority_code);
+              return (
+                <div key={p}>
+                  <h3 className="mb-2 text-[12.5px] font-semibold text-[#334155]">{procLabel(p)}</h3>
+                  {prio.length > 0 && (
+                    <Table head={["Priority", "Service window", "Response", "Resolution", "Notes", ""]}>
+                      {prio.map((t) => (
+                        <tr key={t.id} className="hover:bg-[#F9FAFC]">
+                          <td className="px-4 py-2.5 font-medium text-[#0F172A]">{t.priority_label}</td>
+                          {cells(t)}
+                        </tr>
+                      ))}
+                    </Table>
+                  )}
+                  {types.length > 0 && (
+                    <div className="mt-2">
+                      <Table head={[`${TYPE_ROWS[p] || "Types"} (not priorities)`, "Service window", "Response", "Resolution", "Notes", ""]}>
+                        {types.map((t) => (
+                          <tr key={t.id} className="hover:bg-[#F9FAFC]">
+                            <td className="px-4 py-2.5 font-medium text-[#0F172A]">{t.priority_label}</td>
+                            {cells(t)}
+                          </tr>
+                        ))}
+                      </Table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       {edit && <TargetModal target={edit.target} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
+      <SupportTiers />
     </Section>
   );
 }
 
+/** The escalation part: L1/L2/L3 are support tiers, never priorities. */
+function SupportTiers() {
+  return (
+    <div className="mt-5 rounded-xl border border-[#E2E5EC] bg-[#FAFBFD] p-4">
+      <h3 className="text-[12.5px] font-semibold text-[#334155]">Escalation: support tiers L1, L2, L3</h3>
+      <p className="mt-1 text-[12.5px] leading-relaxed text-[#475569]">
+        Support tier L1/L2/L3 (escalation) is <b>who gets the ticket when the clock runs out</b>, not how important it is.
+        A ticket starts with its team&apos;s L1 support group; when its response or resolution deadline is missed it moves to
+        the L2 group, then L3. Tiers are support groups whose codes end in L1/L2/L3 (for example GRP-NET-L1), each mapped to
+        a team in Governance → Support groups. Extra rules (notify, reassign, raise priority) live on the Escalations page.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-3 text-[12.5px] font-medium">
+        <Link href="/helpdesk/admin/governance" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Support groups <ArrowRight size={13} /></Link>
+        <Link href="/helpdesk/admin/escalations" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Escalation rules <ArrowRight size={13} /></Link>
+      </div>
+    </div>
+  );
+}
+
 function TargetModal({ target, onClose, onSaved }: { target: any | null; onClose: () => void; onSaved: () => void }) {
+  const isPriority = !!target?.priority_code;   // priority rows: times only; the name is fixed
   const [f, setF] = useState({
-    process: target?.process || "incident",
+    process: target?.process || "change",
     priority_label: target?.priority_label || "",
-    priority_code: target?.priority_code || "",
-    service_window: target?.service_window || "",
+    service_window: (target?.service_window || "business hours").toLowerCase(),
     response_minutes: target?.response_minutes != null ? String(target.response_minutes) : "",
     resolution_minutes: target?.resolution_minutes != null ? String(target.resolution_minutes) : "",
     notes: target?.notes || "",
@@ -92,32 +155,45 @@ function TargetModal({ target, onClose, onSaved }: { target: any | null; onClose
   const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
-    if (!f.priority_label.trim()) return setErr("Priority label is required.");
+    if (!isPriority && !f.priority_label.trim()) return setErr("Give the type a name, for example Emergency.");
     setBusy(true); setErr(null);
-    const body = {
-      process: f.process, priority_label: f.priority_label.trim(),
-      priority_code: f.priority_code.trim() || null, service_window: f.service_window.trim() || null,
+    const times = {
+      service_window: f.service_window || null,
       response_minutes: numOrNull(f.response_minutes), resolution_minutes: numOrNull(f.resolution_minutes),
       notes: f.notes.trim() || null,
     };
-    const r = target ? await hdCall("patch", `${G}/${target.id}`, body) : await hdCall("post", G, body);
+    const r = target
+      ? await hdCall("patch", `${G}/${target.id}`, isPriority ? times : { ...times, priority_label: f.priority_label.trim() })
+      : await hdCall("post", G, { ...times, process: f.process, priority_label: f.priority_label.trim() });
     setBusy(false);
     r.ok ? onSaved() : setErr(r.error || "Save failed.");
   };
 
   return (
-    <Modal open onClose={() => !busy && onClose()} title={target ? "Edit process target" : "New process target"}
+    <Modal open onClose={() => !busy && onClose()}
+      title={isPriority ? `${procLabel(target.process)}: ${target.priority_label}` : target ? "Edit type target" : "New type target"}
       footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" busy={busy} onClick={save}>{target ? "Save changes" : "Create target"}</Btn></>}>
       <FormError msg={err} />
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Process" required>
-          <Select value={f.process} onChange={(e) => set("process", e.target.value)}>
-            {SLA_PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        {!isPriority && (
+          <>
+            <Field label="Process" required>
+              <Select value={f.process} disabled={!!target} onChange={(e) => set("process", e.target.value)}>
+                {SLA_PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </Select>
+            </Field>
+            <Field label="Type name" required hint="A kind of work, e.g. Emergency or Standard. Priorities P1–P5 already have their rows.">
+              <Input value={f.priority_label} maxLength={60} onChange={(e) => set("priority_label", e.target.value)} placeholder="e.g. Emergency" />
+            </Field>
+          </>
+        )}
+        <Field label="Service window">
+          <Select value={f.service_window} onChange={(e) => set("service_window", e.target.value)}>
+            {WINDOWS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            {!WINDOWS.some(([v]) => v === f.service_window) && <option value={f.service_window}>{f.service_window}</option>}
           </Select>
         </Field>
-        <Field label="Priority label" required><Input value={f.priority_label} onChange={(e) => set("priority_label", e.target.value)} placeholder="e.g. P1 - Critical" /></Field>
-        <Field label="Priority code"><Input value={f.priority_code} onChange={(e) => set("priority_code", e.target.value)} placeholder="e.g. P1" /></Field>
-        <Field label="Service window"><Input value={f.service_window} onChange={(e) => set("service_window", e.target.value)} placeholder="e.g. 24x7" /></Field>
+        <div />
         <Field label="Response (minutes)"><Input type="number" min={0} value={f.response_minutes} onChange={(e) => set("response_minutes", e.target.value)} /></Field>
         <Field label="Resolution (minutes)"><Input type="number" min={0} value={f.resolution_minutes} onChange={(e) => set("resolution_minutes", e.target.value)} /></Field>
       </div>
