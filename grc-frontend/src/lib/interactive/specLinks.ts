@@ -32,5 +32,11 @@ export const assetsWithHref = (kind: SpecKind, value: string, version?: string) 
 export const findingsOnAssetsWithHref = (kind: SpecKind, value: string, version?: string) => exploreHref(`type:finding has:assets(${specCondition(kind, value, version)})`);
 /** Advisories whose product / title names this (advisory field `product`, SEARCH.md section 2). */
 export const advisoriesNamingHref = (name: string) => exploreHref(`type:advisory product:${quote(name.trim())}`);
-/** Plain text across every module. */
+/**
+ * The real "search everywhere": opens the global palette (Ctrl+K) with the text already typed, so the value is
+ * searched in EVERY module at once (assets, findings, CVEs, advisories, hosts, packages, services, CIS rules…).
+ * The event is the kit's GLOBAL_SEARCH_EVENT; components/search/GlobalSearch.tsx listens for it.
+ */
+export const searchEverywhere = (text: string) => { window.dispatchEvent(new CustomEvent('idash:global-search', { cancelable: true, detail: { q: text.trim() } })); };
+/** Plain text in Explore (Explore lists ONE entity: plain text there means assets matching it). */
 export const searchEverywhereHref = (text: string) => exploreHref(text.trim());

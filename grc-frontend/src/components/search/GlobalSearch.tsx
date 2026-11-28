@@ -71,12 +71,19 @@ const MODULES: [string, string, string][] = [
 export default function GlobalSearch() {
   const [open, setOpen] = useState(false);
   const [preset, setPreset] = useState<string | null>(null);
+  const [presetQ, setPresetQ] = useState('');
   const pathname = usePathname() ?? '';
   const mod = MODULES.find(([p]) => pathname === p || pathname.startsWith(`${p}/`));
   const mac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
   useEffect(() => {
     // detail.scope (optional) opens the palette inside one module
-    const onEvent = (e: Event) => { e.preventDefault(); setPreset((e as CustomEvent<{ scope?: string }>).detail?.scope ?? null); setOpen((o) => !o); };
+    // detail.q opens the palette with that text already searched in every module ("Search everywhere" from a value)
+    const onEvent = (e: Event) => {
+      e.preventDefault();
+      const d = (e as CustomEvent<{ scope?: string; q?: string } | null>).detail;
+      setPreset(d?.scope ?? null); setPresetQ(d?.q ?? '');
+      setOpen((o) => (d?.q || d?.scope ? true : !o));
+    };
     const onSlash = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (e.key !== '/' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;      // a page search took it
@@ -106,17 +113,17 @@ export default function GlobalSearch() {
           <Search size={12} aria-hidden />in {mod[2]}
         </button>
       )}
-      {open && createPortal(<Palette initialScope={preset} onClose={() => { setOpen(false); setPreset(null); }} />, document.body)}
+      {open && createPortal(<Palette key={`${preset}|${presetQ}`} initialScope={preset} initialQ={presetQ} onClose={() => { setOpen(false); setPreset(null); setPresetQ(''); }} />, document.body)}
     </>
   );
 }
 
-function Palette({ onClose, initialScope = null }: { onClose: () => void; initialScope?: string | null }) {
+function Palette({ onClose, initialScope = null, initialQ = '' }: { onClose: () => void; initialScope?: string | null; initialQ?: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const qc = useQueryClient();
-  const [q, setQ] = useState('');
-  const [debounced, setDebounced] = useState('');
+  const [q, setQ] = useState(initialQ);
+  const [debounced, setDebounced] = useState(initialQ);
   const [scope, setScope] = useState<string | null>(initialScope);
   const [active, setActive] = useState(0);
   const [relFocus, setRelFocus] = useState(-1);

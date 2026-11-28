@@ -1,5 +1,6 @@
 'use client';
 
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   adminApi,
@@ -59,7 +60,10 @@ export default function TokenUsagePage() {
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [hidden, setHidden] = useState<Record<string, boolean>>({});
-  const [query, setQuery] = useState('');
+  // the module/feature search lives in the URL (?c.ai-usage.q=) so a link reopens the same narrowed table
+  const usageUrl = useUrlFilters('c.ai-usage');
+  const query = usageUrl.text('q');
+  const setQuery = (v: string) => usageUrl.set('q', v || null, 'replace');
   const [showBudgets, setShowBudgets] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
@@ -387,7 +391,7 @@ export default function TokenUsagePage() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '13px 20px', borderBottom: `1px solid ${C.rowBorder}`, flexWrap: 'wrap' }}>
                   <div style={{ fontSize: 14.5, fontWeight: 600 }}>Usage by module</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <input className="tu-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search modules & features"
+                    <input className="tu-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search usage by module or feature" aria-label="Search AI usage by module or feature" data-list="ai-usage" data-list-scope="AI usage by module and feature"
                       style={{ maxWidth: 260, width: 200, background: C.subtle, border: `1px solid ${C.inputBorder}`, borderRadius: 7, padding: '7px 10px', fontSize: 12.5, fontFamily: SANS, color: C.ink }} />
                     <button onClick={expandAll} className="tu-txtbtn" style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 600, color: C.green, fontFamily: SANS }}>Expand all</button>
                     <button onClick={collapseAll} className="tu-txtbtn" style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 600, color: C.faint, fontFamily: SANS }}>Collapse</button>

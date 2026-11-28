@@ -316,7 +316,7 @@ export function HardwareCards({ A }: { A: any }) {
               <span className={'text-[22px] font-bold text-[#0f1f2b] ' + MONO}>{has(mem.total_gb) ? <Spec spec={{ kind: 'ram', value: mem.total_gb }}><Hl>{`${mem.total_gb} GB`}</Hl></Spec> : '—'}</span>
               {dimms.length > 0 && <span className="text-[11.5px] text-[#6b7787]">{dimms.length} module{dimms.length > 1 ? 's' : ''} installed</span>}
             </div>
-            {dimms.length > 0 && <ListBar def={LISTS.dimms} list={dimmL} className={'mb-1.5' + NARROW} />}
+            {dimms.length > 0 && <ListBar def={LISTS.dimms} list={dimmL} className={'mb-1.5' + NARROW} sortMenu />}
             <div ref={dimmL.box} className="flex flex-col gap-1.5">
               <ListEmpty def={LISTS.dimms} list={dimmL} />
               {dimmL.rows.map((d, i) => (
@@ -378,7 +378,7 @@ export function HardwareCards({ A }: { A: any }) {
       <Card title="Storage" card="storage" span={3} meta={diskCount ? `${diskCount} disk${diskCount > 1 ? 's' : ''}` : undefined}>
         {isObj(sto) ? (
           <>
-            {T.storage.length > 0 && <ListBar def={LISTS.storage} list={stoL} className="mb-2" />}
+            {T.storage.length > 0 && <ListBar def={LISTS.storage} list={stoL} className="mb-2" sortMenu />}
             <ListEmpty def={LISTS.storage} list={stoL} />
             <div ref={stoL.box} className="grid lg:grid-cols-2 gap-x-6">
             <div>
@@ -853,7 +853,7 @@ export function SecurityCards({ A, review }: { A: any; review: Record<string, st
           <Card title="Local users" card="users" className="flex-1" meta={<span>{Array.isArray(users) ? `${users.length} users` : ''}{Array.isArray(groups) ? ` · ${groups.length} groups` : ''}{(Array.isArray(users) || Array.isArray(groups)) && <a className="text-[#005B96] font-semibold cursor-pointer ml-2" onClick={() => setShowAccounts((v) => !v)}>{showAccounts ? 'Hide table' : 'Full table'}</a>}</span>}>
             {Array.isArray(users) ? (
               <>
-                {users.length > 0 && <ListBar def={LISTS.users} list={userL} className="mb-2 [&_[data-smart-search]>div:first-child]:flex-wrap" />}
+                {users.length > 0 && <ListBar def={LISTS.users} list={userL} className="mb-2 [&_[data-smart-search]>div:first-child]:flex-wrap" sortMenu />}
                 <ListEmpty def={LISTS.users} list={userL} />
                 <div ref={userL.box} className="flex flex-wrap content-start gap-1.5">
                   {userL.rows.map((u: any, i: number) => (

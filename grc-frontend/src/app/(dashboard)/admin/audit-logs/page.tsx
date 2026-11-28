@@ -672,7 +672,7 @@ export default function AuditLogsPage() {
   ];
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       {/* Title */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
@@ -762,7 +762,7 @@ export default function AuditLogsPage() {
       )}
 
       {/* Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-lg overflow-auto flex-1 min-h-0">
         <DataTable data={logs} columns={columns} pageSize={limit} hidePagination />
         {loading && logs.length > 0 && (
           <div className="flex justify-center py-3 border-t border-slate-100">

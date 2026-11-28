@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi, assetsApi } from '@/lib/api';
 
 type Plugin = {
@@ -69,6 +71,17 @@ const RUN_STATUS: Record<string, string> = {
   skipped: 'bg-yellow-100 text-yellow-800',
 };
 
+/** What the run-history search on a rule's page looks through. */
+const PLUGIN_RUNS: ListDef<any> = {
+  key: 'plugin-runs', scope: 'runs of this rule',
+  fields: [{ key: 'asset_name', label: 'Asset', get: (r) => r.asset_name }, { key: 'connection_name', label: 'Connection', get: (r) => r.connection_name }, { key: 'status', label: 'Status', get: (r) => r.status }, { key: 'summary', label: 'Summary', get: (r) => r.result_summary ?? r.summary }, { key: 'evidence_hash', label: 'Evidence hash', get: (r) => r.evidence_hash }],
+  facets: [
+    { key: 'status', label: 'Result', type: 'enum', get: (r) => r.status },
+    { key: 'triggered', label: 'Triggered', type: 'enum', get: (r) => r.trigger_type ?? r.triggered_by },
+    { key: 'asset', label: 'Asset', type: 'enum', get: (r) => r.asset_name },
+  ],
+};
+
 export default function CompliancePluginDetailPage() {
   const params = useParams<{ id: string }>();
   const pluginId = Number(params.id);
@@ -95,6 +108,8 @@ export default function CompliancePluginDetailPage() {
   const plugin = pluginQ.data;
   const runs = runsQ.data?.runs ?? [];
   const mappings = mappingsQ.data?.mappings ?? [];
+  // Search + filters over this rule's run history (URL: ?c.plugin-runs.*)
+  const runL = useListSearch(PLUGIN_RUNS, runs as any[]);
 
   const summary = useMemo(() => {
     const totals = { passed: 0, failed: 0, error: 0, other: 0 };
@@ -372,6 +387,9 @@ export default function CompliancePluginDetailPage() {
         ) : runs.length === 0 ? (
           <div className="text-sm text-gray-500">No runs yet. Execute this plugin against an asset or connection to capture evidence.</div>
         ) : (
+          <>
+          <ListBar def={PLUGIN_RUNS} list={runL} slash className="mb-2" />
+          <ListEmpty def={PLUGIN_RUNS} list={runL} />
           <table className="w-full text-sm">
             <thead className="text-xs text-gray-500 uppercase">
               <tr>
@@ -385,7 +403,7 @@ export default function CompliancePluginDetailPage() {
               </tr>
             </thead>
             <tbody>
-              {runs.map(r => (
+              {(runL.rows as typeof runs).map(r => (
                 <tr key={r.id} className="border-t align-top">
                   <td className="py-1.5">
                     <span className={`px-2 py-0.5 text-xs rounded ${RUN_STATUS[r.status] || 'bg-gray-100 text-gray-700'}`}>{r.status}</span>
@@ -393,7 +411,7 @@ export default function CompliancePluginDetailPage() {
                   <td className="py-1.5 text-xs text-gray-600">{r.started_at ? new Date(r.started_at).toLocaleString() : '—'}</td>
                   <td className="py-1.5 text-xs">
                     {r.connection_name && <div>conn: {r.connection_name}</div>}
-                    {r.asset_name && <div>asset: {r.asset_name}</div>}
+                    {r.asset_name && <div>asset: <Mark text={r.asset_name} q={runL.q} /></div>}
                     {!r.connection_name && !r.asset_name && '—'}
                   </td>
                   <td className="py-1.5 text-xs text-gray-600">
@@ -421,6 +439,7 @@ export default function CompliancePluginDetailPage() {
               ))}
             </tbody>
           </table>
+          </>
         )}
       </Section>
     </div>

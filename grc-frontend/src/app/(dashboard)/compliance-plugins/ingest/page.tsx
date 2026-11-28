@@ -2,7 +2,20 @@
 
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
+
+const INGEST_JOBS: ListDef<any> = {
+  key: 'ingest-jobs', scope: 'CIS benchmark ingest jobs',
+  fields: [{ key: 'original_filename', label: 'File', get: (j) => j.original_filename }, { key: 'benchmark', label: 'Benchmark', get: (j) => j.benchmark ?? j.benchmark_name }, { key: 'status', label: 'Status', get: (j) => j.status }, { key: 'error', label: 'Error', get: (j) => j.error ?? j.error_message }],
+  facets: [{ key: 'status', label: 'Status', type: 'enum', get: (j) => j.status }],
+};
+const REVIEW_QUEUE: ListDef<any> = {
+  key: 'review-queue', scope: 'rules waiting for review',
+  fields: [{ key: 'rule_id', label: 'Rule ID', get: (p) => p.rule_id }, { key: 'title', label: 'Title', get: (p) => p.title }, { key: 'benchmark', label: 'Benchmark', get: (p) => p.benchmark }],
+  facets: [{ key: 'benchmark', label: 'Benchmark', type: 'enum', get: (p) => p.benchmark }, { key: 'severity', label: 'Severity', type: 'enum', get: (p) => p.severity }, { key: 'runner_type', label: 'Runs on', type: 'enum', get: (p) => p.runner_type }],
+};
 
 type Job = {
   id: number;
@@ -75,6 +88,9 @@ export default function CisIngestPage() {
         )
       ).data as { plugins: ReviewPlugin[]; total_pending?: number; limit?: number },
   });
+  // Search + filters over the ingest jobs and over the review queue (URL: ?c.ingest-jobs.* / ?c.review-queue.*)
+  const jobL = useListSearch(INGEST_JOBS, (jobsQ.data?.jobs ?? []) as any[]);
+  const reviewL = useListSearch(REVIEW_QUEUE, (reviewQ.data?.plugins ?? []) as any[]);
 
   const uploadM = useMutation({
     mutationFn: (f: File) => compliancePluginsApi.ingestPdf(f),
@@ -352,6 +368,8 @@ export default function CisIngestPage() {
           )}
         </div>
         <div className="overflow-x-auto">
+        {(jobsQ.data?.jobs ?? []).length > 0 && <ListBar def={INGEST_JOBS} list={jobL} slash className="mb-2" />}
+        <ListEmpty def={INGEST_JOBS} list={jobL} />
         <table className="w-full text-sm min-w-[1000px]" data-testid="cis-jobs-table">
           <thead className="text-left text-gray-500 border-b">
             <tr>
@@ -375,7 +393,7 @@ export default function CisIngestPage() {
                 </td>
               </tr>
             )}
-            {(jobsQ.data?.jobs ?? []).map((j) => {
+            {(jobL.rows as Job[]).map((j) => {
               const isSelected = selectedJobId === j.id;
               return (
                 <tr
@@ -387,7 +405,7 @@ export default function CisIngestPage() {
                   onClick={() => setSelectedJobId(isSelected ? null : j.id)}
                   title="Click to filter the review queue to this job"
                 >
-                  <td className="py-2 font-mono text-xs">{j.original_filename}</td>
+                  <td className="py-2 font-mono text-xs"><Mark text={j.original_filename} q={jobL.q} /></td>
                   <td className="text-xs">{j.benchmark_label ?? '—'}</td>
                   <td>
                     <span
@@ -486,11 +504,13 @@ export default function CisIngestPage() {
             ? 'Rules below are from the selected ingest job only. Click another row above (or "Show review queue for all jobs") to change the scope.'
             : 'These rules were extracted with low confidence (missing sections or auto-generated check). Click a job above to filter the queue to that upload.'}
         </p>
+        {(reviewQ.data?.plugins ?? []).length > 0 && <ListBar def={REVIEW_QUEUE} list={reviewL} className="mb-3" />}
+        <ListEmpty def={REVIEW_QUEUE} list={reviewL} />
         <div className="space-y-3" data-testid="cis-review-list">
           {(reviewQ.data?.plugins ?? []).length === 0 && (
             <div className="text-sm text-gray-400">Nothing pending review.</div>
           )}
-          {(reviewQ.data?.plugins ?? []).map((p) => {
+          {(reviewL.rows as ReviewPlugin[]).map((p) => {
             const isOpen = expandedReviewId === p.id;
             const ed = editors[p.id];
             const err = editorErrors[p.id];

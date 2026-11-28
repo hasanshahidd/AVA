@@ -52,7 +52,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
   const exportRows = (kind: 'csv' | 'xlsx') => { void dataFile(kind, { title: 'CIS rules', entity: getEntity('cisRules'), filters: s.filters, query: { ...opts, sort } }); };
 
   return (
-    <div className="space-y-3" data-list="cis-rules" data-list-scope={SCOPE} role="search" aria-label={`Search ${SCOPE}`}>
+    <div className={active ? 'flex min-h-0 flex-1 flex-col gap-3' : 'flex flex-col gap-3'} data-list="cis-rules" data-list-scope={SCOPE} role="search" aria-label={`Search ${SCOPE}`}>
       <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
         <SmartSearch entity="cisRules" value={s} onChange={setS} placeholder={`Search ${SCOPE}: rule id, title, section, benchmark…`}>
           {active && (
@@ -80,7 +80,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
       </div>
 
       {active && (
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm" aria-busy={res.isFetching}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm" aria-busy={res.isFetching}>
           {res.isError ? (
             <div className="flex items-center justify-center gap-2 p-6 text-sm text-red-700">Could not search the rule library. <button type="button" className="font-semibold underline" onClick={() => res.refetch()}>Retry</button></div>
           ) : res.isLoading ? (
@@ -89,7 +89,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
             <div className="flex items-center justify-center gap-2 p-6 text-sm text-gray-600">No {SCOPE} match. <button type="button" className="font-semibold text-[#005B96] hover:underline" onClick={() => setS(EMPTY_SEARCH)}>Clear filters</button></div>
           ) : (
             <>
-              <div className="max-h-[calc(100vh-330px)] min-h-[200px] overflow-auto">
+              <div className="min-h-0 flex-1 overflow-auto">
                 <table className="w-full table-fixed border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 bg-gray-50 text-[10.5px] uppercase tracking-wide text-gray-500">
                     <tr>{COLS.map((c) => {
