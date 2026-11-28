@@ -249,10 +249,6 @@ META = ProviderMeta(
     description="Post alerts to Teams channels, schedule committee meetings, and pull meeting recordings via Microsoft Graph.",
     auth_method="oauth2",
     fields=[
-        ProviderField(key="console_url", label="Graph base URL",
-                      kind="url", required=False,
-                      placeholder="https://graph.microsoft.com/v1.0",
-                      is_credential=False),
         ProviderField(key="ms_tenant_id", label="Azure AD tenant id",
                       kind="text", required=True,
                       help_text="GUID of your Azure AD tenant.",

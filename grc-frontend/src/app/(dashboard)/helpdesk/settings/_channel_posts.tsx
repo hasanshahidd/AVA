@@ -13,7 +13,7 @@ import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Toggle, h
 import { HowItWorks } from "./_guide";
 
 const PROVIDER: Record<string, string> = {
-  msteams: "Microsoft Teams", slack: "Slack", webex: "Webex", mattermost: "Mattermost", rocketchat: "Rocket.Chat",
+  msteams: "Microsoft Teams", slack: "Slack", webex: "Webex", mattermost: "Mattermost", rocketchat: "Rocket.Chat", zulip: "Zulip",
 };
 
 export function ChannelPostsSection() {
@@ -50,7 +50,7 @@ export function ChannelPostsSection() {
       {msg && <div className="rounded-lg border border-[#E2E5EC] bg-white px-3 py-2 text-[12.5px] text-[#334155]">{msg}</div>}
       {loading ? <Loading what="channel posts" /> : !conns.length ? (
         <Empty icon={MessageSquareText} title="Connect Teams or Slack first"
-          hint="Add a Microsoft Teams, Slack, Webex, Mattermost or Rocket.Chat connection under Integrations, then come back here." />
+          hint="Add a Microsoft Teams, Slack, Webex, Mattermost, Rocket.Chat or Zulip connection under Integrations, then come back here." />
       ) : posts.length === 0 ? (
         <Empty icon={MessageSquareText} title="Add your first channel post" hint="Pick a connection and the events that should post to it." />
       ) : (
