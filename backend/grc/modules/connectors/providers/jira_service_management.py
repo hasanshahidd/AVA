@@ -99,9 +99,7 @@ class JiraServiceManagementAdapter(TicketingAdapter):
         for i in range(0, len(external_ids), _BATCH):
             chunk = external_ids[i:i + _BATCH]
             try:
-                issues = self._call("POST", "/rest/api/3/search/jql", "fetch_statuses", json={
-                    "jql": f"key in ({','.join(chunk)})", "fields": _FIELDS, "maxResults": _BATCH,
-                }).json().get("issues") or []
+                issues = self._search(f"key in ({','.join(chunk)})")
             except RuntimeError as exc:
                 if "(400)" not in str(exc):
                     raise
@@ -109,6 +107,18 @@ class JiraServiceManagementAdapter(TicketingAdapter):
                 issues = [x for x in (self._one(k) for k in chunk) if x]
             out.extend(self._status(x) for x in issues)
         return out
+
+    def _search(self, jql: str) -> List[Dict[str, Any]]:
+        """Enhanced JQL search; pages may hold fewer than maxResults, so follow nextPageToken."""
+        issues: List[Dict[str, Any]] = []
+        body: Dict[str, Any] = {"jql": jql, "fields": _FIELDS, "maxResults": _BATCH}
+        while True:
+            page = self._call("POST", "/rest/api/3/search/jql", "fetch_statuses", json=body).json()
+            issues.extend(page.get("issues") or [])
+            token = page.get("nextPageToken")
+            if not token or page.get("isLast"):
+                return issues
+            body = {**body, "nextPageToken": token}
 
     def _one(self, key: str):
         resp = self._call("GET", f"/rest/api/3/issue/{key}", "fetch_status", ok=(200, 404),
