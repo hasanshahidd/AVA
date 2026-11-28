@@ -15,7 +15,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -115,9 +115,12 @@ def priority_from_matrix(db: Session, tid: int, impact: Optional[str],
     name = priority_name_from_matrix(impact, urgency)
     if not name:
         return None
+    from .sla_unify import code_for  # by code too, so a not-yet-renamed 'Medium' (P3) still matches
     p = (
         db.query(HDTicketPriority)
-        .filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.name == name)
+        .filter(HDTicketPriority.tenant_id == tid,
+                or_(HDTicketPriority.name == name, HDTicketPriority.code == code_for(name)))
+        .order_by(HDTicketPriority.id.asc())
         .first()
     )
     return p.id if p else None
