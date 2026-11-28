@@ -10,13 +10,21 @@ reply that threads onto an existing ticket is never re-routed.
 Every inbound mail leaves one intake-log row (created / threaded / ignored / blocked /
 spam / loop_guard) so an admin can see what happened to a mail that never became a ticket.
 
-Regex conditions run on the `regex` engine with a timeout, on a length-capped subject,
-so a pathological pattern can't stall the mail poller.
+Regex conditions run on the `regex` engine with a timeout, on a length-capped subject
+and at most VALUES_CAP recipients / header values, and one mail's whole evaluation has a
+time budget (EVAL_BUDGET), so a pathological pattern can't stall the mail poller.
+
+block_sender only adds the sender to the blocklist when the receiving server's
+Authentication-Results shows the From domain authenticated (dmarc=pass, or spf=pass and
+dkim=pass for that domain); a spoofed From is just dropped, so a forger can't get a real
+customer blocked.
 """
 from __future__ import annotations
 
 import email as _email
 import logging
+import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import Message
@@ -46,6 +54,9 @@ ROUTE = (("process", "set_process"), ("ticket_type_id", "set_ticket_type_id"),
 SUBJECT_CAP = 500          # chars of subject a condition ever looks at
 REGEX_TIMEOUT = 0.05       # seconds per regex test
 LOG_KEEP_DAYS = 30
+VALUES_CAP = 50            # recipients / header values a condition ever looks at
+EVAL_BUDGET = 0.5          # seconds for one mail's rule evaluation; later rules are skipped
+_now = time.monotonic
 BUILTIN_AUTO = "auto_replies"
 
 
@@ -75,9 +86,9 @@ def _values(cond: dict, s: Sample) -> List[str]:
     if f == "subject":
         return [s.subject]
     if f == "to":
-        return s.to
+        return s.to[:VALUES_CAP]
     if f == "header":
-        return [str(v)[:SUBJECT_CAP] for v in s.headers.get_all(cond.get("header") or "", [])]
+        return [str(v)[:SUBJECT_CAP] for v in s.headers.get_all(cond.get("header") or "", [])[:VALUES_CAP]]
     return []
 
 
@@ -149,6 +160,33 @@ def _blocked(db: Session, tid: int, sender: str) -> bool:
         HDMailBlockedSender.tenant_id == tid, HDMailBlockedSender.address == sender).first() is not None
 
 
+_AR_CLAUSE = re.compile(r"^\s*(dmarc|spf|dkim)\s*=\s*(\w+)", re.I)
+_AR_PROP = re.compile(r"\b(header\.from|header\.d|header\.i|smtp\.mailfrom)\s*=\s*([^\s;()]+)", re.I)
+
+
+def sender_authenticated(headers: Message, sender: str) -> bool:
+    """dmarc=pass (for the From domain), or spf=pass AND dkim=pass both for the From domain, in the
+    TOPMOST Authentication-Results header (the one our receiving server added; lower ones may be forged)."""
+    domain = sender.rsplit("@", 1)[-1].lower() if "@" in sender else ""
+    first = (headers.get_all("Authentication-Results") or [None])[0] if headers is not None else None
+    if not domain or not first:
+        return False
+    passed = set()
+    for clause in str(first)[:4000].split(";"):
+        m = _AR_CLAUSE.match(clause)
+        if not m or m.group(2).lower() != "pass":
+            continue
+        props = {k.lower(): val.rsplit("@", 1)[-1].lower().strip("\"'") for k, val in _AR_PROP.findall(clause)}
+        method = m.group(1).lower()
+        if method == "dmarc" and props.get("header.from", domain) == domain:
+            passed.add("dmarc")
+        elif method == "spf" and props.get("smtp.mailfrom") == domain:
+            passed.add("spf")
+        elif method == "dkim" and domain in (props.get("header.d"), props.get("header.i")):
+            passed.add("dkim")
+    return "dmarc" in passed or {"spf", "dkim"} <= passed
+
+
 def evaluate(db: Session, tid: int, s: Sample, dry_run: bool = False) -> Verdict:
     """Run the blocklist + rules on one mail. `dry_run` (the Test box) never writes."""
     v = Verdict()
@@ -157,14 +195,22 @@ def evaluate(db: Session, tid: int, s: Sample, dry_run: bool = False) -> Verdict
         return v
     if not dry_run:
         ensure_defaults(db, tid)
-    for r in _rules(db, tid):
+    deadline = _now() + EVAL_BUDGET
+    rules = _rules(db, tid)
+    for i, r in enumerate(rules):
+        if _now() > deadline:
+            logger.warning("helpdesk.mail_rules time budget spent: %d rule(s) skipped", len(rules) - i)
+            break
         if not rule_matches(r, s):
             continue
         v.matched.append(r)
         v.rule = v.rule or r
         if r.action in DROP:
             v.rule, v.outcome, v.detail = r, DROP[r.action], f"rule: {r.name}"[:255]
-            if r.action == "block_sender" and s.sender and not dry_run:
+            if r.action == "block_sender" and s.sender and not sender_authenticated(s.headers, s.sender):
+                v.detail = f"rule: {r.name} (not blocked: sender not authenticated)"[:255]
+                logger.info("helpdesk.mail_rules not blocked: sender not authenticated (rule %s)", r.id)
+            elif r.action == "block_sender" and s.sender and not dry_run:
                 try:
                     with db.begin_nested():
                         db.add(HDMailBlockedSender(tenant_id=tid, address=s.sender[:255], rule_id=r.id))
