@@ -33,7 +33,8 @@ const MAX_REPEAT = 12;                // more same-parent cards than this is a l
 
 export const AUTO_TILE_CSS = `
 :where([data-auto-menu-host]){position:relative}
-[data-auto-menu]{position:absolute;top:4px;right:4px;z-index:3;margin:0!important;border:0!important;border-radius:999px;background:rgba(255,255,255,.92);opacity:.45;transition:opacity .15s}
+[data-auto-menu]{position:absolute;top:4px;right:4px;z-index:3;margin:0!important;border:0!important;border-radius:999px;background:rgba(255,255,255,.92);opacity:.6;transition:opacity .15s}
+[data-auto-menu="hover"]{opacity:0}
 [data-tile]:hover>[data-auto-menu],[data-auto-menu]:focus-within{opacity:1;box-shadow:0 1px 4px rgba(15,23,42,.2)}
 @media print{[data-auto-menu]{display:none}}
 `;
@@ -76,7 +77,9 @@ function tagCards(main: HTMLElement) {
     el.setAttribute('data-tile', '');
     el.setAttribute('data-auto-tile', '');
     if (!el.getAttribute('aria-label') && !el.querySelector('h2,h3,h4,[data-tile-title]')) {
-      const t = el.querySelector('h1,h5,h6,b,strong,[class*="font-semibold"],[class*="font-bold"],[class*="font-medium"]')?.textContent?.trim();
+      // the first emphasised text that reads as words (a bare number is a value, not a name)
+      const t = Array.from(el.querySelectorAll('h1,h5,h6,b,strong,[class*="font-semibold"],[class*="font-bold"],[class*="font-medium"],[style*="font-weight"]'))
+        .map((x) => (x.textContent ?? '').replace(/\s+/g, ' ').trim()).find((x) => /[A-Za-z]{3}/.test(x) && x.length <= 80);
       el.setAttribute('data-tile-title', (t || 'Card').slice(0, 60));
     }
   }
@@ -105,7 +108,13 @@ export function AutoTiles() {
         if (held.has(el) || !TAGS.has(el.tagName) || el.closest('[data-no-tile]') || !big(el, MENU_W, MENU_H)) return;
         if (Array.from(el.querySelectorAll('[data-tile-menu]')).some((m) => m.closest('[data-tile]') === el)) return;
         const holder = document.createElement('span');
-        holder.setAttribute('data-auto-menu', '');
+        // the corner is free (card padding): the "⋯" rests there, faint. Something is drawn in the corner (a table
+        // header, a button) or the card is off screen: the "⋯" shows on hover / keyboard focus only, so it never covers content.
+        const r = el.getBoundingClientRect();
+        const at = r.top >= 0 && r.top + 26 <= window.innerHeight ? document.elementFromPoint(r.right - 15, r.top + 15) : null;
+        const free = !!at && (at === el || (el.contains(at) && !at.closest('button,a,input,select,th,td,[role="button"]')
+          && !Array.from(at.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? '').trim())));
+        holder.setAttribute('data-auto-menu', free ? '' : 'hover');
         holder.setAttribute('data-no-export', '');
         el.appendChild(holder);
         el.setAttribute('data-auto-menu-host', '');

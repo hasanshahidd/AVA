@@ -56,11 +56,27 @@ const sidebarPages = (): { name: string; href: string }[] => {
 const plainWords = (q: string) => q.split(/\s+/).filter((w) => w && !/^-?[a-z_]+(:|=|<|>|!=)/i.test(w)).join(' ');
 
 /** The search field shown in the header on every page. Opens the palette. */
+/**
+ * The module-wise search bar: on a module's pages the header shows "in <module>" next to the global field.
+ * It opens the same palette already scoped to that module (the scope chips / Tab / `in:<module>` still change it).
+ * [path prefix, scope key of the palette, label]; the first match wins.
+ */
+const MODULES: [string, string, string][] = [
+  ['/vulnerabilities', 'findings', 'Vulnerabilities'], ['/advisories', 'advisories', 'Advisories'], ['/asset-discovery', 'hosts', 'Discovery'],
+  ['/assets', 'assets', 'Inventory'], ['/risk-posture', 'assets', 'Assets'], ['/licenses', 'packages', 'Software'], ['/compliance-plugins', 'cis_rules', 'CIS rules'],
+  ['/pentest', 'pentest_runs', 'AI Pentest'], ['/reports', 'reports', 'Reports'], ['/admin/agents', 'agents', 'Agents'], ['/admin/users', 'users', 'Users'],
+  ['/admin/teams', 'teams', 'Teams'], ['/admin/departments', 'departments', 'Departments'], ['/helpdesk', 'tickets', 'Help Desk'],
+];
+
 export default function GlobalSearch() {
   const [open, setOpen] = useState(false);
+  const [preset, setPreset] = useState<string | null>(null);
+  const pathname = usePathname() ?? '';
+  const mod = MODULES.find(([p]) => pathname === p || pathname.startsWith(`${p}/`));
   const mac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
   useEffect(() => {
-    const onEvent = (e: Event) => { e.preventDefault(); setOpen((o) => !o); };
+    // detail.scope (optional) opens the palette inside one module
+    const onEvent = (e: Event) => { e.preventDefault(); setPreset((e as CustomEvent<{ scope?: string }>).detail?.scope ?? null); setOpen((o) => !o); };
     const onSlash = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (e.key !== '/' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;      // a page search took it
@@ -83,18 +99,25 @@ export default function GlobalSearch() {
         <span className="min-w-0 flex-1 truncate">Search everything…</span>
         <kbd className="rounded border border-[#E2E5EC] bg-[#F6F7FB] px-1 text-[10px] leading-[15px] text-[#64748B]">{mac ? '⌘K' : 'Ctrl K'}</kbd>
       </button>
-      {open && createPortal(<Palette onClose={() => setOpen(false)} />, document.body)}
+      {mod && (
+        <button type="button" onClick={() => { setPreset(mod[1]); setOpen(true); }} data-module-search={mod[1]} aria-haspopup="dialog"
+          aria-label={`Search only ${mod[2]}`} title={`Search only ${mod[2]} (the module of this page)`}
+          className="ml-1.5 hidden h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-xs text-[var(--color-text-muted)] outline-none transition-colors hover:border-[#005B96] hover:text-[#005B96] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96] xl:inline-flex">
+          <Search size={12} aria-hidden />in {mod[2]}
+        </button>
+      )}
+      {open && createPortal(<Palette initialScope={preset} onClose={() => { setOpen(false); setPreset(null); }} />, document.body)}
     </>
   );
 }
 
-function Palette({ onClose }: { onClose: () => void }) {
+function Palette({ onClose, initialScope = null }: { onClose: () => void; initialScope?: string | null }) {
   const router = useRouter();
   const pathname = usePathname();
   const qc = useQueryClient();
   const [q, setQ] = useState('');
   const [debounced, setDebounced] = useState('');
-  const [scope, setScope] = useState<string | null>(null);
+  const [scope, setScope] = useState<string | null>(initialScope);
   const [active, setActive] = useState(0);
   const [relFocus, setRelFocus] = useState(-1);
   const [recent, setRecent] = useState<string[]>([]);

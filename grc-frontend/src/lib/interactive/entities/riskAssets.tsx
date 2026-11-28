@@ -10,9 +10,11 @@
  *              that stands for several hosts drills into them (unit=<key>).
  * Filter keys: band · criticality (critical|high|medium|low|na) · side (external|internal) · scored ·
  * dim (a score dimension: only assets measured on it, ranked by the points it adds — shown per row) ·
- * has_vulns · no_controls · unit · id · rollup.
+ * has_vulns · no_controls · unit · id · rollup · department (the inventory record's department, joined by
+ * asset id: `withDepartments`; the Risk Posture page joins its own rows with the same function).
  */
 import apiClient from '@/lib/api';
+import { loadAssets } from '../assetBasis';
 import { dec, type Filters } from '../filters';
 import { Mark, matches } from '../mark';
 import { SEV, type Tone } from '../tokens';
@@ -21,7 +23,7 @@ import type { EntityDef, Facet, GroupCount } from './types';
 
 export type RiskRow = {
   id: number; name: string; host_name?: string | null; asset_type?: string | null; criticality?: string | null;
-  is_external?: boolean | null; unit?: string | null; owner_id?: number | null;
+  is_external?: boolean | null; unit?: string | null; owner_id?: number | null; department?: string | null;
   score: number | null; band: { label: string; description?: string }; data_quality: number;
   known_dimensions: string[]; contributions: Record<string, number>;
   cis_pass_rate?: number | null; active_vulns?: number | null; control_coverage_pct?: number | null; active_risks?: number | null;
@@ -43,6 +45,13 @@ export const riskBand = (a: RiskRow) => (a.band?.label && a.band.label in RANK ?
 export const riskCrit = (a: RiskRow) => { const c = (a.criticality || '').toLowerCase(); return !c || /not assessed/.test(c) ? 'na' : c; };
 const side = (a: RiskRow) => (a.is_external ? 'external' : 'internal');
 const unitOf = (a: RiskRow) => a.unit ?? `id:${a.id}`;
+/** filter value of a row's department (lower case; `none` = no department on the inventory record) */
+export const riskDept = (a: RiskRow) => (a.department || '').trim().toLowerCase() || 'none';
+/** The scored rows with the department of their inventory record (risk rows do not carry one). */
+export const withDepartments = <T extends RiskRow>(rows: T[], assets: { id: number; department?: string | null }[]): T[] => {
+  const dept = new Map(assets.map((a) => [a.id, a.department ?? null]));
+  return rows.map((r) => ({ ...r, department: dept.get(r.id) ?? null }));
+};
 
 /** One row per managed asset (see header). The representative is the highest-scoring name; band = the worst. */
 export function rollUnits(all: RiskRow[]): RiskRow[] {
@@ -68,7 +77,7 @@ export function applyRiskFilters(all: RiskRow[], f: Filters, q?: string, matchOn
   const text = (q ?? f.q ?? '').trim();
   return (dec.bool(f.rollup) ? rollUnits(all) : all).filter((a) =>
     passList(String(a.id), f.id) && passList(unitOf(a).toLowerCase(), f.unit) && passList(riskBand(a), f.band) &&
-    passList(riskCrit(a), f.criticality) && passList(side(a), f.side) &&
+    passList(riskCrit(a), f.criticality) && passList(side(a), f.side) && passList(riskDept(a), f.department) &&
     (scored == null || (a.score != null) === scored) &&
     (vulns == null || ((a.active_vulns ?? 0) > 0) === vulns) &&
     (noCtrl == null || (!a.is_external && (a.control_coverage_pct ?? 0) === 0) === noCtrl) &&
@@ -85,7 +94,8 @@ export function loadRisk(): Promise<RiskRow[]> {
     data.catch(() => { cache = null; });
     cache = { at: Date.now(), data };
   }
-  return cache.data.then((d) => d.assets ?? []);
+  // a department is context, not the score: if the inventory list cannot be read the rows still load (department = not set)
+  return Promise.all([cache.data, loadAssets().catch(() => [])]).then(([d, inv]) => withDepartments(d.assets ?? [], inv));
 }
 
 const top = (a: RiskRow): [string, number] => Object.entries(a.contributions || {}).reduce((m, e) => (e[1] > m[1] ? e : m), ['', 0] as [string, number]);
@@ -108,9 +118,10 @@ export const RISK_FACETS: Facet[] = [
   { key: 'rollup', label: 'Roll-up', type: 'bool', trueLabel: 'One row per domain', falseLabel: 'Every host' },
   { key: 'unit', label: 'Domain', type: 'text' },
   { key: 'id', label: 'Asset', type: 'text' },
+  { key: 'department', label: 'Department', type: 'enum' },
 ];
-const groupKey = (a: RiskRow, by: string) => (by === 'band' ? riskBand(a) : by === 'criticality' ? riskCrit(a) : by === 'side' ? side(a) : unitOf(a));
-const groupLabel = (key: string, by: string) => RISK_FACETS.find((x) => x.key === by)?.options?.find((o) => o.value === key)?.label ?? key;
+const groupKey = (a: RiskRow, by: string) => (by === 'band' ? riskBand(a) : by === 'criticality' ? riskCrit(a) : by === 'side' ? side(a) : by === 'department' ? riskDept(a) : unitOf(a));
+const groupLabel = (key: string, by: string) => RISK_FACETS.find((x) => x.key === by)?.options?.find((o) => o.value === key)?.label ?? (by === 'department' ? (key === 'none' ? 'No department' : key.replace(/^./, (c) => c.toUpperCase())) : key);
 
 const riskAssets: EntityDef<RiskRow> = {
   key: 'riskAssets', label: 'scored asset', plural: 'scored assets', implemented: true,
@@ -135,7 +146,7 @@ const riskAssets: EntityDef<RiskRow> = {
   rowDrill: (a) => ((a._hosts ?? 1) > 1 ? { entity: 'riskAssets', filters: { unit: a.unit ?? '' }, title: `Hosts under ${a.unit}` } : null),
   defaultSort: '-score',
   facets: RISK_FACETS,
-  groupBys: [{ key: 'band', label: 'Risk band' }, { key: 'criticality', label: 'Criticality' }, { key: 'side', label: 'External / internal' }, { key: 'unit', label: 'Domain' }],
+  groupBys: [{ key: 'band', label: 'Risk band' }, { key: 'criticality', label: 'Criticality' }, { key: 'side', label: 'External / internal' }, { key: 'department', label: 'Department' }, { key: 'unit', label: 'Domain' }],
   searchFields: [{ key: 'name', label: 'Name' }, { key: 'host_name', label: 'Host name' }, { key: 'asset_type', label: 'Type' }],
   columns: [
     {

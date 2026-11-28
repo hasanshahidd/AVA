@@ -38,7 +38,8 @@ import {
   type Datum, type Filters,
 } from '@/components/interactive';
 import { Mark } from '@/lib/interactive/mark';
-import { applyRiskFilters, riskCrit, type RiskRow } from '@/lib/interactive/entities/riskAssets';
+import { applyRiskFilters, riskCrit, withDepartments, type RiskRow } from '@/lib/interactive/entities/riskAssets';
+import { loadAssets } from '@/lib/interactive/assetBasis';
 
 const MUTED = '#64748B', FAINT = '#94A3B8', INK = '#0F172A';
 
@@ -115,7 +116,10 @@ export default function RiskPostureWorkspace() {
 
   const q = useQuery<Dashboard>({ queryKey: ['risk-posture.dashboard'], queryFn: async () => (await riskPostureApi.dashboard()).data, refetchInterval: refreshMin ? refreshMin * 60000 : false });
 
-  const allAssets = useMemo(() => q.data?.assets ?? [], [q.data]);
+  // the department of each scored host comes from its inventory record (same join as the riskAssets drawer),
+  // so a department picked in a drill-down filters this page and travels to the Inventory register
+  const inv = useQuery({ queryKey: ['idash', 'risk-departments'], queryFn: () => loadAssets(), staleTime: 60_000 });
+  const allAssets = useMemo(() => withDepartments(q.data?.assets ?? [], inv.data ?? []), [q.data, inv.data]);
   // Everything below is computed from the hosts the page cross-filter leaves; a COUNT is always
   // n(datum) = hosts for (page filters overridden by that mark's own datum) = exactly what its drill opens.
   const assets = useMemo(() => (pf.active ? applyRiskFilters(allAssets, pf.filters) as AssetRow[] : allAssets), [allAssets, pf.active, pf.filters]);
@@ -186,6 +190,7 @@ export default function RiskPostureWorkspace() {
     ...(pf.filters.side ? { side: pf.filters.side } : {}),
     ...(pf.filters.criticality ? { criticality: pf.filters.criticality.replace(/na/g, 'none') } : {}),
     ...(pf.filters.band ? { band: pf.filters.band } : {}),
+    ...(pf.filters.department ? { department: pf.filters.department } : {}),
   }, {}, { tab: 'inventory' });
   const vulnIds = assets.filter((a) => (a.active_vulns ?? 0) > 0).map((a) => a.id);
 
