@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useLocalSearch } from '@/components/interactive/LocalSearchBar';
 import {
   Cloud, Plus, RefreshCw, Trash2, AlertCircle, Loader2, X, Activity, Copy, ShieldCheck,
 } from 'lucide-react';
@@ -76,6 +77,12 @@ export default function CloudConnectorsAdminPage() {
   const { data: connectors, isLoading } = useQuery({
     queryKey: ['cloud-connectors'],
     queryFn: () => cloudConnectorsApi.list().then((r) => r.data),
+  });
+  const list = useLocalSearch(connectors ?? [], {
+    noun: 'cloud connectors', placeholder: 'Search cloud connectors: name, provider, account, status…',
+    fields: [{ key: 'all', label: 'Name, provider, account' }],
+    facets: [{ key: 'provider', label: 'Provider', type: 'enum' }, { key: 'status', label: 'Status', type: 'enum' }],
+    text: (c, f) => (f === 'all' ? Object.values(c as unknown as Record<string, unknown>).filter((v) => typeof v === 'string').join(' ') : (c as unknown as Record<string, unknown>)[f]),
   });
 
   const syncMutation = useMutation({
@@ -276,7 +283,9 @@ export default function CloudConnectorsAdminPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {connectors.map((c) => (
+              {list.bar}
+              {list.none}
+              {list.shown.map((c) => (
                 <ConnectorRow
                   key={c.id}
                   connector={c}

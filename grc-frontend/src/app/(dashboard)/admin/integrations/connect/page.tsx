@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { useLocalSearch } from '@/components/interactive/LocalSearchBar';
 import { apiClient } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { SqlDbForm, type SqlPlatformId } from '@/components/integrations/SqlDbForm';
@@ -122,6 +123,13 @@ export default function ConnectWizardPage({
   /** Skip the platform picker and open directly on this platform. */
   initialPlatform?: Platform | null;
 } = {}) {
+  // Search the platform picker (name, protocol / what it audits). Its own URL namespace so it never
+  // collides with a page that embeds the wizard.
+  const platformSearch = useLocalSearch(PLATFORMS, {
+    ns: 'w', noun: 'platforms', placeholder: 'Search platforms: Windows, Oracle, SSH, Kubernetes…',
+    fields: [{ key: 'label', label: 'Platform' }, { key: 'subtitle', label: 'Protocol / purpose' }],
+    text: (p, f) => (f === 'subtitle' ? p.subtitle : p.label),
+  });
   const router = useRouter();
   const navigate = (path: string) => router.push(path);
   // Spec: this wizard onboards new infrastructure — must be gated to
@@ -349,8 +357,11 @@ export default function ConnectWizardPage({
             )}
 
             {/* Grouped platform picker — match Hassan's reference layout. */}
+            <div className="mb-4">{platformSearch.bar}</div>
+            {platformSearch.none}
             {PLATFORM_GROUPS.map((g) => {
-              const lookup = new Map(PLATFORMS.map((p) => [p.id, p]));
+              const lookup = new Map(platformSearch.shown.map((p) => [p.id, p]));
+              if (!g.ids.some((id) => lookup.has(id))) return null;
               return (
                 <div key={g.key} className="mb-6">
                   <div className="mb-2 flex items-baseline justify-between gap-3">
