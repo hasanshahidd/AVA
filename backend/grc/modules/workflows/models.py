@@ -5,7 +5,7 @@
   wf_steps           one executed node inside a run
   wf_events          outbox: something happened in CAIVA (written by hooks / emit())
   wf_approvals       a human decision a run is waiting on
-  wf_notifications   in-app notifications (the header bell)
+  (bell notifications go to the shared grc_workflow_notifications table, see actions.bell)
 
 New tables -> Base.metadata.create_all creates them on every tenant DB (same as
 report_scheduler). Datetimes are naive UTC (codebase convention).
@@ -128,19 +128,4 @@ class WfApproval(Base):
     decided_at = Column(DateTime, nullable=True)
     comment = Column(Text, nullable=True)
     meta = Column(JSON, nullable=False, default=dict)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-
-
-class WfNotification(Base):
-    __tablename__ = "wf_notifications"
-
-    id = Column(Integer, primary_key=True)
-    tenant_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
-    title = Column(String(300), nullable=False)
-    message = Column(Text, nullable=True)
-    level = Column(String(16), nullable=False, default="info")  # info | success | warning | error
-    link = Column(String(500), nullable=True)
-    run_id = Column(Integer, nullable=True)
-    read_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

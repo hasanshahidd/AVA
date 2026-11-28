@@ -14,7 +14,8 @@ from grc.models import (
 )
 from grc.modules.report_scheduler import mailer
 from grc.modules.workflows import engine
-from grc.modules.workflows.models import WfApproval, WfEvent, WfNotification, WfRun, WfStep, WfWorkflow
+from grc.models import WorkflowNotification as WfNotification
+from grc.modules.workflows.models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 from grc.services import ctem_mobilise as mob
 
 TENANT = 1
@@ -100,7 +101,7 @@ def test_approval_advances_plan_to_approved_never_verified(db):
     assert plan.status == "approved" and plan.verified_at is None and plan.approved_by_name == "Boss"
     assert run.status == "completed"
     assert mob.task_index(db, TENANT, [10])[10]["status"] == "completed"
-    assert any(n.title.startswith("Fix approved") for n in db.query(WfNotification).filter_by(user_id=8))
+    assert any(n.subject.startswith("Fix approved") for n in db.query(WfNotification).filter_by(user_id=8))
 
 
 def test_rejection_does_not_approve_the_plan(db):

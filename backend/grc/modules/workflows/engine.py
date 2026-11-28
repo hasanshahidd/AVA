@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from . import actions as A
 from .hooks import emit
-from .models import WfApproval, WfEvent, WfNotification, WfRun, WfStep, WfWorkflow
+from .models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 from .triggers import EVENT_NAMES
 
 logger = logging.getLogger(__name__)
@@ -351,8 +351,7 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
         db.add(appr)
         db.flush()
         for uid in approvers:
-            db.add(WfNotification(tenant_id=run.tenant_id, user_id=uid, title=f"Approval needed: {title}",
-                                  message=message, level="warning", link=f"/workflows/approvals", run_id=run.id))
+            A.bell(db, run.tenant_id, uid, f"Approval needed: {title}", str(message or ""), "warning", "/workflows/approvals")
         run.resume_at = due
         return "waiting", None, {"approval_id": appr.id, "approvers": approvers}, None
 

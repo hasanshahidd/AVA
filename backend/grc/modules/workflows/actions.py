@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from .models import WfNotification
+from grc.models import WorkflowNotification
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,17 @@ def _require(params: dict, *keys) -> None:
 
 # ── Notifications ──────────────────────────────────────────────────────────
 
+def bell(db: Session, tenant_id: int, user_id: int, title: str, message: Optional[str] = None,
+         level: str = "info", link: Optional[str] = None) -> None:
+    """One header-bell row in the shared grc_workflow_notifications table (the one Help Desk,
+    contracts and escalation already write), so every notification shows in the same bell."""
+    text = message or ""
+    if link:
+        text = f"{text}\n\nOpen: {link}".strip()
+    db.add(WorkflowNotification(tenant_id=tenant_id, user_id=user_id, notification_type=level or "info",
+                                subject=str(title)[:500], message=text))
+
+
 @action("notify.in_app", label="Send in-app notification", module="Notifications",
         description="Put a notification in the bell of one or more CAIVA users.",
         params=[P("user_ids", "Users", "users", True), P("title", "Title", required=True),
@@ -118,9 +129,7 @@ def notify_in_app(ctx: ActionContext, p: dict) -> dict:
     if link and not link.startswith("/"):
         raise ActionError("Link must be a CAIVA path starting with '/'")
     for uid in users:
-        ctx.db.add(WfNotification(tenant_id=ctx.tenant_id, user_id=uid, title=str(p["title"])[:300],
-                                  message=p.get("message"), level=p.get("level") or "info", link=link,
-                                  run_id=ctx.run_id))
+        bell(ctx.db, ctx.tenant_id, uid, str(p["title"])[:300], p.get("message"), p.get("level") or "info", link)
     ctx.db.flush()
     return {"sent": len(users)}
 
