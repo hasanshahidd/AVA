@@ -219,8 +219,11 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
             <Drill as="span" entity="assets" scope="none" filters={{ id: affected.map((a) => a.id).join(',') }} count={affected.length}
               label={`Assets affected by ${cve.cve_id}`} title={`Assets affected by ${cve.cve_id}`} variant="text" className="cursor-pointer underline decoration-dotted">Affected assets ({ap?.affected_count ?? 0})</Drill>
           ) : <span>Affected assets ({ap?.affected_count ?? 0})</span>}
-          <a href={`/vulnerabilities?pane=reg&f.q=${encodeURIComponent(cve.cve_id)}&f.match=cve_id`} onClick={(e) => e.stopPropagation()}
-            className="font-medium text-[var(--color-primary)] hover:underline" title={`Findings that carry ${cve.cve_id} in the Vulnerability Register`}>Findings for this CVE →</a>
+          {/* a span, not <a>: the card itself can be a link and links must not nest */}
+          <span role="link" tabIndex={0} data-cve-register={cve.cve_id}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); window.location.assign(`/vulnerabilities?pane=reg&f.q=${encodeURIComponent(cve.cve_id)}&f.match=cve_id`); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); window.location.assign(`/vulnerabilities?pane=reg&f.q=${encodeURIComponent(cve.cve_id)}&f.match=cve_id`); } }}
+            className="cursor-pointer font-medium text-[var(--color-primary)] hover:underline" title={`Findings that carry ${cve.cve_id} in the Vulnerability Register`}>Findings for this CVE →</span>
         </p>
         {affected.length === 0 ? (
           <span className="text-[11px] cw-text-muted">No asset in the checked scope has a finding for this CVE.</span>
