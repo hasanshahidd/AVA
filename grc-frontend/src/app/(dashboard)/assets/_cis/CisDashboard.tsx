@@ -344,7 +344,7 @@ export default function CisDashboard() {
         <>
           {/* ── Answer + trust: posture · coverage honesty · estate by hardening ── */}
           <div className={grid}>
-            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed)" busy={overviewQ.isFetching} className="xl:col-span-4">
+            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed) · host benchmarks only, software-benchmark manual attestations are on each asset's Compliance tab" busy={overviewQ.isFetching} className="xl:col-span-4">
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <Ring pct={roll.passRate} />
                 <div style={{ flex: 1, minWidth: 128 }}>

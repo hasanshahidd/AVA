@@ -263,6 +263,7 @@ export default function AssetsPanel() {
           </div>
           <div className="text-xs text-gray-500 mt-0.5">
             {totals ? `of ${totals.total_rules} rules` : ''}
+            <span className="block text-[10px] font-normal text-gray-500" data-cis-basis>host benchmark only; software-benchmark manual attestations are on each asset&apos;s Compliance tab</span>
           </div>
         </div>
       </div>

@@ -297,6 +297,8 @@ const relTime = (ms: number): string => {
   return `${Math.floor(s / 86400)}d ago`;
 };
 
+const PART = 'cursor-pointer border-0 bg-transparent p-0 text-[11px] text-[#3A4653] underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]';
+
 const totalsOf = (rs: any[]) =>
   rs.reduce(
     (a: any, r: any) => {
@@ -949,7 +951,10 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                 <>
                   <b className={'text-[#1F7A54] font-semibold ' + MONO}>{scanStats.passed}</b> pass ·{' '}
                   <b className={'text-[#B23A3A] font-semibold ' + MONO}>{scanStats.failed}</b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}>{scanStats.errored}</b> error</>} ·{' '}
-                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}>{scanStats.passRate}%</b> of {scanStats.evaluated.toLocaleString()} assessed · {cov.text} ({(scanStats.evaluated - manualAssessed).toLocaleString()} automated, {manualAssessed.toLocaleString()} manual)</span>
+                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}>{scanStats.passRate}%</b> of {scanStats.evaluated.toLocaleString()} assessed · {cov.text}</span>
+                  {/* the parts of that total, so the 537 on the host row reconciles; each part opens its rules */}
+                  {' · '}<button type="button" data-cis-part="benchmark" data-count={ruleCount} onClick={() => setCTab('bench')} title={`Open the ${ruleCount.toLocaleString()} rules of ${bench.title} that run on this asset`} className={PART}>host benchmark {ruleCount.toLocaleString()} ({(scanStats.evaluated - manualAssessed).toLocaleString()} assessed)</button>
+                  {(manualCount ?? 0) > 0 && <>{' + '}<button type="button" data-cis-part="manual" data-count={manualCount ?? 0} onClick={() => setCTab('manual')} title={`Open the ${(manualCount ?? 0).toLocaleString()} manual attestation checks of this asset`} className={PART}>manual attestations {(manualCount ?? 0).toLocaleString()} ({manualAssessed.toLocaleString()} assessed)</button></>}
                   {cov.low && <span className="ml-1.5 inline-flex items-center rounded-full border border-[#E4E8EC] bg-[#F1F4F6] px-2 py-[1px] text-[10px] font-semibold text-[#5B6673] align-middle" title={cov.note}>Provisional</span>} · last scan {lastRun ? relTime(parseTs(lastRun.started_at || lastRun.created_at).getTime()) : '—'}
                 </>
               ) : (
