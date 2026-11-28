@@ -10,6 +10,7 @@ import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
 import { NmsSetup } from "./_nms";
 import { PowerBiFeed } from "./_powerbi";
 import { HowThisWorks } from "../_how";
+import { ItsmSyncSection } from "./_itsmsync";
 
 type Meta = { scopes: string[]; events: string[]; kinds: string[] };
 const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery", "reporting:read": "Power BI / OData (read-only)", "reporting:free_text": "incl. free text" };
@@ -225,7 +226,8 @@ export default function IntegrationsPage() {
       <HowThisWorks>
         This screen connects the Help Desk to other systems. <b>API keys</b> let a monitoring tool, SIEM or script raise
         tickets or alerts (a repeat of the same alert adds a note to its open ticket). <b>Webhooks</b> post an event to
-        another system or a Teams channel each time it happens; use <b>Test</b> to check delivery. Below are the Power BI
+        another system or a Teams channel each time it happens; use <b>Test</b> to check delivery. <b>Two-way ITSM sync</b> keeps
+        tickets in step with ServiceNow, Jira and other ticketing tools in both directions. Below are the Power BI
         feed, network monitoring templates and directory sync. Keys and signing secrets are shown once, so copy them when
         they appear.
       </HowThisWorks>
@@ -281,6 +283,8 @@ export default function IntegrationsPage() {
           </Table>
         )}
       </Section>
+
+      <ItsmSyncSection />
 
       <PowerBiFeed onKeyCreated={keys.reload} />
 
