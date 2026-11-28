@@ -205,15 +205,15 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   }, []);
   const setPane = (p: Pane) => {
     setPaneState(p);
-    if (typeof window !== 'undefined') {
-      const u = new URL(window.location.href);
-      u.searchParams.set('pane', p);
+    // Through the kit's updateUrl: a replaceState that carries Next's own history state is not seen by
+    // useSearchParams, and the register would not pick the filters up.
+    updateUrl((sp) => {
+      sp.set('pane', p);
       // A page filter chosen on the Overview travels to the register as its f.* filters (shown there as chips).
-      if (p === 'reg') for (const [k, val] of Array.from(u.searchParams.entries())) {
-        if (k.startsWith('pf.')) { u.searchParams.set(`f.${k.slice(3)}`, val); u.searchParams.delete(k); }
+      if (p === 'reg') for (const [k, val] of Array.from(sp.entries())) {
+        if (k.startsWith('pf.')) { sp.set(`f.${k.slice(3)}`, val); sp.delete(k); }
       }
-      window.history.replaceState(window.history.state, '', u.toString());
-    }
+    }, 'replace');
   };
   const sort = rv('sort') || 'after';
   const setSort = (k: string) => rUrl.set('sort', k === 'after' ? null : k, 'replace');
