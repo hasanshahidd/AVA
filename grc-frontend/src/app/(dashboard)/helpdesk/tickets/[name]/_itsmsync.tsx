@@ -36,7 +36,7 @@ export function ItsmSyncCard({ name }: { name: string }) {
           <div key={l.connection_id} className="rounded-md bg-slate-50 px-2.5 py-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-slate-700">{l.label}</span>
-              {l.external_url ? (
+              {l.external_url && /^https?:\/\//i.test(l.external_url) ? (
                 <a href={l.external_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#005B96] hover:underline">
                   {l.external_id} <ExternalLink size={12} />
                 </a>
