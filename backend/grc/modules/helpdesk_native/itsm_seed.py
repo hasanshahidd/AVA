@@ -589,6 +589,26 @@ _HD_ROLES = {
             "helpdesk:settings:view",
         ],
     },
+    # night-d: the Help Desk administrator — the agent console plus Service Desk
+    # Admin (settings:manage) and ticket create/delete. Granted from Agents → Access.
+    "Help Desk Admin": {
+        "description": "Run the Help Desk: the agent console plus Service Desk Admin settings, SLAs and access.",
+        "permissions": [
+            "helpdesk:tickets:view",
+            "helpdesk:tickets:create",
+            "helpdesk:tickets:edit",
+            "helpdesk:tickets:delete",
+            "helpdesk:tickets:assign",
+            "helpdesk:processes:view",
+            "helpdesk:processes:manage",
+            "helpdesk:kb:view",
+            "helpdesk:kb:author",
+            "helpdesk:requests:create",
+            "helpdesk:requests:view_own",
+            "helpdesk:settings:view",
+            "helpdesk:settings:manage",
+        ],
+    },
 }
 
 
@@ -975,7 +995,7 @@ def recompute_all_slas(db: Session, tid: int) -> dict:
 
 
 def seed_hd_roles(db: Session, tid: int) -> list:
-    """§Agent1.5 — create the two per-tenant preset HD roles (idempotent).
+    """§Agent1.5 — create the per-tenant preset HD roles (idempotent).
 
     Mirrors admin_router.create_role: a tenant-scoped Role plus RolePermission
     rows. Crucially it routes every permission through

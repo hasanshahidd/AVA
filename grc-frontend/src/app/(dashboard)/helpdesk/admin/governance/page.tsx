@@ -3,12 +3,13 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
   ShieldCheck, Layers, Timer, GitBranch, AlertTriangle, Users, Network, Building2, KeyRound,
-  Pencil, Trash2, Plus, ChevronRight, ChevronDown, ArrowRight, Archive, RotateCcw, type LucideIcon,
+  Pencil, Trash2, Plus, ChevronRight, ChevronDown, ArrowRight, Archive, RotateCcw, Gauge, type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle } from "../../_admin";
+import { KpisTab } from "./_kpis";
 
 // Help Desk governance + org-mapping admin: the ITSM rules (priority matrix, SLA
 // targets, change types, risk matrix, CAB model, state transitions, incident
@@ -936,6 +937,7 @@ const TABS: { id: string; label: string; icon: LucideIcon; group: "rules" | "org
   { id: "cab", label: "CAB config", icon: ShieldCheck, group: "rules", Comp: CabTab },
   { id: "transitions", label: "State transitions", icon: ArrowRight, group: "rules", Comp: TransitionsTab },
   { id: "categories", label: "Incident categories", icon: Network, group: "rules", Comp: CategoriesTab },
+  { id: "kpis", label: "KPI targets", icon: Gauge, group: "rules", Comp: KpisTab },
   { id: "departments", label: "Departments", icon: Building2, group: "org", Comp: DepartmentsTab },
   { id: "roles", label: "Roles", icon: KeyRound, group: "org", Comp: RolesTab },
   { id: "groups", label: "Support groups", icon: Users, group: "org", Comp: SupportGroupsTab },

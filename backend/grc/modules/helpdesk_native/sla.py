@@ -1517,15 +1517,25 @@ def delete_holiday_list_ep(name: str, db: Session = Depends(get_db),
 
 
 @config_router.post("/holiday-lists/{name}/weekly-off")
-def generate_weekly_off_ep(name: str, db: Session = Depends(get_db),
+def generate_weekly_off_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
-    return generate_weekly_off(db, tenant_id(db), name)
+    tid = tenant_id(db)
+    res = generate_weekly_off(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="holiday_list.weekly_off",
+             entity="holiday_list", entity_id=name, after={"total_holidays": res["total_holidays"]})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @config_router.post("/holiday-lists/{name}/clear")
-def clear_holidays_ep(name: str, db: Session = Depends(get_db),
+def clear_holidays_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
                       _: bool = Depends(require_settings_manage)):
-    return clear_holidays(db, tenant_id(db), name)
+    tid = tenant_id(db)
+    res = clear_holidays(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="holiday_list.clear",
+             entity="holiday_list", entity_id=name, after={"total_holidays": 0})
+    db.commit()
+    return res
 
 
 if __name__ == "__main__":

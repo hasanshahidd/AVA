@@ -5,6 +5,7 @@ import { Headset, Pencil, Search } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Avatar, Chip, AVAIL_CHIP, PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
 import { SkillChips, SkillEditor, SkillsHowTo } from "../_skills";
+import { HelpDeskAccess } from "./_access";
 
 export default function AgentsPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/agents");
@@ -33,7 +34,7 @@ export default function AgentsPage() {
         </>} />
       <SkillsHowTo />
       {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="agents" /> : rows.length === 0 ? <Empty icon={Headset} title="No agents found" hint={q ? "Try a different search." : undefined} /> : (
+      {loading ? <Loading what="agents" /> : rows.length === 0 ? <Empty icon={Headset} title="No agents found" hint={q ? "Try a different search." : canManage ? "Switch on Agent for a user under Help Desk access below." : undefined} /> : (
         <Table head={["Agent", "Email", "Team", "Skills", "Availability", "Status"]}>
           {rows.map((a) => {
             const active = a.is_active !== false && a.is_active !== 0;
@@ -61,6 +62,7 @@ export default function AgentsPage() {
           path={`/helpdesk/agents/${encodeURIComponent(editing.name)}/skills`} initial={skills.data?.agents?.[editing.name] || []}
           known={skills.data?.known || []} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); skills.reload(); }} />
       )}
+      {canManage && <HelpDeskAccess onAgentsChanged={reload} />}
     </div>
   );
 }
