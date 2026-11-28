@@ -72,6 +72,11 @@ const RUN_STATUS: Record<string, string> = {
 };
 
 /** What the run-history search on a rule's page looks through. */
+const PLUGIN_MAPPINGS: ListDef<any> = {
+  key: 'plugin-controls', scope: 'controls this rule is mapped to',
+  fields: [{ key: 'framework_name', label: 'Framework', get: (m) => m.framework_name }, { key: 'control_code', label: 'Control', get: (m) => m.control_code }, { key: 'weight', label: 'Weight', get: (m) => m.weight ?? 1 }],
+  facets: [{ key: 'framework', label: 'Framework', type: 'enum', get: (m) => m.framework_name }],
+};
 const PLUGIN_RUNS: ListDef<any> = {
   key: 'plugin-runs', scope: 'runs of this rule',
   fields: [{ key: 'asset_name', label: 'Asset', get: (r) => r.asset_name }, { key: 'connection_name', label: 'Connection', get: (r) => r.connection_name }, { key: 'status', label: 'Status', get: (r) => r.status }, { key: 'summary', label: 'Summary', get: (r) => r.result_summary ?? r.summary }, { key: 'evidence_hash', label: 'Evidence hash', get: (r) => r.evidence_hash }],
@@ -110,6 +115,7 @@ export default function CompliancePluginDetailPage() {
   const mappings = mappingsQ.data?.mappings ?? [];
   // Search + filters over this rule's run history (URL: ?c.plugin-runs.*)
   const runL = useListSearch(PLUGIN_RUNS, runs as any[]);
+  const mapL = useListSearch(PLUGIN_MAPPINGS, mappings as any[]);
 
   const summary = useMemo(() => {
     const totals = { passed: 0, failed: 0, error: 0, other: 0 };
@@ -364,12 +370,15 @@ export default function CompliancePluginDetailPage() {
         ) : mappings.length === 0 ? (
           <div className="text-sm text-gray-500">No control mappings yet. Map this plugin to a framework control to cascade pass/fail into compliance scoring.</div>
         ) : (
+          <>
+          <ListBar def={PLUGIN_MAPPINGS} list={mapL} className="mb-2" />
+          <ListEmpty def={PLUGIN_MAPPINGS} list={mapL} />
           <table className="w-full text-sm">
             <thead className="text-xs text-gray-500 uppercase">
               <tr><th className="text-left py-1">Framework</th><th className="text-left py-1">Control</th><th className="text-left py-1">Weight</th></tr>
             </thead>
             <tbody>
-              {mappings.map(m => (
+              {(mapL.rows as typeof mappings).map(m => (
                 <tr key={m.id} className="border-t">
                   <td className="py-1.5">{m.framework_name || (m.normalized_control_id ? `Normalized #${m.normalized_control_id}` : (m.framework_control_id ? `FC #${m.framework_control_id}` : '—'))}</td>
                   <td className="py-1.5 font-mono">{m.control_code || '—'}</td>
@@ -378,6 +387,7 @@ export default function CompliancePluginDetailPage() {
               ))}
             </tbody>
           </table>
+          </>
         )}
       </Section>
 

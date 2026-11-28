@@ -56,7 +56,7 @@ export default function DepartmentsAdminPage() {
   const list = useListSearch(ADMIN_DEPARTMENTS, depts);
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-lg font-semibold text-slate-900">
@@ -78,7 +78,7 @@ export default function DepartmentsAdminPage() {
 
       {depts.length > 0 && <ListBar def={ADMIN_DEPARTMENTS} list={list} slash />}
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white" ref={list.box}>
+      <div className="overflow-auto min-h-0 flex-1 rounded-xl border border-slate-200 bg-white" ref={list.box}>
         <ListEmpty def={ADMIN_DEPARTMENTS} list={list} />
         {deptsQ.isLoading ? (
           <div className="flex h-28 items-center justify-center text-slate-400">
