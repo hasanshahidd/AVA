@@ -28,6 +28,7 @@ import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_a
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
 import { LocationSelect } from "../../_location";
+import { HowThisWorks } from "../../_how";
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -419,6 +420,14 @@ export default function RequestSomething() {
         title="Request something"
         subtitle="Pick what you need and we'll take care of the rest."
       />
+
+      <HowThisWorks>
+        Use this page to ask for something new, such as equipment, software or access. Choose a category, then the
+        item you need, fill in the few details it asks for, and check everything on the last step before you submit.
+        If nothing in the list fits, pick “Something else” and describe it in your own words. Items marked “Needs
+        approval” go to an approver first; you will see their decision on the request in My Requests. To report
+        something that is broken, use Report an issue instead.
+      </HowThisWorks>
 
       <Stepper step={step} onJump={jump} />
 

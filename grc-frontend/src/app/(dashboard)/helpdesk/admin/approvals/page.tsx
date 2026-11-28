@@ -9,6 +9,7 @@ import { useState } from "react";
 import { ShieldCheck, Pencil, Trash2, Plus, X } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Toggle, hdCall, useConfirmDelete } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 const BASE = "/helpdesk/admin/approval-chains";
 const PROCESS_LABEL: Record<string, string> = { change: "Change", service_request: "Service request" };
@@ -55,9 +56,16 @@ export default function ApprovalChainsAdmin() {
       <PageHeader icon={ShieldCheck} title="Approval chains"
         subtitle="Multi-step approvals: stages in order, approvers in a stage in parallel. No match = single-stage approval."
         actions={<><RefreshBtn onClick={reload} loading={loading} /><NewBtn label="New chain" onClick={() => { setErr(null); setDraft(toDraft()); }} /></>} />
+      <HowThisWorks>
+        When a change or service request asks for approval, the most specific enabled chain for it is used (one pinned to
+        a change type or request category beats a process-wide one). Stages run in order; everyone in a stage is asked at
+        once and the stage passes when its quorum of approvals is reached. Any rejection rejects the request. If no chain
+        matches, the single-stage approval runs as before. Editing a chain does not change approvals already open. Start
+        with <b>New chain</b>.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="approval chains" /> : chains.length === 0 ? (
-        <Empty icon={ShieldCheck} title="No approval chains yet" hint="Approvals use the single-stage default until you add one." />
+        <Empty icon={ShieldCheck} title="No approval chains yet" hint="Approvals use the single-stage default until you add one. Create your first with New chain." />
       ) : (
         <Table head={["Name", "Applies to", "Stages", "Status", ""]}>
           {chains.map((c) => (

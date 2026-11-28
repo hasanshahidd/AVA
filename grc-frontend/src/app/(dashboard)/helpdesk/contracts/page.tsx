@@ -11,6 +11,7 @@ import { Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } fro
 import { ContractForm, KIND_LABEL, RELATION_LABEL, TYPE_LABEL, type Options } from "./_form";
 import { ContractImport } from "./_import";
 import { ContractHours, PERIOD_LABEL } from "./_hours";
+import { HowThisWorks } from "../_how";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
@@ -149,6 +150,14 @@ export default function ContractsPage() {
           {canManage && <NewBtn label="New contract" onClick={() => setEditing({ key: Date.now() })} />}
         </>} />
 
+      <HowThisWorks id="contracts-page">
+        A contract covers a ticket when it lists the ticket&apos;s asset, its customer or its department (most specific
+        wins), and only while it is Active or Expiring soon. A covering customer or internal contract with an SLA sets
+        that ticket&apos;s SLA clock; supplier contracts are shown to the agent but never drive the clock. The owners you
+        set get a bell and email as the end date crosses each notice window. Start with <b>New contract</b>, or{" "}
+        <b>Import</b> a spreadsheet of existing ones; use <b>Hours</b> to add a pre-paid hours bank.
+      </HowThisWorks>
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {TILES.map((t) => {
           const n = t.key ? sum.data?.[t.key] : sum.data?.total;
@@ -166,7 +175,7 @@ export default function ContractsPage() {
       {list.error && <ErrorBanner msg={list.error} />}
       {list.loading ? <Loading what="contracts" /> : shown.length === 0 ? (
         <Empty icon={FileSignature} title={rows.length ? "No contracts match" : "No contracts yet"}
-          hint={rows.length ? "Change the search or filters." : canManage ? "Add your first supplier contract or customer SLA with “New contract”." : undefined} />
+          hint={rows.length ? "Change the search or filters." : canManage ? "Add your first supplier contract or customer SLA with “New contract”, or use Import." : "Ask a Help Desk admin to add the first contract."} />
       ) : (
         <Table head={["Contract", "Party", "Kind", "Covers", "Ends", "Status", ""]}>
           {(() => { const seen = new Set<number>(); return roots.flatMap((c) => renderRow(c, 0, seen)); })()}

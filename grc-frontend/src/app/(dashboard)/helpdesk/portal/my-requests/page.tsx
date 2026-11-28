@@ -13,6 +13,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ListTodo, Inbox, Plus, Search } from "lucide-react";
 import { Chip, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, slaState, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 // Agent statuses → requester-friendly words.
 const FRIENDLY_STATUS: Record<string, string> = {
@@ -75,6 +76,13 @@ function MyRequests() {
         }
       />
 
+      <HowThisWorks>
+        This list shows everything you have reported or requested, and only yours. The status tells you where each one
+        is: Received means it is with the team, Awaiting your reply means we asked you something, and Resolved means we
+        think it is fixed. “We'll respond by” is the time the team aims to get back to you. Open a request to read our
+        replies, answer us, add a file, or cancel it if you no longer need it.
+      </HowThisWorks>
+
       {error && <ErrorBanner msg={error} />}
 
       <div className="flex flex-wrap items-center gap-2">
@@ -95,8 +103,14 @@ function MyRequests() {
         <Loading what="your requests" />
       ) : rows.length === 0 ? (
         all.length
-          ? <Empty icon={Inbox} title="No requests match" hint="Change the filter or search." />
-          : <Empty icon={Inbox} title="No requests yet" hint="Something not working? Use “Report an issue” and we'll help." />
+          ? <Empty icon={Inbox} title="No requests match" hint="Pick “All” or clear the search box to see everything you've raised." />
+          : <>
+              <Empty icon={Inbox} title="You haven't raised anything yet" hint="Something not working? Report an issue. Need something new? Request something." />
+              <div className="flex justify-center gap-2">
+                <Link href="/helpdesk/portal/report"><Btn variant="primary">Report an issue</Btn></Link>
+                <Link href="/helpdesk/portal/request"><Btn>Request something</Btn></Link>
+              </div>
+            </>
       ) : (
         <Table head={["#", "Issue", "Status", "Approval", "We'll respond by", "Raised"]}>
           {rows.map((t) => {

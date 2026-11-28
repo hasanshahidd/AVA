@@ -69,7 +69,7 @@ export function ContractDocuments({ contractId, canManage }: { contractId: numbe
       )}
       <div className="p-1">
         {loading ? <p className="px-3 py-3 text-[12.5px] text-slate-400">Loading documents…</p>
-          : docs.length === 0 ? <p className="px-3 py-3 text-[12.5px] text-slate-400">No documents yet.</p>
+          : docs.length === 0 ? <p className="px-3 py-3 text-[12.5px] text-slate-400">No documents yet.{canManage ? " Choose a type and Upload the signed contract." : ""}</p>
           : docs.map((d) => (
             <div key={d.id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-[#F6F7FB]">
               <FileText size={14} className="shrink-0 text-slate-400" />

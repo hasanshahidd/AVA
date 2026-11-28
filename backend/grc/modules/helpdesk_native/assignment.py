@@ -63,7 +63,8 @@ def _members(db: Session, tid: int, team) -> list:
         return []
     agents = {
         r[0] for r in db.query(HDAgent.user)
-        .filter(HDAgent.tenant_id == tid, HDAgent.user.in_(emails))
+        .filter(HDAgent.tenant_id == tid, HDAgent.user.in_(emails),
+                HDAgent.is_active.isnot(False))  # inactive agents are never auto-assigned
         .all()
     }
     return [e for e in emails if e in agents]

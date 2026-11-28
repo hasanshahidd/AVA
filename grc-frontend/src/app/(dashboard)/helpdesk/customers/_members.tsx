@@ -37,8 +37,8 @@ export function CustomerContactsModal({ customer, onClose, onChanged }: {
     <Modal open onClose={() => !busy && onClose()} title={`Contacts of ${customer.customer_name}`} wide
       footer={<Btn onClick={onClose} disabled={!!busy}>Done</Btn>}>
       <div className="flex flex-col gap-3.5">
-        <HowThisWorks>
-          add the people who raise tickets for this customer. <b>Make primary</b> marks the main point of contact: their
+        <HowThisWorks id="customers-members">
+          Add the people who raise tickets for this customer. <b>Make primary</b> marks the main point of contact: their
           email and mobile are copied onto the customer record and they become a customer manager. Removing the primary
           contact clears it. Create new people in{" "}
           <Link href="/helpdesk/contacts" className="font-medium text-[#005B96] hover:underline">Contacts</Link> first.

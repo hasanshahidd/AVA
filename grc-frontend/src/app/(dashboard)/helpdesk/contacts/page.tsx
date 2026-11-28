@@ -6,6 +6,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { Avatar, PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
 import { NewBtn, hdCall } from "../_admin";
 import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
+import { HowThisWorks } from "../_how";
 
 // Writes are gated on helpdesk:settings:manage (contacts.py).
 const FIELDS: FieldSpec[] = [
@@ -40,8 +41,14 @@ export default function ContactsPage() {
           <RefreshBtn onClick={reload} loading={loading} />
           {canWrite && <NewBtn label="New contact" onClick={() => setEditing(null)} />}
         </>} />
+      <HowThisWorks>
+        Contacts are the people who raise tickets, usually outside your own staff. A ticket can name a contact in its
+        side panel, and a customer&apos;s contact list (Customers → manage) is picked from here, so create the person here
+        first. Deleting a contact keeps their tickets; the tickets only lose the contact link. Adding and editing needs
+        the Help Desk settings permission.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="contacts" /> : rows.length === 0 ? <Empty icon={Contact} title="No contacts found" hint={q ? "Try a different search." : undefined} /> : (
+      {loading ? <Loading what="contacts" /> : rows.length === 0 ? <Empty icon={Contact} title={q ? "No contacts found" : "No contacts yet"} hint={q ? "Try a different search." : canWrite ? "Add your first contact with New contact." : "Ask a Help Desk admin to add contacts."} /> : (
         <Table head={canWrite ? ["Name", "Email", "Phone", "Company", ""] : ["Name", "Email", "Phone", "Company"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">

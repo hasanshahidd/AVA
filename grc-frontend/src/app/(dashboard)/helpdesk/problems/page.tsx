@@ -13,6 +13,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn } from "../_admin";
 import { ProblemPanel, linkedIds } from "./_panel";
 import { NewTicketDialog } from "../_newticket";
+import { HowThisWorks } from "../_how";
 
 export default function HelpDeskProblems() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/problems");
@@ -34,6 +35,13 @@ export default function HelpDeskProblems() {
       <PageHeader icon={Bug} title="Problems" subtitle="Root-cause investigations behind recurring incidents"
         actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New problem</Btn>} />
 
+      <HowThisWorks>
+        A problem is the investigation into why incidents keep happening. Raise one with <b>New problem</b>, then use <b>Manage</b>
+        on its row to record the symptom, root cause, workaround and fix, and to link the incidents it explains. Marking it a
+        <b> known error</b> tells agents a documented workaround exists. The conversation and status changes live on the ticket page
+        (click the subject).
+      </HowThisWorks>
+
       {error && <ErrorBanner msg={error} />}
 
       <div className="relative max-w-sm">
@@ -52,7 +60,7 @@ export default function HelpDeskProblems() {
         <Empty
           icon={Inbox}
           title={q ? "No problems match your search" : "No problems yet"}
-          hint={q ? "Try a different term." : "Raise a problem to investigate recurring incidents."}
+          hint={q ? "Try a different term or clear the search box." : "When the same incident keeps coming back, use New problem to start the root-cause investigation."}
         />
       ) : (
         <Table head={["#", "Subject", "Status", "Priority", "Known error", "Incidents", "Root cause", "SLA", "Created", ""]}>

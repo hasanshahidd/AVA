@@ -13,6 +13,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn } from "../_admin";
 import { ApprovalBadge, ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
+import { HowThisWorks } from "../_how";
 
 const fmt = (v?: string | null) => {
   if (!v) return null;
@@ -44,6 +45,13 @@ export default function HelpDeskChanges() {
       <PageHeader icon={GitPullRequest} title="Changes" subtitle="Planned changes moving through the approval workflow"
         actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><Btn variant="primary" onClick={() => setShowNew(true)}>New change</Btn></>} />
 
+      <HowThisWorks>
+        A change is a planned modification to a service or system. Create it with <b>New change</b>; it starts as a draft. Use the
+        row&apos;s action menu to move it along: submit for approval, approve or reject, schedule the window, start, review, and
+        close with a post-implementation review. Only the next allowed steps are offered at each stage. <b>Calendar</b> shows
+        scheduled windows and clashes; <b>Releases</b> groups changes that ship together.
+      </HowThisWorks>
+
       {error && <ErrorBanner msg={error} />}
 
       <div className="relative max-w-sm">
@@ -62,7 +70,7 @@ export default function HelpDeskChanges() {
         <Empty
           icon={Inbox}
           title={q ? "No changes match your search" : "No changes yet"}
-          hint={q ? "Try a different term." : "Raise a change request from the New-ticket flow."}
+          hint={q ? "Try a different term or clear the search box." : "Use New change to draft the first change request, then submit it for approval."}
         />
       ) : (
         <Table head={["#", "Subject", "Approval", "Type", "Planned window", "Priority", "SLA", "Created", ""]}>

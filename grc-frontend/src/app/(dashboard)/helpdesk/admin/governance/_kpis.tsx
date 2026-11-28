@@ -74,8 +74,8 @@ export function KpisTab() {
   return (
     <Section title="KPI targets" description="The service-desk KPIs you report on, with the target and review cadence for each process."
       action={<div className="flex items-center gap-2"><RefreshBtn onClick={hd.reload} loading={hd.loading} />{add}</div>}>
-      <HowThisWorks>
-        list each KPI you review (for example “Mean time to resolve” for incidents) with its target and how often it
+      <HowThisWorks id="governance-kpis">
+        List each KPI you review (for example “Mean time to resolve” for incidents) with its target and how often it
         is reviewed. This is your reference list: compare it with the live numbers on the{" "}
         <Link href="/helpdesk/dashboard" className="font-medium text-[#005B96] hover:underline">Help Desk dashboard</Link>{" "}
         (first response, resolution time, SLA compliance). Targets are free text and are not checked automatically.

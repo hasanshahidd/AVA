@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Mail, Plus, RefreshCw, Save, Send, Trash2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { HowThisWorks } from "../../_how";
 
 interface EmailAccount {
   id: number;
@@ -255,6 +256,14 @@ export default function HelpDeskEmailSettings() {
         </button>
       </div>
 
+      <HowThisWorks>
+        A mailbox is the address the Help Desk sends from and reads from. Add one with Add mailbox (SMTP/IMAP, or
+        Microsoft 365 through Microsoft Graph), then press Test to check the login before relying on it. With outgoing
+        on, acknowledgements, replies and notifications are sent from the default sender; with incoming on, the
+        mailbox is checked every 2 minutes and each new email becomes a ticket or a reply on an existing one (Poll
+        now checks straight away). Which emails are sent, the wording and the inbound rules are set under Settings →
+        Email. Passwords and secrets are stored but never shown again.
+      </HowThisWorks>
       {msg && <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700">{msg}</div>}
 
       {/* Accounts */}
@@ -268,7 +277,7 @@ export default function HelpDeskEmailSettings() {
 
         {accounts.length === 0 && !form && (
           <div className={`${card} text-sm text-slate-500`}>
-            No mailbox configured. Email sending and inbound polling stay off until you add one.
+            No mailbox yet. Add one with Add mailbox to start sending Help Desk email and turning incoming mail into tickets.
           </div>
         )}
 

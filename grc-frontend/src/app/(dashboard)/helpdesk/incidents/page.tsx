@@ -11,6 +11,7 @@ import { AlertCircle, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
+import { HowThisWorks } from "../_how";
 
 export default function HelpDeskIncidents() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/incidents");
@@ -34,6 +35,13 @@ export default function HelpDeskIncidents() {
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
         actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New incident</Btn>} />
 
+      <HowThisWorks>
+        An incident is an unplanned disruption: something that used to work and now doesn&apos;t. Use <b>New incident</b> and set
+        impact and urgency; the priority is worked out from those two and drives the SLA clock shown in the SLA column. An incident
+        with a team is auto-assigned to one of that team&apos;s agents; without a team it stays Unassigned until someone picks it up. Open a row to reply,
+        assign, escalate or resolve it on the ticket page.
+      </HowThisWorks>
+
       {error && <ErrorBanner msg={error} />}
 
       <div className="relative max-w-sm">
@@ -52,7 +60,7 @@ export default function HelpDeskIncidents() {
         <Empty
           icon={Inbox}
           title={q ? "No incidents match your search" : "No incidents yet"}
-          hint={q ? "Try a different term." : "Incidents raised in the New-ticket flow show up here."}
+          hint={q ? "Try a different term or clear the search box." : "Use New incident to log the first one; tickets raised as incidents anywhere in the Help Desk also land here."}
         />
       ) : (
         <Table head={["#", "Subject", "Status", "Priority", "Impact", "Urgency", "Team", "Assignee", "SLA", "Created"]}>

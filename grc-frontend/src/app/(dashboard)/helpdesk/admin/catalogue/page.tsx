@@ -13,6 +13,7 @@ import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Textarea, Toggle } from "../../_admin";
 import { SkillRequirementsTab } from "../../_skills";
+import { HowThisWorks } from "../../_how";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -520,6 +521,13 @@ export default function CatalogueAdminPage() {
       <PageHeader icon={BookMarked} title="Service Catalogue"
         subtitle="Manage categories, business and technical services, and the request items users can raise"
         actions={<RefreshBtn onClick={reloadAll} loading={loading} />} />
+      <HowThisWorks>
+        The catalogue is what requesters can ask for. Build it left to right: <b>Categories</b> first, then the{" "}
+        <b>Business services</b> in them, then the <b>Request items</b> people pick on the portal Request page. When a
+        requester submits a request item, its fulfilment team gets the ticket (unless a team was already chosen) and, if
+        Approval required is on, the request waits for approval before work starts. Retire hides a row without deleting
+        it, and Restore brings it back.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
 
       <div role="tablist" aria-label="Catalogue sections" className="flex flex-wrap gap-1 border-b border-slate-200">

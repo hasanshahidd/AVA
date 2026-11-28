@@ -28,6 +28,7 @@ import {
   DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, type Period, PERIODS, PeriodSelect,
   SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
+import { HowThisWorks } from "../_how";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
 
@@ -134,6 +135,14 @@ export default function HelpDeskDashboard() {
         </div>
       </div>
 
+      <HowThisWorks>
+        This is the Help Desk landing page: a read-only picture of the service desk for the window you pick (7, 30 or 90 days).
+        SLA compliance counts tickets created in that window that met their target against those that breached; the open-ticket
+        panels (backlog aging, at-risk, SLA health) look at every open ticket regardless of age. Click a card or ticket to jump to
+        the matching list. Switch to <b>My performance</b> to see only your own numbers. If everything is zero, no tickets exist
+        yet: create one from Tickets → New ticket.
+      </HowThisWorks>
+
       {view === "mine" ? (
         <MyPerformance key={refreshNonce} q={q} periodLabel={periodLabel} tickets={tickets} ticketsLoading={tix.loading} />
       ) : !A.loading && !a ? (
@@ -207,7 +216,7 @@ export default function HelpDeskDashboard() {
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Card title="Recent tickets" sub="Most recently updated" href="/helpdesk/tickets" cta="All tickets">
               {base.loading && !recent.length ? <Loading rows={5} /> : recent.length === 0 ? (
-                <Empty icon={<Inbox size={16} />} title="No tickets yet" body="New tickets will appear here as they come in." compact />
+                <Empty icon={<Inbox size={16} />} title="No tickets yet" body="Create the first one from Tickets → New ticket, or let requesters raise one in the portal." compact />
               ) : (
                 <ul className="m-0 flex list-none flex-col divide-y divide-[#F1F3F7] p-0">
                   {recent.map((t) => (

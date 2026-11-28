@@ -17,6 +17,7 @@ import { ArrowLeft, BookOpen, ThumbsDown, ThumbsUp } from "lucide-react";
 import { ErrorBanner, Loading, useHd } from "../../../_ui";
 import { KbAttachments } from "../../../_kbfiles";
 import { hdCall } from "../../../_admin";
+import { HowThisWorks } from "../../../_how";
 
 const fmtDate = (v?: string | null) =>
   v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
@@ -52,6 +53,11 @@ export default function PortalKbArticle() {
         <h1 className="text-xl font-semibold text-[#0F172A]">{a.title || `Article ${name}`}</h1>
         {fmtDate(a.modified) && <p className="mt-1 text-xs text-slate-400">Updated {fmtDate(a.modified)}</p>}
       </div>
+      <HowThisWorks id="portal-kb-article">
+        Follow the steps in this article in order. Files the team attached are listed below it. When you are done, tell
+        us whether it helped with Yes or No; the team sees these votes and uses them to improve the article. If it
+        didn't solve your problem, use Report an issue at the bottom.
+      </HowThisWorks>
       <article className="prose prose-sm max-w-none rounded-2xl border border-[#EEF1F5] bg-white p-6">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
       </article>

@@ -8,6 +8,7 @@ import Link from "next/link";
 import { CalendarClock, Pencil, Play, Trash2 } from "lucide-react";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 type Opt = { id: number; name: string };
 type Options = { processes: string[]; teams: Opt[]; priorities: Opt[]; cis: Opt[] };
@@ -58,12 +59,18 @@ export default function MaintenancePage() {
     <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
       <PageHeader icon={CalendarClock} title="Preventive maintenance"
         subtitle="Recurring tickets for routine work: UPS tests, patch windows, backup restores. Each occurrence creates one ticket." />
+      <HowThisWorks>
+        A schedule is a ticket template plus a repeat rule (daily, weekly, monthly, every N days, or cron). When a run is
+        due, one ticket is created with Source &quot;Preventive maintenance&quot; and the schedule&apos;s team gets a bell.
+        If the scheduler was down, the missed runs become a single ticket, never a pile. <b>Run now</b> creates the ticket
+        immediately without changing the schedule. Start with <b>New schedule</b>; switch Enabled off to pause one.
+      </HowThisWorks>
       <Section title="Schedules" description="Times are UTC. The scheduler checks every 5 minutes."
         action={<NewBtn label="New schedule" onClick={() => setEdit({ key: Date.now() })} />}>
         {error && <ErrorBanner msg={error} />}
         {msg && <Note>{msg}</Note>}
         {loading ? <Loading what="schedules" /> : rows.length === 0 ? (
-          <Empty icon={CalendarClock} title="No maintenance schedules yet" hint="Add one with “New schedule”." />
+          <Empty icon={CalendarClock} title="No maintenance schedules yet" hint="Add your first with “New schedule”, for example a monthly UPS test." />
         ) : (
           <Table head={["Schedule", "Recurrence", "Team", "Next run", "Last ticket", ""]}>
             {rows.map((s) => (

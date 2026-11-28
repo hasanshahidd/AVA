@@ -51,7 +51,7 @@ export function HelpDeskAccess({ onAgentsChanged }: { onAgentsChanged: () => voi
           className="w-60 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
       </div>}>
       <HowThisWorks>
-        switch a level on to grant it at once. <b>Requester</b> uses the end-user portal only. <b>Agent</b> works
+        Switch a level on to grant it at once. <b>Requester</b> uses the end-user portal only. <b>Agent</b> works
         tickets and is added to the agent list above as an active assignee; switching it off marks them inactive
         there, so they are no longer offered as an assignee (their tickets stay as they are). <b>Admin</b> also opens Service Desk Admin; turn on Agent too if
         an admin should take tickets. These are the same roles as{" "}

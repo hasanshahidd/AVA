@@ -14,6 +14,7 @@ import { ErrorBanner, Loading, PageHeader, PropRow, Table, useHd } from "../../_
 import { Btn, FormError, Modal, Section, hdCall } from "../../_admin";
 import { ApprovalBadge } from "../../changes/_actions";
 import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "../_shared";
+import { HowThisWorks } from "../../_how";
 
 export default function ReleaseDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -45,6 +46,13 @@ export default function ReleaseDetailPage() {
           <Link href="/helpdesk/releases" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Releases</Link>
           {canManage && <Btn icon={<Pencil size={14} />} onClick={() => setEditing(true)}>Edit</Btn>}
         </>} />
+
+      <HowThisWorks>
+        Start with <b>Add changes</b> to pick the open change requests that ship in this release; a change can belong to one
+        release only. Readiness turns green when every change is approved or scheduled through its own approval workflow; rows
+        still holding it back are shaded. Use <b>Edit</b> to set the window and move the status: only a ready release can go to
+        In progress or Deployed. Removing a change (bin icon) takes it out of the release but keeps the change itself.
+      </HowThisWorks>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <Section title="Changes in this release"

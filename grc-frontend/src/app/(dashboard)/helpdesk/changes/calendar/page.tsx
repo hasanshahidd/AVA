@@ -12,6 +12,7 @@ import { useState } from "react";
 import { AlertTriangle, ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Pencil, Rocket, Snowflake, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "../../_ui";
+import { HowThisWorks } from "../../_how";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall, useConfirmDelete } from "../../_admin";
 import { ApprovalBadge } from "../_actions";
 
@@ -82,6 +83,13 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={CalendarDays} title="Change calendar" subtitle="Planned change windows, releases, clashes and freeze periods"
         actions={<Link href="/helpdesk/changes" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Changes</Link>} />
+      <HowThisWorks>
+        Each change appears on the days of its planned window, coloured by approval state with a left edge for risk. A red ring
+        means it clashes: another live change overlaps in time and touches the same configuration item or business service, so
+        reschedule one of them. Shaded days are freeze periods; normal and standard changes can&apos;t be submitted or scheduled
+        inside them, emergency changes can. Changes show here once they have a planned window, set with <b>Schedule</b> on the
+        Changes list. Click a change to open it.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
 
       <div className="flex flex-wrap items-center gap-2">
@@ -140,7 +148,7 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
               </div>
             ))}
             {rels.filter((r) => inRange(r.planned_start, r.planned_end)).map(relPill)}
-            {inMonth.length === 0 ? <Empty icon={CalendarDays} title="No changes planned this month" /> : inMonth.map((c) => (
+            {inMonth.length === 0 ? <Empty icon={CalendarDays} title="No changes planned this month" hint="Schedule an approved change from the Changes list, or move to another month." /> : inMonth.map((c) => (
               <Link key={c.name} href={`/helpdesk/tickets/${encodeURIComponent(c.name)}`}
                 className={`rounded-lg border border-slate-200 border-l-4 bg-white px-3 py-2 ${RISK_EDGE[c.change_risk || ""] || "border-l-slate-300"}`}>
                 <div className="flex items-center gap-2">
@@ -180,7 +188,7 @@ function FreezeAdmin({ onChanged }: { onChanged: () => void }) {
       action={<NewBtn label="New freeze" onClick={() => setEdit({})} />}>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="freeze periods" />
-        : rows.length === 0 ? <Empty icon={Snowflake} title="No freeze periods" hint="Add one, e.g. a year-end or audit freeze." />
+        : rows.length === 0 ? <Empty icon={Snowflake} title="No freeze periods" hint="Use New freeze to block a period, e.g. a year-end or audit freeze." />
         : (
           <div className="overflow-x-auto">
             <Table head={["Name", "From", "To", "Reason", ""]}>

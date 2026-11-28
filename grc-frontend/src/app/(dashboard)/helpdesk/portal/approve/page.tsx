@@ -14,6 +14,7 @@ import Link from "next/link";
 import { ShieldCheck, ThumbsUp, ThumbsDown } from "lucide-react";
 import { ErrorBanner, Loading, PageHeader } from "../../_ui";
 import { Btn, Field, Textarea, hdCall } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 export default function ApproveFromEmail() {
   const [token, setToken] = useState<string | null>(null);
@@ -46,6 +47,13 @@ export default function ApproveFromEmail() {
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-4 p-6">
       <PageHeader icon={ShieldCheck} title="Approval" subtitle="Your decision on a request sent to you by email" />
+      <HowThisWorks>
+        You reached this page from an approval email. Check the request below, add a comment if you want to, and press
+        Approve or Reject. The link only works while you are signed in as the person it was sent to, it can be used
+        once, and it expires after a while. If the request has more than one approval step, approving passes it to the next approvers. Anything else
+        waiting for you is listed in My approvals.
+      </HowThisWorks>
+
       {err && <ErrorBanner msg={err} />}
       {!err && !info && <Loading what="approval" />}
       {done && (
