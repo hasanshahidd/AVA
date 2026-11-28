@@ -8,7 +8,7 @@ recordings.
   * test_connection:        GET  /v1/people/me
   * send_message:           POST /v1/messages  {roomId, markdown}
   * schedule_meeting:       POST /v1/meetings  {title, start, end, agenda, invitees}
-  * list_recent_recordings: GET  /v1/recordings?from=
+  * list_recent_recordings: GET  /v1/recordings?from&to&max (Link: rel="next" paging, 30-day window)
 
 API reference: https://developer.webex.com/docs/api/getting-started
 """
@@ -20,9 +20,12 @@ from typing import Any, Dict, List, Optional
 from ..base import CollabAdapter, CollabMessage, ConnectionTestResult, MeetingRequest
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import check, http, iso, parse_dt, probe
+from .webex_transcripts import _NEXT
 
 WEBEX_API = "https://webexapis.com/v1"
 LABEL = "Webex"
+MAX_WINDOW_DAYS = 30
+_MAX_PAGES = 20  # shortcut: a recording sweep stops after 20 pages of 100; raise if hosts record more
 
 
 class WebexAdapter(CollabAdapter):
@@ -32,7 +35,8 @@ class WebexAdapter(CollabAdapter):
         token = self.credentials.get("access_token")
         if not token:
             raise RuntimeError(f"{LABEL}: access token is missing")
-        return http(method, f"{WEBEX_API}{path}", label=LABEL,
+        url = path if path.startswith("http") else f"{WEBEX_API}{path}"
+        return http(method, url, label=LABEL, verify=self.verify_ssl,
                     headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}, **kwargs)
 
     def test_connection(self) -> ConnectionTestResult:
@@ -67,22 +71,34 @@ class WebexAdapter(CollabAdapter):
         return {"join_url": body.get("webLink"), "meeting_id": body.get("id"), "raw": body}
 
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        start = since or (datetime.now(timezone.utc) - timedelta(days=7))
-        resp = self._request("GET", "/recordings", params={"from": iso(start), "max": 100})
-        out = []
-        for r in check(resp, LABEL, "list recordings").json().get("items") or []:
-            began = parse_dt(r.get("timeRecorded") or r.get("createTime"))
-            secs = r.get("durationSeconds")
-            links = r.get("temporaryDirectDownloadLinks") or {}
-            out.append({
-                "recording_id": r.get("id"),
-                "subject": r.get("topic"),
-                "started_at": began.isoformat() if began else None,
-                "ended_at": (began + timedelta(seconds=secs)).isoformat() if began and isinstance(secs, (int, float)) else None,
-                "download_url": links.get("recordingDownloadLink") or r.get("downloadUrl") or r.get("playbackUrl"),
-                "meeting_id": r.get("meetingId"),
-            })
+        now = datetime.now(timezone.utc)
+        # Webex refuses a from..to interval longer than 30 days
+        start = max(parse_dt(iso(since)) if since else now - timedelta(days=7), now - timedelta(days=MAX_WINDOW_DAYS))
+        url: Optional[str] = "/recordings"
+        params: Optional[dict] = {"from": iso(start), "to": iso(now), "max": 100}
+        out: List[Dict[str, Any]] = []
+        for _ in range(_MAX_PAGES):
+            resp = check(self._request("GET", url, params=params), LABEL, "list recordings")
+            out.extend(_recording(r) for r in resp.json().get("items") or [])
+            nxt = _NEXT.search(resp.headers.get("Link") or resp.headers.get("link") or "")
+            if not nxt:
+                break
+            url, params = nxt.group(1), None  # the next link carries the query
         return out
+
+
+def _recording(r: Dict[str, Any]) -> Dict[str, Any]:
+    began = parse_dt(r.get("timeRecorded") or r.get("createTime"))
+    secs = r.get("durationSeconds")
+    links = r.get("temporaryDirectDownloadLinks") or {}
+    return {
+        "recording_id": r.get("id"),
+        "subject": r.get("topic"),
+        "started_at": began.isoformat() if began else None,
+        "ended_at": (began + timedelta(seconds=secs)).isoformat() if began and isinstance(secs, (int, float)) else None,
+        "download_url": links.get("recordingDownloadLink") or r.get("downloadUrl") or r.get("playbackUrl"),
+        "meeting_id": r.get("meetingId"),
+    }
 
 
 META = ProviderMeta(

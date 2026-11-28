@@ -76,6 +76,9 @@ class SmtpEmailAdapter(CollabAdapter):
 
     def _open(self) -> smtplib.SMTP:
         host, port, security = self._settings()
+        if security == "none" and self.credentials.get("username"):
+            raise RuntimeError(f"{LABEL}: refusing to send the password without TLS; use starttls or ssl, "
+                               "or clear the username for an unauthenticated internal relay")
         try:
             if security == "ssl":
                 smtp = _PinnedSMTPSSL(host, port, timeout=SMTP_TIMEOUT, context=self._tls())

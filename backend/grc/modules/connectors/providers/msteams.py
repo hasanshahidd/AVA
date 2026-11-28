@@ -23,6 +23,7 @@ App registration prerequisites (Azure AD app):
     (app, requires resource-specific consent)
   * `OnlineMeetings.ReadWrite` (delegated) or `OnlineMeetings.ReadWrite.All`
   * `OnlineMeetingRecording.Read.All` (app)
+  * `Organization.Read.All` (app) for the connection test (`GET /organization`)
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ import logging
 from html import escape
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from .. import guarded_http as requests
 
@@ -52,28 +54,27 @@ class MsTeamsAdapter(CollabAdapter):
 
     # ─── Auth ───────────────────────────────────────────────────────
 
-    def _access_token(self) -> str:
+    def _access_token(self, *, force: bool = False) -> str:
         token = self.oauth_tokens.get("access_token")
         expires_at = self.oauth_tokens.get("expires_at")
-        if token and (expires_at is None or expires_at > _now_ts() + 60):
+        if not force and token and (expires_at is None or expires_at > _now_ts() + 60):
             return token
-        # Client-credentials refresh
+        # Client-credentials (re)issue
         tenant_id = self.config.get("ms_tenant_id")
         client_id = self.credentials.get("client_id")
         client_secret = self.credentials.get("client_secret")
         if not (tenant_id and client_id and client_secret):
-            raise RuntimeError("MS Teams missing tenant/client_id/client_secret")
-        token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
-        resp = requests.post(token_url, data={
+            raise RuntimeError("Microsoft Graph: tenant id, client id or client secret is missing")
+        token_url = f"https://login.microsoftonline.com/{quote(str(tenant_id), safe='')}/oauth2/v2.0/token"
+        resp = http("POST", token_url, label="Microsoft Graph token", verify=self.verify_ssl, data={
             "grant_type": "client_credentials",
             "client_id": client_id,
             "client_secret": client_secret,
             "scope": "https://graph.microsoft.com/.default",
-        }, timeout=30)
+        })
         if resp.status_code != 200:
-            raise RuntimeError(
-                f"MS OAuth token request failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise RuntimeError(f"Microsoft Graph token request failed ({resp.status_code} {_aad_error(resp)})"
+                               " — check the tenant id, client id and client secret")
         body = resp.json()
         access = body["access_token"]
         expires_in = int(body.get("expires_in", 3600))
@@ -82,13 +83,16 @@ class MsTeamsAdapter(CollabAdapter):
         return access
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
+        """Graph call with the bearer token; one re-issued token on a 401 (expired or revoked)."""
         headers = kwargs.pop("headers", {}) or {}
-        headers["Authorization"] = f"Bearer {self._access_token()}"
         headers.setdefault("Content-Type", "application/json")
         url = path if path.startswith("http") else f"{GRAPH_BASE}{path}"
-        return requests.request(
-            method, url, headers=headers, timeout=30, **kwargs,
-        )
+        for force in (False, True):
+            headers["Authorization"] = f"Bearer {self._access_token(force=force)}"
+            resp = http(method, url, label="Microsoft Graph", verify=self.verify_ssl, headers=headers, **kwargs)
+            if resp.status_code != 401 or not self.credentials.get("client_secret"):
+                break
+        return resp
 
     # ─── BaseConnectorAdapter ───────────────────────────────────────
 
@@ -104,12 +108,10 @@ class MsTeamsAdapter(CollabAdapter):
                     server_version=org.get("displayName"),
                     details={"tenant_id": org.get("id")},
                 )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Graph /organization returned {resp.status_code}: {resp.text[:200]}",
-            )
+            check(resp, "Microsoft Graph", "GET /organization")
+            return ConnectionTestResult(success=False, message=f"Graph /organization returned {resp.status_code}")
         except Exception as exc:
-            logger.exception("MS Teams test_connection failed")
+            logger.warning("MS Teams test_connection failed: %s", exc)
             return ConnectionTestResult(success=False, message=str(exc))
 
     # ─── CollabAdapter ──────────────────────────────────────────────
@@ -144,11 +146,7 @@ class MsTeamsAdapter(CollabAdapter):
                 "summary": f"[{color}] {message.title}",
             },
         )
-        if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"send_message failed ({resp.status_code}): {resp.text[:300]}"
-            )
-        return resp.json().get("id", "")
+        return check(resp, "Microsoft Teams", "send_message").json().get("id", "")
 
     def _send_webhook(self, message: CollabMessage) -> str:
         """POST an Adaptive Card to the configured Teams webhook. Webhooks
@@ -196,11 +194,7 @@ class MsTeamsAdapter(CollabAdapter):
                 },
             },
         )
-        if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"schedule_meeting failed ({resp.status_code}): {resp.text[:300]}"
-            )
-        body = resp.json()
+        body = check(resp, "Microsoft Teams", "schedule_meeting").json()
         return {
             "join_url": body.get("joinUrl") or body.get("joinWebUrl"),
             "meeting_id": body.get("id"),
@@ -217,12 +211,7 @@ class MsTeamsAdapter(CollabAdapter):
                f"meetingOrganizerUserId='{organiser}',startDateTime={start})")
         out: List[Dict[str, Any]] = []
         for _ in range(_MAX_PAGES):
-            resp = self._request("GET", url)
-            if resp.status_code != 200:
-                logger.warning("MS Teams getAllRecordings returned %s: %s",
-                               resp.status_code, resp.text[:200])
-                break
-            body = resp.json()
+            body = check(self._request("GET", url), "Microsoft Teams", "getAllRecordings").json()
             for r in body.get("value") or []:
                 out.append({
                     "recording_id": r.get("id"),
@@ -239,6 +228,14 @@ class MsTeamsAdapter(CollabAdapter):
 
 
 _MAX_PAGES = 20  # shortcut: caps a recording sweep at 20 Graph pages; raise if organisers record more
+
+
+def _aad_error(resp) -> str:
+    """The Entra error code only (e.g. invalid_client); never the description or the request."""
+    try:
+        return str((resp.json() or {}).get("error") or "")[:60]
+    except ValueError:
+        return ""
 
 
 def _now_ts() -> int:

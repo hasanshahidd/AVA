@@ -8,7 +8,7 @@ organiser (a Zoom user id or email):
   * test_connection:        GET  /v2/users/{organiser}
   * send_message:           POST /v2/chat/users/{organiser}/messages  {message, to_channel}
   * schedule_meeting:       POST /v2/users/{organiser}/meetings  (type 2, cloud auto-recording)
-  * list_recent_recordings: GET  /v2/users/{organiser}/recordings?from=
+  * list_recent_recordings: GET  /v2/users/{organiser}/recordings?from&to&page_size (next_page_token paging)
 
 Scopes: user:read:admin, chat_message:write:admin, meeting:write:admin,
 recording:read:admin (or their granular equivalents).
@@ -31,38 +31,36 @@ from ..base import (
     MeetingRequest,
 )
 from ..registry import ProviderField, ProviderMeta
-from ._saas_http import iso
+from ._saas_http import check, http, iso
 
 logger = logging.getLogger(__name__)
 
 ZOOM_BASE = "https://api.zoom.us/v2"
 ZOOM_OAUTH_URL = "https://zoom.us/oauth/token"
+LABEL = "Zoom"
+MAX_WINDOW_DAYS = 30  # Zoom caps a recordings query at one month
+_MAX_PAGES = 20  # shortcut: caps a recording sweep at 20 pages of 300; raise if organisers record more
 
 
 class ZoomAdapter(CollabAdapter):
     provider = "zoom"
 
-    def _access_token(self) -> str:
+    def _access_token(self, *, force: bool = False) -> str:
         token = self.oauth_tokens.get("access_token")
         expires_at = self.oauth_tokens.get("expires_at")
-        if token and (expires_at is None or expires_at > _now_ts() + 60):
+        if not force and token and (expires_at is None or expires_at > _now_ts() + 60):
             return token
         account_id = self.config.get("zoom_account_id")
         client_id = self.credentials.get("client_id")
         client_secret = self.credentials.get("client_secret")
         if not (account_id and client_id and client_secret):
-            raise RuntimeError("Zoom missing account_id/client_id/client_secret")
-        resp = requests.post(
-            ZOOM_OAUTH_URL,
-            params={"grant_type": "account_credentials", "account_id": account_id},
-            auth=(client_id, client_secret),
-            verify=self.verify_ssl,
-            timeout=30,
-        )
+            raise RuntimeError("Zoom: account id, client id or client secret is missing")
+        resp = http("POST", ZOOM_OAUTH_URL, label="Zoom OAuth", verify=self.verify_ssl,
+                    params={"grant_type": "account_credentials", "account_id": account_id},
+                    auth=(client_id, client_secret))
         if resp.status_code != 200:
-            raise RuntimeError(
-                f"Zoom OAuth failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise RuntimeError(f"Zoom OAuth token request failed ({resp.status_code})"
+                               " — check the account id, client id and client secret")
         body = resp.json()
         access = body["access_token"]
         expires_in = int(body.get("expires_in", 3600))
@@ -71,12 +69,18 @@ class ZoomAdapter(CollabAdapter):
         return access
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
+        """Zoom call with the S2S bearer token; one re-issued token on a 401 (tokens last an hour)."""
         headers = kwargs.pop("headers", {}) or {}
-        headers["Authorization"] = f"Bearer {self._access_token()}"
         headers.setdefault("Content-Type", "application/json")
         url = path if path.startswith("http") else f"{ZOOM_BASE}{path}"
-        return requests.request(method, url, headers=headers, timeout=30,
-                                verify=self.verify_ssl, **kwargs)
+        for force in (False, True):
+            headers["Authorization"] = f"Bearer {self._access_token(force=force)}"
+            # redirects followed: transcript/recording download_url answers 302 to Zoom's signed CDN URL
+            resp = http(method, url, label="Zoom", verify=self.verify_ssl, headers=headers,
+                        allow_redirects=True, **kwargs)
+            if resp.status_code != 401 or not self.credentials.get("client_secret"):
+                break
+        return resp
 
     def _organiser(self) -> str:
         organiser = (self.config.get("organiser_email") or "").strip()
@@ -93,10 +97,8 @@ class ZoomAdapter(CollabAdapter):
                     message="Zoom Server-to-Server OAuth OK; organiser user found.",
                     details={"account_id": resp.json().get("account_id")},
                 )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Zoom /users/{{organiser}} returned {resp.status_code}: {resp.text[:200]}",
-            )
+            check(resp, LABEL, "user lookup")
+            return ConnectionTestResult(success=False, message=f"Zoom user lookup returned {resp.status_code}")
         except Exception as exc:
             return ConnectionTestResult(success=False, message=str(exc))
 
@@ -108,11 +110,7 @@ class ZoomAdapter(CollabAdapter):
             json={"message": f"**{message.title}**\n\n{message.body_markdown}",
                   "to_channel": channel_id},
         )
-        if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"Zoom chat send failed ({resp.status_code}): {resp.text[:200]}"
-            )
-        return resp.json().get("id", "")
+        return check(resp, LABEL, "chat send").json().get("id", "")
 
     def schedule_meeting(self, request: MeetingRequest) -> Dict[str, Any]:
         resp = self._request(
@@ -132,11 +130,7 @@ class ZoomAdapter(CollabAdapter):
                 },
             },
         )
-        if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"Zoom create_meeting failed ({resp.status_code}): {resp.text[:200]}"
-            )
-        body = resp.json()
+        body = check(resp, LABEL, "create meeting").json()
         return {
             "join_url": body.get("join_url"),
             "meeting_id": body.get("id"),
@@ -144,22 +138,26 @@ class ZoomAdapter(CollabAdapter):
         }
 
     def list_recent_recordings(self, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        params = {"page_size": 100}
-        if since:
-            params["from"] = since.strftime("%Y-%m-%d")
-        resp = self._request("GET", f"/users/{self._organiser()}/recordings", params=params)
-        if resp.status_code != 200:
-            logger.warning("Zoom list recordings returned %s: %s", resp.status_code, resp.text[:200])
-            return []
+        now = datetime.now(timezone.utc)
+        # Zoom serves at most one month per query and defaults `from` to today, so the window is explicit.
+        start = max(since.replace(tzinfo=since.tzinfo or timezone.utc) if since else now - timedelta(days=7),
+                    now - timedelta(days=MAX_WINDOW_DAYS))
+        params = {"from": start.strftime("%Y-%m-%d"), "to": now.strftime("%Y-%m-%d"), "page_size": 300}
         out = []
-        for m in (resp.json().get("meetings") or []):
-            out.append({
-                "recording_id": m.get("uuid") or m.get("id"),
-                "subject": m.get("topic"),
-                "started_at": m.get("start_time"),
-                "ended_at": _recording_end(m),
-                "download_url": (m.get("recording_files") or [{}])[0].get("download_url"),
-            })
+        for _ in range(_MAX_PAGES):
+            body = check(self._request("GET", f"/users/{self._organiser()}/recordings", params=params),
+                         LABEL, "list recordings").json()
+            for m in body.get("meetings") or []:
+                out.append({
+                    "recording_id": m.get("uuid") or m.get("id"),
+                    "subject": m.get("topic"),
+                    "started_at": m.get("start_time"),
+                    "ended_at": _recording_end(m),
+                    "download_url": (m.get("recording_files") or [{}])[0].get("download_url"),
+                })
+            if not body.get("next_page_token"):
+                break
+            params = {**params, "next_page_token": body["next_page_token"]}
         return out
 
 
