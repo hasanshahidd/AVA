@@ -5,13 +5,13 @@
  * saves them in the same commit as the status change). Optional: email the notes to
  * the requester, and draft a KB article from them (needs helpdesk:kb:author; the draft
  * is linked to the ticket so it shows in its Knowledge card).
+ * ai-kb: with knowledge capture on (and AI connected) the AI drafts the article itself
+ * after the resolve; in auto-publish mode a KB author can tick "Publish" instead.
  */
 import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
   t: any;
@@ -20,6 +20,9 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
   onResolved: (msg: string) => void;
 }) {
   const { data } = useHd<{ codes: string[] }>("/helpdesk/resolution-codes");
+  const cap = useHd<{ mode: string; ai: boolean }>("/helpdesk/kb/capture-settings").data;
+  const capturing = !!cap?.ai && cap.mode !== "off";
+  const [publishKb, setPublishKb] = useState(false);
   const [code, setCode] = useState("");
   const [notes, setNotes] = useState("");
   const [notify, setNotify] = useState(true);
@@ -34,6 +37,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
     setBusy(true); setErr(null);
     const r = await hdCall("post", `/helpdesk/tickets/${id}/resolve`, {
       resolution_code: code, notes: notes.trim(), notify_requester: notify,
+      publish_kb: capturing && cap?.mode === "auto_publish" && canAuthorKb && publishKb,
     });
     if (!r.ok || r.data?.ok === false) {
       setBusy(false);
@@ -42,14 +46,11 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
     let msg = `Resolved: ${code}.`;
     if (r.data?.notified === true) msg += " The notes were sent to the requester.";
     if (r.data?.notified === false) msg += " The reply to the requester couldn't be sent — reply manually.";
-    if (kb && canAuthorKb) {
-      const a = await hdCall("post", "/helpdesk/articles", {
-        title: t.subject || `Ticket #${t.name}`, status: "Draft",
-        content: `<p><strong>Problem:</strong> ${esc(t.subject || "")}</p><p><strong>Resolution (${esc(code)}):</strong></p><p>${esc(notes.trim()).replace(/\n/g, "<br>")}</p>`,
-      });
-      const article = a.data?.article;
-      const linked = article ? await hdCall("post", `/helpdesk/tickets/${id}/kb-links`, { article_id: Number(article) }) : null;
-      msg += article && linked?.ok ? " A draft KB article was created." : " The KB draft couldn't be created.";
+    if (capturing) {
+      msg += " The AI is writing a knowledge article from this ticket (Knowledge Base → Knowledge from resolved tickets).";
+    } else if (kb && canAuthorKb) {
+      const a = await hdCall("post", `/helpdesk/tickets/${id}/kb-draft`); // one linked draft per ticket
+      msg += a.ok && a.data?.article ? " A draft KB article was created." : " The KB draft couldn't be created.";
     }
     setBusy(false);
     onResolved(msg);
@@ -76,7 +77,18 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
           <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
           Email these notes to the requester
         </label>
-        {canAuthorKb && (
+        {capturing ? (
+          <div className="rounded-lg bg-slate-50 px-3 py-2 text-[12px] text-slate-600">
+            The AI will turn this ticket into a knowledge article (personal details removed) for review in Knowledge
+            Base → Knowledge from resolved tickets.
+            {cap?.mode === "auto_publish" && canAuthorKb && (
+              <label className="mt-1.5 flex items-center gap-2 text-[12.5px] text-[#334155]">
+                <input type="checkbox" checked={publishKb} onChange={(e) => setPublishKb(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
+                Publish it to the knowledge base straight away
+              </label>
+            )}
+          </div>
+        ) : canAuthorKb && (
           <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">
             <input type="checkbox" checked={kb} onChange={(e) => setKb(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
             Create a draft knowledge-base article from this

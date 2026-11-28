@@ -21,6 +21,7 @@ import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFi
 import { MoveArticlesModal } from "./_move";
 import { ManageCategoriesModal } from "./_categories";
 import { HowThisWorks } from "../_how";
+import { KbTabs } from "./_tabs";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -256,6 +257,7 @@ export default function KnowledgeBasePage() {
           <Btn icon={<FolderCog size={14} />} onClick={() => setManaging(true)}>Categories</Btn>
           <NewBtn label="New article" onClick={() => setCompose({ id: null })} />
         </>} />
+      <KbTabs />
       <HowThisWorks>
         Articles are grouped by category. Only Published articles reach requesters: they show in the portal Help
         articles page and as suggestions while someone types a new issue, so start with &quot;New article&quot;, write
