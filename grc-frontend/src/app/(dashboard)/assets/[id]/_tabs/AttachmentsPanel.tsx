@@ -25,6 +25,8 @@
  * next/font, see globals.css) rather than re-declared.
  */
 
+import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { FileCheck, X } from 'lucide-react';
 import { InlineLinkPicker } from '@/components/ui';
 import { GuideMarker, useGuide } from '@/components/guide';
@@ -65,6 +67,13 @@ export interface AttachmentsPanelProps {
   isUnlinking: boolean;
 }
 
+/** What the Attachments tab's search looks through. */
+const ATTACHMENTS: ListDef<any> = {
+  key: 'attachments', scope: 'evidence attached to this asset',
+  fields: [{ key: 'name', label: 'Name', get: (e) => e.name }, { key: 'relationship_type', label: 'Relationship', get: (e) => e.relationship_type }],
+  facets: [{ key: 'relationship_type', label: 'Relationship', type: 'enum', get: (e) => e.relationship_type }],
+};
+
 export default function AttachmentsPanel({
   asset,
   allEvidence,
@@ -77,6 +86,8 @@ export default function AttachmentsPanel({
   const { enabled: guideEnabled } = useGuide();
 
   const linked = asset.linked_evidence || [];
+  // Search + filters over the evidence attached to this asset, in the URL (?c.attachments.*).
+  const L = useListSearch(ATTACHMENTS, linked as any[]);
   const linkedEvidenceIds = linked.map((e) => e.evidence_id);
   const evidencePickerItems = allEvidence
     .filter((e) => !linkedEvidenceIds.includes(Number(e.id)))
@@ -131,7 +142,9 @@ export default function AttachmentsPanel({
           )}
 
           {hasLinked ? (
-            <div className="mt-3">
+            <div className="mt-3" ref={L.box}>
+              <ListBar def={ATTACHMENTS} list={L} className="mb-2" sortMenu />
+              <ListEmpty def={ATTACHMENTS} list={L} />
               {/* column header, mirrors the mock's arow-h micro-label row */}
               <div className="flex items-center gap-3 pb-[7px] border-b border-[#F0F3F5] text-[9.5px] font-bold uppercase tracking-[0.05em] text-[#8A95A1]">
                 <span className="w-8 shrink-0" />
@@ -140,7 +153,7 @@ export default function AttachmentsPanel({
                 <span className="w-[26px] shrink-0" />
               </div>
 
-              {linked.map((evidence) => {
+              {L.rows.map((evidence: any) => {
                 const tone = RELATIONSHIP_TONE[evidence.relationship_type] || TONE_DEFAULT;
                 return (
                   <div
@@ -154,7 +167,7 @@ export default function AttachmentsPanel({
                       <FileCheck className="h-[18px] w-[18px]" />
                     </span>
                     <span className="flex-1 min-w-0 text-[12px] font-semibold text-[#0F1F2B] truncate">
-                      {evidence.name}
+                      <Mark text={evidence.name} q={L.q} />
                     </span>
                     <span
                       className="shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.04em] px-2 py-[2px] rounded-[6px]"

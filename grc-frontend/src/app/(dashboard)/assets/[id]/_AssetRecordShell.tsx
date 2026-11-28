@@ -95,15 +95,15 @@ export default function AssetRecordShell({
   const idline = overviewData?.header?.idline || asset?.description || asset?.ip_address || '';
 
   return (
-    <div className="inv2" style={{ margin: '-16px', background: '#F4F6F7', minHeight: '100vh' }}>
+    <div className="inv2" data-one-window style={{ margin: '-16px', background: '#F4F6F7', height: 'calc(100vh - 48px)', overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
       {/* slim back link — the global top bar now carries the breadcrumb, so no second bar */}
       <div style={{ padding: '10px 18px 0' }}>
         <Link href="/assets?tab=inventory" style={{ fontSize: 11.5, color: '#8A95A1', display: 'inline-flex', alignItems: 'center', gap: 4 }}>‹ Back to register</Link>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 16, padding: '10px 18px 14px', alignItems: 'start' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 16, padding: '10px 18px 14px', alignItems: 'stretch', flex: 1, minHeight: 0 }}>
         {/* ── LEFT RAIL ── */}
-        <aside style={{ position: 'sticky', top: 14, display: 'flex', flexDirection: 'column', gap: 11, minWidth: 0 }}>
+        <aside style={{ display: 'flex', flexDirection: 'column', gap: 11, minWidth: 0, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
           {/* identity */}
           <div style={{ ...CARD, overflow: 'hidden' }}>
             <div style={{ height: 62, background: external ? 'linear-gradient(120deg,#B45309,#8A4A0F)' : 'linear-gradient(120deg,#005B96,#014A81)' }} />
@@ -174,7 +174,7 @@ export default function AssetRecordShell({
         </aside>
 
         {/* ── MAIN ── */}
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           {search}
           <div style={{ ...CARD, display: 'flex', gap: 2, padding: '0 8px', overflowX: 'auto', marginBottom: 12 }}>
             {(sections || []).map((s: any) => {
@@ -189,7 +189,8 @@ export default function AssetRecordShell({
               );
             })}
           </div>
-          {children}
+          {/* the one region of the page that scrolls: the active tab */}
+          <div data-asset-scroll style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2, position: 'relative' }}>{children}</div>
         </div>
       </div>
     </div>

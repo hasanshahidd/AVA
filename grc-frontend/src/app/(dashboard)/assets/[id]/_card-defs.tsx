@@ -250,7 +250,7 @@ export function Spec({ spec, children, className = '' }: { spec: SpecRef; childr
       { separator: true },
       { label: 'Findings on this asset that mention it', hint: 'here', onSelect: () => jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: value }) },
       { label: 'Search this asset for it', hint: 'here', onSelect: () => updateUrl((p) => { p.set('a.q', value); p.set('a.open', '1'); }) },
-      { label: 'Search everywhere', hint: 'Explore', onSelect: () => router.push(searchEverywhereHref(value)) },
+      { label: 'Assets matching this text', hint: 'Explore', onSelect: () => router.push(searchEverywhereHref(value)) },
       { separator: true },
       { label: 'Copy value', onSelect: () => { void navigator.clipboard?.writeText(shown); } },
     ], `${what}: ${shown}`.slice(0, 80));

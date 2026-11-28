@@ -23,6 +23,8 @@
  * mint-teal language) rather than dropped.
  */
 
+import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -389,6 +391,18 @@ const KIND_LABEL: Record<'internal' | 'framework' | 'legacy', string> = {
   internal: 'Internal Control', framework: 'Framework Control', legacy: 'Legacy Control',
 };
 
+/** What the "mapped controls" search on the Risk & Controls tab looks through. */
+const MAPPED_CONTROLS: ListDef<any> = {
+  key: 'controls', scope: 'controls mapped to this asset',
+  fields: [{ key: 'code', label: 'Control code', get: (c) => c.code }, { key: 'name', label: 'Control', get: (c) => c.name }, { key: 'category', label: 'Category', get: (c) => c.category }],
+  facets: [
+    { key: 'kind', label: 'Control library', type: 'enum', options: [{ value: 'internal', label: 'Internal controls' }, { value: 'framework', label: 'Framework controls' }, { value: 'legacy', label: 'Legacy controls' }], get: (c) => c.kind },
+    { key: 'status', label: 'Status', type: 'enum', get: (c) => c.status ?? c.implementation_status },
+    { key: 'coverage_status', label: 'Coverage', type: 'enum', get: (c) => c.coverage_status },
+    { key: 'category', label: 'Category', type: 'enum', get: (c) => c.category },
+  ],
+};
+
 function MappedControlsCard({
   asset, allControls, controlsLoading, coveragePctFromApi,
   onLinkControl, isLinkingControl,
@@ -421,6 +435,8 @@ function MappedControlsCard({
     ...(asset.linked_controls || []).map((c) => ({ ...c, kind: 'legacy' as const })),
   ];
   const totalControls = rows.length;
+  // Search + filters over the controls mapped to this asset, in the URL (?c.controls.*).
+  const L = useListSearch(MAPPED_CONTROLS, rows as any[]);
   const pct = coveragePctFromApi ?? null;
   const ringColor = pct == null ? '#AEB8C2' : pct < 40 ? '#B23A3A' : pct < 70 ? '#9A6410' : '#1F7A54';
 
@@ -459,12 +475,14 @@ function MappedControlsCard({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      {totalControls > 0 && <ListBar def={MAPPED_CONTROLS} list={L} className="px-4 pt-2.5" />}
+      <ListEmpty def={MAPPED_CONTROLS} list={L} />
+      <div className="overflow-x-auto" ref={L.box}>
         <table className="w-full border-collapse">
           <thead>
             <tr>
-              {['Control', 'Framework', 'Status', 'Coverage'].map((h) => (
-                <th key={h} className="text-[9.5px] uppercase tracking-[0.04em] text-[#8A95A1] text-left font-semibold px-4 py-[9px] border-b border-[#F0F3F5] whitespace-nowrap">{h}</th>
+              {([['Control', 'name'], ['Framework', 'category'], ['Status', 'status'], ['Coverage', 'coverage_status']] as const).map(([h, k]) => (
+                <th key={h} className="text-[9.5px] uppercase tracking-[0.04em] text-[#8A95A1] text-left font-semibold px-4 py-[9px] border-b border-[#F0F3F5] whitespace-nowrap"><SortBtn list={L} k={k}>{h}</SortBtn></th>
               ))}
             </tr>
           </thead>
@@ -491,7 +509,7 @@ function MappedControlsCard({
                 </div>
               </td></tr>
             ) : (
-              rows.map((c, idx) => {
+              (L.rows as Row[]).map((c, idx) => {
                 const status = covBadge(c.coverage_status);
                 const onUnlink = c.kind === 'internal' ? () => onUnlinkInternalControl(c.id)
                   : c.kind === 'framework' ? () => onUnlinkFrameworkControl(c.id)
@@ -503,7 +521,7 @@ function MappedControlsCard({
                       <div className="flex items-center gap-2 justify-between">
                         <div className="min-w-0">
                           {c.code && <span className={'block text-[10.5px] font-bold text-[#014A81] ' + MONO}>{c.code}</span>}
-                          <p className="text-[12px] font-semibold text-[#0F1F2B] truncate">{c.name}</p>
+                          <p className="text-[12px] font-semibold text-[#0F1F2B] truncate"><Mark text={c.name} q={L.q} /></p>
                         </div>
                         {onUnlink && (
                           <button onClick={onUnlink} disabled={unlinking} className="rounded p-1 text-[#AEB8C2] hover:text-[#B23A3A] disabled:opacity-50 flex-none" title="Unlink Control">

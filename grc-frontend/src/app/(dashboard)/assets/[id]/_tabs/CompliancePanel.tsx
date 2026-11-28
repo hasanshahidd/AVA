@@ -36,6 +36,7 @@
  * Must render inside a <RoomScanProvider> (../page.tsx does today).
  */
 
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -311,7 +312,10 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [cTab, setCTab] = useState<'grp' | 'bench' | 'sess' | 'act' | 'manual'>('grp');
   const [noBenchOpen, setNoBenchOpen] = useState(false);
-  const [ruleFilter, setRuleFilter] = useState('');
+  // the rule filter lives in the URL (?c.rules-to-run.q=) so a link reopens the same narrowed list
+  const ruleUrl = useUrlFilters('c.rules-to-run');
+  const ruleFilter = ruleUrl.text('q');
+  const setRuleFilter = (v: string) => ruleUrl.set('q', v || null, 'replace');
   const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
   const [hasInteracted, setHasInteracted] = useState(false);
   const [detailRun, setDetailRun] = useState<any>(null);  // scan-result row → "why" modal
@@ -1285,10 +1289,12 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                         <input
                           value={ruleFilter}
                           onChange={(e) => setRuleFilter(e.target.value)}
-                          placeholder="Filter by id or title…"
-                          className="h-[27px] w-[180px] max-w-full rounded-[8px] border border-[#E4E8EC] bg-white px-2.5 text-[11px] text-[#0F1F2B] placeholder:text-[#AEB8C2] focus:border-[#005B96] focus:outline-none"
+                          type="search" role="searchbox" aria-label="Search the CIS rules that will run on this asset" data-list-input="rules-to-run"
+                          title="Searches the CIS rules that will run on this asset (rule id or title)"
+                          placeholder="Search rules that will run: id or title…"
+                          className="h-[27px] w-[260px] max-w-full rounded-[8px] border border-[#E4E8EC] bg-white px-2.5 text-[11px] text-[#0F1F2B] placeholder:text-[#AEB8C2] focus:border-[#005B96] focus:outline-none"
                         />
-                        <span className={'text-[10px] text-[#8A95A1] shrink-0 ' + MONO}>
+                        <span className={'text-[10px] text-[#8A95A1] shrink-0 ' + MONO} data-list="rules-to-run" data-list-scope="CIS rules that will run on this asset" data-list-shown={shown.length}>
                           {shown.length.toLocaleString()}{q ? ` / ${allRules.length.toLocaleString()}` : ` of ${ruleCount.toLocaleString()}`}
                         </span>
                       </>
