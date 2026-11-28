@@ -7,7 +7,7 @@ The texts come from the stored RCA, which the AI wrote from masked evidence; a l
 it quoted may have been written by anyone. So they are masked again here, kept on one
 line, cleared of invisible characters, their links defanged (https[:]//...) and escaped
 for the channel's markup: they cannot notify a whole Slack channel, hide where a link
-goes or change how a command reads. The only link to follow is the one back to Avacom.
+goes or change how a command reads. The only link to follow is the one back to CAIVA.
 """
 
 import dataclasses
@@ -126,7 +126,7 @@ def compose(incident, report: dict, link: str, model: str | None = None,
         more_steps=max(0, len(steps) - MAX_STEPS),
         link=link,
         note=f"Written by AI{f' ({model})' if model else ''} from masked evidence: check it before acting. "
-             "Commands run only through a fix approved in Avacom.",
+             "Commands run only through a fix approved in CAIVA.",
         questions=tuple(_line(redact, item.get("question"), 300) for item in report.get("oncall_questions") or []
                         if isinstance(item, dict) and item.get("question"))
         if questions and severity in QUESTIONS_FROM else (),
@@ -148,7 +148,7 @@ def _step_text(step: Step, with_command: bool = True) -> str:
 
 def _more(message: Message, extra: int = 0) -> list[str]:
     left = message.more_steps + extra
-    return [f"…and {left} more steps in Avacom."] if left else []
+    return [f"…and {left} more steps in CAIVA."] if left else []
 
 
 def _questions(message: Message) -> list[str]:
@@ -166,7 +166,7 @@ def plain_text(message: Message) -> str:
         lines += ["", "Steps"] + [_step_text(step) for step in message.steps] + _more(message)
     if message.questions:
         lines += ["", "Questions for the on-call"] + _questions(message)
-    return "\n".join(lines + ["", f"Open in Avacom: {message.link}", message.note])
+    return "\n".join(lines + ["", f"Open in CAIVA: {message.link}", message.note])
 
 
 # --- Microsoft Teams: an Adaptive Card ------------------------------------------------
@@ -208,7 +208,7 @@ def for_teams(message: Message) -> dict:
     body = teams_body(message)
     card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
             "version": "1.4", "body": body,
-            "actions": [{"type": "Action.OpenUrl", "title": "Open in Avacom", "url": message.link}]}
+            "actions": [{"type": "Action.OpenUrl", "title": "Open in CAIVA", "url": message.link}]}
     return {"typeCard": "message",
             "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None,
                              "content": card}]}
@@ -261,7 +261,7 @@ def for_slack(message: Message, channel: str = "") -> dict:
     if message.questions:
         blocks.append(section("*Questions for the on-call*\n" + "\n".join(_slack(line) for line in _questions(message))))
     blocks += [{"type": "actions", "elements": [
-                   {"type": "button", "text": {"type": "plain_text", "text": "Open in Avacom"}, "url": message.link}]},
+                   {"type": "button", "text": {"type": "plain_text", "text": "Open in CAIVA"}, "url": message.link}]},
                {"type": "context", "elements": [{"type": "mrkdwn", "text": _slack(message.note)}]}]
     return {"message": _slack_clip(_slack(f"{message.title}: {message.cause}"), _SLACK_SECTION_CHARS),
             "blocks": blocks, "channel": channel}
@@ -289,7 +289,7 @@ def for_email(message: Message, to: list[str], from_email: str, from_name: str =
             f"<h2>{esc(message.title)}</h2><p>{esc(message.summary)}</p><table>{facts}</table>"
             f"<h3>Probable cause</h3><p>{esc(message.cause)}</p>{impact}"
             + (f"<h3>Steps</h3><ol>{steps}</ol>{more}" if message.steps else "") + asked
-            + f"<p><a href=\"{esc(message.link, quote=True)}\">Open in Avacom</a></p>"
+            + f"<p><a href=\"{esc(message.link, quote=True)}\">Open in CAIVA</a></p>"
             f"<p style='color:#777;font-size:12px'>{esc(message.note)}</p></div>")
     return {"from_email": from_email, "from_name": from_name, "to_email": to, "subject": subject(message),
             "body": plain_text(message), "html": page}
@@ -323,9 +323,9 @@ def for_jira(message: Message, project_key: str, issue_type: str = "Task") -> di
         lines += [_jira(text) for text in _more(message)] + _jira_commands(message)
     if message.questions:
         lines += ["", "h3. Questions for the on-call"] + [_jira(line) for line in _questions(message)]
-    lines += ["", f"[Open in Avacom|{message.link}]", f"_{_jira(message.note)}_"]
+    lines += ["", f"[Open in CAIVA|{message.link}]", f"_{_jira(message.note)}_"]
     return {"summary": _clip(f"RCA: {message.title}", 250), "description": "\n".join(lines),
-            "issue_type": issue_type, "project_key": project_key, "labels": ["avacom-rca"]}
+            "issue_type": issue_type, "project_key": project_key, "labels": ["caiva-rca"]}
 
 
 # --- ServiceNow: a record -------------------------------------------------------------

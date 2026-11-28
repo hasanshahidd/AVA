@@ -89,11 +89,12 @@ def _utcnow() -> datetime.datetime:
 
 
 def platform_url() -> str:
-    return str(config("AVACOM_PLATFORM_URL", default="https://app.avacom.example")).rstrip("/")
+    # CAIVA: the Help Desk's own address, as its emails link to it (helpdesk_native.mail._portal_url)
+    return str(config("HELPDESK_PORTAL_URL", default="")).rstrip("/")
 
 
 def incident_link(incident_id) -> str:
-    return f"{platform_url()}/incidents/{incident_id}/rca"
+    return f"{platform_url()}/helpdesk/tickets/{incident_id}"
 
 
 def max_sends_per_hour() -> int:
