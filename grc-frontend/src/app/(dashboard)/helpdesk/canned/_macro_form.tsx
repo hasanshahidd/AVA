@@ -10,6 +10,7 @@ import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 
 export type MacroAction = { action_type: string; value: string };
@@ -87,6 +88,7 @@ export function MacroForm({ row, onClose, onSaved }: { row: any | null; onClose:
           <Textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={6} maxLength={50000}
             placeholder={"Hi,\n\nThanks for reporting {{ subject }}. Could you send us the logs from the last hour?"} />
         </Field>
+        <AiSuggest form="macro" text={{ message }} fields={{ title: [title, setTitle] }} />
         <div>
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[11.5px] font-semibold text-[#475569]">Actions (run in order after the reply is sent)</span>

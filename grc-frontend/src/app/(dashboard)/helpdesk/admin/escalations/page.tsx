@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../../_ui";
+import { AiSuggest } from "../../_ai_assist";
 import {
   Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete,
 } from "../../_admin";
@@ -164,6 +165,7 @@ function RuleEditor({ rule, teams, roles, priorities, onClose, onSaved }: {
           <Field label="Name" required><Input value={f.name} maxLength={120} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Warn lead at 80% SLA" autoFocus /></Field>
           <Field label="Order" hint="Lower runs first"><Input type="number" min={0} value={f.sort_order} onChange={(e) => set({ sort_order: Number(e.target.value) || 0 })} /></Field>
         </div>
+        <AiSuggest form="escalation_rule" text={{ name: f.name }} obj={f} keys={["condition_type", "condition_value", "process", "priority_id", "reassign_team_id", "raise_priority", "mark_escalated"]} patch={set} />
         <Toggle checked={f.enabled} onChange={(v) => set({ enabled: v })} label="Enabled" />
 
         <fieldset className="rounded-xl border border-[#E2E5EC] p-4">

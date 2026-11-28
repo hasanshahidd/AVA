@@ -39,6 +39,7 @@ import { AffectedCiPicker, type CiLite } from "./_ci";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "./_evidence";
 import { LocationSelect } from "./_location";
 import { CustomFieldInputs, cfPayload, type CfValues } from "./_customfields";
+import { AiSuggest, ciBinding } from "./_ai_assist";
 import { useRouter } from "next/navigation";
 
 type Dept = { id: number; name: string; enabled: boolean };
@@ -689,6 +690,7 @@ export function NewTicketDialog({
         <Field label="Description">
           <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What's going on? Steps, context, impact…" />
         </Field>
+        <AiSuggest form="ticket" text={{ subject, description }} deps={[process]} context={{ process }} fields={{ subject: [subject, setSubject], ...(lockProcess ? {} : { process: [process, setProcess] }), department: [departmentId, setDepartmentId], category: [catId, setCatId], subcategory: [subcatId, setSubcatId], request_category: [category, setCategory], request_subcategory: [subcategory, setSubcategory], impact: [impact, setImpact], urgency: [urgency, setUrgency], change_type: [changeType, setChangeType], change_risk: [changeRisk, setChangeRisk], implementation_plan: [implPlan, setImplPlan], backout_plan: [backoutPlan, setBackoutPlan], symptom: [symptom, setSymptom], team: [team, setTeam], assignee: [assignee, setAssignee], support_group: [supportGroup, setSupportGroup], ci: ciBinding(ci, setCi) }} />
 
         <Field label="Screenshots & evidence" hint="Optional — attached to the ticket as soon as it's created.">
           <EvidencePicker files={files} onChange={setFiles} disabled={busy || !!createdName} />

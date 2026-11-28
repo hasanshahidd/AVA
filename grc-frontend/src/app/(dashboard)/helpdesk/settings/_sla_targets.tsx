@@ -9,6 +9,7 @@
 import { useMemo, useState } from "react";
 import { Pencil, Timer, Trash2 } from "lucide-react";
 import { Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
+import { AiSuggest } from "../_ai_assist";
 import {
   Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, hdCall, useConfirmDelete,
 } from "../_admin";
@@ -122,6 +123,7 @@ function TargetModal({ target, onClose, onSaved }: { target: any | null; onClose
         <Field label="Resolution (minutes)"><Input type="number" min={0} value={f.resolution_minutes} onChange={(e) => set("resolution_minutes", e.target.value)} /></Field>
       </div>
       <div className="mt-3"><Field label="Notes"><Textarea value={f.notes} onChange={(e) => set("notes", e.target.value)} /></Field></div>
+      <div className="mt-3"><AiSuggest form="sla_target" text={{ priority_label: f.priority_label, notes: f.notes }} obj={f} keys={["process", "priority_code", "service_window", "response_minutes", "resolution_minutes"]} patch={(p) => setF((x) => ({ ...x, ...p }))} /></div>
     </Modal>
   );
 }

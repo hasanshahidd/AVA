@@ -6,12 +6,13 @@
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, Textarea, hdCall } from "./_admin";
+import { AiSuggest } from "./_ai_assist";
 
 export type FieldSpec = { key: string; label: string; required?: boolean; textarea?: boolean; type?: string; max?: number };
 
 /** One modal for create (row = null) and edit. `save` gets the trimmed values. */
-export function EditModal({ open, title, fields, row, onClose, save, onSaved }: {
-  open: boolean; title: string; fields: FieldSpec[]; row: Record<string, any> | null;
+export function EditModal({ open, title, fields, row, onClose, save, onSaved, ai }: {
+  open: boolean; title: string; fields: FieldSpec[]; row: Record<string, any> | null; ai?: string; // ai: AI-suggest form key
   onClose: () => void; save: (v: Record<string, string>) => ReturnType<typeof hdCall>; onSaved: () => void;
 }) {
   const [v, setV] = useState<Record<string, string>>({});
@@ -39,6 +40,7 @@ export function EditModal({ open, title, fields, row, onClose, save, onSaved }: 
               : <Input type={f.type || "text"} value={v[f.key] || ""} maxLength={f.max ?? 255} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />}
           </Field>
         ))}
+        {ai && <AiSuggest form={ai} text={v} obj={v} patch={(p) => setV((x) => ({ ...x, ...p }))} />}
       </div>
     </Modal>
   );

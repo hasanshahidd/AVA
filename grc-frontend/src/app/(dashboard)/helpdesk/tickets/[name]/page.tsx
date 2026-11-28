@@ -27,6 +27,7 @@ import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
 import { TicketLocation } from "./_location";
 import { TicketCustomFields } from "./_customfields";
 import { ClusterSuggestion } from "./_cluster";
+import { AiTicketSuggestions } from "./_ai_suggest";
 import { ChangeRelease } from "./_release";
 import { TicketTags } from "./_tags";
 import { ApplyMacro } from "./_macro";
@@ -336,6 +337,7 @@ export default function TicketDetail() {
             <TicketLifecycle t={t} />
             <MajorIncident t={t} major={data?.major} name={t.name || name} onChanged={reload} />
             <ClusterSuggestion name={t.name || name} block={data?.cluster_suggestion} onChanged={reload} />
+            <AiTicketSuggestions name={t.name || name} onChanged={reload} />
 
             {/* Description — the ticket body, always at the top of the thread. */}
             {t.description && (

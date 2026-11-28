@@ -10,6 +10,7 @@ import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
+import { AiSuggest } from "../../_ai_assist";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -72,6 +73,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
         <Field label="Resolution notes" required hint="What was wrong and what fixed it. Kept on the ticket.">
           <Textarea value={notes} maxLength={10000} onChange={(e) => setNotes(e.target.value)} />
         </Field>
+        <AiSuggest form="resolve" ticket={t.name} text={{ notes }} fields={{ code: [code, setCode] }} />
         <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">
           <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
           Email these notes to the requester

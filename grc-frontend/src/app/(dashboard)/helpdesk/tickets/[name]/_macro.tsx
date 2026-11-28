@@ -15,6 +15,7 @@ import Link from "next/link";
 import { Wand2 } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, Field, FormError, Modal, Select, hdCall } from "../../_admin";
+import { AiSuggest } from "../../_ai_assist";
 import { isEmptyHtml } from "../../RichText";
 import { sanitizeHtml } from "../../_sanitize";
 import { apiClient } from "@/lib/api";
@@ -97,6 +98,7 @@ function MacroDialog({ name, onClose, onDone }: { name: string; onClose: () => v
             ))}
           </Select>
         </Field>
+        <AiSuggest form="macro_pick" ticket={name} text={{}} fields={{ macro: [pick, (v: string) => choose(v)] }} />
         {preview && (
           <>
             <div>

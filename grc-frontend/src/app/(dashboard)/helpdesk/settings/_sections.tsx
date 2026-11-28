@@ -22,6 +22,7 @@ import {
 import { SlaTargetsSection } from "./_sla_targets";
 import { CsatFollowupCard } from "./_csat";
 import { HowThisWorks } from "../_how";
+import { AiSuggest } from "../_ai_assist";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
 function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
@@ -122,6 +123,7 @@ function DepartmentForm({ row, teams, onClose, onSaved }: { row: any | null; tea
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. IT Support" autoFocus /></Field>
         <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+        <AiSuggest form="department" text={{ name, description }} fields={{ description: [description, setDescription], default_team: [defaultTeamId, setDefaultTeamId] }} />
         <Field label="Default team" hint="Tickets for this department route here, then the assignment engine picks an agent.">
           <Select value={defaultTeamId} onChange={(e) => setDefaultTeamId(e.target.value)}>
             <option value="">— None —</option>
@@ -292,6 +294,7 @@ function AgentStatusForm({ row, onClose, onSaved }: { row: any | null; onClose: 
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Status name" required><Input value={agentStatus} onChange={(e) => setAgentStatus(e.target.value)} placeholder="e.g. Active" autoFocus /></Field>
+        <AiSuggest form="agent_status" text={{ agent_status: agentStatus }} fields={{ category: [category, setCategory] }} />
         <Field label="Category" required>
           <Select value={category} onChange={(e) => setCategory(e.target.value)}>
             {["Active", "Away", "Unavailable"].map((c) => <option key={c} value={c}>{c}</option>)}
@@ -382,6 +385,7 @@ function TicketStatusForm({ row, onClose, onSaved }: { row: any | null; onClose:
       <div className="flex flex-col gap-3.5">
         <Field label="Agent label" required><Input value={labelAgent} onChange={(e) => setLabelAgent(e.target.value)} placeholder="e.g. In Progress" autoFocus /></Field>
         <Field label="Customer label"><Input value={labelCustomer} onChange={(e) => setLabelCustomer(e.target.value)} placeholder="What the customer sees" /></Field>
+        <AiSuggest form="ticket_status" text={{ label_agent: labelAgent }} fields={{ category: [category, setCategory], label_customer: [labelCustomer, setLabelCustomer] }} />
         <div className="grid grid-cols-2 gap-3.5">
           <Field label="Category" required>
             <Select value={category} onChange={(e) => setCategory(e.target.value)}>
@@ -462,6 +466,7 @@ function TicketTypeForm({ row, onClose, onSaved }: { row: any | null; onClose: (
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Incident" autoFocus /></Field>
         <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+        <AiSuggest form="ticket_type" text={{ name }} fields={{ description: [description, setDescription] }} />
         <Toggle checked={disabled} onChange={setDisabled} label="Disabled" />
       </div>
     </Modal>
@@ -536,6 +541,7 @@ function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. High" autoFocus /></Field>
+        <AiSuggest form="priority" text={{ name }} fields={{ level: [level, setLevel], description: [description, setDescription] }} />
         <Field label="Level" required>
           <Select value={level} onChange={(e) => setLevel(e.target.value)}>
             {PRIORITY_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
