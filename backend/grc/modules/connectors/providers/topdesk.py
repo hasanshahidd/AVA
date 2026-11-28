@@ -7,6 +7,13 @@ paged by pageStart / pageSize: 206 Partial Content means more pages follow, 204 
 match); closes by writing the resolution as an action and setting completed + closed
 (`PUT /tas/api/incidents/id/{id}`).
 
+Two-way Help Desk sync: reads the incident (`GET /tas/api/incidents/id/{id}`) and its
+actions (`.../actions`); writes processingStatus / priority / operator / operatorGroup by
+id (looked up by name or email: `/incidents/statuses`, `/incidents/priorities`,
+`/operators?query=email==...`, `/operatorgroups?query=groupName==...`), adds actions
+(`action` + `actionInvisibleForCaller`) and uploads files (`.../attachments`, multipart).
+TOPdesk has no free-text resolution field, so a resolution goes out as an action.
+
 Auth: HTTP Basic with an operator login name and an application password
 (TOPdesk → My settings → Application passwords).
 API reference: https://developers.topdesk.com/explorer/?page=incident
@@ -14,9 +21,12 @@ API reference: https://developers.topdesk.com/explorer/?page=incident
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+import re
+from typing import Any, Dict, List, Optional
 
-from ..base import ConnectionTestResult, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import (
+    ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus,
+)
 from ..registry import ProviderField, ProviderMeta
 from ._saas_http import base_url, check, http, parse_dt, probe, ticket_text
 
@@ -30,14 +40,20 @@ _NEW_STATUSES = ("logged", "registered", "new", "open")
 
 class TopdeskAdapter(TicketingAdapter):
     provider = "topdesk"
+    # status / priority / group are TOPdesk names (resolved to ids on write); assignee is the operator's email
+    readable = writable = frozenset({"status", "priority", "assignee", "group"})
+    supports_attachments = True
+    status_defaults = {"new": "Logged", "in_progress": "In progress", "on_hold": "Waiting for user",
+                       "resolved": "Completed"}
+    priority_defaults = {"critical": "P1", "high": "P2", "medium": "P3", "low": "P4"}
 
-    def _call(self, method: str, path: str, action: str, ok=(200, 201), **kw):
+    def _call(self, method: str, path: str, action: str, ok=(200, 201), headers=None, **kw):
         user, pwd = self.credentials.get("username"), self.credentials.get("app_password")
         if not (user and pwd):
             raise RuntimeError(f"{LABEL}: credentials missing login name/application password")
         resp = http(method, f"{base_url(self.console_url, LABEL)}/tas/api{path}", label=LABEL,
                     verify=self.verify_ssl, auth=(user, pwd),
-                    headers={"Accept": "application/json", "Content-Type": "application/json"}, **kw)
+                    headers=headers or {"Accept": "application/json", "Content-Type": "application/json"}, **kw)
         return check(resp, LABEL, action, ok=ok)
 
     def test_connection(self) -> ConnectionTestResult:
@@ -90,6 +106,84 @@ class TopdeskAdapter(TicketingAdapter):
                     break
                 start += len(rows)
         return out
+
+    # ── two-way sync ──
+
+    def get_record(self, external_id: str) -> Optional[ExternalRecord]:
+        resp = self._call("GET", f"/incidents/id/{external_id}", "read", ok=(200, 404))
+        if resp.status_code == 404:
+            return None
+        inc = resp.json() or {}
+        op, group = inc.get("operator") or {}, inc.get("operatorGroup") or {}
+        email = None
+        if op.get("id") and op.get("id") != group.get("id"):  # an incident with only a group has operator == group
+            email = (self._call("GET", f"/operators/id/{op['id']}", "read operator").json() or {}).get("email")
+        st = _status(inc)
+        return ExternalRecord(
+            external_id=external_id, status=(inc.get("processingStatus") or {}).get("name") or None,
+            normalised_status=st.normalised_status, priority=(inc.get("priority") or {}).get("name") or None,
+            assignee=email, group=group.get("name") or None, updated_at=st.last_updated_at,
+            comments=[ExternalComment(id=str(a["id"]), body=_plain(a), public=not a.get("invisibleForCaller"),
+                                      author=(a.get("operator") or a.get("person") or {}).get("name"),
+                                      created_at=parse_dt(a.get("entryDate")))
+                      for a in self._actions(external_id) if a.get("id") and _plain(a)],
+        )
+
+    def _actions(self, external_id: str) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        while True:  # 206 Partial Content: more pages follow
+            resp = self._call("GET", f"/incidents/id/{external_id}/actions", "read actions", ok=(200, 204, 206),
+                              params={"start": len(out), "page_size": _BATCH})
+            rows = resp.json() if resp.status_code != 204 else []
+            out.extend(rows or [])
+            if resp.status_code != 206 or not rows:
+                return out
+
+    def _lookup_id(self, path: str, name: str, what: str, key: str = "name", **params) -> str:
+        resp = self._call("GET", path, f"find {what}", ok=(200, 204, 206), params=params or None)
+        rows = resp.json() if resp.status_code != 204 else []
+        hit = next((r for r in rows or [] if (r.get(key) or "").strip().lower() == name.strip().lower()), None)
+        if not hit or not hit.get("id"):
+            raise RuntimeError(f"{LABEL}: no {what} named '{name}'")
+        return hit["id"]
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        fields: Dict[str, Any] = {}
+        if "status" in changes:
+            fields["processingStatus"] = {"id": self._lookup_id("/incidents/statuses", changes["status"], "processing status")}
+        if "priority" in changes:
+            fields["priority"] = {"id": self._lookup_id("/incidents/priorities", changes["priority"], "priority")}
+        if "group" in changes:
+            fields["operatorGroup"] = {"id": self._lookup_id(
+                "/operatorgroups", changes["group"], "operator group", key="groupName",
+                query=f'groupName=="{_fiql(changes["group"])}"')}
+        if "assignee" in changes:
+            fields["operator"] = {"id": self._lookup_id(
+                "/operators", changes["assignee"], "operator", key="email",
+                query=f'email=="{_fiql(changes["assignee"])}"')}
+        if fields:
+            self.update_ticket(external_id, fields)
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        self.update_ticket(external_id, {"action": text, "actionInvisibleForCaller": not public})
+
+    def add_attachment(self, external_id: str, filename: str, content: bytes, content_type: str) -> None:
+        self._call("POST", f"/incidents/id/{external_id}/attachments", "attach", headers={"Accept": "application/json"},
+                   files={"file": (filename, content, content_type or "application/octet-stream")})
+
+    def record_url(self, external_id: str) -> Optional[str]:
+        return f"{(self.console_url or '').rstrip('/')}/tas/secure/incident?unid={external_id}"
+
+
+def _plain(action: Dict[str, Any]) -> str:
+    """An action's text: plainText, else memoText without its markup."""
+    text = action.get("plainText") or re.sub(r"<[^>]+>", " ", action.get("memoText") or "")
+    return text.replace("\r\n", "\n").strip()
+
+
+def _fiql(value: str) -> str:
+    """A value inside a double-quoted FIQL string."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _status(inc: Dict[str, Any]) -> TicketStatus:

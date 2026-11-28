@@ -1,5 +1,5 @@
 """Two-way Help Desk <-> external ITSM sync (ServiceNow, Jira, BMC Helix, Halo, Broadcom,
-Freshservice, Zendesk, ManageEngine): one HDItsmTicketLink per (ticket, connection).
+Freshservice, Zendesk, ManageEngine, TOPdesk): one HDItsmTicketLink per (ticket, connection).
 
 Every sync of a link is one `reconcile`: read the external record, compare BOTH sides with
 the link's last-synced snapshots (hd_state / ext_state), push what changed in the Help Desk,
