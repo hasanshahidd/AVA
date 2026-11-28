@@ -959,21 +959,26 @@ def _easm_cve_counts(asset: ITAsset, ep: Dict[str, Any], db=None) -> Tuple[int, 
     if db is None:
         return cve, kev
     try:
+        # DISTINCT OPEN findings (dedup_key fold, resolved statuses out): the same basis as the asset's
+        # open-findings list (GET /assets/{id}/open-findings) and the register's open_findings number.
+        # It used to count every raw link row, resolved and duplicate ones included.
+        from sqlalchemy import or_
         from grc.models import Vulnerability, VulnerabilityAssetLink
-        cve = int(
-            db.query(VulnerabilityAssetLink)
-            .filter(VulnerabilityAssetLink.asset_id == asset.id)
-            .count()
-        )
-        kev = int(
-            db.query(VulnerabilityAssetLink)
-            .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
+        from grc.modules.pentest.service import _fold_distinct
+        from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+        cols = ("id", "cve_id", "title", "severity", "affected_url", "affected_component", "kev_flag")
+        rows = (
+            db.query(*(getattr(Vulnerability, c) for c in cols))
+            .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
             .filter(
                 VulnerabilityAssetLink.asset_id == asset.id,
-                Vulnerability.kev_flag.is_(True),
+                or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)),
             )
-            .count()
+            .all()
         )
+        dicts = [dict(zip(cols, r)) for r in rows]
+        cve = len(_fold_distinct(dicts, getattr(asset, "asset_type", None)))
+        kev = len(_fold_distinct([d for d in dicts if d.get("kev_flag")], getattr(asset, "asset_type", None)))
         return cve, kev
     except Exception:
         return cve, kev
