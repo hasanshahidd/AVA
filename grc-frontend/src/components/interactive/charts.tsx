@@ -27,6 +27,7 @@ export type Datum = {
   of?: number;                // denominator for the share column (omit = no share)
   value?: string;             // preformatted value instead of the count
   title?: string;             // drawer title override
+  count?: number;             // rows the drill opens, when `n` is a bar length / weight and not a count
 };
 
 const pctOf = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 100) : 0);
@@ -72,7 +73,7 @@ export function StatRows({ entity, rows, fill, scope }: { entity: EntityKey; row
     <ul className={`m-0 flex list-none flex-col p-0 ${fill ? 'flex-1 justify-between' : ''}`}>
       {rows.map((r) => (
         <li key={r.key} className="border-b border-[#F1F3F7] last:border-0">
-          <Drill as="div" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.n} label={r.label} title={r.title}
+          <Drill as="div" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.count ?? r.n} label={r.label} title={r.title}
             className="flex items-baseline gap-1.5 py-[6px] text-[12px]">
             <span className="min-w-0 flex-1 truncate text-[#334155]">{r.node ?? r.label}{r.hint && <span className="text-[#94A3B8]"> {r.hint}</span>}</span>
             <b className="min-w-[28px] shrink-0 text-right font-semibold tabular-nums text-[#0F172A]" style={r.c && r.n ? { color: r.c } : undefined}>{r.value ?? nfmt(r.n)}</b>
@@ -97,7 +98,7 @@ export function BarList({ entity, rows, max, color = T.base, labelWidth = 132, s
   return (
     <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-1.5' : 'gap-[3px]'} ${fill ? 'flex-1 justify-between' : ''}`}>
       {rows.map((r) => (
-        <Drill key={r.key} as="li" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.n} label={r.label} title={r.title}
+        <Drill key={r.key} as="li" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.count ?? r.n} label={r.label} title={r.title}
           className={stacked ? 'flex flex-col gap-1.5 py-[5px] text-[12px]' : 'flex items-center gap-2.5 py-[4px] text-[12px]'}>
           {stacked ? (
             <>

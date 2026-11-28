@@ -30,7 +30,7 @@ export type EstateTags = Partial<{
   side: string; cls: string; sub: string; os: string; os_line: string; hosting: string; verification: string; root: string;
   crit: string; owner: boolean; cis: boolean; seen30: boolean; seen: string; eol: string; life: string; life_set: boolean;
   env: string; dclass: string; origin: string; mgmt: string; team: string; in_scope: boolean; cde: boolean; ephi: boolean;
-  regulated: string; probed: boolean; tls_expired: boolean; tls_expiring: boolean; hw: boolean; posture: boolean; cap: boolean; cap_cpu: boolean; cap_ram: boolean; cap_disk: boolean; val: boolean; sw: boolean;
+  regulated: string; probed: boolean; tls_expired: boolean; tls_expiring: boolean; hw: boolean; posture: boolean; cap: boolean; cap_cpu: boolean; cap_ram: boolean; cap_disk: boolean; val: boolean; sw: boolean; fa: boolean;
 }>;
 /** An inventory row as GET /assets returns it (+ the joined tags). Structural, so the register's ITAsset rows fit. */
 export type AssetRec = Partial<Omit<ITAsset, 'id' | 'name'>> & {
@@ -118,6 +118,7 @@ const DIMS: Dim[] = [
   { key: 'hipaa', label: 'HIPAA scope', type: 'bool', get: (a) => !!a.ephi_environment, trueLabel: 'In HIPAA scope', falseLabel: 'Not in HIPAA scope' },
   { key: 'owned', label: 'Owner', type: 'bool', get: owned, trueLabel: 'Owner assigned', falseLabel: 'Without an owner' },
   { key: 'assessed', label: 'CIA assessed', type: 'bool', get: hasCia, trueLabel: 'CIA assessed', falseLabel: 'CIA not assessed' },
+  { key: 'formally_assessed', label: 'Criticality assessment', type: 'bool', get: tag('fa'), trueLabel: 'Approved criticality assessment', falseLabel: 'No approved criticality assessment' },
   { key: 'has_findings', label: 'Open findings', type: 'bool', get: (a) => (a.open_findings ?? 0) > 0, trueLabel: 'Has open findings', falseLabel: 'No open findings' },
   { key: 'advisory', label: 'Advisory', type: 'bool', get: (a) => (a.advisories ?? 0) > 0, trueLabel: 'Advisory-affected', falseLabel: 'Not advisory-affected' },
   { key: 'stale', label: 'Stale', type: 'bool', get: isStale, trueLabel: 'Not seen for 30+ days', falseLabel: 'Seen in 30 days / never seen' },
@@ -203,7 +204,8 @@ export const SEARCH_FIELDS: { key: string; label: string; get: (a: AssetRec) => 
 
 /** The rows a filter set means (see the bases in the header). Pure. */
 export function applyAssetFilters<T extends AssetRec>(all: T[], f: Filters, q?: string, matchOn?: string[]): T[] {
-  const everything = f.scope === 'all' || !!f.id || dec.include(f.scan_mode).includes('uncredential');
+  const everything = f.scope === 'all' || dec.include(f.id).length > 0 ||   // naming assets widens the basis; excluding some does not
+    dec.include(f.scan_mode).includes('uncredential');
   let rows = everything ? all : all.filter((a) => modeOf(a) !== 'uncredential');
   if (dec.bool(f.rollup)) rows = rollupAssets(rows, isExternalAsset, dnsName) as T[];
   const tests: ((a: AssetRec) => boolean)[] = [];

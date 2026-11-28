@@ -42,6 +42,7 @@ import {
 import { Mark } from '@/lib/interactive/mark';
 import { applyRiskFilters, riskCrit, withDepartments, type RiskRow } from '@/lib/interactive/entities/riskAssets';
 import { loadAssets } from '@/lib/interactive/assetBasis';
+import { getEntity } from '@/lib/interactive/entities';
 
 const MUTED = '#64748B', FAINT = '#94A3B8', INK = '#0F172A';
 
@@ -195,6 +196,14 @@ export default function RiskPostureWorkspace() {
     ...(pf.filters.department ? { department: pf.filters.department } : {}),
   }, {}, { tab: 'inventory' });
   const vulnIds = assets.filter((a) => (a.active_vulns ?? 0) > 0).map((a) => a.id);
+
+  // A FINDINGS number: counted by the findings entity itself (distinct findings, the register's basis), so the pill
+  // equals the drawer it opens. Summing each host's own count would count a finding shared by two hosts twice.
+  const findingsQ = useQuery({
+    queryKey: ['risk-posture.open-findings', vulnIds.join(',')], enabled: vulnIds.length > 0,
+    queryFn: async () => (await getEntity('findings')!.fetch({ asset: vulnIds.join(',') }, { skip: 0, limit: 1 })).total,
+  });
+  const openFindings = vulnIds.length ? findingsQ.data : 0;
 
   const recalc = () => {
     qc.invalidateQueries({ queryKey: ['risk-posture.dashboard'] });
@@ -510,11 +519,11 @@ export default function RiskPostureWorkspace() {
               <GapPill f={{ scored: '0' }} n={n({ scored: '0' })} label="not yet scored" tone="muted" />
               {/* a FINDINGS number: opens the open findings on the hosts that carry them */}
               {vulnIds.length
-                ? <Drill entity="findings" scope="none" filters={{ asset: vulnIds.join(',') }} count={D.openVulns} label="Open findings linked to the scored hosts" title="Open findings on the scored hosts" variant="none"
+                ? <Drill entity="findings" scope="none" filters={{ asset: vulnIds.join(',') }} count={openFindings} label="Open findings linked to the scored hosts" title="Open findings on the scored hosts" variant="none"
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E5EC] bg-white px-2.5 py-1 text-[11px] hover:bg-[#F6F7FB]">
-                    <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">{nfmt(D.openVulns)}</b><span className="text-[#5B6673]">open findings on scored hosts</span><span className="text-[#C6CDD4]">›</span>
+                    <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">{openFindings == null ? '…' : nfmt(openFindings)}</b><span className="text-[#5B6673]">open findings on scored hosts</span><span className="text-[#C6CDD4]">›</span>
                   </Drill>
-                : <GapPill n={D.openVulns} label="open findings on scored hosts" tone="danger" />}
+                : <GapPill n={0} label="open findings on scored hosts" tone="danger" />}
             </div>
           </div>
         </Card>

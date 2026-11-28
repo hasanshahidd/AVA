@@ -46,7 +46,7 @@ export default function CriticalityAnalyticsPage() {
   const shown = rowsFor({});
   // Top 10 by criticality band (ISCA scores run 6–32 and IACA 0–4, so the band, not the raw score, ranks them).
   const top: Datum[] = [...shown].sort((a, b) => BAND_WEIGHT[critBand(b)] - BAND_WEIGHT[critBand(a)] || a.name.localeCompare(b.name)).slice(0, 10)
-    .map((r) => ({ key: `${r.kind}:${r.id}`, label: r.name, n: BAND_WEIGHT[critBand(r)], value: words(critBand(r)), c: CRIT_BAND_COLOR[critBand(r)], filters: { id: `${r.kind}:${r.id}` }, title: `Assessment: ${r.name}` }));
+    .map((r) => ({ key: `${r.kind}:${r.id}`, label: r.name, n: BAND_WEIGHT[critBand(r)], count: 1, value: words(critBand(r)), c: CRIT_BAND_COLOR[critBand(r)], filters: { id: `${r.kind}:${r.id}` }, title: `Assessment: ${r.name}` }));
   const overdue = rowsFor({ overdue: '1' }).sort((a, b) => (critDaysInReview(b) ?? 0) - (critDaysInReview(a) ?? 0));
   const coveredIds = Array.from(new Set(shown.map((r) => r.linked_asset_id).filter((x): x is number => !!x)));
   const totalAssets = coverageQ.data?.total_assets ?? 0;
