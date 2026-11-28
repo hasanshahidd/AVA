@@ -53,7 +53,9 @@ export default function AssetHistoryFeed() {
   });
   const items = useMemo(() => q.data ?? [], [q.data]);
   const summary = useMemo(() => summarise(items), [items]);
-  const view = useMemo(() => ({ ...filters, category: pickCategory(summary, filters.category) }), [filters, summary]);
+  // Arriving with register filters (?f.*, e.g. "Open in register" from a drawer): the chips are the whole filter, so the
+  // per-category tab must not narrow the list any further (it used to show only the first category's changes).
+  const view = useMemo(() => ({ ...filters, category: uf.active ? 'all' : pickCategory(summary, filters.category) }), [filters, summary, uf.active]);
   const shown = useMemo(() => applyChangeFilters(applyFilters(items, view), uf.filters), [items, view, uf.filters]);
 
   const switcher = (
@@ -134,7 +136,7 @@ export default function AssetHistoryFeed() {
         { label: 'Fields changed', value: summary.fieldChanges, sub: `${summary.bySource.length} source${summary.bySource.length === 1 ? '' : 's'}` },
         { label: 'Last change', value: relTime(summary.last), sub: summary.last ? fmtDate(summary.last) : undefined },
       ]} />
-      <CategoryTabs summary={summary} value={view.category} onChange={(c) => patch({ category: c })} />
+      {!uf.active && <CategoryTabs summary={summary} value={view.category} onChange={(c) => patch({ category: c })} />}
       <FilterBar filters={view} patch={patch} summary={summary} showActor={false}
         placeholder="Search asset, field or value"
         period={period}
