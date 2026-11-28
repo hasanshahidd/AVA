@@ -156,6 +156,7 @@ def _bootstrap() -> None:
         "grc.modules.connectors.providers.onelogin",
         # Directory — cloud IdP user import (on-prem AD/LDAP lives in sso_router)
         "grc.modules.connectors.providers.directories",
+        "grc.modules.connectors.providers.freeipa",
         # Pen-test — exploit feed
         "grc.modules.connectors.providers.metasploit",
         "grc.modules.connectors.providers.core_impact",

@@ -21,6 +21,7 @@ from ..base import ConnectionTestResult, DirectoryAdapter, DirectoryUser
 from ..registry import ProviderField, ProviderMeta
 from ._adapter_kit import FETCH_TIMEOUT, first_page_items, ok, probe, require_http_url, same_origin
 from .auth0 import AUTH0_FIELDS, Auth0Adapter
+from .duo import META as DUO_META, DuoAdapter
 from .entra import META as ENTRA_META, EntraAdapter
 from .google_workspace import ADMIN_BASE, DIRECTORY_SCOPE, GOOGLE_FIELDS, GoogleWorkspaceAdapter
 from .jumpcloud import CONSOLE_API, META as JUMPCLOUD_META, JumpCloudAdapter
@@ -228,6 +229,41 @@ class Auth0DirectoryAdapter(DirectoryAdapter, Auth0Adapter):
         return out[:limit]
 
 
+# ─── Cisco Duo ──────────────────────────────────────────────────────────
+
+class DuoDirectoryAdapter(DirectoryAdapter, DuoAdapter):
+    """Duo Admin API users: GET /admin/v1/users?limit=300&offset=n (signed like the
+    log pull), paged by response.metadata.next_offset until it is absent."""
+    provider = "duo_directory"
+    _PAGE = 300  # Duo's users page-size ceiling
+    _INACTIVE = {"disabled", "pending deletion"}  # "locked out" is temporary, "bypass" is an active user
+
+    def _users(self, offset: int, limit: int) -> Dict[str, Any]:
+        return ok("Duo", self._get("/admin/v1/users", {"limit": limit, "offset": offset}), "user list").json() or {}
+
+    def test_connection(self) -> ConnectionTestResult:
+        return probe("Duo", lambda: self._users(0, 1))
+
+    def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
+        out: List[DirectoryUser] = []
+        offset = 0
+        for _ in range(_MAX_PAGES):
+            body = self._users(offset, self._PAGE)
+            for u in body.get("response") or []:
+                if not isinstance(u, dict):
+                    continue
+                out.append(DirectoryUser(
+                    external_id=str(u.get("user_id")), email=u.get("email"),
+                    display_name=u.get("realname") or _name(u.get("firstname"), u.get("lastname")),
+                    username=u.get("username"),
+                    active=str(u.get("status") or "active").lower() not in self._INACTIVE, raw=u))
+            nxt = (body.get("metadata") or {}).get("next_offset")
+            if nxt in (None, "") or len(out) >= limit:
+                break
+            offset = int(nxt)
+        return out[:limit]
+
+
 # ─── Registry entries ───────────────────────────────────────────────
 
 _IMPORT = " Imported people appear in User Management (no password; they sign in via SSO)."
@@ -259,4 +295,7 @@ METAS = [
           "The worker app needs the Identity Data Read Only role."),
     _meta("auth0_directory", "Auth0", Auth0DirectoryAdapter, AUTH0_FIELDS, "client_credentials",
           "https://auth0.com/docs/api/management/v2/users/get-users", "Needs the read:users scope."),
+    _meta("duo_directory", "Cisco Duo", DuoDirectoryAdapter, DUO_META.fields, "api_key",
+          "https://duo.com/docs/adminapi#retrieve-users",
+          "The Admin API application needs \"Grant read resource\"."),
 ]
