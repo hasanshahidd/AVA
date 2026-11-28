@@ -27,7 +27,8 @@ from .models import ItsmAlertLink, ItsmApiKey
 
 AUTO_RESOLVE = "alerts:auto_resolve"  # per-key: an up/recovery alert resolves its open ticket
 REPORTING = "reporting:read"         # the read-only Power BI / OData feed (odata.py); never combined
-SCOPES = ("tickets:create", "alerts:ingest", AUTO_RESOLVE, REPORTING)
+REPORTING_TEXT = "reporting:free_text"  # with REPORTING only: the feed also carries worklog notes / CSAT comments
+SCOPES = ("tickets:create", "alerts:ingest", AUTO_RESOLVE, REPORTING, REPORTING_TEXT)
 PROCESSES = ("incident", "service_request", "problem", "change", "question")
 KEY_PREFIX = "itsm_"
 
@@ -57,7 +58,9 @@ def create_key(db: Session, tid: int, name: str, scopes: List[str], user: Option
     bad = [s for s in scopes if s not in SCOPES]
     if bad or not scopes:
         raise ValueError(f"scopes must be one or more of {', '.join(SCOPES)}.")
-    if REPORTING in scopes and len(scopes) > 1:
+    if REPORTING_TEXT in scopes and REPORTING not in scopes:
+        raise ValueError("Free-text access is an option of a reporting (read-only) key.")
+    if REPORTING in scopes and set(scopes) - {REPORTING, REPORTING_TEXT}:
         raise ValueError("A reporting (read-only) key cannot also create tickets or alerts. Make two keys.")
     raw = KEY_PREFIX + secrets.token_urlsafe(32)
     row = ItsmApiKey(tenant_id=tid, name=name[:120], key_prefix=raw[:12], key_hash=_hash(raw),

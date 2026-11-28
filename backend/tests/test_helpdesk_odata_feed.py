@@ -8,7 +8,9 @@ import os
 os.environ.setdefault("SESSION_SECRET", "test-hd-odata")
 
 import base64
+import json
 import xml.etree.ElementTree as ET
+from urllib.parse import urljoin
 from datetime import datetime
 
 import pytest
@@ -159,7 +161,7 @@ def test_select_filter_orderby_count(client, db):
     assert body["@odata.count"] == 3
     assert body["value"] == [{"Id": 4, "Subject": "T4", "Status": "Open"}, {"Id": 3, "Subject": "T3", "Status": "Open"},
                              {"Id": 2, "Subject": "T2", "Status": "Open"}]
-    assert body["@odata.context"].endswith("/$metadata#Tickets(Id,Subject,Status)")
+    assert body["@odata.context"].endswith("$metadata#Tickets(Id,Subject,Status)")
     full = get(client, "/Tickets", key, **{"$filter": "Id eq 1"}).json()["value"][0]
     assert (full["Priority"], full["CreatedAt"], full["Team"]) == ("High", "2026-11-01T08:00:00Z", None)
 
@@ -180,25 +182,67 @@ def test_server_driven_paging_with_next_link(client, db, monkeypatch):
     while url:
         body = client.get(url, headers={"X-API-Key": key}).json()
         seen += [v["Id"] for v in body["value"]]
-        url = body.get("@odata.nextLink")
+        url = body.get("@odata.nextLink") and urljoin(url, body["@odata.nextLink"])  # relative link
         pages += 1
     assert (seen, pages) == ([1, 2, 3, 4, 5], 3)     # tenant 2's ticket never appears
 
     body = get(client, "/Tickets", key, **{"$top": "3", "$select": "Id"}).json()
     assert [v["Id"] for v in body["value"]] == [1, 2]
-    nxt = body["@odata.nextLink"]
+    nxt = urljoin(f"{ROOT}/Tickets", body["@odata.nextLink"])
     assert "$skip=2" in nxt and "$top=1" in nxt
     last = client.get(nxt, headers={"X-API-Key": key}).json()
     assert [v["Id"] for v in last["value"]] == [3] and "@odata.nextLink" not in last
 
 
-def test_next_link_uses_the_public_proxy_url(client, db, monkeypatch):
+def test_next_link_uses_the_configured_url_never_the_host_headers(client, db, monkeypatch):
     monkeypatch.setattr(O, "PAGE_MAX", 1)
+    monkeypatch.delenv("HELPDESK_PORTAL_URL", raising=False)
     key = feed_key(db)
     url = f"{ROOT}/Tickets"
-    r = client.get(url, headers={"X-API-Key": key, "X-Forwarded-Host": "desk.example.com",
-                                 "X-Forwarded-Proto": "https,http"})
-    assert r.json()["@odata.nextLink"].startswith("https://desk.example.com/api/itsm-integrations/odata/acme/Tickets?")
+    spoof = {"X-API-Key": key, "X-Forwarded-Host": "evil.example", "Host": "evil.example"}
+    body = client.get(url, headers=spoof).json()
+    assert body["@odata.nextLink"].startswith("Tickets?") and "evil" not in json.dumps(body)
+    monkeypatch.setenv("HELPDESK_PORTAL_URL", "https://desk.example.com/")
+    body = client.get(url, headers=spoof).json()
+    assert body["@odata.nextLink"].startswith("https://desk.example.com/api/itsm-integrations/odata/acme/Tickets?")
+    assert body["@odata.context"].startswith("https://desk.example.com/api/itsm-integrations/odata/acme/$metadata")
+
+
+def test_unknown_tenant_is_the_same_401_as_a_bad_key(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    monkeypatch.setattr(O, "_active_slug", lambda slug: None)
+
+    async def first():
+        return await O.feed_db(None, "nobody").__anext__()
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(first())
+    assert e.value.status_code == 401 and e.value.detail == O._unauthorized().detail
+
+
+def test_skip_is_capped(client, db):
+    key = feed_key(db)
+    assert get(client, "/Tickets", key, **{"$skip": str(O.SKIP_MAX)}).status_code == 200
+    assert get(client, "/Tickets", key, **{"$skip": str(O.SKIP_MAX + 1)}).status_code == 400
+
+
+def test_free_text_needs_a_key_created_with_it(client, db):
+    db.query(HDTicket).filter(HDTicket.id == 2).update({"feedback_extra": "call me on 0300-1234567"})
+    db.query(HDTicketWorklog).update({"note": "reset the CFO's password"})
+    db.commit()
+    plain = feed_key(db)
+    assert "Comment" not in get(client, "/Csat", plain).json()["value"][0]
+    assert "Note" not in get(client, "/Worklogs", plain).json()["value"][0]
+    for opts in ({"$select": "Note"}, {"$filter": "Note eq 'x'"}, {"$orderby": "Note"}):
+        assert get(client, "/Worklogs", plain, **opts).status_code == 400   # can't probe it either
+    assert 'Name="Comment"' not in get(client, "/$metadata", plain).text
+    full = S.create_key(db, 1, "BI text", ["reporting:read", "reporting:free_text"], "admin@x")[1]
+    assert get(client, "/Csat", full).json()["value"][0]["Comment"] == "call me on 0300-1234567"
+    assert get(client, "/Worklogs", full).json()["value"][0]["Note"] == "reset the CFO's password"
+    with pytest.raises(ValueError):
+        S.create_key(db, 1, "bad", ["reporting:free_text"], "admin@x")
+    with pytest.raises(ValueError):
+        S.create_key(db, 1, "bad", ["reporting:free_text", "reporting:read", "tickets:create"], "admin@x")
 
 
 # ── auth + scope ────────────────────────────────────────────────────────────
@@ -245,7 +289,7 @@ def test_service_document_and_metadata(client, db):
     key = feed_key(db)
     svc = get(client, "", key).json()
     assert [v["name"] for v in svc["value"]] == ["Tickets", "Worklogs", "SlaOutcomes", "Csat"]
-    assert svc["value"][0]["url"] == "http://testserver/itsm-integrations/odata/acme/Tickets"
+    assert svc["value"][0]["url"] == "Tickets"  # relative to the service root (no HELPDESK_PORTAL_URL here)
     r = get(client, "/$metadata", key)
     assert r.headers["content-type"].startswith("application/xml")
     ns = {"e": "http://docs.oasis-open.org/odata/ns/edm"}
