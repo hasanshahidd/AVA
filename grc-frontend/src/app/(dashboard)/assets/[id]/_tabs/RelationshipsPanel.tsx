@@ -414,6 +414,9 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
           ) : items.length === 0 ? (
             <>
               <Empty text="No relationships mapped." hint="Add one to record what this asset depends on — it drives the blast radius on the finding's Exploit Test tab." />
+              <p data-list-hint="relationships" style={{ fontSize: 11, color: 'var(--muted)', margin: '8px 0 0', textAlign: 'center' }}>
+                Once a relationship is added, a search box appears here: it searches this asset&apos;s relationships by the other asset&apos;s name, and filters them by type, direction and the other asset&apos;s criticality.
+              </p>
               {guideEnabled && <div style={{ marginTop: 8 }}><GuideMarker id="asset.relEmptyState" n={3} /></div>}
             </>
           ) : (

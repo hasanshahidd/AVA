@@ -56,7 +56,7 @@ export default function TeamsAdminPage() {
   if (isLoading) return <PageLoader className="h-64" />;
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       {error && (
         <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-rose-700 text-sm flex items-center justify-between">
           <span><AlertCircle size={14} className="inline mr-2" />{error}</span>
@@ -70,7 +70,7 @@ export default function TeamsAdminPage() {
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl shadow-card">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-card flex min-h-0 flex-1 flex-col">
         <div className="p-6 border-b border-slate-200 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
             <Users size={16} className="text-slate-600" />
@@ -85,7 +85,7 @@ export default function TeamsAdminPage() {
           </button>
         </div>
 
-        <div className="p-6">
+        <div className="p-6 min-h-0 flex-1 overflow-auto">
           {(!teams || teams.length === 0) ? (
             <div className="text-center py-12">
               <Users className="mx-auto h-12 w-12 text-slate-300 mb-3" />

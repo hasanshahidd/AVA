@@ -2,20 +2,10 @@
 
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { INGEST_JOBS, REVIEW_QUEUE } from '@/lib/interactive/pageLists';
 import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
-
-const INGEST_JOBS: ListDef<any> = {
-  key: 'ingest-jobs', scope: 'CIS benchmark ingest jobs',
-  fields: [{ key: 'original_filename', label: 'File', get: (j) => j.original_filename }, { key: 'benchmark', label: 'Benchmark', get: (j) => j.benchmark ?? j.benchmark_name }, { key: 'status', label: 'Status', get: (j) => j.status }, { key: 'error', label: 'Error', get: (j) => j.error ?? j.error_message }],
-  facets: [{ key: 'status', label: 'Status', type: 'enum', get: (j) => j.status }],
-};
-const REVIEW_QUEUE: ListDef<any> = {
-  key: 'review-queue', scope: 'rules waiting for review',
-  fields: [{ key: 'rule_id', label: 'Rule ID', get: (p) => p.rule_id }, { key: 'title', label: 'Title', get: (p) => p.title }, { key: 'benchmark', label: 'Benchmark', get: (p) => p.benchmark }],
-  facets: [{ key: 'benchmark', label: 'Benchmark', type: 'enum', get: (p) => p.benchmark }, { key: 'severity', label: 'Severity', type: 'enum', get: (p) => p.severity }, { key: 'runner_type', label: 'Runs on', type: 'enum', get: (p) => p.runner_type }],
-};
 
 type Job = {
   id: number;

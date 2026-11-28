@@ -336,7 +336,7 @@ export default function RolesManagementPage() {
   }
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <h1 className="text-lg sm:text-xl font-semibold text-slate-900 tracking-tight">Role Management</h1>
@@ -365,7 +365,7 @@ export default function RolesManagementPage() {
 
       <ListBar def={ADMIN_ROLES} list={list} slash />
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden" ref={list.box}>
+      <div className="bg-white border border-slate-200 rounded-lg overflow-auto flex-1 min-h-0" ref={list.box}>
         {list.active && !filteredRoles.length ? <ListEmpty def={ADMIN_ROLES} list={list} /> : <DataTable data={filteredRoles} columns={columns} />}
       </div>
 

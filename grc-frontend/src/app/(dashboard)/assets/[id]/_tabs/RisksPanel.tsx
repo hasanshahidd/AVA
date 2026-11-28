@@ -23,7 +23,8 @@
  * mint-teal language) rather than dropped.
  */
 
-import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
+import { MAPPED_CONTROLS } from '@/lib/interactive/pageLists';
 import { Mark } from '@/lib/interactive/mark';
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
@@ -392,17 +393,6 @@ const KIND_LABEL: Record<'internal' | 'framework' | 'legacy', string> = {
 };
 
 /** What the "mapped controls" search on the Risk & Controls tab looks through. */
-const MAPPED_CONTROLS: ListDef<any> = {
-  key: 'controls', scope: 'controls mapped to this asset',
-  fields: [{ key: 'code', label: 'Control code', get: (c) => c.code }, { key: 'name', label: 'Control', get: (c) => c.name }, { key: 'category', label: 'Category', get: (c) => c.category }],
-  facets: [
-    { key: 'kind', label: 'Control library', type: 'enum', options: [{ value: 'internal', label: 'Internal controls' }, { value: 'framework', label: 'Framework controls' }, { value: 'legacy', label: 'Legacy controls' }], get: (c) => c.kind },
-    { key: 'status', label: 'Status', type: 'enum', get: (c) => c.status ?? c.implementation_status },
-    { key: 'coverage_status', label: 'Coverage', type: 'enum', get: (c) => c.coverage_status },
-    { key: 'category', label: 'Category', type: 'enum', get: (c) => c.category },
-  ],
-};
-
 function MappedControlsCard({
   asset, allControls, controlsLoading, coveragePctFromApi,
   onLinkControl, isLinkingControl,

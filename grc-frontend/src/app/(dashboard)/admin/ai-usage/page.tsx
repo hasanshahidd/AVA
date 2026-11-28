@@ -1,6 +1,7 @@
 'use client';
 
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { AiCalls, type CallsDrill } from './_calls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   adminApi,
@@ -64,6 +65,12 @@ export default function TokenUsagePage() {
   const usageUrl = useUrlFilters('c.ai-usage');
   const query = usageUrl.text('q');
   const setQuery = (v: string) => usageUrl.set('q', v || null, 'replace');
+  // A figure drills to the AI calls behind it; which one is open lives in the URL (?dr.*) so the link reopens it.
+  const dr = useUrlFilters('dr');
+  const drillOpen: CallsDrill | null = dr.text('from')
+    ? { title: dr.text('title'), module: dr.text('module') || undefined, feature: dr.text('feature') || undefined, user: dr.text('user') || undefined, from: dr.text('from'), to: dr.text('to') || undefined }
+    : null;
+  const openCalls = (d: CallsDrill) => dr.replaceAll(Object.fromEntries(Object.entries(d).filter(([, v]) => v)) as Record<string, string>);
   const [showBudgets, setShowBudgets] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
@@ -130,6 +137,9 @@ export default function TokenUsagePage() {
       ? d.toLocaleTimeString([], { hour: 'numeric' })
       : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }, [data?.granularity]);
+
+  // one bar of "Usage over time" covers one hour (24H view) or one day
+  const bucketEnd = (iso: string) => new Date(new Date(iso).getTime() + (data?.granularity === 'hour' ? 3_600_000 : 86_400_000) - 1).toISOString();
 
   const exportCsv = async () => {
     const res = await adminApi.exportAIUsage({ date_from: rangeDateFrom() });
@@ -306,7 +316,7 @@ export default function TokenUsagePage() {
             <div className="tu-row2" style={{ marginTop: 14, animation: animate ? 'tuFade .45s ease .12s both' : undefined }}>
               {/* usage over time */}
               <Card>
-                <CardHead title="Usage over time" hint="stacked by module · click legend to isolate" />
+                <CardHead title="Usage over time" hint="stacked by module · click a bar to list its AI calls · click legend to isolate" />
                 <div style={{ padding: '14px 20px 16px' }}>
                   <div style={{ height: 180, display: 'flex', alignItems: 'flex-end', gap: (chart && chart.totals.length > 40) ? 2 : 4 }}>
                     {chart && chart.totals.map((tot, i) => {
@@ -318,7 +328,11 @@ export default function TokenUsagePage() {
                           {chart.visible.map((m) => {
                             const v = pt.values[m.module_key] || 0;
                             if (!v) return null;
-                            return <div key={m.module_key} style={{ height: `${(v / tot) * 100}%`, background: m.color, borderRadius: '2px 2px 0 0' }} />;
+                            return <div key={m.module_key} role="button" tabIndex={0} data-usage-mark="bar" data-tokens={v}
+                              title={`${m.label} · ${dateLabel} · ${fmtFull(v)} tokens. Click to list the AI calls`}
+                              onClick={() => openCalls({ title: `AI calls of ${m.label} · ${dateLabel}`, module: m.module_key, from: new Date(pt.date).toISOString(), to: bucketEnd(pt.date) })}
+                              onKeyDown={(e) => { if (e.key === 'Enter') openCalls({ title: `AI calls of ${m.label} · ${dateLabel}`, module: m.module_key, from: new Date(pt.date).toISOString(), to: bucketEnd(pt.date) }); }}
+                              style={{ height: `${(v / tot) * 100}%`, background: m.color, borderRadius: '2px 2px 0 0', cursor: 'pointer' }} />;
                           })}
                         </div>
                       );
@@ -421,7 +435,10 @@ export default function TokenUsagePage() {
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.label}</span>
                             {overBudget && <span style={{ fontSize: 10.5, fontWeight: 600, color: C.rust, background: C.rustBg, borderRadius: 99, padding: '2px 7px', whiteSpace: 'nowrap' }}>{m.budget_pct!.toFixed(0)}% of budget</span>}
                           </span>
-                          <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12.5 }}>{fmtTokens(m.tokens)}</span>
+                          <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12.5 }}>
+                            <button type="button" data-usage-mark="module" data-tokens={m.tokens} title={`List the AI calls of ${m.label} in this period`} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}
+                              onClick={(e) => { e.stopPropagation(); openCalls({ title: `AI calls of ${m.label} · ${data.range_label}`, module: m.module_key, from: rangeDateFrom() }); }}>{fmtTokens(m.tokens)}</button>
+                          </span>
                           <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12, color: C.muted }}>{data.cost_configured ? money(m.cost) : '—'}</span>
                           <ShareCell share={m.share} color={m.color} />
                           <span style={{ textAlign: 'right' }}><Trend v={m.trend} /></span>
@@ -429,7 +446,10 @@ export default function TokenUsagePage() {
                         {open && m.features.map((f) => (
                           <div key={f.feature_key} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '7px 22px', borderTop: `1px solid ${C.rowBorder}`, background: C.subtle2, alignItems: 'center' }}>
                             <span style={{ paddingLeft: 27, fontSize: 12.5, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.label}</span>
-                            <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12, color: C.ink2 }}>{fmtTokens(f.tokens)}</span>
+                            <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12, color: C.ink2 }}>
+                              <button type="button" data-usage-mark="feature" data-tokens={f.tokens} title={`List the AI calls of ${f.label} in this period`} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}
+                                onClick={() => openCalls({ title: `AI calls of ${m.label} › ${f.label} · ${data.range_label}`, module: m.module_key, feature: f.feature_key, from: rangeDateFrom() })}>{fmtTokens(f.tokens)}</button>
+                            </span>
                             <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12, color: C.muted }}>{data.cost_configured ? money(f.cost) : '—'}</span>
                             <ShareCell share={f.share} color="#C9C8BE" thin />
                             <span style={{ textAlign: 'right' }}><Trend v={f.trend} /></span>
@@ -461,7 +481,10 @@ export default function TokenUsagePage() {
                           <div style={{ fontSize: 11.5, color: C.faint }}>{c.department || '—'}</div>
                         </div>
                         <div style={{ textAlign: 'right', flex: 'none' }}>
-                          <div style={{ fontFamily: MONO, fontSize: 12.5 }}>{fmtTokens(c.tokens)}</div>
+                          <div style={{ fontFamily: MONO, fontSize: 12.5 }}>
+                            <button type="button" data-usage-mark="user" data-tokens={c.tokens} title={`List the AI calls made by ${c.display_name} in this period`} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}
+                              onClick={() => openCalls({ title: `AI calls made by ${c.display_name} · ${data.range_label}`, user: c.username, from: rangeDateFrom() })}>{fmtTokens(c.tokens)}</button>
+                          </div>
                           <div style={{ width: 64, height: 4, background: C.track, borderRadius: 2, marginTop: 4, overflow: 'hidden' }}>
                             <div style={{ height: '100%', width: `${(c.tokens / top) * 100}%`, background: color, borderRadius: 2 }} />
                           </div>
@@ -475,6 +498,8 @@ export default function TokenUsagePage() {
                 </div>
               </Card>
             </div>
+
+            {drillOpen && <AiCalls drill={drillOpen} onClose={() => dr.clear()} />}
 
             <div style={{ marginTop: 16, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
               Token counts are captured per provider call · cost estimated at the configured blended rate · trends compare against the immediately preceding window.

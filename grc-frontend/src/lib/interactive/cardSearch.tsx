@@ -153,7 +153,8 @@ export function ListBar<R>({ def, list, className = '', slash = false, views, so
 
 /** Honest empty state for a filtered list. Renders nothing while rows are shown. */
 export function ListEmpty<R>({ def, list }: { def: ListDef<R>; list: ListSearch<R> }) {
-  if (list.rows.length || !list.total) return null;
+  if (!list.total) return <p className="m-0 py-1 text-[11px] text-[#94A3B8]" data-list-hint={def.key}>Nothing to search yet: once there are {def.scope}, a search with filters appears here.</p>;
+  if (list.rows.length) return null;
   return (
     <div className="flex items-center justify-center gap-2 py-4 text-[12px] text-[#64748B]" data-list-empty={def.key}>
       No {def.scope} match.
