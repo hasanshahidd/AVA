@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Building2, Search, Globe, Pencil } from "lucide-react";
+import { Building2, Search, Globe, Pencil, Users } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
 import { NewBtn, hdCall } from "../_admin";
 import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
+import { CustomerContactsModal } from "./_members";
 
 // Writes are gated on helpdesk:settings:manage (people.py customer endpoints).
 const FIELDS: FieldSpec[] = [
@@ -13,10 +14,14 @@ const FIELDS: FieldSpec[] = [
   { key: "domain", label: "Domain", max: 140 },
 ];
 
+const primaryName = (c: any): string | undefined =>
+  (c.contacts || []).find((m: any) => m.contact === c.primary_contact)?.full_name;
+
 export default function CustomersPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/customers");
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<any | null | undefined>(undefined); // undefined = closed, null = new
+  const [membersOf, setMembersOf] = useState<string | null>(null); // customer id whose contacts are open
   const canWrite = usePermissions().hasPermission("helpdesk:settings:manage");
   const customers: any[] = Array.isArray(data?.customers) ? data.customers : [];
   const rows = useMemo(() => {
@@ -37,7 +42,7 @@ export default function CustomersPage() {
           {canWrite && <NewBtn label="New customer" onClick={() => setEditing(null)} />}
         </>} />
       {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title="No customers found" hint={q ? "Try a different search." : undefined} /> : (
+      {loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title={q ? "No customers found" : "No customers yet"} hint={q ? "Try a different search." : canWrite ? "Add your first customer, then open its contacts to set a primary contact." : undefined} /> : (
         <Table head={canWrite ? ["Customer", "Domain", "Contacts", ""] : ["Customer", "Domain", "Contacts"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">
@@ -47,7 +52,13 @@ export default function CustomersPage() {
               <td className="px-4 py-2.5">{c.domain
                 ? <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700"><Globe size={12} />{c.domain}</span>
                 : <span className="text-slate-300">—</span>}</td>
-              <td className="px-4 py-2.5 text-slate-600">{c.contacts_count ?? 0}</td>
+              <td className="px-4 py-2.5 text-slate-600">{canWrite ? (
+                <button onClick={() => setMembersOf(c.name)} className="inline-flex items-center gap-1.5 font-medium text-[#005B96] hover:underline">
+                  <Users size={14} />{c.contacts_count ?? 0} · manage
+                </button>
+              ) : (c.contacts_count ?? 0)}
+                {primaryName(c) && <div className="text-xs text-slate-500">Primary: {primaryName(c)}</div>}
+              </td>
               {canWrite && (
                 <td className="px-4 py-2.5 text-right"><span className="inline-flex items-center gap-3">
                   <button onClick={() => setEditing(c)} aria-label={`Edit ${c.customer_name}`} className="text-slate-300 hover:text-[#005B96]"><Pencil size={15} /></button>
@@ -65,6 +76,9 @@ export default function CustomersPage() {
           ? hdCall("post", `/helpdesk/customers/${encodeURIComponent(editing.name)}/update`, v)
           : hdCall("post", "/helpdesk/customers", { ...v, domain: v.domain || null }))}
         onSaved={() => { setEditing(undefined); reload(); }} />
+      {membersOf && customers.find((c) => c.name === membersOf) && (
+        <CustomerContactsModal customer={customers.find((c) => c.name === membersOf)} onClose={() => setMembersOf(null)} onChanged={reload} />
+      )}
     </div>
   );
 }
