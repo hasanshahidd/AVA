@@ -581,8 +581,8 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
     """Per-ticket {str(id): {department, source, source_kind, source_finding_id}} so
     the list + detail can show WHERE a ticket came from (Hasan's ask). Batched +
     non-fatal. Source precedence: a vulnerability finding (via VulnTicketLink) →
-    another ticket it was raised from (origin_process #id) → its intake department →
-    the portal."""
+    another ticket it was raised from (origin_process #id) → the intake channel
+    (ticket_channel). The department is its own field, never the Source."""
     dept_ids = {t.department_id for t in rows if t.department_id}
     dept_names = (
         {d.id: d.name for d in db.query(HDDepartment).filter(HDDepartment.id.in_(dept_ids)).all()}

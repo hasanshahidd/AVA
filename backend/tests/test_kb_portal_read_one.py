@@ -17,7 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import (GRCUser, HDAgent, HDArticle, HDArticleCategory,
-                        HDArticleFeedback)
+                        HDArticleFeedback, HDAttachment)
 from grc.modules.helpdesk_native import kb
 
 TENANT = 1
@@ -25,7 +25,8 @@ OTHER = 2
 REQUESTER = "user@acme.test"
 AGENT = "agent@acme.test"
 
-TABLES = (HDArticleCategory, HDArticle, HDAgent, HDArticleFeedback, GRCUser)
+TABLES = (HDArticleCategory, HDArticle, HDAgent, HDArticleFeedback, GRCUser,
+          HDAttachment)  # get_article lists the article's attachments
 
 
 @pytest.fixture

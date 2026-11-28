@@ -26,7 +26,7 @@ from sqlalchemy.orm import sessionmaker
 from grc.models import (
     Tenant, HDTicket, HDTicketStatus, HDStateTransition, HDTicketActivity,
     HDApproval, HDApprovalVote, HDCommunication, HDTicketComment,
-    HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog,
+    HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog, HDAgent,
 )
 from grc.modules.helpdesk_native import tickets, approvals, portal
 
@@ -58,10 +58,11 @@ def db():
     engine = create_engine("sqlite://")
     for m in (Tenant, HDTicket, HDTicketStatus, HDStateTransition, HDTicketActivity,
               HDApproval, HDApprovalVote, HDCommunication, HDTicketComment,
-              HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog):
+              HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog, HDAgent):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=TENANT, name="Acme", slug="acme"))
+    s.add(HDAgent(tenant_id=TENANT, user="agent@x.com", agent_name="Agent", is_active=True))  # assign() validates it
     by_label = {}
     for label, proc, cat, order in _STATUSES:
         st = HDTicketStatus(tenant_id=TENANT, label_agent=label, category=cat,
