@@ -6,8 +6,8 @@ running an analysis, hints, recording a resolution, preparing a fix and editing 
 execute:workflows, write:reports) are ``helpdesk:tickets:edit``; approving, rejecting or stopping a fix and
 approving or returning a report (execute:fixes, execute:reports) are ``helpdesk:processes:manage``; the
 memory's episodes and playbooks (write:memory) and every setting are ``helpdesk:settings:manage``.
-Sending the RCA to a connected Teams, Slack, Jira or ServiceNow connection (execute:workflows) is
-``helpdesk:tickets:edit``. Fixes stay refused unless the tenant turned ``rca_fixes`` on. Every mutation is audited
+Sending the RCA to a connected Teams, Slack, Jira or ServiceNow connection (it leaves CAIVA, and makes the
+connection's route on first use) is ``helpdesk:processes:manage``, held by problem / major-incident managers. Fixes stay refused unless the tenant turned ``rca_fixes`` on. Every mutation is audited
 (``hd_audit``).
 """
 from __future__ import annotations
@@ -725,7 +725,7 @@ def get_deliveries(name: str, db: Session = Depends(get_db), _: bool = Depends(r
 
 @router.post("/tickets/{name}/rca/deliveries", status_code=201,
              description="Send the latest RCA to a connected Teams, Slack, Jira or ServiceNow connection")
-def send_rca(name: str, body: DeliveryIn, db: Session = Depends(get_db), _: bool = Depends(require_edit),
+def send_rca(name: str, body: DeliveryIn, db: Session = Depends(get_db), _: bool = Depends(require_processes_manage),
              actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
     ticket = _ticket(db, tid, name)

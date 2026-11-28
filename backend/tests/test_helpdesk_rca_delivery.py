@@ -44,8 +44,10 @@ class Wire:
 
 @pytest.fixture
 def wire(monkeypatch):
+    from tests.connector_http_fake import offline_dns
     fake = Wire()
     monkeypatch.setattr(requests, "request", fake)
+    offline_dns(monkeypatch)  # the SSRF guard resolves hosts; keep it offline
     return fake
 
 
@@ -137,3 +139,47 @@ def test_another_tenants_connection_or_a_ticket_without_an_rca_is_refused(db, cl
     r = _send(client, problem, mine)
     assert r.status_code == 409 and "no RCA" in r.json()["detail"]
     assert wire.calls == []
+
+
+def test_sending_needs_processes_manage_and_makes_no_route_without_it(db, client, analysed, wire):
+    """Security fix: plain tickets:edit may not send an RCA out of CAIVA (nor create its route)."""
+    from fastapi import HTTPException
+    from grc.models import HDRcaRoute
+    from grc.modules.helpdesk_native import common
+
+    def deny():
+        raise HTTPException(status_code=403, detail="Permission denied")
+    client.app.dependency_overrides[common.require_processes_manage] = deny
+    slack = _conn(db, "slack", "Ops Slack", credentials={"bot_token": "xoxb-1"}, config={"default_channel": "C01"})
+    assert _send(client, analysed, slack).status_code == 403
+    assert wire.calls == [] and db.query(HDRcaRoute).count() == 0 and db.query(HDRcaDelivery).count() == 0
+
+
+def test_every_channel_gets_the_masked_rca(db, client, ai, wire, monkeypatch):
+    """Security fix: the tenant's optional masks (IP addresses) and the usual ones (secrets, emails) apply to
+    Teams, Slack, Jira and ServiceNow alike, not only the Teams bot."""
+    from grc.modules.helpdesk_native.rca.rca import delivery
+    from test_helpdesk_rca import _answer
+    monkeypatch.setattr(delivery, "stored_masks", lambda tid: ("ip address",))
+    ai.answer = {**_answer(), "summary": "Gateway 10.20.30.40 failed; ops@bank.com saw password=Hunter2xyz in logs."}
+    problem = _problem(db)
+    assert client.post(f"/helpdesk/tickets/{problem.id}/rca").status_code == 202
+    conns = [_conn(db, "slack", "Slack", credentials={"bot_token": "xoxb-1"}, config={"default_channel": "C01"}),
+             _conn(db, "msteams", "Teams", credentials={"webhook_url": "https://hook.example/wf"}),
+             _conn(db, "jira_service_management", "Jira", url="https://jira.example",
+                   credentials={"email": "a@b.c", "api_token": "t"}, config={"project_key": "OPS"}),
+             _conn(db, "servicenow", "SNOW", url="https://snow.example", credentials={"username": "u", "password": "p"})]
+    for c in conns:
+        assert _send(client, problem, c).json()["status"] == "sent"
+    assert len(wire.calls) == 4
+    for call in wire.calls:
+        sent = json.dumps(call.json)
+        assert "Gateway" in sent, call.url
+        for leaked in ("10.20.30.40", "ops@bank.com", "Hunter2xyz"):
+            assert leaked not in sent, (call.url, leaked)
+
+
+def test_a_webhook_on_an_internal_address_is_refused(db, client, analysed, wire):
+    teams = _conn(db, "msteams", "Teams", credentials={"webhook_url": "http://169.254.169.254/latest/meta-data"})
+    out = _send(client, analysed, teams).json()
+    assert out["status"] == "failed" and wire.calls == []

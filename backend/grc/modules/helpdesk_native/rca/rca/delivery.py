@@ -374,8 +374,8 @@ def send(tenant_id: str, incident_id: UUID | str, route_id: UUID, user: str,
                               (analysis.report_meta or {}).get("model"), analysis.finished_at,
                               questions=(route.options or {}).get("oncall_questions") == "yes",
                               analysis_id=analysis.id,
-                              # the bot rebuilds its card with them when a button is pressed
-                              masks=stored_masks(tenant_id) if route.provider_type == "teamsbot" else ())
+                              # the tenant's optional masks go to EVERY channel (the bot also rebuilds its card with them)
+                              masks=stored_masks(tenant_id))
         session.expunge(route)
         incident_id, analysis_id = incident.id, analysis.id
     wait = SEND_TIMEOUT_S if trigger == RcaDeliveryTrigger.AUTOMATIC else 0
