@@ -24,6 +24,11 @@ import { RelationChips, useOpenRelation } from './RelationChips';
 
 const RECENT_KEY = 'idash.gsearch.recent';
 const SAVED_SCOPE = 'global-search';
+const IN_RE = /(^|\s)in:(\S+)/i;
+const IN_ALIASES: Record<string, string[]> = {
+  findings: ['vulnerabilities', 'vulns', 'vulnerability'], assets: ['inventory', 'systems'], hosts: ['discovery', 'hosts', 'devices'],
+  packages: ['software'], pentest_runs: ['pentest', 'pentests'], cis_rules: ['cis', 'benchmarks'], tickets: ['helpdesk', 'tickets'],
+};
 const SIMPLE_SCOPES: [string, string][] = [['cis_rules', 'CIS rules'], ['reports', 'Reports'], ['users', 'Users'], ['departments', 'Departments'], ['teams', 'Teams'], ['tickets', 'Tickets']];
 
 type Item =
@@ -100,7 +105,7 @@ function Palette({ onClose }: { onClose: () => void }) {
 
   useEffect(() => { setRecent(readRecent()); setPages(sidebarPages()); input.current?.focus(); }, []);
   useEffect(() => { if (pathname !== opened.current) onClose(); }, [pathname, onClose]);
-  useEffect(() => { const t = setTimeout(() => setDebounced(q.trim()), 160); return () => clearTimeout(t); }, [q]);
+  useEffect(() => { const t = setTimeout(() => setDebounced(q.replace(IN_RE, ' ').trim()), 160); return () => clearTimeout(t); }, [q]);
   const ready = debounced.length >= 2;
   const plain = plainWords(debounced);
   const textOnly = ready && plain === debounced.replace(/\s+/g, ' ');
@@ -121,6 +126,14 @@ function Palette({ onClose }: { onClose: () => void }) {
     const mods = (schema.data?.palette ?? []).map((k): [string, string] => [k, ents.find((e) => e.key === k)?.plural ?? k]);
     return [[null, 'All'], ...mods, ...SIMPLE_SCOPES];
   }, [schema.data]);
+  // `in:vulnerabilities`, `in:assets`, `in:tickets` typed in the bar = the module scope (same as the chips / Tab)
+  const typedIn = q.match(IN_RE)?.[2]?.toLowerCase();
+  useEffect(() => {
+    if (!typedIn) return;
+    const norm = (s: string) => s.toLowerCase().replace(/[\s_-]/g, '');
+    const hit = scopes.find(([k, label]) => k && [k, label, ...(IN_ALIASES[k] ?? [])].some((n) => norm(n) === norm(typedIn) || norm(n) === `${norm(typedIn)}s`));
+    if (hit) setScope(hit[0]);
+  }, [typedIn, scopes]);
   const hints = useMemo(() => {
     const out: string[] = [];
     for (const e of schema.data?.entities ?? []) for (const f of e.fields) if (f.hint && !out.includes(f.hint)) out.push(f.hint);
@@ -149,9 +162,13 @@ function Palette({ onClose }: { onClose: () => void }) {
       const go = pages.filter((p) => words.every((w) => p.name.toLowerCase().includes(w))).slice(0, 5);
       if (go.length) out.push({ key: 'pages', label: 'Go to', items: go.map((p) => ({ kind: 'link', id: `p${p.href}`, label: p.name, sub: p.href, href: p.href, icon: 'page' })) });
     }
-    if (scope !== 'tickets') out.push({ key: 'explore', label: 'Cross-module', items: [{ kind: 'link', id: 'explore', label: `Open “${debounced}” in Explore`, sub: 'Relate modules, group, export', href: exploreHref(debounced), icon: 'explore' }] });
+    // the scope chosen here travels to Explore: a scoped search opens Explore on that module's query
+    const scoped = scope ? res.data?.groups.find((g) => g.key === scope)?.q : null;
+    const exploreQ = scoped ?? debounced;
+    if (scope !== 'tickets' && (!scope || scoped)) out.push({ key: 'explore', label: 'Cross-module', items: [{ kind: 'link', id: 'explore', label: `Open “${exploreQ}” in Explore`, sub: 'Relate modules, group, export', href: exploreHref(exploreQ), icon: 'explore' }] });
     return out;
   }, [ready, recent, saved.data, res.data, tickets.data, scope, textOnly, plain, pages, debounced]);
+  const words = useMemo(() => Object.fromEntries((res.data?.groups ?? []).map((g) => [g.key, g.words])) as Record<string, string | undefined>, [res.data]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const cur = flat[Math.min(active, flat.length - 1)];
 
@@ -241,7 +258,7 @@ function Palette({ onClose }: { onClose: () => void }) {
           {sections.map((s) => (
             <div key={s.key} data-group={s.key} data-group-total={s.total}>
               <div className="flex items-center gap-2 px-3 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-[.05em] text-[#64748B]">
-                <span>{s.label}</span>
+                <span title={words[s.key]}>{s.label}</span>
                 {s.total != null && <span className="tabular-nums text-[#94A3B8]">{s.total.toLocaleString()}</span>}
                 {s.allHref && s.total != null && s.total > s.items.length && (
                   <button type="button" tabIndex={-1} onClick={() => go(s.allHref!)} className="ml-auto cursor-pointer border-0 bg-transparent p-0 text-[11px] font-semibold normal-case tracking-normal text-[#005B96] hover:underline">See all {s.total.toLocaleString()}</button>
@@ -270,6 +287,7 @@ function Palette({ onClose }: { onClose: () => void }) {
                 A CVE id, an IP or network (10.0.4. · 10.0.4.0/24) and a MAC are recognised on their own. Combine modules:
                 {' '}<code className="rounded bg-[#F6F7FB] px-1">os:&quot;Windows 11&quot; pkg:openssl&lt;3.0.8 sev:critical kev:yes</code>
                 {' '}· <code className="rounded bg-[#F6F7FB] px-1">type:asset no:agents</code>
+                {' '}· one module: <code className="rounded bg-[#F6F7FB] px-1">in:vulnerabilities kev:yes</code> <code className="rounded bg-[#F6F7FB] px-1">in:assets</code>
               </p>
             </div>
           )}

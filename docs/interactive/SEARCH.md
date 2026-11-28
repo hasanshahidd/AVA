@@ -46,6 +46,8 @@ Entry points for the asset detail cards (agent E):
 
 ```
 type:asset                      what to find (also find:). Left out: the first module that owns the first qualifier.
+in:vulnerabilities  in:assets   search inside one module (same as type:; in the palette it also selects the module chip,
+                                so in:tickets / in:cis / in:users work there too)
 key:value   key:"two words"     the field's default test (text: contains · enum, bool, number: equals)
 key=value   key!=value  -key:v  exact / negated
 key<v  key<=v  key>v  key>=v    numbers and versions (ram>=16, build<22631, bios<1.25)
@@ -154,7 +156,53 @@ Performance: each referenced module is loaded once and kept for 30 s per (databa
 Past roughly 10k assets / 100k findings the spec facts should move to a table and conditions into SQL
 (`data.py` header).
 
-## 5. Add your module
+## 5. Search bars at every level, and cross-search from them
+
+| Level | Bar | How it reaches this engine |
+|---|---|---|
+| global | header field, `Ctrl/⌘+K` | `GET /search/global` — every module; `in:<module>` or the chips / `Tab` scope it |
+| module | e.g. all of Vulnerabilities | `globalSearch(q, 'findings')` for hits, or `explore({ q: 'in:vulnerabilities ' + q })` for rows + facets |
+| sub-module | one tab or list | the kit's `<SmartSearch>` for the rows on screen, plus `<CrossSearch>` for the other modules |
+| sub-sub-module | inside an asset: Hardware → Storage, Software → Installed packages | `<SmartSearch>` (local mode) over the card's rows, plus `<CrossSearch queries={specQueries(...)} />` on a row |
+
+**The scoped call** (what an in-page bar sends):
+
+```ts
+import { globalSearch, explore, exploreHref } from '@/lib/interactive/search-api';
+
+// module scope: hits of one module, each with its relation counts
+const r = await globalSearch(text, 'findings');            // scope = an entity key or cis_rules / reports / users / departments / teams
+
+// sub-module / sub-sub-module scope: pin the context with a relation, then add what the user typed
+const inAsset = await explore({ q: `type:package has:assets(id=${assetId}) ${text}` });      // packages of ONE asset
+const vulnsOfSpec = await explore({ q: `type:finding has:assets(id=${assetId}) ${text}` });   // its open findings
+// r.total, r.rows[].relations (counts that drill), r.facets, r.words ("Packages, installed on assets where id is "296"")
+```
+
+**Cross-search** — from where the user is, the related records in the other modules, in words, with counts:
+
+```tsx
+import { CrossSearch, specQueries, recordQueries } from '@/components/search/CrossSearch';
+
+// on the "openssl 3.0.2" row of Installed packages (any asset condition works: cpu:"…", bios<1.25, port:445, os:"…")
+<CrossSearch queries={specQueries('pkg="openssl"=3.0.2')} />
+//   12  Assets where installed package is "openssl" version is 3.0.2
+//   34  Open findings, on assets where installed package is "openssl" version is 3.0.2
+//    9  CVEs, affecting assets where …
+//    3  Advisories, affecting assets where …
+
+// from one record (the Explore relation lens uses this): package → assets → open findings / CVEs / advisories
+<CrossSearch queries={recordQueries('packages', 'openssl@3.0.2')} />
+// advisories that NAME the product (not "affect an asset that has it"):  type:advisory product:openssl
+```
+
+Each line is one Explore query; its number is that query's total and a click opens exactly those records. The
+sentence comes from the backend (`words` on every `/search/explore` and `/search/global` group — `qparse.to_words`),
+so the wording is the same in the palette tooltip, the Explore "Showing:" line and a cross-search line.
+Both directions are the same engine: `type:asset has:findings(cve:CVE-2024-6232)` (vulnerability → systems, then read
+"What they have in common") and `type:finding has:assets(pkg:openssl<3.0.8)` (spec → systems → vulnerabilities).
+
+## 6. Add your module
 
 **As a searchable source with qualifiers and relations** (three edits in `backend/grc/modules/global_search/`):
 

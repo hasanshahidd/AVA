@@ -158,7 +158,7 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
                 F("ref", "Reference", group="Advisory")),
     ),
     Entity(
-        "hosts", "discovered host", "discovered hosts", ("host", "device", "devices", "discovered"),
+        "hosts", "discovered host", "discovered hosts", ("host", "device", "devices", "discovered", "discovery"),
         "assets:asset_inventory:*", "/asset-discovery", kit="hosts", relations=("assets",),
         columns=(("ip", "IP"), ("mac", "MAC"), ("vendor", "Vendor"), ("ports", "Open ports"), ("inventory", "In inventory")),
         sorts=("ports",), default_sort="title",

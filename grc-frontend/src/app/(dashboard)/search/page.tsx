@@ -16,6 +16,7 @@ import { useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Download, ExternalLink, Loader2, Play, X } from 'lucide-react';
 import { SavedViews, downloadText, toCsv, updateUrl } from '@/components/interactive';
+import { CrossSearch, recordQueries } from '@/components/search/CrossSearch';
 import { QueryBuilder } from '@/components/search/QueryBuilder';
 import { RelationChips, relationOpensDrawer, useOpenRelation } from '@/components/search/RelationChips';
 import { registerLink } from '@/components/search/registerLink';
@@ -28,7 +29,7 @@ const EXPORT_LIMIT = 5000;
 const WIDE = ['os', 'cve', 'ref'];           // result columns that need more room than a status or a number
 const card = 'rounded-[12px] border border-[#E2E5EC] bg-white';
 const btn = 'inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] disabled:cursor-default disabled:opacity-50 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
-const sel = 'h-[30px] max-w-[170px] rounded-[8px] border border-[#E2E5EC] bg-white !py-0 !pl-2 !pr-6 !text-[12px] capitalize text-[#334155] outline-none [background-position:right_2px_center] focus:border-[#005B96]';
+const sel = 'h-[30px] max-w-[128px] rounded-[8px] border border-[#E2E5EC] bg-white !py-0 !pl-2 !pr-6 !text-[12px] capitalize text-[#334155] outline-none [background-position:right_2px_center] focus:border-[#005B96]';
 const head = 'm-0 text-[10.5px] font-semibold uppercase tracking-[.05em] text-[#64748B]';
 
 const setParams = (changes: Record<string, string | null>, mode: 'push' | 'replace' = 'push') =>
@@ -92,6 +93,7 @@ function Explore() {
           <button type="submit" className="inline-flex h-[32px] cursor-pointer items-center gap-1.5 rounded-[8px] border-0 bg-[#005B96] px-3 text-[12px] font-semibold text-white hover:bg-[#014A81]"><Play size={12} />Run</button>
           <SavedViews scope="explore" current={{ q, sort, group }} onApply={(p) => setParams({ q: String(p.q ?? ''), sort: String(p.sort ?? '') || null, group: String(p.group ?? '') || null, lens: null })} />
         </form>
+        {data && !error && <p className="m-0 pt-2 text-[12px] leading-[1.4] text-[#334155]" data-explore-words><span className="text-[#64748B]">Showing: </span>{data.words}</p>}
         {error && <p role="alert" className="m-0 pt-2 text-[12px] text-[#B91C1C]" data-explore-error>{error} {res.isError && <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#005B96] underline" onClick={() => res.refetch()}>Retry</button>}</p>}
         {schema.data && data && <div className="mt-2.5 max-h-[158px] overflow-y-auto"><QueryBuilder schema={schema.data} tree={data.query} onChange={applyTree} /></div>}
       </div>
@@ -166,6 +168,8 @@ function Explore() {
                   </li>
                 ))}
               </ul>
+              <p className={`${head} mt-2`}>Cross-search from this record</p>
+              <CrossSearch queries={recordQueries(data.entity, lensRow.id)} className="mt-1" />
             </div>
           )}
           {data?.pivots && (

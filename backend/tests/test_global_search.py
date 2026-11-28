@@ -227,3 +227,25 @@ def test_every_loader_filters_on_the_callers_tenants():
     for key, fn in data.LOADERS.items():
         src = inspect.getsource(fn)
         assert "ctx.tids" in src or "ctx.basis()" in src or "ctx.rows(" in src or "ctx.index(" in src or "ctx.edge(" in src, key
+
+
+# ---------------------------------------------------------------- in:<module> and the query in words
+
+def test_in_scopes_to_a_module_like_type():
+    assert tree("in:vulnerabilities sev:critical") == tree("type:finding sev:critical")
+    assert tree("in:assets os:windows")["entity"] == "assets" and tree("in:discovery port:3389")["entity"] == "hosts"
+    with pytest.raises(QueryError):
+        tree("type:asset has:findings(in:assets)")
+
+
+@pytest.mark.parametrize("text, words", [
+    ("type:finding has:assets(pkg:openssl<3.0.8)", 'Open findings, on assets where installed package contains "openssl" version < 3.0.8'),
+    ("type:asset os:ubuntu sev:critical,high kev:yes", 'Assets where operating system contains "ubuntu", with open findings where severity is critical or high and cisa kev: yes'),
+    ("type:asset no:agents ram>=16", "Assets where memory (gb) ≥ 16, with no agents"),
+    ("type:advisory has:assets(has:packages(pkg=git))", 'Advisories, affecting (assets, with installed packages where package is "git")'),
+    ("type:finding is:any -sev:info web", 'Open and closed findings where severity is not info and text matches "web"'),
+    ("type:host inventory:no port:3389", "Discovered hosts where in inventory: no and open port is 3389"),
+])
+def test_query_in_words(text, words):
+    from grc.modules.global_search.qparse import to_words
+    assert to_words(tree(text)) == words

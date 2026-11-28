@@ -16,7 +16,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .data import SIMPLE, Ctx, Row, haystack, values
-from .qparse import QueryError, build_tree, normalize_cond, parse, to_text
+from .qparse import QueryError, build_tree, entity_words, normalize_cond, parse, to_text, to_words
 from .schema import ENTITIES, MAX_DEPTH, PALETTE_ORDER, SEVERITIES, Entity, Field
 from .versions import compare, vkey
 
@@ -119,12 +119,9 @@ def related(ctx: Ctx, key: str, rel: str, row_id: Any) -> Set[Any]:
 
 
 def _words(key: str, n: int = 2, node: Optional[Dict[str, Any]] = None) -> str:
-    """The entity in words, saying what is counted: findings are OPEN findings unless the query says `is:`
-    (a heading and its number must describe the same records)."""
-    ent = ENTITIES[key]
-    name = ent.label if n == 1 else ent.plural
-    explicit = node is not None and any(c["field"] == "is" for c in node.get("where") or [])
-    return f"open {name}" if key == "findings" and not explicit else name
+    """The entity in words, saying what is counted (qparse.entity_words): a heading and its number must
+    describe the same records."""
+    return entity_words(key, node, n)
 
 
 def _id_cond(row_id: Any) -> Dict[str, Any]:
@@ -291,6 +288,7 @@ def explore(ctx: Ctx, tree: Dict[str, Any], *, skip: int = 0, limit: int = 50, s
     out: Dict[str, Any] = {
         "query": tree, "text": to_text(tree), "entity": key, "total": len(rows),
         "counting": _words(key, len(rows), tree),
+        "words": to_words(tree),
         "sort": sort or ENTITIES[key].default_sort,
         "rows": [present(ctx, key, r) for r in ordered[skip:skip + limit]],
     }
@@ -337,7 +335,7 @@ def global_search(ctx: Ctx, text: str, scope: Optional[str] = None, limit: int =
         ranked = sorted(sort_rows(ctx, key, rows, None), key=lambda r: _relevance(r, needle))
         out["groups"].append({
             "key": key, "label": (lambda w: w[0].upper() + w[1:])(_words(key, 2, tree)), "total": len(rows),
-            "q": to_text(tree), "page": ent.page,
+            "q": to_text(tree), "words": to_words(tree), "page": ent.page,
             "hits": [present(ctx, key, r, PALETTE_RELATIONS.get(key, ())) for r in ranked[:limit]],
         })
     if ast.words and not ast.terms and not ast.rels and not ast.type:

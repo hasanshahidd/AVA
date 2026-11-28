@@ -11,7 +11,7 @@ Tree (the normal form the engine evaluates):
     cond  = { "field": key, "op": op, "value": str | float | bool, "not": bool, ["vop": op, "version": str] }
 
 Text grammar:
-    type:asset                       the entity to find (also find:)
+    type:asset                       the entity to find (also find: and in:, as in in:vulnerabilities)
     key:value   key:"two words"      the field's default operator (contains / equals)
     key=value   key!=value  -key:v   exact / negated
     key<v  key<=v  key>v  key>=v     numbers and versions
@@ -41,6 +41,7 @@ _OP_SYM = {"eq": "=", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}
 _KEY = re.compile(r"(-?)([A-Za-z_][A-Za-z_-]*)(!=|<=|>=|:|=|<|>)")
 _VOP = re.compile(r"(<=|>=|<|>|=)")
 _REL_WORDS = {"has": "have", "with": "have", "no": "not_have", "without": "not_have"}
+_TYPE_KEYS = ("type", "find", "in")        # in:vulnerabilities / in:assets = search inside one module
 _TRUE, _FALSE = {"yes", "true", "1", "y", "on"}, {"no", "false", "0", "n", "off"}
 
 _CVE = re.compile(r"^CVE-\d{4}-\d{3,7}$", re.I)
@@ -144,7 +145,7 @@ class _P:
                 ast.terms.append(t) if t else ast.words.append(w)
                 continue
             neg, key, sym = m.group(1) == "-", m.group(2).lower().replace("-", "_"), m.group(3)
-            if key not in ALL_KEYS and key not in _REL_WORDS and key not in ("type", "find"):
+            if key not in ALL_KEYS and key not in _REL_WORDS and key not in _TYPE_KEYS:
                 w = self.bare()                              # "http://x", "ab:cd:ef:01:02:03": not a qualifier
                 t = detect(w)
                 ast.terms.append(t) if t else ast.words.append(w)
@@ -174,9 +175,9 @@ class _P:
                 v = re.match(r"^(.+?)(<=|>=|<|>|=)(.+)$", value)
                 if v:
                     term.value, term.vsym, term.version = v.group(1), v.group(2), v.group(3)
-            if key in ("type", "find"):
+            if key in _TYPE_KEYS:
                 if depth > 1:
-                    raise QueryError("type: belongs at the start of the query, not inside a relation.")
+                    raise QueryError("type: / in: belongs at the start of the query, not inside a relation.")
                 ast.type = entity_key(term.value)
                 continue
             ast.terms.append(term)
@@ -435,3 +436,63 @@ def _node_text(node: Dict[str, Any], key: str) -> List[str]:
 def to_text(tree: Dict[str, Any]) -> str:
     """Canonical text of a tree: parse(to_text(t)) builds the same tree."""
     return " ".join([f"type:{ENTITIES[tree['entity']].aliases[0]}", *_node_text(tree, tree["entity"])])
+
+
+# ---------------------------------------------------------------- tree -> words
+
+_OP_WORDS = {"contains": "contains", "eq": "is", "lt": "<", "lte": "≤", "gt": ">", "gte": "≥", "cidr": "is in", "ne": "≠"}
+_NOT_WORDS = {"contains": "does not contain", "eq": "is not", "cidr": "is not in"}
+# how one entity relates to another, read as "<entity> <verb> <related>": "open findings on assets"
+_VERBS = {
+    ("findings", "assets"): "on", ("assets", "findings"): "with", ("cves", "assets"): "affecting", ("assets", "cves"): "carrying",
+    ("advisories", "assets"): "affecting", ("assets", "advisories"): "affected by", ("assets", "packages"): "with installed",
+    ("packages", "assets"): "installed on", ("assets", "services"): "running", ("services", "assets"): "running on",
+    ("assets", "agents"): "with", ("agents", "assets"): "installed on", ("hosts", "assets"): "matched to", ("assets", "hosts"): "seen as",
+    ("findings", "cves"): "of", ("cves", "findings"): "behind", ("findings", "advisories"): "named by", ("advisories", "findings"): "naming",
+    ("advisories", "cves"): "about", ("cves", "advisories"): "named by", ("findings", "tickets"): "with", ("tickets", "findings"): "for",
+    ("cves", "tickets"): "with", ("tickets", "cves"): "for", ("assets", "pentest_runs"): "targeted by", ("pentest_runs", "assets"): "against",
+    ("assets", "pentest_findings"): "with", ("pentest_findings", "assets"): "on", ("pentest_runs", "pentest_findings"): "with",
+    ("pentest_findings", "pentest_runs"): "from",
+}
+
+
+def _cond_words(ent: Entity, c: Dict[str, Any]) -> str:
+    f = ent.field(c["field"])
+    if f.type == "bool":
+        return f"{f.label.lower()}: {'yes' if c['value'] != bool(c.get('not')) else 'no'}"
+    op = (_NOT_WORDS.get(c["op"]) or f"not {_OP_WORDS[c['op']]}") if c.get("not") else _OP_WORDS[c["op"]]
+    value = _fmt_num(c["value"]) if f.type == "number" else str(c["value"]).replace(",", " or ") if f.type == "enum" else f'"{c["value"]}"'
+    tail = f" version {_OP_WORDS[c['vop']]} {c['version']}" if c.get("vop") else ""
+    return f"{f.label.lower()} {op} {value}{tail}"
+
+
+def entity_words(key: str, node: Optional[Dict[str, Any]] = None, n: int = 2) -> str:
+    """The entity as it is counted: findings are OPEN unless the node says `is:` (then closed / all)."""
+    ent = ENTITIES[key]
+    name = ent.label if n == 1 else ent.plural
+    if key != "findings":
+        return name
+    state = next((c["value"] for c in (node or {}).get("where", []) if c["field"] == "is" and not c.get("not")), "open")
+    return {"open": "open", "closed": "closed"}.get(state, "open and closed") + " " + name
+
+
+def _node_words(node: Dict[str, Any], key: str) -> str:
+    ent = ENTITIES[key]
+    parts = [_cond_words(ent, c) for c in node.get("where", []) if not (key == "findings" and c["field"] == "is" and not c.get("not"))]
+    if node.get("q"):
+        parts.append(f'text matches "{node["q"]}"')
+    out = entity_words(key, node) + (" where " + " and ".join(parts) if parts else "")
+    for r in node.get("relations", []):
+        verb = _VERBS.get((key, r["rel"]), "related to")
+        if r["mode"] != "have":
+            verb = "with no" if verb in ("with", "with installed") else f"not {verb}"
+        inner = _node_words(r, r["rel"])
+        out += f", {verb} {'(' + inner + ')' if r.get('relations') else inner}"
+    return out
+
+
+def to_words(tree: Dict[str, Any]) -> str:
+    """The query as a sentence, relation by relation: 'Open findings, on assets where installed package
+    contains "openssl" version < 3.0.8'. Shown wherever a search result or a count is shown."""
+    s = _node_words(tree, tree["entity"])
+    return s[0].upper() + s[1:]
