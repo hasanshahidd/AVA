@@ -43,14 +43,17 @@ type Slot = { el: HTMLElement; holder: HTMLElement; title: string };
 
 const big = (el: HTMLElement, w: number, h: number) => { const r = el.getBoundingClientRect(); return r.width >= w && r.height >= h; };
 
-const plain = new WeakSet<Element>();      // looked at once: not drawn as a card (style verdicts are cached, sizes are not)
+// Looked at: not drawn as a card. Verdicts are cached (sizes are not), but only once the page's styles are in:
+// a route's stylesheet can arrive after its first paint, and a card judged before that would stay "plain" for good.
+const plain = new WeakSet<Element>();
+let stylesIn = false;
 function drawnAsCard(el: HTMLElement): boolean {
   if (plain.has(el)) return false;
   const cs = getComputedStyle(el);
   const framed = ((parseFloat(cs.borderTopWidth) || 0) >= 1 && cs.borderTopStyle !== 'none') || (!!cs.boxShadow && cs.boxShadow !== 'none');
   const filled = cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent' || cs.backgroundImage !== 'none';
   const ok = (parseFloat(cs.borderTopLeftRadius) || 0) >= RADIUS && framed && filled && cs.position !== 'absolute' && cs.position !== 'fixed';
-  if (!ok) plain.add(el);
+  if (!ok && stylesIn) plain.add(el);
   return ok;
 }
 
@@ -125,11 +128,14 @@ export function AutoTiles() {
     };
     const soon = () => { if (!timer) timer = window.setTimeout(scan, 300); };
     soon();
+    // late stylesheets and late data: look again, and only then start trusting "not a card" verdicts
+    stylesIn = false;
+    const late = [window.setTimeout(soon, 1500), window.setTimeout(() => { soon(); window.setTimeout(() => { stylesIn = true; }, 400); }, 4000)];
     const mo = new MutationObserver(soon);
     mo.observe(main, { childList: true, subtree: true });
     window.addEventListener('resize', soon);
     return () => {
-      mo.disconnect(); window.removeEventListener('resize', soon); if (timer) window.clearTimeout(timer);
+      mo.disconnect(); window.removeEventListener('resize', soon); if (timer) window.clearTimeout(timer); late.forEach((t) => window.clearTimeout(t));
       held.forEach((s, el) => { s.holder.remove(); el.removeAttribute('data-auto-menu-host'); });
       setSlots([]);
     };
