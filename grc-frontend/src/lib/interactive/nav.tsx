@@ -45,7 +45,8 @@ const keyNow = () => read().__navKey ?? 'entry0';
 
 /* ------------------------------------------------------------------ scroll per history entry */
 type Pos = Record<string, [number, number]>;
-const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 6000, SETTLE_MS = 700;
+// RESTORE_MS: a pane that renders after slow data (dev) still gets its scroll back; any user input ends it sooner
+const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 15000, SETTLE_MS = 700;
 let positions: Map<string, Pos> | null = null;
 let restoreTimer: number | null = null, saveTimer: number | null = null;
 
@@ -91,6 +92,7 @@ function record(e: Event) {
 }
 function stopRestore() {
   if (restoreTimer != null) { window.clearInterval(restoreTimer); restoreTimer = null; }
+  document.documentElement.removeAttribute('data-nav-restoring');   // tests wait on it
 }
 /** Put the entry's scroll positions back, waiting for the content to be tall enough (data still loading). */
 function restore() {
@@ -99,6 +101,7 @@ function restore() {
   if (!want || !Object.keys(want).length) return;
   const t0 = Date.now();
   let settledAt = 0;
+  document.documentElement.setAttribute('data-nav-restoring', '');
   restoreTimer = window.setInterval(() => {
     const late = Date.now() - t0 > RESTORE_MS;
     let all = true;
