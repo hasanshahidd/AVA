@@ -14,9 +14,10 @@ import { ArrowDown, ArrowDownRight, ArrowUp, ArrowUpRight, Inbox, Minus, Star } 
 import {
   Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
+import { fmtDay, fmtMonth } from "./_dates";
 import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
-import { Avatar, changeSlaWaiting } from "./_ui";
+import { Avatar, changeSlaWaiting, useHd } from "./_ui";
 
 /* ---------- tokens shared with the breakdowns ---------- */
 export const ACCENT = T.base;
@@ -123,7 +124,7 @@ export function TrendChart({ data, slaByDate }: { data: TrendRow[]; slaByDate?: 
             <linearGradient id="hdResolved" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={T.success} stopOpacity={0.28} /><stop offset="95%" stopColor={T.success} stopOpacity={0} /></linearGradient>
           </defs>
           <CartesianGrid strokeDasharray="3 3" stroke="#EEF1F5" vertical={false} />
-          <XAxis dataKey="date" tick={{ fontSize: 10, fill: T.faint }} tickFormatter={(d: string) => d.slice(5)} interval={4} tickLine={false} axisLine={{ stroke: "#E2E5EC" }} />
+          <XAxis dataKey="date" tick={{ fontSize: 10, fill: T.faint }} tickFormatter={(d: string) => fmtDay(d)} interval={4} tickLine={false} axisLine={{ stroke: "#E2E5EC" }} />
           <YAxis yAxisId="l" tick={{ fontSize: 10, fill: T.faint }} allowDecimals={false} tickLine={false} axisLine={false} width={34} />
           {hasSla && <YAxis yAxisId="r" orientation="right" domain={[0, 100]} unit="%" tick={{ fontSize: 10, fill: T.faint }} tickLine={false} axisLine={false} width={34} />}
           <Tooltip contentStyle={{ borderRadius: 10, border: "1px solid #E2E5EC", fontSize: 12, boxShadow: "0 6px 20px rgba(15,23,42,.12)" }} />
@@ -159,9 +160,8 @@ export function slaBuckets(tickets: any[], now = Date.now()) {
     if (changeSlaWaiting(t)) { onTrack++; continue; } // clock not started yet
     if (t.agreement_status === "Failed") { breached++; continue; }
     if (t.agreement_status === "Fulfilled") { fulfilled++; continue; }
+    // agreement_status is the server's LIVE verdict (sla_state.py), the same one the reports count
     if (!isOpenStatus(t.status)) continue; // resolved w/o verdict → ignore
-    const res = t.resolution_by ? new Date(t.resolution_by).getTime() : NaN;
-    if (!Number.isNaN(res) && res < now) { breached++; continue; } // past due, verdict not stamped yet
     const due = [t.response_by, t.resolution_by]
       .map((d) => (d ? new Date(d).getTime() : NaN))
       .filter((ms) => !Number.isNaN(ms));
@@ -356,6 +356,9 @@ export function agentLeaderboard(tickets: any[]): AgentStat[] {
 }
 export function AgentLeaderboard({ tickets, href }: { tickets: any[]; href?: string }) {
   const rows = useMemo(() => agentLeaderboard(tickets).slice(0, 8), [tickets]);
+  // show the agent's name, as every other Help Desk table does (email local-part only if unknown)
+  const ag = useHd<{ agents: { email: string; agent_name: string }[] }>("/helpdesk/agents");
+  const nameOf = (email: string) => ag.data?.agents?.find((x) => (x.email || "").toLowerCase() === email.toLowerCase())?.agent_name || email.split("@")[0];
   return (
     <Card title="Agent leaderboard" sub="Busiest agents · load, SLA & CSAT" href={href} cta="Agents" ctaIcon>
       {rows.length === 0 ? (
@@ -378,7 +381,7 @@ export function AgentLeaderboard({ tickets, href }: { tickets: any[]; href?: str
               const csat = s.csatN ? s.csatSum / s.csatN : null;
               return (
                 <tr key={s.agent} className="border-t border-[#F1F3F7]">
-                  <td className="py-1.5 pr-2"><span className="flex min-w-0 items-center gap-2"><Avatar name={s.agent} size={22} /><span className="min-w-0 truncate text-[#0F172A]" title={s.agent}>{s.agent.split("@")[0]}</span></span></td>
+                  <td className="py-1.5 pr-2"><span className="flex min-w-0 items-center gap-2"><Avatar name={nameOf(s.agent)} size={22} /><span className="min-w-0 truncate text-[#0F172A]" title={s.agent}>{nameOf(s.agent)}</span></span></td>
                   <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]">{nfmt(s.handled)}</td>
                   <td className="py-1.5 text-right tabular-nums text-[#334155]">{nfmt(s.open)}</td>
                   <td className="py-1.5 text-right tabular-nums" style={{ color: slaPct == null ? T.faint : slaPct >= 90 ? T.success : slaPct >= 60 ? T.warning : T.danger }}>{slaPct == null ? "—" : `${slaPct}%`}</td>
@@ -521,7 +524,7 @@ export function BreachTrend({ series, periodLabel, href }: { series: ViolationSe
             <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1" title={`${d.date}: ${d.count} breached`}>
               <span className="text-[10px] font-semibold tabular-nums text-[#64748B]">{d.count || ""}</span>
               <i className="block w-full max-w-[26px] rounded-t-[4px]" style={{ height: `${Math.max(d.count ? 3 : 0, (d.count / max) * 80)}px`, background: d.count ? SEV.critical.c : "transparent" }} />
-              <span className="w-full truncate text-center text-[9px] text-[#94A3B8]">{d.date.length > 7 ? d.date.slice(5) : d.date}</span>
+              <span className="w-full truncate text-center text-[9px] text-[#94A3B8]">{d.date.length > 7 ? fmtDay(d.date) : fmtMonth(`${d.date}-01`)}</span>
             </div>
           ))}
         </div>

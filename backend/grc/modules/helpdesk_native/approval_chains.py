@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDApprovalChain, HDTicket, get_db
 from ...routers.auth_router import require_auth
-from . import approvals, sla
+from . import approval_chain_rules, approvals, sla
 from .audit import hd_audit
 from .common import current_user_email, iso, require_settings_manage, require_settings_view, tenant_id
 
@@ -69,13 +69,35 @@ def list_chains(db: Session = Depends(get_db), _: bool = Depends(require_setting
     tid = tenant_id(db)
     rows = (db.query(HDApprovalChain).filter(HDApprovalChain.tenant_id == tid)
             .order_by(HDApprovalChain.process, HDApprovalChain.name).all())
-    return {"chains": [_row(c) for c in rows]}
+    return {"chains": [{**_row(c), "problem": _problem(db, tid, c)} for c in rows]}
+
+
+def _problem(db: Session, tid: int, c: HDApprovalChain) -> Optional[str]:
+    """Why a saved chain can't work (e.g. saved before validation existed), else None."""
+    try:
+        stages = [StageIn(**st).model_dump() for st in (c.stages or [])]
+        if not stages:
+            return "This chain has no stages."
+        approval_chain_rules.validate(db, tid, stages, c.enabled is not False)
+    except HTTPException as e:
+        return str(e.detail).replace("This chain can't be enabled: ", "")
+    except ValueError:
+        return "A stage has no approvers."
+    return None
+
+
+@router.get("/admin/approval-chains/options")
+def chain_options(db: Session = Depends(get_db), _: bool = Depends(require_settings_view)):
+    """What the chain form's pickers offer: Governance roles and active users."""
+    tid = tenant_id(db)
+    return {"roles": approval_chain_rules.role_options(db, tid), "users": approval_chain_rules.user_options(db)}
 
 
 @router.post("/admin/approval-chains")
 def create_chain(body: ChainIn, db: Session = Depends(get_db), actor: str = Depends(current_user_email),
                  _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
+    approval_chain_rules.validate(db, tid, [s.model_dump() for s in body.stages], body.enabled)
     c = HDApprovalChain(tenant_id=tid)
     _apply(c, body)
     db.add(c)
@@ -91,6 +113,7 @@ def update_chain(cid: int, body: ChainIn, db: Session = Depends(get_db), actor: 
                  _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     c = _get(db, tid, cid)
+    approval_chain_rules.validate(db, tid, [s.model_dump() for s in body.stages], body.enabled)
     before = {"process": c.process, "stages": len(c.stages or []), "enabled": c.enabled}
     _apply(c, body)
     hd_audit(db, tenant_id=tid, actor_email=actor, action="approval_chain.update", entity="approval_chain",

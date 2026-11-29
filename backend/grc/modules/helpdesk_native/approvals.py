@@ -43,6 +43,7 @@ from ...models import (
     Role,
     UserRole,
 )
+from . import approver_resolve
 
 # ITIL default CAB: a quorum of 3 that MUST include the Change Manager and the
 # Service Owner. Overridable per call (e.g. from HDCABConfig) — these are the
@@ -124,10 +125,11 @@ def _roles_held(db: Session, tid: int, approvers: list) -> set:
 
 def open_approval(db: Session, tid: int, ticket: HDTicket, *, kind: str = "request",
                   required_quorum: int = 1, required_role_codes=None,
-                  opened_by: Optional[str] = None) -> HDApproval:
+                  opened_by: Optional[str] = None, stages=None) -> HDApproval:
     """Open a pending approval on `ticket` and park it in 'pending_approval'.
     kind: 'request' (single sign-off) | 'cab' | 'ecab'. When an admin-defined
-    approval chain matches the ticket, its stages replace the single stage."""
+    approval chain matches the ticket, its stages replace the single stage;
+    otherwise caller-resolved `stages` (named approvers) do, when given."""
     ap = HDApproval(
         tenant_id=tid, ticket_id=ticket.id, kind=kind,
         required_quorum=max(1, int(required_quorum or 1)),
@@ -135,8 +137,9 @@ def open_approval(db: Session, tid: int, ticket: HDTicket, *, kind: str = "reque
         state="pending", opened_by=opened_by, opened_at=datetime.utcnow(),
     )
     chain = _match_chain(db, tid, ticket)
-    if chain is not None:
-        ap.stages, ap.current_stage = [dict(st) for st in chain.stages], 0
+    stages = [dict(st) for st in chain.stages] if chain is not None else stages
+    if stages:
+        ap.stages, ap.current_stage = stages, 0
         _enter_stage(ap)
     db.add(ap)
     db.flush()
@@ -492,6 +495,8 @@ def approval_detail(db: Session, tid: int, ticket_id: int,
         # the panel shows roles by name and ticks each one an approver has covered
         "required_roles": [{"code": c, "name": names[c], "met": c in held} for c in codes],
         "approve_count": approve_count, "reject_count": reject_count,
+        "waiting_on": approver_resolve.waiting_on(db, tid, ap),
+        "waiting_note": (ap.stages[ap.current_stage or 0].get("note") if ap.stages else None),
         "opened_at": ap.opened_at.isoformat() if ap.opened_at else None,
         "decided_at": ap.decided_at.isoformat() if ap.decided_at else None,
         "votes": [{
@@ -518,6 +523,7 @@ def _stage_progress(ap: HDApproval, votes: list) -> list:
             status = "waiting"
         out.append({
             "index": i, "role_codes": st.get("role_codes") or [], "users": st.get("users") or [],
+            "label": st.get("label"), "note": st.get("note"),
             "quorum": max(1, int(st.get("quorum") or 1)), "status": status,
             "approve_count": sum(1 for v in votes if v.stage == i and v.decision == "approve"),
         })

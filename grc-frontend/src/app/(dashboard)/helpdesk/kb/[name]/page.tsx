@@ -16,9 +16,10 @@ import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
 import { KbAttachments } from "../../_kbfiles";
 import { HowThisWorks } from "../../_how";
+import { fmtDate as fmtDay, toDate } from "../../_dates";
 
 const fmtDate = (v?: string | null) =>
-  v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
+  (toDate(v) ? fmtDay(v) : null);
 
 export default function KbArticle() {
   const params = useParams();
@@ -52,7 +53,7 @@ export default function KbArticle() {
           )}
           <h1 className="text-xl font-semibold text-[var(--color-text)]">{a.title || `Article ${name}`}</h1>
           <p className="mt-1 text-xs text-slate-400">
-            {a.author || "Unknown author"}
+            {a.author || "CAIVA"}
             {fmtDate(a.modified) ? ` · updated ${fmtDate(a.modified)}` : ""}
           </p>
           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">

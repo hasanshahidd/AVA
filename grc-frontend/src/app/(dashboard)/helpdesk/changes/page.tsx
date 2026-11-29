@@ -16,11 +16,11 @@ import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam } from "@/lib/useQueryParam";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
+import { fmtDateTime, toDate } from "../_dates";
 
 const fmt = (v?: string | null) => {
   if (!v) return null;
-  const d = utcDate(v);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return toDate(v) ? fmtDateTime(v) : null;
 };
 function PlannedWindow({ start, end }: { start?: string | null; end?: string | null }) {
   const s = fmt(start), e = fmt(end);

@@ -289,7 +289,7 @@ export default function KnowledgeBasePage() {
                         <FileText size={18} className="mt-0.5 shrink-0 text-slate-400" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate pr-8 font-medium text-[var(--color-text)]">{a.title || a.name}</div>
-                          <div className="mt-1 text-xs text-slate-500">{a.author || "Unknown author"} · updated {timeAgo(a.modified)}</div>
+                          <div className="mt-1 text-xs text-slate-500">{a.author || "CAIVA"} · updated {timeAgo(a.modified)}</div>
                           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">
                             <span className="inline-flex items-center gap-1"><Eye size={12} />{a.views ?? 0}</span>
                             {(a.helpful > 0 || a.not_helpful > 0) && <>

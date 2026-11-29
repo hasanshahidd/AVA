@@ -199,4 +199,14 @@ def run(db: Session, now: Optional[datetime] = None) -> dict:
     tid = tenant_id(db)
     if tid is None:
         return {"breached": 0, "warned": 0}
-    return {"breached": write_breaches(db, tid, now), "warned": send_warnings(db, tid, now)}
+    breached = write_breaches(db, tid, now)
+    # then bring EVERY ticket's stored status up to date (incl. ones whose breach was
+    # already announced), so the column the reports read never lags the deadlines
+    from . import sla_state
+    try:
+        synced = sla_state.sync_stored(db, tid, now)
+    except Exception:  # noqa: BLE001 — a sync failure must not stop the warnings
+        db.rollback()
+        logger.exception("helpdesk sla_watch: status sync failed")
+        synced = 0
+    return {"breached": breached, "synced": synced, "warned": send_warnings(db, tid, now)}

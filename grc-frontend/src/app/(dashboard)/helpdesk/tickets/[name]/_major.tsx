@@ -12,6 +12,7 @@ import { Btn, Input, Textarea, hdCall } from "../../_admin";
 import { utcDate } from "../../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { AiSuggest } from "../../_ai_assist";
+import { fmtDateTime } from "../../_dates";
 
 const plainText = (h: string) => h.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 const asHtml = (s: string) => `<p>${s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`;
@@ -89,7 +90,7 @@ export function MajorIncident({ t, major, name, onChanged }: { t: any; major: an
           <Siren size={12} /> Major incident
         </span>
         <span className="text-[12px] text-red-900">
-          Declared by {major.declared_by || "—"}{major.declared_at ? ` · ${utcDate(major.declared_at).toLocaleString()}` : ""}
+          Declared by {major.declared_by || "—"}{major.declared_at ? ` · ${fmtDateTime(major.declared_at)}` : ""}
         </span>
         {canManage && (
           <button onClick={() => { setComms(major.comms_owner || ""); setBridge(major.bridge_url || ""); setForm((v) => !v); }}

@@ -123,6 +123,11 @@ def _priority_label(ticket) -> Optional[str]:
     return p.name or p.level
 
 
+def _live_sla(ticket):
+    from .sla_state import live_status  # lazy: sla imports a lot
+    return live_status(ticket)
+
+
 def ticket_row(ticket) -> dict:
     """§A3 list row. Vuln-link fields (severity/cve_id/finding_id) have no native
     store yet — they arrive only via the out-of-scope vuln→ticket push — so they
@@ -135,7 +140,7 @@ def ticket_row(ticket) -> dict:
         "type": ticket.ticket_type.name if ticket.ticket_type else None,
         "team": ticket.team.name if ticket.team else None,
         "agent": ticket.assigned_agent,
-        "agreement_status": ticket.agreement_status,
+        "agreement_status": _live_sla(ticket),  # live from the deadlines, same as the dashboard + reports
         "customer": ticket.customer.customer_name if ticket.customer else None,
         "contact": ticket.contact or ticket.raised_by,
         "raised_by": ticket.raised_by,  # the change list hides Approve from the raiser (SoD)

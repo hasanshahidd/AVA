@@ -44,11 +44,12 @@ import { VipChip } from "./_vip";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
+import { fmtDateTime, fmtDate } from "../../_dates";
 
 // Backend created/creation are NAIVE UTC (datetime.utcnow(), no zone). new Date()
 // would read them as LOCAL → the date lands a day early west of UTC (QA: a ticket
 // created 21 Oct showed 20/10). utcDate normalises naive strings to UTC first.
-const fmt = (v?: string | null) => { const d = utcDate(v); return isNaN(d.getTime()) ? "—" : d.toLocaleString(); };
+const fmt = (v?: string | null) => fmtDateTime(v);
 const doneRe = /replied|resolved|closed/i;
 type ConvTab = "replies" | "comments" | "activity";
 
@@ -557,7 +558,7 @@ function CiSecurity({ sec, assetId }: { sec: any; assetId?: number | null }) {
   const open = Number(sec?.open) || 0;
   const risk = sec?.risk_score;
   const last = sec?.last_finding_at;
-  const lastFmt = last && !isNaN(new Date(last).getTime()) ? new Date(last).toLocaleDateString() : null;
+  const lastFmt = last ? fmtDate(last, "") || null : null;
   const SEV: [string, string][] = [
     ["critical", "bg-red-100 text-red-700"],
     ["high", "bg-orange-100 text-orange-700"],

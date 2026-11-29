@@ -17,6 +17,7 @@ import { HowThisWorks } from "../../_how";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall, useConfirmDelete } from "../../_admin";
 import { ApprovalBadge } from "../_actions";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { fmtDateTime } from "../../_dates";
 
 type Chg = {
   name: string; subject: string; approval_state: string; change_type: string | null; change_risk: string | null;
@@ -37,7 +38,7 @@ const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-const fmt = (iso?: string | null) => (iso ? utcDate(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "?");
+const fmt = (iso?: string | null) => fmtDateTime(iso, "?");
 /** Does [s, e] (ISO, UTC) touch local day `d`? */
 const onDay = (s: string, e: string | null, d: Date) =>
   utcDate(s).getTime() < addDays(d, 1).getTime() && utcDate(e || s).getTime() >= d.getTime();

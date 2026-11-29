@@ -5,6 +5,7 @@
 import Link from "next/link";
 import { Btn, Modal } from "../_admin";
 import { ErrorBanner, Loading, Table, useHd } from "../_ui";
+import { fmtDate } from "../_dates";
 
 export const PERIOD_LABEL: Record<string, string> = { one_off: "One-off", monthly: "Per month", yearly: "Per year" };
 
@@ -14,7 +15,7 @@ export const fmtHours = (minutes: number) => {
 };
 
 const fmtDay = (iso?: string | null) =>
-  iso ? new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" }) : "open-ended";
+  fmtDate(iso, "open-ended");
 
 export function HoursGuide() {
   return (

@@ -11,6 +11,7 @@ import { NmsSetup } from "./_nms";
 import { PowerBiFeed } from "./_powerbi";
 import { HowThisWorks } from "../_how";
 import { ItsmSyncSection } from "./_itsmsync";
+import { fmtDateTime } from "../_dates";
 
 type Meta = { scopes: string[]; events: string[]; kinds: string[] };
 const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery", "reporting:read": "Power BI / OData (read-only)", "reporting:free_text": "incl. free text" };
@@ -18,7 +19,7 @@ const EVENT_LABEL: Record<string, string> = {
   ticket_created: "Ticket created", ticket_assigned: "Ticket assigned", status_changed: "Status changed",
   ticket_resolved: "Ticket resolved", reply_added: "Reply added", sla_breached: "SLA breached",
 };
-const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : "Never");
+const when = (iso?: string | null) => fmtDateTime(iso, "Never");
 
 function Secret({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);

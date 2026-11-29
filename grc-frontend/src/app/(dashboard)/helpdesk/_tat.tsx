@@ -21,6 +21,13 @@ type TatRow = {
 };
 type Tat = { from_date: string; to_date: string; by_team: TatRow[]; by_priority: TatRow[]; by_agent: TatRow[] };
 
+// the helpdesk_tat dataset's default columns (backend reporting_router _HD_TAT_FIELDS, same order)
+const TAT_COLUMNS = [
+  "dimension", "group", "tickets",
+  "responded", "avg_first_response_hours", "median_first_response_hours", "first_response_sla_pct",
+  "resolved", "avg_resolution_hours", "median_resolution_hours", "resolution_sla_pct",
+] as const;
+
 const TABS = [{ id: "by_team", label: "By team" }, { id: "by_priority", label: "By priority" }, { id: "by_agent", label: "By agent" }] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -54,7 +61,7 @@ export function TatCard({ q, periodDays, periodLabel }: { q: string; periodDays:
   const openSchedule = () => setSchedule({
     mode: "new",
     source: { kind: "inline", snapshot: {
-      dataset: "helpdesk_tat", columns: [], logic: "AND", format: "xlsx",
+      dataset: "helpdesk_tat", columns: [...TAT_COLUMNS], logic: "AND", format: "xlsx",
       // a rolling window: every send covers the last N days before it runs
       filters: [{ col: "created_at", op: "after", value: `-${periodDays}d` }],
     } },

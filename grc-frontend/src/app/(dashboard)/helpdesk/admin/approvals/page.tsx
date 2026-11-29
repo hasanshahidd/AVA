@@ -11,24 +11,39 @@ import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Toggle, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
+import { MultiSelectDropdown } from "@/components/ui/MultiSelectDropdown";
 
 const BASE = "/helpdesk/admin/approval-chains";
 const PROCESS_LABEL: Record<string, string> = { change: "Change", service_request: "Service request" };
 
-type Stage = { role_codes: string; users: string; quorum: number };
+type Stage = { role_codes: string[]; users: string[]; quorum: number };
+type Options = { roles: { code: string; name: string; holders: number }[]; users: { email: string; name: string }[] };
 type Draft = { id?: number; name: string; process: string; change_type: string; request_category: string; enabled: boolean; stages: Stage[] };
 
-const split = (s: string) => s.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
-const EMPTY_STAGE: Stage = { role_codes: "", users: "", quorum: 1 };
+const EMPTY_STAGE: Stage = { role_codes: [], users: [], quorum: 1 };
+// approver slots in a stage: each named user, plus each role's mapped users (an unmapped role = 1 slot)
+const slotsOf = (s: Stage, o?: Options) => s.users.length
+  + s.role_codes.reduce((n, c) => n + Math.max(1, o?.roles.find((r) => r.code === c)?.holders ?? 1), 0);
+const stageError = (s: Stage, i: number, o?: Options) => {
+  if (!s.role_codes.length && !s.users.length) return `Stage ${i + 1} needs at least one approver role or user.`;
+  const n = slotsOf(s, o);
+  if (!Number.isInteger(s.quorum) || s.quorum < 1) return `Stage ${i + 1}: the quorum must be at least 1.`;
+  if (s.quorum > n) return `Stage ${i + 1} needs ${s.quorum} approvals but has only ${n} approver${n === 1 ? "" : "s"}.`;
+  return null;
+};
 const toDraft = (c?: any): Draft => c ? {
   id: c.id, name: c.name, process: c.process, change_type: c.change_type || "", request_category: c.request_category || "",
   enabled: c.enabled !== false,
-  stages: (c.stages || []).map((s: any) => ({ role_codes: (s.role_codes || []).join(", "), users: (s.users || []).join(", "), quorum: s.quorum || 1 })),
+  stages: (c.stages || []).map((s: any) => ({ role_codes: s.role_codes || [], users: s.users || [], quorum: s.quorum || 1 })),
 } : { name: "", process: "change", change_type: "", request_category: "", enabled: true, stages: [{ ...EMPTY_STAGE }] };
 
 export default function ApprovalChainsAdmin() {
   const { data, loading, error, reload } = useHd<{ chains: any[] }>(BASE);
   const chains: any[] = data?.chains || [];
+  const opts = useHd<Options>(`${BASE}/options`);
+  const o = opts.data || undefined;
+  const roleName = (code: string) => o?.roles.find((r) => r.code === code)?.name || code;
+  const userName = (email: string) => o?.users.find((u) => u.email === email)?.name || email;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -39,12 +54,15 @@ export default function ApprovalChainsAdmin() {
 
   const save = async () => {
     if (!draft) return;
+    if (!draft.name.trim()) return setErr("Give the chain a name.");
+    const bad = draft.stages.map((s, i) => stageError(s, i, o)).find(Boolean);
+    if (bad) return setErr(bad);
     setBusy(true); setErr(null);
     const body = {
       name: draft.name, process: draft.process, enabled: draft.enabled,
       change_type: draft.process === "change" ? draft.change_type || null : null,
       request_category: draft.process === "service_request" ? draft.request_category || null : null,
-      stages: draft.stages.map((s) => ({ role_codes: split(s.role_codes), users: split(s.users), quorum: Number(s.quorum) || 1 })),
+      stages: draft.stages.map((s) => ({ role_codes: s.role_codes, users: s.users, quorum: s.quorum })),
     };
     const r = draft.id ? await hdCall("put", `${BASE}/${draft.id}`, body) : await hdCall("post", BASE, body);
     setBusy(false);
@@ -61,10 +79,12 @@ export default function ApprovalChainsAdmin() {
         When a change or service request asks for approval, the most specific enabled chain for it is used (one pinned to
         a change type or request category beats a process-wide one). Stages run in order; everyone in a stage is asked at
         once and the stage passes when its quorum of approvals is reached. Any rejection rejects the request. If no chain
-        matches, the single-stage approval runs as before. Editing a chain does not change approvals already open. Start
-        with <b>New chain</b>.
+        matches, the single-stage approval runs as before. Editing a chain does not change approvals already open. A chain
+        can only be enabled when every stage has enough different people to reach its quorum (a person signs one stage
+        only); save it disabled while you map roles in Governance → Roles. Start with <b>New chain</b>.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
+      {opts.error && <ErrorBanner msg="Couldn't load the roles and users for the approver pickers. Refresh to try again." />}
       {loading ? <Loading what="approval chains" /> : chains.length === 0 ? (
         <Empty icon={ShieldCheck} title="No approval chains yet" hint="Approvals use the single-stage default until you add one. Create your first with New chain." />
       ) : (
@@ -78,8 +98,9 @@ export default function ApprovalChainsAdmin() {
               </td>
               <td className="px-4 py-2.5 text-[12px] text-slate-600">
                 {(c.stages || []).map((s: any, i: number) => (
-                  <div key={i}>{i + 1}. {[...(s.role_codes || []), ...(s.users || [])].join(", ")} <span className="text-slate-400">(quorum {s.quorum})</span></div>
+                  <div key={i}>{i + 1}. {[...(s.role_codes || []).map(roleName), ...(s.users || []).map(userName)].join(", ")} <span className="text-slate-400">(needs {s.quorum})</span></div>
                 ))}
+                {c.problem && <div className="mt-1 text-[11.5px] text-rose-700">{c.problem}</div>}
               </td>
               <td className="px-4 py-2.5"><Chip value={c.enabled ? "Active" : "Disabled"} /></td>
               <td className="px-4 py-2.5 text-right">
@@ -133,16 +154,23 @@ export default function ApprovalChainsAdmin() {
                   )}
                 </div>
                 <div className="grid gap-3 sm:grid-cols-[1fr_1fr_110px]">
-                  <Field label="Approver roles" hint="ROLE-* codes from Governance → Roles, comma-separated">
-                    <Input value={s.role_codes} onChange={(e) => setStage(i, { role_codes: e.target.value })} placeholder="ROLE-CHGMGR" />
+                  <Field label="Approver roles" hint="Roles from Governance → Roles; everyone mapped to the role is asked">
+                    <MultiSelectDropdown title="Approver roles" triggerVariant="input" placeholder="Pick roles" forceSearch
+                      items={(o?.roles || []).map((r) => ({ value: r.code, label: r.name, subLabel: r.holders ? `${r.holders} mapped user${r.holders === 1 ? "" : "s"}` : "No users mapped yet" }))}
+                      selectedValues={s.role_codes} onApply={(v) => setStage(i, { role_codes: v })} />
                   </Field>
-                  <Field label="Approver users" hint="Emails, comma-separated">
-                    <Input value={s.users} onChange={(e) => setStage(i, { users: e.target.value })} placeholder="manager@company.com" />
+                  <Field label="Approver users" hint="Active users who must be asked">
+                    <MultiSelectDropdown title="Approver users" triggerVariant="input" placeholder="Pick people" forceSearch
+                      items={(o?.users || []).map((u) => ({ value: u.email, label: u.name, subLabel: u.email }))}
+                      selectedValues={s.users} onApply={(v) => setStage(i, { users: v })} />
                   </Field>
-                  <Field label="Quorum" hint="Approvals needed">
-                    <Input type="number" min={1} max={50} value={s.quorum} onChange={(e) => setStage(i, { quorum: Number(e.target.value) })} />
+                  <Field label="Quorum" hint={`Approvals needed (1–${Math.max(1, slotsOf(s, o))})`}>
+                    <Input type="number" min={1} max={Math.max(1, slotsOf(s, o))} value={s.quorum} onChange={(e) => setStage(i, { quorum: Math.trunc(Number(e.target.value)) })} />
                   </Field>
                 </div>
+                {stageError(s, i, o) && (s.role_codes.length > 0 || s.users.length > 0) && (
+                  <p className="m-0 mt-1 text-[11.5px] text-rose-700">{stageError(s, i, o)}</p>
+                )}
               </div>
             ))}
             {draft.stages.length < 10 && (

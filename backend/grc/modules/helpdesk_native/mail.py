@@ -352,6 +352,8 @@ def notify_feedback(db: Session, tid: int, ticket: HDTicket) -> dict:
         return {"sent": False, "reason": "disabled"}
     if ticket.feedback_rating:  # already rated — Frappe skips
         return {"sent": False, "reason": "already_rated"}
+    if (ticket.resolution_code or "") == "Cancelled by requester":  # portal.cancel_request: nothing to rate
+        return {"sent": False, "reason": "cancelled"}
     if not ticket.key:
         ticket.key = uuid.uuid4().hex
         db.flush()

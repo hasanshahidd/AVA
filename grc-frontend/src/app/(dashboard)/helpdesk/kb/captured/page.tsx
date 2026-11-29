@@ -216,7 +216,7 @@ export default function CapturedKnowledgePage() {
           <RefreshBtn onClick={reload} loading={loading} />
           {canManage && s && <Btn icon={<Settings2 size={14} />} onClick={() => setSettingsOpen(true)}>Settings</Btn>}
         </>} />
-      <KbTabs />
+      <KbTabs waiting={data?.counts?.review} />
       <HowThisWorks>
         When an agent resolves a ticket, the AI reads its subject, description, replies, internal notes, resolution
         and any linked problem&apos;s root cause, and writes a draft article: symptoms, cause, step-by-step fix, one of

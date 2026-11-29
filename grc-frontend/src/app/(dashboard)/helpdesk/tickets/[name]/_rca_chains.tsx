@@ -143,7 +143,7 @@ function ChainCard({ chain, review, reviewed, onsets, patterns, labels }: {
       {chain.steps.length > STEPS_SHOWN + 2 && (
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={`${id}-s`}
           className="self-start rounded-full bg-slate-100 px-3 py-1 text-[12px] font-semibold text-slate-700 hover:bg-slate-200">
-          {open ? "Show fewer steps" : `Show ${chain.steps.length - STEPS_SHOWN} more steps`}
+          {open ? "Show fewer steps" : `Show ${chain.steps.length - STEPS_SHOWN} more step${chain.steps.length - STEPS_SHOWN === 1 ? "" : "s"}`}
         </button>
       )}
       {!folded && (chain.more_steps ?? 0) > 0 && <p className="text-[12px] text-slate-400">{chain.more_steps} later step{chain.more_steps === 1 ? "" : "s"} not shown.</p>}

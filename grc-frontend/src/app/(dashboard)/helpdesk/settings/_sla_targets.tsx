@@ -34,6 +34,18 @@ export function fmtMin(m?: number | null): string {
   const d = Math.floor(m / 1440); const h = Math.floor((m % 1440) / 60);
   return h ? `${d}d ${h}h` : `${d}d`;
 }
+/** A higher priority (P1 first) should never get a LONGER target than a lower one. Returns one
+ *  plain sentence per inversion, so the admin sees what to fix (times are never changed here). */
+export function orderWarnings(prio: any[]): string[] {
+  const out: string[] = [];
+  for (const [key, what] of [["response_minutes", "response"], ["resolution_minutes", "resolution"]] as const) {
+    prio.forEach((hi, i) => {
+      const lower = prio.slice(i + 1).find((lo) => hi[key] != null && lo[key] != null && hi[key] > lo[key]);
+      if (lower) out.push(`${hi.priority_label} has a longer ${what} time (${fmtMin(hi[key])}) than ${lower.priority_label} (${fmtMin(lower[key])}).`);
+    });
+  }
+  return out;
+}
 const numOrNull = (s: string) => (s.trim() && Number.isFinite(Number(s)) ? Number(s) : null);
 const windowLabel = (w?: string | null) => WINDOWS.find((x) => x[0] === (w || "").toLowerCase())?.[1] || w || "—";
 
@@ -89,6 +101,13 @@ export function SlaTargetsSection() {
               return (
                 <div key={p}>
                   <h3 className="mb-2 text-[12.5px] font-semibold text-[#334155]">{procLabel(p)}</h3>
+                  {orderWarnings(prio).length > 0 && (
+                    <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-800">
+                      <b>Check these {procLabel(p).toLowerCase()} targets:</b> a more urgent priority should not have more time than a less urgent one.
+                      <ul className="m-0 mt-1 list-disc pl-5">{orderWarnings(prio).map((w) => <li key={w}>{w}</li>)}</ul>
+                      Edit the row to fix it; tickets keep using the times shown until you do.
+                    </div>
+                  )}
                   {prio.length > 0 && (
                     <Table head={["Priority", "Service window", "Response", "Resolution", "Notes", ""]}>
                       {prio.map((t) => (

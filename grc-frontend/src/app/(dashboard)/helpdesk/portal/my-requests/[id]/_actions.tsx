@@ -7,6 +7,7 @@ import { useState } from "react";
 import { RotateCcw, XCircle } from "lucide-react";
 import { utcDate } from "../../../_ui";
 import { Btn, Textarea, hdCall } from "../../../_admin";
+import { fmtDate } from "../../../_dates";
 
 export function RequestActions({ id, done, reopenUntil, onDone }: {
   id: string; done: boolean; reopenUntil?: string | null; onDone: (msg: string) => void;
@@ -32,7 +33,7 @@ export function RequestActions({ id, done, reopenUntil, onDone }: {
       <div className="flex justify-end">
         {canReopen ? (
           <Btn icon={<RotateCcw size={14} />} onClick={() => setMode("reopen")}>
-            Not fixed? Reopen (until {utcDate(reopenUntil).toLocaleDateString()})
+            Not fixed? Reopen (until {fmtDate(reopenUntil)})
           </Btn>
         ) : (
           <Btn variant="danger" icon={<XCircle size={14} />} onClick={() => setMode("cancel")}>Cancel this request</Btn>

@@ -17,6 +17,7 @@ import { Pill, TONE } from "../../tickets/[name]/_rca_parts";
 import type { Choice, Playbook } from "../../tickets/[name]/_rca_types";
 import { confirmDialog } from "../../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { fmtDate } from "../../_dates";
 
 type Episode = {
   id: string; incident_id: number; name: string | null; resolved_at: string | null; source: string; problem_summary: string;
@@ -31,7 +32,7 @@ type Group = { kind: "shape" | "cause"; key: string; title: string; episodes: nu
 const VERDICTS: Record<string, [string, string]> = { right: ["right", TONE.green], partly: ["partly right", TONE.amber], wrong: ["wrong", TONE.red] };
 const OUTCOMES: Record<string, string> = { worked: "worked", ran: "ran, not confirmed", did_not_help: "did not help", rejected: "rejected", none: "no fix" };
 const RESOLVED_BY: Record<string, string> = { fix: "the fix", manual: "by hand", self: "recovered by itself" };
-const day = (v: string | null) => (v ? utcDate(v).toLocaleDateString() : "—");
+const day = (v: string | null) => fmtDate(v);
 const minutes = (s: number | null) => (s == null ? "—" : `${Math.round(s / 60)} min`);
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {

@@ -13,17 +13,35 @@ const STATUS: Record<string, { cls: string; icon: typeof Circle; label: string }
   waiting: { cls: "text-slate-400", icon: Circle, label: "Not started" },
 };
 
+/** Who a pending approval waits on right now, by name; shown for every approval so it is
+ *  never unclear who can act (approvals.approval_detail → waiting_on / waiting_note). */
+function WaitingOn({ ap }: { ap: any }) {
+  const people: { email: string; name: string }[] = Array.isArray(ap?.waiting_on) ? ap.waiting_on : [];
+  if (ap?.state !== "pending") return null;
+  return (
+    <div className="mb-2 text-[11.5px]">
+      <span className="font-semibold text-slate-600">Waiting on: </span>
+      {people.length
+        ? <span className="text-slate-700">{people.map((p) => p.name).join(", ")}</span>
+        : <span className="text-rose-600">nobody can approve this yet. Map the approver role in Governance → Roles.</span>}
+      {ap.waiting_note && <div className="text-slate-400">{ap.waiting_note}.</div>}
+    </div>
+  );
+}
+
 export function ApprovalStages({ ap }: { ap: any }) {
   const stages: any[] = Array.isArray(ap?.stages) ? ap.stages : [];
-  if (!stages.length) return null;
+  if (!ap) return null;
+  if (!stages.length) return ap.state === "pending" ? <div className="rounded-xl border border-slate-200 bg-white p-3"><WaitingOn ap={ap} /></div> : null;
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
+      <WaitingOn ap={ap} />
       <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Approval stages</div>
       <ol className="space-y-2">
         {stages.map((s) => {
           const st = STATUS[s.status] || STATUS.waiting;
           const Icon = st.icon;
-          const who = [...(s.role_names || (s.role_codes || []).map(roleName)), ...(s.users || [])].join(", ");
+          const who = s.label || [...(s.role_names || (s.role_codes || []).map(roleName)), ...(s.users || [])].join(", ");
           return (
             <li key={s.index} className="flex gap-2 text-[11.5px]">
               <Icon size={14} className={`mt-0.5 shrink-0 ${st.cls}`} />
