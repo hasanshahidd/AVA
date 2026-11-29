@@ -14,8 +14,8 @@ type Key = "ai_form_suggestions" | "ai_email_category";
 const SWITCHES: [Key, string, string][] = [
   ["ai_form_suggestions", "AI form suggestions",
     "While someone types in a Help Desk form (new ticket, portal request, change plan, KB article, rules and the other settings forms), the AI suggests the other fields from your real options."],
-  ["ai_email_category", "AI category on email tickets",
-    "A ticket that arrives by email with no category gets the AI's category, type and priority as suggestions an agent applies on the ticket."],
+  ["ai_email_category", "AI category on channel tickets",
+    "A ticket that arrives with no category by email, WhatsApp, the requester portal, the intake API or a monitoring alert gets the AI's category, type and priority as suggestions an agent applies on the ticket."],
 ];
 
 export function AiAssistSettingsSection() {
@@ -36,7 +36,7 @@ export function AiAssistSettingsSection() {
   };
 
   return (
-    <Section title="AI suggestions" description="Let the AI fill in form fields from what people type, and classify email tickets."
+    <Section title="AI suggestions" description="Let the AI fill in form fields from what people type, and classify tickets from every channel."
       action={canManage ? <Btn variant="primary" busy={busy} disabled={!Object.keys(draft).length} onClick={save}>Save changes</Btn> : undefined}>
       <HowThisWorks id="settings-ai-assist">
         These use the same AI connection as the root cause analysis above. When someone types a description or a name in a

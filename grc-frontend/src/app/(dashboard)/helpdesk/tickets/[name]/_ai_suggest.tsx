@@ -1,6 +1,7 @@
 "use client";
 
-/** AI classification waiting on a ticket (ai-fill): a ticket that arrived by email with no category gets the AI's
+/** AI classification waiting on a ticket (ai-fill): a ticket that arrived by email, WhatsApp, the portal, the intake
+ *  API or a monitoring alert with no category gets the AI's
  *  category / type / priority as suggestions. Each one is applied (through the ticket's normal update, audited) or
  *  dismissed by an agent; nothing changes on its own. GET/POST /helpdesk/tickets/{id}/ai-suggestions. */
 import { useState } from "react";
@@ -35,14 +36,14 @@ export function AiTicketSuggestions({ name, onChanged }: { name: string; onChang
     <div className="rounded-xl border border-[#005B96]/20 bg-[#F5F9FC] p-3.5">
       <div className="mb-1 flex items-center gap-2">
         <Sparkles size={15} className="text-[#005B96]" />
-        <span className="flex-1 text-[13px] font-semibold text-[#0F172A]">AI classification for this email ticket</span>
+        <span className="flex-1 text-[13px] font-semibold text-[#0F172A]">AI classification for this new ticket</span>
         {canEdit && list.length > 1 && (
           <Btn variant="subtle" className="!h-7 !px-2 !text-[12px]" busy={busy === `apply:${list.map((s) => s.id).join(",")}`}
             onClick={() => decide(list.map((s) => s.id), "apply")}>Apply all</Btn>
         )}
       </div>
       <p className="m-0 mb-2 text-[11.5px] text-[#64748B]">
-        It arrived by email without a category, so the AI read the subject and body and suggests these. Nothing is changed until
+        It arrived by email, WhatsApp, the portal, the API or an alert without a category, so the AI read the subject and body and suggests these. Nothing is changed until
         you apply one; applying goes through the normal ticket update and is recorded in the audit log.
       </p>
       {err && <p className="m-0 mb-2 text-[12px] text-rose-600">{err}</p>}
