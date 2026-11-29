@@ -71,7 +71,8 @@ export const LEVELS: Level[] = [
 
   L('pentest-hub', 'AI Pentest', 'Hub · engagements · findings · attack paths', /^\/pentest$/, { scope: 'AI Pentest: runs and what they found', types: ['pentest_runs', 'pentest_findings'] }),
   L('pentest-runs', 'AI Pentest', 'Runs', /^\/pentest\/runs$/, { scope: 'pentest runs listed here', noun: 'pentest runs', types: ['pentest_runs'] }),
-  L('pentest-run', 'AI Pentest', 'Run detail', /^\/pentest\/runs?\/(\d+)(\/.*)?$/, { scope: 'findings of this pentest run', noun: 'findings of this run', types: ['pentest_findings'], base: (m) => `has:pentest_runs(id=${m[1]})` }),
+  // the run's findings live on the page (the search engine does not index every scanner's run findings): the strip adopts the page's own box
+  L('pentest-run', 'AI Pentest', 'Run detail', /^\/pentest\/runs?\/(\d+)(\/.*)?$/, { scope: 'findings of this pentest run' }),
 
   own('advisories', 'Advisories', 'Advisories', /^\/advisories$/, 'advisories: title, CVE, source, product'),
   own('advisories-history', 'Advisories', 'Match history', /^\/advisories\/history$/, 'match runs'),

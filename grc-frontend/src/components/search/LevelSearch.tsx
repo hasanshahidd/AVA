@@ -91,7 +91,7 @@ function Host({ children }: { children: ReactNode }) {
 
   // records: the level says so, or the page shows no list; rows / adopt: the page lists rows
   const mode = !level || !dom || dom.kit ? null
-    : dom.foreign ? 'adopt' : level.mode ?? (dom.rows >= 2 ? 'rows' : level.types ? 'records' : null);
+    : dom.foreign ? 'adopt' : level.mode ?? (dom.rows >= 2 || !level.types ? 'rows' : 'records');   // a page with no record type still gets a bar over its rows (0 of 0 when empty)
   const base = found && level?.base ? level.base(found.m) : '';
   return (
     <div ref={wrap} className={mode ? 'flex h-full min-h-0 flex-col' : 'contents'}>
@@ -274,7 +274,7 @@ type Col = { i: number; key: string; label: string; values: string[] };
 function RowsBar({ level, foreign, tick }: { level: Level; foreign: HTMLInputElement | null; tick: number }) {
   const url = useUrlFilters('ls');
   const [own, setOwn, q] = useLsText(url);
-  const [theirs, setTheirs] = useState(foreign?.value ?? '');
+  const [theirs, setTheirs] = useState(foreign?.value || q);   // start from ?ls.q, or the first sync below would erase it before it reaches the box
   const [menu, setMenu] = useState(false);
   const [cols, setCols] = useState<Col[]>([]);
   const [n, setN] = useState<[number, number]>([0, 0]);
