@@ -46,6 +46,7 @@ import {
   ShieldCheck, Server, Search, Send, Loader2, AlertTriangle, Trash2,
   Calendar, Table2, X, PlayCircle, CreditCard, Lock, Users,
 } from 'lucide-react';
+import { useUrlState } from '@/lib/interactive/nav';
 
 /* ────────────────────────────── types ────────────────────────────── */
 
@@ -173,8 +174,13 @@ export default function CtemScopesRedesign() {
   const canEdit = hasPermission('risks:risk_register:edit');
 
   // Navigation: 'home' = program (scope cards); 'scope' = journey.
-  const [screen, setScreen] = useState<'home' | 'scope'>('home');
-  const [selId, setSelId] = useState<number | null>(null);
+  // The open scope is URL state (?scope=<id>): opening one is a history entry, so Back returns to the scope list
+  // and Back from a finding returns into the scope.
+  const [scopeRaw, setScopeRaw] = useUrlState<string>('scope', '');
+  const selId = scopeRaw && Number.isFinite(Number(scopeRaw)) ? Number(scopeRaw) : null;
+  const screen: 'home' | 'scope' = selId != null ? 'scope' : 'home';
+  const setSelId = (id: number | null) => setScopeRaw(id == null ? null : String(id));
+  const setScreen = (_s: 'home' | 'scope') => { /* derived from ?scope= */ };
   // Resizable sessions column (drag handle + localStorage, delta-based, clamp 220–560).
   const [listW, setListW] = useState<number>(() => { try { return Number(localStorage.getItem('ctem.listW')) || 300; } catch { return 300; } });
   const dragRef = useRef<{ x: number; w: number } | null>(null);

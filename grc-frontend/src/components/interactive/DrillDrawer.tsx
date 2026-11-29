@@ -23,6 +23,7 @@ import { DRAWER_NS, useDrill } from '@/lib/interactive/drill';
 import { getEntity, titleFor, type EntityDef } from '@/lib/interactive/entities';
 import { clean, enc, encodeTarget, merge, type DrillTarget } from '@/lib/interactive/filters';
 import { nfmt } from '@/lib/interactive/tokens';
+import { openHref, wantsNewTab } from '@/lib/interactive/nav';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Breadcrumbs } from './Breadcrumbs';
 import { DrawerTools } from './DrawerTools';
@@ -66,8 +67,9 @@ function Panel({ target }: { target: DrillTarget }) {
   const page = Math.max(0, Number(ds.text('p')) || 0);
   const tKey = encodeTarget({ entity: target.entity, filters: target.filters });
   // ticked rows for the entity's optional selectAction (e.g. Compare assets); a new target starts empty
-  const [picked, setPicked] = useState<(string | number)[]>([]);
-  useEffect(() => { setPicked([]); }, [tKey]);
+  // kept in the URL (d.sel) like the rest of the drawer's state, so Back from Compare returns to the same ticks
+  const picked = ds.list('sel');
+  const setPicked = (ids: string[]) => ds.set('sel', enc.list(ids) || null, 'replace');
   const ok = !!entity?.implemented;
 
   const rows = useQuery({
@@ -136,10 +138,11 @@ function Panel({ target }: { target: DrillTarget }) {
     ds.patch({ q: next.q || null, match: enc.list(next.matchOn) || null, p: null }, 'replace');
   };
   const sortBy = (key: string) => ds.patch({ sort: sort === `-${key}` ? key : `-${key}`, p: null }, 'replace');
-  const openRow = (row: unknown) => {
+  const openRow = (row: unknown, e?: React.MouseEvent | React.KeyboardEvent) => {
+    const href = entity?.rowHref?.(row);
+    if (href && wantsNewTab(e as React.MouseEvent)) return openHref(href, e as React.MouseEvent);   // Ctrl / middle click: the record in a new tab, origin kept
     const deeper = entity?.rowDrill?.(row);
     if (deeper) return drill.push(deeper);
-    const href = entity?.rowHref?.(row);
     if (href) router.push(href);
   };
   const doExport = async () => {
@@ -267,15 +270,15 @@ function Panel({ target }: { target: DrillTarget }) {
                       const deeper = !!entity.rowDrill?.(r), href = entity.rowHref?.(r) ?? null;
                       const name = entity.columns[0].text(r);
                       return (
-                        <tr key={entity.rowKey(r) ?? `row-${ri}`} role="button" tabIndex={0} data-drill-row aria-label={`${name}. Press Enter to ${deeper ? 'drill deeper' : 'open'}.`}
-                          onClick={() => openRow(r)}
+                        <tr key={entity.rowKey(r) ?? `row-${ri}`} role="button" tabIndex={0} data-drill-row aria-label={deeper || href ? `${name}. Press Enter to ${deeper ? 'drill deeper' : 'open'}.` : name}
+                          onClick={(e) => { if ((e.target as Element).closest('a[href]')) return; openRow(r, e); }} onAuxClick={(e) => { if (e.button === 1 && !(e.target as Element).closest('a[href]')) openRow(r, e); }}
                           onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r); } }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             const kb = e.clientX === 0 && e.clientY === 0, b = e.currentTarget.getBoundingClientRect();
                             overlays.showMenu(kb ? b.left + 16 : e.clientX, kb ? b.bottom : e.clientY, [
                               ...(deeper ? [{ label: 'Drill deeper', onSelect: () => openRow(r) }] : []),
-                              ...(href ? [{ label: `Open ${entity.label}`, onSelect: () => router.push(href) }, { label: 'Open in new tab', onSelect: () => { window.open(href, '_blank', 'noopener'); } }] : []),
+                              ...(href ? [{ label: `Open ${entity.label}`, onSelect: () => router.push(href) }, { label: 'Open in new tab', onSelect: () => openHref(href, { ctrlKey: true }) }] : []),
                               { separator: true as const },
                               { label: 'Copy name', onSelect: () => { void navigator.clipboard?.writeText(name); } },
                               ...(href ? [{ label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(new URL(href, window.location.origin).toString()); } }] : []),
@@ -285,9 +288,9 @@ function Panel({ target }: { target: DrillTarget }) {
                           {entity.columns.map((c, i) => (
                             <td key={c.key} title={c.text(r) || undefined} className="overflow-hidden px-2 py-[8px] align-middle text-[12px] first:pl-4 last:pr-4" style={{ textAlign: c.align ?? 'left' }}>
                               {i === 0 && entity.selectAction ? (
-                                <input type="checkbox" data-drill-select aria-label={`Select ${name}`} checked={picked.includes(entity.rowKey(r))}
+                                <input type="checkbox" data-drill-select aria-label={`Select ${name}`} checked={picked.includes(String(entity.rowKey(r)))}
                                   onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
-                                  onChange={() => { const k = entity.rowKey(r); setPicked((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p, k])); }}
+                                  onChange={() => { const k = String(entity.rowKey(r)); setPicked(picked.includes(k) ? picked.filter((x) => x !== k) : [...picked, k]); }}
                                   className="float-left mr-2 mt-[3px] h-[14px] w-[14px] cursor-pointer accent-[#005B96]" />
                               ) : null}
                               {i === 0 && deeper && href ? (

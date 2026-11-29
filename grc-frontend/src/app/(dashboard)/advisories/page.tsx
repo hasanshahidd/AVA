@@ -22,6 +22,7 @@ import { toAdvisoryRows, type AdvisoryRow } from '@/lib/interactive/cData';
 import { ADV_FACETS, ADV_GET, ADV_STATUS, advisoryAssetsTarget } from '@/lib/interactive/entities/advisories';
 import { idList, useInventoryIds } from '@/lib/interactive/cHooks';
 import { SEV } from '@/lib/interactive/tokens';
+import { useUrlState } from '@/lib/interactive/nav';
 
 interface AdvisorySource {
   key: string;
@@ -100,7 +101,10 @@ export default function AdvisoriesPage() {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [affectedOpen, setAffectedOpen] = useState(false);
   const [syncMsg, setSyncMsg] = useState<Flash | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // the advisory open in the right panel is URL state (r.sel): Back from its page or from an asset reopens it
+  const [selRaw, setSelRaw] = useUrlState<string>('r.sel', '');
+  const selectedId = selRaw && Number.isFinite(Number(selRaw)) ? Number(selRaw) : null;
+  const setSelectedId = (id: number | null) => setSelRaw(id == null ? null : String(id), 'replace');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [feedKeys, setFeedKeys] = useState<Set<string>>(new Set());
   // Match selection + right-panel mode (detail | match | report | history).

@@ -8,6 +8,7 @@ import { vulnManagementApi } from '@/lib/api';
 import apiClient from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
+import { BackLink } from '@/components/interactive/BackLink';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { listFindings } from '@/lib/interactive/api';
 import { SearchInput, MultiSelectDropdown, PageLoader } from '@/components/ui';
@@ -1060,7 +1061,7 @@ export default function VulnerabilitiesPage() {
               {vulnerabilities ? ` (${vulnerabilities.length})` : ''}.
             </span>
             <span className="flex items-center gap-3">
-              <Link href="/vulnerabilities/ctem-scopes" className="font-medium text-primary-700 hover:underline">← Back to CTEM scopes</Link>
+              <BackLink fallback="/vulnerabilities/ctem-scopes" fallbackLabel="CTEM scopes" icon="←" className="font-medium text-primary-700 hover:underline" />
               <Link href="/vulnerabilities" className="text-primary-600 hover:underline">Show all findings</Link>
             </span>
           </div>

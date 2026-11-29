@@ -19,6 +19,7 @@ import AssetChangesOverview from './AssetChangesOverview';
 import AssetHistoryDashboard from './AssetHistoryDashboard';
 import { FilterChips } from '@/components/interactive';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { useUrlState } from '@/lib/interactive/nav';
 import { applyChangeFilters } from '@/lib/interactive/entities/assetChanges';
 import {
   CategoryTabs, EmptyCard, FilterBar, KpiStrip, StateMessage, Timeline, csvOf, download, pickCategory,
@@ -35,13 +36,10 @@ const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outli
 export default function AssetHistoryFeed() {
   // ?f.* = filters handed over by a drill ("Open in register"): they open the Activity list, filtered, with removable chips.
   const uf = useUrlFilters('f');
-  const [days, setDays] = useState(['7', '30', '90'].includes(uf.filters.days) ? uf.filters.days : '30');
-  const [mode, setMode] = useState<'dashboard' | 'assets' | 'activity'>(uf.active ? 'activity' : 'dashboard');
-  useEffect(() => {
-    if (!uf.active) return;
-    setMode('activity');
-    if (['7', '30', '90'].includes(uf.filters.days)) setDays(uf.filters.days);
-  }, [uf.active, uf.filters.days]);
+  // Mode and window live in the URL (h.mode / h.days), so Back from an asset returns to the same list. A drill's
+  // f.* filters still open the Activity list on their own window until the user picks another.
+  const [days, setDays] = useUrlState<string>('h.days', ['7', '30', '90'].includes(uf.filters.days) ? uf.filters.days : '30', ['7', '30', '90']);
+  const [mode, setMode] = useUrlState<'dashboard' | 'assets' | 'activity'>('h.mode', uf.active ? 'activity' : 'dashboard', ['dashboard', 'assets', 'activity']);
   const [assetCategory, setAssetCategory] = useState<string | undefined>();   // set by a dashboard category click
   const limit = mode === 'activity' && !uf.active ? LIMIT : FIELDS_LIMIT;   // a drilled list reads what the dashboard counted
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);

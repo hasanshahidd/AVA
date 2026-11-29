@@ -96,7 +96,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
   // the telemetry page lives in the URL (?a.ov=software), so a link, Back and the asset-wide search all land on it
   const a = useUrlFilters('a');
   const tab = a.text('ov');
-  const setTab = (k: string) => a.patch({ ov: k, card: null }, 'replace');
+  const setTab = (k: string) => a.patch({ ov: k, card: null });   // a history entry: Back steps back through the telemetry pages
   const active = tabs.some((t) => t.key === tab) ? tab : tabs[0].key;
   // sub-module search: one box per telemetry page; it highlights matching values in every card of the page
   // (cards with long lists also have their own box with filters). The asset-wide text is used when this one is empty.

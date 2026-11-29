@@ -38,6 +38,20 @@ function writeStack(stack: DrillTarget[], mode: HistoryMode, keepDrawerState = f
   }, mode);
 }
 
+/**
+ * Up to a shallower level of the drawer (its back arrow, a breadcrumb). When the previous history entry IS that
+ * level on this page, it is a real Back: the level comes back with its own search, page, group-by and scroll.
+ * Otherwise (opened by a link, or reached another way) it is a new entry. Closing (✕) always pushes, so Back reopens.
+ */
+function upTo(stack: DrillTarget[]) {
+  const prev = (window.history.state as { __navPrev?: string } | null)?.__navPrev;
+  if (stack.length && prev) {
+    const q = prev.indexOf('?'), path = q >= 0 ? prev.slice(0, q) : prev;
+    if (path === window.location.pathname && (new URLSearchParams(q >= 0 ? prev.slice(q + 1) : '').get(DRILL_PARAM) ?? '') === encodeStack(stack)) { window.history.back(); return; }
+  }
+  writeStack(stack, 'push');
+}
+
 export function DrillProvider({ children }: { children: ReactNode }) {
   const sp = useSearchParams();
   const raw = sp?.get(DRILL_PARAM) ?? '';
@@ -46,8 +60,8 @@ export function DrillProvider({ children }: { children: ReactNode }) {
   const norm = (t: DrillTarget): DrillTarget => ({ entity: t.entity, filters: clean(t.filters), ...(t.title ? { title: t.title } : {}) });
   const open = useCallback((t: DrillTarget) => writeStack([norm(t)], 'push'), []);
   const push = useCallback((t: DrillTarget) => writeStack([...parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)), norm(t)], 'push'), []);
-  const goTo = useCallback((i: number) => writeStack(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, i + 1), 'push'), []);
-  const back = useCallback(() => writeStack(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, -1), 'push'), []);
+  const goTo = useCallback((i: number) => upTo(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, i + 1)), []);
+  const back = useCallback(() => upTo(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, -1)), []);
   const close = useCallback(() => writeStack([], 'push'), []);
   const replaceTop = useCallback((t: DrillTarget) => {
     const cur = parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM));

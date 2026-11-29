@@ -5,6 +5,7 @@ import { Drill } from '@/components/interactive';
 import { ExploreLink } from '@/lib/interactive/cRelations';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { BackLink } from '@/components/interactive/BackLink';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { advisoriesApi } from '@/lib/api';
 import {
@@ -166,12 +167,7 @@ export default function AdvisoryDetailPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-3">
-      <button
-        onClick={() => router.push('/advisories')}
-        className="flex items-center gap-1.5 text-sm cw-text-muted hover:cw-text-default"
-      >
-        <ArrowLeft size={16} /> Advisories
-      </button>
+      <BackLink fallback="/advisories" fallbackLabel="Advisories" icon={<ArrowLeft size={16} />} prefix="" className="text-sm cw-text-muted hover:cw-text-default" style={{ gap: 6 }} />
 
       <div className="cw-card p-3">
         <div className="flex flex-wrap items-start justify-between gap-3">

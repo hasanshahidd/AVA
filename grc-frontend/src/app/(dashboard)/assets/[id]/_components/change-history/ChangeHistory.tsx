@@ -221,7 +221,7 @@ export default function ChangeHistory({ assetId, variant, action }: {
     actor: url.text('actor') || NO_FILTERS.actor, query: url.text('q'), period: url.text('period') || NO_FILTERS.period,
   }), [url]);
   const mode: 'fields' | 'activity' = url.text('mode') === 'activity' || (!url.text('mode') && !!filters.query) ? 'activity' : 'fields';
-  const setMode = (m: 'fields' | 'activity') => url.set('mode', m, 'replace');
+  const setMode = (m: 'fields' | 'activity') => url.set('mode', m);
   const patch = (p: Partial<Filters>) => {
     const { query, ...rest } = p;
     const changes: Record<string, string | null> = {};

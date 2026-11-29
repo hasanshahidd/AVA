@@ -76,7 +76,7 @@ export function addToReportItem(entity: string, filters: Record<string, string>,
     disabled: !spec,
     onSelect: () => {
       void addViewToReport(entity, filters, name).then(
-        (r) => { window.location.href = r.href; },
+        (r) => { void import('./nav').then((m) => m.navigate(r.href)); },   // client-side: Back returns to the view it was added from
         (e) => { window.alert(`Could not save the report: ${e?.response?.data?.detail ?? e?.message ?? 'unknown error'}`); },
       );
     },

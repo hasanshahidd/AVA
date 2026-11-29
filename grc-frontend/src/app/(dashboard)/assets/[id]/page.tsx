@@ -7,6 +7,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
+import { BackLink } from '@/components/interactive/BackLink';
 import { apiClient, assetsApi, compliancePluginsApi, criticalityApi, entityExtrasApi, ermApi, evidenceApi, riskPostureApi, vulnManagementApi } from '@/lib/api';
 import type { IacaItem, IscaItem } from '@/lib/api';
 import type { ITAsset } from '@/types';
@@ -696,9 +697,7 @@ export default function AssetDetailPage() {
       <div className="flex h-64 flex-col items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600">
         <AlertCircle className="mb-2 h-8 w-8" />
         <p>Failed to load asset details</p>
-        <Link href="/assets" className="mt-4 text-blue-600 hover:underline">
-          Back to Assets
-        </Link>
+        <BackLink fallback="/assets?tab=inventory" fallbackLabel="Assets" icon={null} className="mt-4 text-blue-600 hover:underline" />
       </div>
     );
   }

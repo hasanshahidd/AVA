@@ -10,6 +10,7 @@
  */
 import { useEffect, type ReactNode } from 'react';
 import { DrillProvider } from '@/lib/interactive/drill';
+import { NavBridge } from '@/lib/interactive/nav';   // importing it installs the history / scroll bookkeeping (docs/interactive/NAVIGATION.md)
 import { PageFilterProvider } from '@/lib/interactive/pageFilters';
 import { DrillDrawer } from './DrillDrawer';
 import { ExportHost } from './ExportHost';
@@ -34,6 +35,7 @@ export function InteractiveRoot({ children }: { children: ReactNode }) {
       <PageFilterProvider>
         <OverlayProvider>
           <style dangerouslySetInnerHTML={{ __html: DRILL_CSS }} />
+          <NavBridge />
           {children}
           <DrillDrawer />
           <ExportHost />

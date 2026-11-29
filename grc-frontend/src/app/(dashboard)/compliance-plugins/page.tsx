@@ -11,6 +11,8 @@ import ScanProgressModal from './_scan-progress-modal';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTabParam } from '@/lib/useTabParam';
+import { useUrlState } from '@/lib/interactive/nav';
+import { navigate } from '@/lib/interactive/nav';
 
 const CisIngestPage = lazy(() => import('./ingest/page'));
 const AssetsPanel = lazy(() => import('./_assets-panel'));
@@ -138,10 +140,10 @@ export default function CompliancePluginsPage() {
   const [expandedRuns, setExpandedRuns] = useState<Set<number>>(new Set());
   const [hashCopied, setHashCopied] = useState<number | null>(null);
   // Runs activity filter — "all team" vs "only my actions"
-  const [runScope, setRunScope] = useState<'all' | 'mine'>('all');
+  const [runScope, setRunScope] = useUrlState<'all' | 'mine'>('scope', 'all', ['all', 'mine']);
   // Recent Runs can list exactly what the "Your pass rate" tile counts: your latest pass/fail result per rule (?runs=assessed).
   const [assessedOnly, setAssessedOnlyState] = useState(false);
-  useEffect(() => { if (new URLSearchParams(window.location.search).get('runs') === 'assessed') { setAssessedOnlyState(true); setRunScope('mine'); } }, []);
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('runs') === 'assessed') { setAssessedOnlyState(true); setRunScope('mine', 'replace'); } }, []);  // eslint-disable-line react-hooks/exhaustive-deps
   const setAssessedOnly = (on: boolean) => {
     setAssessedOnlyState(on);
     const p = new URLSearchParams(window.location.search);
@@ -580,14 +582,14 @@ export default function CompliancePluginsPage() {
         <div className="inline-flex items-center bg-white border border-gray-300 rounded-lg p-0.5"
              title="This toggle filters the Teammates panel below. The KPI cards always show your own data.">
           <button
-            onClick={() => setRunScope('all')}
+            onClick={() => setRunScope('all')} aria-pressed={runScope === 'all'}
             className={`px-3 py-1 text-xs font-medium rounded ${runScope === 'all' ? 'bg-blue-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`}
             title="Show every teammate except you in the panel below"
           >
             👥 All team
           </button>
           <button
-            onClick={() => setRunScope('mine')}
+            onClick={() => setRunScope('mine')} aria-pressed={runScope === 'mine'}
             className={`px-3 py-1 text-xs font-medium rounded ${runScope === 'mine' ? 'bg-blue-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`}
             title="Show only yourself in the panel below"
           >
@@ -601,7 +603,7 @@ export default function CompliancePluginsPage() {
         <div className="bg-white border border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Total Rules</div>
           <div className="text-2xl font-semibold text-gray-900 mt-1">
-            <button type="button" data-kpi="enabled" data-count={kpi.enabledTotal} onClick={() => window.location.assign('/compliance-plugins/library')} title="Approved rules that are switched on: the rules that can be run. Opens the rule search, which lists exactly these." className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.enabledTotal.toLocaleString()}</button>
+            <button type="button" data-kpi="enabled" data-count={kpi.enabledTotal} onClick={() => navigate('/compliance-plugins/library')} title="Approved rules that are switched on: the rules that can be run. Opens the rule search, which lists exactly these." className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.enabledTotal.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-500 mt-1">approved, enabled rules{benchmark || runner || severity ? ' in this filter' : ''}</div>
           {kpi.total !== kpi.enabledTotal && (
@@ -611,21 +613,21 @@ export default function CompliancePluginsPage() {
         <div className="bg-white border-l-4 border-l-red-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Critical</div>
           <div className="text-2xl font-semibold text-red-600 mt-1">
-            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => window.location.assign('/compliance-plugins/library?f.severity=critical')} title="Open the rule search on the approved, enabled critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
+            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => navigate('/compliance-plugins/library?f.severity=critical')} title="Open the rule search on the approved, enabled critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-400 mt-1">approved, enabled critical rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-orange-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">High</div>
           <div className="text-2xl font-semibold text-orange-600 mt-1">
-            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => window.location.assign('/compliance-plugins/library?f.severity=high')} title="Open the rule search on the approved, enabled high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
+            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => navigate('/compliance-plugins/library?f.severity=high')} title="Open the rule search on the approved, enabled high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-400 mt-1">approved, enabled high-severity rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-amber-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Pending Review</div>
           <div className="text-2xl font-semibold text-amber-600 mt-1">
-            <button type="button" data-kpi="pending" data-count={kpi.pendingTotal} onClick={() => window.location.assign('/compliance-plugins/ingest')} title="Open the review queue: the rules waiting for review"
+            <button type="button" data-kpi="pending" data-count={kpi.pendingTotal} onClick={() => navigate('/compliance-plugins/ingest')} title="Open the review queue: the rules waiting for review"
               className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.pendingTotal.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-400 mt-1" title="Rules extracted from PDFs that are below the auto-approval confidence threshold and waiting for your review on the Import CIS PDF page.">
@@ -824,7 +826,7 @@ export default function CompliancePluginsPage() {
           {/* Module search: the table below holds at most 500 rules, so text search runs over the whole
               rule library on the server (rule library page) instead of over the loaded rows. */}
           <form role="search" aria-label="Search all CIS rules" data-list="cis-module" data-list-scope="all CIS rules (opens the rule library search)" className="mb-3 flex items-center gap-2"
-            onSubmit={(e) => { e.preventDefault(); const q = String(new FormData(e.currentTarget).get('q') ?? '').trim(); if (q) window.location.assign(`/compliance-plugins/library?f.q=${encodeURIComponent(q)}`); }}>
+            onSubmit={(e) => { e.preventDefault(); const q = String(new FormData(e.currentTarget).get('q') ?? '').trim(); if (q) navigate(`/compliance-plugins/library?f.q=${encodeURIComponent(q)}`); }}>
             <input name="q" type="search" aria-label="Search all CIS rules" placeholder="Search all CIS rules: rule id, title, section, benchmark…"
               className="h-[34px] flex-1 rounded-lg border border-gray-300 bg-white px-3 text-sm outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[rgba(0,91,150,.18)]" />
             <button type="submit" className="h-[34px] rounded-lg border border-[#005B96] bg-[#005B96] px-3 text-sm font-semibold text-white hover:bg-[#014A81]">Search rules</button>
