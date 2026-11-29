@@ -13,6 +13,7 @@ import { HowThisWorks } from "../_how";
 const FIELDS: FieldSpec[] = [
   { key: "customer_name", label: "Customer name", required: true },
   { key: "domain", label: "Domain", max: 140 },
+  { key: "is_vip", label: "VIP requester", toggle: true, hint: "VIP requesters: their tickets show a VIP chip, and escalation rules can act on them with the condition Requester is VIP." },
 ];
 
 const primaryName = (c: any): string | undefined =>
@@ -45,7 +46,9 @@ export default function CustomersPage() {
       <HowThisWorks id="customers-page">
         Customers are the organisations you support. A ticket can be linked to a customer from its side panel, and
         contracts can be held against a customer. Open <b>manage</b> in the Contacts column to choose which contacts belong
-        to the customer and who the primary contact is. Deleting a customer keeps its tickets; they only lose the link.
+        to the customer and who the primary contact is. Switch on <b>VIP requester</b> in the edit form to mark a key
+        customer: every ticket linked to it shows a VIP chip, and an escalation rule with the condition Requester is VIP
+        can notify, reassign or raise its priority. Deleting a customer keeps its tickets; they only lose the link.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title={q ? "No customers found" : "No customers yet"} hint={q ? "Try a different search." : canWrite ? "Add your first customer, then open its contacts to set a primary contact." : undefined} /> : (
@@ -54,7 +57,8 @@ export default function CustomersPage() {
             <tr key={c.name} className="hover:bg-slate-50">
               <td className="px-4 py-2.5"><div className="flex items-center gap-3">
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-500"><Building2 size={16} /></span>
-                <span className="font-medium text-[var(--color-text)]">{c.customer_name || c.name}</span></div></td>
+                <span className="font-medium text-[var(--color-text)]">{c.customer_name || c.name}</span>
+                {c.is_vip && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">VIP</span>}</div></td>
               <td className="px-4 py-2.5">{c.domain
                 ? <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700"><Globe size={12} />{c.domain}</span>
                 : <span className="text-slate-300">—</span>}</td>

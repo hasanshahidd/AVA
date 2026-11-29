@@ -630,7 +630,8 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
     `status`/`q` stay positional for the existing all-process list caller.
     `raised_by` filters to one requester's own tickets at the SQL layer — the
     requester portal passes it so a user can never see another user's tickets."""
-    query = db.query(HDTicket).filter(HDTicket.tenant_id == tid)
+    from . import team_scope  # r3-assign: "restrict tickets to own team" (portal keeps raised_by)
+    query = db.query(HDTicket).filter(HDTicket.tenant_id == tid, *([] if raised_by else team_scope.where(db)))
     if raised_by:
         query = query.filter(func.lower(HDTicket.raised_by) == raised_by.lower())
     rows = query.order_by(HDTicket.updated_at.desc()).all()
@@ -1040,6 +1041,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
         "customer_id": ticket.customer_id,
         "contact": ticket.contact,
     }
+    old_team_id, old_agent = ticket.agent_group_id, ticket.assigned_agent  # r3-assign
 
     # flow #2: validate a status change (if any) BEFORE mutating anything, so an
     # illegal transition rejects cleanly with no half-applied edit. Same data-driven
@@ -1078,7 +1080,6 @@ def update(db: Session, tid: int, name: str, payload: dict,
         )
         if team:
             ticket.agent_group_id = team.id
-            assignment.remove_if_not_in_team(db, ticket)
 
     # §1: affected CI / business service. Membership check (not truthy) so an
     # explicit null clears — the /update route passes exclude_unset, so a value the
@@ -1112,6 +1113,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
             team_id = _support_group_team(db, tid, code)
             if team_id:
                 ticket.agent_group_id = team_id
+    assignment.route_to_team(db, ticket, old_team_id)  # r3-assign: the new team picks the agent
 
     # NET-NEW: editable intake department / customer / contact (the detail rail lets
     # agents correct these post-create). department_id is tenant-validated. Team is
@@ -1141,6 +1143,8 @@ def update(db: Session, tid: int, name: str, payload: dict,
     for k in ("ci_id", "business_service_id", "department_id", "customer_id", "contact"):
         if k in payload:
             _changed[k] = payload[k]
+    if ticket.assigned_agent != old_agent:  # r3-assign: re-assigned by the team move
+        _before["assigned_agent"], _changed["assigned_agent"] = old_agent, ticket.assigned_agent
     if _changed:
         hd_audit(
             db, tenant_id=tid, actor_email=actor_email,
@@ -1225,6 +1229,7 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
         return {"ok": False, "error": "not found"}
     old_agent = ticket.assigned_agent
     old_team = ticket.team.name if ticket.team else None
+    old_team_id, routed = ticket.agent_group_id, None
 
     if agent is not _UNSET:
         if agent:
@@ -1244,8 +1249,9 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
             if not t:
                 return {"ok": False, "error": f"team '{team}' not found"}
             ticket.agent_group_id = t.id
-            assignment.remove_if_not_in_team(db, ticket)
             _activity(db, tid, ticket, f"moved to team {team}")
+            if agent is _UNSET or not agent:  # an agent picked in this same call wins
+                routed = assignment.route_to_team(db, ticket, old_team_id)  # the new team picks the agent
         else:
             ticket.agent_group_id = None
             _activity(db, tid, ticket, "cleared team")
@@ -1259,7 +1265,9 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
                "team": ticket.team.name if ticket.team else None},
     )
     new_team = ticket.team.name if ticket.team else None
-    if (ticket.assigned_agent and ticket.assigned_agent != old_agent) or (
+    if routed:  # route_to_team already belled the new agent / the waiting team's lead
+        _emit("ticket_assigned", db, tid, ticket)
+    elif (ticket.assigned_agent and ticket.assigned_agent != old_agent) or (
             not ticket.assigned_agent and new_team and new_team != old_team):
         _event("ticket_assigned", db, tid, ticket, actor=actor_email)
     return {"ok": True}
@@ -1352,7 +1360,8 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
     tickets: list = []
     for tkid in ticket_ids:
         t = _get_ticket(db, tid, str(tkid))
-        if not t:
+        from . import team_scope  # r3-assign: a ticket outside the agent's teams is not theirs to reply on
+        if not t or not team_scope.can_see(db, t):
             return {"ok": False, "error": f"not found: {tkid}"}
         tickets.append(t)
 

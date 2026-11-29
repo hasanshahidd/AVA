@@ -467,7 +467,7 @@ def test_assign_updates_only_provided_field_and_validates_agent(monkeypatch):
     db.add(t); db.flush()
     monkeypatch.setattr(tk, "_auto_advance_on_assign", lambda *a, **k: None)
     monkeypatch.setattr(tk, "hd_audit", lambda *a, **k: None)
-    monkeypatch.setattr("grc.modules.helpdesk_native.assignment.remove_if_not_in_team",
+    monkeypatch.setattr("grc.modules.helpdesk_native.assignment.route_to_team",
                         lambda *a, **k: None)
 
     # Bug 1: changing the team must NOT wipe the agent (agent omitted = _UNSET).

@@ -38,6 +38,7 @@ import { TicketHowTo } from "./_guide";
 import { AgentAssist } from "./_assist";
 import { ItsmSyncCard } from "./_itsmsync";
 import { TicketFamily } from "./_family";
+import { VipChip } from "./_vip";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -225,6 +226,7 @@ export default function TicketDetail() {
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <Chip value={t.status} />
               <Chip value={t.priority} map={PRIORITY_CHIP} />
+              <VipChip vip={data?.requester_vip} />
               {(t.severity || t.cve_id) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
                   <ShieldAlert size={11} />{[t.severity, t.cve_id].filter(Boolean).join(" · ")}

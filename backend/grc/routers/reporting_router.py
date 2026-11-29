@@ -1068,6 +1068,12 @@ def _tenant_scope(q, model: Any, user: Any, db: Session):
     """
     if hasattr(model, "tenant_id"):
         q = q.filter(model.tenant_id.in_(get_user_tenants(user, db)))
+    if model is HDTicket:  # Help Desk "restrict tickets to own team" (helpdesk_native/team_scope.py)
+        from ..modules.helpdesk_native import team_scope
+        from ..modules.helpdesk_native.common import tenant_id as _hd_tid
+        scope = team_scope.for_user(db, _hd_tid(db), user)
+        if scope is not None:
+            q = q.filter(team_scope.clause(scope))
     return q
 
 

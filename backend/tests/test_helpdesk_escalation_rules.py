@@ -213,10 +213,13 @@ def test_rule_actions_apply_once_per_rule_and_ticket(db):
     tk = db.get(HDTicket, tk.id)
     assert (tk.agent_group_id, tk.priority_id, tk.escalation_reason) == (t2.id, p_high.id, "Breached SLA")
     assert db.get(HDTicket, quiet.id).agent_group_id == t1.id
-    assert _bells(db) == [(lead2.id, f"Escalation: ticket #{tk.id} (Breach to L2)")]  # lead of the NEW team
+    assert _bells(db) == [(lead2.id, f"Escalation: ticket #{tk.id} (Breach to L2)"),  # lead of the NEW team
+                          (lead2.id, f"Ticket #{tk.id} is waiting in Net L2")]  # r3-assign: L2 has no agents
     assert db.emitted == [("ticket_escalated", tk.id)]
-    acts = [a for (a,) in db.query(HDTicketActivity.action).filter(HDTicketActivity.ticket_id == tk.id)]
-    assert acts == ["Escalation rule 'Breach to L2': moved to team Net L2; priority raised to High; marked escalated"]
+    acts = [a for (a,) in db.query(HDTicketActivity.action).filter(HDTicketActivity.ticket_id == tk.id)
+            .order_by(HDTicketActivity.id)]
+    assert acts == ["Moved to Net L2; waiting for an agent: the team has no members",  # r3-assign route_to_team
+                    "Escalation rule 'Breach to L2': moved to team Net L2; priority raised to High; marked escalated"]
     assert db.query(AuditLog).filter(AuditLog.action == "ticket.escalation_rule").count() == 1
 
     assert er.run(db, NOW + timedelta(minutes=5)) == 0  # idempotent per (rule, ticket)
@@ -276,8 +279,9 @@ def test_manual_escalate_moves_tier_records_reason_and_counts_toward_level(db):
     tk = db.get(HDTicket, tk.id)
     assert (tk.agent_group_id, tk.assigned_agent, tk.escalation_reason) == (t2.id, None, "VIP outage")
     assert escalation.current_level(db, tk) == 2
-    assert db.query(HDTicketActivity.action).scalar() == \
-        "Escalated to L2 by mgr@x: VIP outage; moved to support group GRP-NET-L2 (was assigned to agent@x)"
+    assert [a for (a,) in db.query(HDTicketActivity.action).order_by(HDTicketActivity.id)] == [
+        "Escalated to L2 by mgr@x: VIP outage; moved to support group GRP-NET-L2 (was assigned to agent@x)",
+        "Moved to Net L2; waiting for an agent: the team has no members (was assigned to agent@x)"]  # r3-assign
     assert lead1.id in {u for u, _ in _bells(db)} and lead2.id in {u for u, _ in _bells(db)}
     assert db.emitted == [("ticket_escalated", tk.id)]
     assert db.query(AuditLog).filter(AuditLog.action == "ticket.escalate").count() == 1

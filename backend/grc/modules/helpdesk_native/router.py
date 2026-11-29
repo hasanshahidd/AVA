@@ -37,6 +37,7 @@ from . import skills, escalation_cluster, releases  # night-e: skills routing, c
 from . import kb_draft  # night-a: KB article from a resolved ticket
 from . import mail_rules, notify_prefs, collab_posts  # night-b: mailbox rules, my notifications + digest, channel posts
 from . import ai_assist  # ai-fill: AI form suggestions + email-ticket AI category
+from . import team_scope, team_weights, vip  # r3-assign: restrict tickets to own team, weights, VIP requesters
 from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, AI KB suggestions, agent assist
 from . import ticket_family  # ui-polish: parent / child tickets
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
@@ -186,6 +187,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["release"] = releases.for_change(db, tid, t)  # night-e: the change's release
         detail["tags"] = tags.serialize_ticket_tags(db, t.id)  # night-a
         detail["family"] = ticket_family.block(db, tid, t)  # ui-polish: parent / child tickets
+        detail["requester_vip"] = vip.detail_block(db, tid, t)  # r3-assign: header VIP chip
     return detail
 
 
@@ -348,7 +350,7 @@ def delete_saved_reply(name: str, db: Session = Depends(get_db),
 # The core `router` (prefix /helpdesk) above + every converted module's sub-router.
 # Sub-routers that are prefix-less (masters, sla config) are mounted under /helpdesk
 # here; the rest already carry their own /helpdesk path and mount as-is.
-helpdesk_native_router = APIRouter()
+helpdesk_native_router = APIRouter(dependencies=[Depends(team_scope.bind_request)])  # r3-assign: team-scoped tickets
 helpdesk_native_router.include_router(router)                               # ticket core + reads
 helpdesk_native_router.include_router(masters.router, prefix="/helpdesk")   # status/type/template/feedback CRUD
 helpdesk_native_router.include_router(sla.config_router, prefix="/helpdesk")  # SLA + holiday-list config CRUD
@@ -405,6 +407,7 @@ helpdesk_native_router.include_router(agent_assist.router)                   # /
 helpdesk_native_router.include_router(ticket_family.router)                  # /helpdesk/tickets/{id}/children|parent (ui-polish)
 from . import portal_ai  # noqa: E402 — ai-rest: portal KB AI search + similar resolved tickets
 helpdesk_native_router.include_router(portal_ai.router)                      # /helpdesk/portal/kb/search + similar-resolved (ai-rest)
+helpdesk_native_router.include_router(team_weights.router)                   # /helpdesk/teams/{id}/weights (r3-assign)
 from . import sla_unify  # noqa: E402 — sla-unify: one priority scale + requester priority preview
 helpdesk_native_router.include_router(sla_unify.router)                      # /helpdesk/priority-preview (sla-unify)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)

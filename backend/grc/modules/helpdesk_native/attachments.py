@@ -129,8 +129,9 @@ def _gate_ticket(db: Session, tid: int, user: GRCUser, name: str, *, write: bool
     if not ticket:
         raise HTTPException(status_code=404, detail="ticket not found")
 
+    from . import team_scope  # r3-assign: an agent outside the ticket's team (restricted) falls to the owner check
     agent_perm = "helpdesk:tickets:edit" if write else "helpdesk:tickets:view"
-    if _has_perm(db, user, agent_perm):
+    if _has_perm(db, user, agent_perm) and team_scope.can_see(db, ticket):
         return ticket
 
     requester_perm = "helpdesk:requests:create" if write else "helpdesk:requests:view_own"

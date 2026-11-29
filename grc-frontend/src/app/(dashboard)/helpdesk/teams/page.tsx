@@ -1,14 +1,19 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Users, Search } from "lucide-react";
+import { Users, Search, Scale } from "lucide-react";
 import Link from "next/link";
 import { Avatar, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, useHd } from "../_ui";
 import { HowThisWorks } from "../_how";
+import { usePermissions } from "@/hooks/usePermissions";
+import { Btn } from "../_admin";
+import { TeamWeightsModal } from "./_weights";
 
 export default function TeamsPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/teams");
   const [q, setQ] = useState("");
+  const [weightsOf, setWeightsOf] = useState<any | null>(null);
+  const canWrite = usePermissions().hasPermission("helpdesk:settings:manage");
   const teams: any[] = Array.isArray(data?.teams) ? data.teams : [];
   const rows = useMemo(() => {
     const s = q.toLowerCase();
@@ -31,7 +36,8 @@ export default function TeamsPage() {
         <Link href="/admin/teams" className="font-medium text-[#005B96] hover:underline">Administration → Teams</Link>;
         the Help Desk only reads them, so create a team or change its members there. A ticket&apos;s Team field, the
         department default team and auto-assignment all pick from this list. Inactive teams stay listed but should not
-        receive new work.
+        receive new work. <b>Weights</b> sets each member&apos;s share of new tickets when Settings → General →
+        Auto-assignment is Weighted: weight 2 gets twice the tickets of weight 1. Every member starts at 1.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="teams" /> : rows.length === 0 ? <Empty icon={Users} title={q ? "No teams found" : "No teams yet"} hint={q ? "Try a different search." : "Create your first team in Administration → Teams, then add agents to it."} /> : (
@@ -54,11 +60,18 @@ export default function TeamsPage() {
                   </div>
                   <span className="text-xs text-slate-500">{members.length} member{members.length === 1 ? "" : "s"}</span>
                 </div>
+                {canWrite && members.length > 0 && (
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
+                    <span className="text-[11.5px] text-slate-500">Weights {members.map((m) => m.weight ?? 1).join(" : ")}</span>
+                    <Btn icon={<Scale size={14} />} onClick={() => setWeightsOf(t)}>Weights</Btn>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       )}
+      {weightsOf && <TeamWeightsModal team={weightsOf} onClose={() => setWeightsOf(null)} onSaved={() => { setWeightsOf(null); reload(); }} />}
     </div>
   );
 }
