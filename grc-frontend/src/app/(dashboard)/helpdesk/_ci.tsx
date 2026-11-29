@@ -32,6 +32,7 @@ export const CRIT_CHIP: Record<string, string> = {
 /** A lightweight CI reference as it rides on /cis rows and the ticket `ci` object. */
 export type CiLite = {
   id: number;
+  location_id?: number | null; // Help Desk location (ui-polish): prefills a new ticket's location
   code?: string | null;
   name?: string | null;
   ci_type?: string | null;

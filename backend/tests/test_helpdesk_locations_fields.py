@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from grc.models import (
     AuditLog, GRCUser, HDChangeFreeze, HDRelease, HDReleaseChange, HDCustomField, HDLocation, HDTicket, HDTicketCI, HDTicketStatus, HDTicketWorklog, Tenant,
+    HDConfigurationItem,
 )
 from grc.modules.helpdesk_native import (
     approvals, assignment, change, change_calendar as cc, custom_fields as cf, locations as loc, sla, tickets,
@@ -31,7 +32,8 @@ H = timedelta(hours=1)
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, HDTicketStatus, HDTicket, AuditLog, HDLocation, HDCustomField,
-              HDChangeFreeze, HDTicketCI, HDTicketWorklog, HDRelease, HDReleaseChange):
+              HDChangeFreeze, HDTicketCI, HDTicketWorklog, HDRelease, HDReleaseChange,
+              HDConfigurationItem):  # delete_location also checks CIs (ui-polish)
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Acme", slug="acme"))

@@ -177,6 +177,10 @@ def delete_location(lid: int, db: Session = Depends(get_db), user: GRCUser = Dep
     used = db.query(HDTicket.id).filter(HDTicket.tenant_id == tid, HDTicket.location_id == r.id).count()
     if used:
         raise HTTPException(status_code=400, detail=f"{used} ticket(s) use this location — move them first")
+    cis = (db.query(HDConfigurationItem.id)  # ui-polish: CMDB CIs carry a location too
+           .filter(HDConfigurationItem.tenant_id == tid, HDConfigurationItem.location_id == r.id).count())
+    if cis:
+        raise HTTPException(status_code=400, detail=f"{cis} configuration item(s) use this location — move them first")
     hd_audit(db, tenant_id=tid, actor_email=user.email, action="location.delete", entity="location",
              entity_id=r.id, before={"name": r.name, "level": r.level, "parent_id": r.parent_id}, after={})
     db.delete(r)

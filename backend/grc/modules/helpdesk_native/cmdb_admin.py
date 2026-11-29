@@ -46,6 +46,10 @@ from ...models import (
     HDConfigurationItem,
     HDTicket,
 )
+from ...models import GRCUser  # ui-polish
+from ...routers.auth_router import require_auth  # ui-polish
+from . import locations  # ui-polish: CI location
+from .audit import hd_audit  # ui-polish
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
 
 # Tree edges the CMDB walks for impact/exposure roll-up: a domain CONTAINS its
@@ -162,6 +166,7 @@ def _ci_row(c: HDConfigurationItem) -> dict:
         "environment": c.environment,
         "owner": c.owner,
         "ava_asset_id": c.ava_asset_id,
+        "location_id": c.location_id,  # ui-polish
         "attributes": c.attributes,
         "created": iso(c.created_at),
         "modified": iso(c.updated_at),
@@ -396,6 +401,7 @@ class CICreate(BaseModel):
     owner: Optional[str] = None
     ava_asset_id: Optional[int] = None
     attributes: Optional[dict] = None
+    location_id: Optional[int] = None  # ui-polish: Help Desk site › building › floor
 
 
 class CIUpdate(BaseModel):
@@ -409,6 +415,7 @@ class CIUpdate(BaseModel):
     owner: Optional[str] = None
     ava_asset_id: Optional[int] = None
     attributes: Optional[dict] = None
+    location_id: Optional[int] = None  # ui-polish
 
 
 def _inventory_derived(c: HDConfigurationItem) -> dict:
@@ -457,6 +464,7 @@ def ci_ticket_ref(c: HDConfigurationItem) -> dict:
         "internet_facing": d["internet_facing"],
         "managed_by_inventory": d["managed_by_inventory"],
         "ava_asset_id": c.ava_asset_id,
+        "location_id": c.location_id,  # ui-polish
         "security": d["security"],
     }
 
@@ -609,8 +617,14 @@ def list_cis(ci_type_id: Optional[int] = Query(None), business_service_id: Optio
     return {"cis": out}
 
 
+def _audit_location(db: Session, tid: int, actor: Optional[str], ci_id: int, before, after) -> None:
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="ci.location", entity="ci", entity_id=ci_id,
+             before={"location_id": before}, after={"location_id": after})
+    db.commit()
+
+
 @router.post("/cis")
-def create_ci(body: CICreate, db: Session = Depends(get_db),
+def create_ci(body: CICreate, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
               _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     code = (body.code or "").strip()
@@ -632,9 +646,12 @@ def create_ci(body: CICreate, db: Session = Depends(get_db),
         owner=body.owner,
         ava_asset_id=body.ava_asset_id,
         attributes=body.attributes,
+        location_id=locations.validate_location(db, tid, body.location_id),  # ui-polish
     )
     db.add(row)
     db.commit()
+    if row.location_id:
+        _audit_location(db, tid, user.email, row.id, None, row.location_id)
     return {"ok": True, "id": row.id}
 
 
@@ -822,7 +839,7 @@ def _is_inventory_managed(row: HDConfigurationItem) -> bool:
 
 
 @router.patch("/cis/{ci_id}")
-def update_ci(ci_id: int, body: CIUpdate, db: Session = Depends(get_db),
+def update_ci(ci_id: int, body: CIUpdate, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
               _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     row = _get_or_404(db, HDConfigurationItem, tid, ci_id)
@@ -856,9 +873,14 @@ def update_ci(ci_id: int, body: CIUpdate, db: Session = Depends(get_db),
         _resolve_ci_type(db, tid, data["ci_type_id"])
     if "business_service_id" in data:
         _resolve_business_service(db, tid, data["business_service_id"])
+    loc_before = row.location_id
+    if "location_id" in data:  # a Help Desk field: editable on inventory-managed CIs too
+        data["location_id"] = locations.validate_location(db, tid, data["location_id"])
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()
+    if row.location_id != loc_before:
+        _audit_location(db, tid, user.email, row.id, loc_before, row.location_id)
     return {"ok": True}
 
 

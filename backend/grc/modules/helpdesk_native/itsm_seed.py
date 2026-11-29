@@ -194,6 +194,7 @@ _CONTRACT_ALTER_COLUMNS = [
     ("hours_rollover", "BOOLEAN NOT NULL DEFAULT FALSE"),  # night-f
     ("hours_alerts_sent", "JSON"),  # night-f
 ]
+_CI_ALTER_COLUMNS = [("location_id", "INTEGER")]  # ui-polish: CMDB CI site › building › floor
 # The contract hours bank a billable worklog draws from (contracts/hours.py).
 _WORKLOG_ALTER_COLUMNS = [
     ("contract_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # night-f
@@ -704,6 +705,7 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_escalation_rule", _ESCALATION_RULE_ALTER_COLUMNS)  # night-e
              + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS)  # wave-d
              + _alter_add_columns(db, "grc_hd_ticket_worklog", _WORKLOG_ALTER_COLUMNS)  # night-f
+             + _alter_add_columns(db, "grc_hd_ci", _CI_ALTER_COLUMNS)  # ui-polish
              + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
