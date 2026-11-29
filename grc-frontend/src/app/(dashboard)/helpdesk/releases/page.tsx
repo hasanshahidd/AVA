@@ -13,6 +13,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "./_shared";
+import { ExportButtons } from "../_export";
 
 const LINK = "inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]";
 
@@ -30,6 +31,7 @@ export default function ReleasesPage() {
         actions={<>
           <Link href="/helpdesk/changes" className={LINK}><ArrowLeft size={14} /> Changes</Link>
           <Link href="/helpdesk/changes/calendar" className={LINK}><CalendarDays size={14} /> Calendar</Link>
+          <ExportButtons name="releases" rows={rows} cols={[["Release", (r) => r.name], ["Version", (r) => r.version], ["Status", (r) => r.status], ["Planned start", (r) => r.planned_start], ["Planned end", (r) => r.planned_end], ["Changes", (r) => r.readiness?.total ?? 0], ["Ready", (r) => (r.readiness?.ready ? "Yes" : "No")], ["Release manager", (r) => r.release_manager]]} />
           {canManage && <NewBtn label="New release" onClick={() => setCreating(true)} />}
         </>} />
 
@@ -41,6 +43,7 @@ export default function ReleasesPage() {
           <li>The release is <b>ready</b> once every change is approved or scheduled through its CAB workflow.
             Only a ready release can be moved to In progress or Deployed.</li>
           <li>Releases appear on the change calendar, and each change shows its release.</li>
+          <li><b>CSV</b> and <b>Excel</b> download every release listed here.</li>
         </ol>
       </div>
 

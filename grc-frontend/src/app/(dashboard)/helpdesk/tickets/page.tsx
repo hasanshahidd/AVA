@@ -16,7 +16,7 @@ import { useSearchParams } from "next/navigation";
 import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, utcDate, changeSlaWaiting } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
-import { downloadCsv, toCsv } from "../_csv";
+import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
 import { HowThisWorks } from "../_how";
 import { BulkBar } from "./_bulk";
@@ -170,13 +170,13 @@ function HelpDeskTickets() {
   const goPage = (n: number) => { setPage(n); writeUrl(f, n); setSel(new Set()); };
   const allSelected = pageRows.length > 0 && pageRows.every((t) => sel.has(t.name));
   const toggleAll = () => setSel(allSelected ? new Set() : new Set(pageRows.map((t) => t.name)));
-  const exportCsv = () => downloadCsv(`tickets-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(
-    ["#", "Subject", "Type", "Source", "Department", "Status", "Priority", "Team", "Assignee", "Contact",
-      "SLA status", "Resolution by", "Time spent (min)", "Created", "Modified"],
-    rows.map((t) => [t.name, t.subject, PROCESS_LABEL[t.process] || "Incident", t.source, t.department, t.status,
-      t.priority, t.team, t.agent, t.contact, t.agreement_status, t.resolution_by, t.time_spent_minutes ?? 0,
-      t.created, t.modified]),
-  ));
+  const EXPORT_HEAD = ["#", "Subject", "Type", "Source", "Department", "Status", "Priority", "Team", "Assignee", "Contact",
+    "SLA status", "Resolution by", "Time spent (min)", "Created", "Modified"];
+  const exportRows = () => rows.map((t) => [t.name, t.subject, PROCESS_LABEL[t.process] || "Incident", t.source, t.department, t.status,
+    t.priority, t.team, t.agent, t.contact, t.agreement_status, t.resolution_by, t.time_spent_minutes ?? 0,
+    t.created, t.modified]);
+  const exportCsv = () => downloadCsv(`tickets-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(EXPORT_HEAD, exportRows()));
+  const exportXlsx = () => downloadXlsx(`tickets-${new Date().toISOString().slice(0, 10)}.xlsx`, EXPORT_HEAD, exportRows(), "Tickets");
   const toggle = (n: string) => setSel((s) => { const x = new Set(s); x.has(n) ? x.delete(n) : x.add(n); return x; });
   const active = FILTER_KEYS.some((k) => f[k]);
 
@@ -201,6 +201,7 @@ function HelpDeskTickets() {
       <PageHeader icon={Ticket} title="Tickets" subtitle="Every request across all processes and departments"
         actions={<>
           <Btn icon={<Download size={14} />} onClick={exportCsv} disabled={!rows.length} title="Download every ticket matching the filters">Export CSV</Btn>
+          <Btn icon={<Download size={14} />} onClick={exportXlsx} disabled={!rows.length} title="Download every ticket matching the filters">Excel</Btn>
           <NewBtn label="New ticket" onClick={() => setShowNew(true)} />
         </>} />
 

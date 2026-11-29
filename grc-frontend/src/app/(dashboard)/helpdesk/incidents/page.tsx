@@ -12,6 +12,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
 import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
 
 export default function HelpDeskIncidents() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/incidents");
@@ -33,13 +34,13 @@ export default function HelpDeskIncidents() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
-        actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New incident</Btn>} />
+        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => t.impact], ["Urgency", (t) => t.urgency], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={() => setShowNew(true)}>New incident</Btn></>} />
 
       <HowThisWorks>
         An incident is an unplanned disruption: something that used to work and now doesn&apos;t. Use <b>New incident</b> and set
         impact and urgency; the priority is worked out from those two and drives the SLA clock shown in the SLA column. An incident
         with a team is auto-assigned to one of that team&apos;s agents; without a team it stays Unassigned until someone picks it up. Open a row to reply,
-        assign, escalate or resolve it on the ticket page.
+        assign, escalate or resolve it on the ticket page. <b>CSV</b> and <b>Excel</b> download the rows shown, with your search applied.
       </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}

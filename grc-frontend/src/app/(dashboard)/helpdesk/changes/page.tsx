@@ -14,6 +14,7 @@ import { Btn } from "../_admin";
 import { ApprovalBadge, ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
 import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
 
 const fmt = (v?: string | null) => {
   if (!v) return null;
@@ -43,13 +44,13 @@ export default function HelpDeskChanges() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={GitPullRequest} title="Changes" subtitle="Planned changes moving through the approval workflow"
-        actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><Btn variant="primary" onClick={() => setShowNew(true)}>New change</Btn></>} />
+        actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><ExportButtons name="changes" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Approval", (t) => t.approval_state], ["Type", (t) => t.change_type], ["Risk", (t) => t.change_risk], ["Planned start", (t) => t.planned_start], ["Planned end", (t) => t.planned_end], ["Priority", (t) => t.priority], ["Status", (t) => t.status], ["SLA status", (t) => t.agreement_status], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={() => setShowNew(true)}>New change</Btn></>} />
 
       <HowThisWorks>
         A change is a planned modification to a service or system. Create it with <b>New change</b>; it starts as a draft. Use the
         row&apos;s action menu to move it along: submit for approval, approve or reject, schedule the window, start, review, and
         close with a post-implementation review. Only the next allowed steps are offered at each stage. <b>Calendar</b> shows
-        scheduled windows and clashes; <b>Releases</b> groups changes that ship together.
+        scheduled windows and clashes; <b>Releases</b> groups changes that ship together. <b>CSV</b> and <b>Excel</b> download the rows shown, with your search applied.
       </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
