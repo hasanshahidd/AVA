@@ -19,6 +19,8 @@ export interface RowAction {
   variant?: 'default' | 'danger';
   hidden?: boolean;
   active?: boolean; // marks the current choice (e.g. the active view) with a check
+  disabled?: boolean; // shown but not clickable; `reason` says why (hover + screen readers)
+  reason?: string;
 }
 
 // `label` turns the ⋯ icon trigger into a labeled "word" button (current choice +
@@ -106,8 +108,11 @@ export function RowActionsMenu({ actions, label, title = 'Switch view or add ass
                 <button
                   key={a.key}
                   role="menuitem"
-                  onClick={() => { setOpen(false); a.onClick(); }}
-                  className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors ${a.variant === 'danger' ? 'text-rose-600 hover:bg-rose-50' : a.active ? 'bg-slate-50 font-semibold text-slate-900' : 'text-slate-700 hover:bg-slate-50'}`}
+                  disabled={a.disabled}
+                  aria-disabled={a.disabled || undefined}
+                  title={a.disabled ? a.reason : undefined}
+                  onClick={() => { if (a.disabled) return; setOpen(false); a.onClick(); }}
+                  className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors ${a.disabled ? 'cursor-not-allowed text-slate-300' : a.variant === 'danger' ? 'text-rose-600 hover:bg-rose-50' : a.active ? 'bg-slate-50 font-semibold text-slate-900' : 'text-slate-700 hover:bg-slate-50'}`}
                 >
                   <Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                   <span className="flex-1">{a.label}</span>

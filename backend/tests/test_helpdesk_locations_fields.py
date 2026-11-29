@@ -163,7 +163,8 @@ def test_ticket_custom_field_update_merges_and_keeps_required(db):
 def _change(db, change_type="normal", state="draft", start=T0, end=T0 + 2 * H, ci_id=None, bs_id=None):
     t = HDTicket(tenant_id=1, subject=f"chg {change_type}", process="change", change_type=change_type,
                  approval_state=state, planned_start=start, planned_end=end, ci_id=ci_id,
-                 business_service_id=bs_id, raised_by="dev@x")
+                 business_service_id=bs_id, raised_by="dev@x",
+                 implementation_plan="<p>patch</p>", backout_plan="<p>restore</p>")  # submit needs both
     db.add(t)
     db.commit()
     return t

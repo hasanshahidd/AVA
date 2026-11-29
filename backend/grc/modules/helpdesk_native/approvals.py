@@ -49,6 +49,8 @@ from ...models import (
 # fallback when the caller passes nothing.
 DEFAULT_CAB_QUORUM = 3
 DEFAULT_CAB_ROLES = ("ROLE-CHGMGR", "ROLE-SVCOWN")
+# names shown for the default CAB roles when Governance → Roles has no row for them
+DEFAULT_ROLE_NAMES = {"ROLE-CHGMGR": "Change Manager", "ROLE-SVCOWN": "Service Owner"}
 
 _DECISIONS = ("approve", "reject", "abstain")
 TOKEN_TTL = timedelta(hours=72)  # approve-from-email link lifetime
@@ -93,6 +95,31 @@ def _user_role_codes(db: Session, tid: int, email: Optional[str]) -> set:
                 .filter(HDRoleMap.tenant_id == tid, HDRoleMap.rbac_preset.in_(rbac)).all()}
     except Exception:  # noqa: BLE001 — no users/role-map tables (e.g. unit-test DB)
         return set()
+
+
+def role_names(db: Session, tid: int, codes) -> dict:
+    """{ROLE-* code: display name} from Governance → Roles (HDRoleMap), falling back to the
+    default CAB names and then to a readable form of the code ("ROLE-NET-OPS" → "Net Ops")."""
+    codes = [c for c in (codes or []) if c]
+    names: dict = {}
+    if codes:
+        try:
+            names = {r.code: r.name for r in db.query(HDRoleMap)
+                     .filter(HDRoleMap.tenant_id == tid, HDRoleMap.code.in_(codes)).all() if r.name}
+        except Exception:  # noqa: BLE001 — no role-map table (e.g. unit-test DB)
+            names = {}
+    return {c: names.get(c) or DEFAULT_ROLE_NAMES.get(c)
+            or c.removeprefix("ROLE-").replace("-", " ").replace("_", " ").title() for c in codes}
+
+
+def _roles_held(db: Session, tid: int, approvers: list) -> set:
+    """Role codes covered by these approve-votes: declared on the vote or held via RBAC."""
+    have: set = set()
+    for v in approvers:
+        if v.approver_role:
+            have.add(v.approver_role)
+        have |= _user_role_codes(db, tid, v.approver)
+    return have
 
 
 def open_approval(db: Session, tid: int, ticket: HDTicket, *, kind: str = "request",
@@ -174,11 +201,7 @@ def _evaluate(db: Session, ap: HDApproval) -> None:
         # a required role is satisfied by an approver who either declared it on the
         # vote OR truly holds it (resolved from RBAC via Governance → Roles) — the
         # role map augments the self-declared role, it doesn't replace it.
-        have: set = set()
-        for v in approvers:
-            if v.approver_role:
-                have.add(v.approver_role)
-            have |= _user_role_codes(db, ap.tenant_id, v.approver)
+        have = _roles_held(db, ap.tenant_id, approvers)
         roles_ok = all(r in have for r in ap.required_role_codes)
     if len(approvers) >= (ap.required_quorum or 1) and roles_ok:
         _decide(db, ap, "approved")
@@ -455,18 +478,26 @@ def approval_detail(db: Session, tid: int, ticket_id: int,
     live = [v for v in votes if not ap.stages or v.stage == ap.current_stage]
     approve_count = sum(1 for v in live if (v.decision or "") == "approve")
     reject_count = sum(1 for v in live if (v.decision or "") == "reject")
+    codes = list(ap.required_role_codes or [])
+    names = role_names(db, tid, codes + [v.approver_role for v in votes]
+                       + [c for st in (ap.stages or []) for c in (st.get("role_codes") or [])])
+    held = _roles_held(db, tid, [v for v in live if (v.decision or "") == "approve"]) if codes else set()
     return {
         "id": ap.id, "kind": ap.kind, "state": ap.state,
         "current_stage": ap.current_stage,
-        "stages": _stage_progress(ap, votes) if ap.stages else None,
+        "stages": ([{**st, "role_names": [names[c] for c in st["role_codes"]]}
+                    for st in _stage_progress(ap, votes)] if ap.stages else None),
         "required_quorum": ap.required_quorum,
         "required_role_codes": ap.required_role_codes,
+        # the panel shows roles by name and ticks each one an approver has covered
+        "required_roles": [{"code": c, "name": names[c], "met": c in held} for c in codes],
         "approve_count": approve_count, "reject_count": reject_count,
         "opened_at": ap.opened_at.isoformat() if ap.opened_at else None,
         "decided_at": ap.decided_at.isoformat() if ap.decided_at else None,
         "votes": [{
             "approver": v.approver,
             "role": v.approver_role,
+            "role_name": names.get(v.approver_role) if v.approver_role else None,
             "decision": v.decision,
             "comment": v.comment,
             "stage": v.stage,

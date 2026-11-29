@@ -8,7 +8,7 @@ import type {
   CauseChain, Correlation, CorrelationChain, CorrelationOnset, CorrelationReview, CorrelationStep,
   EvidenceBundle, EvidencePattern, MetricOnset,
 } from "./_rca_types";
-import { Block, CARD, Citations, EvidenceChip, TONE, formatLag, formatNumber, moduleName, useCitationLabels, utcTime } from "./_rca_parts";
+import { Block, CARD, Citations, EvidenceChip, TONE, formatLag, formatNumber, moduleName, useCitationLabels, utcTime, evidenceName } from "./_rca_parts";
 
 const BASELINE = { day: "against the same window a day earlier", hour: "against the hour before the window" } as const;
 const STEPS_SHOWN = 6; // a long chain shows its first steps until asked for the rest
@@ -113,7 +113,7 @@ function ChainCard({ chain, review, reviewed, onsets, patterns, labels }: {
       <header className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h4 id={`${id}-t`} className="flex items-center gap-2 text-[14px] font-semibold text-slate-800">
-            <span className="rounded-full bg-slate-800 px-2 text-[11px] font-bold text-white">{chain.id}</span>
+            <span className="rounded-full bg-slate-800 px-2 text-[11px] font-bold text-white">{evidenceName(chain.id)}</span>
             <span className="min-w-0">Starts with {rootLabel(onsets.get(chain.root), chain.root)}</span>
           </h4>
           <p className="mt-1 flex flex-wrap items-center gap-1 text-[12.5px] text-slate-500">
@@ -133,7 +133,7 @@ function ChainCard({ chain, review, reviewed, onsets, patterns, labels }: {
           <p className="text-[13px] text-slate-700">{review.reason || VERDICT[review.verdict]?.label}<Citations claim={review} labels={labels} /></p>
         </div>
       )}
-      <ol id={`${id}-s`} aria-label={`Steps of ${chain.id}`} className="flex flex-col">
+      <ol id={`${id}-s`} aria-label={`Steps of ${evidenceName(chain.id)}`} className="flex flex-col">
         {steps.map((step, i) => {
           const onset = onsets.get(step.onset);
           return <StepRow key={step.onset} step={step} number={i + 1} onset={onset} after={step.after ? numbers.get(step.after) : undefined}
@@ -193,7 +193,7 @@ function BuiltChainCard({ chain, onsets, labels }: { chain: CauseChain; onsets: 
     <article className={`${CARD} flex flex-col gap-3 p-4`}>
       <header className="min-w-0">
         <h4 className="flex items-center gap-2 text-[14px] font-semibold text-slate-800">
-          <span className="rounded-full bg-slate-800 px-2 text-[11px] font-bold text-white">{chain.id}</span>
+          <span className="rounded-full bg-slate-800 px-2 text-[11px] font-bold text-white">{evidenceName(chain.id)}</span>
           <span className="min-w-0">Starts with {rootLabel(root, first?.event || "evidence no onset dates")}</span>
         </h4>
         {chain.explains.length > 0 && (
@@ -206,7 +206,7 @@ function BuiltChainCard({ chain, onsets, labels }: { chain: CauseChain; onsets: 
           <p className="text-[13px] text-slate-700">{chain.reason}</p>
         </div>
       )}
-      <ol aria-label={`Steps of ${chain.id}`} className="flex flex-col gap-3">
+      <ol aria-label={`Steps of ${evidenceName(chain.id)}`} className="flex flex-col gap-3">
         {chain.steps.map((step, i) => {
           const where = [step.host, step.service].filter(Boolean).join(" · ");
           return (

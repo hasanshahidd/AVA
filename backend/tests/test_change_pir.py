@@ -50,7 +50,7 @@ def _pir(**kw):
 
 
 @pytest.mark.parametrize("bad", [{"outcome": "great"}, {"incidents_caused": -1},
-                                 {"lessons_learned": "x" * 10001}])
+                                 {"lessons_learned": "x" * (change_mod.RICH_MAX + 1)}])
 def test_pir_body_rejects_bad_input(bad):
     with pytest.raises(ValidationError):
         _pir(**bad)

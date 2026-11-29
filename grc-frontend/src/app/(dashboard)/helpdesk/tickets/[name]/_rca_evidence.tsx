@@ -5,7 +5,7 @@
 import { useMemo, useState } from "react";
 import { BadgeCheck, ChevronDown, ChevronRight, ShieldX } from "lucide-react";
 import type { EvidenceBundle, EvidencePattern, EvidenceRecord, EvidenceSeries } from "./_rca_types";
-import { Block, CARD, Caveats, Pill, ROW, Rows, TONE, Tile, cameFrom, formatNumber, moduleName, utcDateTime, utcTime } from "./_rca_parts";
+import { Block, CARD, Caveats, Pill, ROW, Rows, TONE, Tile, cameFrom, formatNumber, moduleName, utcDateTime, utcTime, evidenceName } from "./_rca_parts";
 
 const SEVERITY_TONE: Record<string, string> = {
   emergency: TONE.red, alert: TONE.red, critical: TONE.red, error: TONE.red, high: "bg-orange-50 text-orange-700",
@@ -55,7 +55,7 @@ function MetricSeriesList({ series }: { series: EvidenceSeries[] }) {
       <Rows>
         {series.map((m) => (
           <li key={m.id} className={`${ROW} flex flex-wrap items-center gap-x-3 gap-y-1`}>
-            <span className="font-mono text-[11px] text-slate-400">{m.id}</span>
+            <span className="font-mono text-[11px] text-slate-400">{evidenceName(m.id)}</span>
             <span className="text-[13px] font-medium text-slate-700">{m.metric}{m.unit ? ` (${m.unit})` : ""}</span>
             <span className="text-[12px] text-slate-400">{[m.host, m.service, cameFrom(m.source, m.module)].filter(Boolean).join(" · ")}</span>
             <Sparkline trend={m.trend} threshold={m.threshold} />
@@ -73,7 +73,7 @@ function MetricSeriesList({ series }: { series: EvidenceSeries[] }) {
 function RecordRow({ r }: { r: EvidenceRecord }) {
   return (
     <div className="grid grid-cols-[3rem_9rem_1fr] gap-2 border-t border-slate-100 py-1.5 text-[12px]">
-      <span className="font-mono text-slate-400">{r.id}</span>
+      <span className="font-mono text-slate-400">{evidenceName(r.id)}</span>
       <span className="text-slate-400">{utcDateTime(r.timestamp)}<br />{[r.host, r.user].filter(Boolean).join(" · ")}</span>
       <span>
         <span className="break-all font-mono text-slate-700">{r.message}</span>
@@ -97,7 +97,7 @@ function PatternRow({ p, records }: { p: EvidencePattern; records: Map<string, E
         className="-mx-2 flex w-[calc(100%+1rem)] flex-col gap-1 rounded-lg px-2 py-1 text-left hover:bg-slate-50">
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-slate-400">
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <span className="font-mono">{p.id}</span>
+          <span className="font-mono">{evidenceName(p.id)}</span>
           <span className="whitespace-nowrap">{utcTime(p.first_seen)}{p.count > 1 && p.last_seen !== p.first_seen ? ` – ${utcTime(p.last_seen)}` : ""}</span>
           <span className="font-semibold tabular-nums text-slate-700">×{p.count}</span>
           <Severity value={p.severity} />

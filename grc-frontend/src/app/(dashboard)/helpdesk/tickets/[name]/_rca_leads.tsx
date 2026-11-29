@@ -7,7 +7,7 @@ import { Btn, FormError, Textarea, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
 import type { IncidentAnalysis, IncidentHint, LeadReview, OncallQuestion } from "./_rca_types";
 import { MAX_HINT_CHARS } from "./_rca_types";
-import { Block, Citations, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, Citations, ROW, Rows, TONE, rcaBase, utcDateTime, evidenceName } from "./_rca_parts";
 
 const VERDICT = {
   confirmed: { label: "Confirmed by evidence", cls: TONE.green },
@@ -27,7 +27,7 @@ export function LeadsSection({ reviews, labels }: { reviews: LeadReview[]; label
           return (
             <li key={r.id} className={`${ROW} flex flex-col gap-1.5 text-[13px]`}>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-[11px] text-slate-400">{r.id}</span>
+                <span className="font-mono text-[11px] text-slate-400">{evidenceName(r.id)}</span>
                 <span className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${v.cls}`}>{v.label}</span>
                 <span className="text-[12px] text-slate-400">{r.kind === "answer" ? "the on-call's answer" : "a hint"}{r.hypothesis ? ` · bears on ${r.hypothesis}` : ""}</span>
               </div>
