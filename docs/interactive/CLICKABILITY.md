@@ -22,7 +22,6 @@ the whole number. `context` is a regular expression searched in the text around 
 | * | `\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?` | `*` | identifier | an IP address or CIDR range names a host or network; it is not a count |
 | * | `[\d,]+` | `(Search.*|Showing |^)[\d,]+ of [\d,]+` | pager | "N of N" counts the rows of the list directly under it, which is already on screen |
 | * | `[\d,]+` | `of [\d,]+ (results|rows|entitlements)|Page \d+ of \d+|page \d+ of [\d,]+|^\d+–\d+ of` | pager | pager position and page size of the list on screen |
-| * | `[\d,]+` | `\[level-count\]` | pager | the match count of the page's search bar (agent S's level search); it counts the list on screen and changes as you type |
 | * | `\d+(\.\d+)+` | `Ensure |CIS_` | identifier | a CIS rule number (1.1.1.1) names a rule; the row opens the rule |
 | dashboard | `[\d.]+` | `External .*avg|Internal .*avg` | score | the average risk score of the external / internal assets (traced: `p.m-0.mt-2` under the gauge, not the gauge itself, which drills); the asset counts in that line drill |
 | dashboard | `0` | `■` | ratio | the change between two period counts, each of which drills |
