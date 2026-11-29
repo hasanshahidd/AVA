@@ -8,7 +8,7 @@ from html import escape
 from grc.modules.helpdesk_native.rca.incident_report.document import Block, Document, build
 
 CSS = """
-@page { size: A4; margin: 18mm 16mm 20mm; @bottom-left { content: "AVACOM incident report"; font: 8pt sans-serif;
+@page { size: A4; margin: 18mm 16mm 20mm; @bottom-left { content: "CAIVA incident report"; font: 8pt sans-serif;
   color: #6b7280; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt sans-serif;
   color: #6b7280; } }
 * { box-sizing: border-box; }

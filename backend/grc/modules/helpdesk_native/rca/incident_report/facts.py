@@ -213,7 +213,7 @@ def _deliveries(session, tenant_id: str, incident_id: UUID, m: _Masked) -> list[
 def _timeline(incident: dict, rca: dict | None, fix: dict | None, deliveries: list[dict]) -> list[dict]:
     """Everything dated, in order: the incident's own moments, the RCA's events, the fix and the deliveries."""
     events = [{"at": incident["started_at"], "event": "First alert of the incident", "source": "incident"},
-              {"at": incident["opened_at"], "event": "Incident opened in AVACOM", "source": "incident"}]
+              {"at": incident["opened_at"], "event": "Incident opened in CAIVA", "source": "incident"}]
     if incident["acknowledged_at"]:
         who = f" by {incident['acknowledged_by']}" if incident["acknowledged_by"] else ""
         events.append({"at": incident["acknowledged_at"], "event": f"Acknowledged{who}", "source": "incident"})

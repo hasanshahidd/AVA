@@ -135,7 +135,7 @@ def test_without_the_servers_permission_loopback_is_never_reached(model, monkeyp
         ai_settings.entered("openai_compatible", "m", f"http://127.0.0.1:{model.server_port}/v1", allow_http=True)
     _resolves_to(monkeypatch, "127.0.0.1")  # a name that resolves there later
     result = ai_client.check(_client(f"http://model.bank.example:{model.server_port}/v1"))
-    assert result["ok"] is False and "AVACOM may not connect to this address" in result["message"]
+    assert result["ok"] is False and "CAIVA may not connect to this address" in result["message"]
     assert "loopback" in result["message"] and model.seen == []
 
 

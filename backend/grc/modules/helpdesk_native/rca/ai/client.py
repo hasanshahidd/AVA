@@ -153,7 +153,7 @@ def explain(exc: Exception, api_key: str | None = None) -> str:
         "error": type(exc).__name__, "cause": type(exc.__cause__).__name__ if exc.__cause__ else None,
         "status": getattr(exc, "status_code", None), "refused": str(refusal) if refusal else None})
     if refusal is not None:
-        return f"AVACOM may not connect to this address: {refusal}."
+        return f"CAIVA may not connect to this address: {refusal}."
     if isinstance(exc, openai.APIStatusError) and _openai_shaped(exc.body) and exc.status_code in _STATUS:
         status = exc.status_code
         detail = "" if status in (401, 403) else _detail(exc.body["message"], api_key)

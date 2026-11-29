@@ -24,7 +24,7 @@ CAUSES = {
     "unknown": "Unknown: the cause was not found",
 }
 VERDICTS = {"right": "The RCA was right", "partly": "The RCA was partly right", "wrong": "The RCA was wrong"}
-RESOLVED_BY = {"fix": "A fix AVACOM prepared and ran", "manual": "Something people did by hand",
+RESOLVED_BY = {"fix": "A fix CAIVA prepared and ran", "manual": "Something people did by hand",
                "self": "It recovered by itself"}
 
 # kinds of problem, with the words that point at each (each starts a word: "lock" is not in "block");

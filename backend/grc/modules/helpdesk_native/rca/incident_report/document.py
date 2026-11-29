@@ -140,7 +140,7 @@ class _Builder:
     def fact_incident(self):
         incident, rca = self.facts.get("incident") or {}, self.facts.get("rca") or {}
         number = f"#{incident['number']}" if incident.get("number") else ""
-        self.pairs([("Incident", self.t(incident.get("name"))), ("AVACOM reference", f"{number} {incident.get('id')}"),
+        self.pairs([("Incident", self.t(incident.get("name"))), ("CAIVA reference", f"{number} {incident.get('id')}"),
                     ("Severity", incident.get("severity")), ("Status", incident.get("status")),
                     ("Category", rca.get("category")), ("Component at fault", self.t(rca.get("component"))),
                     ("Alerts", str(incident.get("alerts_count") or 0)),
@@ -150,7 +150,7 @@ class _Builder:
         incident, durations = self.facts.get("incident") or {}, self.facts.get("durations") or {}
         by = lambda who: f" by {who}" if who else ""  # noqa: E731
         self.pairs([("First alert", when(incident.get("started_at"))),
-                    ("Opened in AVACOM (detected)", when(incident.get("opened_at"))),
+                    ("Opened in CAIVA (detected)", when(incident.get("opened_at"))),
                     ("Acknowledged", when(incident.get("acknowledged_at")) + by(incident.get("acknowledged_by"))
                      if incident.get("acknowledged_at") else "Not recorded"),
                     ("Resolved", when(incident.get("resolved_at")) + by(incident.get("resolved_by"))
@@ -173,7 +173,7 @@ class _Builder:
     def fact_cause(self):
         rca = self.facts.get("rca")
         if not rca:
-            self.para("AVACOM has no root cause analysis of this incident yet.", "muted")
+            self.para("CAIVA has no root cause analysis of this incident yet.", "muted")
             return
         confidence = rca.get("confidence") or "unknown"
         if rca.get("claimed_confidence"):
@@ -184,7 +184,7 @@ class _Builder:
             self.bullets([self.t(text) for text in rca["confidence_basis"]])
         if not rca.get("supported", True):
             self.para("The probable cause cites no evidence: treat it as a hypothesis.", "warning")
-        self.para(f"From AVACOM's root cause analysis “{self.t(rca.get('title'))}”, written "
+        self.para(f"From CAIVA's root cause analysis “{self.t(rca.get('title'))}”, written "
                   f"{when(rca.get('finished_at'))}" + (f" by {rca['model']}" if rca.get("model") else "")
                   + "; every claim in it cites the alerts, metrics and logs it rests on.", "muted")
 
@@ -225,9 +225,9 @@ class _Builder:
     def fact_fix(self):
         fix = self.facts.get("fix")
         if not fix:
-            self.para("No fix was prepared or approved in AVACOM for this incident.", "muted")
+            self.para("No fix was prepared or approved in CAIVA for this incident.", "muted")
             return
-        self.heading("Fix approved in AVACOM", 3)
+        self.heading("Fix approved in CAIVA", 3)
         decided = "Rejected by" if fix.get("status") == "rejected" else "Approved by"
         self.pairs([("Status", fix.get("status")),
                     ("Prepared by", f"{fix.get('prepared_by')}, {when(fix.get('prepared_at'))}"),
@@ -241,18 +241,18 @@ class _Builder:
         self.table(["#", "Step", "Host", "Outcome", "Done by", "Finished"],
                    [[str(s.get("number")), self.t(s.get("action")) + (" (simulated)" if s.get("simulated") else ""),
                      self.t(s.get("host")) or "-", s.get("status") or "-",
-                     s.get("done_by") or ("AVACOM" if s.get("exit_code") is not None else "-"),
+                     s.get("done_by") or ("CAIVA" if s.get("exit_code") is not None else "-"),
                      when(s.get("finished_at"))] for s in fix.get("steps") or []])
 
     def fact_deliveries(self):
         deliveries = self.facts.get("deliveries") or []
         self.heading("Where the root cause analysis was sent", 3)
         if not deliveries:
-            self.para("The root cause analysis was not sent from AVACOM.", "muted")
+            self.para("The root cause analysis was not sent from CAIVA.", "muted")
             return
         self.table(["Sent", "To", "Status", "By", "Reference"],
                    [[when(d.get("sent_at")), f"{self.t(d.get('route'))} ({d.get('channel')})", d.get("status"),
-                     d.get("sent_by") if d.get("trigger") == "manual" else "AVACOM (automatic)",
+                     d.get("sent_by") if d.get("trigger") == "manual" else "CAIVA (automatic)",
                      self.t(d.get("reference")) if d.get("reference") else "-"] for d in deliveries], timed=True)
 
     def fact_signoff(self):
@@ -266,7 +266,7 @@ class _Builder:
                      "Not approved"),
                     ("Approval comment" if r.approved_by else "Review comment",
                      self.t(r.review_comment) if r.review_comment else None),
-                    ("Facts read from AVACOM", when(self.facts.get("read_at"))),
+                    ("Facts read from CAIVA", when(self.facts.get("read_at"))),
                     ("Document fingerprint (sha256)", r.approved_digest)])
         self.blocks.append(Block("signatures", rows=[("Prepared by", r.submitted_by or r.created_by),
                                                      ("Approved by", r.approved_by or "")]))

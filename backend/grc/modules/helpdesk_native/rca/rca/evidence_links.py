@@ -34,7 +34,7 @@ UTC = datetime.timezone.utc
 METRIC_LANGUAGES = {"promql", "dynatrace-metrics", "msn"}
 LOG_LANGUAGES = {"logql", "spl", "elasticsearch", "dynatrace-logs", "dynatrace-events", "sql", "msn"}
 TOOL_NAMES = {"prometheus": "Prometheus", "grafana": "Grafana", "dynatrace": "Dynatrace", "splunk": "Splunk",
-              "elastic": "Elastic", "snowflake": "Snowflake", "msn": "AVACOM"}
+              "elastic": "Elastic", "snowflake": "Snowflake", "msn": "CAIVA"}
 # the configuration field that holds the address people open, per provider type
 BASE_FIELDS = {"prometheus": "url", "grafana": "host", "dynatrace": "environment_id", "splunk": "web_url"}
 _SNOWSIGHT_PART = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")

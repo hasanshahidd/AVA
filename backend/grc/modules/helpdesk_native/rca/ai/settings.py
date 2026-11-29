@@ -116,7 +116,7 @@ def _host(provider: str, host: str) -> None:
         raise InvalidSettings("Write an IPv4 address as four decimal numbers, such as 10.20.0.15.")
     reason = egress.refused(literal) if literal is not None else None
     if reason:
-        raise InvalidSettings(f"AVACOM may not connect there: it is {reason}.")
+        raise InvalidSettings(f"CAIVA may not connect there: it is {reason}.")
 
 
 def _address(provider: str, value, allow_http: bool = False) -> str | None:

@@ -43,7 +43,7 @@ def event(action: str, message: str, user: str, outcome: str = "success", host: 
           severity: str = "notice", **attributes) -> dict:
     """One MSN event about a fix."""
     record = {"@timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
-              "service": "avacom", "user": user, "category": "config", "action": action, "outcome": outcome,
+              "service": "caiva_helpdesk_rca", "user": user, "category": "config", "action": action, "outcome": outcome,
               "severity": severity, "message": clean(message, with_emails=True),
               "attributes": Redactor(skip=("email",)).value({k: v for k, v in attributes.items() if v is not None})}
     if host:
