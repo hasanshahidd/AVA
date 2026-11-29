@@ -45,6 +45,10 @@ assert.equal(readWizard("?step=1.5").step, 0);
 const w = { step: 2, cat: "c1", svc: "s2", item: null };
 assert.deepEqual(readWizard(wizardSearch("", w)), w);
 assert.equal(wizardSearch("?x=1&step=3&item=i", { step: 0, cat: null, svc: null, item: null }), "?x=1");
+// the entry left when a pick advances the step keeps that pick, so Back shows it selected (step 0 included)
+const left = { step: 0, cat: "c1", svc: null, item: null };
+assert.equal(wizardSearch("", left), "?cat=c1");
+assert.deepEqual(readWizard(wizardSearch("", left)), left);
 
 // draft content: editor HTML with no text is empty; arrays/objects count when filled
 const keys = ["subject", "description", "linkedIncs", "cf", "ci"];

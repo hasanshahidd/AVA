@@ -367,7 +367,13 @@ export default function RequestSomething() {
     const want = wizardSearch(search, { step, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
     if (want === search) return;
     const from = readWizard(search).step;
-    if (from !== step) window.history.pushState({ hdWizFrom: from }, "", `${pathname}${want}`);
+    if (from !== step) {
+      // a pick usually advances the step in the same render: record it in the entry being left
+      // too, so Back lands on that step with the choice still selected
+      const left = wizardSearch(search, { step: from, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
+      if (left !== search) window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${left}`);
+      window.history.pushState({ hdWizFrom: from }, "", `${pathname}${want}`);
+    }
     // keep this entry's "came from" marker (no Next internals here, so Next still sees the new URL)
     else window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${want}`);
   }, [urlReady, doneId, step, categoryKey, serviceKey, item?.key]);
