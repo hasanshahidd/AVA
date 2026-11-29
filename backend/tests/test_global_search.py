@@ -264,3 +264,51 @@ def test_plain_text_finds_an_asset_by_the_hardware_values_its_page_links_from(ct
     assert ids(ctx, "T76 Ver. 01.25.00") == [4]
     assert ids(ctx, "26200") == [4]
     assert ids(ctx, "web-01") == [1]                                 # names still match as before
+
+# ---------------------------------------------------------------- the Filters panel (plain-language filters)
+
+def test_scope_takes_one_type_or_several(ctx):
+    from grc.modules.global_search.engine import global_search
+    keys = lambda scope: [g["key"] for g in global_search(ctx, "sev:critical", scope)["groups"]]  # noqa: E731
+    assert keys(None) == ["assets", "findings"]
+    assert keys("findings") == ["findings"]
+    assert keys("assets, findings") == ["assets", "findings"]
+    assert keys("hosts") == []
+
+
+def test_status_filter_means_the_finding_status_on_every_type(ctx):
+    t = tree("type:asset is:any finding_status=open")
+    (rel,) = t["relations"]                                   # assets have their own `status`: the alias must not hit it
+    assert t["where"] == [] and rel["rel"] == "findings" and [c["field"] for c in rel["where"]] == ["is", "status"]
+    assert [c["field"] for c in tree("type:finding finding_status=open")["where"]] == ["status"]
+
+
+def test_filter_reach_follows_the_parser_rule():
+    from grc.modules.global_search.schema import FILTERS, filter_reach
+    assert filter_reach("sev", "findings", ALL) == "own" and filter_reach("sev", "assets", ALL) == "findings"
+    assert filter_reach("dept", "findings", ALL) == "assets" and filter_reach("dept", "hosts", ALL) == "assets"
+    assert filter_reach("sev", "hosts", ALL) is None           # hosts relate to assets only: severity cannot reach them
+    for f in FILTERS:                                          # every filter is a declared field of its home entity
+        assert filter_reach(f.key, f.home, ALL) == "own", f.key
+
+
+def test_filter_option_count_equals_the_total_of_its_query(ctx, monkeypatch):
+    from grc.modules.global_search import engine
+    monkeypatch.setattr(engine, "SIMPLE", ())
+    out = engine.filter_options(ctx)
+    assert [t["key"] for t in out["types"]][:2] == ["assets", "findings"]
+    assert {t["key"]: t["total"] for t in out["types"]}["findings"] == 3          # open findings, like the group total
+    by = {f["key"]: f for f in out["filters"]}
+    for o in by["sev"]["options"]:
+        assert o["count"] == len(ids(ctx, f"type:finding sev:{o['value']}")), o
+    assert [o["value"] for o in by["sev"]["options"]] == ["critical", "high", "low"]   # severity order, open only
+    assert "assets" in by["sev"]["applies"] and "hosts" not in by["sev"]["applies"]
+    for o in by["kev"]["options"]:
+        assert o["count"] == len(ids(ctx, f"type:finding kev:{o['value']}")), o
+
+
+def test_last_seen_days_is_a_number_filter(ctx, monkeypatch):
+    rows = [dict(r, seen=d) for r, d in zip(ASSETS, (1.0, 10.0, 40.0, None))]
+    monkeypatch.setitem(data.LOADERS, "assets", lambda c: rows)
+    assert ids(ctx, "type:asset seen<=10") == [1, 2]
+    assert ids(ctx, "type:asset seen>30") == [3]               # never seen (None) matches no range

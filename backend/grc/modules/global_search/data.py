@@ -163,7 +163,7 @@ def _assets(ctx: Ctx) -> List[Row]:
             A.assigned_user, A.custodian, A.department, A.owning_team, A.asset_type, A.criticality, A.internet_facing,
             A.is_internet_facing, A.origin_source, A.discovery_state, A.environment, A.location, A.status, A.os_family,
             A.os_version, A.os_normalized, A.os_build, A.os_edition, A.manufacturer, A.vendor, A.model, A.cpu_cores,
-            A.memory_gb, A.storage_gb, A.detected_software_json, A.platform_properties)
+            A.memory_gb, A.storage_gb, A.detected_software_json, A.platform_properties, A.last_seen_at)
     out: List[Row] = []
     for r in ctx.db.query(*cols).filter(A.tenant_id.in_(ctx.tids), *inventory_assets_only(A)).all():
         pp = _dict(r.platform_properties)
@@ -187,6 +187,7 @@ def _assets(ctx: Ctx) -> List[Row]:
             "dept": _s(r.department), "team": _s(r.owning_team), "kind": _s(r.asset_type), "crit": _s(r.criticality).lower(),
             "exposed": bool(r.internet_facing) or bool(r.is_internet_facing), "scan": scan, "env": _s(r.environment),
             "location": _s(r.location), "status": _s(r.status), "os": os_names,
+            "seen": float(max((ctx.now - r.last_seen_at).days, 0)) if r.last_seen_at else None,
             "build": _vals(osd.get("build") or r.os_build), "osver": _vals(osd.get("version"), idn.get("distro_version")),
             "kernel": _vals(idn.get("kernel"), osd.get("kernel")),
             "pkg": [(_s(p.get("name")), _s(p.get("version")), _s(p.get("publisher")))
