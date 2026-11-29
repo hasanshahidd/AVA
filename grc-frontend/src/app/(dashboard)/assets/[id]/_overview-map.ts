@@ -866,7 +866,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     const out: any[] = [];
     const of = K.openFindings ?? 0;
     if (K.riskScore != null && K.riskScore !== '') {
-      out.push({ label: 'Risk Score', value: String(Math.round(K.riskScore)), sub: K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture', tone: K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' });
+      out.push({ label: 'Risk Score', href: `/risk-posture/asset/${asset?.id}`, value: String(Math.round(K.riskScore)), sub: K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture', tone: K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' });
     } else if (probe?.health?.grade) {
       out.push({ label: 'Risk Score', value: `${probe.health.grade} · ${probe.health.score}`,
         sub: hygieneBreakdown ? 'Outside-in health · click for breakdown' : 'Outside-in health (not risk)',
@@ -876,7 +876,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     } else {
       out.push({ label: 'Risk Score', value: '—', sub: 'Not assessed', tone: 'muted' });
     }
-    out.push({ label: 'Open Findings', value: String(of), sub: of ? (highCount ? `${highCount} high` : 'Needs attention') : 'None open', tone: of ? 'bad' : 'ok' });
+    out.push({ label: 'Open Findings', href: '?tab=vulnerabilities', value: String(of), sub: of ? (highCount ? `${highCount} high` : 'Needs attention') : 'None open', tone: of ? 'bad' : 'ok' });
     if (subCount > 0) out.push({ label: 'Subdomains', value: String(subCount), sub: 'discovered' });
     const svc = extExposedServices(probe);
     if (svc.length) out.push({ label: 'Exposed Services', value: String(svc.length), sub: svc.map((s) => s.toLowerCase()).join(' · ') });
@@ -938,8 +938,8 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       // score — surface the health grade here so the tile isn't "Not assessed".
       probe?.health?.grade
         ? { label: 'Attack-surface hygiene', value: `${probe.health.grade} · ${probe.health.score}`, sub: hygieneBreakdown ? 'Outside-in health — click for breakdown' : 'Outside-in health (not risk)', tone: ['A', 'B'].includes(probe.health.grade) ? 'ok' : probe.health.grade === 'C' ? 'warn' : 'bad', breakdown: hygieneBreakdown, breakdownTitle: `Attack-surface hygiene — ${probe.health.grade} · ${probe.health.score}/100`, breakdownNote: 'Formula: score = ( Σ parameter × weight ) ÷ ( Σ weights of the applicable parameters ) × 100. Each row shows its % weight. Higher is healthier. Parameters that don’t apply to this host (no mail, no cookies, no CDN) are marked N/A and left out of the maths — never scored 0.' }
-        : { label: 'Risk Score', value: K.riskScore != null ? String(Math.round(K.riskScore)) : '—', sub: K.riskScore != null ? (K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture') : 'Not scored', tone: K.riskScore == null ? 'muted' : K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' },
-      { label: 'Open Findings', value: String(K.openFindings ?? 0), sub: (K.openFindings ?? 0) ? 'Needs attention' : 'None open', tone: (K.openFindings ?? 0) ? 'bad' : 'ok' },
+        : { label: 'Risk Score', href: `/risk-posture/asset/${asset?.id}`, value: K.riskScore != null ? String(Math.round(K.riskScore)) : '—', sub: K.riskScore != null ? (K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture') : 'Not scored', tone: K.riskScore == null ? 'muted' : K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' },
+      { label: 'Open Findings', href: '?tab=vulnerabilities', value: String(K.openFindings ?? 0), sub: (K.openFindings ?? 0) ? 'Needs attention' : 'None open', tone: (K.openFindings ?? 0) ? 'bad' : 'ok' },
     ],
     machine,
     manual: [
@@ -995,7 +995,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
         { label: 'Antivirus', value: posture?.has_antivirus ? (posture.antivirus_products?.join(', ') || 'Present') : 'None detected', tone: posture?.has_antivirus ? 'ok' : 'bad' },
         { label: 'EDR', value: posture?.has_edr ? (posture.edr_products?.join(', ') || 'Present') : (posture?.edr_stopped?.length ? `${posture.edr_stopped.join(', ')} (stopped)` : 'None detected'), tone: posture?.has_edr ? 'ok' : 'bad' },
         { label: 'Endpoint Protected', value: posture?.endpoint_protected ? 'Yes' : 'No', tone: posture?.endpoint_protected ? 'ok' : 'bad' },
-        { label: 'Packages Found', value: String(posture?.software_total ?? software.length), tone: 'muted' },
+        { label: 'Packages Found', href: '?a.ov=software', value: String(posture?.software_total ?? software.length), tone: 'muted' },
       ],
       softwareHeaders: ['Name', 'Version', 'Tracked as asset'],
       software: (software || []).map((s: any) => ({

@@ -65,7 +65,7 @@ const CIS_RESULTS: ListDef<RuleRow> = {
   key: 'cis-results', scope: 'CIS rule results of this asset',
   fields: [{ key: 'rule_id', label: 'Rule ID', get: (r) => r.rule_id }, { key: 'title', label: 'Title', get: (r) => r.title }, { key: 'result_summary', label: 'Result detail', get: (r) => r.result_summary }],
   facets: [
-    { key: 'status', label: 'Result', type: 'enum', options: [{ value: 'passed', label: 'Passed' }, { value: 'failed', label: 'Failed' }, { value: 'error', label: 'Errored' }, { value: 'never_run', label: 'Never run' }, { value: 'running', label: 'Running' }], get: (r) => r.status },
+    { key: 'status', label: 'Result', type: 'enum', options: [{ value: 'passed', label: 'Passed' }, { value: 'failed', label: 'Failed' }, { value: 'error', label: 'Errored' }, { value: 'never_run', label: 'Never run' }, { value: 'skipped', label: 'Skipped' }, { value: 'running', label: 'Running' }], get: (r) => r.status },
     { key: 'severity', label: 'Severity', type: 'enum', options: [{ value: 'critical', label: 'Critical' }, { value: 'high', label: 'High' }, { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Low' }], get: (r) => r.severity },
   ],
 };
@@ -367,20 +367,22 @@ export default function ComplianceAssetDashboardPage() {
             {totals.error}
           </div>
         </button>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+        <button type="button" data-status-tile="skipped" data-count={totals.skipped ?? 0} aria-pressed={statusFilter === 'skipped'} onClick={() => L.toggle('status', 'skipped')}
+          title={`${totals.skipped ?? 0} rules skipped (not applicable) — click to ${statusFilter === 'skipped' ? 'clear the filter' : 'list them below'}`}
+          className={`bg-white border rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400 ${statusFilter === 'skipped' ? 'border-blue-500 ring-1 ring-blue-300' : 'border-gray-200'}`}>
           <div className="text-xs uppercase tracking-wide text-gray-500">Skipped</div>
           <div className="mt-1 text-2xl font-semibold text-gray-500">
             {totals.skipped ?? 0}
           </div>
           <div className="text-xs text-gray-500 mt-0.5">not applicable</div>
-        </div>
+        </button>
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Last Scan</div>
           <div className="mt-1 text-sm font-medium text-gray-900">
             {fmtAgo(totals.last_scan_at)}
           </div>
           <div className="text-xs text-gray-500 mt-0.5">
-            {totals.never_run} never run
+            <button type="button" data-status-tile="never_run" data-count={totals.never_run} aria-pressed={statusFilter === 'never_run'} onClick={() => L.toggle('status', 'never_run')} title="Rules never run on this asset — click to list them below" className="cursor-pointer font-semibold text-gray-700 hover:text-blue-700">{totals.never_run}</button> never run
           </div>
         </div>
       </div>

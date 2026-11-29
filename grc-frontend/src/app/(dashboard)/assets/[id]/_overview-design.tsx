@@ -14,6 +14,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { MONO, CARD, TONE, Card, Row, Muted, Sub, SectionCards, ProvenanceCard, HardwareCards, SoftwareCards, SecurityCards, securityReview, claimedKeys } from './_telemetry-cards';
 import { isLinux } from './_overview-map';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
@@ -67,6 +68,7 @@ function SurfacePage({ A, surface }: { A: any; surface: SurfaceFacts }) {
 }
 
 export default function AssetOverview({ A, surface, riskProfile }: { A: any; surface?: SurfaceFacts | null; riskProfile?: any }) {
+  const router = useRouter();
   const pp = A.raw?.pp || {};
   const hostCurated = !!A.server && !surface;
   const review = useMemo(() => securityReview(pp), [pp]);
@@ -141,7 +143,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
           {A.kpis.map((k: any, i: number) => {
             const openable = Array.isArray(k.breakdown) && k.breakdown.length > 0;
             return (
-              <div key={i} onClick={openable ? () => setOpenKpi(openKpi === i ? null : i) : undefined} className={kpiCell + (openable ? ' cursor-pointer hover:bg-[#fafbfc]' : '')}>
+              <div key={i} onClick={openable ? () => setOpenKpi(openKpi === i ? null : i) : k.href ? () => router.push(k.href) : undefined} role={!openable && k.href ? 'link' : undefined} title={!openable && k.href ? `${k.label}: open the breakdown` : undefined} className={kpiCell + (openable || k.href ? ' cursor-pointer hover:bg-[#fafbfc]' : '')}>
                 <div className="text-[10px] text-[#8a95a1] whitespace-nowrap">{k.label}{openable && <span className="ml-1 text-[#005B96]">{openKpi === i ? '▴' : '▾'}</span>}</div>
                 <div className={'text-[17px] font-bold leading-none mt-0.5 ' + MONO} style={{ color: k.tone ? (k.tone === 'muted' ? '#8a95a1' : TONE[k.tone]) : '#0f1f2b' }}>{k.value}</div>
                 <div className="text-[9.5px] mt-0.5" style={{ color: k.tone === 'ok' ? '#1f7a54' : k.tone === 'warn' ? '#9a6410' : '#aeb8c2' }}>{k.sub}</div>

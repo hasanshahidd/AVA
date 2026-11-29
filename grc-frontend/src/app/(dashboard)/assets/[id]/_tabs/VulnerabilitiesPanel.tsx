@@ -34,6 +34,7 @@ import { AlertsPanel } from '@/components/shared/EntityExtras';
 import FindingDetail from '@/app/(dashboard)/vulnerabilities/[id]/_redesign/FindingDetail';
 import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
+import { FindingsNum } from '@/components/interactive/FindingsNum';
 import { LISTS, Spec, distinctFindings, jumpInAsset } from '../_card-defs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -410,9 +411,9 @@ export default function VulnerabilitiesPanel({
 
               {/* quick open/resolved posture line */}
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1 mt-2.5 text-[11.5px]">
-                <span className="text-[#8A95A1]"><b className={`text-[#B23A3A] ${NUM}`}>{openCount}</b> open of <b className={NUM}>{totalCount}</b></span>
-                <span className="text-[#8A95A1]"><b className={`text-[#C0682F] ${NUM}`}>{openHighPriority}</b> critical/high to fix first</span>
-                <span className="text-[#8A95A1]"><b className={`text-[#1F7A54] ${NUM}`}>{resolvedCount}</b> resolved</span>
+                <span className="text-[#8A95A1]"><b className={`text-[#B23A3A] ${NUM}`}><FindingsNum n={openCount} filters={{ asset: String(assetId) }} label="Open findings on this asset" /></b> open of <b className={NUM}><FindingsNum n={totalCount} filters={{ asset: String(assetId), state: 'all' }} label="Findings on this asset, open and closed" /></b></span>
+                <span className="text-[#8A95A1]"><b className={`text-[#C0682F] ${NUM}`}><FindingsNum n={openHighPriority} filters={{ asset: String(assetId), severity: 'critical,high' }} label="Open critical and high findings on this asset" /></b> critical/high to fix first</span>
+                <span className="text-[#8A95A1]"><b className={`text-[#1F7A54] ${NUM}`}><FindingsNum n={resolvedCount} filters={{ asset: String(assetId), state: 'closed' }} label="Resolved findings on this asset" /></b> resolved</span>
               </div>
             </div>
             <div className="grid grid-cols-4 gap-[10px] px-4 py-[15px]">

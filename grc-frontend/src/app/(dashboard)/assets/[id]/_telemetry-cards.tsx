@@ -634,7 +634,7 @@ function WhatRunsHere({ posture, className }: { posture: any; className?: string
     <Card title="What runs here" className={className} meta={cats.length ? 'from installed packages' : undefined}>
       {cats.length ? (
         <div className="flex flex-wrap gap-1.5">
-          {cats.map(([k, n]) => <span key={k} className="text-[11.5px] font-semibold rounded-md border border-[#9cc0dd] bg-[#EFF5FA] text-[#014A81] px-2 py-[2px]">{words(k).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())} <span className={MONO + ' font-normal text-[#5f7a91]'}>{n as number}</span></span>)}
+          {cats.map(([k, n]) => <a key={k} href="?a.ov=software" title="Open the installed software of this host" className="text-[11.5px] font-semibold rounded-md border border-[#9cc0dd] bg-[#EFF5FA] text-[#014A81] px-2 py-[2px] no-underline hover:border-[#005B96]">{words(k).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())} <span className={MONO + ' font-normal text-[#5f7a91]'}>{n as number}</span></a>)}
         </div>
       ) : <Muted>No package categories yet</Muted>}
       {Array.isArray(posture?.security_tools) && posture.security_tools.length > 0 && <div className="text-[10.5px] text-[#8a95a1] mt-2">Security tools: {posture.security_tools.join(', ')}</div>}

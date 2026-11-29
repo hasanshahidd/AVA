@@ -225,6 +225,7 @@ function SummaryBand({ req, total, noun, when, score, views }: {
 
 // ── KPI stat tiles: big tone-coloured number, thin tone accent, hover-lift (house tile style) ──
 function KpiCards({ kpis }: { kpis: Kpi[] }) {
+  const ctx = useContext(PickCtx);
   return (
     // auto-fit so the tiles always stretch to fill the row — no empty trailing column
     // when a dataset has 4 KPIs instead of 5.
@@ -232,7 +233,8 @@ function KpiCards({ kpis }: { kpis: Kpi[] }) {
       {kpis.map((k) => {
         const color = k.tone ? TONE_COLOR[k.tone] : 'var(--color-base)';
         return (
-          <div key={k.label} className={`relative flex flex-col overflow-hidden px-4 py-3.5 transition hover:-translate-y-px hover:shadow-[0_8px_22px_rgba(16,24,40,.12)] ${CARD}`}>
+          <div key={k.label} {...(k.pick && ctx.can(k.pick.col, k.pick.name) ? { role: 'button', tabIndex: 0, 'data-report-mark': `${k.pick.col}=${k.pick.name}`, 'data-count': k.pick.n, title: `${k.label}: ${k.value}. Click to see the rows.`, onClick: () => ctx.pick(k.pick!.col, k.pick!.name, k.pick!.n), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ctx.pick(k.pick!.col, k.pick!.name, k.pick!.n); } } } : {})}
+            className={`relative flex flex-col overflow-hidden px-4 py-3.5 transition hover:-translate-y-px hover:shadow-[0_8px_22px_rgba(16,24,40,.12)] ${k.pick ? 'cursor-pointer' : ''} ${CARD}`}>
             <span className="absolute inset-x-0 top-0 h-[3px]" style={{ background: color }} />
             <div className="text-[26px] font-bold leading-none tabular-nums" style={{ color: k.tone ? color : '#0F172A' }}>
               {k.value}
@@ -447,9 +449,9 @@ function MixCard({ cols, breakdowns }: { cols: string[]; breakdowns: Breakdowns 
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
                 {lead.map((s) => (
-                  <span key={s.name} className="capitalize">
+                  <Mark key={s.name} col={c} s={s} className="!w-auto capitalize">
                     {s.name} <b className="font-semibold text-slate-700">{pct(s.value, total)}%</b>
-                  </span>
+                  </Mark>
                 ))}
               </div>
             </li>

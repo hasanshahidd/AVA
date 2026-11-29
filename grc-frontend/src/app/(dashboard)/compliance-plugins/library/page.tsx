@@ -2,11 +2,12 @@
 
 export const dynamic = 'force-dynamic';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { compliancePluginsApi } from '@/lib/api';
 import Link from 'next/link';
 import RuleSearch from './_rule-search';
+import { Drill } from '@/components/interactive';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Library, ChevronRight, ChevronDown, FileText, Loader2, BookOpen, Folder, FolderOpen, ShieldCheck, Cpu, Target, X, Brain, Server, List } from 'lucide-react';
 
@@ -154,7 +155,7 @@ export default function RuleLibraryPage() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <StatCard label="Total rules" value={totalRules} hint="approved + enabled" />
+        <StatCard label="Total rules" value={<Drill entity="cisRules" scope="none" filters={{}} count={totalRules} label="Approved and enabled CIS rules" variant="text" as="span">{totalRules.toLocaleString()}</Drill>} hint="approved + enabled" />
         <StatCard label="Unique benchmarks" value={totalBenchmarks} hint="distinct CIS sources" />
         {/* "OS targets" card hidden — counted second-level tree nodes
             (the legacy os_keys breakdown). Under the strict matcher the
@@ -210,11 +211,11 @@ export default function RuleLibraryPage() {
   );
 }
 
-function StatCard({ label, value, hint }: { label: string; value: number; hint?: string }) {
+function StatCard({ label, value, hint }: { label: string; value: number | ReactNode; hint?: string }) {
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
       <div className="text-[10px] font-medium uppercase tracking-wide text-gray-500">{label}</div>
-      <div className="mt-1 text-2xl font-bold text-gray-900">{value.toLocaleString()}</div>
+      <div className="mt-1 text-2xl font-bold text-gray-900">{typeof value === 'number' ? value.toLocaleString() : value}</div>
       {hint && <div className="mt-0.5 text-[10px] text-gray-500">{hint}</div>}
     </div>
   );
@@ -237,8 +238,10 @@ function TreeRow({
   return (
     <>
       <li
-        className="flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-gray-50"
+        className={`flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-gray-50${hasKids ? ' cursor-pointer' : ''}`}
         style={{ paddingLeft: 8 + depth * 18 }}
+        onClick={hasKids ? (e) => { if (e.target === e.currentTarget || !(e.target as HTMLElement).closest('button')) onToggle(node.key); } : undefined}
+        title={hasKids ? `${node.label}: ${node.rule_count.toLocaleString()} rules — click to ${isOpen ? 'collapse' : 'open the breakdown'}` : undefined}
       >
         {hasKids ? (
           <button onClick={() => onToggle(node.key)} className="rounded text-gray-500 hover:text-gray-900">
@@ -297,8 +300,10 @@ function BenchmarkRow({
   return (
     <>
       <li
-        className="flex items-center gap-2 bg-slate-50/40 px-3 py-1.5 text-xs hover:bg-slate-50"
+        className="flex cursor-pointer items-center gap-2 bg-slate-50/40 px-3 py-1.5 text-xs hover:bg-slate-50"
         style={{ paddingLeft: 8 + depth * 18 }}
+        onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) onToggle(key); }}
+        title={`${friendly.product}: ${ruleCount.toLocaleString()} rules — click to ${isOpen ? 'collapse' : 'open its sections'}`}
       >
         <button onClick={() => onToggle(key)} className="rounded text-gray-500 hover:text-gray-900">
           {isOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}

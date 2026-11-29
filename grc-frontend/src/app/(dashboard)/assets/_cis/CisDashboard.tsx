@@ -363,7 +363,7 @@ export default function CisDashboard() {
             </Card>
             <div className="xl:col-span-7">
               <Empty icon={<ClipboardCheck size={18} />} title="No CIS scan has run yet"
-                body={<>{nfmt(roll.total)} assets in inventory{roll.withBenchmark ? <>, {nfmt(roll.withBenchmark)} already matched to a benchmark and ready to scan</> : null}. Hardening is <b className="font-semibold">unmeasured</b>, not passing — run a scan to populate this dashboard.</>}
+                body={<><D entity="cisAssets" f={{}} n={roll.total} label="Assets in inventory (CIS view)" /> assets in inventory{roll.withBenchmark ? <>, <D entity="cisAssets" f={{ id: allAssets.filter((a) => a.matched_benchmark).map((a) => a.id).join(',') }} n={roll.withBenchmark} label="Assets matched to a benchmark" /> already matched to a benchmark and ready to scan</> : null}. Hardening is <b className="font-semibold">unmeasured</b>, not passing — run a scan to populate this dashboard.</>}
                 href="/admin/agents" cta="Connect a scanner" />
               <p className="m-0 mt-2 text-center text-[11px] text-[#64748B]" data-cis-basis>Host benchmark results only. Software benchmarks on the same host (for example PostgreSQL manual attestations) are counted on the asset’s Compliance tab.</p>
             </div>

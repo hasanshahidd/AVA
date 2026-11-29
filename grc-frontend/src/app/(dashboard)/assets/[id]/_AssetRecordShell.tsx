@@ -143,7 +143,7 @@ export default function AssetRecordShell({
               <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>{external ? 'External posture' : 'Security snapshot'}</h4></div>
               <div style={{ padding: '5px 14px 10px' }}>
                 {signals.map((s, i) => (
-                  <div key={i} style={KV}><span style={{ color: '#8A95A1' }}>{s.label}</span><b style={{ fontWeight: 600, textAlign: 'right', color: toneColor(s.tone) }}>{s.value ?? s.text ?? ''}</b></div>
+                  <div key={i} style={KV}><span style={{ color: '#8A95A1' }}>{s.label}</span><b style={{ fontWeight: 600, textAlign: 'right', color: toneColor(s.tone) }}>{(s as any).href ? <Link href={(s as any).href} title={`${s.label}: open the list`} style={{ color: 'inherit' }}>{s.value ?? s.text ?? ''}</Link> : (s.value ?? s.text ?? '')}</b></div>
                 ))}
               </div>
             </div>
