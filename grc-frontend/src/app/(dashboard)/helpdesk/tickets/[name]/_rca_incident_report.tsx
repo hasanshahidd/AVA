@@ -13,6 +13,7 @@ import { useHd } from "../../_ui";
 import type { FieldValue, IncidentReportAnswer, ReportStage, ReportVersion } from "./_rca_report_types";
 import { Block, CARD, Callout, Pill, TONE, rcaBase } from "./_rca_parts";
 import { FieldEditor, Facts, dueBy, utc } from "./_rca_report_fields";
+import { useWorkspaceTimeZone } from "../../../reports/TimeZoneSetting";
 
 const STATUS: Record<string, [string, string]> = { draft: ["Draft", TONE.gray], in_review: ["In review", TONE.amber], approved: ["Approved", TONE.green] };
 const PRINT_FRAME_LIFETIME_MS = 60_000;
@@ -84,12 +85,13 @@ function Exports({ name, report, onError }: { name: string; report: ReportVersio
 function Decision({ report, me, busy, onApprove, onReturn }: {
   report: ReportVersion; me: string; busy: boolean; onApprove: (c: string) => void; onReturn: (c: string) => void;
 }) {
+  const tz = useWorkspaceTimeZone();
   const [comment, setComment] = useState("");
   const blocked = report.four_eyes && !!me && report.authors.some((a) => a.toLowerCase() === me);
   return (
     <div className={`${CARD} flex flex-col gap-2 p-4`} aria-label="Review">
       <p className="text-[13px] text-slate-500">
-        Submitted by {report.submitted_by} on {utc(report.submitted_at)}. Approving signs this version off as it is shown here; it can no longer change.
+        Submitted by {report.submitted_by} on {utc(report.submitted_at, tz)}. Approving signs this version off as it is shown here; it can no longer change.
         {report.four_eyes ? ` Someone other than ${report.authors.join(", ")} must approve.` : " Four eyes is not enforced on this server."}
       </p>
       {blocked && <p className="text-[13px] font-medium text-amber-800">You wrote or changed this version: another manager approves it.</p>}
@@ -106,6 +108,7 @@ function ReportView({ name, answer, report, latest, act, busyName, canEdit, canD
   name: string; answer: IncidentReportAnswer; report: ReportVersion; latest: boolean; act: Act; busyName: string | null;
   canEdit: boolean; canDecide: boolean; me: string; onError: (m: string) => void;
 }) {
+  const tz = useWorkspaceTimeZone();
   const template = answer.templates.find((t) => t.key === report.template);
   // what the person typed and has not saved, and the revision it was typed on: held when a save is refused
   const [edits, setEdits] = useState<Record<string, FieldValue | null>>({});
@@ -132,7 +135,7 @@ function ReportView({ name, answer, report, latest, act, busyName, canEdit, canD
           <h3 className="text-[16px] font-semibold text-slate-800">{template.name}<span className="block text-[13px] font-normal text-slate-400">Version {report.version} · {report.stage} report</span></h3>
           <p className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-slate-500">
             <Pill cls={statusCls}>{statusText}</Pill>
-            Started by {report.created_by} on {utc(report.created_at)}{report.approved_by ? `; approved by ${report.approved_by} on ${utc(report.approved_at)}` : ""}.
+            Started by {report.created_by} on {utc(report.created_at, tz)}{report.approved_by ? `; approved by ${report.approved_by} on ${utc(report.approved_at, tz)}` : ""}.
           </p>
         </div>
         <Exports name={name} report={report} onError={onError} />
@@ -142,7 +145,7 @@ function ReportView({ name, answer, report, latest, act, busyName, canEdit, canD
         <div className={`${CARD} px-4 py-3 text-[13px]`}>
           {guidance && <p className="text-slate-500">{guidance}</p>}
           {due && report.status !== "approved" && (
-            <p className="mt-1.5 font-medium text-slate-700">{due.hours} hours from the first alert: {utc(due.at)}. <span className="font-normal text-slate-400">({due.basis}; a reminder, not a ruling on when the clock starts.)</span></p>
+            <p className="mt-1.5 font-medium text-slate-700">{due.hours} hours from the first alert: {utc(due.at, tz)}. <span className="font-normal text-slate-400">({due.basis}; a reminder, not a ruling on when the clock starts.)</span></p>
           )}
         </div>
       )}

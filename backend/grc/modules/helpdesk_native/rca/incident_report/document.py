@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from grc.modules.helpdesk_native.rca.incident_report import templates
 from grc.modules.helpdesk_native.rca.incident_report.facts import duration
 from grc.modules.helpdesk_native.rca.incident_report.masking import Masker
+from grc.modules.report_scheduler import house_dates
 
 STATUS_TEXT = {"draft": "Draft", "in_review": "In review", "approved": "Approved"}
 SOURCE_TEXT = {"incident": "Incident", "rca": "Root cause analysis", "fix": "Fix", "delivery": "RCA sent"}
@@ -40,19 +41,18 @@ class Document:
     footer: str
 
 
-def when(value: str | None) -> str:
-    """2026-10-15 08:35 UTC from an ISO time; the text as it is when it is not one."""
+def when(value: str | None, tz=None) -> str:
+    """'30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)' from an ISO time, in the workspace zone ``tz``
+    (UTC when none); '15 Oct 2026' for a date alone; the text as it is when it is not a time."""
     if not value:
         return "-"
     try:
         moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return value
-    if moment.tzinfo is not None:
-        moment = moment.astimezone(datetime.timezone.utc)
     if "T" not in value and ":" not in value:  # a date alone
-        return moment.strftime("%Y-%m-%d")
-    return moment.strftime("%Y-%m-%d %H:%M UTC")
+        return house_dates.fmt_date(moment)
+    return house_dates.fmt_with_utc(moment, tz or datetime.timezone.utc)
 
 
 def _number(value, unit: str, money: bool) -> str:
@@ -69,6 +69,10 @@ class _Builder:
         self.mask = Masker()
         self.mask_but_emails = Masker(emails=False)  # a contact's address is the point
         self.blocks: list[Block] = []
+        self.tz = house_dates.session_tz(report)  # times in the workspace zone, with UTC alongside
+
+    def when(self, value: str | None) -> str:
+        return when(value, self.tz)
 
     # --- primitives -------------------------------------------------------------------------------------
     def t(self, value, emails: bool = True) -> str:
@@ -123,7 +127,7 @@ class _Builder:
             if spec.kind in ("number", "money"):
                 shown = _number(value, spec.unit, spec.kind == "money")
             elif spec.kind == "datetime":
-                shown = when(value)
+                shown = self.when(value)
             elif spec.kind == "multi":
                 shown = ", ".join(value)
             else:
@@ -133,7 +137,7 @@ class _Builder:
         if origin == "ai":
             self.para("Drafted by AI, not yet reviewed by a person.", "ai")
         elif origin == "accepted":
-            self.para(f"Drafted by AI; accepted by {item.get('accepted_by')} on {when(item.get('accepted_at'))}.",
+            self.para(f"Drafted by AI; accepted by {item.get('accepted_by')} on {self.when(item.get('accepted_at'))}.",
                       "muted")
 
     # --- facts ------------------------------------------------------------------------------------------
@@ -149,11 +153,11 @@ class _Builder:
     def fact_times(self):
         incident, durations = self.facts.get("incident") or {}, self.facts.get("durations") or {}
         by = lambda who: f" by {who}" if who else ""  # noqa: E731
-        self.pairs([("First alert", when(incident.get("started_at"))),
-                    ("Opened in CAIVA (detected)", when(incident.get("opened_at"))),
-                    ("Acknowledged", when(incident.get("acknowledged_at")) + by(incident.get("acknowledged_by"))
+        self.pairs([("First alert", self.when(incident.get("started_at"))),
+                    ("Opened in CAIVA (detected)", self.when(incident.get("opened_at"))),
+                    ("Acknowledged", self.when(incident.get("acknowledged_at")) + by(incident.get("acknowledged_by"))
                      if incident.get("acknowledged_at") else "Not recorded"),
-                    ("Resolved", when(incident.get("resolved_at")) + by(incident.get("resolved_by"))
+                    ("Resolved", self.when(incident.get("resolved_at")) + by(incident.get("resolved_by"))
                      if incident.get("resolved_at") else "Not resolved"),
                     ("Time to acknowledge", duration(durations.get("to_acknowledge_s"))),
                     ("Time to resolve", duration(durations.get("to_resolve_s"))),
@@ -185,7 +189,7 @@ class _Builder:
         if not rca.get("supported", True):
             self.para("The probable cause cites no evidence: treat it as a hypothesis.", "warning")
         self.para(f"From CAIVA's root cause analysis “{self.t(rca.get('title'))}”, written "
-                  f"{when(rca.get('finished_at'))}" + (f" by {rca['model']}" if rca.get("model") else "")
+                  f"{self.when(rca.get('finished_at'))}" + (" by CAIVA AI" if rca.get("model") else "")
                   + "; every claim in it cites the alerts, metrics and logs it rests on.", "muted")
 
     def fact_hypotheses(self):
@@ -219,7 +223,7 @@ class _Builder:
             self.para("No dated events.", "muted")
             return
         self.table(["Time", "Event", "Recorded by"],
-                   [[when(e.get("at")), self.t(e.get("event")), SOURCE_TEXT.get(e.get("source"), "")] for e in events],
+                   [[self.when(e.get("at")), self.t(e.get("event")), SOURCE_TEXT.get(e.get("source"), "")] for e in events],
                    timed=True)
 
     def fact_fix(self):
@@ -230,9 +234,9 @@ class _Builder:
         self.heading("Fix approved in CAIVA", 3)
         decided = "Rejected by" if fix.get("status") == "rejected" else "Approved by"
         self.pairs([("Status", fix.get("status")),
-                    ("Prepared by", f"{fix.get('prepared_by')}, {when(fix.get('prepared_at'))}"),
+                    ("Prepared by", f"{fix.get('prepared_by')}, {self.when(fix.get('prepared_at'))}"),
                     ("Steps changed by", ", ".join(fix.get("edited_by") or []) or None),
-                    (decided, f"{fix['decided_by']}, {when(fix.get('decided_at'))}" if fix.get("decided_by") else
+                    (decided, f"{fix['decided_by']}, {self.when(fix.get('decided_at'))}" if fix.get("decided_by") else
                      "Not decided"),
                     ("Change ticket", self.t(fix.get("change_ticket")) if fix.get("change_ticket") else None),
                     ("Approval comment", self.t(fix.get("comment")) if fix.get("comment") else None),
@@ -242,7 +246,7 @@ class _Builder:
                    [[str(s.get("number")), self.t(s.get("action")) + (" (simulated)" if s.get("simulated") else ""),
                      self.t(s.get("host")) or "-", s.get("status") or "-",
                      s.get("done_by") or ("CAIVA" if s.get("exit_code") is not None else "-"),
-                     when(s.get("finished_at"))] for s in fix.get("steps") or []])
+                     self.when(s.get("finished_at"))] for s in fix.get("steps") or []])
 
     def fact_deliveries(self):
         deliveries = self.facts.get("deliveries") or []
@@ -251,22 +255,22 @@ class _Builder:
             self.para("The root cause analysis was not sent from CAIVA.", "muted")
             return
         self.table(["Sent", "To", "Status", "By", "Reference"],
-                   [[when(d.get("sent_at")), f"{self.t(d.get('route'))} ({d.get('channel')})", d.get("status"),
+                   [[self.when(d.get("sent_at")), f"{self.t(d.get('route'))} ({d.get('channel')})", d.get("status"),
                      d.get("sent_by") if d.get("trigger") == "manual" else "CAIVA (automatic)",
                      self.t(d.get("reference")) if d.get("reference") else "-"] for d in deliveries], timed=True)
 
     def fact_signoff(self):
         r = self.report
         self.pairs([("Version", f"{r.version} ({r.stage} report)"), ("Status", STATUS_TEXT.get(r.status, r.status)),
-                    ("Started by", f"{r.created_by}, {when(_iso(r.created_at))}"),
+                    ("Started by", f"{r.created_by}, {self.when(_iso(r.created_at))}"),
                     ("Changed by", ", ".join(r.editors or [])),
-                    ("Submitted for review by", f"{r.submitted_by}, {when(_iso(r.submitted_at))}"
+                    ("Submitted for review by", f"{r.submitted_by}, {self.when(_iso(r.submitted_at))}"
                      if r.submitted_by else None),
-                    ("Approved by", f"{r.approved_by}, {when(_iso(r.approved_at))}" if r.approved_by else
+                    ("Approved by", f"{r.approved_by}, {self.when(_iso(r.approved_at))}" if r.approved_by else
                      "Not approved"),
                     ("Approval comment" if r.approved_by else "Review comment",
                      self.t(r.review_comment) if r.review_comment else None),
-                    ("Facts read from CAIVA", when(self.facts.get("read_at"))),
+                    ("Facts read from CAIVA", self.when(self.facts.get("read_at"))),
                     ("Document fingerprint (sha256)", r.approved_digest)])
         self.blocks.append(Block("signatures", rows=[("Prepared by", r.submitted_by or r.created_by),
                                                      ("Approved by", r.approved_by or "")]))

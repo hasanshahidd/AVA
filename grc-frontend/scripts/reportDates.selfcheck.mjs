@@ -2,7 +2,7 @@
 // Every assertion is timezone-stable (epoch ms via Date.UTC, or LOCAL calendar getters),
 // so it passes regardless of the machine's TZ — the point of the fix.
 import assert from 'node:assert/strict';
-import { fmtCell, fmtDateTimeIn, parseServerDate } from '../src/app/(dashboard)/reports/dates.ts';
+import { fmtCell, fmtDateTimeIn, fmtWithUtc, parseServerDate } from '../src/app/(dashboard)/reports/dates.ts';
 
 // Naive server datetime (SQLAlchemy utcnow, no zone) must be read as UTC, not local.
 assert.equal(
@@ -40,5 +40,11 @@ assert.equal(fmtCell('2026-11-29', 'America/New_York'), '29 Nov 2026');
 assert.equal(fmtCell('2026-11-29T00:00:00', 'Asia/Karachi'), '29 Nov 2026');
 assert.equal(fmtCell('Network sweep', 'UTC'), 'Network sweep');
 assert.equal(fmtCell('INC-2026-11', 'UTC'), 'INC-2026-11');
+
+// Regulator documents: workspace time with its offset, UTC alongside (same as house_dates.fmt_with_utc).
+const late = new Date(Date.UTC(2026, 10, 29, 21, 40));
+assert.equal(fmtWithUtc(late, 'Asia/Karachi'), '30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)');
+assert.equal(fmtWithUtc(new Date(Date.UTC(2026, 10, 29, 8, 40)), 'Asia/Kolkata'), '29 Nov 2026, 14:10 GMT+5:30 (08:40 UTC)');
+assert.equal(fmtWithUtc(late, 'UTC'), '29 Nov 2026, 21:40 UTC');
 
 console.log('reportDates.selfcheck OK');

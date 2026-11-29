@@ -40,3 +40,17 @@ def test_opening_date_is_the_local_day_of_creation():
     legacy = SimpleNamespace(created_at=None, opening_date=date(2026, 1, 2), tenant_id=1)
     assert rr._hd_opening_date(legacy) == "2026-01-02"
     assert rr._hd_opening_date(SimpleNamespace(created_at=None, opening_date=None, tenant_id=1)) is None
+
+
+def test_regulator_times_are_workspace_local_with_utc_alongside():
+    assert house_dates.fmt_with_utc(datetime(2026, 11, 29, 21, 40), PKT) == "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)"
+    assert house_dates.fmt_with_utc(datetime(2026, 11, 29, 8, 40), ZoneInfo("Asia/Kolkata")) == \
+        "29 Nov 2026, 14:10 GMT+5:30 (08:40 UTC)"
+    assert house_dates.fmt_with_utc(datetime(2026, 11, 29, 21, 40), ZoneInfo("UTC")) == "29 Nov 2026, 21:40 UTC"
+
+
+def test_incident_report_document_times():
+    from grc.modules.helpdesk_native.rca.incident_report import document
+    assert document.when("2026-11-29T21:40:00Z", PKT) == "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)"
+    assert document.when("2026-11-29") == "29 Nov 2026"
+    assert document.when("not a time") == "not a time" and document.when(None) == "-"

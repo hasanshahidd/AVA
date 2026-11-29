@@ -84,3 +84,24 @@ export function fmtCell(v: string, timeZone?: string): string {
   const d = parseServerDate(s);
   return d ? fmtDateTimeIn(d, timeZone) : v;
 }
+
+/** 'GMT+5' / 'GMT+5:30' / 'GMT': the zone's offset at instant `d` (matches the server's house_dates.zone_label). */
+export function zoneLabel(d: Date, timeZone?: string): string {
+  const p = new Intl.DateTimeFormat('en-GB', { ...(timeZone ? { timeZone } : {}), timeZoneName: 'shortOffset' }).formatToParts(d);
+  return p.find((x) => x.type === 'timeZoneName')?.value ?? 'GMT';
+}
+
+/**
+ * For documents sent outside (a regulator): "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)", the UTC
+ * day repeated only when it differs; a UTC zone reads "29 Nov 2026, 21:40 UTC". Same as the
+ * server's house_dates.fmt_with_utc, so the screen and the .docx / printed report agree.
+ */
+export function fmtWithUtc(d: Date, timeZone?: string): string {
+  const label = zoneLabel(d, timeZone);
+  const utc = fmtDateTimeIn(d, 'UTC');
+  if (label === 'GMT') return `${utc} UTC`;
+  const local = fmtDateTimeIn(d, timeZone);
+  const sameDay = local.split(',')[0] === utc.split(',')[0];
+  const [day, time] = utc.split(', ');
+  return `${local} ${label} (${sameDay ? time : `${day.split(' ').slice(0, 2).join(' ')}, ${time}`} UTC)`;
+}

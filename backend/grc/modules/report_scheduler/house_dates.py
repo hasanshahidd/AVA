@@ -76,3 +76,25 @@ def session_tz(obj: Any):
     if tid not in cache:
         cache[tid] = tenant_tz.zone(tenant_tz.tenant_tz_name(db, tid))
     return cache[tid]
+
+
+def zone_label(dt_utc: datetime, tz) -> str:
+    """'GMT+5', 'GMT+5:30', 'GMT' (the zone's offset at that instant; same form as the browser's shortOffset)."""
+    aware = dt_utc if dt_utc.tzinfo else dt_utc.replace(tzinfo=timezone.utc)
+    minutes = int(aware.astimezone(tz).utcoffset().total_seconds() // 60)
+    if not minutes:
+        return "GMT"
+    sign, minutes = ("+" if minutes > 0 else "-"), abs(minutes)
+    return f"GMT{sign}{minutes // 60}" + (f":{minutes % 60:02d}" if minutes % 60 else "")
+
+
+def fmt_with_utc(dt: datetime, tz) -> str:
+    """For documents sent outside (a regulator): '30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)'.
+    The UTC day is only repeated when it differs; a UTC workspace reads '29 Nov 2026, 21:40 UTC'."""
+    utc = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+    label = zone_label(utc, tz)
+    if label == "GMT":
+        return f"{fmt_date(utc)}, {utc:%H:%M} UTC"
+    local = to_local(utc, tz)
+    utc_part = f"{utc:%H:%M}" if local.date() == utc.date() else f"{utc.day} {_MONTHS[utc.month - 1]}, {utc:%H:%M}"
+    return f"{fmt_datetime(utc, tz)} {label} ({utc_part} UTC)"

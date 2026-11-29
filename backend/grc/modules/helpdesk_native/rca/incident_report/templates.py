@@ -71,7 +71,7 @@ FIELDS = {f.key: f for f in (
     Field("contact_email", "Email", "text", mask_emails=False),
     Field("regulator_reference", "Regulator reference", "text",
           "The reference the regulator gave the first report, once it has one."),
-    Field("reported_at", "Reported to the regulator at (UTC)", "datetime"),
+    Field("reported_at", "Reported to the regulator at", "datetime"),
     Field("executive_summary", "Executive summary", "long", required=STAGES,
           ai="Three to five sentences for senior management and the regulator: what failed, when, for how long, "
              "who was affected and whether service is restored."),
@@ -89,7 +89,7 @@ FIELDS = {f.key: f for f in (
           choices=("No", "Yes", "Under investigation")),
     Field("amount_recovered", "Recovered or reimbursed to customers", "money", unit="PKR"),
     Field("third_parties", "Other institutions, vendors or payment systems affected", "text"),
-    Field("estimated_restoration", "Estimated restoration (UTC)", "datetime",
+    Field("estimated_restoration", "Estimated restoration", "datetime",
           "While services are still down: when they should be back."),
     Field("customers_informed", "Customers informed", "choice", choices=("Yes", "No", "Not yet")),
     Field("impact_narrative", "Impact on customers and services", "long",
