@@ -434,12 +434,12 @@ export default function VulnCommandCenter({
         <section data-tile aria-label="Open by severity" style={{ ...card, padding: '15px 17px', flex: '1 1 340px', minWidth: 0 }}>
           <CardHead title="Open by severity" sub="the register's severity mix" Icon={Activity} menu={menu('Open findings by severity')} />
           <Insight>{m.critHigh > 0
-            ? <><b style={{ color: '#C0682F' }}>{m.critHigh}</b> of {m.totalOpen} open ({pct(m.critHigh, m.totalOpen)}%) are Critical/High; the remainder is lower-severity noise that can wait.</>
+            ? <><N f={{ severity: 'critical,high' }} n={m.critHigh} label="Open Critical and High findings" tone="#C0682F">{m.critHigh}</N> of <N f={{}} n={m.totalOpen} label="Open findings" /> open (<N f={{ severity: 'critical,high' }} n={m.critHigh} label="Open Critical and High findings">{pct(m.critHigh, m.totalOpen)}%</N>) are Critical/High; the remainder is lower-severity noise that can wait.</>
             : <>No Critical or High findings are open — the mix is entirely lower-severity.</>}</Insight>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'center', justifyContent: 'center', marginTop: 12, flex: 1 }}>
             {/* premium recharts donut + centred total */}
             <Donut entity="findings" parts={sevData} size={176} thickness={22} label="Open findings by severity"
-              center={<div><div style={{ fontSize: 42, fontWeight: 700, lineHeight: 1, color: INK, ...TNUM }}>{m.totalOpen}</div><div style={{ fontSize: 9.5, letterSpacing: '.13em', color: FAINT, marginTop: 4, fontWeight: 600 }}>OPEN FINDINGS</div></div>} />
+              center={<div style={{ pointerEvents: 'auto' }}><div style={{ fontSize: 42, fontWeight: 700, lineHeight: 1, color: INK, ...TNUM }}><N f={{}} n={m.totalOpen} label="Open findings" /></div><div style={{ fontSize: 9.5, letterSpacing: '.13em', color: FAINT, marginTop: 4, fontWeight: 600 }}>OPEN FINDINGS</div></div>} />
             {/* severity composition — the distribution, spelled out; every row drills */}
             <div style={{ flex: '1 1 190px', minWidth: 0 }}>
               <span style={cap}>Severity composition</span>
@@ -451,7 +451,7 @@ export default function VulnCommandCenter({
         <section data-tile aria-label="Exposure and reach" style={{ ...card, padding: '15px 17px', flex: '1 1 340px', minWidth: 0 }}>
           <CardHead title="Exposure & reach" sub="what an adversary can touch first" Icon={Globe} menu={menu('Open findings on internet-facing assets', WEB)} />
           <Insight>{m.exposed > 0
-            ? <><b style={{ color: EXPOSED_TONE }}>{m.exposed}</b> open finding{m.exposed === 1 ? '' : 's'} sit on internet-facing hosts{m.exposedCritHigh > 0 ? <>, <b style={{ color: '#C0682F' }}>{m.exposedCritHigh}</b> of them Critical/High — the first surface an attacker reaches</> : ''}.</>
+            ? <><N f={WEB} n={m.exposed} label="Open findings on internet-facing hosts" tone={EXPOSED_TONE} /> open finding{m.exposed === 1 ? '' : 's'} sit on internet-facing hosts{m.exposedCritHigh > 0 ? <>, <N f={{ ...WEB, severity: 'critical,high' }} n={m.exposedCritHigh} label="Critical and High findings on internet-facing hosts" tone="#C0682F" /> of them Critical/High — the first surface an attacker reaches</> : ''}.</>
             : <>Nothing open is internet-facing — exposure is contained to internal hosts.</>}</Insight>
           <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 10, flex: 1, gridAutoRows: 'minmax(0, 1fr)' }}>
             {chips.map((c) => {
@@ -476,7 +476,7 @@ export default function VulnCommandCenter({
         <section data-tile aria-label="Contextual priority" style={{ ...card, padding: '15px 17px', flex: '1 1 340px', minWidth: 0 }}>
           <CardHead title="Contextual priority" sub="CVSS re-weighted by exploit, exposure & asset value" Icon={Crosshair} menu={menu('Open findings by contextual priority')} />
           <Insight>{m.prioActionable > 0
-            ? <>Raw severity flags <b>{m.critHigh}</b> findings urgent; once exploitability, exposure and asset value are folded in, the real work queue is <b style={{ color: '#C0682F' }}>{m.prioActionable}</b> Critical/High — chase these, not the raw count.</>
+            ? <>Raw severity flags <N f={{ severity: 'critical,high' }} n={m.critHigh} label="Open Critical and High findings" /> findings urgent; once exploitability, exposure and asset value are folded in, the real work queue is <N f={{ priority: `${m.prio[0].k},${m.prio[1].k}` }} n={m.prioActionable} label="Critical and High by contextual priority" tone="#C0682F" /> Critical/High — chase these, not the raw count.</>
             : <>Context pulls almost everything to the lower tiers once exposure and asset value are weighed — little is genuinely urgent.</>}</Insight>
           {m.prioMax <= 0 ? <Empty>No findings to prioritise.</Empty> : <div style={{ marginTop: 10, flex: 1, display: 'flex', flexDirection: 'column' }}><BarList entity="findings" rows={prioData} labelWidth={78} fill /></div>}
           <p style={{ fontSize: 10, color: FAINT, marginTop: 9 }}>Tiers (score /100): Critical ≥90 · High 70–89 · Medium 40–69 · Low &lt;40 · Unscored — enrichment pending.</p>
@@ -486,7 +486,7 @@ export default function VulnCommandCenter({
           <CardHead title="Finding types" sub="what kind of weakness, by domain" Icon={Layers} menu={menu('Open findings by type')} />
           {m.domains.length === 0 ? <Empty>No open findings to categorise.</Empty> : (
             <>
-              <Insight>{m.domains[0] && <><b>{m.domains[0].label}</b> is the dominant class ({m.domains[0].n}{m.domainTotal ? `, ${pct(m.domains[0].n, m.domainTotal)}%` : ''}){m.domains[1] ? <>, then {m.domains[1].label} ({m.domains[1].n})</> : ''} — a concentrated class means one patch wave or control clears many findings at once.</>}</Insight>
+              <Insight>{m.domains[0] && <><b>{m.domains[0].label}</b> is the dominant class (<N f={typeData[0].filters} n={m.domains[0].n} label={`Open findings of type ${m.domains[0].label}`}>{m.domains[0].n}{m.domainTotal ? `, ${pct(m.domains[0].n, m.domainTotal)}%` : ''}</N>){m.domains[1] ? <>, then {m.domains[1].label} (<N f={typeData[1].filters} n={m.domains[1].n} label={`Open findings of type ${m.domains[1].label}`} />)</> : ''} — a concentrated class means one patch wave or control clears many findings at once.</>}</Insight>
               <div style={{ marginTop: 10, flex: 1, display: 'flex', flexDirection: 'column' }}><BarList entity="findings" rows={typeData} labelWidth={128} fill /></div>
               <p style={{ fontSize: 10, color: FAINT, marginTop: 9 }}>Bar colour = the worst severity seen in that class.</p>
             </>
@@ -501,8 +501,8 @@ export default function VulnCommandCenter({
           {m.topAssets.length === 0 ? <Empty>No findings are linked to an asset yet — link assets to map blast radius.</Empty> : (
             <>
               <Insight>{m.topShare >= 50
-                ? <>The top {m.topAssets.length} host{m.topAssets.length === 1 ? '' : 's'} carry <b>{m.topShare}%</b> of every open finding{m.top1 ? <>, and <b>{m.top1.asset_name}</b> alone holds <b>{m.top1.open_vuln_count}</b></> : ''} — remediating this short list clears most of the backlog in a handful of actions.</>
-                : <>These hosts carry the most open findings{m.top1 ? <>; <b>{m.top1.asset_name}</b> leads with <b>{m.top1.open_vuln_count}</b></> : ''} — the fastest place to cut exposure.</>}</Insight>
+                ? <>The top {m.topAssets.length} host{m.topAssets.length === 1 ? '' : 's'} carry <b>{m.topShare}%</b> of every open finding{m.top1 ? <>, and <b>{m.top1.asset_name}</b> alone holds <N f={{ asset: String(m.top1.asset_id) }} n={m.top1.open_vuln_count} label={`Open findings on ${m.top1.asset_name}`} /></> : ''} — remediating this short list clears most of the backlog in a handful of actions.</>
+                : <>These hosts carry the most open findings{m.top1 ? <>; <b>{m.top1.asset_name}</b> leads with <N f={{ asset: String(m.top1.asset_id) }} n={m.top1.open_vuln_count} label={`Open findings on ${m.top1.asset_name}`} /></> : ''} — the fastest place to cut exposure.</>}</Insight>
               <AssetTreemap data={m.topAssets} max={m.assetMax} ready={ready} />
               <p style={{ fontSize: 10, color: FAINT, marginTop: 9 }}>Each tile is a host, sized by open findings; darker = heavier load. Click a host for its findings; Ctrl+click filters the page by it.</p>
             </>
@@ -514,7 +514,7 @@ export default function VulnCommandCenter({
           {!critReady ? <Empty>Counting open findings by asset criticality…</Empty> : m.totalOpen === 0 ? <Empty>No open findings.</Empty> : (
             <>
               <Insight>{dangerCorner > 0
-                ? <><b style={{ color: '#C2453F' }}>{dangerCorner}</b> Critical/High findings sit on business-critical assets — the danger corner, and where the next remediation cycle should go first.</>
+                ? <><Drill as="span" variant="text" entity="findings" filters={{ severity: 'critical,high', asset: ['critical', 'high'].flatMap((c) => hostsBy.get(c) ?? []).join(',') }} label="Critical and High findings on business-critical assets" style={{ fontWeight: 700, color: '#C2453F' }}>{dangerCorner}</Drill> Critical/High findings sit on business-critical assets — the danger corner, and where the next remediation cycle should go first.</>
                 : <>No Critical/High findings currently land on business-critical assets — the heaviest load sits on lower-value hosts.</>}</Insight>
               <div style={{ marginTop: 12, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
                 <HeatGrid entity="findings" rows={critRows} cols={critCols} corner="Asset criticality" caption="Open findings by severity and by the criticality of the asset they sit on"
@@ -622,7 +622,7 @@ export default function VulnCommandCenter({
         <section data-tile aria-label="Open backlog age" style={{ ...card, padding: '15px 17px', flex: '1 1 300px', minWidth: 0 }}>
           <CardHead title="Open backlog age" sub="time since discovery" Icon={Clock3} menu={menu('Open findings by age')} />
           <Insight>{m.stubborn > 0
-            ? <><b style={{ color: '#C2453F' }}>{m.stubborn}</b> finding{m.stubborn === 1 ? '' : 's'} {m.stubborn === 1 ? 'has' : 'have'} aged past 90 days — stale risk that signals a remediation bottleneck, not fresh discovery.</>
+            ? <><N f={{ age: AGE_OPTIONS[3].value }} n={m.stubborn} label="Open findings older than 90 days" tone="#C2453F" /> finding{m.stubborn === 1 ? '' : 's'} {m.stubborn === 1 ? 'has' : 'have'} aged past 90 days — stale risk that signals a remediation bottleneck, not fresh discovery.</>
             : m.aging.some((a) => a.n > 0) ? <>Nothing has aged past 90 days{m.fresh > 0 ? ' — the backlog is fresh and moving' : ''}.</> : <>No datable findings in the open backlog yet.</>}</Insight>
           <div style={{ marginTop: 14, flex: 1, display: 'flex', flexDirection: 'column' }}><BarList entity="findings" rows={ageData} labelWidth={62} fill /></div>
         </section>
@@ -699,11 +699,11 @@ function AssetTreemap({ data, max, ready }: { data: HeatmapRow[]; max: number; r
 // ── small primitives ──
 function CardHead({ title, sub, Icon, tone = ACS, menu }: { title: string; sub?: string; Icon?: typeof Flame; tone?: string; menu?: ReactNode }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+    <div className="ix-head" style={{ margin: '-15px -17px 0', padding: '10px 17px', borderRadius: '15px 15px 0 0', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
       <span style={{ width: 28, height: 28, borderRadius: 8, background: `${tone}14`, color: tone, display: 'grid', placeItems: 'center', flex: 'none' }}>
         {Icon ? <Icon size={15} /> : <span style={{ width: 4, height: 13, borderRadius: 2, background: tone }} />}
       </span>
-      <b style={{ fontSize: 14 }}>{title}</b>
+      <b style={{ fontSize: 14, fontWeight: 700 }}>{title}</b>
       {sub && <span style={{ fontSize: 11, color: MUTED }}>{sub}</span>}
       {menu && <span style={{ marginLeft: 'auto', flex: 'none' }}>{menu}</span>}
     </div>

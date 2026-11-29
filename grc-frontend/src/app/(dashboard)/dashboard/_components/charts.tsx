@@ -53,7 +53,7 @@ export function StackBar({ parts, label, height = 12 }: { parts: Part[]; label: 
 /** Legend rows for a StackBar: key · label · count · share. `fill` spreads the rows over the card height. */
 export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { hint?: string })[]; total: number; cols?: number; fill?: boolean }) {
   return (
-    <ul className={`m-0 grid list-none gap-x-5 gap-y-1.5 p-0 ${fill ? 'flex-1 content-between' : ''}`} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` }}>
+    <ul className={`m-0 grid list-none gap-x-5 gap-y-1.5 p-0 `} data-fill={fill || undefined} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` }}>
       {parts.map((p) => (
         <li key={p.key} className="flex min-w-0 items-center gap-2 text-[12px]">
           <i aria-hidden className="inline-block h-[9px] w-[9px] shrink-0 rounded-[2px]" style={{ background: p.c }} />
@@ -91,7 +91,7 @@ export function BarList({ rows, max, target, color = T.base, labelWidth = 132, m
     <b className={`shrink-0 text-right tabular-nums ${r.n == null ? 'font-medium text-[#94A3B8]' : 'font-semibold text-[#0F172A]'} ${cls}`}>{r.n == null ? '—' : (r.value ?? nfmt(r.n))}</b>
   );
   return (
-    <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-3' : 'gap-[9px]'} ${fill ? 'flex-1 justify-between' : ''}`}>
+    <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-3' : 'gap-[9px]'}`} data-fill={fill || undefined}>
       {rows.map((r) => {
         const tip = [r.title ?? (typeof r.label === 'string' ? r.label : null), r.n == null ? missing : null].filter(Boolean).join(' — ') || undefined;
         return stacked ? (

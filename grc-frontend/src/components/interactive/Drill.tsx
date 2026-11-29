@@ -90,6 +90,7 @@ export function Drill({ entity: entityKey, filters, pageDatum, title, count, lab
   const overlays = useOverlays();
   const inDrawer = useContext(InDrawer);
   const buildMenu = useDrillMenu();
+  const router = useRouter();
   const timer = useRef<number | null>(null);
   const el = useRef<HTMLElement | null>(null);
 
@@ -101,7 +102,18 @@ export function Drill({ entity: entityKey, filters, pageDatum, title, count, lab
   const stopPeek = () => { if (timer.current) window.clearTimeout(timer.current); timer.current = null; el.current?.removeAttribute('data-peek'); overlays.hidePeek(); };
   useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
 
-  if (!entity?.implemented || disabled) return createElement(as === 'button' ? 'span' : as, { className, style, ...rest }, children);
+  if (!entity?.implemented || disabled) {
+    // A number whose exact records cannot be named (its basis differs from the list) is still a control: it opens
+    // the register of what it is about, and its tooltip says that the list is not filtered to this figure.
+    const href = entity?.implemented && (as === 'button' || as === 'span') && !inDrawer ? entity.toRegisterUrl({}) : null;
+    if (!href) return createElement(as === 'button' ? 'span' : as, { className, style, ...rest }, children);
+    return createElement('a', {
+      href, className: `idr ${className}`, style, 'data-variant': variant === 'row' ? 'text' : variant, 'data-drill-fallback': '',
+      title: `${label ?? title ?? entity!.plural}: opens the ${entity!.plural} register. This figure is counted on a different basis, so the list is not filtered to it.`,
+      onClick: (e: React.MouseEvent) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); router.push(href); },
+      ...rest,
+    }, children);
+  }
 
   const multi = multiKeysOf(entity);
   const sel = pageScoped ? pf.selection(xf, multi) : null;

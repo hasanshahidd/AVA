@@ -50,7 +50,7 @@ export function Card({ title, meta, warn, span, children, className = '', card }
   const cls = (warn ? 'bg-[#fffaf0] border border-[#f0d9a8] rounded-xl overflow-hidden ' + SHADOW : CARD) + useCardFocus(card);
   return (
     <section data-card={card} className={cls + (span === 2 ? ' lg:col-span-2' : span === 3 ? ' lg:col-span-3' : '') + ' flex flex-col ' + className}>
-      <div className="flex items-baseline justify-between gap-3 px-3.5 pt-2.5 pb-1.5">
+      <div className={'mb-2 flex items-baseline justify-between gap-3 border-b px-3.5 py-2 ' + (warn ? 'border-[#f0d9a8] bg-[#fdf1d8]' : 'border-[#DCE5EE] bg-[#F3F7FA]')}>
         <h4 className="text-[13px] font-bold text-[#0f1f2b] m-0">{title}</h4>
         {meta != null && <span className={'text-[10.5px] whitespace-nowrap ' + (warn ? 'font-semibold text-[#b45309]' : 'text-[#8a95a1]')}>{meta}</span>}
       </div>

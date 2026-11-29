@@ -118,8 +118,8 @@ function FlatSpark({ col }: { col: string }) {
 function Card({ title, sub, grow, children }: { title: string; sub?: string; grow?: boolean; children: ReactNode }) {
   return (
     <div style={{ ...card, padding: '11px 14px', marginBottom: 10, ...(grow ? { display: 'flex', flexDirection: 'column' } : {}) }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-        <b style={{ fontSize: 12.5, flex: 'none', whiteSpace: 'nowrap' }}>{title}</b>
+      <div className="ix-head" style={{ ['--ix-pad' as any]: '14px', margin: '-11px -14px 0', padding: '8px 14px', display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+        <b style={{ fontSize: 12.5, fontWeight: 700, flex: 'none', whiteSpace: 'nowrap' }}>{title}</b>
         {sub ? <span style={{ fontSize: 10.5, color: MUTED, minWidth: 0 }}>{sub}</span> : null}
       </div>
       <div style={{ marginTop: 7, ...(grow ? { flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 } : {}) }}>{children}</div>

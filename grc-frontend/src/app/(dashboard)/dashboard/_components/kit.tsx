@@ -109,9 +109,9 @@ export function Card({ title, sub, href, cta = 'Open', ctaIcon, aside, menu, bus
   return (
     // data-tile: the element <TileMenu> "Focus" expands. `menu` = the tile's "⋯" (TileMenu), after the CTA.
     <section data-tile className={`${cardCls} ${className}`} aria-label={title} aria-busy={busy || undefined}>
-      <div className="mb-3 flex items-start gap-3">
+      <div className="ix-head flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="m-0 font-semibold text-[#0F172A] !text-[13.5px] !leading-[1.3]">{title}</h2>
+          <h2 className="m-0 font-bold text-[#0F172A] !text-[13.5px] !leading-[1.3]">{title}</h2>
           {sub && <p className="m-0 mt-0.5 text-[11.5px] leading-[1.45] text-[#64748B]">{sub}</p>}
         </div>
         {aside}

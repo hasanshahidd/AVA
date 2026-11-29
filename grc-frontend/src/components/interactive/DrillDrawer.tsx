@@ -157,29 +157,37 @@ function Panel({ target }: { target: DrillTarget }) {
     { label: pageName(pathname), onClick: () => drill.close() },
     ...drill.stack.map((t, i) => ({ label: t.title ?? titleFor(getEntity(t.entity), t.filters), onClick: () => drill.goTo(i) })),
   ];
+  const [titleHead, ...titleTail] = title.split(' · ');
+  const titleRest = titleTail.join(' · ');
   const groupDef = entity?.groupBys.find((g) => g.key === group);
   const pages = total == null ? 1 : Math.max(1, Math.ceil(total / DRAWER_PAGE));
   const from = total ? page * DRAWER_PAGE + 1 : 0, to = Math.min(total ?? 0, (page + 1) * DRAWER_PAGE);
 
   return (
     <InDrawer.Provider value>
-      <div ref={panel} role="dialog" aria-modal="false" aria-label={title} tabIndex={-1} data-drill-drawer
-        className="fixed bottom-0 right-0 z-[60] flex flex-col border-l border-[#E2E5EC] bg-white text-[12.5px] text-[#0F172A] shadow-[-18px_0_40px_-18px_rgba(15,23,42,.28)] outline-none"
+      {/* backdrop: the page behind is dimmed and blurred; a click on it closes the panel. A sibling of the panel, so the panel's own export never contains it. */}
+      <div data-drill-backdrop aria-hidden onClick={drill.close} className="idr-backdrop fixed inset-x-0 bottom-0 z-[59]" style={{ top }} />
+      <div ref={panel} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} data-drill-drawer
+        className="fixed bottom-0 right-0 z-[60] flex flex-col border-l border-[#C9D5E1] bg-white text-[12.5px] text-[#0F172A] shadow-[-18px_0_40px_-18px_rgba(15,23,42,.28)] outline-none"
         style={{ top, width, maxWidth: 'calc(100vw - 56px)', fontFamily: FONT }}>
         <div onPointerDown={startResize} role="separator" aria-orientation="vertical" aria-label="Resize panel" title="Drag to resize"
           className="absolute inset-y-0 left-[-3px] z-10 w-[7px] cursor-col-resize hover:bg-[rgba(0,91,150,.18)]" />
 
         {/* header */}
-        <div className="shrink-0 border-b border-[#EEF1F5] px-4 pb-3 pt-2.5">
+        <div className="shrink-0 border-b border-[#E2E5EC] px-4 pb-3 pt-2.5">
           <div className="flex items-center gap-1">
             <button type="button" className={iconBtn} onClick={up} disabled={drill.stack.length < 2} aria-label="Up one level" title="Up one level (Backspace)"><ArrowLeft size={15} /></button>
             <Breadcrumbs items={crumbs} className="flex-1" />
             <button type="button" className={iconBtn} onClick={drill.close} aria-label="Close panel" title="Close (Esc)"><X size={16} /></button>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2.5 pl-1">
-            <h2 className="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold leading-[1.3] text-[#0F172A]" title={title}>{title}</h2>
-            <span className="shrink-0 text-[12px] text-[#64748B]" aria-live="polite">
-              <b data-drill-total data-loading={rows.isFetching || undefined} className="text-[15px] font-semibold tabular-nums text-[#0F172A]" style={{ opacity: rows.isPlaceholderData ? 0.45 : 1 }}>{total == null ? '…' : nfmt(total)}</b>{' '}
+          {/* the title once: the entity as the heading, its filter as one muted sentence (the chips below are the editable form). The h2 text stays the whole title. */}
+          <div className="mt-1.5 flex items-start gap-3 pl-1">
+            <h2 className="m-0 min-w-0 flex-1 !text-[16px] !font-bold !leading-[1.3] text-[#0F172A]" title={title}>
+              {titleHead}
+              {titleRest && <><span className="sr-only"> · </span><span className="mt-0.5 block text-[12px] font-normal leading-[1.45] text-[#64748B]">{titleRest}</span></>}
+            </h2>
+            <span className="shrink-0 rounded-[8px] border border-[#D5E1EC] bg-[#EFF5FA] px-2.5 py-1 text-[12px] text-[#475569]" aria-live="polite">
+              <b data-drill-total data-loading={rows.isFetching || undefined} className="text-[16px] font-bold tabular-nums text-[#0F172A]" style={{ opacity: rows.isPlaceholderData ? 0.45 : 1 }}>{total == null ? '…' : nfmt(total)}</b>{' '}
               {total === 1 ? entity?.label : entity?.plural}
             </span>
           </div>
@@ -190,7 +198,7 @@ function Panel({ target }: { target: DrillTarget }) {
         ) : (
           <>
             {/* toolbar */}
-            <div className="shrink-0 border-b border-[#EEF1F5] px-4 py-2.5">
+            <div data-drill-toolbar className="shrink-0 border-b border-[#E2E5EC] bg-[#F6F8FB] px-4 py-2.5">
               <SmartSearch entity={entity.key} value={search} onChange={onSearch}>
                 {entity.groupBys.length > 0 && entity.groups && (
                   <label className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-[#64748B]">
@@ -222,7 +230,7 @@ function Panel({ target }: { target: DrillTarget }) {
               </div>
             )}
             {/* body */}
-            <div className="relative min-h-0 flex-1 overflow-auto" data-drill-body aria-busy={rows.isFetching || undefined}>
+            <div className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-drill-body aria-busy={rows.isFetching || undefined}>
               {rows.isError ? (
                 <State title={`Could not load ${entity.plural}`} body="The service did not answer. Nothing was changed." action="Retry" onAction={() => rows.refetch()} />
               ) : rows.isLoading ? (
@@ -241,11 +249,11 @@ function Panel({ target }: { target: DrillTarget }) {
                         const dir = sort === c.sort ? 'ascending' : sort === `-${c.sort}` ? 'descending' : undefined;
                         return (
                           <th key={c.key} scope="col" aria-sort={c.sort ? dir ?? 'none' : undefined}
-                            className="sticky top-0 z-[1] border-b border-[#E2E5EC] bg-[#F6F7FB] px-2 py-[7px] text-[10.5px] font-semibold uppercase tracking-[.04em] text-[#64748B] first:pl-4 last:pr-4"
+                            className="sticky top-0 z-[1] px-2 py-[8px] text-[10px] uppercase tracking-[.02em] first:pl-4 last:pr-3"
                             style={{ textAlign: c.align ?? 'left' }}>
                             {c.sort ? (
                               <button type="button" onClick={() => sortBy(c.sort!)} title={`Sort by ${c.label}`}
-                                className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[10.5px] font-semibold uppercase tracking-[.04em] text-inherit hover:text-[#0F172A] outline-none focus-visible:underline">
+                                className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[10px] font-bold uppercase tracking-[.02em] text-inherit hover:text-[#005B96] outline-none focus-visible:underline">
                                 {c.label}{dir === 'ascending' ? <ArrowUp size={11} /> : dir === 'descending' ? <ArrowDown size={11} /> : null}
                               </button>
                             ) : c.label}
@@ -273,9 +281,9 @@ function Panel({ target }: { target: DrillTarget }) {
                               ...(href ? [{ label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(new URL(href, window.location.origin).toString()); } }] : []),
                             ], name);
                           }}
-                          className="cursor-pointer border-b border-[#F1F3F7] outline-none hover:bg-[#F7FAFC] focus-visible:bg-[#EAF2F8]">
+                          className="cursor-pointer border-b border-[#E2E8F0] outline-none even:bg-[#FAFBFD] hover:bg-[#EFF5FA] focus-visible:bg-[#EAF2F8]">
                           {entity.columns.map((c, i) => (
-                            <td key={c.key} className="overflow-hidden px-2 py-[7px] align-middle text-[12px] first:pl-4 last:pr-4" style={{ textAlign: c.align ?? 'left' }}>
+                            <td key={c.key} title={c.text(r) || undefined} className="overflow-hidden px-2 py-[8px] align-middle text-[12px] first:pl-4 last:pr-4" style={{ textAlign: c.align ?? 'left' }}>
                               {i === 0 && entity.selectAction ? (
                                 <input type="checkbox" data-drill-select aria-label={`Select ${name}`} checked={picked.includes(entity.rowKey(r))}
                                   onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
@@ -301,7 +309,7 @@ function Panel({ target }: { target: DrillTarget }) {
 
             {/* footer: pager */}
             {!group && !!total && (
-              <div className="flex shrink-0 items-center gap-2 border-t border-[#EEF1F5] px-4 py-2 text-[11.5px] text-[#64748B]">
+              <div className="flex shrink-0 items-center gap-2 border-t border-[#E2E5EC] bg-[#F6F8FB] px-4 py-2 text-[11.5px] text-[#475569]">
                 <span className="flex-1 tabular-nums" data-drill-range>{nfmt(from)}–{nfmt(to)} of {nfmt(total)}{rows.isFetching && <Loader2 size={11} className="ml-1.5 inline animate-spin" />}</span>
                 <button type="button" className={ghost} disabled={page === 0} onClick={() => ds.set('p', page > 1 ? String(page - 1) : null, 'replace')}>Previous</button>
                 <span className="tabular-nums">Page {page + 1} / {nfmt(pages)}</span>
@@ -330,8 +338,8 @@ function GroupList({ entity, target, facet, label, groups, loading, error, retry
         return (
           <Drill key={g.key} as="li" entity={entity.key} scope="none" filters={filters} count={g.count} label={g.label}
             title={`${titleFor(entity, target.filters)} · ${g.label}`} variant="row" more
-            className="flex items-center gap-3 border-b border-[#F1F3F7] py-[8px] text-[12.5px]" data-drill-group={g.key}>
-            <span className="w-[42%] shrink-0 truncate font-medium text-[#0F172A]" title={g.label}>{g.label}</span>
+            className="flex items-center gap-3 border-b border-[#E2E8F0] py-[8px] text-[12.5px]" data-drill-group={g.key}>
+            <span className="w-[42%] shrink-0 break-words font-medium text-[#0F172A]" title={g.label}>{g.label}</span>
             <span className="relative block h-[8px] min-w-[40px] flex-1 rounded-[4px] bg-[#EEF1F5]"><i className="absolute inset-y-0 left-0 block rounded-[4px] bg-[#005B96]" style={{ width: `${(g.count / max) * 100}%`, minWidth: 3 }} /></span>
             <b className="w-[56px] shrink-0 text-right font-semibold tabular-nums">{nfmt(g.count)}</b>
           </Drill>
@@ -343,7 +351,7 @@ function GroupList({ entity, target, facet, label, groups, loading, error, retry
 
 function Skeleton() {
   return (
-    <div className="flex flex-col gap-3 px-4 py-4" role="status" aria-live="polite">
+    <div className="m-4 flex flex-col gap-3 rounded-[10px] border border-[#E2E5EC] bg-white p-4" role="status" aria-live="polite">
       {Array.from({ length: 9 }, (_, i) => <span key={i} aria-hidden className="block h-[14px] animate-pulse rounded bg-[#EEF1F5]" style={{ width: `${94 - (i % 4) * 9}%` }} />)}
       <span className="sr-only">Loading</span>
     </div>
@@ -352,7 +360,7 @@ function Skeleton() {
 
 function State({ title, body, action, onAction }: { title: string; body: string; action: string; onAction: () => void }) {
   return (
-    <div className="flex h-full min-h-[220px] flex-col items-center justify-center gap-1.5 px-8 text-center" data-drill-state>
+    <div className="m-4 flex min-h-[200px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-[#C9D5E1] bg-[#F9FBFC] px-8 py-6 text-center" data-drill-state>
       <p className="m-0 text-[13px] font-semibold text-[#0F172A]">{title}</p>
       <p className="m-0 max-w-[380px] text-[12px] leading-[1.5] text-[#64748B]">{body}</p>
       <button type="button" onClick={onAction} className={`${ghost} mt-2 !border-[#005B96] !text-[#005B96]`}>{action}</button>

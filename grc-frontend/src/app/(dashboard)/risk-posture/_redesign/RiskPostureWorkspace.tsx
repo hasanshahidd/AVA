@@ -258,13 +258,13 @@ export default function RiskPostureWorkspace() {
             {avg == null ? (
               <>No asset has a risk score yet — connect telemetry or run a scan to measure posture across <N f={R} v={total} label="All managed assets" /> assets{hostNote}.</>
             ) : (
-              <>Mean asset risk is <Hl>{avg}</Hl>/100 (<BandWord k={avgBand} />) across <N f={R} v={total} label="All managed assets" /> assets{hostNote} — <N f={{ ...R, band: 'severe' }} v={severe} label="Severe assets" /> severe, <N f={{ ...R, band: 'elevated' }} v={elevated} label="Elevated assets" /> elevated.
+              <>Mean asset risk is <Drill entity="riskAssets" filters={{ ...R, scored: '1' }} label="Scored assets behind the mean risk" title="Scored assets, highest risk first" variant="text" as="span" className="font-semibold text-[#0F172A]">{avg}</Drill>/100 (<BandWord k={avgBand} />) across <N f={R} v={total} label="All managed assets" /> assets{hostNote} — <N f={{ ...R, band: 'severe' }} v={severe} label="Severe assets" /> severe, <N f={{ ...R, band: 'elevated' }} v={elevated} label="Elevated assets" /> elevated.
                 {' '}External <N f={{ ...R, side: 'external' }} v={extCount} label="External assets" /> avg <Hl>{D.extAvg ?? '—'}</Hl> · internal <N f={{ ...R, side: 'internal' }} v={intCount} label="Internal assets" /> avg <Hl>{D.intAvg ?? '—'}</Hl>.</>
             )}
           </p>
         </div>
         <div className="flex items-center gap-3 text-[11.5px] text-[#64748B]">
-          <span>Scored <N f={{ ...R, scored: '1' }} v={scoredCount} label="Scored assets" /> of {nfmt(total)} · live</span>
+          <span>Scored <N f={{ ...R, scored: '1' }} v={scoredCount} label="Scored assets" /> of <N f={R} v={total} label="All managed assets" /> · live</span>
           {/* cross-page: the same hosts in the Inventory register, the page filters carried as ?f.* (a filter the register cannot apply shows there as "not applied") */}
           <Link href={inventoryHref} data-cross-page="inventory" className="font-semibold text-[#005B96] hover:text-[#014A81]" title="Open these hosts in the IT Asset Inventory register, with the page filters">Open in Inventory →</Link>
           <label className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white pl-2.5 pr-1.5 text-[12px] font-semibold text-[#334155]" title="How often the dashboard recalculates risk on its own">
@@ -300,7 +300,7 @@ export default function RiskPostureWorkspace() {
               <div className="relative max-w-full">
                 <Gauge value={avg} color={BAND[avgBand].c} label={`Mean asset risk ${avg} of 100, band ${BAND[avgBand].label}`} width={236} />
                 <div className="pointer-events-none absolute inset-x-0 bottom-[26px] flex flex-col items-center">
-                  <span className="text-[34px] font-semibold leading-none text-[#0F172A] tabular-nums">{avg}</span>
+                  <span className="pointer-events-auto text-[34px] font-semibold leading-none text-[#0F172A] tabular-nums"><Drill entity="riskAssets" filters={{ ...R, scored: '1' }} label="Scored assets behind the mean risk" title="Scored assets, highest risk first" variant="text" as="span" >{avg}</Drill></span>
                   <span className="mt-1 text-[10.5px] text-[#94A3B8]">avg risk / 100</span>
                 </div>
               </div>
@@ -325,10 +325,10 @@ export default function RiskPostureWorkspace() {
             <div className="flex flex-1 flex-col">
               <Insight>
                 {severe + elevated > 0
-                  ? <><Hl>{nfmt(severe + elevated)}</Hl> asset{severe + elevated === 1 ? '' : 's'} need attention — <BandWord k="severe" /> or <BandWord k="elevated" />.</>
+                  ? <><N f={{ ...R, band: 'severe,elevated' }} v={severe + elevated} label="Severe or elevated assets" /> asset{severe + elevated === 1 ? '' : 's'} need attention — <BandWord k="severe" /> or <BandWord k="elevated" />.</>
                   : <>No asset is in a <BandWord k="severe" /> or <BandWord k="elevated" /> band — the estate looks healthy.</>}
               </Insight>
-              <div className="mb-3 flex items-baseline justify-between"><Eyebrow>Distribution</Eyebrow><span className="text-[11px] text-[#64748B]">{nfmt(scoredCount)} of {nfmt(total)} scored</span></div>
+              <div className="mb-3 flex items-baseline justify-between"><Eyebrow>Distribution</Eyebrow><span className="text-[11px] text-[#64748B]"><N f={{ ...R, scored: '1' }} v={scoredCount} label="Scored assets" /> of <N f={R} v={total} label="All managed assets" /> scored</span></div>
               <StackBar entity="riskAssets" parts={bandParts} label="Assets by risk band" height={16} />
               <div className="mt-3 flex flex-1 flex-col"><LegendRows entity="riskAssets" parts={bandParts} total={total} fill /></div>
               {highest && (
@@ -438,7 +438,7 @@ export default function RiskPostureWorkspace() {
             <div className="flex flex-1 flex-col">
               <Insight>
                 {D.dangerCount > 0
-                  ? <><Hl>{nfmt(D.dangerCount)}</Hl> business-critical / high asset{D.dangerCount === 1 ? '' : 's'} sit in <BandWord k="severe" /> or <BandWord k="elevated" /> — fix these first.</>
+                  ? <><N f={{ criticality: 'critical,high', band: 'severe,elevated' }} v={D.dangerCount} label="Business-critical or high hosts in the severe or elevated band" /> business-critical / high asset{D.dangerCount === 1 ? '' : 's'} sit in <BandWord k="severe" /> or <BandWord k="elevated" /> — fix these first.</>
                   : <>No critical or high-criticality asset is in a <BandWord k="severe" /> or <BandWord k="elevated" /> band.</>}
               </Insight>
               <div className="min-h-0 flex-1">

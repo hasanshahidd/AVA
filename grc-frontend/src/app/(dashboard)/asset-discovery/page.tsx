@@ -266,10 +266,10 @@ function Overview({ go }: { go: (t?: string) => void }) {
   const sevClass = (n: number) => (n >= 5 ? 'high' : n >= 2 ? 'medium' : 'low');
 
   const KPIS = [
-    { span: 'Observed entities', b: <H n={observed} label="Observed entities" />, em: 'live', emC: 'up', cap: <><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts" /> internal hosts · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: false },
-    { span: 'Coverage freshness', b: coverage + '%', em: coverage >= 80 ? 'Healthy' : 'Watch', emC: coverage >= 80 ? 'up' : 'risk', cap: `${covered} of ${camps.length} scopes scanned in policy`, risk: coverage < 80 },
-    { span: 'Inventory linkage', b: linkage + '%', em: <><H f={{ in_inventory: '1' }} n={linkedTotal} label="Already an inventory asset" /> linked</>, emC: 'neutral', cap: <><O f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /> findings still need a decision</>, risk: false },
-    { span: 'Exposure changes', b: <O f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" />, em: inboxCount ? 'Review' : 'Clear', emC: inboxCount ? 'risk' : 'up', cap: <><H f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /> awaiting login · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: !!inboxCount },
+    { span: 'Observed entities', b: <H hit n={observed} label="Observed entities" />, em: 'live', emC: 'up', cap: <><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts" /> internal hosts · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: false },
+    { span: 'Coverage freshness', go: 'discover', b: coverage + '%', em: coverage >= 80 ? 'Healthy' : 'Watch', emC: coverage >= 80 ? 'up' : 'risk', cap: `${covered} of ${camps.length} scopes scanned in policy`, risk: coverage < 80 },
+    { span: 'Inventory linkage', b: <H hit f={{ in_inventory: '1' }} n={linkedTotal} label="Discovered devices already in the inventory">{linkage}%</H>, em: <><H f={{ in_inventory: '1' }} n={linkedTotal} label="Already an inventory asset" /> linked</>, emC: 'neutral', cap: <><O f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /> findings still need a decision</>, risk: false },
+    { span: 'Exposure changes', b: <O hit f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" />, em: inboxCount ? 'Review' : 'Clear', emC: inboxCount ? 'risk' : 'up', cap: <><H f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /> awaiting login · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: !!inboxCount },
   ];
   const SPARKS = [
     'M0,22 20,20 40,15 60,16 80,10 100,8 120,4',
@@ -297,7 +297,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
         <div className="ovhero-l">
           <section className="command-kpis">
             {KPIS.map((k, i) => (
-              <article key={k.span}>
+              <article key={k.span} className="ix-hit" {...((k as any).go ? { role: 'button', tabIndex: 0, title: 'Open the discovery scopes', onClick: () => go((k as any).go), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') go((k as any).go); } } : {})}>
                 <span>{k.span}</span>
                 <div><b>{k.b}</b><em className={k.emC}>{k.em}</em></div>
                 <svg className={'spark' + (k.risk ? ' risk' : '')} viewBox="0 0 120 26" preserveAspectRatio="none">
@@ -316,21 +316,21 @@ function Overview({ go }: { go: (t?: string) => void }) {
                 { label: 'External hosts', n: estExt, cls: 'bar-easm', side: 'external' },
                 { label: 'Internal hosts', n: estInt, cls: 'bar-net', side: 'internal' },
               ] as { label: string; n: number; cls: string; side: string }[]).map((r) => (
-                <div className="estate-row" key={r.label}>
-                  <div className="estate-top"><span>{r.label}</span><b><H entity="assets" f={{ scope: 'all', side: r.side }} n={r.n} label={r.label} /></b></div>
+                <div className="estate-row ix-hit" key={r.label}>
+                  <div className="estate-top"><span>{r.label}</span><b><H hit entity="assets" f={{ scope: 'all', side: r.side }} n={r.n} label={r.label} /></b></div>
                   <div className="estate-track"><i className={r.cls} style={{ width: `${estHosts ? Math.max(r.n > 0 ? 4 : 0, Math.round((r.n / estHosts) * 100)) : 0}%` }}></i></div>
                 </div>
               ))}
-              <div className="estate-row">
-                <div className="estate-top"><span>Onboarded from discovery</span><b><H f={{ in_inventory: '1' }} n={linkedTotal} label="Onboarded from discovery" /><em>{linkage}%</em></b></div>
+              <div className="estate-row ix-hit">
+                <div className="estate-top"><span>Onboarded from discovery</span><b><H hit f={{ in_inventory: '1' }} n={linkedTotal} label="Onboarded from discovery" /><em>{linkage}%</em></b></div>
                 <div className="estate-track"><i className="bar-linked" style={{ width: `${observed ? Math.max(linkedTotal > 0 ? 4 : 0, Math.round((linkedTotal / observed) * 100)) : 0}%` }}></i></div>
               </div>
-              <div className="estate-row">
-                <div className="estate-top"><span>Awaiting a decision</span><b><O f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /></b></div>
+              <div className="estate-row ix-hit">
+                <div className="estate-top"><span>Awaiting a decision</span><b><O hit f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /></b></div>
                 <div className="estate-track"><i className="bar-wait" style={{ width: `${observed ? Math.max(inboxCount > 0 ? 4 : 0, Math.round((inboxCount / observed) * 100)) : 0}%` }}></i></div>
               </div>
             </div>
-            <div className="rc-foot"><b><H n={observed} label="Discovered devices" /></b> discovered across this estate · <b>{coverage}%</b> scope coverage</div>
+            <div className="rc-foot"><b><H n={observed} label="Discovered devices" /></b> discovered across this estate · <a role="button" tabIndex={0} title={`${covered} of ${camps.length} scopes scanned — open the scopes`} style={{ cursor: 'pointer', color: 'inherit' }} onClick={() => go('discover')} onKeyDown={(e) => { if (e.key === 'Enter') go('discover'); }}><b>{coverage}%</b> scope coverage</a></div>
           </div>
         </div>
       </div>
@@ -343,20 +343,24 @@ function Overview({ go }: { go: (t?: string) => void }) {
             <button className="btn btn-sm btn-secondary" onClick={() => go('discover')}>Open network</button>
           </header>
           {!netScope ? <Empty text="No network campaign yet." hint="Create one in Discover → Connect." /> : (<>
-            <div className="surface-scope">
+            <div className="surface-scope" role="button" tabIndex={0} title="Open this scope in Discovery" style={{ cursor: 'pointer' }} onClick={() => go('discover')} onKeyDown={(e) => { if (e.key === 'Enter') go('discover'); }}>
               <div><span>Active scope</span><b>{netScope.name || netScope.label || 'Network discovery'}</b><code>{scopeText(netScope)}</code></div>
               <div className="run-state"><i></i><span>{netRun ? `Latest run ${netRun.status}` : 'Never run'}<small>{netRun ? fmt(netRun.finished_at || netRun.created_at) : '—'}</small></span></div>
             </div>
             <div className="surface-numbers">
-              <div><b><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts seen" /></b><span>Hosts seen</span></div>
-              <div><b><H f={F_EVID} n={netEvid} label="Evidence-only internal hosts" /></b><span>Evidence-only</span></div>
-              <div><b><H f={F_CONN} n={netConn} label="Connected (credential-managed) internal hosts" /></b><span>Connected</span></div>
-              <div><b style={{ color: 'var(--amber)' }}><H f={{ side: 'internal', status: 'review' }} n={netReview} label="Internal hosts that need review" /></b><span>Need review</span></div>
+              <div className="ix-hit"><b><H hit f={{ side: 'internal' }} n={netSeen} label="Internal hosts seen" /></b><span>Hosts seen</span></div>
+              <div className="ix-hit"><b><H hit f={F_EVID} n={netEvid} label="Evidence-only internal hosts" /></b><span>Evidence-only</span></div>
+              <div className="ix-hit"><b><H hit f={F_CONN} n={netConn} label="Connected (credential-managed) internal hosts" /></b><span>Connected</span></div>
+              <div className="ix-hit"><b style={{ color: 'var(--amber)' }}><H hit f={{ side: 'internal', status: 'review' }} n={netReview} label="Internal hosts that need review" /></b><span>Need review</span></div>
             </div>
             <div className="composition">
-              <div className="composition-label"><span>Status composition</span><small>{netSeen} total</small></div>
-              <div className="segments"><i className="seg-connected" style={{ width: `${(netConn / compTot) * 100}%` }}></i><i className="seg-review" style={{ width: `${(netWait / compTot) * 100}%` }}></i><i className="seg-evidence" style={{ width: `${(netEvid / compTot) * 100}%` }}></i></div>
-              <div className="legend"><span><i className="connected"></i>Connected <H f={F_CONN} n={netConn} label="Connected internal hosts" /></span><span><i className="review"></i>Awaiting login <H f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /></span><span><i className="evidence"></i>Evidence-only <H f={F_EVID} n={netEvid} label="Evidence-only internal hosts" /></span></div>
+              <div className="composition-label"><span>Status composition</span><small><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts seen" /> total</small></div>
+              <div className="segments">
+                <Drill as="i" variant="mark" entity="hosts" scope="none" filters={F_CONN} count={netConn} label="Connected internal hosts" className="seg-connected" style={{ width: `${(netConn / compTot) * 100}%` }} />
+                <Drill as="i" variant="mark" entity="hosts" scope="none" filters={F_WAIT} count={netWait} label="Internal hosts awaiting a login" className="seg-review" style={{ width: `${(netWait / compTot) * 100}%` }} />
+                <Drill as="i" variant="mark" entity="hosts" scope="none" filters={F_EVID} count={netEvid} label="Evidence-only internal hosts" className="seg-evidence" style={{ width: `${(netEvid / compTot) * 100}%` }} />
+              </div>
+              <div className="legend"><span className="ix-hit"><i className="connected"></i>Connected <H hit f={F_CONN} n={netConn} label="Connected internal hosts" /></span><span className="ix-hit"><i className="review"></i>Awaiting login <H hit f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /></span><span className="ix-hit"><i className="evidence"></i>Evidence-only <H hit f={F_EVID} n={netEvid} label="Evidence-only internal hosts" /></span></div>
             </div>
           </>)}
         </article>
@@ -367,14 +371,14 @@ function Overview({ go }: { go: (t?: string) => void }) {
             <button className="btn btn-sm btn-secondary" onClick={() => go('discover')}>Open EASM</button>
           </header>
           {!easmScope ? <Empty text="No external scope monitored yet." hint="Add a domain campaign in Discover → Connect." /> : (<>
-            <div className="surface-scope">
-              <div><span>Monitored apex</span><b>{scopeText(easmScope)}</b><code><H f={{ side: 'external' }} n={easmSeen} label="Public hostnames seen" /> hostnames seen</code></div>
+            <div className="surface-scope ix-hit">
+              <div><span>Monitored apex</span><b>{scopeText(easmScope)}</b><code><H hit f={{ side: 'external' }} n={easmSeen} label="Public hostnames seen" /> hostnames seen</code></div>
               <div className="run-state"><i></i><span>{easmRun ? `Run ${easmRun.status}` : 'Never run'}<small>{easmRun ? fmt(easmRun.finished_at || easmRun.created_at) : '—'}</small></span></div>
             </div>
             <div className="domain-preview">
-              <div className="apex-preview"><span className="domain-icon">◎</span><div><b>{scopeText(easmScope)}</b><small>Apex · certificate + DNS evidence</small></div><em>Owned</em></div>
-              <div className="child-preview"><span>↳</span><b><H f={{ side: 'external' }} n={easmSeen} label="Public hostnames discovered" /> hostname(s) discovered</b><em>{easmRun ? <O f={{ run: String(easmRun.id), resolution: 'created' }} n={easmRun.in_inventory ?? 0} label="Added to inventory by the latest EASM run" /> : 0} adopted in the latest run</em></div>
-              <div className="child-preview"><span>↳</span><b>{easmRun ? <O f={{ run: String(easmRun.id), resolution: 'unclaimed' }} n={easmRun.awaiting_login ?? 0} label="Left waiting by the latest EASM run" /> : 0} left waiting by the latest run</b><em className="attention">Review</em></div>
+              <div className="apex-preview" role="button" tabIndex={0} title="Open the domain tree" style={{ cursor: 'pointer' }} onClick={() => go('discover')} onKeyDown={(e) => { if (e.key === 'Enter') go('discover'); }}><span className="domain-icon">◎</span><div><b>{scopeText(easmScope)}</b><small>Apex · certificate + DNS evidence</small></div><em>Owned</em></div>
+              <div className="child-preview ix-hit"><span>↳</span><b><H hit f={{ side: 'external' }} n={easmSeen} label="Public hostnames discovered" /> hostname(s) discovered</b><em>{easmRun ? <O f={{ run: String(easmRun.id), resolution: 'created' }} n={easmRun.in_inventory ?? 0} label="Added to inventory by the latest EASM run" /> : 0} adopted in the latest run</em></div>
+              <div className="child-preview ix-hit"><span>↳</span><b>{easmRun ? <O hit f={{ run: String(easmRun.id), resolution: 'unclaimed' }} n={easmRun.awaiting_login ?? 0} label="Left waiting by the latest EASM run" /> : 0} left waiting by the latest run</b><em className="attention">Review</em></div>
               <div className="child-preview muted" onClick={() => go('discover')}><span>↳</span><b>Open the full domain tree</b><em>View tree →</em></div>
             </div>
           </>)}
@@ -388,7 +392,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
           {inboxCount === 0 ? <div style={{ padding: '18px' }}><Empty text="Nothing waiting." hint="Devices needing a decision show up here." /></div> : (
             <div className="attention-list">
               {attnGroups.map(([k, n]) => (
-                <div key={k}><span className={'severity ' + sevClass(n)}><O f={{ inbox: 'open', kind: k.toLowerCase() }} n={n} label={`Awaiting a decision: ${k}`} /></span><div><b>{k}</b><small>Review or connect these in the queue</small></div><em>Discovery</em><a onClick={() => go('inbox')}>Resolve</a></div>
+                <div key={k} className="ix-hit"><span className={'severity ' + sevClass(n)}><O hit f={{ inbox: 'open', kind: k.toLowerCase() }} n={n} label={`Awaiting a decision: ${k}`} /></span><div><b>{k}</b><small>Review or connect these in the queue</small></div><em>Discovery</em><a onClick={() => go('inbox')}>Resolve</a></div>
               ))}
             </div>
           )}
@@ -397,7 +401,8 @@ function Overview({ go }: { go: (t?: string) => void }) {
           <div className="panel-head"><div><h3>30-day cadence</h3><span>Successful discovery runs by method.</span></div></div>
           <div className="mini-chart">
             {weeks.map((w) => (
-              <div key={w.label}><i style={{ height: `${Math.round((w.net / wkMax) * 100)}%` }}></i><em style={{ height: `${Math.round((w.easm / wkMax) * 100)}%` }}></em><span>{w.label}</span></div>
+              <div key={w.label} role="button" tabIndex={0} style={{ cursor: 'pointer' }} title={`${w.label}: ${w.net} network + ${w.easm} EASM successful runs — open the scan history`} aria-label={`${w.label}: ${w.net} network and ${w.easm} EASM successful runs. Open the scan history.`}
+                onClick={() => go('runs')} onKeyDown={(e) => { if (e.key === 'Enter') go('runs'); }}><i style={{ height: `${Math.round((w.net / wkMax) * 100)}%` }}></i><em style={{ height: `${Math.round((w.easm / wkMax) * 100)}%` }}></em><span>{w.label}</span></div>
             ))}
           </div>
           <div className="chart-legend"><span><i></i>Network discovery</span><span><i></i>EASM runs</span></div>
@@ -408,15 +413,15 @@ function Overview({ go }: { go: (t?: string) => void }) {
       {subnetCells.length > 0 && (
         <section style={{ marginBottom: 18 }}>
           <article className="panel" data-tile>
-            <div className="panel-head"><div><h3>Subnet heat</h3><span>Internal devices per /24 — darker = more devices. A cell opens the devices in that subnet.</span></div><span style={{ fontSize: 12, color: 'var(--muted)' }}>{subnetCells.length} subnet{subnetCells.length === 1 ? '' : 's'} · {netSeen} devices</span></div>
+            <div className="panel-head"><div><h3>Subnet heat</h3><span>Internal devices per /24 — darker = more devices. A cell opens the devices in that subnet.</span></div><span style={{ fontSize: 12, color: 'var(--muted)' }}>{subnetCells.length} subnet{subnetCells.length === 1 ? '' : 's'} · <H f={{ side: 'internal' }} n={netSeen} label="Internal hosts seen" /> devices</span></div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 6, padding: '12px 18px 16px', maxHeight: 210, overflowY: 'auto' }}>
               {subnetCells.map(([sn, n]) => {
                 const heat = n / subnetMax;
                 return (
-                  <div key={sn} title={`${sn === 'none' ? 'No IPv4 address' : sn}: ${n} device${n === 1 ? '' : 's'}`}
+                  <div key={sn} className="ix-hit" title={`${sn === 'none' ? 'No IPv4 address' : sn}: ${n} device${n === 1 ? '' : 's'}`}
                     style={{ borderRadius: 8, padding: '7px 9px', background: `rgba(1,74,129,${(0.08 + heat * 0.82).toFixed(2)})`, color: heat > 0.45 ? '#fff' : '#0F172A', display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
                     <code style={{ fontSize: 10.5, background: 'none', color: 'inherit', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sn === 'none' ? 'No IPv4' : sn.replace('.0/24', '.x')}</code>
-                    <b style={{ fontSize: 13 }}><H f={{ side: 'internal', subnet: sn }} n={n} label={`Internal devices in ${sn === 'none' ? 'no IPv4 subnet' : sn}`} /></b>
+                    <b style={{ fontSize: 13 }}><H hit f={{ side: 'internal', subnet: sn }} n={n} label={`Internal devices in ${sn === 'none' ? 'no IPv4 subnet' : sn}`} /></b>
                   </div>
                 );
               })}
@@ -437,11 +442,11 @@ function Overview({ go }: { go: (t?: string) => void }) {
               <thead><tr>{['When', 'Trigger', 'Status', 'Devices found', 'Awaiting login', 'Added to inventory', 'Matched existing'].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
               <tbody>
                 {runList.map((r) => (
-                  <tr key={r.id}>
+                  <tr key={r.id} className="ix-hit">
                     <td style={{ ...td, color: 'var(--as-ink)' }}>{fmt(r.finished_at || r.created_at)}</td>
                     <td style={td}>{r.trigger}</td>
                     <td style={td}><StatusPill status={r.status} /></td>
-                    <td className="as-mono" style={td}><O f={{ run: String(r.id) }} n={r.hosts_seen ?? 0} label={`Devices found by run #${r.id}`} /></td>
+                    <td className="as-mono" style={td}><O hit f={{ run: String(r.id) }} n={r.hosts_seen ?? 0} label={`Devices found by run #${r.id}`} /></td>
                     <td className="as-mono" style={{ ...td, color: (r.awaiting_login ?? 0) > 0 ? 'var(--as-blue)' : undefined }}><O f={{ run: String(r.id), resolution: 'unclaimed' }} n={r.awaiting_login ?? 0} label={`Awaiting login, run #${r.id}`} /></td>
                     <td className="as-mono" style={{ ...td, color: 'var(--as-good)' }}><O f={{ run: String(r.id), resolution: 'created' }} n={r.in_inventory ?? 0} label={`Added to inventory, run #${r.id}`} /></td>
                     <td className="as-mono" style={td}><O f={{ run: String(r.id), resolution: 'merged' }} n={r.matched_existing ?? 0} label={`Matched an existing asset, run #${r.id}`} /></td>
@@ -2037,13 +2042,13 @@ function CsDeviceRow({ d, checked, onToggle, onConnect, onAdopt, adopting }: any
 
 /** A discovery count that drills into the devices (or inventory assets) behind it. These numbers are
     plain sums over the loaded backlog, so scope="none": there is no page cross-filter to merge in. */
-function H({ f = {}, n, label, entity = 'hosts', children }: { f?: Filters; n: number; label: string; entity?: 'hosts' | 'assets'; children?: React.ReactNode }) {
+function H({ f = {}, n, label, entity = 'hosts', hit, children }: { f?: Filters; n: number; label: string; entity?: 'hosts' | 'assets'; /** the surrounding .ix-hit box opens this number */ hit?: boolean; children?: React.ReactNode }) {
   // inherit: the discovery stylesheet styles bare <span>s inside its number blocks as small captions
-  return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
+  return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
 }
 /** A PER-RUN number (or the review queue): opens that run's observation rows, the rows the backend counted. */
-function O({ f, n, label, children }: { f: Filters; n: number; label: string; children?: React.ReactNode }) {
-  return <Drill entity="discoveryObservations" scope="none" filters={f} count={n} label={label} variant="text" as="span" style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
+function O({ f, n, label, hit, children }: { f: Filters; n: number; label: string; hit?: boolean; children?: React.ReactNode }) {
+  return <Drill entity="discoveryObservations" scope="none" filters={f} count={n} label={label} variant="text" as="span" data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
 }
 /** Fit the page into ONE window whatever the engine does with CSS zoom and % heights: set a height,
     measure what it really takes on screen, correct once. Re-runs when the shell resizes. */

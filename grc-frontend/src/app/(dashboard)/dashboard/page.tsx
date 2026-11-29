@@ -318,13 +318,15 @@ function Kpi({ icon, label, value, sub, href, loading, loadingNote, busy, unfilt
   icon: ReactNode; label: string; value: ReactNode; sub: ReactNode; href: string; loading?: boolean; loadingNote?: string; busy?: boolean; unfiltered?: boolean;
 }) {
   return (
-    <div data-tile data-tile-title={label} aria-busy={busy || undefined} className={`group relative flex min-w-0 flex-col rounded-[12px] border border-[#E2E5EC] bg-white px-3 py-2.5 ${CARD_SHADOW} transition hover:border-[#C7D2E4] hover:shadow-[0_8px_22px_rgba(16,24,40,.12)]`}>
+    <div data-tile data-tile-title={label} aria-busy={busy || undefined} className={`ix-hit group relative flex min-w-0 flex-col rounded-[12px] border border-[#E2E5EC] bg-white px-3 py-2.5 ${CARD_SHADOW} transition hover:border-[#C7D2E4] hover:shadow-[0_8px_22px_rgba(16,24,40,.12)]`}>
       <span className="flex items-center gap-2 text-[11.5px] font-medium text-[#64748B]">
         <span aria-hidden className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[8px]" style={{ background: alpha(T.base, 0.08), color: T.base }}>{icon}</span>
         {/* two-line slot: 1- and 2-line labels keep every tile's value on the same baseline
             (the corner arrow is out of flow so the label keeps its width at 1366px) */}
         <span className="flex min-h-[29px] min-w-0 flex-1 items-center pr-4 leading-[1.25]">{label}</span>
       </span>
+      {/* the whole tile opens its module; the numbers inside keep their own drill on top */}
+      <Link href={href} data-cover aria-hidden tabIndex={-1} title={`Open ${label}`} />
       <Link href={href} aria-label={`Open ${label}`} title={`Open ${label}`} className="absolute right-1.5 top-2 grid h-[22px] w-[22px] place-items-center rounded-full text-[#CBD5E1] transition hover:bg-[#F6F7FB] hover:text-[#005B96] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] group-hover:text-[#64748B]">
         <ArrowRight size={13} aria-hidden />
       </Link>
@@ -472,7 +474,7 @@ function FlowCard({ q, flow, history, historyLoading }: {
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Figure label="New" value={<Num entity="findings" filters={NEW(all.from, all.to)} count={flow.added} label="Findings first detected in the last 90 days">{nfmt(flow.added)}</Num>} sub="first detected" />
           <Figure label="Resolved" value={<Num entity="findings" filters={RES(all.from, all.to)} pageDatum={{}} count={flow.resolved} label="Findings resolved in the last 90 days">{nfmt(flow.resolved)}</Num>} sub="closed" />
-          <Figure label="Net change" value={<span title={`${nfmt(flow.added)} new − ${nfmt(flow.resolved)} resolved`}>{`${flow.added - flow.resolved > 0 ? '+' : ''}${nfmt(flow.added - flow.resolved)}`}</span>} sub="open backlog" />
+          <Figure label="Net change" value={<Num entity="findings" filters={NEW(all.from, all.to)} label={`Net change = ${nfmt(flow.added)} new − ${nfmt(flow.resolved)} resolved. Opens the new findings`} title="Findings first detected in the last 90 days">{`${flow.added - flow.resolved > 0 ? '+' : ''}${nfmt(flow.added - flow.resolved)}`}</Num>} sub="open backlog" />
           <Figure label="MTTR" value={flow.mttr == null ? '—' : <Num entity="findings" filters={RES(all.from, all.to)} pageDatum={{}} label="Resolved findings behind the MTTR">{`${Math.round(flow.mttr)}d`}</Num>} sub={flow.mttr == null ? 'none resolved' : 'mean time to fix'} />
         </div>
         <FlowChart weeks={flow.weeks} drillOf={drillOf} inBrush={inBrush}

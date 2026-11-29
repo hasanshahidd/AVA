@@ -272,10 +272,10 @@ function Box({ title, sub, icon, aside, accent, busy: dim, className = '', child
     <section aria-busy={dim || undefined} data-tile data-tile-title={typeof title === 'string' ? title : undefined}
       className={`flex min-w-0 flex-col rounded-[14px] border border-[#E2E5EC] bg-white p-[18px] ${CARD_SHADOW} ${className}`}
       style={accent ? { borderTop: `3px solid ${accent}` } : undefined}>
-      <header className="mb-3 flex items-start gap-2.5">
+      <header className="ix-head flex items-start gap-2.5">
         {icon && <span aria-hidden className="mt-[1px] grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[8px]" style={{ background: alpha(accent ?? T.base, 0.1), color: accent ?? T.base }}>{icon}</span>}
         <div className="min-w-0 flex-1">
-          <h2 className="m-0 truncate font-semibold text-[#0F172A] !text-[13.5px] !leading-[1.3]">{title}</h2>
+          <h2 className="m-0 truncate font-bold text-[#0F172A] !text-[13.5px] !leading-[1.3]" title={typeof title === 'string' ? title : undefined}>{title}</h2>
           {sub && <p className="m-0 mt-0.5 truncate text-[11.5px] text-[#64748B]">{sub}</p>}
         </div>
         {aside}
@@ -642,7 +642,7 @@ function SidePanel({ kind, q, lists, note, stats, roots, className }: {
   const aside = side ? (
     <div className="flex shrink-0 flex-col items-end">
       <D f={{ side: kind }} n={side.total} label={s.name} className="text-[28px] font-semibold leading-none text-[#0F172A]" />
-      <span className="mt-1 flex items-center gap-3 text-[12px] text-[#64748B]">{share(side.total, d!.total) || '0%'} of estate<MoreLink href={`${REG}&view=${s.view}`}>Register</MoreLink></span>
+      <span className="mt-1 flex items-center gap-3 text-[12px] text-[#64748B]"><D f={{ side: kind }} n={side.total} label={`${s.name}: share of the estate`}>{share(side.total, d!.total) || '0%'}</D> of estate<MoreLink href={`${REG}&view=${s.view}`}>Register</MoreLink></span>
     </div>
   ) : null;
   let body: ReactNode;
@@ -880,7 +880,7 @@ function ClassBar({ cls, total, max, color, where }: { cls: Cls; total: number; 
   const [open, setOpen] = useState(false);
   const subs = (cls.subtypes ?? []).filter((s) => s.n > 0);
   const row = <BarRowBody label={cls.label} n={cls.n} total={total} max={max} gap={cls.gap} color={color} expandable={cls.n > 0} onExpand={() => setOpen(true)} />;
-  if (cls.n === 0) return <li className="flex min-h-[31px] flex-col justify-center gap-[4px] px-1.5" title={`${cls.label}: 0`}>{row}</li>;
+  if (cls.n === 0) return <li><D as="div" variant="row" f={{ side: where, cls: lc(cls.label) }} n={0} label={cls.label} className={triggerCls}>{row}</D></li>;
   return (
     <li>
       <D as="div" variant="row" f={{ side: where, cls: lc(cls.label) }} n={cls.n} label={cls.label} className={triggerCls}>{row}</D>

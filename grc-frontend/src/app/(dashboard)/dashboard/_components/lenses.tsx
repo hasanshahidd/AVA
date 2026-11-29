@@ -244,7 +244,7 @@ export function TopAssets({ q, risk }: { q: Qs<ExecSummary>; risk: Qs<RiskDash> 
                   </span>
                 </td>
                 <td style={{ ...td, paddingRight: 14 }}>
-                  {risk.isLoading ? <Skel h={16} w={82} /> : b && r ? <Pill tone={b}>{b.label} · {r.score == null ? '—' : r.score.toFixed(0)}</Pill> : <span className="text-[11.5px] text-[#94A3B8]">—</span>}
+                  {risk.isLoading ? <Skel h={16} w={82} /> : b && r ? <Link href={`/risk-posture/asset/${a.asset_id}`} title={`Risk score of ${a.name}: open its breakdown`} className="rounded-full no-underline hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]"><Pill tone={b}>{b.label} · {r.score == null ? '—' : r.score.toFixed(0)}</Pill></Link> : <span className="text-[11.5px] text-[#94A3B8]">—</span>}
                 </td>
               </tr>
             );
@@ -305,7 +305,7 @@ export function AttackSurface({ devices, easm }: { devices: Qs<Devices>; easm: Q
       ) : (
         <div className="flex flex-1 flex-col justify-between">
           <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-            <Figure label="Under management" value={`${pctOf(inInv, total)}%`}
+            <Figure label="Under management" value={<DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={hostWhere.inv} count={inInv} label="Discovered hosts in the inventory">{pctOf(inInv, total)}%</DrillOr>}
               sub={<><DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={hostWhere.inv} count={inInv} label="Discovered hosts in the inventory">{nfmt(inInv)}</DrillOr> of <DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={{}} count={total} label="Discovered hosts">{nfmt(total)}</DrillOr> discovered</>} />
             <Figure label="Not yet managed" value={<DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={{ in_inventory: '0' }} count={total - inInv} label="Discovered hosts not yet managed">{nfmt(total - inInv)}</DrillOr>}
               sub={ready ? <><DrillOr entity="hosts" scope="none" as="span" variant="text" href="/asset-discovery" filters={hostWhere.ready} count={ready} label="Hosts ready to connect">{nfmt(ready)}</DrillOr> ready to connect</> : 'none ready to connect'} />

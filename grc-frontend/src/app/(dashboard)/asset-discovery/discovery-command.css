@@ -259,3 +259,10 @@
 /* Narrow screens: rail stacks above the table full-width (never hidden — it
    holds the connect method + logins, which the flow needs). */
 @media(max-width:1050px){.disc-cc .cq-workspace{grid-template-columns:1fr}}
+/* structure (29 Nov): card header bands in the product's own tint, bold headings */
+.disc-cc .panel-head{background:#F3F7FA;border-bottom:1px solid #DCE5EE;border-radius:15px 15px 0 0;padding:11px 18px}
+.disc-cc .panel-head h3,.disc-cc .surface-card h3{font-weight:700}
+.disc-cc .surface-card>header{margin:-20px -20px 0;padding:18px 20px 12px;background:#F3F7FA;border-bottom:1px solid #DCE5EE}
+.disc-cc .command-kpis article>span{font-weight:700;color:#334155}
+.disc-cc .rc-head{margin:-16px -16px 10px;padding:10px 16px;background:#F3F7FA;border-bottom:1px solid #DCE5EE;border-radius:15px 15px 0 0}
+.disc-cc .mini-chart>div:hover i,.disc-cc .mini-chart>div:hover em{filter:brightness(1.12)}

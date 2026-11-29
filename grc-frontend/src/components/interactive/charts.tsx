@@ -53,7 +53,7 @@ export function StackBar({ entity, parts, label, height = 12, scope }: { entity:
 /* ---------- legend rows: key · label · count · share ---------- */
 export function LegendRows({ entity, parts, total, fill, scope, cols = 1 }: { entity: EntityKey; parts: Datum[]; total: number; fill?: boolean; scope?: Scope; cols?: number }) {
   return (
-    <ul className={`m-0 list-none gap-0.5 p-0 ${cols > 1 ? 'grid gap-x-5' : 'flex flex-col'} ${fill ? 'flex-1 justify-between' : ''}`} style={cols > 1 ? { gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` } : undefined}>
+    <ul className={`m-0 list-none gap-0.5 p-0 ${cols > 1 ? 'grid gap-x-5' : 'flex flex-col'}`} data-fill={fill || undefined} style={cols > 1 ? { gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` } : undefined}>
       {parts.map((p) => (
         <Drill key={p.key} as="li" variant="row" entity={entity} scope={scope} filters={p.filters} count={p.n} label={p.label} title={p.title}
           className="flex min-w-0 items-center gap-2 py-[3px] text-[12px]">
@@ -70,7 +70,7 @@ export function LegendRows({ entity, parts, total, fill, scope, cols = 1 }: { en
 /* ---------- label · value · share rows, for counts that are not parts of one whole ---------- */
 export function StatRows({ entity, rows, fill, scope }: { entity: EntityKey; rows: Datum[]; fill?: boolean; scope?: Scope }) {
   return (
-    <ul className={`m-0 flex list-none flex-col p-0 ${fill ? 'flex-1 justify-between' : ''}`}>
+    <ul className="m-0 flex list-none flex-col p-0" data-fill={fill || undefined}>
       {rows.map((r) => (
         <li key={r.key} className="border-b border-[#F1F3F7] last:border-0">
           <Drill as="div" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.count ?? r.n} label={r.label} title={r.title}
@@ -96,7 +96,7 @@ export function BarList({ entity, rows, max, color = T.base, labelWidth = 132, s
     </span>
   );
   return (
-    <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-1.5' : 'gap-[3px]'} ${fill ? 'flex-1 justify-between' : ''}`}>
+    <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-1.5' : 'gap-[3px]'}`} data-fill={fill || undefined}>
       {rows.map((r) => (
         <Drill key={r.key} as="li" variant="row" entity={entity} scope={scope} filters={r.filters} count={r.count ?? r.n} label={r.label} title={r.title}
           className={stacked ? 'flex flex-col gap-1.5 py-[5px] text-[12px]' : 'flex items-center gap-2.5 py-[4px] text-[12px]'}>
