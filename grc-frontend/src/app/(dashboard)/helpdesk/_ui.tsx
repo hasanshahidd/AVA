@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, RefreshCw, type LucideIcon } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { sanitizeHtml } from "./_sanitize";
+import { fmtDateTime } from "./_dates";
 import "@/components/editor/rich-content.css"; // .rte-content: rich replies look as they did in the editor
 
 export const STATUS_CHIP: Record<string, string> = {
@@ -217,7 +218,7 @@ export function TimelineItem({ m }: { m: { type?: string; sender?: string; conte
   }
   const internal = /comment|note/i.test(m.type || "");
   const sent = /sent/i.test(m.type || "");
-  const d = m.date && !isNaN(utcDate(m.date).getTime()) ? utcDate(m.date).toLocaleString() : "";
+  const d = fmtDateTime(m.date, "");
   const box = internal ? "border-amber-200 bg-amber-50" : sent ? "border-indigo-100 bg-indigo-50/60" : "border-slate-200 bg-white";
   return (
     <div className="flex gap-3">

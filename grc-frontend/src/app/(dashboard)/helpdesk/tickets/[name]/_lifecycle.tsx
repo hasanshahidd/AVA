@@ -6,6 +6,7 @@
 // the step they gate. Private file: not a route.
 import { Check } from "lucide-react";
 import { changeSlaWaiting, utcDate } from "../../_ui";
+import { fmtDateTime, toDate } from "../../_dates";
 
 export type LifecycleTicket = {
   process?: string | null;
@@ -36,8 +37,7 @@ type Stage = {
 };
 
 const when = (iso?: string | null): string | null => {
-  const d = utcDate(iso);
-  return isNaN(d.getTime()) ? null : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return toDate(iso) ? fmtDateTime(iso) : null;
 };
 
 export function ticketStages(t: LifecycleTicket): Stage[] {

@@ -6,10 +6,12 @@ import { usePathname } from "next/navigation";
 import { BookOpen, Sparkles } from "lucide-react";
 import { useHd } from "../_ui";
 
-export function KbTabs() {
+/** `waiting`: the page's own fresh count (the drafts page passes it so the badge drops the moment a draft is
+ *  published or discarded); otherwise the tabs fetch it themselves. */
+export function KbTabs({ waiting: fresh }: { waiting?: number } = {}) {
   const path = usePathname();
   const { data } = useHd<{ counts?: { review?: number } }>("/helpdesk/kb/captured?view=review");
-  const waiting = data?.counts?.review || 0;
+  const waiting = (fresh ?? data?.counts?.review) || 0;
   const tab = (href: string, active: boolean, children: React.ReactNode) => (
     <Link href={href}
       className={`inline-flex items-center gap-1.5 border-b-2 px-3 pb-2 text-[13px] font-medium ${active

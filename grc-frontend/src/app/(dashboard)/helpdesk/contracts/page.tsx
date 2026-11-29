@@ -13,6 +13,7 @@ import { ContractImport } from "./_import";
 import { ContractHours, PERIOD_LABEL } from "./_hours";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
+import { fmtDate } from "../_dates";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
@@ -31,7 +32,7 @@ const TILES = [
 ] as const;
 
 const fmtDay = (iso?: string | null) =>
-  iso ? new Date(iso).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" }) : "Open-ended";
+  fmtDate(iso, "Open-ended");
 
 export default function ContractsPage() {
   const { hasPermission } = usePermissions();
@@ -114,7 +115,7 @@ export default function ContractsPage() {
         </td>
         <td className="px-4 py-2.5 text-slate-600">
           {fmtDay(c.next_end_date)}
-          {c.days_left !== null && c.days_left >= 0 && <div className="text-[12px] text-slate-500">{c.days_left} days{c.auto_renew ? " · auto-renews" : ""}</div>}
+          {c.days_left !== null && c.days_left >= 0 && <div className="text-[12px] text-slate-500">{c.days_left} day{c.days_left === 1 ? "" : "s"}{c.auto_renew ? " · auto-renews" : ""}</div>}
         </td>
         <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span></td>
         <td className="px-4 py-2.5 text-right">

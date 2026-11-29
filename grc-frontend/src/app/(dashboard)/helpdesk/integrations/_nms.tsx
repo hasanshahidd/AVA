@@ -4,9 +4,10 @@
 // macros in the shape itsm_integrations/service.py NMS_SHAPES parses: a down alert opens an
 // incident linked to the CI by host/IP, an up/recovery alert adds a note (or resolves the
 // ticket when the API key has "Resolve on recovery").
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Btn, Note, Section } from "../_admin";
+import { getTenantSlug } from "@/lib/api";
 
 const KEY = "<YOUR_API_KEY>";
 const TENANT = "<YOUR_TENANT_SLUG>";
@@ -94,7 +95,9 @@ export function NmsSetup({ base }: { base: string }) {
   const [id, setId] = useState(TOOLS[0].id);
   const [copied, setCopied] = useState(false);
   const tool = TOOLS.find((t) => t.id === id) || TOOLS[0];
-  const text = tool.config(`${base}/intake/alerts`);
+  const [slug, setSlug] = useState<string | null>(null);  // read after mount (no SSR/hydration mismatch)
+  useEffect(() => setSlug(getTenantSlug()), []);
+  const text = tool.config(`${base}/intake/alerts`).split(TENANT).join(slug || TENANT);
   return (
     <Section title="Network monitoring (NMS)" description="Down alerts open an incident linked to the device's CI by host name or IP; up/recovery adds a note, or resolves it when the key may “Resolve on recovery”. Repeats of the same alert are noted on the open ticket.">
       <div className="space-y-3 rounded-xl border border-[#EEF1F5] bg-white p-5">
@@ -116,7 +119,7 @@ export function NmsSetup({ base }: { base: string }) {
               onClick={() => { navigator.clipboard?.writeText(text); setCopied(true); }}>{copied ? "Copied" : "Copy"}</Btn>
           </div>
         </div>
-        <Note>Replace {KEY} with a key allowed to “Send alerts”, and {TENANT} with your tenant ID.</Note>
+        <Note>Replace {KEY} with a key allowed to “Send alerts”.{slug ? ` Your tenant ID (${slug}) is already filled in.` : ` Replace ${TENANT} with your tenant ID.`}</Note>
       </div>
     </Section>
   );

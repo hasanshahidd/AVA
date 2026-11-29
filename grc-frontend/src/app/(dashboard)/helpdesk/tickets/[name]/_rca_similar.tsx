@@ -9,13 +9,14 @@ import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_a
 import { useHd, utcDate } from "../../_ui";
 import type { EpisodeFix, Playbook, PlaybookItem, RcaVerdict, ResolutionAnswer, ResolutionIn, ResolvedBy, SimilarAnswer, SimilarIncident } from "./_rca_types";
 import { Block, CARD, Callout, Pill, TONE, rcaBase } from "./_rca_parts";
+import { fmtDate } from "../../_dates";
 
 const VERDICT: Record<string, [string, string]> = {
   right: ["its RCA was right", TONE.green], partly: ["its RCA was partly right", TONE.amber], wrong: ["its RCA was wrong", TONE.red],
 };
 const DID_NOT_HELP: Record<string, string> = { did_not_help: "ran but did not resolve it", failed: "failed", stopped: "was stopped" };
 const steps = (fix: EpisodeFix) => fix.steps.map((s) => s.action).filter(Boolean).join(" → ");
-const day = (v: string | null) => { const d = utcDate(v); return isNaN(d.getTime()) ? "" : d.toLocaleDateString(); };
+const day = (v: string | null) => fmtDate(v, "");
 
 function Item({ item }: { item: SimilarIncident }) {
   const verdict = item.rca_verdict ? VERDICT[item.rca_verdict] : null;
@@ -153,7 +154,7 @@ function ResolveDialog({ name, data, onClose, onDone }: { name: string; data: Re
             else set({ resolved_by: (v || null) as ResolvedBy | null, fix_id: null });
           }}>
             <option value="">Not sure</option>
-            {data.fixes.map((f, i) => <option key={f.fix_id} value={`fix:${f.fix_id}`}>{`Fix ${i + 1} (${f.status}, ${f.steps} steps)${f.first_step ? `: ${f.first_step}` : ""}`}</option>)}
+            {data.fixes.map((f, i) => <option key={f.fix_id} value={`fix:${f.fix_id}`}>{`Fix ${i + 1} (${f.status}, ${f.steps} step${f.steps === 1 ? "" : "s"})${f.first_step ? `: ${f.first_step}` : ""}`}</option>)}
             <option value="manual">Something we did by hand</option>
             <option value="self">It recovered by itself</option>
           </Select>

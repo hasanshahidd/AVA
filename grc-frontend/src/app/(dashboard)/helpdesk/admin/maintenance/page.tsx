@@ -11,6 +11,7 @@ import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Tex
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
+import { fmtDateTime } from "../../_dates";
 
 type Opt = { id: number; name: string };
 type Options = { processes: string[]; teams: Opt[]; priorities: Opt[]; cis: Opt[] };
@@ -26,7 +27,7 @@ type Sched = {
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const REC: Record<string, string> = { daily: "Daily", weekly: "Weekly on…", monthly: "Monthly on day N", interval: "Every N days", cron: "Cron expression" };
 const PROC: Record<string, string> = { incident: "Incident", problem: "Problem", change: "Change", service_request: "Service request", question: "Question" };
-const fmt = (iso?: string | null) => (iso ? utcDate(iso).toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
+const fmt = (iso?: string | null) => fmtDateTime(iso);
 
 function describe(s: Sched): string {
   const at = ` at ${s.time_of_day} UTC`;
@@ -34,7 +35,7 @@ function describe(s: Sched): string {
     case "daily": return `Daily${at}`;
     case "weekly": return `Weekly on ${s.weekdays.map((d) => DAYS[d]).join(", ")}${at}`;
     case "monthly": return `Monthly on day ${s.day_of_month}${at}`;
-    case "interval": return `Every ${s.interval_days} days${at}`;
+    case "interval": return `Every ${s.interval_days === 1 ? "day" : `${s.interval_days} days`}${at}`;
     default: return `Cron ${s.cron} (UTC)`;
   }
 }

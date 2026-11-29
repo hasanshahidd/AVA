@@ -8,6 +8,7 @@ import { Download, FileText, Trash2, Upload } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { useHd } from "../_ui";
 import { Btn, FormError, Select, hdCall, useConfirmDelete } from "../_admin";
+import { fmtDate } from "../_dates";
 
 type Doc = { id: number; doc_type: string; version: number; filename: string; size_bytes?: number | null; uploaded_by?: string | null; created_at?: string | null };
 const TYPE_LABEL: Record<string, string> = { contract: "Signed contract", addendum: "Addendum", other: "Other" };
@@ -75,7 +76,7 @@ export function ContractDocuments({ contractId, canManage }: { contractId: numbe
               <FileText size={14} className="shrink-0 text-slate-400" />
               <span className="min-w-0 flex-1 truncate font-medium text-[#0F172A]">{d.filename}</span>
               <span className="text-[12px] text-slate-500">{TYPE_LABEL[d.doc_type] || d.doc_type} v{d.version}</span>
-              <span className="hidden text-[12px] text-slate-400 sm:inline">{d.uploaded_by} · {d.created_at?.slice(0, 10)}</span>
+              <span className="hidden text-[12px] text-slate-400 sm:inline">{d.uploaded_by} · {fmtDate(d.created_at)}</span>
               <button type="button" aria-label={`Download ${d.filename}`} onClick={async () => { if (!(await download(d))) setErr("Couldn't download that document."); }}
                 className="grid h-7 w-7 place-items-center rounded-lg text-[#005B96] hover:bg-[#005B96]/5"><Download size={14} /></button>
               {canManage && (

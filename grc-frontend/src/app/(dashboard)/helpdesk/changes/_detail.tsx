@@ -14,9 +14,10 @@ import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
+import { fmtDateTime } from "../_dates";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
-const fmt = (v?: string | null) => { const d = utcDate(v); return v && !isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
+const fmt = (v?: string | null) => fmtDateTime(v);
 const dash = <span className="text-slate-300">—</span>;
 
 function TextBlock({ label, text }: { label: string; text?: string | null }) {

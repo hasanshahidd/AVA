@@ -13,12 +13,13 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Send, MessageSquareText, Paperclip, Download, Server, Users, ShieldCheck } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd, utcDate } from "../../../_ui";
+import { Chip, ErrorBanner, Loading, TimelineItem, slaState, useHd, utcDate } from "../../../_ui";
 import { RequestActions } from "./_actions";
 import { HowThisWorks } from "../../../_how";
 import { RichComposer } from "../../../RichText";
+import { fmtDateTime } from "../../../_dates";
 
-const fmt = (v?: string | null) => (v && !isNaN(utcDate(v).getTime()) ? utcDate(v).toLocaleString() : "—");
+const fmt = (v?: string | null) => fmtDateTime(v);
 const doneRe = /resolved|closed/i;
 
 const FRIENDLY_STATUS: Record<string, string> = {
@@ -118,7 +119,7 @@ export default function MyRequestDetail() {
         <h1 className="mt-1 text-xl font-semibold text-[#0F172A]">{t.subject || `Request ${id}`}</h1>
         {!done && t.response_by && (
           <p className="mt-1 flex items-center gap-1.5 text-sm text-[#64748B]">
-            We'll respond by <SlaBadge due={t.response_by} /> <span className="text-slate-300">·</span> raised {fmt(t.created || t.creation)}
+            <RespondLine due={t.response_by} /> <span className="text-slate-300">·</span> raised {fmt(t.created || t.creation)}
           </p>
         )}
         {(t.ci?.name || t.team) && (
@@ -165,7 +166,7 @@ export default function MyRequestDetail() {
 
       {done ? (
         <div className="flex flex-col gap-3">
-          <FeedbackCard id={id} rating={t.feedback_rating ?? null} onDone={reload} />
+          {t.resolution_code !== "Cancelled by requester" && <FeedbackCard id={id} rating={t.feedback_rating ?? null} onDone={reload} />}
           <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-4 text-center text-sm text-slate-500">
             This request is {friendly(t.status).toLowerCase()}. Need more help?{" "}
             <Link href="/helpdesk/portal/report" className="font-medium text-[#005B96] hover:underline">Report a new issue</Link>.
@@ -194,6 +195,14 @@ export default function MyRequestDetail() {
   );
 }
 
+/** "We'll respond within 18h" / "Our reply is overdue by 2h", from the response deadline. */
+function RespondLine({ due }: { due?: string | null }) {
+  const s = slaState(due);
+  const text = s.label.startsWith("in ") ? `We'll respond within ${s.label.slice(3)}`
+    : s.label.startsWith("Overdue ") ? `Our reply is overdue by ${s.label.slice(8)}` : "We'll respond as soon as we can";
+  return <span className={`font-medium ${s.cls}`}>{text}</span>;
+}
+
 /** Requester-facing approval status for their own request (they can't vote — SoD). */
 function ApprovalBanner({ ap }: { ap: any }) {
   const state = String(ap?.state || "pending").toLowerCase();
@@ -208,6 +217,9 @@ function ApprovalBanner({ ap }: { ap: any }) {
   return (
     <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px] ${m.cls}`}>
       <ShieldCheck size={14} className="shrink-0" /> {m.label}
+      {state === "pending" && Array.isArray(ap?.waiting_on) && ap.waiting_on.length > 0 && (
+        <span className="text-[12px] opacity-90">· with {ap.waiting_on.slice(0, 3).join(", ")}{ap.waiting_on.length > 3 ? ` and ${ap.waiting_on.length - 3} more` : ""}</span>
+      )}
     </div>
   );
 }

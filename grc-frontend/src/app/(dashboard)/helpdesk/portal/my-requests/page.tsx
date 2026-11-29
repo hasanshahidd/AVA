@@ -14,6 +14,7 @@ import { ListTodo, Inbox, Plus, Search } from "lucide-react";
 import { Chip, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, slaState, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { fmtDateTime } from "../../_dates";
 
 // Agent statuses → requester-friendly words.
 const FRIENDLY_STATUS: Record<string, string> = {
@@ -79,7 +80,7 @@ function MyRequests() {
       <HowThisWorks>
         This list shows everything you have reported or requested, and only yours. The status tells you where each one
         is: Received means it is with the team, Awaiting your reply means we asked you something, and Resolved means we
-        think it is fixed. “We'll respond by” is the time the team aims to get back to you. Open a request to read our
+        think it is fixed. “We'll respond” is the time the team aims to get back to you. Open a request to read our
         replies, answer us, add a file, or cancel it if you no longer need it.
       </HowThisWorks>
 
@@ -112,12 +113,13 @@ function MyRequests() {
               </div>
             </>
       ) : (
-        <Table head={["#", "Issue", "Status", "Approval", "We'll respond by", "Raised"]}>
+        <Table head={["#", "Issue", "Status", "Approval", "We'll respond", "Raised"]}>
           {rows.map((t) => {
             const done = doneRe.test(t.status || "");
             const sla = slaState(t.response_by, done, false, t.agreement_status === "Failed");
             return (
-              <tr key={t.name} className="hover:bg-[#F9FAFC]">
+              <tr key={t.name} className="cursor-pointer hover:bg-[#F9FAFC]"
+                onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) router.push(`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}`); }}>
                 <td className="px-4 py-2 font-mono text-[11px] text-[#94A3B8]">
                   <Link href={`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}`} className="hover:text-[#005B96]">#{t.name}</Link>
                 </td>
@@ -140,9 +142,9 @@ function MyRequests() {
                 </td>
                 <td className="px-4 py-2">
                   {done ? <span className="text-xs font-medium text-emerald-600">Done</span>
-                        : <span className={`text-xs font-medium ${sla.cls}`}>{sla.label === "—" ? "As soon as we can" : sla.label}</span>}
+                        : <span className={`text-xs font-medium ${sla.cls}`}>{sla.label === "—" ? "As soon as we can" : sla.label.replace(/^in /, "within ")}</span>}
                 </td>
-                <td className="px-4 py-2 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
+                <td className="px-4 py-2 text-[11.5px] text-[#94A3B8]" title={fmtDateTime(t.created)}>{timeAgo(t.created)}</td>
               </tr>
             );
           })}

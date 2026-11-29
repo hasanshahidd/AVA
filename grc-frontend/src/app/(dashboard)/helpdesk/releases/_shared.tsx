@@ -8,6 +8,7 @@ import { Chip, useHd, utcDate } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
 import { AiSuggest } from "../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
+import { fmtDateTime, toDate } from "../_dates";
 
 export const STATUSES: [string, string][] = [
   ["planned", "Planned"], ["in_progress", "In progress"], ["deployed", "Deployed"],
@@ -34,7 +35,7 @@ export function ReadyBadge({ readiness }: { readiness?: { ready: boolean; blocki
 }
 
 export const fmtWhen = (iso?: string | null) =>
-  iso ? utcDate(iso).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
+  (toDate(iso) ? fmtDateTime(iso) : null);
 
 /** ISO (naive UTC) → <input type="datetime-local"> value in local time. */
 const toLocalInput = (iso?: string | null) => {

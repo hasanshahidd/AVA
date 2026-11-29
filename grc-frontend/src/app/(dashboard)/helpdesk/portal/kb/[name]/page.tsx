@@ -19,9 +19,10 @@ import { ErrorBanner, Loading, useHd } from "../../../_ui";
 import { KbAttachments } from "../../../_kbfiles";
 import { hdCall } from "../../../_admin";
 import { HowThisWorks } from "../../../_how";
+import { fmtDate as fmtDay, toDate } from "../../../_dates";
 
 const fmtDate = (v?: string | null) =>
-  v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
+  (toDate(v) ? fmtDay(v) : null);
 
 export default function PortalKbArticle() {
   const params = useParams();
