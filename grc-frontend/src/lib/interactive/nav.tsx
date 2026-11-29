@@ -141,14 +141,20 @@ function install() {
   document.addEventListener('scroll', record, true);
   for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const) window.addEventListener(ev, stopRestore, { capture: true, passive: true });
 
-  // A link that is about to open in a new tab (Ctrl / Shift / middle / right press) gets the origin in its href.
-  document.addEventListener('mousedown', (e) => {
-    const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-    if (!a || a.closest('.cw-dashboard > aside')) return;
-    if (!(e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank')) return;   // _blank: always a new tab
+  // A link that is about to open in a new tab (Ctrl / Shift / middle / right press, or the keyboard) gets the origin in its href.
+  const addFrom = (target: EventTarget | null, newTab: (a: HTMLAnchorElement) => boolean) => {
+    const a = (target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+    if (!a || a.closest('.cw-dashboard > aside') || !newTab(a)) return;
     if (a.origin !== window.location.origin || a.pathname === window.location.pathname || a.hasAttribute('download')) return;
     const href = `${a.pathname}${a.search}${a.hash}`, withOrigin = withFrom(href, here());
     if (withOrigin !== href) a.setAttribute('href', withOrigin);
+  };
+  // _blank: always a new tab
+  document.addEventListener('mousedown', (e) => addFrom(e.target, (a) => e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank'), true);
+  // the same from the keyboard: Ctrl / Shift + Enter, or Enter on a _blank link; the context-menu key opens "open in new tab"
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) return addFrom(e.target, () => true);
+    if (e.key === 'Enter') addFrom(e.target, (a) => e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank');
   }, true);
 
   // A plain in-app <a href> (not a Next <Link>) would reload the whole document: the new page then has no history
