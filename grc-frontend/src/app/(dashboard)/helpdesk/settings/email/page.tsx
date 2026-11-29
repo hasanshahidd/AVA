@@ -261,7 +261,10 @@ export default function HelpDeskEmailSettings() {
         Microsoft 365 through Microsoft Graph), then press Test to check the login before relying on it. With outgoing
         on, acknowledgements, replies and notifications are sent from the default sender; with incoming on, the
         mailbox is checked every 2 minutes and each new email becomes a ticket or a reply on an existing one (Poll
-        now checks straight away). Which emails are sent, the wording and the inbound rules are set under Settings →
+        now checks straight away). A reply is matched to its ticket by the email&apos;s Message-ID headers, so it still
+        threads when the sender edits the subject or removes the [#id] tag; it only joins the ticket when it comes from
+        the requester, a contact or the assigned agent, otherwise it opens a new ticket. Which emails are sent, the
+        wording and the inbound rules are set under Settings →
         Email. Passwords and secrets are stored but never shown again.
       </HowThisWorks>
       {msg && <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700">{msg}</div>}

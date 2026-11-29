@@ -1047,7 +1047,9 @@ def connect_start(
 def availability(tenant_db: Session = Depends(get_tenant_db)):
     cfg = _get_config(tenant_db)
     enabled = bool(cfg and cfg.is_enabled and cfg.entra_directory_id)
-    return {"enabled": enabled}
+    ldap = _get_ldap_config(tenant_db)
+    # the login page hint: directory (AD) passwords are accepted here
+    return {"enabled": enabled, "ldap": bool(ldap and ldap.ldap_login_enabled and ldap.ldap_server)}
 
 
 @router.get("/login")
@@ -1254,6 +1256,9 @@ class LdapConfigUpdate(BaseModel):
     ldap_login_enabled: Optional[bool] = None
     auto_provision_on_signin: Optional[bool] = None
     allowed_email_domains: Optional[List[str]] = None
+    ldap_jit_enabled: Optional[bool] = None
+    ldap_jit_role_id: Optional[int] = None
+    ldap_jit_group_dn: Optional[str] = Field(None, max_length=500)
 
 
 class LdapSecretBody(BaseModel):
@@ -1281,6 +1286,9 @@ def _serialize_ldap(c: IdentityProviderConfig) -> Dict[str, Any]:
         "ldap_bind_dn": c.ldap_bind_dn,
         "ldap_user_filter": c.ldap_user_filter or _DEFAULT_LDAP_USER_FILTER,
         "ldap_login_enabled": bool(c.ldap_login_enabled),
+        "ldap_jit_enabled": bool(c.ldap_jit_enabled),
+        "ldap_jit_role_id": c.ldap_jit_role_id,
+        "ldap_jit_group_dn": c.ldap_jit_group_dn,
         "auto_provision_on_signin": c.auto_provision_on_signin,
         "allowed_email_domains": c.allowed_email_domains or [],
         "last_tested_at": c.last_tested_at.isoformat() if c.last_tested_at else None,
@@ -1356,9 +1364,36 @@ def update_ldap_config(
         cfg.auto_provision_on_signin = body.auto_provision_on_signin
     if body.allowed_email_domains is not None:
         cfg.allowed_email_domains = body.allowed_email_domains
+    _apply_ldap_jit(tenant_db, cfg, body, admin)
     tenant_db.commit()
     tenant_db.refresh(cfg)
     return _serialize_ldap(cfg)
+
+
+def _apply_ldap_jit(tenant_db: Session, cfg: IdentityProviderConfig, body: LdapConfigUpdate, admin) -> None:
+    """First-sign-in account creation settings; turning it on needs a real role. Audited."""
+    before = {"enabled": bool(cfg.ldap_jit_enabled), "role_id": cfg.ldap_jit_role_id,
+              "group_dn": cfg.ldap_jit_group_dn}
+    if body.ldap_jit_role_id is not None:
+        if not tenant_db.query(Role).filter(Role.id == body.ldap_jit_role_id).first():
+            raise HTTPException(status_code=400, detail="Pick an existing role for new directory accounts")
+        cfg.ldap_jit_role_id = body.ldap_jit_role_id
+    if body.ldap_jit_group_dn is not None:
+        cfg.ldap_jit_group_dn = body.ldap_jit_group_dn.strip() or None
+    if body.ldap_jit_enabled is not None:
+        cfg.ldap_jit_enabled = body.ldap_jit_enabled
+    if cfg.ldap_jit_enabled and not cfg.ldap_jit_role_id:
+        raise HTTPException(status_code=400, detail="Pick the role new directory accounts get")
+    if cfg.ldap_jit_enabled and not cfg.ldap_base_dn:
+        raise HTTPException(status_code=400, detail="Set the base DN: first sign-in looks the user up under it")
+    after = {"enabled": bool(cfg.ldap_jit_enabled), "role_id": cfg.ldap_jit_role_id,
+             "group_dn": cfg.ldap_jit_group_dn}
+    if after != before:
+        from ..rich_audit import write_rich_audit_log
+        write_rich_audit_log(db=tenant_db, tenant_id=cfg.tenant_id, user_id=getattr(admin, "id", None),
+                             action="ldap_first_sign_in_settings", resource_type="identity_provider",
+                             resource_id=cfg.id, resource_url="/admin/connectors",
+                             summary="Directory first sign-in settings changed", before=before, after=after)
 
 
 @router.post("/ldap/test")

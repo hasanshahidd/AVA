@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from grc.models import GRCUser, get_db
@@ -183,8 +183,11 @@ def intake_alert(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db)
 
 class DirSettingsBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    agent_group_dn: Optional[str] = None
+    agent_group_dn: Optional[str] = Field(None, max_length=500)
     allow_insecure: Optional[bool] = None
+    source: Optional[Literal["ldap", "entra"]] = None
+    entra_connection_id: Optional[int] = None
+    schedule: Optional[Literal["off", "hourly", "daily"]] = None
 
 
 class DirRunBody(BaseModel):
@@ -203,7 +206,12 @@ def directory_settings(db: Session = Depends(get_db), current_user: GRCUser = De
 def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db),
                             current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
-    return directory_sync.save_settings(db, tid, body.model_dump(exclude_unset=True), _actor(current_user))
+    return _call(lambda: directory_sync.save_settings(db, tid, body.model_dump(exclude_unset=True), _actor(current_user)))
+
+
+@router.get("/directory/people", dependencies=[Depends(_can_manage)])
+def directory_people(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    return directory_sync.people_view(db, _tenant(current_user, db))
 
 
 @router.post("/directory/sync", dependencies=[Depends(_can_manage)])

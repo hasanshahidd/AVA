@@ -46,13 +46,14 @@ def is_directory_user(user: Optional[GRCUser]) -> bool:
     return bool(user and (user.external_provider or "") == PROVIDER_LDAP and user.external_id)
 
 
-def bind_as(server_url: Optional[str], user_dn: Optional[str], password: Optional[str]) -> Tuple[bool, str]:
-    """One simple bind as `user_dn` over TLS. Returns (ok, reason); never raises.
-    The reason is safe to show an ADMIN (Test sign-in) but never an end user."""
+def open_bound(server_url: Optional[str], user_dn: Optional[str], password: Optional[str]):
+    """One simple bind as `user_dn` over TLS. Returns (connection or None, reason); never
+    raises. The caller unbinds a returned connection. The reason is safe to show an
+    ADMIN (Test sign-in) but never an end user."""
     if not password:
-        return False, "empty password refused (an empty LDAP bind is anonymous)"
+        return None, "empty password refused (an empty LDAP bind is anonymous)"
     if not server_url or not user_dn:
-        return False, "directory sign-in is not configured"
+        return None, "directory sign-in is not configured"
     from ldap3 import NONE, SIMPLE, Connection, Server, Tls
 
     url = server_url.strip()
@@ -65,18 +66,31 @@ def bind_as(server_url: Optional[str], user_dn: Optional[str], password: Optiona
                           auto_bind=False, read_only=True, receive_timeout=RECEIVE_TIMEOUT_S)
         conn.open()
         if not secure and not conn.start_tls():
-            return False, "StartTLS failed: use ldaps:// or trust the directory's certificate"
-        if not conn.bind():
-            return False, "invalid credentials (or the account is disabled/locked in the directory)"
-        return True, "ok"
+            reason = "StartTLS failed: use ldaps:// or trust the directory's certificate"
+        elif not conn.bind():
+            reason = "invalid credentials (or the account is disabled/locked in the directory)"
+        else:
+            return conn, "ok"
     except Exception as exc:  # network / TLS / timeout — type only, never the password
-        return False, f"could not reach the directory ({type(exc).__name__})"
-    finally:
-        if conn is not None:
-            try:
-                conn.unbind()
-            except Exception:
-                pass
+        reason = f"could not reach the directory ({type(exc).__name__})"
+    if conn is not None:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+    return None, reason
+
+
+def bind_as(server_url: Optional[str], user_dn: Optional[str], password: Optional[str]) -> Tuple[bool, str]:
+    """One simple bind as `user_dn` over TLS. Returns (ok, reason); never raises."""
+    conn, reason = open_bound(server_url, user_dn, password)
+    if conn is None:
+        return False, reason
+    try:
+        conn.unbind()
+    except Exception:
+        pass
+    return True, reason
 
 
 def directory_password_ok(db: Session, tenant_id: int, user: GRCUser, password: Optional[str]) -> bool:

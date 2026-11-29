@@ -547,6 +547,12 @@ def login(
             # never lock out a local account (incl. the tenant admin).
             from ..services.ldap_login import directory_password_ok
             password_ok = directory_password_ok(tdb, tenant.id, user, request.password)
+        elif user is None:
+            # No account yet: a directory user may get one on first sign-in (opt-in per
+            # tenant; rate-limited per name; raises 423 while that name is locked).
+            from ..services.ldap_jit import first_sign_in
+            user = first_sign_in(tdb, tenant.id, request.username, request.password)
+            password_ok = user is not None
 
         if not password_ok:
             _dlog("RAISING 401 — user missing OR password rejected")

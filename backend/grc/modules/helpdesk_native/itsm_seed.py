@@ -194,6 +194,16 @@ _CONTRACT_ALTER_COLUMNS = [
     ("hours_rollover", "BOOLEAN NOT NULL DEFAULT FALSE"),  # night-f
     ("hours_alerts_sent", "JSON"),  # night-f
 ]
+# Directory sync (itsm_integrations/directory_sync.py): Entra source + schedule, department/manager.
+_DIRECTORY_SYNC_ALTER_COLUMNS = [
+    ("source", "VARCHAR(10) DEFAULT 'ldap'"),  # mail-ldap
+    ("entra_connection_id", "INTEGER"),  # mail-ldap
+    ("schedule", "VARCHAR(10) DEFAULT 'off'"),  # mail-ldap
+    ("last_status", "VARCHAR(20)"),  # mail-ldap
+    ("last_error", "TEXT"),  # mail-ldap
+    ("last_trigger", "VARCHAR(20)"),  # mail-ldap
+]
+_DIRECTORY_PERSON_ALTER_COLUMNS = [("department", "VARCHAR(255)"), ("manager_email", "VARCHAR(255)")]  # mail-ldap
 # The contract hours bank a billable worklog draws from (contracts/hours.py).
 _WORKLOG_ALTER_COLUMNS = [
     ("contract_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # night-f
@@ -704,6 +714,8 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_escalation_rule", _ESCALATION_RULE_ALTER_COLUMNS)  # night-e
              + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS)  # wave-d
              + _alter_add_columns(db, "grc_hd_ticket_worklog", _WORKLOG_ALTER_COLUMNS)  # night-f
+             + _alter_add_columns(db, "grc_itsm_directory_sync", _DIRECTORY_SYNC_ALTER_COLUMNS)  # mail-ldap
+             + _alter_add_columns(db, "grc_itsm_directory_people", _DIRECTORY_PERSON_ALTER_COLUMNS)  # mail-ldap
              + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants

@@ -24,13 +24,12 @@ first resolve a configured account; with none, or one missing its host, they ret
 a no-op result and never open a socket. The `notify_*` hooks call `send()`, so a
 help desk with no mailbox configured runs exactly as before.
 
-Thread stitching: Frappe matched inbound replies to a ticket via the core
-Communication's Message-ID (In-Reply-To / References headers). The native
-Communication store (_60, not editable here) has no message_id column, so outbound
-subjects carry a `[#<id>]` reference token and inbound reads it back — the standard
-help-desk subject-token convention.
-# ponytail: subject-token threading, not Message-ID. Upgrade path: add a
-# message_id column to HDCommunication and match headers, when _60 is editable.
+Thread stitching (Frappe matched replies by the Communication's Message-ID): every
+outbound mail that names a ticket carries a Message-ID recorded in grc_hd_mail_message
+(mail_thread), and so does every inbound mail that became a ticket or a reply. An
+inbound reply is matched by In-Reply-To, then References, then the `[#<id>]` subject
+token outbound subjects still carry. Whatever matched, the mail joins the ticket only
+when its sender is on that ticket (_sender_role).
 """
 from __future__ import annotations
 
@@ -56,7 +55,7 @@ from sqlalchemy.orm import Session
 from ...crypto import decrypt_secret, encrypt_secret
 from .html_sanitize import html_to_text, message_html  # rte
 from ...models import HDEmailAccount, HDSettings, HDTicket, get_db
-from . import tickets
+from . import mail_thread, tickets
 from .audit import hd_audit
 from .common import current_user_email, require_settings_manage, require_settings_view, tenant_id
 
@@ -258,15 +257,18 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
     msg["To"] = ", ".join(recipients)
     for k, v in (headers or {}).items():
         msg[k] = v
+    if not msg["Message-ID"]:
+        msg["Message-ID"] = mail_thread.new_message_id(from_addr)
     msg.attach(MIMEText(html_to_text(html, force=True), "plain", "utf-8"))  # rte: text alternative first
     msg.attach(MIMEText(html, "html", "utf-8"))  # ...the HTML part last = preferred
 
     password = decrypt_secret(acc.smtp_password) or ""
     port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
     try:
+        message_id = msg["Message-ID"]
         if is_graph:  # Microsoft 365: same tagged subject + X- headers, sent via Graph
             from . import graph_mail
-            graph_mail.send(acc, recipients, subject, html, headers)
+            message_id = graph_mail.send(acc, recipients, subject, html, headers)  # Exchange assigns the id
         elif acc.smtp_use_tls:
             with smtplib.SMTP(acc.smtp_host, port, timeout=15) as s:
                 s.ehlo()
@@ -281,7 +283,8 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
                 if acc.smtp_user:
                     s.login(acc.smtp_user, password)
                 s.sendmail(from_addr, recipients, msg.as_string())
-        return {"sent": True, "recipients": recipients}
+        mail_thread.remember(db, tid, ticket_id, message_id, "out")
+        return {"sent": True, "recipients": recipients, "message_id": message_id}
     except Exception as e:  # noqa: BLE001 — never let a mail failure escape
         logger.warning("helpdesk.mail.send_failed tenant=%s err=%s", tid, e)
         return {"sent": False, "error": str(e)}
@@ -446,6 +449,18 @@ def _ticket_id_from_subject(subject: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+def _thread_candidates(db: Session, tid: int, headers: Message, subject: str):
+    """(ticket id, how it matched) in trust order: In-Reply-To/References, then the
+    subject token. The caller takes the first one the sender is on."""
+    seen = []
+    for ticket_id in mail_thread.ticket_ids_for(db, tid, headers):
+        seen.append(ticket_id)
+        yield ticket_id, "matched by Message-ID"
+    ref_id = _ticket_id_from_subject(subject)
+    if ref_id is not None and ref_id not in seen:
+        yield ref_id, "matched by subject [#id]"
+
+
 def _sender_role(ticket: HDTicket, sender: Optional[str]) -> Optional[str]:
     """Security: a mail threads onto a ticket only when it comes from someone on that
     ticket — 'customer' (requester / contact) or 'agent' (assigned agent). Anyone else
@@ -501,8 +516,8 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
         db.commit()
         return None
 
-    ref_id = _ticket_id_from_subject(subject)
-    if ref_id is not None:
+    inbound_id, in_reply_to = headers.get("Message-ID"), headers.get("In-Reply-To")
+    for ref_id, how in _thread_candidates(db, tid, headers, subject):
         existing = db.query(HDTicket).filter(
             HDTicket.id == ref_id, HDTicket.tenant_id == tid
         ).first()
@@ -510,16 +525,18 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
         if role == "customer":
             # reply to an existing ticket (reopen + Received Communication + notify agents)
             res = tickets.receive_customer_reply(db, tid, str(ref_id), body, sender=sender)
-            mail_rules.record(db, tid, sample, "threaded", ticket_id=res.get("name"))
+            mail_rules.record(db, tid, sample, "threaded", ticket_id=res.get("name"), detail=how)
             db.commit()
+            mail_thread.remember(db, tid, res.get("name"), inbound_id, "in", in_reply_to)
             return res.get("name")
         if role == "agent":
             # the agent answered a notification email: keep it as an internal note — it must
             # not count as a customer reply (that would reopen / flip the ticket's status)
             from . import replies
             replies._add_comment(db, tid, existing, f"(by email) {body}", sender)
-            mail_rules.record(db, tid, sample, "threaded", ticket_id=existing.id, detail="agent note")
+            mail_rules.record(db, tid, sample, "threaded", ticket_id=existing.id, detail=f"agent note, {how}")
             db.commit()
+            mail_thread.remember(db, tid, existing.id, inbound_id, "in", in_reply_to)
             return str(existing.id)
 
     # no match → a brand-new ticket (its acknowledgement hook fires on create)
@@ -535,6 +552,7 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
         mail_rules.record(db, tid, sample, "created", rule=verdict.rule, ticket_id=t.id,
                           detail=f"rule: {verdict.rule.name}" if verdict.rule else None)
         db.commit()
+        mail_thread.remember(db, tid, t.id, inbound_id, "in", in_reply_to)
         from .ai_assist import suggest_for_email_ticket  # ai-fill: AI category for the agent to apply (never raises)
         suggest_for_email_ticket(db, tid, t)
     return res.get("name")
