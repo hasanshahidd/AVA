@@ -49,6 +49,7 @@ type Pos = Record<string, [number, number]>;
 const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 15000, RESTORE_CAP_MS = 60000, SETTLE_MS = 700;
 let positions: Map<string, Pos> | null = null;
 let restoreTimer: number | null = null, saveTimer: number | null = null;
+let restoring = new Set<string>();   // the regions a running restore is putting back
 
 const load = () => {
   if (positions) return positions;
@@ -82,9 +83,9 @@ function elOf(id: string): Element | null {
 }
 function record(e: Event) {
   const el = e.target;
-  if (restoreTimer != null || !(el instanceof Element)) return;   // while positions are being put back, nothing is recorded
+  if (!(el instanceof Element)) return;
   const id = idOf(el);
-  if (!id) return;
+  if (!id || (restoreTimer != null && restoring.has(id))) return;   // a region being put back is not recorded meanwhile
   const map = load(), key = keyNow();
   // content that shrank (a re-render, data refetch) clamps the region to its bottom: not a user scroll, keep the position
   const prev = map.get(key)?.[id];
@@ -102,6 +103,7 @@ function restore() {
   stopRestore();
   const want = load().get(keyNow());
   if (!want || !Object.keys(want).length) return;
+  restoring = new Set(Object.keys(want));
   const t0 = Date.now();
   let settledAt = 0;
   document.documentElement.setAttribute('data-nav-restoring', '');
