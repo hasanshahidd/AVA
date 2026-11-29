@@ -10,7 +10,7 @@ import { apiClient } from "@/lib/api";
 import { Card, Empty, Loading, T, nfmt } from "../dashboard/_components/kit";
 import ScheduleModal, { type ScheduleEditor } from "../reports/ScheduleModal";
 import { Btn } from "./_admin";
-import { fmtH } from "./_dash";
+import { Nil, fmtH } from "./_dash";
 import { HowThisWorks } from "./_how";
 import { useHd } from "./_ui";
 import { useQueryParam } from "@/lib/useQueryParam";
@@ -34,9 +34,11 @@ const TAT_COLUMNS = [
 const TABS = [{ id: "by_team", label: "By team" }, { id: "by_priority", label: "By priority" }, { id: "by_agent", label: "By agent" }] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-const pctCell = (v: number | null) => (
-  <span style={{ color: v == null ? T.faint : v >= 90 ? T.success : v >= 60 ? T.warning : T.danger }}>{v == null ? "—" : `${v}%`}</span>
+const pctCell = (v: number | null) => (v == null ? <Nil>No target</Nil> :
+  <span style={{ color: v >= 90 ? T.success : v >= 60 ? T.warning : T.danger }}>{`${v}%`}</span>
 );
+// an average or median with nothing to average: say why, not "—"
+const hrsCell = (v: number | null, none: string) => (v == null ? <Nil>{none}</Nil> : fmtH(v));
 // the list filter a row opens: its team / priority / agent ("No team" / "No priority" = not set)
 const rowFilter = (tab: Tab, r: TatRow): Drill =>
   tab === "by_agent" ? { agent: r.agent } : tab === "by_team" ? { team: r.group === "No team" ? NONE : r.group }
@@ -140,11 +142,11 @@ export function TatCard({ q, periodDays, periodLabel, drill }: { q: string; peri
                   <tr key={r.agent || r.group} className="border-t border-[#F1F3F7] tabular-nums text-[#334155]">
                     <td className="max-w-[220px] truncate py-1.5 pr-2 text-[#0F172A]">{cell(go({}, r.tickets), r.group, `Open the ${nfmt(r.tickets)} tickets`)}</td>
                     <td className="py-1.5 text-right">{cell(go({}, r.tickets), nfmt(r.tickets))}</td>
-                    <td className="py-1.5 text-right">{cell(fr, fmtH(r.avg_first_response_hours), frTip)}</td>
-                    <td className="py-1.5 text-right">{cell(fr, fmtH(r.median_first_response_hours), frTip)}</td>
+                    <td className="py-1.5 text-right">{cell(fr, hrsCell(r.avg_first_response_hours, "No replies"), frTip)}</td>
+                    <td className="py-1.5 text-right">{cell(fr, hrsCell(r.median_first_response_hours, "No replies"), frTip)}</td>
                     <td className="py-1.5 text-right">{cell(go({ fr_sla: "within,late" }, r.first_response_judged), pctCell(r.first_response_sla_pct), `Over ${nfmt(r.first_response_judged ?? 0)} tickets with a response target`)}</td>
-                    <td className="py-1.5 text-right">{cell(res, fmtH(r.avg_resolution_hours), resTip)}</td>
-                    <td className="py-1.5 text-right">{cell(res, fmtH(r.median_resolution_hours), resTip)}</td>
+                    <td className="py-1.5 text-right">{cell(res, hrsCell(r.avg_resolution_hours, "None resolved"), resTip)}</td>
+                    <td className="py-1.5 text-right">{cell(res, hrsCell(r.median_resolution_hours, "None resolved"), resTip)}</td>
                     <td className="py-1.5 text-right">{cell(go({ res_sla: "within,late" }, r.resolution_judged), pctCell(r.resolution_sla_pct), `Over ${nfmt(r.resolution_judged ?? 0)} tickets with a resolution target`)}</td>
                   </tr>
                 );

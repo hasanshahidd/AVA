@@ -414,8 +414,9 @@ class NativeDashboard:
         cur_pct, _ = self._sla_pct(self._cur)
         prev_pct, _ = self._sla_pct(self._prev)
         return {"title": "% SLA Fulfilled", "value": self._round(cur_pct, 0),
-                "suffix": "%", "delta": self._change(cur_pct, prev_pct, 0),
-                "deltaSuffix": "%",
+                # a rate's change is in percentage points (27.3% vs 25.0% -> +2.3 pts), not a relative %
+                "suffix": "%", "delta": self._change(cur_pct, prev_pct, 1),
+                "deltaSuffix": " pts",
                 "tooltip": "% of tickets created that were resolved within SLA"}
 
     def _avg_first_response(self, window):

@@ -66,6 +66,12 @@ export default function ContractsPage() {
     c.kind === "supplier" ? c.supplier_name
       : c.kind === "customer" ? nameOf(o?.customers, c.customer_id) || "Customer"
         : nameOf(o?.departments, c.department_id) || "Department";
+  // what the contract covers, by the same rule the ticket lookup uses (asset, customer, department)
+  const covers = (c: any): string[] => [
+    (c.assets || []).length ? `${c.assets.length} asset${c.assets.length === 1 ? "" : "s"}` : "",
+    c.customer_id ? `All ${nameOf(o?.customers, c.customer_id) || "customer"} tickets` : "",
+    c.department_id ? `All ${nameOf(o?.departments, c.department_id) || "department"} tickets` : "",
+  ].filter(Boolean);
 
   // tiles count the same rows the list shows (kind + search applied), so a tile equals the list it opens
   const matching = useMemo(() => {
@@ -121,7 +127,8 @@ export default function ContractsPage() {
         </td>
         <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${KIND_CHIP[c.kind] || ""}`}>{KIND_LABEL[c.kind] || c.kind}</span></td>
         <td className="px-4 py-2.5 text-slate-600" title={(c.assets || []).map((a: any) => a.name).join(", ")}>
-          {(c.assets || []).length ? `${c.assets.length} asset${c.assets.length === 1 ? "" : "s"}` : "—"}
+          {covers(c).length ? covers(c).map((x) => <div key={x}>{x}</div>)
+            : <span className="text-slate-400" title="Link assets, a customer or a department in Edit so tickets pick this contract up">Not linked</span>}
           {c.hours_total && <div className="text-[12px] text-slate-500">{c.hours_total} h {(PERIOD_LABEL[c.hours_period] || "").toLowerCase()}</div>}
         </td>
         <td className="px-4 py-2.5 text-slate-600">
