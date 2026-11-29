@@ -66,7 +66,10 @@ export default function ChangeCalendar() {
   const { hasPermission } = usePermissions();
   const canAdmin = hasPermission("helpdesk:settings:manage");
 
-  const changes = data?.changes || [];
+  // ?clash=1 shows only the clashing changes (the clash chip's count is exactly what it then shows)
+  const [clashOnly, setClashOnly] = useQueryParam<string>("clash", "", ["1"]);
+  const allChanges = data?.changes || [];
+  const changes = clashOnly ? allChanges.filter((c) => c.clashes_with.length) : allChanges;
   const freezes = data?.freezes || [];
   const rels = data?.releases || [];
   const relPill = (r: Rel) => (
@@ -81,7 +84,7 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
   const today = dayStart(new Date()).getTime();
   const inRange = (s: string, e: string | null) => utcDate(s).getTime() < nextMonth.getTime() && utcDate(e || s).getTime() >= month.getTime();
   const inMonth = changes.filter((c) => inRange(c.planned_start, c.planned_end));
-  const clashCount = changes.filter((c) => c.clashes_with.length).length;
+  const clashCount = allChanges.filter((c) => c.clashes_with.length && inRange(c.planned_start, c.planned_end)).length;
   const shift = (n: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1));
 
   const pill = (c: Chg) => (
@@ -111,10 +114,12 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
         <Btn onClick={() => { const n = new Date(); setMonth(new Date(n.getFullYear(), n.getMonth(), 1)); }}>Today</Btn>
         <Btn onClick={() => shift(1)} aria-label="Next month" icon={<ChevronRight size={14} />}>{""}</Btn>
         <h2 className="m-0 ml-1 text-[15px] font-semibold">{month.toLocaleString(undefined, { month: "long", year: "numeric" })}</h2>
-        {clashCount > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[11.5px] font-semibold text-red-700">
-            <AlertTriangle size={12} /> {clashCount} change{clashCount === 1 ? "" : "s"} clash
-          </span>
+        {(clashCount > 0 || clashOnly) && (
+          <button type="button" onClick={() => setClashOnly(clashOnly ? null : "1", { replace: true })} aria-pressed={!!clashOnly}
+            title={clashOnly ? "Show every change again" : "Show only the clashing changes"}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold ${clashOnly ? "bg-red-600 text-white" : "bg-red-50 text-red-700 hover:bg-red-100"}`}>
+            <AlertTriangle size={12} /> {clashCount} change{clashCount === 1 ? "" : "s"} clash this month{clashOnly ? " · showing only these" : ""}
+          </button>
         )}
         <div className="ml-auto hidden flex-wrap items-center gap-3 text-[11px] text-[#64748B] md:flex">
           <span>Edge = risk:</span>

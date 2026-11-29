@@ -39,7 +39,6 @@ export default function ContractsPage() {
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("helpdesk:settings:manage");
   const list = useHd<any[]>("/contracts");
-  const sum = useHd<Record<string, number>>("/contracts/summary");
   const opts = useHd<Options>("/contracts/options");
   const del = useConfirmDelete();
   const [q, setQ] = useState("");
@@ -53,7 +52,7 @@ export default function ContractsPage() {
   const [hoursFor, setHoursFor] = useState<any>(null);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
 
-  const reload = () => { list.reload(); sum.reload(); };
+  const reload = () => { list.reload(); };
   const rows: any[] = Array.isArray(list.data) ? list.data : [];
   const o = opts.data;
   const nameOf = (arr: { id: number; name: string }[] | undefined, id: any) => arr?.find((x) => x.id === id)?.name;
@@ -62,12 +61,14 @@ export default function ContractsPage() {
       : c.kind === "customer" ? nameOf(o?.customers, c.customer_id) || "Customer"
         : nameOf(o?.departments, c.department_id) || "Department";
 
-  const shown = useMemo(() => {
+  // tiles count the same rows the list shows (kind + search applied), so a tile equals the list it opens
+  const matching = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return rows.filter((c) =>
-      (!kind || c.kind === kind) && (!status || c.effective_status === status) &&
+    return rows.filter((c) => (!kind || c.kind === kind) &&
       (!s || [c.reference, c.title, c.supplier_name, c.support_reference, c.po_number].some((v) => (v || "").toLowerCase().includes(s))));
-  }, [rows, q, kind, status]);
+  }, [rows, q, kind]);
+  const tileCount = (key: string) => (key ? matching.filter((c) => c.effective_status === key).length : matching.length);
+  const shown = useMemo(() => matching.filter((c) => !status || c.effective_status === status), [matching, status]);
 
   // Tree: a contract whose parent is filtered out shows as a top-level row.
   const byId = useMemo(() => new Map(rows.map((c) => [c.id, c])), [rows]);
@@ -170,18 +171,22 @@ export default function ContractsPage() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {TILES.map((t) => {
-          const n = t.key ? sum.data?.[t.key] : sum.data?.total;
+          const n = tileCount(t.key);
           const on = status === t.key;
           return (
             <button key={t.label} onClick={() => setStatus(t.key)} aria-pressed={on}
               className={`rounded-xl border bg-white px-4 py-3 text-left transition hover:border-[#005B96]/40 ${on ? "border-[#005B96] ring-1 ring-[#005B96]/30" : "border-[#EEF1F5]"}`}>
               <div className="text-[12px] font-medium text-slate-500">{t.label}</div>
-              <div className="mt-1 text-[22px] font-semibold text-[#0F172A]">{sum.loading ? "…" : n ?? 0}</div>
+              <div className="mt-1 text-[22px] font-semibold tabular-nums text-[#0F172A]">{list.loading && !rows.length ? "…" : n.toLocaleString()}</div>
             </button>
           );
         })}
       </div>
 
+      {!list.loading && rows.length > 0 && (
+        <p className="m-0 text-[13px] text-[#334155]"><b className="text-[15px] font-semibold text-[#0F172A]">{shown.length.toLocaleString()}</b> {shown.length === 1 ? "contract" : "contracts"}
+          {status ? ` · ${(STATUS[status] || STATUS.active).label}` : ""}{kind ? ` · ${KIND_LABEL[kind]}` : ""}{q.trim() ? " · search applied" : ""}</p>
+      )}
       {list.error && <ErrorBanner msg={list.error} />}
       {list.loading ? <Loading what="contracts" /> : shown.length === 0 ? (
         <Empty icon={FileSignature} title={rows.length ? "No contracts match" : "No contracts yet"}
