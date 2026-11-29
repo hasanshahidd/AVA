@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
     AuditLog,
+    HDAgent,
     GRCUser,
     HDBusinessService,
     HDCIRelationship,
@@ -41,6 +42,7 @@ TABLES = (
     HDCommunication, HDTicketComment, HDTicketActivity,
     HDConfigurationItem, HDBusinessService,
     HDCIType, HDCIRelationshipType, HDCIRelationship,
+    HDAgent,  # the ticket list reads agent names
 )
 
 
