@@ -208,6 +208,7 @@ _DIRECTORY_SYNC_ALTER_COLUMNS = [
     ("last_status", "VARCHAR(20)"),  # mail-ldap
     ("last_error", "TEXT"),  # mail-ldap
     ("last_trigger", "VARCHAR(20)"),  # mail-ldap
+    ("bind_secret_enc", "TEXT"),  # r5-directory
 ]
 _DIRECTORY_PERSON_ALTER_COLUMNS = [("department", "VARCHAR(255)"), ("manager_email", "VARCHAR(255)")]  # mail-ldap
 _CI_ALTER_COLUMNS = [("location_id", "INTEGER")]  # ui-polish: CMDB CI site › building › floor

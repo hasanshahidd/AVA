@@ -188,11 +188,13 @@ class DirSettingsBody(BaseModel):
     source: Optional[Literal["ldap", "entra"]] = None
     entra_connection_id: Optional[int] = None
     schedule: Optional[Literal["off", "hourly", "daily"]] = None
+    bind_password: Optional[str] = Field(None, max_length=1024)  # saved encrypted, never returned; redacted in audit
+    forget_bind_password: Optional[bool] = None
 
 
 class DirRunBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    password: Optional[str] = None       # LDAP bind password: used once, never stored; redacted in audit
+    password: Optional[str] = Field(None, max_length=1024)  # this run only (else the saved one); redacted in audit
     dry_run: bool = True
     force: bool = False                  # confirm a run that would flag/deactivate over 20% of people
 

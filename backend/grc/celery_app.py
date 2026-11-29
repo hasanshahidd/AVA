@@ -92,7 +92,7 @@ celery_app = Celery(
         "grc.tasks.helpdesk_maintenance",
         "grc.tasks.helpdesk_digest",  # Help Desk per-agent daily digest email (night-b)
         "grc.tasks.helpdesk_itsm_sync",  # Help Desk two-way ITSM sync poll (itsm-sync)
-        "grc.tasks.helpdesk_directory_sync",  # Help Desk scheduled Entra directory sync (mail-ldap)
+        "grc.tasks.helpdesk_directory_sync",  # Help Desk scheduled directory sync: Entra or AD/LDAP (mail-ldap, r5)
     ],
 )
 
@@ -306,7 +306,7 @@ celery_app.conf.update(
             "schedule": 5 * 60,
             "options": {"queue": "parsing", "expires": 280},
         },
-        # Help Desk directory sync: tenants that chose an hourly/daily Entra ID sync run when due.
+        # Help Desk directory sync: tenants that chose an hourly/daily Entra ID or AD/LDAP sync run when due.
         "helpdesk-directory-sync": {
             "task": "grc.tasks.helpdesk_directory_sync.run_due",
             "schedule": 15 * 60,
