@@ -504,8 +504,9 @@ export default function TicketDetail() {
               actions; ApprovalPanel shows the vote detail once an approval is open. */}
           {t.process === "change" && (
             <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
+              {/* heading on its own line: the actions carry wrap-able notes (SoD, CAB) that squeezed it */}
+              <div className="space-y-1">
+                <span className="block text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
                 <ChangeActions change={t} onChanged={reload} />
               </div>
               <PropRow label="Change type"><span className="capitalize">{t.change_type || <span className="text-slate-300">—</span>}</span></PropRow>
