@@ -96,8 +96,8 @@ export interface VulnsWorkspaceProps {
 type TriageView = 'all' | 'kev' | 'exploit' | 'cve' | 'epss' | 'exposed' | 'unassigned' | 'linked' | 'unlinked' | `sev-${SevKey}` | `dom-${string}`;
 
 // Prominent header bar — brand blue, bold white (owner ask). Sticky over the body.
-const th: React.CSSProperties = { textAlign: 'left', fontSize: 13, letterSpacing: '.03em', textTransform: 'uppercase', color: '#fff', fontWeight: 700, padding: '10px 10px', borderBottom: '1px solid #0A4C84', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: '#005B96', zIndex: 1 };
-const td: React.CSSProperties = { padding: '9px 10px', borderBottom: `1px solid ${BORDER2}`, verticalAlign: 'middle', whiteSpace: 'nowrap', fontSize: 12 };
+const th: React.CSSProperties = { textAlign: 'left', fontSize: 13, letterSpacing: '.03em', textTransform: 'uppercase', color: '#fff', fontWeight: 700, padding: '10px 8px', borderBottom: '1px solid #0A4C84', whiteSpace: 'normal', lineHeight: 1.2, position: 'sticky', top: 0, background: '#005B96', zIndex: 1 };
+const td: React.CSSProperties = { padding: '9px 8px', borderBottom: `1px solid ${BORDER2}`, verticalAlign: 'middle', whiteSpace: 'nowrap', fontSize: 12 };
 const SEV_ORDER: Record<SevKey, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
 // Click a header to sort by it (replaces the old Sort select). Metrics sort high→low, text A→Z.
 const HEADS: { key: string; label: string; sortable: boolean }[] = [
@@ -615,11 +615,11 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                               onClick={() => { rUrl.set('sel', String(v.id), 'replace'); onView(v); }}
                               style={{ cursor: 'pointer', ...(rv('sel') === String(v.id) ? { background: '#EFF5FA', boxShadow: `inset 3px 0 0 ${AC}` } : null) }} className="vrow">
                               <td style={{ ...td, fontFamily: MONO }}>VULN-{v.id}</td>
-                              <td style={{ ...td, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.title}>{shortenVulnTitle(v.title)}{v.kev_flag && <span style={{ ...pill('#C2453F', '#FBEAEA'), fontSize: 9, marginLeft: 6 }}>KEV</span>}{v.scan_mode === 'surface' && <span style={{ ...pill(MUTED, '#EEF1F3'), fontSize: 9, marginLeft: 6 }} title="Surface / Unauthenticated scan">Surface</span>}{v.scan_mode === 'credentialed' && <span style={{ ...pill(ACS, '#EFF5FA'), fontSize: 9, marginLeft: 6 }} title="Authenticated scan">Auth</span>}</td>
+                              <td style={{ ...td, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.title}>{shortenVulnTitle(v.title)}{v.kev_flag && <span style={{ ...pill('#C2453F', '#FBEAEA'), fontSize: 9, marginLeft: 6 }}>KEV</span>}{v.scan_mode === 'surface' && <span style={{ ...pill(MUTED, '#EEF1F3'), fontSize: 9, marginLeft: 6 }} title="Surface / Unauthenticated scan">Surface</span>}{v.scan_mode === 'credentialed' && <span style={{ ...pill(ACS, '#EFF5FA'), fontSize: 9, marginLeft: 6 }} title="Authenticated scan">Auth</span>}</td>
                               {/* LINKED ASSET — promoted to a prominent lead field so "this finding → this asset" reads at a glance */}
-                              <td style={{ ...td, maxWidth: 230 }}>
+                              <td style={{ ...td, maxWidth: 180 }}>
                                 {assets.length ? (
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, maxWidth: 230 }} title={assets.join(', ')}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, maxWidth: 180 }} title={assets.join(', ')}>
                                     <span style={{ width: 22, height: 22, borderRadius: 6, background: ACSOFT, color: AC, display: 'grid', placeItems: 'center', flex: 'none' }}><Server size={12} /></span>
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><b style={{ fontWeight: 600, color: INK }}>{assets[0]}</b>{assets.length > 1 && <span style={{ color: FAINT, fontWeight: 500 }}> +{assets.length - 1}</span>}</span>
                                   </span>
@@ -634,7 +634,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                               <td style={td}><PriorityContextualCell v={v} /></td>
                               <td style={td}><span style={{ ...pill('#B23A3A', '#fff'), border: '1px solid #F3D3DA', textTransform: 'capitalize' }}>{(v.status || 'open').replace(/_/g, ' ')}</span></td>
                               <td style={td}>{due ? <b style={{ fontWeight: 600, color: due.c }}>{due.t}</b> : <span style={{ color: FAINT }}>—</span>}</td>
-                              <td style={td}>
+                              <td style={{ ...td, whiteSpace: 'normal', maxWidth: 150 }}>{/* wraps: the register never scrolls sideways at 1366 */}
                                 {depts && depts.length ? (
                                   <span style={{ display: 'inline-flex', flexDirection: 'column', lineHeight: 1.25 }} title={[...depts, owner].filter(Boolean).join(' · ')}>
                                     <span style={{ color: SEC }}>{depts[0]}{depts.length > 1 && <span style={{ color: FAINT }}> +{depts.length - 1}</span>}</span>
