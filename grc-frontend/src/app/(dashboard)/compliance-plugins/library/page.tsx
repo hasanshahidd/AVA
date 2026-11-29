@@ -2,6 +2,7 @@
 
 export const dynamic = 'force-dynamic';
 
+import { BackLink } from '@/components/interactive/BackLink';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { compliancePluginsApi } from '@/lib/api';
@@ -118,6 +119,7 @@ export default function RuleLibraryPage() {
     <div className="px-6 py-2 max-w-7xl mx-auto flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex items-start justify-between gap-3">
         <div>
+          <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-sm text-blue-600 hover:underline" />
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-gray-900">
             <Library className="h-6 w-6 text-blue-600" />
             Compliance Rules

@@ -1,5 +1,6 @@
 'use client';
 
+import { BackLink } from '@/components/interactive/BackLink';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
@@ -240,6 +241,7 @@ export default function CisIngestPage() {
     <div className="space-y-5">
       {/* Header */}
       <div>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-sm text-blue-600 hover:underline" />
         <h1 className="text-xl font-semibold text-gray-900">Import CIS Benchmark PDF</h1>
         <p className="text-sm text-gray-600 mt-1">
           Drop a PDF and the pipeline extracts every rule, synthesises check
