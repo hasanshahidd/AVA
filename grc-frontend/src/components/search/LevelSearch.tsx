@@ -20,6 +20,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Globe, LayoutGrid, Loader2, Search, X } from 'lucide-react';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { useDrill } from '@/lib/interactive/drill';
 import { explore, globalSearch, searchError, type Hit } from '@/lib/interactive/search-api';
 import { openEverywhere, qualifiers, type Picks } from '@/lib/interactive/searchFilters';
 import { findLevel, type Level } from '@/lib/interactive/searchLevels';
@@ -35,6 +36,7 @@ const visible = (e: Element) => { const r = e.getBoundingClientRect(); return r.
 const inputCls = 'h-[30px] w-full rounded-[8px] border border-[#E2E5EC] bg-white pl-8 pr-7 text-[12.5px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] focus:border-[#005B96] focus:ring-2 focus:ring-[rgba(0,91,150,.18)] [&::-webkit-search-cancel-button]:hidden';
 const link = 'inline-flex max-w-full cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11.5px] font-medium text-[#005B96] underline-offset-2 hover:underline outline-none focus-visible:underline';
 const count = 'shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]';
+const countBtn = `${count} cursor-pointer rounded border-0 bg-transparent px-0.5 py-0 underline-offset-2 hover:text-[#005B96] hover:underline outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]`;
 
 type Dom = { kit: boolean; foreign: HTMLInputElement | null; rows: number };
 /** What the rendered page already has: a kit search bar, a plain search box of its own, a list of rows. */
@@ -177,6 +179,14 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
     ? (list.data ? [{ key: one, label: cat?.types.find((t) => t.key === one)?.heading ?? list.data.counting, total: list.data.total, hits: list.data.rows }] : [])
     : (groups.data?.groups ?? []).map((g) => ({ key: g.key, label: cat?.types.find((t) => t.key === g.key)?.heading ?? g.label, total: g.total, hits: g.hits }));
   const n = active && res.data ? sections.reduce((s, x) => s + x.total, 0) : undefined;
+  // the number is a control: one record type -> the drill drawer with the same Explore query (drawer total = this number);
+  // several types -> the grouped matches under the bar
+  const drill = useDrill();
+  const drillQuery = one ? `type:${one} ${base} ${n != null ? query : ''}`.replace(/\s+/g, ' ').trim() : '';
+  const openCount = () => {
+    if (drillQuery) drill.open({ entity: 'searchResults', filters: { query: drillQuery }, title: `${level.module} · ${level.noun ?? level.scope}${n != null && typed ? ` matching "${typed}"` : ''}` });
+    else { setOpen(true); box.current?.scrollIntoView({ block: 'nearest' }); }
+  };
   const shown = sections.reduce((s, x) => s + x.hits.length, 0);
 
   // tiles and metrics of the page whose title matches the text: a click shows the tile and opens its records
@@ -215,9 +225,11 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
           {text && <button type="button" aria-label="Clear search" onClick={() => setText('')} className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={13} /></button>}
         </label>
         <FilterButton open={panel} n={pickCount(picks)} onClick={() => setPanel((o) => !o)} />
-        <span className={count} aria-live="polite" data-level-count={n ?? total ?? ''} data-level-total={total ?? ''} data-level-rows={shown}>
+        <button type="button" className={countBtn} aria-live="polite" data-level-count={n ?? total ?? ''} data-level-total={total ?? ''} data-level-rows={shown}
+          data-level-drill={drillQuery ? 'drawer' : 'list'} onClick={openCount}
+          title={drillQuery ? `Open the ${(n ?? total ?? 0).toLocaleString()} ${level.noun ?? 'records'} in a drawer` : 'Show the matches below the bar, grouped by record type'}>
           {n != null ? <><b className="font-semibold text-[#0F172A]">{n.toLocaleString()}</b>{total != null ? ` of ${total.toLocaleString()}` : ''}</> : total != null ? <b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> : '…'} {level.noun ?? 'records'}
-        </span>
+        </button>
       </div>
       {(pickCount(picks) > 0 || typed.length >= 2) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -322,6 +334,16 @@ function RowsBar({ level, foreign, tick }: { level: Level; foreign: HTMLInputEle
     setN((cur) => (cur[0] === left && cur[1] === most.current ? cur : [left, most.current]));
   }, [level.rows, foreign, q, picked, text]);
   useEffect(() => { apply(); }, [apply, tick]);
+  // page-local list: the count scrolls to the rows it counts and flashes them
+  const showRows = () => {
+    const main = box.current?.closest('main');
+    const first = main ? listRows(main, level.rows).find((r) => !r.hasAttribute(HIDE)) : undefined;
+    const el = (first?.closest('table') as HTMLElement | null) ?? first ?? foreign;
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.style.outline = '2px solid #005B96'; el.style.outlineOffset = '2px';
+    window.setTimeout(() => { el.style.outline = ''; el.style.outlineOffset = ''; }, 1600);
+  };
   useEffect(() => () => { document.querySelectorAll(`[${HIDE}]`).forEach((r) => r.removeAttribute(HIDE)); }, []);
   useEffect(() => {
     const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setMenu(false); };
@@ -365,9 +387,10 @@ function RowsBar({ level, foreign, tick }: { level: Level; foreign: HTMLInputEle
             </div>
           )}
         </span>
-        <span className={count} aria-live="polite" data-level-count={n[0]} data-level-total={n[1]} title="Rows listed on this page">
+        <button type="button" className={countBtn} aria-live="polite" data-level-count={n[0]} data-level-total={n[1]} data-level-drill="list" onClick={showRows}
+          title="These rows are listed on this page (no record type to open in a drawer): click to scroll to them">
           <b className="font-semibold text-[#0F172A]">{n[0].toLocaleString()}</b> of {n[1].toLocaleString()} rows
-        </span>
+        </button>
       </div>
       {(nPicked > 0 || text.trim().length >= 2) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
