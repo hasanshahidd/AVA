@@ -128,11 +128,14 @@ function install() {
       const cur = read(), from = here();
       const next = url == null ? from : (() => { try { const u = new URL(String(url), window.location.href); return `${u.pathname}${u.search}`; } catch { return from; } })();
       const st = nextState(kind, cur, from, next, newKey());
-      if (kind === 'push' && st.__navDepth > 0) {   // same page (drawer, tab, filter): the page keeps its scroll
-        const p = load().get(keyNow());
-        if (p) { load().set(st.__navKey, { ...p }); save(); }
+      const samePage = kind === 'push' && st.__navDepth > 0;
+      if (samePage) {   // same page (drawer, tab, filter): the page keeps its scroll; a new drawer level starts at its top
+        const { drawer: _drawer, ...page } = load().get(keyNow()) ?? {};
+        if (Object.keys(page).length) { load().set(st.__navKey, page); save(); }
       }
       const out = orig.call(this, { ...(data && typeof data === 'object' ? data : {}), ...st }, unused, url);
+      // and puts it back if a re-render clamped it (e.g. the drawer closing after a Back that restored it while shorter)
+      if (samePage) queueMicrotask(restore);
       // not synchronously: Next calls pushState inside a useInsertionEffect, where a React update is dropped
       queueMicrotask(sync);
       return out;
