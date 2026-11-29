@@ -45,9 +45,11 @@ const keyNow = () => read().__navKey ?? 'entry0';
 
 /* ------------------------------------------------------------------ scroll per history entry */
 type Pos = Record<string, [number, number]>;
-const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 6000, SETTLE_MS = 700;
+// RESTORE_MS: a pane that renders after slow data (dev) still gets its scroll back; any user input ends it sooner
+const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 15000, RESTORE_CAP_MS = 60000, SETTLE_MS = 700;
 let positions: Map<string, Pos> | null = null;
 let restoreTimer: number | null = null, saveTimer: number | null = null;
+let restoring = new Set<string>();   // the regions a running restore is putting back
 
 const load = () => {
   if (positions) return positions;
@@ -81,26 +83,37 @@ function elOf(id: string): Element | null {
 }
 function record(e: Event) {
   const el = e.target;
-  if (restoreTimer != null || !(el instanceof Element)) return;   // while positions are being put back, nothing is recorded
+  if (!(el instanceof Element)) return;
   const id = idOf(el);
-  if (!id) return;
+  if (!id || (restoreTimer != null && restoring.has(id))) return;   // a region being put back is not recorded meanwhile
   const map = load(), key = keyNow();
+  // content that shrank (a re-render, data refetch) clamps the region to its bottom: not a user scroll, keep the position
+  const prev = map.get(key)?.[id];
+  if (prev && el.scrollTop < prev[0] && el.scrollTop >= el.scrollHeight - el.clientHeight - 1) return;
   const cur = { ...(map.get(key) ?? {}), [id]: [el.scrollTop, el.scrollLeft] as [number, number] };
   map.delete(key); map.set(key, cur);   // re-insert: most recently used last
   save();
 }
 function stopRestore() {
   if (restoreTimer != null) { window.clearInterval(restoreTimer); restoreTimer = null; }
+  document.documentElement.removeAttribute('data-nav-restoring');   // tests wait on it
 }
 /** Put the entry's scroll positions back, waiting for the content to be tall enough (data still loading). */
 function restore() {
   stopRestore();
   const want = load().get(keyNow());
   if (!want || !Object.keys(want).length) return;
+  restoring = new Set(Object.keys(want));
   const t0 = Date.now();
   let settledAt = 0;
+  document.documentElement.setAttribute('data-nav-restoring', '');
+  let waited = 0, last = Date.now();
   restoreTimer = window.setInterval(() => {
-    const late = Date.now() - t0 > RESTORE_MS;
+    // the clock does not run while a drawer is still loading its rows (slow data), up to a hard cap
+    const now = Date.now();
+    if (!document.querySelector('[data-drill-total][data-loading]')) waited += now - last;
+    last = now;
+    const late = waited > RESTORE_MS || now - t0 > RESTORE_CAP_MS;
     let all = true;
     for (const [id, [top, left]] of Object.entries(want)) {
       const el = elOf(id);
@@ -125,11 +138,14 @@ function install() {
       const cur = read(), from = here();
       const next = url == null ? from : (() => { try { const u = new URL(String(url), window.location.href); return `${u.pathname}${u.search}`; } catch { return from; } })();
       const st = nextState(kind, cur, from, next, newKey());
-      if (kind === 'push' && st.__navDepth > 0) {   // same page (drawer, tab, filter): the page keeps its scroll
-        const p = load().get(keyNow());
-        if (p) { load().set(st.__navKey, { ...p }); save(); }
+      const samePage = kind === 'push' && st.__navDepth > 0;
+      if (samePage) {   // same page (drawer, tab, filter): the page keeps its scroll; a new drawer level starts at its top
+        const { drawer: _drawer, ...page } = load().get(keyNow()) ?? {};
+        if (Object.keys(page).length) { load().set(st.__navKey, page); save(); }
       }
       const out = orig.call(this, { ...(data && typeof data === 'object' ? data : {}), ...st }, unused, url);
+      // and puts it back if a re-render clamped it (e.g. the drawer closing after a Back that restored it while shorter)
+      if (samePage) queueMicrotask(restore);
       // not synchronously: Next calls pushState inside a useInsertionEffect, where a React update is dropped
       queueMicrotask(sync);
       return out;
@@ -141,19 +157,27 @@ function install() {
   document.addEventListener('scroll', record, true);
   for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const) window.addEventListener(ev, stopRestore, { capture: true, passive: true });
 
-  // A link that is about to open in a new tab (Ctrl / Shift / middle / right press) gets the origin in its href.
-  document.addEventListener('mousedown', (e) => {
-    const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-    if (!a || a.closest('.cw-dashboard > aside')) return;
-    if (!(e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank')) return;   // _blank: always a new tab
+  // A link that is about to open in a new tab (Ctrl / Shift / middle / right press, or the keyboard) gets the origin in its href.
+  const addFrom = (target: EventTarget | null, newTab: (a: HTMLAnchorElement) => boolean) => {
+    const a = (target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+    if (!a || a.closest('.cw-dashboard > aside') || !newTab(a)) return;
     if (a.origin !== window.location.origin || a.pathname === window.location.pathname || a.hasAttribute('download')) return;
     const href = `${a.pathname}${a.search}${a.hash}`, withOrigin = withFrom(href, here());
     if (withOrigin !== href) a.setAttribute('href', withOrigin);
+  };
+  // _blank: always a new tab
+  document.addEventListener('mousedown', (e) => addFrom(e.target, (a) => e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank'), true);
+  // the same from the keyboard: Ctrl / Shift + Enter, or Enter on a _blank link; the context-menu key opens "open in new tab"
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) return addFrom(e.target, () => true);
+    if (e.key === 'Enter') addFrom(e.target, (a) => e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank');
   }, true);
 
   // A plain in-app <a href> (not a Next <Link>) would reload the whole document: the new page then has no history
   // state and its Back link cannot know the origin. Nothing else handled the click: make it a client navigation.
-  document.addEventListener('click', (e) => followLink(e, e.target as Element | null));
+  // on window, not document: React's own listeners sit on document (the app router's root), and they must run first
+  // (a Next <Link> or a Back link has called preventDefault by then)
+  window.addEventListener('click', (e) => followLink(e, e.target as Element | null));
 
   // a fresh document has no state: give its entry its own key, or every fresh load would share (and restore) one
   if (!read().__navKey) h.replaceState(h.state, '');

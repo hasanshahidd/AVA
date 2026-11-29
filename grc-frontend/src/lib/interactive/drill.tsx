@@ -14,9 +14,9 @@
  * copied URL reopens the same drawer. The drawer's own search / sort / group-by ride along under `d.*`
  * and are reset whenever the stack changes.
  */
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { clean, encodeStack, parseStack, qs, writeNs, type DrillTarget } from './filters';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { usePathname, useSearchParams } from 'next/navigation';
+import { clean, encodeStack, encodeTarget, parseStack, qs, writeNs, type DrillTarget } from './filters';
 import { updateUrl, type HistoryMode } from './useUrlFilters';
 
 export const DRILL_PARAM = 'drill';
@@ -52,13 +52,25 @@ function upTo(stack: DrillTarget[]) {
   writeStack(stack, 'push');
 }
 
+/* "Where I was": the card a drawer was last opened from, per page, outlined once the drawer is closed. */
+const LAST_KEY = 'idash.nav.lastCard';
+const readLast = (): Record<string, string> => { try { return JSON.parse(sessionStorage.getItem(LAST_KEY) ?? '{}'); } catch { return {}; } };
+const saveLast = (path: string, key: string) => { try { sessionStorage.setItem(LAST_KEY, JSON.stringify({ ...readLast(), [path]: key })); } catch { /* private mode: marker kept in memory only */ } };
+
 export function DrillProvider({ children }: { children: ReactNode }) {
   const sp = useSearchParams();
   const raw = sp?.get(DRILL_PARAM) ?? '';
   const stack = useMemo(() => parseStack(raw), [raw]);
 
   const norm = (t: DrillTarget): DrillTarget => ({ entity: t.entity, filters: clean(t.filters), ...(t.title ? { title: t.title } : {}) });
-  const open = useCallback((t: DrillTarget) => writeStack([norm(t)], 'push'), []);
+  const pathname = usePathname() ?? '';
+  const [last, setLast] = useState<string | null>(null);
+  useEffect(() => { setLast(readLast()[pathname] ?? null); }, [pathname]);
+  const open = useCallback((t: DrillTarget) => {
+    const key = encodeTarget({ entity: t.entity, filters: clean(t.filters) });
+    saveLast(window.location.pathname, key); setLast(key);
+    writeStack([norm(t)], 'push');
+  }, []);
   const push = useCallback((t: DrillTarget) => writeStack([...parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)), norm(t)], 'push'), []);
   const goTo = useCallback((i: number) => upTo(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, i + 1)), []);
   const back = useCallback(() => upTo(parseStack(new URLSearchParams(window.location.search).get(DRILL_PARAM)).slice(0, -1)), []);
@@ -76,7 +88,10 @@ export function DrillProvider({ children }: { children: ReactNode }) {
 
   const api = useMemo<DrillApi>(() => ({ stack, top: stack[stack.length - 1] ?? null, open, push, back, close, goTo, replaceTop, linkFor }),
     [stack, open, push, back, close, goTo, replaceTop, linkFor]);
-  return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
+  // a style rule, not a DOM write: it also marks a card that renders after its data arrives
+  const mark = last && !stack.length && typeof CSS !== 'undefined'
+    ? `main [data-drill-target="${CSS.escape(last)}"]{box-shadow:0 0 0 2px rgba(0,91,150,.45);border-radius:6px}` : '';
+  return <Ctx.Provider value={api}>{mark ? <style data-drill-last>{mark}</style> : null}{children}</Ctx.Provider>;
 }
 
 export function useDrill(): DrillApi {

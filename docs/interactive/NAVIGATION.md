@@ -180,3 +180,17 @@ field must be equal (scroll within 3 px). Results: `shots/3219/nav-matrix-<size>
 - Close (✕, Esc) pushes, so Back reopens the drawer; a no-op push is skipped, so there is never a dead Back.
 - These live in `drill.tsx`, so every `<Drill>`, `FindingsNum`, `TileMenu` "View as table" and register drill gets them.
 - A fresh document gets its own entry key at load, so a new page never inherits another page's scroll.
+- "Where I was": opening a drawer from a card records that card's target per page (sessionStorage); while no drawer
+  is open, a generated style rule outlines `main [data-drill-target="<it>"]`, also on cards that render late.
+- A new tab opened from the keyboard carries `from=` too: Ctrl/Shift+Enter or Enter on a `_blank` link, the
+  context-menu key, and Ctrl+Enter on a drawer / register row (through `openHref`).
+- A plain in-app `<a href>` is followed client-side by the kit (a full reload would lose the origin); a link inside a
+  clickable row uses `stopLink` as its onClick, and rows ignore clicks on inner links.
+- A tile with nothing behind it (still counting, or an empty id list) is plain content, never a drill into nothing.
+- Scroll restore: up to 15 s, and the clock stops while a drawer is still loading its rows (cap 60 s); any user input
+  ends it. While it runs only the regions it puts back are not recorded. A clamp from shrinking content (region at its
+  bottom, lower than saved) is not taken as the user's position. A same-page push (drawer, tab, filter) re-applies the
+  page's saved scroll but never carries a drawer level's scroll to the next level. `<html data-nav-restoring>` is set
+  while it runs (tests wait on it).
+- Plain in-app links are followed client-side from a `window` click listener, after React's own listeners on
+  `document`, so a Back link or a Next `<Link>` that called preventDefault is never navigated twice.

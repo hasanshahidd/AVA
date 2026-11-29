@@ -44,7 +44,7 @@ export function EntityRegister({ entity: key, ns = 'f', fixed, placeholder, chil
     placeholderData: keepPreviousData,
   });
   const rows = q.data?.rows ?? [], total = q.data?.total ?? 0;
-  const openRow = (r: unknown, e?: React.MouseEvent) => {
+  const openRow = (r: unknown, e?: React.MouseEvent | React.KeyboardEvent) => {
     const href = entity.rowHref?.(r);
     if (href && wantsNewTab(e)) return openHref(href, e);   // Ctrl / middle click: the record in a new tab, origin kept
     const deeper = entity.rowDrill?.(r);
@@ -102,7 +102,7 @@ export function EntityRegister({ entity: key, ns = 'f', fixed, placeholder, chil
             <tbody>
               {rows.map((r) => (
                 <tr key={entity.rowKey(r)} role="button" tabIndex={0} data-register-row onClick={(e) => { if ((e.target as Element).closest('a[href]')) return; openRow(r, e); }} onAuxClick={(e) => { if (e.button === 1 && !(e.target as Element).closest('a[href]')) openRow(r, e); }}
-                  onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r); } }}
+                  onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r, e); } }}
                   aria-label={`${entity.columns[0].text(r)}. Press Enter to ${entity.rowDrill?.(r) ? 'drill deeper' : 'open'}.`}
                   className="cursor-pointer border-b border-[#F1F3F7] outline-none hover:bg-[#F7FAFC] focus-visible:bg-[#EAF2F8]">
                   {entity.columns.map((c) => <td key={c.key} className={`overflow-hidden px-3 py-1.5 align-middle ${c.align === 'right' ? 'text-right' : ''}`}>{c.render(r, { q: s.q })}</td>)}
