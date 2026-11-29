@@ -41,7 +41,7 @@ export type Chip = { key: string; label: string; value: string; text: string };
 export function chipsFor(entity: Pick<EntityDef, 'facets'> | undefined, filters: Filters): Chip[] {
   const facets = entity?.facets ?? [];
   const order = (k: string) => { const i = facets.findIndex((f) => f.key === k); return i === -1 ? 999 : i; };
-  return Object.keys(filters).sort((a, b) => order(a) - order(b)).map((key) => {
+  return Object.keys(filters).filter((k) => !facets.find((f) => f.key === k)?.hidden).sort((a, b) => order(a) - order(b)).map((key) => {
     const facet = facets.find((f) => f.key === key);
     const value = valueLabel(facet, filters[key]);
     const label = facet?.label ?? ({ q: 'Search', match: 'Match on', sort: 'Sort' } as Record<string, string>)[key] ?? key;

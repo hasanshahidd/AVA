@@ -118,7 +118,7 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
 
   const setFilter = (key: string, v: string | null) => onChange({ ...value, q: text, filters: clean({ ...value.filters, [key]: v ?? '' }) });
   const list = chipsFor({ facets }, value.filters);
-  const nFilters = Object.keys(value.filters).length;
+  const nFilters = list.length;   // the chips shown (a hidden basis filter is not one the user picked)
   /** Cross-level search: this bar's text and filters, taken to the global palette (every module). */
   const goEverywhere = () => {
     const c = carry(def?.key, value.filters, (k) => facets.find((f) => f.key === k)?.label ?? k);

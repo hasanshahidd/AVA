@@ -19,7 +19,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type React
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Globe, LayoutGrid, Loader2, Search, X } from 'lucide-react';
-import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useDrill } from '@/lib/interactive/drill';
 import { explore, globalSearch, searchError, type Hit } from '@/lib/interactive/search-api';
 import { openEverywhere, qualifiers, type Picks } from '@/lib/interactive/searchFilters';
@@ -182,10 +182,15 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
   // the number is a control: one record type -> the drill drawer with the same Explore query (drawer total = this number);
   // several types -> the grouped matches under the bar
   const drill = useDrill();
-  const drillQuery = one ? `type:${one} ${base} ${n != null ? query : ''}`.replace(/\s+/g, ' ').trim() : '';
+  // the scope (type, pinned record, picked filters) is a hidden basis; the typed words go in the drawer's search box
+  const words = n != null && typed.length >= 2 ? typed : '';
+  const plainWords = !/[():"<>=\\]/.test(words);                  // the drawer box takes plain words only
+  const drillQuery = one ? `type:${one} ${base} ${n != null ? quals ?? '' : ''} ${plainWords ? '' : words}`.replace(/\s+/g, ' ').trim() : '';
   const openCount = () => {
-    if (drillQuery) drill.open({ entity: 'searchResults', filters: { query: drillQuery }, title: `${level.module} · ${level.noun ?? level.scope}${n != null && typed ? ` matching "${typed}"` : ''}` });
-    else { setOpen(true); box.current?.scrollIntoView({ block: 'nearest' }); }
+    if (!drillQuery) { setOpen(true); box.current?.scrollIntoView({ block: 'nearest' }); return; }
+    const noun = level.noun ?? 'records';
+    drill.open({ entity: 'searchResults', filters: { query: drillQuery }, title: `${noun.charAt(0).toUpperCase()}${noun.slice(1)}${words ? ` matching "${words}"` : ''}` });
+    if (words && plainWords) updateUrl((p) => p.set('d.q', words), 'replace');
   };
   const shown = sections.reduce((s, x) => s + x.hits.length, 0);
 

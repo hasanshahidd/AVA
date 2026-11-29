@@ -866,8 +866,11 @@ def assets_overview(
             "applicable_rules": applicable_count_by_asset.get(a.id, 0),
         })
 
-        if scanned > 0:
+        # "Scanned" = the asset has a CIS run (same basis as the list's filter, last_scan_at): an asset whose
+        # results are all from a benchmark it no longer matches still HAS been scanned (asset 296)
+        if last_scan is not None:
             totals_scanned += 1
+        if scanned > 0:
             if pass_rate is not None:
                 total_pass_rate_sum += pass_rate
                 total_pass_rate_count += 1
