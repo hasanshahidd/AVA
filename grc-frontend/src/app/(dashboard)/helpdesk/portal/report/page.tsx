@@ -20,6 +20,7 @@ import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
 import { useAiKbSuggestions } from "../_kb_suggest";
+import { SimilarResolved } from "../_ai_search";
 import { PriorityHint } from "../../_priority_hint";
 import { RichEditor } from "@/components/editor/RichEditor";
 
@@ -129,7 +130,8 @@ export default function ReportIssue() {
 
       <HowThisWorks>
         Use this page when something you use for work is broken or not behaving as it should. Start with a short title:
-        if we have a help article that matches, we show it straight away, and it may fix things faster. Everything below
+        if we have a help article that matches, we show it straight away, and it may fix things faster. If one of your own
+        earlier requests or a known issue was fixed the same way, we show how (never anyone else&apos;s requests). Everything below
         the title is optional, but details, a screenshot and where you are help us fix it sooner. When you press Submit
         request, it goes to the support team and you get a request number. Follow it, read our replies and answer us from
         My Requests.
@@ -161,6 +163,7 @@ export default function ReportIssue() {
               </ul>
             </div>
           )}
+          <SimilarResolved text={`${subject} ${description.replace(/<[^>]+>/g, " ")}`} />
           <Field label="Tell us more" hint="What happened, when it started, anything you've already tried.">
             <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue…" compact />
           </Field>

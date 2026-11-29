@@ -400,6 +400,8 @@ helpdesk_native_router.include_router(ai_assist.router)                      # /
 helpdesk_native_router.include_router(kb_capture.router)                     # /helpdesk/kb/captured + kb/capture-settings (ai-kb)
 helpdesk_native_router.include_router(kb_suggest.router)                     # /helpdesk/portal/kb/suggest + ai/kb-status (ai-kb)
 helpdesk_native_router.include_router(agent_assist.router)                   # /helpdesk/tickets/{id}/ai/summary|reply-draft (ai-kb)
+from . import portal_ai  # noqa: E402 — ai-rest: portal KB AI search + similar resolved tickets
+helpdesk_native_router.include_router(portal_ai.router)                      # /helpdesk/portal/kb/search + similar-resolved (ai-rest)
 from . import sla_unify  # noqa: E402 — sla-unify: one priority scale + requester priority preview
 helpdesk_native_router.include_router(sla_unify.router)                      # /helpdesk/priority-preview (sla-unify)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)
