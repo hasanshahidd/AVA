@@ -29,6 +29,10 @@ class ItsmApiKey(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_used_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
+    # r5-ops: where this key's tickets route (team wins; else the department's default team).
+    # itsm_seed ALTERs them into existing tenant DBs.
+    default_department_id = Column(Integer, nullable=True)
+    default_team_id = Column(Integer, nullable=True)
 
 
 class ItsmAlertLink(Base):

@@ -173,7 +173,8 @@ _APPROVAL_VOTE_ALTER_COLUMNS = [("stage", "INTEGER")]  # wave-b
 _ESCALATION_RULE_ALTER_COLUMNS = [("cluster_window_minutes", "INTEGER"), ("cluster_action", "VARCHAR(10)")]  # night-e
 _R3_ASSIGN_ALTERS = [("grc_team_members", [("weight", "INTEGER DEFAULT 1")]),  # r3-assign weighted assignment
                      ("grc_hd_customer", [("is_vip", "BOOLEAN NOT NULL DEFAULT FALSE")]),  # r3-assign VIP
-                     ("grc_hd_contact", [("is_vip", "BOOLEAN NOT NULL DEFAULT FALSE")])]  # r3-assign VIP
+                     ("grc_hd_contact", [("is_vip", "BOOLEAN NOT NULL DEFAULT FALSE")]),  # r3-assign VIP
+                     ("grc_itsm_api_keys", [("default_department_id", "INTEGER"), ("default_team_id", "INTEGER")])]  # r5-ops key routing
 # Microsoft 365 / Graph mailbox on the existing email-account table.
 _EMAIL_ACCOUNT_ALTER_COLUMNS = [
     ("account_type", "VARCHAR(20) NOT NULL DEFAULT 'smtp_imap'"),  # wave-d

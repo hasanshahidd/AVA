@@ -50,7 +50,18 @@ def _hash(raw: str) -> str:
 
 # ── API keys ────────────────────────────────────────────────────────────────
 
-def create_key(db: Session, tid: int, name: str, scopes: List[str], user: Optional[str]) -> Tuple[ItsmApiKey, str]:
+def check_routing(db: Session, tid: int, department_id: Optional[int], team_id: Optional[int]) -> None:
+    """A key's default department / team must exist in this tenant."""
+    from grc.models import HDDepartment, Team
+    if department_id and not db.query(HDDepartment.id).filter(HDDepartment.tenant_id == tid,
+                                                              HDDepartment.id == department_id).first():
+        raise ValueError("That department no longer exists. Pick another.")
+    if team_id and not db.query(Team.id).filter(Team.tenant_id == tid, Team.id == team_id).first():
+        raise ValueError("That team no longer exists. Pick another.")
+
+
+def create_key(db: Session, tid: int, name: str, scopes: List[str], user: Optional[str],
+               department_id: Optional[int] = None, team_id: Optional[int] = None) -> Tuple[ItsmApiKey, str]:
     name = (name or "").strip()
     if not name:
         raise ValueError("A key name is required.")
@@ -62,20 +73,58 @@ def create_key(db: Session, tid: int, name: str, scopes: List[str], user: Option
         raise ValueError("Free-text access is an option of a reporting (read-only) key.")
     if REPORTING in scopes and set(scopes) - {REPORTING, REPORTING_TEXT}:
         raise ValueError("A reporting (read-only) key cannot also create tickets or alerts. Make two keys.")
+    if REPORTING in scopes:
+        department_id = team_id = None  # a read-only key never creates tickets
+    check_routing(db, tid, department_id, team_id)
     raw = KEY_PREFIX + secrets.token_urlsafe(32)
     row = ItsmApiKey(tenant_id=tid, name=name[:120], key_prefix=raw[:12], key_hash=_hash(raw),
-                     scopes=scopes, created_by=user)
+                     scopes=scopes, created_by=user, default_department_id=department_id or None,
+                     default_team_id=team_id or None)
     db.add(row)
     db.commit()
     return row, raw
 
 
 def list_keys(db: Session, tid: int) -> List[dict]:
+    from grc.models import HDDepartment, Team
     rows = db.query(ItsmApiKey).filter(ItsmApiKey.tenant_id == tid).order_by(ItsmApiKey.id.desc()).all()
+    d_ids = {r.default_department_id for r in rows if r.default_department_id}
+    t_ids = {r.default_team_id for r in rows if r.default_team_id}
+    depts = dict(db.query(HDDepartment.id, HDDepartment.name).filter(
+        HDDepartment.tenant_id == tid, HDDepartment.id.in_(d_ids)).all()) if d_ids else {}
+    teams = dict(db.query(Team.id, Team.name).filter(Team.tenant_id == tid, Team.id.in_(t_ids)).all()) if t_ids else {}
     iso = lambda d: d.isoformat() if d else None  # noqa: E731
     return [{"id": r.id, "name": r.name, "key_prefix": r.key_prefix, "scopes": r.scopes or [],
              "created_by": r.created_by, "created_at": iso(r.created_at), "last_used_at": iso(r.last_used_at),
-             "revoked": r.revoked_at is not None} for r in rows]
+             "revoked": r.revoked_at is not None,
+             "default_department_id": r.default_department_id, "default_department": depts.get(r.default_department_id),
+             "default_team_id": r.default_team_id, "default_team": teams.get(r.default_team_id)} for r in rows]
+
+
+def set_key_routing(db: Session, tid: int, key_id: int, department_id: Optional[int],
+                    team_id: Optional[int]) -> ItsmApiKey:
+    r = db.query(ItsmApiKey).filter(ItsmApiKey.id == key_id, ItsmApiKey.tenant_id == tid).first()
+    if not r:
+        raise LookupError("API key not found.")
+    if REPORTING in (r.scopes or []):
+        raise ValueError("A reporting (read-only) key never creates tickets, so it has no routing.")
+    check_routing(db, tid, department_id, team_id)
+    r.default_department_id, r.default_team_id = department_id or None, team_id or None
+    return r
+
+
+def routing(db: Session, tid: int, key: ItsmApiKey) -> Dict[str, Any]:
+    """The key's default department and team for a new ticket: the team wins, else the
+    department's default team; create_ticket then auto-assigns within that team."""
+    from grc.modules.helpdesk_native import department
+    out: Dict[str, Any] = {}
+    dept_id, team_id = getattr(key, "default_department_id", None), getattr(key, "default_team_id", None)
+    if dept_id:
+        out["department_id"] = dept_id
+    team = team_id or department.resolve_department_team(db, tid, dept_id)
+    if team:
+        out["agent_group_id"] = team
+    return out
 
 
 def revoke_key(db: Session, tid: int, key_id: int) -> None:
@@ -145,6 +194,7 @@ def ticket_payload(db: Session, tid: int, key: ItsmApiKey, body: Dict[str, Any])
     ci = ci_for(db, tid, body.get("host"), body.get("ip"))
     if ci:
         p["ci_id"] = ci
+    p.update(routing(db, tid, key))
     return {k: v for k, v in p.items() if v is not None}
 
 
@@ -294,12 +344,19 @@ def ingest_alert(db: Session, tid: int, key: ItsmApiKey, body: Dict[str, Any]) -
         note = ("Alert cleared by the source. Close the ticket once confirmed." if a["status"] == "resolved"
                 else f"Alert fired again ({link.occurrences} times in total).")
         if a["status"] == "resolved" and AUTO_RESOLVE in (key.scopes or []):
-            # resolve() goes through set_status: workflow check, SLA stamps, audit, outbound events
+            # A recovery is a system resolution: the state machine lets an integration resolve its own
+            # ticket from any status (New included), audited as ticket.system_resolve. resolve() still
+            # runs set_status: SLA stamps, timeline, audit, outbound events.
             r = tickets.resolve(db, tid, str(live.id), "Solved (permanently)",
-                                f"Auto-resolved: {a['source']} reported the alert cleared.", actor_email=sender)
+                                f"Auto-resolved: {a['source']} reported the alert cleared (recovery).",
+                                actor_email=sender, system=True)
             if r.get("ok"):
+                replies._add_comment(db, tid, live, f"Recovery received from {a['source']}: the alert cleared, "
+                                     f"so the ticket was resolved automatically ({link.occurrences} alerts in total).",
+                                     sender)
                 return {"action": "resolved", "ticket_id": live.id, "occurrences": link.occurrences}
-            note = f"Alert cleared by the source, but auto-resolve was refused ({r.get('error')}). Close the ticket once confirmed."
+            note = ("Alert cleared by the source, but the ticket could not be resolved automatically "
+                    f"({r.get('error')}). Close it once confirmed.")
         # internal note without a bell: repeat alerts must not page anyone again
         replies._add_comment(db, tid, live, note, sender)
         return {"action": "updated", "ticket_id": live.id, "occurrences": link.occurrences}
@@ -310,7 +367,7 @@ def ingest_alert(db: Session, tid: int, key: ItsmApiKey, body: Dict[str, Any]) -
     impact, urgency = SEVERITY[a["severity"]]
     payload = {"subject": f"[{a['source']}] {a['title']}"[:140], "process": "incident",
                "description": a.get("description") or a["title"], "impact": impact, "urgency": urgency,
-               "raised_by": sender}
+               "raised_by": sender, **routing(db, tid, key)}
     ci = ci_for(db, tid, a.get("host"), a.get("ip"))
     if ci:
         payload["ci_id"] = ci
