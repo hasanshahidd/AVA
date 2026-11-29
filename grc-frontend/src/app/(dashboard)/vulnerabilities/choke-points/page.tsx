@@ -30,7 +30,7 @@ function ChainAssets({ ids, label, children, className }: { ids: number[]; label
   const f: Filters = { id: ids.join(',') || '0' };
   const q = useQuery({ queryKey: ['idash', 'choke-assets', f.id], queryFn: async () => (await getEntity('assets')!.fetch(f, { skip: 0, limit: 1 })).total, staleTime: 60_000 });
   if (q.data !== ids.length) {
-    if (q.data == null) return <span className={className} data-findings-num-plain>{children}</span>;
+    if (q.data == null) return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
     return <Drill as="span" variant="text" scope="none" entity="assets" disabled data-findings-num-plain="" className={className} label={`${label} (${ids.length - q.data} of ${ids.length} ${ids.length === 1 ? 'is an ad-hoc scan target' : 'are ad-hoc scan targets'}, not in the inventory)`}>{children}</Drill>;
   }
   return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
@@ -129,7 +129,7 @@ export default function ChokePointsPage() {
             {REACH.map((r) => (
               <div key={r.key} title={r.hint}><div className="text-[10px] uppercase tracking-wide text-slate-500">{r.label}</div><div className="text-lg font-semibold text-slate-900 tabular-nums"><ReachCount bucket={r.key} label={`Findings · ${r.label.toLowerCase()} (${r.hint})`} /></div><div className="text-[10px] text-slate-400">{r.hint}</div></div>
             ))}
-            <div><div className="text-[10px] uppercase tracking-wide text-slate-500">Viable chains</div><div className="text-lg font-semibold text-slate-900 tabular-nums" title="Chains are per finding-on-asset; this is the sum over the ranked list below">{cov.total_viable_chains}</div><div className="text-[10px] text-slate-400">sum of the list below</div></div>
+            <div><div className="text-[10px] uppercase tracking-wide text-slate-500">Viable chains</div><div className="text-lg font-semibold text-slate-900 tabular-nums" title="Chains are per finding-on-asset; this is the sum over the ranked list below"><button type="button" className="cursor-pointer hover:text-[#005B96] hover:underline" title="Show the ranked list these chains add up from" onClick={() => document.querySelector('[data-choke-list]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{cov.total_viable_chains}</button></div><div className="text-[10px] text-slate-400">sum of the list below</div></div>
           </div>
           <p className="mt-2 flex items-start gap-1.5 text-[11px] text-slate-500">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" strokeWidth={1.75} />
@@ -148,7 +148,7 @@ export default function ChokePointsPage() {
           <span className="block mt-2 text-xs text-slate-400">The counters above open the findings in each state.</span>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
+        <div data-choke-list className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
           {entries.map((e) => (
             <div key={e.vulnerability_id}>
               <div className="flex items-center hover:bg-slate-50">

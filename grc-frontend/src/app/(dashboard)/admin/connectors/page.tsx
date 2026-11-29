@@ -163,7 +163,7 @@ export default function ConnectorsAdminPage() {
         </div>
       </div>
       <SmartSearch entity="connectors" value={s} onChange={setS} placeholder="Search providers and connections: name, provider, category, console URL…">
-        <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}>{visibleProviders}</b> provider{visibleProviders === 1 ? '' : 's'}</span>
+        <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}><button type="button" title="Show the provider list below" className="cursor-pointer hover:text-[#005B96] hover:underline" onClick={() => document.querySelector('[data-provider-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{visibleProviders}</button></b> provider{visibleProviders === 1 ? '' : 's'}</span>
       </SmartSearch>
       {catalog && visibleProviders === 0 && (
         <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500" data-register-state="empty">
@@ -185,7 +185,7 @@ export default function ConnectorsAdminPage() {
         const meta = CATEGORY_META[category];
         const Icon = meta.icon;
         return (
-          <section key={category} className="space-y-1.5">
+          <section key={category} className="space-y-1.5" data-provider-section>
             <div className="flex items-center gap-2">
               <Icon className="h-4 w-4 text-slate-500" />
               <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">

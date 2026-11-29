@@ -3,7 +3,7 @@
  * GET /compliance-plugins/rule-search because the library holds 20,000+ rules.
  *
  * Filter keys: severity (list) · level (list) · runner_type (list) · benchmark (list of exact names) ·
- * automated (bool: has an automated check / manual assessment) · q / match (register URL only).
+ * automated (bool: has an automated check / manual assessment) · category (list: library-tree family) · q / match (register URL only).
  * Totals and group counts come from the same query, so a count always equals the rows behind it.
  */
 import apiClient from '@/lib/api';
@@ -19,12 +19,15 @@ export type CisRuleRow = {
 };
 
 const SEVS = ['critical', 'high', 'medium', 'low', 'info'];
+/** The library tree's family folders (server whitelist: rule_search.CATEGORIES). */
+export const CATEGORIES = [['windows', 'Windows'], ['linux', 'Linux'], ['macos', 'macOS'], ['cisco', 'Cisco'], ['cloud', 'Cloud Accounts'], ['container', 'Containers'], ['db', 'Databases'], ['network', 'Network'], ['app', 'Applications'], ['unix', 'Unix / Mainframe'], ['hypervisor', 'Hypervisors'], ['endpoint', 'Endpoints'], ['other', 'Other / unclassified']].map(([value, label]) => ({ value, label }));
 const FACETS: Facet[] = [
   { key: 'severity', label: 'Severity', type: 'enum', options: SEVS.map((s) => ({ value: s, label: SEV[sevOf(s)].label, color: SEV[sevOf(s)].c })) },
   { key: 'automated', label: 'Check type', type: 'bool', trueLabel: 'Automated check', falseLabel: 'Manual assessment' },
   { key: 'level', label: 'CIS level', type: 'enum' },
   { key: 'runner_type', label: 'Runs on', type: 'enum' },
   { key: 'benchmark', label: 'Benchmark (exact name)', type: 'text' },
+  { key: 'category', label: 'Library category', type: 'enum', options: CATEGORIES },
 ];
 export const prettyBenchmark = (b?: string | null) => String(b ?? '').replace(/^CIS_/, '').replace(/_Benchmark/, '').replace(/_/g, ' ');
 const nice = (s: string) => (s ? s.replace(/_/g, ' ') : 'Not set');
@@ -35,7 +38,7 @@ export function ruleParams(f: Filters, o: Partial<FetchOpts> = {}): Record<strin
   const auto = dec.bool(f.automated);
   return {
     q: o.q || undefined, search_in: o.matchOn?.length ? o.matchOn.join(',') : undefined,
-    severity: inc(f.severity), level: inc(f.level), runner_type: inc(f.runner_type), benchmark: f.benchmark || undefined,
+    severity: inc(f.severity), level: inc(f.level), runner_type: inc(f.runner_type), benchmark: f.benchmark || undefined, category: inc(f.category),
     automated: auto == null ? undefined : auto, sort: o.sort || undefined, skip: o.skip, limit: o.limit,
   };
 }
@@ -66,7 +69,7 @@ const cisRules: EntityDef<CisRuleRow> = {
       dec.include(f.severity).map((s) => SEV[sevOf(s)].label).join(' + '),
       f.automated ? (dec.bool(f.automated) ? 'automated' : 'manual') : '',
     ].filter(Boolean);
-    const tail = [f.level && `level ${f.level}`, f.runner_type && `runs on ${nice(f.runner_type)}`, f.benchmark && prettyBenchmark(f.benchmark)].filter(Boolean);
+    const tail = [f.level && `level ${f.level}`, f.runner_type && `runs on ${nice(f.runner_type)}`, f.benchmark && prettyBenchmark(f.benchmark), f.category && dec.include(f.category).map((c) => CATEGORIES.find((x) => x.value === c)?.label ?? c).join(' + ')].filter(Boolean);
     return [`${parts.join(' ')} CIS rules`.trim().replace(/^./, (c) => c.toUpperCase()), ...tail].join(' · ');
   },
   columns: [

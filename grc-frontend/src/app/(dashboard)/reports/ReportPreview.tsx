@@ -24,6 +24,7 @@ import {
 import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
+import { Drill, type Filters } from '@/components/interactive';
 import {
   breakdownColumns, buildKpis, columnBlurb, coverageScore, datasetNoun, sliceName, topSlices,
   type Breakdowns, type Kpi, type Slice,
@@ -182,9 +183,10 @@ function filterSummary(req: PreviewRequest): string {
 
 // ── Executive summary band — bordered-left accent, with an honest headline ScoreRing where the
 //    dataset has a derivable score (reuses the dashboards' score-kit); mirrors the Performance header. ──
-function SummaryBand({ req, total, noun, when, score, views }: {
-  req: PreviewRequest; total: number; noun: string; when: string; score: number | null; views: number;
+function SummaryBand({ req, total, noun, when, score, views, scope }: {
+  req: PreviewRequest; total: number; noun: string; when: string; score: number | null; views: number; scope?: Filters | null;
 }) {
+  const T = (txt: string) => (scope ? <Drill entity="assets" scope="none" filters={scope} count={total} label="Assets in this report" variant="text" as="span">{txt}</Drill> : txt);
   const band = score == null ? null : scoreBand(score);
   const fact = (value: React.ReactNode, label: string) => (
     <div className="text-center">
@@ -198,7 +200,7 @@ function SummaryBand({ req, total, noun, when, score, views }: {
         <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[.07em] text-slate-500">Report preview</p>
         <h3 className="m-0 mt-0.5 text-[17px] font-semibold leading-tight text-[#0F172A]">{req.label} report</h3>
         <p className="m-0 mt-1 text-[12px] leading-[1.5] text-slate-500">
-          <b className="font-semibold text-[#0F172A]">{total.toLocaleString('en-US')}</b> {total === 1 ? noun.replace(/s$/, '') : noun}
+          <b className="font-semibold text-[#0F172A]">{T(total.toLocaleString('en-US'))}</b> {total === 1 ? noun.replace(/s$/, '') : noun}
           {' · '}{filterSummary(req)}{' · '}Generated {when}
         </p>
       </div>
@@ -214,7 +216,7 @@ function SummaryBand({ req, total, noun, when, score, views }: {
         // No derivable score for this dataset — fill the right with real at-a-glance facts
         // instead of leaving the band empty.
         <div className="flex items-center gap-6 border-slate-200 sm:border-l sm:pl-6">
-          {fact(total.toLocaleString('en-US'), noun)}
+          {fact(T(total.toLocaleString('en-US')), noun)}
           {fact(views, views === 1 ? 'breakdown' : 'breakdowns')}
           {fact(req.columns.length, 'columns')}
         </div>
@@ -224,7 +226,7 @@ function SummaryBand({ req, total, noun, when, score, views }: {
 }
 
 // ── KPI stat tiles: big tone-coloured number, thin tone accent, hover-lift (house tile style) ──
-function KpiCards({ kpis }: { kpis: Kpi[] }) {
+function KpiCards({ kpis, drillOf }: { kpis: Kpi[]; drillOf?: (label: string) => Filters | null }) {
   const ctx = useContext(PickCtx);
   return (
     // auto-fit so the tiles always stretch to fill the row — no empty trailing column
@@ -237,7 +239,7 @@ function KpiCards({ kpis }: { kpis: Kpi[] }) {
             className={`relative flex flex-col overflow-hidden px-4 py-3.5 transition hover:-translate-y-px hover:shadow-[0_8px_22px_rgba(16,24,40,.12)] ${k.pick ? 'cursor-pointer' : ''} ${CARD}`}>
             <span className="absolute inset-x-0 top-0 h-[3px]" style={{ background: color }} />
             <div className="text-[26px] font-bold leading-none tabular-nums" style={{ color: k.tone ? color : '#0F172A' }}>
-              {k.value}
+              {drillOf?.(k.label) ? <Drill entity="assets" scope="none" filters={drillOf(k.label)!} count={Number(k.value.replace(/,/g, '')) || 0} label={`${k.label} (report scope)`} variant="text" as="span">{k.value}</Drill> : k.value}
             </div>
             <div className="mt-2 truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">{k.label}</div>
           </div>
@@ -561,6 +563,10 @@ export default function ReportPreview({
 
   const noun = datasetNoun(req.dataset);
   const kpis = data ? buildKpis(req.dataset, data.total, data.breakdowns, data.cols, noun) : [];
+  // An asset report with no row filter covers the register (or the picked assets): its totals open those assets.
+  const assetScope: Filters | null = req.dataset === 'assets' && !req.filters.length && !req.assetCategories?.length
+    ? { scope: 'all', ...(req.assetIds?.length ? { id: req.assetIds.join(',') } : {}) } : null;
+  const kpiDrill = (label: string): Filters | null => (!assetScope ? null : label === 'Total assets' ? assetScope : label === 'PCI scope' ? { ...assetScope, pci: '1' } : null);
   const score = data ? coverageScore(req.dataset, data.breakdowns) : null;
   // The richest dimension (>6 distinct values) becomes the dedicated Top-N ranked card; the
   // rest render as breakdown cards — so the two are additive, never the same column twice.
@@ -634,8 +640,8 @@ export default function ReportPreview({
         // zoom:0.8 wrapper) — otherwise the reporting canvas reads visibly "zoomed in" vs them.
         // Reset to 1 for print (see printReport) so the PDF stays full size.
         <div ref={rootRef} className="report-canvas space-y-4 [zoom:0.8]">
-          <SummaryBand req={req} total={data.total} noun={noun} when={when} score={score} views={data.cols.length} />
-          {view === 'dashboard' && <KpiCards kpis={kpis} />}
+          <SummaryBand req={req} total={data.total} noun={noun} when={when} score={score} views={data.cols.length} scope={assetScope} />
+          {view === 'dashboard' && <KpiCards kpis={kpis} drillOf={kpiDrill} />}
           {view === 'dashboard' && (data.trend || data.cols.length > 0) && (
             // Trend + at-a-glance mix share one row; each card grows to fill it.
             <div className="flex flex-wrap items-stretch gap-3">

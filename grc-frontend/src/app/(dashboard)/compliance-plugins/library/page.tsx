@@ -26,6 +26,15 @@ import { Library, ChevronRight, ChevronDown, FileText, Loader2, BookOpen, Folder
 // The deepest two levels (sections/rules) are fetched lazily when the
 // user expands a benchmark — keeps the initial payload tiny.
 
+/** The rules under a tree node: a family folder is a library category; any other folder is the benchmarks filed under it. */
+function nodeFilter(n: LibNode): Record<string, string> {
+  if (n.kind === 'family' && n.key.startsWith('family::')) return { category: n.key.slice(8) };
+  const names: string[] = [];
+  const walk = (x: LibNode) => { (x.benchmarks ?? []).forEach((b) => names.push(b.label)); (x.children ?? []).forEach(walk); };
+  walk(n);
+  return { benchmark: names.join(',') || '-' };
+}
+
 type LibNode = {
   key: string;
   label: string;
@@ -156,7 +165,8 @@ export default function RuleLibraryPage() {
 
       <div className="grid gap-4 md:grid-cols-2">
         <StatCard label="Total rules" value={<Drill entity="cisRules" scope="none" filters={{}} count={totalRules} label="Approved and enabled CIS rules" variant="text" as="span">{totalRules.toLocaleString()}</Drill>} hint="approved + enabled" />
-        <StatCard label="Unique benchmarks" value={totalBenchmarks} hint="distinct CIS sources" />
+        <StatCard label="Unique benchmarks" value={<button type="button" title="Open the list: every benchmark, folded under its OS family in the tree below" className="cursor-pointer rounded-sm hover:text-[#005B96] hover:underline"
+          onClick={() => { setSearch(''); setShowEol(true); expandAll(); requestAnimationFrame(() => document.querySelector('[data-list="cis-tree"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>{totalBenchmarks.toLocaleString()}</button>} hint="distinct CIS sources" />
         {/* "OS targets" card hidden — counted second-level tree nodes
             (the legacy os_keys breakdown). Under the strict matcher the
             operator-owned mapping count is what matters, and that is
@@ -240,7 +250,7 @@ function TreeRow({
       <li
         className={`flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-gray-50${hasKids ? ' cursor-pointer' : ''}`}
         style={{ paddingLeft: 8 + depth * 18 }}
-        onClick={hasKids ? (e) => { if (e.target === e.currentTarget || !(e.target as HTMLElement).closest('button')) onToggle(node.key); } : undefined}
+        onClick={hasKids ? (e) => { if (!(e.target as HTMLElement).closest('button,[data-drill]')) onToggle(node.key); } : undefined}
         title={hasKids ? `${node.label}: ${node.rule_count.toLocaleString()} rules — click to ${isOpen ? 'collapse' : 'open the breakdown'}` : undefined}
       >
         {hasKids ? (
@@ -256,7 +266,7 @@ function TreeRow({
         {node.is_supported === false && (
           <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700">EOL</span>
         )}
-        <span className="ml-auto font-mono text-[11px] text-gray-600">{node.rule_count.toLocaleString()}&nbsp;rules</span>
+        <span className="ml-auto font-mono text-[11px] text-gray-600"><Drill entity="cisRules" scope="none" filters={nodeFilter(node)} disabled={(nodeFilter(node).benchmark ?? '').split(',').length > 50} count={node.rule_count} label={`${node.label} CIS rules`} variant="text" as="span">{node.rule_count.toLocaleString()}</Drill>&nbsp;rules</span>
       </li>
       {isOpen && (node.children || []).map(child => (
         <TreeRow key={child.key} node={child} depth={depth + 1} expanded={expanded} onToggle={onToggle} onClickRule={onClickRule} />
@@ -302,7 +312,7 @@ function BenchmarkRow({
       <li
         className="flex cursor-pointer items-center gap-2 bg-slate-50/40 px-3 py-1.5 text-xs hover:bg-slate-50"
         style={{ paddingLeft: 8 + depth * 18 }}
-        onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) onToggle(key); }}
+        onClick={(e) => { if (!(e.target as HTMLElement).closest('button,[data-drill]')) onToggle(key); }}
         title={`${friendly.product}: ${ruleCount.toLocaleString()} rules — click to ${isOpen ? 'collapse' : 'open its sections'}`}
       >
         <button onClick={() => onToggle(key)} className="rounded text-gray-500 hover:text-gray-900">
@@ -313,7 +323,7 @@ function BenchmarkRow({
           <span className="font-medium text-gray-900">{friendly.product}</span>
           <code className="truncate text-[10px] text-gray-500">{friendly.suffix}</code>
         </div>
-        <span className="font-mono text-[11px] text-gray-600">{ruleCount.toLocaleString()}&nbsp;rules</span>
+        <span className="font-mono text-[11px] text-gray-600"><Drill entity="cisRules" scope="none" filters={{ benchmark: benchmarkName }} count={ruleCount} label={`${friendly.product} CIS rules`} variant="text" as="span">{ruleCount.toLocaleString()}</Drill>&nbsp;rules</span>
       </li>
       {isOpen && (
         <>

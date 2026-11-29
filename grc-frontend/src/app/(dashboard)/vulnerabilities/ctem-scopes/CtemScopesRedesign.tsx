@@ -1518,7 +1518,7 @@ export default function CtemScopesRedesign() {
             <div style={{ padding: '11px 13px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 13.5, fontWeight: 700 }}>Sessions</div>
-                <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>{sessShown.length} scope{sessShown.length === 1 ? '' : 's'}{sessFilter === 'all' ? '' : sessFilter === 'open' ? ' with an open cycle' : ' overdue'} · worst first{sessFilter !== 'all' && <> · <button type="button" onClick={() => setSessFilter('all')} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>show all</button></>}</div>
+                <div style={{ fontSize: 10.5, color: 'var(--muted)' }}><button type="button" onClick={() => setSessFilter('all')} title="Show every scope in the list below" style={{ all: 'unset', cursor: 'pointer', fontWeight: 700, color: 'var(--text, #0F172A)' }}>{sessShown.length}</button> scope{sessShown.length === 1 ? '' : 's'}{sessFilter === 'all' ? '' : sessFilter === 'open' ? ' with an open cycle' : ' overdue'} · worst first{sessFilter !== 'all' && <> · <button type="button" onClick={() => setSessFilter('all')} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>show all</button></>}</div>
               </div>
               {canEdit && <Btn green sm onClick={() => setShowCreate(true)}><Plus className="h-3.5 w-3.5" /> New</Btn>}
             </div>

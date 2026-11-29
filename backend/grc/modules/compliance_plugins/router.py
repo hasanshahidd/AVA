@@ -1649,6 +1649,7 @@ def rule_search(
     level: Optional[str] = Query(None, description="csv of CIS profile levels as stored (e.g. L1,L2)"),
     runner_type: Optional[str] = Query(None, description="csv of runner types"),
     automated: Optional[bool] = Query(None, description="true = has an automated check, false = manual assessment"),
+    category: Optional[str] = Query(None, description="csv of library-tree families (windows,linux,...,other)"),
     group_by: Optional[str] = Query(None, description="also return counts per benchmark|severity|level|runner_type|assessment_status"),
     sort: Optional[str] = Query(None),
     skip: int = Query(0, ge=0),
@@ -1670,6 +1671,8 @@ def rule_search(
         if group_by and group_by not in rs.GROUP_FIELDS:
             raise ValueError(f"group_by must be one of: {', '.join(rs.GROUP_FIELDS)}")
         benchmarks, levels, runners = rs.split_csv(benchmark), rs.split_csv(level), rs.split_csv(runner_type)
+        cats = rs.split_csv(category, rs.CATEGORIES)
+        cat_clause = rs.category_clause(cats) if cats else None
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -1693,6 +1696,8 @@ def rule_search(
     if automated is not None:
         is_manual = CompliancePlugin.runner_type == "manual"
         base = base.filter(~is_manual if automated else is_manual)
+    if cat_clause is not None:
+        base = base.filter(cat_clause)
 
     total = base.count()
     col = getattr(CompliancePlugin, sort_key)

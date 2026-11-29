@@ -512,7 +512,7 @@ export function SoftwareCards({ A }: { A: any }) {
 
       <Card title="Packages & agent">
         <Row label="Package manager" value={pkg?.package_manager || pkg?.manager || (sources.length ? sources.map((x) => (x === 'registry' ? 'Windows registry' : x)).join(' + ') : null)} mono />
-        <Row label="Installed packages" value={pkgCount != null ? num(pkgCount) : null} mono />
+        <Row label="Installed packages" value={pkgCount != null ? <a href="?a.ov=software" title="Open the installed software list" className="text-inherit underline-offset-2 hover:underline">{num(pkgCount)}</a> : null} mono />
         <Row label="CAIVA agent" value={asset?.agent_version || (asset?.last_seen_source ? `none · ${asset.last_seen_source} scan` : null)} mono />
         <Row label="Last report" value={stamp(asset?.last_seen_at)} mono />
         <Row label="First seen" value={day(asset?.first_seen_at || asset?.created_at)} mono />

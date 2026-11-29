@@ -16,7 +16,8 @@ export function FindingsNum({ n, filters, label, children }: { n: number; filter
   const total = q.data?.total;
   if (total !== n) {
     // still a control: a disabled drill opens the findings register, its tooltip says the list is not filtered to it
-    if (total == null) return <span data-findings-num-plain>{children ?? n}</span>;
+    // not proven yet (summary still loading or failed): still a drill; the drawer shows the list's own total
+    if (total == null) return <Drill as="span" variant="text" scope="none" entity="findings" filters={filters} count={n} label={label} title={label}>{children ?? n}</Drill>;
     return <Drill as="span" variant="text" scope="none" entity="findings" disabled data-findings-num-plain="" label={`${label} (the list behind it holds ${total}, not ${n})`}>{children ?? n}</Drill>;
   }
   return <Drill as="span" variant="text" scope="none" entity="findings" filters={filters} count={n} label={label} title={label}>{children ?? n}</Drill>;

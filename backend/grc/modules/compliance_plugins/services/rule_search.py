@@ -43,3 +43,31 @@ def like_pattern(q: str | None) -> str | None:
     if not t:
         return None
     return "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+# Library-tree families (the CIS library's category tiles). A rule's family is the family of the OS-registry entry
+# named by the LAST key of its os_keys (the key the library tree files its benchmark under); a rule whose key is not
+# in the registry is "other" (the tree's "Other / unclassified"). Only rules with a benchmark sit in the tree.
+CATEGORIES = ("windows", "linux", "macos", "cisco", "cloud", "container", "db", "network", "app", "unix",
+              "hypervisor", "endpoint", "other")
+_FAMILY_OF_RULE = (
+    "(SELECT v.family FROM grc_os_versions v WHERE v.normalized_key = "
+    "(CASE WHEN jsonb_typeof(CAST(grc_compliance_plugins.os_keys AS jsonb)) = 'array' "
+    "THEN CAST(grc_compliance_plugins.os_keys AS jsonb) ->> -1 END) ORDER BY v.family DESC LIMIT 1)"
+)
+
+
+def category_clause(cats: list[str]):
+    """Whitelisted category list -> a SQL condition on grc_compliance_plugins (values bound, never inlined)."""
+    from sqlalchemy import bindparam, text
+    bad = [c for c in cats if c not in CATEGORIES]
+    if bad or not cats:
+        raise ValueError(f"category must be one of: {', '.join(CATEGORIES)}")
+    named = [c for c in cats if c != "other"]
+    parts = []
+    if named:
+        parts.append(f"{_FAMILY_OF_RULE} IN :cis_cats")
+    if "other" in cats:
+        parts.append(f"{_FAMILY_OF_RULE} IS NULL")
+    clause = text(f"grc_compliance_plugins.benchmark IS NOT NULL AND ({' OR '.join(parts)})")
+    return clause.bindparams(bindparam("cis_cats", value=named, expanding=True)) if named else clause
