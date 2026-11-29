@@ -30,7 +30,7 @@ export interface DatasetOption {
 }
 
 function DatasetIcon({ value, active }: { value: string; active?: boolean }) {
-  const Icon = DATASET_ICONS[value] ?? Database;
+  const Icon = DATASET_ICONS[value] ?? (value.startsWith('hd_std_') ? LifeBuoy : Database);
   return (
     <span
       className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${

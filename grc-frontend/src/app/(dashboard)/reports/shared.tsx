@@ -40,6 +40,14 @@ export const DATASET_LABELS: Record<string, string> = {
   sbp_inventory: 'SBP Offsite IT Asset Inventory',
   helpdesk_tickets: 'Help Desk Tickets',
   helpdesk_tat: 'Help Desk TAT (MIS)',
+  hd_std_open_by_team: 'Help Desk: Open tickets by team and priority',
+  hd_std_sla_breaches: 'Help Desk: SLA breaches this month',
+  hd_std_daily_flow: 'Help Desk: Tickets created vs resolved per day (last 30 days)',
+  hd_std_agent_performance: 'Help Desk: Agent performance (last 30 days)',
+  hd_std_change_success: 'Help Desk: Change success rate',
+  hd_std_problem_register: 'Help Desk: Problem and known-error register',
+  hd_std_contract_expiry: 'Help Desk: Contracts expiring in the next 90 days',
+  hd_std_csat: 'Help Desk: CSAT summary',
   licenses: 'Licenses',
 };
 /** Display label for a dataset key (saved/scheduled report cards). */
