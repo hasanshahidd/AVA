@@ -39,8 +39,9 @@ const count = 'shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#6474
 type Dom = { kit: boolean; foreign: HTMLInputElement | null; rows: number };
 /** What the rendered page already has: a kit search bar, a plain search box of its own, a list of rows. */
 function look(main: Element, level: Level): Dom {
-  // a full bar has its own count / filters; a bare box merely labelled as a list (data-list around an input) is adopted
-  const full = (e: Element) => e.matches('[data-smart-search],[data-list-hint]') || !!e.querySelector('[data-smart-search],[data-list-count],[data-bar-filters]');
+  // a full bar has its own count / filters; a bare box merely labelled as a list (data-list around an input) is adopted,
+  // and an empty list's hint (data-list-hint: "a search appears once there are rows") leaves the page to the level bar
+  const full = (e: Element) => e.matches('[data-smart-search]') || !!e.querySelector('[data-smart-search],[data-list-count],[data-bar-filters]');
   const kit = Array.from(main.querySelectorAll(KIT_BAR)).some((e) => !e.closest(SELF) && visible(e) && full(e));
   const foreign = Array.from(main.querySelectorAll<HTMLInputElement>('input[type="search"],input[placeholder*="earch" i]'))
     .find((e) => { const bar = e.closest(KIT_BAR); return !e.closest(SELF) && !(bar && full(bar)) && !e.closest('[role="dialog"],td,th') && visible(e); }) ?? null;
