@@ -1417,6 +1417,8 @@ def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(r
         _refresh_risk_snapshots(db, user)
     if body.dataset == "licenses":
         _refresh_license_status(db, user)
+    if body.dataset == "helpdesk_tickets":
+        _refresh_hd_sla(db)
 
     model = spec.model
     q = db.query(model)
@@ -1677,6 +1679,26 @@ def _refresh_license_status(db: Session, user) -> None:
             pass
 
 
+def _refresh_hd_sla(db: Session) -> None:
+    """Persist each Help Desk ticket's live SLA status (helpdesk_native/sla_state.py)
+    right before the tickets dataset is read, so the report's agreement_status column,
+    filters and breakdowns count breaches exactly as the Help Desk dashboard does, even
+    when the 5-minute beat sweep hasn't run. Write-on-change; non-fatal."""
+    try:
+        from ..modules.helpdesk_native import sla_state
+        from ..modules.helpdesk_native.common import tenant_id as _hd_tid
+        tid = _hd_tid(db)
+        if tid is not None:
+            sla_state.sync_stored(db, tid)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("reporting: help desk SLA refresh failed", exc_info=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 @router.post("/export")
 def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends(require_auth)):
     """Stream one registered dataset to CSV/XLSX through the SAME filter/sort engine
@@ -1701,6 +1723,8 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
         _refresh_risk_snapshots(db, user)
     if body.dataset == "licenses":
         _refresh_license_status(db, user)
+    if body.dataset == "helpdesk_tickets":
+        _refresh_hd_sla(db)
 
     model = spec.model
     q = db.query(model)
@@ -1843,6 +1867,8 @@ def aggregate_dataset(body: AggregateBody, db: Session = Depends(get_db), user=D
         )
     if body.dataset == "licenses":
         _refresh_license_status(db, user)
+    if body.dataset == "helpdesk_tickets":
+        _refresh_hd_sla(db)
 
     model = spec.model
     # Allowlist: real table columns that are filterable, sortable, or projected.

@@ -37,7 +37,7 @@ from ...models import (
     HDTicket,
     HDTicketFeedbackOption,
 )
-from . import department, kb, itsm_seed, tickets, approvals, sla
+from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe
 from .audit import hd_audit
 from .common import (
     current_user_email,
@@ -149,13 +149,12 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
             # the request parks in 'pending_approval', surfaces in My Approvals,
             # and freezes its SLA until signed off — the service-request mirror of
             # the change CAB routing (approvals engine, flow #3). When the item
-            # names an approver_role (ROLE-*), the approval is role-gated to it
-            # (resolved via HDRoleMap, like CAB); SoD on the vote stops self-approval.
+            # names an approver ("Line Manager + Security", a ROLE-* code), it is
+            # resolved to named people per stage (approver_resolve), with a fallback
+            # so somebody can always act; SoD on the vote stops self-approval.
             if ri is not None and ri.approval_required:
-                roles = [ri.approver_role] if ri.approver_role else None
-                approvals.open_approval(db, tid, t, kind="request",
-                                        required_quorum=1, required_role_codes=roles,
-                                        opened_by=email)
+                approvals.open_approval(db, tid, t, kind="request", required_quorum=1, opened_by=email,
+                                        stages=approver_resolve.request_stages(db, tid, t, ri.approver_role))
                 try:
                     sla.recompute(db, t, prev_status_category=t.status_category)
                 except Exception:  # noqa: BLE001 — SLA pause must never block the sign-off
@@ -204,8 +203,11 @@ def _approval_summary(db: Session, tid: int, ticket_id: int, viewer: str) -> Opt
         "approve_count": approve_count,
         "opened_at": ap.opened_at.isoformat() if ap.opened_at else None,
         "decided_at": ap.decided_at.isoformat() if ap.decided_at else None,
+        # who it waits on, by name (the requester sees who will sign, not their emails)
+        "waiting_on": [w["name"] for w in approver_resolve.waiting_on(db, tid, ap)],
         # a requester can never approve their own request (segregation of duties)
-        "can_vote": ap.state == "pending" and not viewer_voted and not is_raiser,
+        "can_vote": ap.state == "pending" and not viewer_voted and not is_raiser
+        and (not ap.stages or (viewer or "").strip().lower() in approvals.stage_approver_emails(db, tid, ap)),
     }
 
 
@@ -358,6 +360,8 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket = _own_ticket(db, tid, name, email)
     if (ticket.status_category or "") != "Resolved":
         raise HTTPException(status_code=400, detail="You can rate a request once it's resolved.")
+    if (ticket.resolution_code or "") == "Cancelled by requester":
+        raise HTTPException(status_code=400, detail="A cancelled request has nothing to rate.")
     opt = (db.query(HDTicketFeedbackOption)
            .filter(HDTicketFeedbackOption.tenant_id == tid,
                    HDTicketFeedbackOption.rating == body.rating)
@@ -448,10 +452,13 @@ def portal_incident_categories(db: Session = Depends(get_db),
     tid = tenant_id(db)
     rows = (db.query(HDIncidentCategory)
             .filter(HDIncidentCategory.tenant_id == tid,
-                    HDIncidentCategory.level == "category")  # top-level only for the picker
-            .order_by(HDIncidentCategory.sort_order.asc().nullslast(), HDIncidentCategory.name.asc())
+                    HDIncidentCategory.level == "category",  # top-level only for the picker
+                    HDIncidentCategory.enabled.isnot(False))
+            .order_by(HDIncidentCategory.sort_order.asc().nullslast(), HDIncidentCategory.name.asc(),
+                      HDIncidentCategory.id.asc())
             .all())
-    return {"categories": [{"id": c.id, "name": c.name} for c in rows]}
+    # one entry per name, even if a tenant still holds duplicate rows (category_dedupe heals them)
+    return {"categories": [{"id": c.id, "name": c.name} for c in category_dedupe.unique_by_name(rows)]}
 
 
 @router.get("/catalogue")
@@ -495,6 +502,9 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
         t = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
         # segregation of duties: the server rejects a vote on your own request
         if t is not None and (t.raised_by or "").strip().lower() == (email or "").strip().lower():
+            continue
+        # named approvers (chain / resolved stage): only the people it waits on see it
+        if ap.stages and (email or "").strip().lower() not in approvals.stage_approver_emails(db, tid, ap):
             continue
         approve_count = (db.query(HDApprovalVote)
                          .filter_by(approval_id=ap.id, decision="approve").count())

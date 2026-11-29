@@ -29,7 +29,7 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import team_scope  # r3-assign: restrict tickets to own team
+from . import sla_state, team_scope  # r3-assign: restrict tickets to own team
 from .common import iso, require_view, tenant_id
 from .sla import CHANGE_PRE_IMPLEMENTATION
 
@@ -260,18 +260,15 @@ def _status_ids_by_category(db: Session, tid: int) -> dict:
 
 
 def sla_verdict(t, resolved_ids, now: datetime) -> Optional[str]:
-    """The ONE SLA definition every dashboard figure uses (mirrors _dash.tsx
-    slaBuckets): 'met' = Fulfilled; 'breached' = Failed, or still open past its
-    resolution due; None = no verdict yet (in progress / change clock not started)."""
+    """The ONE SLA definition every dashboard figure uses, and the Help Desk reports
+    too (sla_state.live_status, sla.py's rule evaluated now — never the possibly
+    stale stored column): 'met' = Fulfilled; 'breached' = Failed; None = no verdict
+    yet (in progress / paused / change clock not started). `resolved_ids` is kept
+    for the callers' signature."""
     if (t.process or "") == "change" and (t.approval_state or "draft") in CHANGE_PRE_IMPLEMENTATION:
         return None
-    if t.agreement_status == "Fulfilled":
-        return "met"
-    if t.agreement_status == "Failed":
-        return "breached"
-    if t.status_id not in resolved_ids and t.resolution_by and t.resolution_by < now:
-        return "breached"
-    return None
+    live = sla_state.live_status(t, now)
+    return "met" if live == "Fulfilled" else "breached" if live == "Failed" else None
 
 
 def _to_date(value, default: date) -> date:

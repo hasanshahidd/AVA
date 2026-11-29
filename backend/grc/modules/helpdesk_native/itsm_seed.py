@@ -1197,7 +1197,11 @@ def _ensure_process_categories(db: Session, tid: int, model) -> int:
     created = 0
     for ci, (cat, subs) in enumerate(SERVICE_CATALOG.items()):
         ckey = _slug(cat)
-        parent = db.query(model).filter_by(tenant_id=tid, key=ckey).first()
+        # match the name too: the workbook import keys the same category differently
+        parent = (db.query(model).filter_by(tenant_id=tid, key=ckey).first()
+                  or db.query(model).filter(model.tenant_id == tid, model.level == "category",
+                                            model.parent_id.is_(None),
+                                            func.lower(model.name) == cat.lower()).first())
         if not parent:
             parent = model(tenant_id=tid, key=ckey, name=cat, level="category", sort_order=ci)
             db.add(parent)
@@ -1205,12 +1209,16 @@ def _ensure_process_categories(db: Session, tid: int, model) -> int:
             created += 1
         for si, sub in enumerate(subs):
             skey = f"{ckey}/{_slug(sub)}"
-            if not db.query(model).filter_by(tenant_id=tid, key=skey).first():
+            if not (db.query(model).filter_by(tenant_id=tid, key=skey).first()
+                    or db.query(model).filter(model.tenant_id == tid, model.parent_id == parent.id,
+                                              func.lower(model.name) == sub.lower()).first()):
                 db.add(model(tenant_id=tid, key=skey, name=sub, level="subcategory",
                              parent_id=parent.id, sort_order=si))
                 created += 1
     okey = _slug("Other")
-    if not db.query(model).filter_by(tenant_id=tid, key=okey).first():
+    if not (db.query(model).filter_by(tenant_id=tid, key=okey).first()
+            or db.query(model).filter(model.tenant_id == tid, model.parent_id.is_(None),
+                                      func.lower(model.name) == "other").first()):
         db.add(model(tenant_id=tid, key=okey, name="Other", level="category", sort_order=99))
         created += 1
     db.commit()
@@ -1359,7 +1367,9 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     # from a clean transaction so one failing (e.g. a table the schema sync didn't
     # create) never skips the others.
     gov_healed = False
-    for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify):
+    from . import approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
+    for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
+                  category_dedupe.heal, approver_resolve.heal_pending):
         try:
             db.rollback()
             result = _heal(db, tid)
