@@ -5,6 +5,7 @@
 // page file may not export extra components.
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
+import { fmtDateTimeIn } from './dates';
 
 export const ACCENT = 'var(--color-base)';
 
@@ -73,7 +74,7 @@ export function fmtWhen(iso: string | null | undefined, timeZone?: string): stri
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? { timeZone } : {}) });
+  return fmtDateTimeIn(d, timeZone);
 }
 
 // Date helpers live in ./dates (pure, unit-checked). Re-exported so existing

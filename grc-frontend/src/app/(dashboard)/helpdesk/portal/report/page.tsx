@@ -22,6 +22,7 @@ import { AiSuggest } from "../../_ai_assist";
 import { useAiKbSuggestions } from "../_kb_suggest";
 import { SimilarResolved } from "../_ai_search";
 import { PriorityHint } from "../../_priority_hint";
+import { matchArticles } from "../../_kb_match";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 const URGENCY = [
@@ -30,23 +31,6 @@ const URGENCY = [
   { value: "high", label: "Right away — I can't work until it's fixed" },
 ];
 
-const hiddenRe = /draft|archiv/i;
-// Deflection: suggest published articles whose title shares a 4+ char word with
-// the subject, best overlap first. Mirrors the request wizard's ranking.
-function suggestArticles(subject: string, articles: any[]): any[] {
-  const words = subject.toLowerCase().match(/[a-z0-9]{4,}/g) || [];
-  if (!words.length) return [];
-  return articles
-    .filter((a) => !hiddenRe.test(a.status || ""))
-    .map((a) => {
-      const title = (a.title || "").toLowerCase();
-      return { a, score: words.filter((w) => title.includes(w)).length };
-    })
-    .filter((x) => x.score > 0)
-    .sort((x, y) => y.score - x.score)
-    .slice(0, 3)
-    .map((x) => x.a);
-}
 
 export default function ReportIssue() {
   const router = useRouter();
@@ -64,8 +48,13 @@ export default function ReportIssue() {
 
   const kb = useHd<{ articles: any[] }>("/helpdesk/portal/kb");
   const cats = useHd<{ categories: { id: number; name: string }[] }>("/helpdesk/portal/incident-categories");
+  // the catch-all "Other" category IS the "Not sure / other" choice: one entry, not two
+  const catList = cats.data?.categories || [];
+  const other = catList.find((c) => c.name.trim().toLowerCase() === "other");
+  const otherId = other ? String(other.id) : "";
+  const pickedCategory = categoryId || otherId;
   const keywordSuggestions = useMemo(
-    () => suggestArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
+    () => matchArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
     [subject, kb.data],
   );
   const suggestions = useAiKbSuggestions(`${subject} ${description}`, keywordSuggestions); // ai-kb: AI-ranked, keyword fallback
@@ -82,7 +71,7 @@ export default function ReportIssue() {
       // category so they don't land uncategorised.
       impact: urgency,
       request_category: "Incident",
-      ...(categoryId ? { incident_category_id: Number(categoryId) } : {}),
+      ...(pickedCategory ? { incident_category_id: Number(pickedCategory) } : {}),
       ...(asset ? { ci_id: asset.id } : {}),
       ...(locationId ? { location_id: Number(locationId) } : {}),
     });
@@ -172,9 +161,9 @@ export default function ReportIssue() {
             <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
           </Field>
           <Field label="What's it about?" hint="Optional — pick the area so we can route it faster.">
-            <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-              <option value="">Not sure / other</option>
-              {(cats.data?.categories || []).map((c) => (
+            <Select value={pickedCategory} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value={otherId}>Not sure / other</option>
+              {catList.filter((c) => c !== other).map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </Select>

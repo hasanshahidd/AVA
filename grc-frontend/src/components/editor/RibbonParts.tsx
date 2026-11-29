@@ -65,7 +65,7 @@ export function Dropdown({ label, trigger, children, active, wide, caret = true,
       const t = e.target as Node;
       if (!panel.current?.contains(t) && !btn.current?.contains(t)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setOpen(false); } };
     const onScroll = (e: Event) => { if (!panel.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);

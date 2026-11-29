@@ -21,6 +21,7 @@ from ...models import (
     HDSavedReply, HDServiceCategory, HDSupportGroupMap, HDTicketPriority, HDTicketTemplate, HDTicketType, Team,
 )
 from .html_sanitize import html_to_text  # ui-polish
+from .ai_relevance import resolve_consistent
 
 Opt = tuple  # (value as the form holds it, label a person reads[, what it is for: shown to the AI only])
 MAX_OPTIONS = 150
@@ -48,6 +49,8 @@ class Field:
     after: tuple = ()                # dropped when one of these fields is being changed by the same answer
     check: Optional[Callable] = None  # (db, tid, ctx, value, merged values) -> bool: a subcategory under its category
     only: tuple = ()                 # offered only while the form's process is one of these
+    match: bool = False              # open-ended list: the option must share words with the text (ai_relevance)
+    grounded: bool = False           # text taken FROM the typed text: its words must be in it (ai_relevance)
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class Form:
     llm: bool = True                 # False: only the local (deterministic) suggestions
     local: Optional[Callable] = None  # (db, tid, text, values) -> list[dict]
     thread: bool = False             # "ticket" is the whole masked thread (replies, notes, resolution), newest kept
+    consistent: Optional[Callable] = None  # (picked {field: suggestion}) -> picked: drops answers that contradict
 
 
 def _fixed(opts: list[Opt]) -> Callable:
@@ -215,8 +219,9 @@ def kb_categories(db: Session, tid: int, ctx: dict) -> list[Opt]:
 
 
 def macros(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    """Each saved reply with the start of its text, so the AI (and the relevance check) judge what it says."""
     rows = db.query(HDSavedReply).filter(HDSavedReply.tenant_id == tid).order_by(HDSavedReply.title)
-    return [(str(r.id), r.title or f"Reply {r.id}") for r in rows.limit(MAX_OPTIONS)]
+    return [(str(r.id), r.title or f"Reply {r.id}", html_to_text(r.message or "")[:160]) for r in rows.limit(MAX_OPTIONS)]
 
 
 _WORD = re.compile(r"[a-z0-9]{3,}")
@@ -349,7 +354,7 @@ FORMS: dict[str, Form] = {
     )),
     "portal_request": Form(REQUEST, "An employee describing what they need, to find the catalogue item.", plain=True,
                            texts=("need",), fields=(
-        Field("item", "Request", source=portal_items),
+        Field("item", "Request", source=portal_items, match=True),
     )),
     "portal_request_details": Form(REQUEST, "An employee adding details to a request.", plain=True,
                                    texts=("request", "notes"), fields=(
@@ -382,11 +387,14 @@ FORMS: dict[str, Form] = {
         Field("title", "Title", "text", hint="short, says when to use it, e.g. Waiting on customer logs", max_chars=80),
     )),
     "macro_pick": Form(EDIT, "An agent choosing the saved reply that fits a ticket.", thread=True, texts=("ticket",), fields=(
-        Field("macro", "Macro", source=macros, hint="only one that clearly fits the ticket"),
+        Field("macro", "Macro", source=macros, match=True,
+              hint="only one about the same thing as the ticket's subject and category; leave out if none is"),
     )),
-    "resolve": Form(EDIT, "An agent resolving a ticket.", thread=True, texts=("ticket", "notes"), fields=(
+    "resolve": Form(EDIT, "An agent resolving a ticket.", thread=True, texts=("ticket", "notes"),
+                    consistent=resolve_consistent, fields=(
         Field("code", "Resolution code", source=resolution_codes,
-              hint="how the ticket ended, from its replies and notes; leave out if they don't say"),
+              hint="how the ticket ended, from its replies and notes; leave out if they don't say or it is not "
+                   "resolved yet"),
         Field("notes", "Resolution notes", "text", hint="what was wrong and what fixed it, only from the ticket's "
                                                          "replies and notes, two or three sentences", max_chars=1500),
     )),
@@ -397,9 +405,9 @@ FORMS: dict[str, Form] = {
         Field("contract_type", "Type", source=_fixed([(k, k.replace("_", " ")) for k in (
             "support", "maintenance", "managed_service", "warranty", "license", "other")])),
         Field("supplier_name", "Supplier", "text", hint="the vendor named in the title, if any", max_chars=120,
-              after=("kind",)),
-        Field("supplier_terms", "Vendor commitment", "text", hint="e.g. 4h on-site, 24x7, from the title", max_chars=120,
-              after=("kind",)),
+              after=("kind",), grounded=True),
+        Field("supplier_terms", "Vendor commitment", "text", hint="e.g. 4h on-site, 24x7, only as the text states it",
+              max_chars=120, after=("kind",), grounded=True),
     )),
     "maintenance": Form(SETTINGS, "An admin scheduling recurring preventive maintenance that raises a ticket each time.",
                         texts=("name", "description"), fields=(

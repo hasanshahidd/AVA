@@ -21,6 +21,7 @@ export async function resolve(spec, ctx, next) {
 const { withParams, readParam } = await import(SRC + "lib/queryString.ts");
 const { readWizard, wizardSearch } = await import(SRC + "app/(dashboard)/helpdesk/portal/request/_wizard_url.ts");
 const { draftHasContent } = await import(SRC + "app/(dashboard)/helpdesk/_draft.ts");
+const { matchArticles } = await import(SRC + "app/(dashboard)/helpdesk/_kb_match.ts");
 
 // withParams: set, replace, delete, keep unrelated keys, empty result
 assert.equal(withParams("", { tab: "runs" }), "?tab=runs");
@@ -45,6 +46,17 @@ assert.equal(readWizard("?step=1.5").step, 0);
 const w = { step: 2, cat: "c1", svc: "s2", item: null };
 assert.deepEqual(readWizard(wizardSearch("", w)), w);
 assert.equal(wizardSearch("?x=1&step=3&item=i", { step: 0, cat: null, svc: null, item: null }), "?x=1");
+// KB matching: a two-word request needs two words in the title; drafts never show
+const arts = [{ title: "VPN access from home" }, { title: "Request application access in SAP" },
+  { title: "Shared mailbox access" }, { title: "Application access (draft)", status: "Draft" }, { title: "Replace a laptop battery" }];
+assert.deepEqual(matchArticles("Application Access", arts).map((a) => a.title), ["Request application access in SAP"]);
+assert.deepEqual(matchArticles("New laptop", arts).map((a) => a.title), ["Replace a laptop battery"]);
+assert.deepEqual(matchArticles("help", arts), []);
+
+// the entry left when a pick advances the step keeps that pick, so Back shows it selected (step 0 included)
+const left = { step: 0, cat: "c1", svc: null, item: null };
+assert.equal(wizardSearch("", left), "?cat=c1");
+assert.deepEqual(readWizard(wizardSearch("", left)), left);
 
 // draft content: editor HTML with no text is empty; arrays/objects count when filled
 const keys = ["subject", "description", "linkedIncs", "cf", "ci"];

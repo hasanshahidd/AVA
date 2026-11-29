@@ -35,6 +35,7 @@ import { PriorityHint } from "../../_priority_hint";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { htmlToText, isEmptyHtml, isHtml, textToHtml, toEditorHtml } from "@/components/editor/content";
+import { matchArticles } from "../../_kb_match";
 
 // Catalogue / template descriptions may be editor HTML (or older plain text): cards and search use the text.
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -224,17 +225,11 @@ export default function RequestSomething() {
     );
   }, [items, categoryKey, serviceKey, search]);
 
-  // KB suggestions: published articles whose title shares a word with the chosen request.
-  const suggestions = useMemo(() => {
-    if (!item) return [];
-    const words = item.name.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
-    if (words.length === 0) return [];
-    const arts: any[] = Array.isArray(kb.data?.articles) ? kb.data!.articles : [];
-    return arts
-      .filter((a) => !/draft|archiv/i.test(a.status || ""))
-      .filter((a) => words.some((w) => (a.title || "").toLowerCase().includes(w)))
-      .slice(0, 3);
-  }, [item, kb.data]);
+  // KB suggestions: published articles whose title fits the chosen request (two words when it has two)
+  const suggestions = useMemo(
+    () => (item ? matchArticles(item.name, Array.isArray(kb.data?.articles) ? kb.data!.articles : []) : []),
+    [item, kb.data],
+  );
 
   const pickCategory = (c: Group) => {
     setCategoryKey(c.key); setCategoryName(c.name);
@@ -367,7 +362,13 @@ export default function RequestSomething() {
     const want = wizardSearch(search, { step, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
     if (want === search) return;
     const from = readWizard(search).step;
-    if (from !== step) window.history.pushState({ hdWizFrom: from }, "", `${pathname}${want}`);
+    if (from !== step) {
+      // a pick usually advances the step in the same render: record it in the entry being left
+      // too, so Back lands on that step with the choice still selected
+      const left = wizardSearch(search, { step: from, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
+      if (left !== search) window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${left}`);
+      window.history.pushState({ hdWizFrom: from }, "", `${pathname}${want}`);
+    }
     // keep this entry's "came from" marker (no Next internals here, so Next still sees the new URL)
     else window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${want}`);
   }, [urlReady, doneId, step, categoryKey, serviceKey, item?.key]);

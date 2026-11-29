@@ -3,7 +3,7 @@
 // Help Desk > Contracts: supplier contracts (what vendors owe you), customer SLAs and
 // internal OLAs (what the service desk owes). Every figure comes from /contracts;
 // expired / expiring are worked out on the server from the dates.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Clock, FileSignature, FileUp, Pencil, Search, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, NewBtn, hdCall, useConfirmDelete } from "../_admin";
@@ -41,7 +41,13 @@ export default function ContractsPage() {
   const list = useHd<any[]>("/contracts");
   const opts = useHd<Options>("/contracts/options");
   const del = useConfirmDelete();
-  const [q, setQ] = useState("");
+  // search is in the URL too (?q=), written debounced with replace so typing adds no Back steps
+  const [qParam, setQParam] = useQueryParam<string>("q", "", (v) => v.length <= 200);
+  const [q, setQ] = useState(qParam);
+  useEffect(() => {
+    const t = setTimeout(() => setQParam(q.trim() ? q : null, { replace: true }), 300);
+    return () => clearTimeout(t);
+  }, [q, setQParam]);
   // filters in the URL (?kind=&status=) so Back from a contract and reload keep them
   const [kind, setKindParam] = useQueryParam<string>("kind", "", (v) => v in KIND_LABEL);
   const [status, setStatusParam] = useQueryParam<string>("status", "", (v) => TILES.some((t) => t.key === v));
@@ -145,7 +151,7 @@ export default function ContractsPage() {
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search contracts…" aria-label="Search contracts"
+            <input value={q} onChange={(e) => setQ(e.target.value)} maxLength={200} placeholder="Search contracts…" aria-label="Search contracts"
               className="w-56 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Filter by kind"

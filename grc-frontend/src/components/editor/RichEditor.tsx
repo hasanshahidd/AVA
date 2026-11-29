@@ -203,7 +203,7 @@ export function RichEditor({
     if (!view.fullscreen) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !find) setView({ fullscreen: false }); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !find && !e.defaultPrevented) { e.preventDefault(); setView({ fullscreen: false }); } };
     document.addEventListener("keydown", onKey);
     return () => { document.body.style.overflow = prev; document.removeEventListener("keydown", onKey); };
   }, [view.fullscreen, find]);
