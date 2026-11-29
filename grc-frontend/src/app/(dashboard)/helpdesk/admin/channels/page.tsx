@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { Copy, MessageSquareText, Save, Send } from "lucide-react";
 import { ErrorBanner, Loading, PageHeader, timeAgo, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Note, Section, Select, Toggle, hdCall } from "../../_admin";
+import { HowThisWorks } from "../../_how";
 
 const R = "/helpdesk/channels/whatsapp";
 
@@ -81,6 +82,14 @@ export default function ChannelsPage() {
     <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
       <PageHeader icon={MessageSquareText} title="Channels"
         subtitle="Let requesters raise and follow up tickets from WhatsApp." />
+      <HowThisWorks>
+        Requesters message your WhatsApp business number. A message from a number with no open WhatsApp ticket opens a
+        new incident; a message from a number that already has one is added to it as a customer reply. When an agent sends
+        a public reply on that ticket it goes back to the requester on WhatsApp; if WhatsApp refuses it (for example after
+        its 24-hour reply window) the text is kept on the ticket as an internal note. To start, pick the provider you have
+        an account with, fill in its IDs and secrets, <b>Save</b>, copy the webhook URL into the provider, then use
+        <b> Test connection</b>. Secrets are stored encrypted and never shown again; leave a secret blank to keep it.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading || !f ? <Loading what="channels" /> : (
         <Section title="WhatsApp"
