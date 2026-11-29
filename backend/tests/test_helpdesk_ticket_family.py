@@ -34,7 +34,7 @@ def db(monkeypatch):
     s.close()
 
 
-def _fake_set_status(db, tid, name, label, actor_email=None):
+def _fake_set_status(db, tid, name, label, actor_email=None, system=False):
     t = tickets._get_ticket(db, tid, name)
     t.status_category = "Resolved"
     db.commit()

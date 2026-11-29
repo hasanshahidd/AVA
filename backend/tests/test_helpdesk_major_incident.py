@@ -117,7 +117,7 @@ def test_cascade_resolve_reports_partial_refusal(db, monkeypatch):
         "Resolved", "Solved (permanently)", "Replaced the switch"
     db.commit()
 
-    def fake_set_status(db, tid, name, label, actor_email=None):
+    def fake_set_status(db, tid, name, label, actor_email=None, system=False):
         if name == "3":
             return {"ok": False, "error": "transition not allowed"}
         t = tickets._get_ticket(db, tid, name)

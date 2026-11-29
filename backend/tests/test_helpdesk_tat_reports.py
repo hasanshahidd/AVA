@@ -194,7 +194,7 @@ def _user(db, email, perms=()):
 def test_helpdesk_reporting_user_sees_only_help_desk_datasets(db):
     hd = _user(db, "hd@x", ["helpdesk:reports:view"])
     keys = {d["key"] for d in rr.list_server_datasets(db=db, user=hd)["datasets"]}
-    assert keys == {"helpdesk_tickets", "helpdesk_tat"}
+    assert keys == {"helpdesk_tickets", "helpdesk_tat", *rr._HD_STD}  # + the r5-ops standard reports
     assert rr.list_server_datasets(db=db, user=_user(db, "nobody@x"))["datasets"] == []
     boss = db.query(GRCUser).filter_by(email="boss@x").first() or _user(db, "boss@x")
     assert {"assets", "helpdesk_tat"} <= {d["key"] for d in rr.list_server_datasets(db=db, user=boss)["datasets"]}

@@ -14,15 +14,18 @@ from sqlalchemy.pool import StaticPool
 from grc.models import (
     AuditLog, HDAgent, HDSavedReply, HDSavedReplyTeam, HDSettings, HDTag, HDTicket, HDTicketActivity,
     HDTicketComment, HDTicketPriority, HDTicketStatus, HDTicketTag, HDTicketType, Team,
+    GRCUser, Permission, Role, RolePermission, Tenant, UserRole,
 )
 from grc.modules.helpdesk_native import replies, tickets
+from hd_roles import grant_ticket_role
 
 
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (HDTicket, HDTicketStatus, HDTicketPriority, HDTicketType, Team, HDAgent, HDSavedReply,
-              HDSavedReplyTeam, HDSettings, HDTag, HDTicketTag, HDTicketActivity, HDTicketComment, AuditLog):
+              HDSavedReplyTeam, HDSettings, HDTag, HDTicketTag, HDTicketActivity, HDTicketComment, AuditLog,
+              Tenant, GRCUser, Role, Permission, RolePermission, UserRole):  # r5-ops: assignees need a ticket role
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([
@@ -32,6 +35,7 @@ def db():
         HDTicket(id=1, tenant_id=1, subject="VPN down", raised_by="req@x"),
         HDTicket(id=2, tenant_id=2, subject="Other tenant"),
     ])
+    grant_ticket_role(s, "agent@x")
     s.commit()
     yield s
     s.close()

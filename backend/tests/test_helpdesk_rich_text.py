@@ -59,7 +59,7 @@ def test_public_reply_and_plain_text_reply(db):
 
 
 def test_resolve_with_rich_notes_keeps_formatting_in_the_requester_reply(db, monkeypatch):
-    monkeypatch.setattr(tickets, "set_status", lambda db, tid, name, label, actor_email=None: (db.commit(), {"ok": True})[1])
+    monkeypatch.setattr(tickets, "set_status", lambda db, tid, name, label, actor_email=None, system=False: (db.commit(), {"ok": True})[1])
     sent = []
     monkeypatch.setattr(tickets, "reply", lambda db, tid, name, body, sender=None: sent.append(body["content"]))
     res = tickets.resolve(db, 1, "1", "Duplicate", XSS, notify_requester=True)
@@ -72,7 +72,7 @@ def test_resolve_with_rich_notes_keeps_formatting_in_the_requester_reply(db, mon
 
 
 def test_plain_resolve_notes_are_escaped_in_the_reply(db, monkeypatch):
-    monkeypatch.setattr(tickets, "set_status", lambda db, tid, name, label, actor_email=None: (db.commit(), {"ok": True})[1])
+    monkeypatch.setattr(tickets, "set_status", lambda db, tid, name, label, actor_email=None, system=False: (db.commit(), {"ok": True})[1])
     sent = []
     monkeypatch.setattr(tickets, "reply", lambda db, tid, name, body, sender=None: sent.append(body["content"]))
     tickets.resolve(db, 1, "1", "Duplicate", "a < b\nok", notify_requester=True)
