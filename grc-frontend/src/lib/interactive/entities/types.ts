@@ -10,7 +10,7 @@ export type EntityKey =
   | 'findings' | 'assets' | 'hosts' | 'riskAssets' | 'pentestRuns' | 'pentestFindings' | 'advisories'
   | 'agents' | 'connectors' | 'reports' | 'packages' | 'services' | 'cisRules' | 'users' | 'assetFindings'
   | 'cisAssets' | 'cisResults' | 'assetChanges' | 'critAssessments' | 'discoveryObservations' | 'scannerFindings'
-  | 'telemetryAssets' | 'telemetryRecords';
+  | 'telemetryAssets' | 'telemetryRecords' | 'searchResults';
 
 export type FacetType = 'enum' | 'bool' | 'range' | 'text' | 'date';
 export type FacetOption = { value: string; label: string; color?: string };
@@ -20,6 +20,7 @@ export type Facet = {
   options?: FacetOption[];                      // enum values; range presets (value = 'min..max')
   unit?: string;                                // range unit shown in chips: 'days', '%'
   trueLabel?: string; falseLabel?: string;      // bool wording in chips ("Internet-facing" / "Not internet-facing")
+  hidden?: boolean;                             // an internal basis the user did not pick: never shown as a chip
 };
 
 export type CellCtx = { q: string };

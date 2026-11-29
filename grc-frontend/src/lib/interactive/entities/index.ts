@@ -24,12 +24,13 @@ import assetChanges from './assetChanges';
 import critAssessments from './critAssessments';
 import discoveryObservations from './discoveryObservations';
 import { telemetryAssets, telemetryRecords } from './telemetry';
+import searchResults from './searchResults';
 
 export const ENTITIES: Record<EntityKey, EntityDef> = {
   findings, assets, hosts, riskAssets, pentestRuns, pentestFindings, advisories, agents, connectors, reports,
   packages, services, cisRules, users, assetFindings,
   cisAssets, cisResults, assetChanges, critAssessments, discoveryObservations, scannerFindings,
-  telemetryAssets, telemetryRecords,
+  telemetryAssets, telemetryRecords, searchResults,
 };
 
 export const getEntity = (key: string): EntityDef | undefined => (ENTITIES as Record<string, EntityDef>)[key];

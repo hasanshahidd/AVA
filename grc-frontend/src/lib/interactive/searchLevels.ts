@@ -66,12 +66,14 @@ export const LEVELS: Level[] = [
   own('cis-asset', 'CIS', 'Asset results', /^\/compliance-plugins\/asset\/\d+$/, 'CIS rule results of this asset'),
   own('cis-os', 'CIS', 'OS registry', /^\/compliance-plugins\/os-registry$/, 'operating systems in the registry'),
   own('cis-rule', 'CIS', 'Rule detail', /^\/compliance-plugins\/\d+$/, 'runs and controls of this rule'),
-  L('cis-other', 'CIS', 'Ingest · classify', /^\/compliance-plugins\/(ingest|classify)$/, { scope: 'the list on this page', noun: 'CIS rules', types: ['cis_rules'] }),
+  L('cis-other', 'CIS', 'Ingest · classify', /^\/compliance-plugins\/(ingest|classify)$/, { scope: 'CIS rules (the jobs and review lists get their own search once they have rows)', noun: 'CIS rules', types: ['cis_rules'] }),
   own('my-runs', 'CIS', 'My runs', /^\/my-runs$/, 'runs: rule, benchmark, asset, who triggered it'),
 
   L('pentest-hub', 'AI Pentest', 'Hub · engagements · findings · attack paths', /^\/pentest$/, { scope: 'AI Pentest: runs and what they found', types: ['pentest_runs', 'pentest_findings'] }),
   L('pentest-runs', 'AI Pentest', 'Runs', /^\/pentest\/runs$/, { scope: 'pentest runs listed here', noun: 'pentest runs', types: ['pentest_runs'] }),
-  L('pentest-run', 'AI Pentest', 'Run detail', /^\/pentest\/runs?\/(\d+)(\/.*)?$/, { scope: 'findings of this pentest run', noun: 'findings of this run', types: ['pentest_findings'], base: (m) => `has:pentest_runs(id=${m[1]})` }),
+  // the run's findings live on the page (the search engine does not index every scanner's run findings): the bar filters the rows
+  // the page lists; `rows` is fixed because the run's stages mount and unmount boxes of their own
+  L('pentest-run', 'AI Pentest', 'Run detail', /^\/pentest\/runs?\/(\d+)(\/.*)?$/, { mode: 'rows', scope: 'findings of this pentest run' }),
 
   own('advisories', 'Advisories', 'Advisories', /^\/advisories$/, 'advisories: title, CVE, source, product'),
   own('advisories-history', 'Advisories', 'Match history', /^\/advisories\/history$/, 'match runs'),
@@ -80,7 +82,8 @@ export const LEVELS: Level[] = [
   own('connectors', 'Connectors', 'Connectors', /^\/admin\/connectors$/, 'connections'),
   own('cloud-connectors', 'Connectors', 'Cloud connectors', /^\/admin\/cloud-connectors$/, 'cloud connectors'),
   own('integrations-connections', 'Integrations', 'Connections', /^\/integrations\/connections$/, 'connections'),
-  L('integrations', 'Integrations', 'Integrations · exceptions · scan flows', /^\/(integrations(\/exceptions)?|scan-flows(\/hosted)?)$/, { scope: 'the list on this page' }),
+  L('integrations-exceptions', 'Integrations', 'Exceptions', /^\/integrations\/exceptions$/, { scope: 'scanner findings and their exceptions', noun: 'vulnerabilities', types: ['findings'] }),
+  L('integrations', 'Integrations', 'Integrations · scan flows', /^\/(integrations|scan-flows(\/hosted)?)$/, { scope: 'the list on this page' }),
 
   L('reports', 'Reports', 'Builder · saved · scheduled', /^\/reports$/, { scope: 'reports on this page', noun: 'reports', types: ['reports'] }),
 

@@ -49,7 +49,9 @@ export function insideLink(type: string, text: string, picks: Picks, cat: Filter
   const m = INSIDE[type], kit = m?.kit ? getEntity(m.kit) : undefined;
   if (!m || !kit?.implemented) return null;
   const r = m.reg ? registerFilters(m.reg, picks.f, cat) : { filters: {}, dropped: Object.keys(picks.f).map((k) => cat?.filters.find((d) => d.key === k)?.label ?? k) };
-  const href = kit.toRegisterUrl(r.filters, { q: text || undefined });
+  const kitHref = kit.toRegisterUrl(r.filters, { q: text || undefined });
+  // ?ls.q also reaches a page whose box is not URL-bound (the module strip types it there, e.g. the vulnerability register)
+  const href = kitHref && text ? `${kitHref}${kitHref.includes('?') ? '&' : '?'}ls.q=${encodeURIComponent(text)}` : kitHref;
   return href ? { href, name: m.name, dropped: r.dropped } : null;
 }
 

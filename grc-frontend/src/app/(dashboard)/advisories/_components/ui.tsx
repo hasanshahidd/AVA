@@ -793,6 +793,7 @@ export function MatchHistory({ onOpen, onBack }: { onOpen: (id: number) => void;
           {hs.bar}
         </div>
       )}
+      {all.length === 0 && <div className="mt-3">{hs.bar}</div>}{/* the search bar shows (with 0) before the first run too */}
       {hs.none}
       {all.length === 0 ? (
         <p className="mt-3 text-xs cw-text-muted">No match runs yet. Select advisories or CVEs and run a match.</p>

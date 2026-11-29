@@ -273,6 +273,7 @@ export default function CloudConnectorsAdminPage() {
         </div>
 
         <div className="p-6">
+          {(!connectors || connectors.length === 0) && <div className="mb-3">{list.bar}</div>}{/* the search bar shows (with 0) before the first connector too */}
           {(!connectors || connectors.length === 0) ? (
             <div className="text-center py-12">
               <Cloud className="mx-auto h-12 w-12 text-slate-300 mb-3" />
