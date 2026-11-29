@@ -91,7 +91,7 @@ function Host({ children }: { children: ReactNode }) {
 
   // records: the level says so, or the page shows no list; rows / adopt: the page lists rows
   const mode = !level || !dom || dom.kit ? null
-    : dom.foreign ? 'adopt' : level.mode ?? (dom.rows >= 2 || !level.types ? 'rows' : 'records');   // a page with no record type still gets a bar over its rows (0 of 0 when empty)
+    : level.mode ?? (dom.foreign ? 'adopt' : dom.rows >= 2 || !level.types ? 'rows' : 'records');   // a level that names its mode keeps it (no flip when a box appears later)   // a page with no record type still gets a bar over its rows (0 of 0 when empty)
   const base = found && level?.base ? level.base(found.m) : '';
   return (
     <div ref={wrap} className={mode ? 'flex h-full min-h-0 flex-col' : 'contents'}>
