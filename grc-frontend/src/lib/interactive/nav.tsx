@@ -86,6 +86,9 @@ function record(e: Event) {
   const id = idOf(el);
   if (!id) return;
   const map = load(), key = keyNow();
+  // content that shrank (a re-render, data refetch) clamps the region to its bottom: not a user scroll, keep the position
+  const prev = map.get(key)?.[id];
+  if (prev && el.scrollTop < prev[0] && el.scrollTop >= el.scrollHeight - el.clientHeight - 1) return;
   const cur = { ...(map.get(key) ?? {}), [id]: [el.scrollTop, el.scrollLeft] as [number, number] };
   map.delete(key); map.set(key, cur);   // re-insert: most recently used last
   save();
