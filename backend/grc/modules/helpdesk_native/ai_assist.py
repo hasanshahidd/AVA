@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from ...models import GRCUser, HDAiSuggestion, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import ai_assist_forms as forms
+from . import ai_relevance
 from .audit import hd_audit
 from .html_sanitize import html_to_text  # ui-polish
 from .common import _require_any, current_user_email, require_edit, require_settings_manage, require_settings_view, \
@@ -49,13 +50,14 @@ TIMEOUT_S = 12
 MIN_TEXT = 8            # characters typed before asking
 MAX_TEXT = 4000         # per typed field
 MAX_VALUE = 300         # per current value shown to the AI
-MIN_CONFIDENCE = 0.35
+MIN_CONFIDENCE = 0.5     # below this a suggestion is noise: not shown (round 7: was 0.35)
 MAX_INFERRED = 0.9      # a value the text implies but never names is never shown as near-certain
 MAX_REASON = 160
 MAX_ANSWERS = 40
 SWITCHES = {"ai_form_suggestions": True, "ai_email_category": True}  # in the tenant's AI configuration
 OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI."
 NOTHING_TO_PICK = "Nothing to suggest yet: there are no options to choose from here."
+NO_CONFIDENT = "No confident suggestion: nothing here clearly fits yet."
 
 SYSTEM_PROMPT = """You help a person fill in a form in an IT service desk, from what they typed.
 
@@ -185,9 +187,12 @@ def _ask(connection, prompt: str, plain: bool) -> list:
     return items[:MAX_ANSWERS] if isinstance(items, list) else []
 
 
-def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict, redact=None) -> list[dict]:
+def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict, redact=None,
+             consistent=None) -> list[dict]:
     """The AI's answers that may be shown: a known field, an option the field lists (by its number), text masked
-    and capped, a number in range, a confident enough guess, and not what the field already holds."""
+    and capped, a number in range, a confident enough guess, and not what the field already holds. On an
+    open-ended list (``match``) the option must share words with the text and its confidence is capped by how
+    much it shares; a ``grounded`` text must come from the typed text; ``consistent`` drops contradictions."""
     by_key = {f.key: (f, opts) for f, opts in offered}
     picked: dict[str, dict] = {}
     for item in raw:
@@ -206,11 +211,21 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
         value, label = got
         if f.kind == "text" and values.get(f.key):
             continue  # the person wrote this one: no rival draft
+        if f.match and not _named(f, label, ctx):
+            opt = next((o for o in opts if str(o[0]) == str(value)), (value, label))
+            confidence = ai_relevance.matched_confidence(
+                confidence, ai_relevance.overlap(" ".join(str(x) for x in opt[1:]), ctx.get("text") or ""))
+            if confidence < MIN_CONFIDENCE:
+                continue
+        if f.grounded and not ai_relevance.grounded(value, ctx.get("text") or ""):
+            continue  # e.g. a supplier the title never names
         if confidence > MAX_INFERRED and not _named(f, label, ctx):
             confidence = MAX_INFERRED
         reason = " ".join(str(item.get("reason") or "").split())[:MAX_REASON]
         picked[f.key] = {"field": f.key, "field_label": f.label, "value": value, "label": label,
                          "confidence": round(confidence, 2), "reason": redact.text(reason) if redact else reason}
+    if consistent:
+        picked = consistent(picked)
     merged = {**values, **{k: _norm(s["value"]) for k, s in picked.items()}}
     changed = {k for k, s in picked.items() if _norm(s["value"]) != values.get(k, "")}
     out = []
@@ -290,7 +305,10 @@ def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection
         except RuntimeError as exc:
             logger.info("helpdesk.ai_assist ask failed: %s", exc)
             return {**out, "error": "The AI didn't answer in time. Keep typing to try again."}
-        out["suggestions"] = out["suggestions"] + validate(db, tid, offered, raw, values, ctx, redact)
+        found = validate(db, tid, offered, raw, values, ctx, redact, spec.consistent)
+        out["suggestions"] = out["suggestions"] + found
+        if not out["suggestions"]:
+            out["note"] = NO_CONFIDENT
     return out
 
 
@@ -465,7 +483,8 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
             if body.ticket.isdigit() else None
         if t is None:
             raise HTTPException(status_code=404, detail="Ticket not found.")
-        text["ticket"] = _thread(db, tid, t) if spec.thread else f"{t.subject or ''}\n{(t.description or '')[:MAX_TEXT]}"
+        text["ticket"] = _thread(db, tid, t) if spec.thread else \
+            f"{t.subject or ''}\n{_category_line(db, tid, t)}{(t.description or '')[:MAX_TEXT]}"
     return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None)
 
 
@@ -475,7 +494,28 @@ def _thread(db: Session, tid, t: HDTicket) -> str:
     with kb_ai._bound(db):
         text = kb_ai.thread_text(db, tid, t, kb_ai.Masker(db, tid, t))
     head, _, rest = text.partition("\n")
-    return f"{head}\n{rest[-(MAX_TEXT - len(head) - 1):]}" if len(text) > MAX_TEXT else text
+    cat = _category_line(db, tid, t)
+    head = f"{head}\n{cat.rstrip()}" if cat else head  # subject + category stay when the thread is cut
+    return f"{head}\n{rest[-(MAX_TEXT - len(head) - 1):]}" if len(head) + 1 + len(rest) > MAX_TEXT else f"{head}\n{rest}"
+
+
+def _category_line(db: Session, tid, t: HDTicket) -> str:
+    """'Category: Hardware › Printer\n' for the ticket (its process tree, else its request category), or ''.
+    The AI judges fit against it: a printer ticket's saved reply is about printers."""
+    from .ai_assist_forms import _CATEGORY_MODELS
+    process = t.process or "incident"
+    model, col = _CATEGORY_MODELS.get(process), _CATEGORY_COLUMN.get(process)
+    cid = getattr(t, col, None) if col else None
+    names = []
+    if model is not None and cid:
+        row = db.query(model).filter(model.tenant_id == tid, model.id == cid).first()
+        parent = row.parent_id and db.query(model).filter(model.tenant_id == tid, model.id == row.parent_id).first() \
+            if row else None
+        names = [x.name for x in (parent, row) if x]
+    elif t.request_category:
+        names = [t.request_category, t.request_subcategory or ""]
+    label = " › ".join(n for n in names if n)
+    return f"Category: {label}\n" if label else ""
 
 
 def _shown(v: Scalar) -> Scalar:
