@@ -51,6 +51,10 @@ def db():
     engine = create_engine("sqlite://")
     for t in TABLES:
         t.__table__.create(engine)
+    # the ticket list/detail read many Help Desk + ITSM side tables (worklogs, SLA, sync, webhooks...)
+    from grc.models import Base
+    Base.metadata.create_all(engine, checkfirst=True, tables=[t for t in Base.metadata.sorted_tables if t.name.startswith(
+        ("grc_hd_", "grc_itsm_", "grc_vuln_ticket_links", "grc_integration_connections", "grc_teams", "grc_team_members"))])
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=TENANT, name="Acme", slug="acme"))
     s.add(Tenant(id=OTHER, name="Other", slug="other"))
