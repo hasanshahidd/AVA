@@ -16,6 +16,7 @@ import { ChevronDown, Clock, Eye, EyeOff, GitMerge, Scissors, Trash2, Users, X }
 import { usePermissions } from "@/hooks/usePermissions";
 import { timeAgo, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Textarea, Toggle, hdCall } from "../../_admin";
+import { AiSuggest } from "../../_ai_assist";
 
 const WATCH_EVENT = "hd:watchers-changed"; // menu toggle → rail card refresh
 const plain = (h?: string | null) => (h || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -277,6 +278,7 @@ export function TimeCard({ name }: { name: string }) {
             <Field label="Date" hint="Defaults to today"><Input type="date" value={form.work_date} onChange={(e) => setForm({ ...form, work_date: e.target.value })} /></Field>
           </div>
           <Field label="Note"><Textarea maxLength={2000} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></Field>
+          <AiSuggest form="worklog" ticket={name} text={{ note: form.note }} fields={{ note: [form.note, (v: string) => setForm((f) => ({ ...f, note: v }))] }} />
           <Toggle checked={form.billable} onChange={(v) => setForm({ ...form, billable: v })} label="Billable" />
           {form.billable && <p className="m-0 text-[12px] text-slate-500">{bank ? `Billable time is taken from contract ${bank.reference}'s pre-paid hours.` : "No contract with pre-paid hours covers this ticket, so this time is not taken from any hours bank."}</p>}
         </div>

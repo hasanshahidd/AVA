@@ -290,9 +290,16 @@ def list_ticket_types(db: Session = Depends(get_db), _: bool = Depends(require_m
 # and type pickers need (the list previously lived only on /meta, id-less).
 class PriorityBody(BaseModel):
     name: str
-    level: Optional[str] = "Medium"       # Urgent | High | Medium | Low
+    level: Optional[str] = "Medium"       # Urgent | High | Medium | Low: the legacy word, derived from rank when given
+    rank: Optional[int] = Field(None, ge=1, le=5)  # the severity on the P1-P5 scale (sla_unify.CANON)
     description: Optional[str] = None
     disabled: bool = False
+
+
+def _scale_level(rank: Optional[int]) -> Optional[str]:
+    """The legacy level the P1-P5 scale gives a rank (P1 Urgent ... P5 Low), as the boot heal writes it."""
+    from .sla_unify import CANON
+    return next((level for code, _, level, _ in CANON if code == f"P{rank}"), None) if rank else None
 
 
 def _get_priority(db: Session, tid: int, pid: int) -> HDTicketPriority:
@@ -386,8 +393,8 @@ def create_priority(body: PriorityBody, db: Session = Depends(get_db),
     if db.query(HDTicketPriority).filter(HDTicketPriority.tenant_id == tid,
                                          HDTicketPriority.name == name).first():
         raise HTTPException(status_code=400, detail="A priority with this name already exists")
-    db.add(HDTicketPriority(tenant_id=tid, name=name, level=body.level or "Medium",
-                            description=body.description, disabled=bool(body.disabled)))
+    db.add(HDTicketPriority(tenant_id=tid, name=name, level=_scale_level(body.rank) or body.level or "Medium",
+                            rank=body.rank, description=body.description, disabled=bool(body.disabled)))
     db.commit()
     return {"ok": True}
 
@@ -399,6 +406,8 @@ def update_priority(pid: int, body: PriorityBody, db: Session = Depends(get_db),
     row = _get_priority(db, tid, pid)
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(row, k, v)
+    if body.rank is not None:
+        row.level = _scale_level(body.rank)
     db.commit()
     return {"ok": True}
 

@@ -1,5 +1,6 @@
 """The Help Desk API of the ported RCA (Avacom's routes incident_analysis, incident_hints, incident_fix,
-incident_report, memory, rca_settings and fault_map), on Problems and major incidents.
+incident_report, memory, rca_settings and fault_map), on Problems and major incidents; the incident report also
+on every ordinary incident.
 
 Avacom's scopes map to the Help Desk's permissions: reading (read:incident) is ``helpdesk:tickets:view``;
 running an analysis, hints, recording a resolution, preparing a fix and editing a report (write:incident,
@@ -72,6 +73,16 @@ def _ticket(db: Session, tid, name: str) -> HDTicket:
         raise HTTPException(status_code=404, detail="Ticket not found")
     if not service.is_analysable(ticket):
         raise HTTPException(status_code=400, detail="Root cause analysis runs on Problems and major incidents.")
+    return ticket
+
+
+def _report_ticket(db: Session, tid, name: str) -> HDTicket:
+    """The incident report is written for every incident, as well as for Problems and major incidents."""
+    ticket = tickets._get_ticket(db, tid, name)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    if not (service.is_analysable(ticket) or service.has_incident_report(ticket)):
+        raise HTTPException(status_code=400, detail="The incident report is written for incidents, Problems and major incidents.")
     return ticket
 
 
@@ -571,7 +582,7 @@ def _report_call(action, *args, **kwargs):
 @router.get("/tickets/{name}/rca/report", description="The incident report: its latest version and every version")
 def get_report(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         found = lifecycle.versions(tid, ticket.id)
         return {"latest": _report_out(found[0]) if found else None, "versions": [_summary(r) for r in found],
@@ -582,7 +593,7 @@ def get_report(name: str, db: Session = Depends(get_db), _: bool = Depends(requi
 @router.get("/tickets/{name}/rca/report/{version}", description="One version of the incident report")
 def get_report_version(name: str, version: int, db: Session = Depends(get_db), _: bool = Depends(require_view)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.get_version, tid, ticket.id, version))
 
@@ -592,7 +603,7 @@ def get_report_version(name: str, version: int, db: Session = Depends(get_db), _
 def start_report(name: str, start: StartIn, db: Session = Depends(get_db), _: bool = Depends(require_edit),
                  actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.create, tid, ticket.id, actor, start.template, start.stage))
 
@@ -601,7 +612,7 @@ def start_report(name: str, start: StartIn, db: Session = Depends(get_db), _: bo
 def edit_report(name: str, version: int, change: EditIn, db: Session = Depends(get_db),
                 _: bool = Depends(require_edit), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.edit, tid, ticket.id, version, actor, change.revision,
                                         change.fields, change.stage))
@@ -611,7 +622,7 @@ def edit_report(name: str, version: int, change: EditIn, db: Session = Depends(g
 def accept_report(name: str, version: int, accepted: AcceptIn, db: Session = Depends(get_db),
                   _: bool = Depends(require_edit), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.accept, tid, ticket.id, version, actor, accepted.revision,
                                         accepted.keys))
@@ -621,7 +632,7 @@ def accept_report(name: str, version: int, accepted: AcceptIn, db: Session = Dep
 def refresh_report_facts(name: str, version: int, read: RevisionIn, db: Session = Depends(get_db),
                          _: bool = Depends(require_edit), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.refresh_facts, tid, ticket.id, version, actor, read.revision))
 
@@ -631,7 +642,7 @@ def refresh_report_facts(name: str, version: int, read: RevisionIn, db: Session 
 def draft_report(name: str, version: int, read: RevisionIn, db: Session = Depends(get_db),
                  _: bool = Depends(require_edit), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         if not draft.available(tid):
             raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED)
@@ -645,7 +656,7 @@ def draft_report(name: str, version: int, read: RevisionIn, db: Session = Depend
 def submit_report(name: str, version: int, read: RevisionIn, db: Session = Depends(get_db),
                   _: bool = Depends(require_edit), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.submit, tid, ticket.id, version, actor, read.revision))
 
@@ -654,7 +665,7 @@ def submit_report(name: str, version: int, read: RevisionIn, db: Session = Depen
 def return_report(name: str, version: int, decision: ReturnIn, db: Session = Depends(get_db),
                   _: bool = Depends(require_processes_manage), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.return_to_draft, tid, ticket.id, version, actor, decision.comment))
 
@@ -664,7 +675,7 @@ def return_report(name: str, version: int, decision: ReturnIn, db: Session = Dep
 def approve_report(name: str, version: int, decision: ApproveIn, db: Session = Depends(get_db),
                    _: bool = Depends(require_processes_manage), actor: str = Depends(current_user_email)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         return _report_out(_report_call(lifecycle.approve, tid, ticket.id, version, actor, decision.revision,
                                         decision.comment))
@@ -675,7 +686,7 @@ def approve_report(name: str, version: int, decision: ApproveIn, db: Session = D
 def export_report(name: str, version: int, format: Literal["html", "docx"] = Query(default="html"),
                   db: Session = Depends(get_db), _: bool = Depends(require_view)):
     tid = tenant_id(db)
-    ticket = _ticket(db, tid, name)
+    ticket = _report_ticket(db, tid, name)
     with service.bound(db):
         report = _report_call(lifecycle.get_version, tid, ticket.id, version)
         filename = f"incident-report-{ticket.id}-v{version}-{report.status}"

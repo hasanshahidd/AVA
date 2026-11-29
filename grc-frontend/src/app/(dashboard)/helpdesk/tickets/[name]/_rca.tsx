@@ -21,6 +21,7 @@ import { FaultMapBrief } from "./_rca_faultmap";
 import { IncidentReport } from "./_rca_incident_report";
 import { DeliverySection } from "./_rca_delivery";
 import { RichEditor } from "@/components/editor/RichEditor";
+import { HowThisWorks } from "../../_how";
 
 const POLL_MS = 4000;
 const AI_OFF = "AI is not configured on the server";
@@ -261,9 +262,30 @@ function Panel({ name, onChanged }: { name: string; onChanged?: () => void }) {
   );
 }
 
-/** Rendered only on a Problem or a declared major incident (the API answers 400 on anything else). */
+/** An ordinary incident gets the incident report alone: the root cause analysis runs on Problems and major incidents. */
+function ReportOnly({ name }: { name: string }) {
+  const { hasPermission } = usePermissions();
+  const canEdit = hasPermission("helpdesk:tickets:edit");
+  return (
+    <div className={`${CARD} p-4`}>
+      <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400"><Sparkles size={13} /> AI incident report</div>
+      <div className="mb-3">
+        <HowThisWorks id="hd-incident-report">
+          Generate a report of this incident for management or a regulator. Pick a template and stage, then <b>Draft with AI</b>:
+          the AI writes the narrative from the ticket&apos;s facts (times, actions, notes), with secrets, card numbers and email
+          addresses masked before anything is sent. Edit or accept each section, submit it, and a second person approves it.
+          Export it as a printable page (Save as PDF) or a Word file. A root cause analysis runs only on Problems and major
+          incidents: raise a Problem if this keeps happening.
+        </HowThisWorks>
+      </div>
+      <IncidentReport name={name} canEdit={canEdit} canDecide={canEdit && hasPermission("helpdesk:processes:manage")} />
+    </div>
+  );
+}
+
+/** The RCA on a Problem or a declared major incident; the incident report alone on any other incident. */
 export function RcaPanel({ t, major, name, onChanged }: { t: any; major?: any; name: string; onChanged?: () => void }) {
   // is_major lives on the detail payload's `major` block, not on `ticket`
-  if (!(t?.process === "problem" || major?.is_major)) return null;
-  return <Panel name={name} onChanged={onChanged} />;
+  if (t?.process === "problem" || major?.is_major) return <Panel name={name} onChanged={onChanged} />;
+  return (t?.process || "incident") === "incident" ? <ReportOnly name={name} /> : null;
 }

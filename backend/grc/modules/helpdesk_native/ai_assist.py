@@ -16,13 +16,18 @@ tenant's switch off, the answer says so and the form works as before.
 Suggestions never overwrite anything: the form shows them and a person applies them (the UI's
 ``_ai_assist.tsx``); accepted ones are audited through ``POST /helpdesk/ai/accepted``.
 
-Email tickets: a ticket that arrives by email with no category gets the AI's category / type / priority as
-pending suggestions (grc_hd_ai_suggestion) that an agent applies or dismisses on the ticket.
+Channel tickets: a ticket that arrives with no category by email (mail.py), WhatsApp (channels.py), the
+requester portal, the ITSM intake API or a monitoring alert (itsm_integrations.service) gets the AI's
+category / type / priority as pending suggestions (grc_hd_ai_suggestion) that an agent applies or dismisses
+on the ticket. Email runs on the beat; the others answer a person or a provider at once, so the AI runs on a
+small worker pool (``suggest_in_background``). One switch, ``ai_email_category``, covers every channel.
 """
 from __future__ import annotations
 
 import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Optional, Union
 
@@ -290,8 +295,8 @@ def suggest_for_email_ticket(db: Session, tid, ticket: HDTicket, connection=None
     agent to apply. Runs after the ticket is committed; never raises (the mail is already handled)."""
     try:
         values = _ticket_values(ticket)
-        if values["category_id"] or values["request_category"]:
-            return 0
+        if values["category_id"] or (values["process"] == "service_request" and values["request_category"]):
+            return 0  # the portal tags reported incidents request_category "Incident": not a classification
         found = run(db, tid, forms.EMAIL_TICKET, {"subject": ticket.subject or "",
                                                   "description": ticket.description or ""}, values,
                     connection=connection, switch="ai_email_category")["suggestions"]
@@ -305,6 +310,52 @@ def suggest_for_email_ticket(db: Session, tid, ticket: HDTicket, connection=None
         logger.warning("helpdesk.ai_assist email suggestion failed tenant=%s ticket=%s", tid,
                        getattr(ticket, "id", None), exc_info=True)
         return 0
+
+
+_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hd-ai-intake")
+_QUEUED = [0]
+_QUEUE_LOCK = threading.Lock()
+MAX_QUEUED = 50  # an alert storm must not queue thousands of AI calls: past this, tickets go unclassified
+
+
+def _spawn(fn, *args) -> None:
+    _POOL.submit(fn, *args)
+
+
+def _suggest_job(engine, info: dict, tid, ticket_id: int) -> None:
+    db = Session(bind=engine, info=info)
+    try:
+        t = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id == ticket_id).first()
+        if t is not None:
+            suggest_for_email_ticket(db, tid, t)
+    finally:
+        db.close()
+        with _QUEUE_LOCK:
+            _QUEUED[0] -= 1
+
+
+def suggest_in_background(db: Session, tid, name) -> None:
+    """The AI classification of a just-committed channel ticket (WhatsApp, portal, API, alert), on a worker so
+    the caller answers at once. Never raises."""
+    try:
+        if not str(name or "").isdigit():
+            return
+        on = status(db, tid)  # no AI or the switch off: no worker at all
+        if not (on["configured"] and on["email_category"]):
+            return
+        with _QUEUE_LOCK:
+            if _QUEUED[0] >= MAX_QUEUED:
+                logger.info("helpdesk.ai_assist intake queue full; ticket %s not classified", name)
+                return
+            _QUEUED[0] += 1
+        try:
+            _spawn(_suggest_job, db.get_bind(), dict(db.info), tid, int(name))
+        except Exception:
+            with _QUEUE_LOCK:
+                _QUEUED[0] -= 1
+            raise
+    except Exception:  # noqa: BLE001
+        logger.warning("helpdesk.ai_assist could not queue ticket %s", name, exc_info=True)
 
 
 def apply_suggestion(db: Session, tid, ticket: HDTicket, s: HDAiSuggestion, actor: str) -> dict:
@@ -396,8 +447,17 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
             if body.ticket.isdigit() else None
         if t is None:
             raise HTTPException(status_code=404, detail="Ticket not found.")
-        text["ticket"] = f"{t.subject or ''}\n{(t.description or '')[:MAX_TEXT]}"
+        text["ticket"] = _thread(db, tid, t) if spec.thread else f"{t.subject or ''}\n{(t.description or '')[:MAX_TEXT]}"
     return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None)
+
+
+def _thread(db: Session, tid, t: HDTicket) -> str:
+    """The masked thread (replies, internal notes, resolution) for an agent's form, the newest part kept."""
+    from . import kb_ai
+    with kb_ai._bound(db):
+        text = kb_ai.thread_text(db, tid, t, kb_ai.Masker(db, tid, t))
+    head, _, rest = text.partition("\n")
+    return f"{head}\n{rest[-(MAX_TEXT - len(head) - 1):]}" if len(text) > MAX_TEXT else text
 
 
 def _shown(v: Scalar) -> Scalar:

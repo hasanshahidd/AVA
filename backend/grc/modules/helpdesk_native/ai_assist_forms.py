@@ -16,9 +16,9 @@ from typing import Callable, Optional
 from sqlalchemy.orm import Session
 
 from ...models import (
-    HDAgent, HDAgentSkill, HDArticleCategory, HDChangeCategory, HDChangeType, HDConfigurationItem, HDCustomer,
-    HDDepartment, HDIncidentCategory, HDProblemCategory, HDRequestItem, HDSavedReply, HDSupportGroupMap,
-    HDTicketPriority, HDTicketTemplate, HDTicketType, Team,
+    HDAgent, HDAgentSkill, HDArticleCategory, HDBusinessService, HDChangeCategory, HDChangeType, HDCIType,
+    HDConfigurationItem, HDCustomer, HDDepartment, HDIncidentCategory, HDProblemCategory, HDRequestItem, HDRoleMap,
+    HDSavedReply, HDServiceCategory, HDSupportGroupMap, HDTicketPriority, HDTicketTemplate, HDTicketType, Team,
 )
 from .html_sanitize import html_to_text  # ui-polish
 
@@ -59,6 +59,7 @@ class Form:
     plain: bool = False              # requester-facing: reasons in plain words, no jargon
     llm: bool = True                 # False: only the local (deterministic) suggestions
     local: Optional[Callable] = None  # (db, tid, text, values) -> list[dict]
+    thread: bool = False             # "ticket" is the whole masked thread (replies, notes, resolution), newest kept
 
 
 def _fixed(opts: list[Opt]) -> Callable:
@@ -172,10 +173,12 @@ def priority_names(db: Session, tid: int, ctx: dict) -> list[Opt]:
     return [(p.name, " · ".join(x for x in (p.name, p.level) if x)) for p in _priorities(db, tid)]
 
 
-def priority_levels(db: Session, tid: int, ctx: dict) -> list[Opt]:
-    """The levels the tenant's priorities use (read from the table, not a fixed vocabulary)."""
-    found = sorted({p.level for p in db.query(HDTicketPriority).filter(HDTicketPriority.tenant_id == tid) if p.level})
-    return [(lv, lv) for lv in found]
+def priority_ranks(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    """The P1-P5 scale as the tenant's own rows name it (rank as a string, the form's state)."""
+    rows = (db.query(HDTicketPriority).filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.code.isnot(None),
+                                              HDTicketPriority.rank.isnot(None), HDTicketPriority.disabled.isnot(True))
+            .order_by(HDTicketPriority.rank))
+    return [(str(p.rank), f"Same severity as {p.name}") for p in rows]
 
 
 def _types(db: Session, tid: int):
@@ -230,6 +233,32 @@ def portal_items(db: Session, tid: int, ctx: dict) -> list[Opt]:
             .order_by(HDTicketTemplate.template_name).limit(MAX_OPTIONS).all())
     srs = [t for t in tpls if (t.process or "") == "service_request"] or tpls
     return [(f"tpl-{t.id}", t.template_name or t.default_subject or f"Request {t.id}") for t in srs]
+
+
+def service_categories(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    rows = (db.query(HDServiceCategory).filter(HDServiceCategory.tenant_id == tid, HDServiceCategory.enabled.isnot(False))
+            .order_by(HDServiceCategory.name))
+    return [(str(c.id), c.name) for c in rows.limit(MAX_OPTIONS)]
+
+
+def business_services(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    rows = db.query(HDBusinessService).filter(HDBusinessService.tenant_id == tid).order_by(HDBusinessService.name)
+    return [(str(b.id), b.name + (f": {b.description[:60]}" if b.description else "")) for b in rows.limit(MAX_OPTIONS)]
+
+
+def ci_types(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    rows = db.query(HDCIType).filter(HDCIType.tenant_id == tid).order_by(HDCIType.name)
+    return [(str(t.id), t.name) for t in rows.limit(MAX_OPTIONS)]
+
+
+def role_codes(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    rows = db.query(HDRoleMap).filter(HDRoleMap.tenant_id == tid).order_by(HDRoleMap.code)
+    return [(r.code, f"{r.code}: {r.name}") for r in rows.limit(MAX_OPTIONS)]
+
+
+def _template_sub(db, tid, ctx, value: str, merged: dict) -> bool:
+    from .itsm_seed import SERVICE_CATALOG
+    return value in SERVICE_CATALOG.get(merged.get("default_category") or "", [])
 
 
 def resolution_codes(db: Session, tid: int, ctx: dict) -> list[Opt]:
@@ -420,7 +449,7 @@ FORMS: dict[str, Form] = {
         Field("description", "Description", "text", hint="when to use this type, one sentence", max_chars=300),
     )),
     "priority": Form(SETTINGS, "An admin adding a ticket priority.", texts=("name",), fields=(
-        Field("level", "Level", source=priority_levels),
+        Field("rank", "Severity", source=priority_ranks),
         Field("description", "Description", "text", hint="when to use it, one sentence", max_chars=300),
     )),
     "change_type": Form(SETTINGS, "An admin adding a change type.", texts=("name", "code"), fields=(
@@ -433,6 +462,84 @@ FORMS: dict[str, Form] = {
         Field("frequency", "Review frequency", "text", hint="e.g. Monthly", max_chars=30),
     )),
 }
+
+_CRIT = [(v, v) for v in ("low", "medium", "high", "critical")]
+_IMPACT = [("low", "low"), ("medium", "medium"), ("high", "high")]
+FORMS.update({  # ai-rest: the remaining forms where AI has something real to suggest
+    "catalogue_item": Form(SETTINGS, "An admin adding a service catalogue request item employees order from the portal.",
+                           texts=("name", "description"), fields=(
+        Field("description", "Description", "text", hint="what the requester gets, in plain words, one or two sentences",
+              max_chars=500),
+        Field("category_id", "Category", source=service_categories),
+        Field("business_service_id", "Business service", source=business_services),
+        Field("ci_type_id", "Asset type (CI type)", source=ci_types, hint="only when the item is a kind of asset"),
+        Field("approval_required", "Approval required", "bool", hint="true for anything that costs money or grants access"),
+        Field("approver_role", "Approver role", source=role_codes, hint="only when approval is required"),
+        Field("sla_hours", "SLA (hours)", "int", lo=1, hi=2000, hint="a realistic fulfilment time"),
+    )),
+    "catalogue_service": Form(SETTINGS, "An admin adding a business service the organisation relies on.",
+                              texts=("name", "description"), fields=(
+        Field("description", "Description", "text", hint="what the business uses it for, one sentence", max_chars=500),
+        Field("category_id", "Category", source=service_categories),
+        Field("criticality", "Criticality", source=_fixed(_CRIT), hint="how badly the business suffers when it is down"),
+        Field("service_owner_role", "Service owner role", source=role_codes),
+    )),
+    "approval_chain": Form(SETTINGS, "An admin naming a multi-step approval chain for changes or service requests.",
+                           texts=("name",), fields=(
+        Field("process", "Process", source=_fixed([("change", "Change"), ("service_request", "Service request")])),
+        Field("change_type", "Change type", source=change_types, after=_CAT_AFTER, only=("change",),
+              hint="only when the name names one"),
+        Field("request_category", "Request category", source=catalog_categories, after=_CAT_AFTER,
+              only=("service_request",), hint="only when the name names one"),
+    )),
+    "request_template": Form(SETTINGS, "An admin writing a request template agents and requesters start a ticket from.",
+                             texts=("template_name", "default_description"), fields=(
+        Field("process", "Process", source=_fixed(PROCESS_OPTS)),
+        Field("department_id", "Department", source=departments),
+        Field("default_subject", "Subject", "text", hint="a short ticket subject", max_chars=200),
+        Field("default_description", "Description", "text",
+              hint="the starting text: the details the requester should add, as short prompts", max_chars=1500),
+        Field("default_category", "Category", source=catalog_categories),
+        Field("default_subcategory", "Subcategory", source=catalog_subcategories, after=("default_category",),
+              check=_template_sub),
+        Field("default_impact", "Impact", source=_fixed(_IMPACT)),
+        Field("default_urgency", "Urgency", source=_fixed(_IMPACT)),
+        Field("default_team_id", "Team", source=team_ids),
+        Field("icon", "Icon", "text", hint="one lowercase icon word, e.g. laptop, key, wifi, printer", max_chars=30),
+    )),
+    "custom_field": Form(SETTINGS, "An admin adding a custom ticket field; the label says what it captures.",
+                         texts=("label",), fields=(
+        Field("field_type", "Type", source=_fixed([("text", "Text"), ("number", "Number"), ("select", "Dropdown"),
+                                                   ("date", "Date"), ("checkbox", "Checkbox")])),
+        Field("process", "Applies to", source=_fixed(PROCESS_OPTS), hint="only when the label is specific to one"),
+        Field("options", "Options", "text", hint="for a Dropdown only: the choices, one per line", max_chars=800,
+              after=("field_type",)),
+    )),
+    "escalate": Form(EDIT, "An agent escalating a ticket to the next support tier.", thread=True,
+                     texts=("ticket", "reason"), fields=(
+        Field("reason", "Reason", "text", hint="why it needs the next tier: what was tried and what blocks it, "
+                                               "two sentences", max_chars=600),
+    )),
+    "major_update": Form(PROCESSES_MANAGE, "A major-incident manager posting a status update to everyone affected.",
+                         thread=True, texts=("ticket", "message"), fields=(
+        Field("message", "Update", "text", hint="for affected users: what is impacted, what is being done, when the "
+                                                "next update comes; no internal detail", max_chars=1200),
+    )),
+    "pir": Form(PROCESSES_MANAGE, "A change manager recording the post-implementation review of a change.",
+                thread=True, texts=("ticket", "lessons_learned"), fields=(
+        Field("outcome", "Outcome", source=_fixed([("successful", "Successful"),
+                                                   ("successful_with_issues", "Successful with issues"),
+                                                   ("failed", "Failed"), ("rolled_back", "Rolled back")]),
+              hint="only from what the ticket's notes say happened"),
+        Field("lessons_learned", "Lessons learned", "text", hint="what went well and what to do differently, "
+                                                                 "only from the ticket", max_chars=1500),
+    )),
+    "worklog": Form(EDIT, "An agent logging time on a ticket: the note says what was done.", thread=True,
+                    texts=("ticket", "note"), fields=(
+        Field("note", "Note", "text", hint="what was done in this time, from the latest replies and notes, one or "
+                                           "two sentences", max_chars=400),
+    )),
+})
 
 # Email-created tickets: what the agent sees on the ticket (ai_assist.suggest_for_email_ticket).
 EMAIL_TICKET = Form(EDIT, "A ticket that arrived by email, still unclassified.", texts=("subject", "description"), fields=(

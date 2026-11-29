@@ -10,6 +10,7 @@ import { useState } from "react";
 import { ArrowUpCircle } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, Field, FormError, Modal, Textarea, hdCall } from "../../_admin";
+import { AiSuggest } from "../../_ai_assist";
 
 export function EscalateButton({ t, esc, onDone }: {
   t: any;
@@ -50,6 +51,7 @@ export function EscalateButton({ t, esc, onDone }: {
           <Field label="Reason" required hint="Kept on the ticket and shown in its activity. The team lead is notified.">
             <Textarea value={reason} maxLength={1000} autoFocus onChange={(e) => setReason(e.target.value)} />
           </Field>
+          <div className="mt-3"><AiSuggest form="escalate" ticket={t.name} text={{ reason }} fields={{ reason: [reason, setReason] }} /></div>
         </Modal>
       )}
     </>

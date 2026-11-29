@@ -162,6 +162,9 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
                     pass
                 res["approval_state"] = t.approval_state
             db.commit()
+    if res.get("ok"):  # ai-rest: AI category for the agent when the requester picked none (never raises)
+        from .ai_assist import suggest_in_background
+        suggest_in_background(db, tid, res.get("name"))
     return res
 
 

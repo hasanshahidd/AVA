@@ -14,6 +14,7 @@
 import { useState, type ElementType } from "react";
 import { Ban, CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, Play, Send, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import { Modal, Field, Input, Textarea, Select, Toggle, Btn, FormError, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 import { RowActionsMenu, type RowAction } from "../../assets/_workspace/RowActionsMenu";
 import { RichEditor } from "@/components/editor/RichEditor";
 
@@ -229,6 +230,7 @@ function PirModal({ change, onClose, onDone }: { change: any; onClose: () => voi
         <Field label="Lessons learned">
           <RichEditor value={lessons} onChange={setLessons} minHeight={120} placeholder="What went well, what to do differently next time" />
         </Field>
+        <div className="mt-3"><AiSuggest form="pir" ticket={String(change.name)} text={{ lessons_learned: lessons }} fields={{ outcome: [outcome, setOutcome], lessons_learned: [lessons, setLessons] }} /></div>
       </div>
     </Modal>
   );

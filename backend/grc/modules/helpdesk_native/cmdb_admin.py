@@ -29,7 +29,6 @@ of racing the DB constraint.
 from __future__ import annotations
 
 import json
-import os
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -721,14 +720,21 @@ def ai_suggest_ci(body: CIEnrichBody, db: Session = Depends(get_db),
         "attributes": {},
     }
 
+    # ai-rest: the tenant's own AI connection (Settings → AI), masked like every Help Desk AI call
+    from .ai_assist import OFF, _bound, _connection
+    from .rca.ai import client as ai_client
+    from .rca.rca.redaction import Redactor
     try:
-        from grc.services.openai_client import check_ai_available
-        if not check_ai_available():
-            skeleton["error"] = "AI is not configured on this environment"
-            return skeleton
-    except Exception as e:  # noqa: BLE001
-        skeleton["error"] = f"AI unavailable: {e}"
+        with _bound(db):
+            if not ai_client.configured(tid):
+                skeleton["error"] = OFF
+                return skeleton
+            conn = _connection(tid)
+    except Exception as e:  # noqa: BLE001 — settings that cannot be used
+        skeleton["error"] = f"AI unavailable ({type(e).__name__})."
         return skeleton
+    redact = Redactor(extra=conn.masks)
+    name_sent = redact.text(name)
 
     sys_prompt = (
         "You enrich IT Configuration Item (CMDB) records for an ITSM system. "
@@ -737,9 +743,9 @@ def ai_suggest_ci(body: CIEnrichBody, db: Session = Depends(get_db),
         "Never invent attribute keys that are not asked for. When you are unsure of "
         "a value use null rather than guessing a specific fact (hostnames, IPs, serials)."
     )
-    user_parts = [f'Configuration item name: "{name}".']
+    user_parts = [f'Configuration item name: "{name_sent}".']
     if body.hint:
-        user_parts.append(f"Extra context from the user: {body.hint}")
+        user_parts.append(f"Extra context from the user: {redact.text(body.hint)}")
     if chosen is not None:
         user_parts.append(f'The CI type is already chosen: "{chosen.name}" (code {chosen.code}).'
                           + (f" Type description: {chosen.description}" if chosen.description else ""))
@@ -763,19 +769,16 @@ def ai_suggest_ci(body: CIEnrichBody, db: Session = Depends(get_db),
     user_parts.append("Return STRICT JSON exactly in this shape: " + schema)
 
     try:
-        from grc.services.openai_client import get_openai_client
-        client = get_openai_client()
-        model = os.environ.get("AVA_AI_MODEL", "gpt-4o-mini")
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": sys_prompt},
-                      {"role": "user", "content": "\n\n".join(user_parts)}],
-            temperature=0.2,
-            response_format={"type": "json_object"},
-        )
+        from .rca.compat.ai_utils import get_ai_temperature_kwargs
+        with _bound(db):
+            resp = conn.client.chat.completions.create(
+                model=conn.model,
+                messages=[{"role": "system", "content": sys_prompt},
+                          {"role": "user", "content": "\n\n".join(user_parts)}],
+                response_format={"type": "json_object"}, **get_ai_temperature_kwargs(0.2))
         data = json.loads(resp.choices[0].message.content or "{}")
-    except Exception as e:  # noqa: BLE001
-        skeleton["error"] = f"AI call failed: {e}"
+    except Exception as e:  # noqa: BLE001 — never the text: it can carry what was sent
+        skeleton["error"] = f"AI call failed ({type(e).__name__})."
         return skeleton
 
     # ---- sanitize the model output back onto the real schema --------------
@@ -798,9 +801,9 @@ def ai_suggest_ci(body: CIEnrichBody, db: Session = Depends(get_db),
     env = str(data.get("environment") or "").strip().lower()
     out["environment"] = env if env in _ENVIRONMENT else None
     owner = data.get("owner")
-    out["owner"] = str(owner).strip() if owner else None
+    out["owner"] = redact.text(str(owner)).strip()[:140] if owner else None
     desc = data.get("description")
-    out["description"] = str(desc).strip() if desc else None
+    out["description"] = redact.text(str(desc)).strip()[:500] if desc else None
     code = str(data.get("suggested_code") or "").strip().upper()
     out["suggested_code"] = _slug_code(code) if code else _slug_code(name)
 

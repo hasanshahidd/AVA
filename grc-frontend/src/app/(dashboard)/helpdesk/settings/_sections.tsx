@@ -477,7 +477,6 @@ function TicketTypeForm({ row, onClose, onSaved }: { row: any | null; onClose: (
 // ════════════════════════════════════════════════════════════════════════════
 // PRIORITIES  (full CRUD — /helpdesk/priorities)
 // ════════════════════════════════════════════════════════════════════════════
-const PRIORITY_LEVELS = ["Urgent", "High", "Medium", "Low"];
 
 export function PrioritiesSection() {
   const { data, loading, error, reload } = useHd<{ priorities: any[] }>("/helpdesk/priorities");
@@ -494,7 +493,8 @@ export function PrioritiesSection() {
         lists, reports, emails and SLA targets. When an agent or requester gives impact and urgency, the priority
         matrix (Service Desk Admin → Governance) picks the priority. The priority sets the SLA clock: its response and
         resolution times are in Settings → SLA &amp; business hours → Priority targets. Support tiers L1/L2/L3 are not
-        priorities; they are who the ticket escalates to. Disabling a priority hides it from new choices; tickets
+        priorities; they are who the ticket escalates to. A priority you add takes a Severity from the P1–P5 scale, so an
+        escalation that raises the priority moves tickets in the right order. Disabling a priority hides it from new choices; tickets
         that already have it keep it.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
@@ -516,14 +516,15 @@ export function PrioritiesSection() {
             ))}
           </Table>
         )}
-      {open && <PriorityForm row={edit} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
+      {open && <PriorityForm row={edit} scale={rows.filter((p) => p.code && p.rank).sort((a, b) => a.rank - b.rank)} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
     </Section>
   );
 }
 
-function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () => void; onSaved: () => void }) {
+function PriorityForm({ row, scale, onClose, onSaved }: { row: any | null; scale: any[]; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(row?.name || "");
-  const [level, setLevel] = useState(row?.level || "Medium");
+  const [rank, setRank] = useState(row?.rank ? String(row.rank) : "");
+  const onScale = !!row?.code; // P1-P5 rows: the boot heal keeps their severity, so it is shown, not edited
   const [description, setDescription] = useState(row?.description || "");
   const [disabled, setDisabled] = useState(!!row?.disabled);
   const [busy, setBusy] = useState(false);
@@ -532,7 +533,7 @@ function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
   const save = async () => {
     if (!name.trim()) { setErr("Name is required."); return; }
     setBusy(true); setErr(null);
-    const body = { name: name.trim(), level, description: description.trim() || null, disabled };
+    const body = { name: name.trim(), ...(rank && !onScale ? { rank: Number(rank) } : {}), description: description.trim() || null, disabled };
     const r = row ? await hdCall("put", `/helpdesk/priorities/${row.id}`, body) : await hdCall("post", "/helpdesk/priorities", body);
     setBusy(false);
     r.ok ? onSaved() : setErr(r.error || "Save failed.");
@@ -544,10 +545,11 @@ function PriorityForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. P2 – High" autoFocus /></Field>
-        <AiSuggest form="priority" text={{ name }} fields={{ level: [level, setLevel], description: [description, setDescription] }} />
-        <Field label="Level" required>
-          <Select value={level} onChange={(e) => setLevel(e.target.value)}>
-            {PRIORITY_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+        <AiSuggest form="priority" text={{ name }} fields={{ ...(onScale ? {} : { rank: [rank, setRank] }), description: [description, setDescription] }} />
+        <Field label="Severity" hint={onScale ? "One of the five P1–P5 priorities: its severity is fixed by the scale." : "Where it sits on the P1–P5 scale: escalation raises a ticket's priority in this order."}>
+          <Select value={rank} disabled={onScale} onChange={(e) => setRank(e.target.value)}>
+            {!onScale && <option value="">Not on the scale</option>}
+            {scale.map((p) => <option key={p.id} value={String(p.rank)}>{onScale ? p.name : `Same severity as ${p.name}`}</option>)}
           </Select>
         </Field>
         <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field>

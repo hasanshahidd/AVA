@@ -152,6 +152,8 @@ def create_ticket(db: Session, tid: int, key: ItsmApiKey, body: Dict[str, Any]) 
     from grc.modules.helpdesk_native import tickets
     payload = ticket_payload(db, tid, key, body)
     res = tickets.create_ticket(db, tid, payload, raised_by=payload["raised_by"])
+    from grc.modules.helpdesk_native.ai_assist import suggest_in_background  # AI category (never raises)
+    suggest_in_background(db, tid, res.get("name"))
     return {"ticket_id": int(res["name"]), "ci_linked": "ci_id" in payload}
 
 
@@ -320,4 +322,6 @@ def ingest_alert(db: Session, tid: int, key: ItsmApiKey, body: Dict[str, Any]) -
         db.add(ItsmAlertLink(tenant_id=tid, source=a["source"], fingerprint=fp, ticket_id=ticket_id,
                              last_status="firing"))
     db.commit()
+    from grc.modules.helpdesk_native.ai_assist import suggest_in_background  # AI category (never raises)
+    suggest_in_background(db, tid, ticket_id)
     return {"action": "created", "ticket_id": ticket_id, "ci_linked": bool(ci)}

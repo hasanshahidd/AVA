@@ -132,6 +132,8 @@ def intake(db: Session, tid: int, provider: str, msg: dict) -> Optional[str]:
         "description": f"<p><em>WhatsApp message from {html.escape(who)}</em></p><p>{_as_html(text)}</p>",
         "contact": _contact_for(db, tid, number) or number,
     }, raised_by=raiser)
+    from .ai_assist import suggest_in_background  # ai-rest: AI category for the agent to apply (never raises)
+    suggest_in_background(db, tid, res.get("name"))
     return res.get("name")
 
 

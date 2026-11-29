@@ -13,6 +13,7 @@ import { BookOpen, FileText, Search, MessageSquareText } from "lucide-react";
 import { ErrorBanner, Empty, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { AiKbResults } from "../_ai_search";
 
 // Requesters only see finished articles — hide drafts / archived ones.
 const hiddenRe = /draft|archiv/i;
@@ -62,10 +63,13 @@ export default function PortalKnowledgeBase() {
 
       <HowThisWorks>
         These are step-by-step help articles written by the support team, grouped by topic. Type a few words in the
-        search box to find one by its title or topic, then open it to read it. Many common problems can be fixed this
+        search box: the best matches appear first, ranked by meaning when your organisation has AI connected (otherwise by the
+        words in each article), and the topic list below narrows to matching titles. Open one to read it. Many common problems can be fixed this
         way without waiting for anyone. If an article doesn't help, use Report an issue at the bottom and the team will
         take it from there.
       </HowThisWorks>
+
+      <AiKbResults q={q} />
 
       {error && <ErrorBanner msg={error} />}
 
