@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from grc.models import GRCUser, ReportDefinition, Tenant
 
-from . import mailer
+from . import mailer, tenant_tz
 from .models import ScheduledReport
 
 logger = logging.getLogger(__name__)
@@ -155,11 +155,15 @@ def _add_months(dt: datetime, months: int) -> datetime:
     return dt.replace(year=y, month=m, day=min(dt.day, calendar.monthrange(y, m)[1]))
 
 
-def next_occurrence(anchor: datetime, frequency: str, after: datetime) -> datetime:
+def next_occurrence(anchor: datetime, frequency: str, after: datetime, tz=None) -> datetime:
     """The first instant of the series anchor + k*period (k >= 0) that is strictly after
     `after`. Always derived from the anchor, so monthly runs on the 31st clamp to the
     month end without drifting, and a stalled scheduler catches up with ONE run, not a
-    burst."""
+    burst. With `tz` (the workspace zone) the series steps in local wall-clock time, so
+    "08:00 every Monday" stays 08:00 across a DST change; inputs and result stay UTC."""
+    if tz is not None:
+        local = next_occurrence(tenant_tz.to_local(anchor, tz), frequency, tenant_tz.to_local(after, tz))
+        return tenant_tz.to_utc(local, tz)
     if after < anchor:
         return anchor
     if frequency == "daily":
@@ -174,10 +178,13 @@ def next_occurrence(anchor: datetime, frequency: str, after: datetime) -> dateti
     return cand
 
 
-def default_start(now: datetime) -> datetime:
-    """Next 06:00 UTC after `now` (used when the caller gives no first-run time)."""
-    cand = now.replace(hour=DEFAULT_HOUR_UTC, minute=0, second=0, microsecond=0)
-    return cand if cand > now else cand + timedelta(days=1)
+def default_start(now: datetime, tz=None) -> datetime:
+    """Next 06:00 after `now` (used when the caller gives no first-run time): UTC, or
+    06:00 in the workspace zone `tz` when given. Result is naive UTC."""
+    local = tenant_tz.to_local(now, tz)
+    cand = local.replace(hour=DEFAULT_HOUR_UTC, minute=0, second=0, microsecond=0)
+    cand = cand if cand > local else cand + timedelta(days=1)
+    return tenant_tz.to_utc(cand, tz)
 
 
 # --------------------------------------------------------------------------- #
@@ -393,12 +400,18 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         msg = (data.get("message") or "").strip()
         row.message = msg[:2000] or None
 
-    # ---- timing ---------------------------------------------------------------------
-    start_given = data.get("start_at") is not None
-    if start_given:
+    # ---- timing (start_local = wall-clock in the workspace time zone) ---------------
+    tz = tenant_tz.zone(tenant_tz.tenant_tz_name(db, row.tenant_id))
+    start_given = data.get("start_at") is not None or bool(data.get("start_local"))
+    if data.get("start_local"):
+        try:
+            row.start_at = tenant_tz.to_utc(tenant_tz.parse_local(data["start_local"]), tz)
+        except ValueError as exc:
+            raise ScheduleError(str(exc)) from exc
+    elif start_given:
         row.start_at = _to_naive_utc(data["start_at"]).replace(second=0, microsecond=0)
     elif creating:
-        row.start_at = default_start(now)
+        row.start_at = default_start(now, tz)
 
     was_active = bool(row.active) if row.active is not None else True
     if "active" in data and data["active"] is not None:
@@ -410,7 +423,7 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
     if not row.active:
         row.next_run = None
     elif retime or row.next_run is None:
-        row.next_run = next_occurrence(row.start_at, row.frequency, now)
+        row.next_run = next_occurrence(row.start_at, row.frequency, now, tz)
 
 
 def create_schedule(db: Session, user: Any, tenant_id: int, data: Dict[str, Any]) -> ScheduledReport:
@@ -616,7 +629,8 @@ def generate_report_file(db: Session, user: Any, spec: Dict[str, Any], fmt: str,
     data = _response_bytes(resp)
     media = (getattr(resp, "media_type", None) or "").split(";")[0].strip()
     ext = _EXT_BY_MEDIA.get(media, fmt)                           # e.g. xlsx degraded to csv
-    total = _count_rows(rr, db, user, ds, spec)
+    # a grouped dataset (Help Desk TAT) has no row count to state: its rows are groups
+    total = None if getattr(ds, "summary_builder", None) else _count_rows(rr, db, user, ds, spec)
     exported = None if total is None else min(total, getattr(rr, "MAX_EXPORT_ROWS", total))
     stem = _slug(name) or spec["dataset"]
     return GeneratedReport(
@@ -641,13 +655,14 @@ def _human_size(n: int) -> str:
 
 def build_email(row: ScheduledReport, spec: Dict[str, Any], gen: GeneratedReport, *,
                 tenant_name: Optional[str], now: datetime, trigger: str,
-                actor: Optional[str]) -> Tuple[str, str, str]:
+                actor: Optional[str], tz_name: str = "UTC") -> Tuple[str, str, str]:
     """(subject, plain text, html). Every user-supplied string is escaped in the HTML."""
     rr = _rr()
     esc = _html.escape
     dataset_label = rr._dataset_label(spec["dataset"])
-    when = f"{now:%Y-%m-%d %H:%M} UTC"
-    subject = _one_line(f"[Ava] {row.name} - {now:%Y-%m-%d}")
+    local = tenant_tz.to_local(now, tenant_tz.zone(tz_name)) if tz_name != "UTC" else now
+    when = f"{local:%Y-%m-%d %H:%M} {tz_name}"
+    subject = _one_line(f"[Ava] {row.name} - {local:%Y-%m-%d}")
 
     if gen.rows_total is None:
         rows_line = None
@@ -743,6 +758,7 @@ def run_schedule(db: Session, row: ScheduledReport, *, trigger: str = "manual",
         tenant_name = getattr(tenant, "name", None)
         subject, text, html = build_email(
             row, spec, gen, tenant_name=tenant_name, now=now, trigger=trigger, actor=actor,
+            tz_name=tenant_tz.tenant_tz_name(db, row.tenant_id),
         )
         sent = mailer.send_with_attachment(
             smtp, recipients, subject, text, html, gen.filename, gen.data, gen.mimetype,
@@ -764,16 +780,16 @@ def run_schedule(db: Session, row: ScheduledReport, *, trigger: str = "manual",
     return result
 
 
-def _due_snapshot(db: Session, now: datetime) -> List[Tuple[int, datetime, datetime, str]]:
-    """(id, next_run, start_at, frequency) of every active schedule due at `now`, as PLAIN
+def _due_snapshot(db: Session, now: datetime) -> List[Tuple[int, datetime, datetime, str, int]]:
+    """(id, next_run, start_at, frequency, tenant_id) of every active schedule due at `now`, as PLAIN
     values: ORM rows would be expired by the first commit in claim_due and re-read the
     value a competing worker just wrote, defeating the compare-and-set below."""
     ensure_table(db)
     return [
-        (r.id, r.next_run, r.start_at, r.frequency)
+        (r.id, r.next_run, r.start_at, r.frequency, r.tenant_id)
         for r in (
             db.query(ScheduledReport.id, ScheduledReport.next_run, ScheduledReport.start_at,
-                     ScheduledReport.frequency)
+                     ScheduledReport.frequency, ScheduledReport.tenant_id)
             .filter(ScheduledReport.active.is_(True), ScheduledReport.next_run.isnot(None),
                     ScheduledReport.next_run <= now)
             .order_by(ScheduledReport.next_run.asc(), ScheduledReport.id.asc())
@@ -789,8 +805,11 @@ def claim_due(db: Session, now: Optional[datetime] = None) -> List[int]:
     ticks / workers race - the loser's UPDATE matches 0 rows."""
     now = now or _utcnow()
     won: List[int] = []
-    for sid, seen_next, start_at, frequency in _due_snapshot(db, now):
-        new_next = next_occurrence(start_at, frequency, now)
+    zones: Dict[int, Any] = {}
+    for sid, seen_next, start_at, frequency, tid in _due_snapshot(db, now):
+        if tid not in zones:
+            zones[tid] = tenant_tz.zone(tenant_tz.tenant_tz_name(db, tid))
+        new_next = next_occurrence(start_at, frequency, now, zones[tid])
         claimed = (
             db.query(ScheduledReport)
             .filter(ScheduledReport.id == sid, ScheduledReport.active.is_(True),

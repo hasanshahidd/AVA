@@ -31,6 +31,22 @@ export function parseServerDate(iso: string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/** A datetime-local value ('YYYY-MM-DDTHH:MM') showing instant `d` as wall-clock time in `timeZone`. */
+export function toZoneInput(d: Date, timeZone: string): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(d).map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+/** Tomorrow at `hour`:00 in `timeZone`, as a datetime-local value. */
+export function tomorrowAt(hour: number, timeZone: string, now = new Date()): string {
+  const day = toZoneInput(new Date(now.getTime() + 86400 * 1000), timeZone).slice(0, 10);
+  return `${day}T${String(hour).padStart(2, '0')}:00`;
+}
+
 /** Medium calendar date in the viewer's locale/timezone, correct for both server shapes. */
 export function fmtDate(iso: string | null | undefined): string {
   const d = parseServerDate(iso);

@@ -9,6 +9,7 @@ import { AlertCircle, AlertTriangle, CalendarClock, Loader2, Pause, Pencil, Play
 import { useToast } from '@/components/ui';
 import { apiErrorMessage, reportSchedulesApi, type ReportSchedule } from '@/lib/reportingExtrasApi';
 import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from './shared';
+import TimeZoneSetting from './TimeZoneSetting';
 
 const FREQ_LABEL = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' } as const;
 
@@ -94,13 +95,14 @@ export default function ScheduledReportsPanel({
     <PanelShell
       icon={CalendarClock}
       title="Scheduled reports"
-      description="Email a report as a file attachment every day, week or month. Each send uses the same data and permissions as downloading it yourself."
+      description="Email a report as a file attachment every day, week or month. Each send uses the same data and permissions as downloading it yourself. Send times follow the workspace time zone below."
       actions={
         <button onClick={onNew} className={btnPrimary} style={{ background: ACCENT }}>
           <Plus size={15} /> New schedule
         </button>
       }
     >
+      <TimeZoneSetting />
       {data && !data.email.configured && (
         <div
           className="mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[13px]"
@@ -161,7 +163,7 @@ export default function ScheduledReportsPanel({
                 {/* when */}
                 <div className="text-[13px]">
                   <div className="font-medium text-[var(--color-text)]">{FREQ_LABEL[s.frequency]}</div>
-                  <div className="text-[var(--color-muted)]">{s.active ? `Next ${fmtWhen(s.next_run)}` : 'Not scheduled'}</div>
+                  <div className="text-[var(--color-muted)]">{s.active ? `Next ${fmtWhen(s.next_run, data?.time_zone)}` : 'Not scheduled'}</div>
                 </div>
 
                 {/* last outcome */}
