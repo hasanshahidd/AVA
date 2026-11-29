@@ -352,6 +352,9 @@ def global_search(ctx: Ctx, text: str, scope: Optional[str] = None, limit: int =
     return out
 
 
+DAY_PRESETS = (("0..7", "Last 7 days", 0, 7), ("0..30", "Last 30 days", 0, 30), ("0..90", "Last 90 days", 0, 90), ("91..", "More than 90 days ago", 91, None))
+
+
 def filter_options(ctx: Ctx) -> Dict[str, Any]:
     """What the Filters panel offers, from the tenant's own records: the record types the caller may search
     (with totals) and, per filter, its values with the number of records of its home entity carrying each.
@@ -379,7 +382,11 @@ def filter_options(ctx: Ctx) -> Dict[str, Any]:
         field = ent.field(f.key)
         node = {**EMPTY_NODE, "where": [{"field": "is", "op": "eq", "value": "any", "not": False}]} if f.prefix else EMPTY_NODE
         options: List[Dict[str, Any]] = []
-        if f.kind != "days":
+        if f.kind == "days":                      # the panel's presets, counted the way `key>=lo` / `key<=hi` match
+            nums = [min(v) for v in (values(ctx, f.home, field.key, r) for r in match_rows(ctx, f.home, node)) if v]
+            options = [{"value": v, "label": l, "count": sum(1 for n in nums if (lo is None or n >= lo) and (hi is None or n <= hi))}
+                       for v, l, lo, hi in DAY_PRESETS]
+        else:
             items = _facet_items(ctx, ent, field, match_rows(ctx, f.home, node), 200)
             if f.kind == "bool":
                 options = [{"value": "yes" if i["value"] == "Yes" else "no", "label": f.yes if i["value"] == "Yes" else f.no, "count": i["count"]} for i in items]

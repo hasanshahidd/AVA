@@ -66,7 +66,14 @@ function Values({ d, value, set }: { d: FilterDef; value: string; set: (v: strin
     const date = 'h-[24px] rounded-[6px] border border-[#E2E5EC] bg-white !px-1.5 !py-0 !text-[11.5px] text-[#334155] outline-none focus:border-[#005B96]';
     return (
       <>
-        {DAY_PRESETS.map(([v, l]) => <button key={v} type="button" aria-pressed={value === v} data-option={v} onClick={() => set(value === v ? '' : v)} className={pill(value === v)}>{l}</button>)}
+        {DAY_PRESETS.map(([v, l]) => {
+          const n = d.options.find((o) => o.value === v)?.count;   // counted by the server from your data
+          return (
+            <button key={v} type="button" aria-pressed={value === v} data-option={v} data-option-count={n} onClick={() => set(value === v ? '' : v)} className={pill(value === v)}>
+              {l}{n != null && <span className={`tabular-nums ${value === v ? 'text-white/80' : 'text-[#94A3B8]'}`}>{n.toLocaleString()}</span>}
+            </button>
+          );
+        })}
         <label className="inline-flex items-center gap-1 text-[11px] text-[#64748B]">from<input type="date" aria-label={`${d.label} from`} value={isoOf(hi)} max={isoOf(lo || '0')} onChange={(e) => set(e.target.value || lo ? `${lo}..${daysAgo(e.target.value)}` : '')} className={date} /></label>
         <label className="inline-flex items-center gap-1 text-[11px] text-[#64748B]">to<input type="date" aria-label={`${d.label} to`} value={lo === '' || lo === '0' ? '' : isoOf(lo)} onChange={(e) => set(e.target.value || hi ? `${daysAgo(e.target.value)}..${hi}` : '')} className={date} /></label>
       </>

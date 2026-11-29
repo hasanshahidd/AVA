@@ -312,3 +312,7 @@ def test_last_seen_days_is_a_number_filter(ctx, monkeypatch):
     monkeypatch.setitem(data.LOADERS, "assets", lambda c: rows)
     assert ids(ctx, "type:asset seen<=10") == [1, 2]
     assert ids(ctx, "type:asset seen>30") == [3]               # never seen (None) matches no range
+    from grc.modules.global_search import engine
+    monkeypatch.setattr(engine, "SIMPLE", ())
+    seen = {o["value"]: o["count"] for o in {f["key"]: f for f in engine.filter_options(ctx)["filters"]}["seen"]["options"]}
+    assert seen == {"0..7": 1, "0..30": 2, "0..90": 3, "91..": 0}   # the day presets, counted like seen<=N

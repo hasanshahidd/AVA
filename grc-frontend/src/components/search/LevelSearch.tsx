@@ -39,9 +39,11 @@ const count = 'shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#6474
 type Dom = { kit: boolean; foreign: HTMLInputElement | null; rows: number };
 /** What the rendered page already has: a kit search bar, a plain search box of its own, a list of rows. */
 function look(main: Element, level: Level): Dom {
-  const kit = Array.from(main.querySelectorAll(KIT_BAR)).some((e) => !e.closest(SELF) && visible(e));
+  // a full bar has its own count / filters; a bare box merely labelled as a list (data-list around an input) is adopted
+  const full = (e: Element) => e.matches('[data-smart-search],[data-list-hint]') || !!e.querySelector('[data-smart-search],[data-list-count],[data-bar-filters]');
+  const kit = Array.from(main.querySelectorAll(KIT_BAR)).some((e) => !e.closest(SELF) && visible(e) && full(e));
   const foreign = Array.from(main.querySelectorAll<HTMLInputElement>('input[type="search"],input[placeholder*="earch" i]'))
-    .find((e) => !e.closest(SELF) && !e.closest(`${KIT_BAR},[role="dialog"],td,th`) && visible(e)) ?? null;
+    .find((e) => { const bar = e.closest(KIT_BAR); return !e.closest(SELF) && !(bar && full(bar)) && !e.closest('[role="dialog"],td,th') && visible(e); }) ?? null;
   return { kit, foreign, rows: listRows(main, level.rows).length };
 }
 /** The rows of the page's list: the level's selector, or the body rows of the largest table on screen. */
@@ -130,6 +132,8 @@ function useLsText(url: ReturnType<typeof useUrlFilters>): [string, (v: string) 
 // ---------------------------------------------------------------- records: the module's records, from the search engine
 
 const PAGE = 50;
+// types the engine finds by name only (backend global_search/data.py SIMPLE + the Help Desk): no Explore list, so the grouped search lists them
+const PALETTE_ONLY = ['cis_rules', 'reports', 'users', 'departments', 'teams', 'tickets'];
 type Tile = { el: HTMLElement; title: string };
 
 function RecordsBar({ level, base }: { level: Level; base: string }) {
@@ -151,7 +155,7 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
   const quals = qualifiers(picks.f, cat);
   const typed = q.trim();
   const active = typed.length >= 2 || !!quals || picks.types.length > 0;
-  const one = (picks.types.length === 1 ? picks.types : types.length === 1 ? types : null)?.[0];      // one record type = a full, paged list
+  const one = (picks.types.length === 1 ? picks.types : types.length === 1 ? types : null)?.filter((t) => !PALETTE_ONLY.includes(t))[0];      // one record type = a full, paged list
   const scopeTypes = picks.types.length ? picks.types : types;
   const query = [typed.length >= 2 ? typed : '', quals].filter(Boolean).join(' ');
   const list = useQuery({

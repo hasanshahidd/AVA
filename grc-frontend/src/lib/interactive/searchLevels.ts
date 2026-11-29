@@ -31,8 +31,9 @@ const VULN = ['findings', 'cves', 'advisories'];
 export const LEVELS: Level[] = [
   L('performance', 'Performance', 'Dashboard', /^\/dashboard$/, { mode: 'records', scope: 'Performance: a tile or metric, or the assets and vulnerabilities behind it', types: ['assets', 'findings', 'advisories', 'hosts', 'agents', 'pentest_findings'] }),
 
-  own('vuln-register', 'Vulnerabilities', 'Register', /^\/vulnerabilities$/, 'vulnerabilities in this register', { pane: ['reg'] }),
-  own('vuln-scan', 'Vulnerabilities', 'Scan', /^\/vulnerabilities$/, 'scan results by asset or CVE', { pane: ['scan'] }),
+  // the register and scan panes keep their own plain box; the level strip adopts it (scope, column filters, N of M, Search everywhere)
+  L('vuln-register', 'Vulnerabilities', 'Register', /^\/vulnerabilities$/, { when: { pane: ['reg'] }, scope: 'vulnerabilities in this register', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-scan', 'Vulnerabilities', 'Scan', /^\/vulnerabilities$/, { when: { pane: ['scan'] }, scope: 'scan results by asset or CVE', noun: 'vulnerabilities', types: ['findings', 'assets', 'cves'] }),
   L('vuln-ctem', 'Vulnerabilities', 'CTEM', /^\/vulnerabilities$/, { when: { pane: ['ctem'] }, mode: 'records', scope: 'the vulnerabilities CTEM works on', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-overview', 'Vulnerabilities', 'Overview', /^\/vulnerabilities$/, { mode: 'records', scope: 'vulnerabilities, CVEs and advisories behind this overview', types: VULN }),
   L('vuln-sla', 'Vulnerabilities', 'SLA', /^\/vulnerabilities\/sla$/, { scope: 'the SLA list on this page', noun: 'vulnerabilities', types: ['findings'] }),
@@ -41,6 +42,7 @@ export const LEVELS: Level[] = [
   L('vuln-choke', 'Vulnerabilities', 'Choke points', /^\/vulnerabilities\/choke-points$/, { scope: 'choke points: the assets and vulnerabilities behind them', types: ['findings', 'assets'] }),
   L('vuln-ctem-scopes', 'Vulnerabilities', 'CTEM scopes', /^\/vulnerabilities\/ctem-scopes$/, { scope: 'CTEM scopes on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-reports', 'Vulnerabilities', 'Reports', /^\/vulnerabilities\/reports$/, { scope: 'vulnerability reports on this page', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-detail', 'Vulnerabilities', 'Vulnerability detail', /^\/vulnerabilities\/(\d+)$/, { mode: 'records', scope: 'the assets this vulnerability is on', noun: 'assets with this vulnerability', types: ['assets'], base: (m) => `has:findings(id=${m[1]})` }),
   L('vuln-dashboard', 'Vulnerabilities', 'Dashboard (classic)', /^\/vulnerabilities\/dashboard$/, { mode: 'records', scope: 'vulnerabilities behind this dashboard', types: VULN }),
 
   own('risk', 'Risk Posture', 'Assets', /^\/risk-posture$/, 'assets by risk'),
@@ -54,12 +56,12 @@ export const LEVELS: Level[] = [
   own('asset-detail', 'Inventory', 'Asset detail (tabs and cards)', /^\/assets\/\d+$/, 'this asset, each tab and each card'),
   L('asset-history', 'Inventory', 'Asset history', /^\/assets\/\d+\/history$/, { scope: "this asset's change history" }),
   L('crit-assessments', 'Inventory', 'Criticality assessments', /^\/assets\/criticality-assessments$/, { scope: 'criticality assessments listed here', noun: 'assets', types: ['assets'] }),
-  own('licenses', 'Inventory', 'Licenses', /^\/licenses$/, 'license entitlements and positions'),
+  L('licenses', 'Inventory', 'Licenses', /^\/licenses$/, { scope: 'license entitlements and positions', noun: 'software', types: ['packages'] }),
 
   L('disc-overview', 'Discovery', 'Overview', /^\/asset-discovery$/, { when: { tab: ['', 'overview'] }, mode: 'records', scope: 'discovery: hosts found on your networks and the assets they became', types: ['hosts', 'assets'] }),
   L('disc-tabs', 'Discovery', 'Discover · Connections · Inbox · Runs', /^\/asset-discovery$/, { scope: 'the discovery list on this tab', noun: 'hosts', types: ['hosts'] }),
 
-  own('cis-dashboard', 'CIS', 'Dashboard · plugins', /^\/compliance-plugins$/, 'all CIS rules'),
+  L('cis-dashboard', 'CIS', 'Dashboard · plugins', /^\/compliance-plugins$/, { scope: 'all CIS rules', noun: 'CIS rules', types: ['cis_rules'] }),
   own('cis-library', 'CIS', 'Library', /^\/compliance-plugins\/library$/, 'CIS rules in the library'),
   own('cis-asset', 'CIS', 'Asset results', /^\/compliance-plugins\/asset\/\d+$/, 'CIS rule results of this asset'),
   own('cis-os', 'CIS', 'OS registry', /^\/compliance-plugins\/os-registry$/, 'operating systems in the registry'),
@@ -83,7 +85,7 @@ export const LEVELS: Level[] = [
   L('reports', 'Reports', 'Builder · saved · scheduled', /^\/reports$/, { scope: 'reports on this page', noun: 'reports', types: ['reports'] }),
 
   own('admin-users', 'Admin', 'Users', /^\/admin\/users$/, 'users'),
-  own('admin-teams', 'Admin', 'Teams', /^\/admin\/teams$/, 'teams'),
+  L('admin-teams', 'Admin', 'Teams', /^\/admin\/teams$/, { scope: 'teams', noun: 'teams', types: ['teams'] }),
   own('admin-roles', 'Admin', 'Roles', /^\/admin\/roles$/, 'roles'),
   own('admin-departments', 'Admin', 'Departments', /^\/admin\/departments$/, 'departments'),
   own('audit-log', 'Admin', 'Audit log', /^\/admin\/audit-logs$/, 'audit log entries'),

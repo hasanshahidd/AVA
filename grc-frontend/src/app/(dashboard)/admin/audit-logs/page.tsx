@@ -711,8 +711,8 @@ export default function AuditLogsPage() {
         </div>
       )}
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Filters (the search bar's filters: data-bar-filters) */}
+      <div className="flex flex-wrap items-center gap-2" data-bar-filters>
         <MultiSelectDropdown
           title="Action"
           items={actionItems}
