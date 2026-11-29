@@ -19,7 +19,7 @@ import {
   type ScheduleFrequency,
 } from '@/lib/reportingExtrasApi';
 import { ACCENT, btnGhost, btnPrimary, fieldLabel, datasetLabel, inputCls } from './shared';
-import { toZoneInput, tomorrowAt } from './dates';
+import { fmtDateTimeIn, toZoneInput, tomorrowAt } from './dates';
 
 const DEFAULT_TZ = 'Asia/Karachi';
 
@@ -185,7 +185,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       toast({
         title: shown?.mode === 'edit' ? 'Schedule updated' : 'Schedule created',
         message: s.next_run
-          ? `"${s.name}" next sends ${new Date(s.next_run).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: tz })} (${tz}).`
+          ? `"${s.name}" next sends ${fmtDateTimeIn(new Date(s.next_run), tz)} (${tz}).`
           : `"${s.name}" is paused.`,
         type: 'success',
       });

@@ -6,6 +6,7 @@
  *   toLocalInput("2026-12-05T05:00:00Z")      -> "2026-12-05T10:00" in PKT
  */
 import { utcDate } from "./_ui";
+import { fmtDateTime } from "./_dates";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -29,8 +30,7 @@ export function windowError(start?: string | null, end?: string | null, what = "
   return new Date(end).getTime() <= new Date(start).getTime() ? `The ${what} must be after the start.` : null;
 }
 
-/** API timestamp -> the viewer's local date and time, or "—". */
+/** API timestamp -> the viewer's local date and time in the house format, or "—". */
 export function fmtLocal(iso?: string | null): string {
-  const d = utcDate(iso);
-  return iso && !Number.isNaN(d.getTime()) ? d.toLocaleString() : "—";
+  return fmtDateTime(iso);
 }

@@ -47,8 +47,21 @@ export function tomorrowAt(hour: number, timeZone: string, now = new Date()): st
   return `${day}T${String(hour).padStart(2, '0')}:00`;
 }
 
-/** Medium calendar date in the viewer's locale/timezone, correct for both server shapes. */
+// The house date format, shared with Help Desk (helpdesk/_dates.ts): "29 Nov 2026" / "29 Nov 2026, 13:00".
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "29 Nov 2026" in the viewer's timezone, correct for both server shapes. */
 export function fmtDate(iso: string | null | undefined): string {
   const d = parseServerDate(iso);
-  return d ? d.toLocaleDateString(undefined, { dateStyle: 'medium' }) : '-';
+  return d ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}` : '-';
+}
+
+/** "29 Nov 2026, 13:00" for instant `d`, shown in `timeZone` (the viewer's zone when omitted). */
+export function fmtDateTimeIn(d: Date, timeZone?: string): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      ...(timeZone ? { timeZone } : {}), year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(d).map((x) => [x.type, x.value]),
+  );
+  return `${Number(p.day)} ${MONTHS[Number(p.month) - 1]} ${p.year}, ${p.hour}:${p.minute}`;
 }

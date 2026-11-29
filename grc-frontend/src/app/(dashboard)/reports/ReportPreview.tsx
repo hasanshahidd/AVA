@@ -24,6 +24,7 @@ import {
 import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
+import { fmtDateTimeIn } from './dates';
 import {
   breakdownColumns, buildKpis, columnBlurb, coverageScore, datasetNoun, sliceName, topSlices,
   type Breakdowns, type Kpi, type Slice,
@@ -479,7 +480,7 @@ export default function ReportPreview({
         .sort((a, b) => b.n - a.n)[0]?.c ?? null
     : null;
   const gridCols = data ? data.cols.filter((c) => c !== rankCol) : [];
-  const when = new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const when = fmtDateTimeIn(new Date());
 
   return (
     <div className="space-y-3">
