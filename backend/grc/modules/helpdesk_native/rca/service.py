@@ -63,6 +63,11 @@ def is_analysable(ticket) -> bool:
     return (ticket.process or "incident") == "problem" or bool(getattr(ticket, "is_major", False))
 
 
+def has_incident_report(ticket) -> bool:
+    """The incident report (no RCA run needed) is written for every incident too."""
+    return (ticket.process or "incident") == "incident"
+
+
 def _reanalyse(tid, event: str, ticket) -> None:
     """Record the re-analysis newer evidence calls for: only on a ticket analysed before, with the tenant's
     switch on and an AI to write the RCA (``reanalysis.request`` merges it into one due row per ticket)."""

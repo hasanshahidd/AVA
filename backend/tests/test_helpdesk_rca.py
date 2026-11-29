@@ -270,3 +270,34 @@ def test_a_declared_major_incident_is_analysed_only_when_the_tenant_turned_auto_
     service.on_ticket_event(db, 1, "major_incident_declared", major)
     [run] = db.query(HDRcaAnalysis).all()
     assert run.incident_id == major.id and run.trigger == "incident_created" and run.status == "done"
+
+
+def test_every_incident_gets_the_incident_report_drafted_by_ai_and_masked(db, client, ai):
+    """round 3: an ordinary incident (no Problem, not major) writes the same report; its RCA stays refused."""
+    from grc.modules.helpdesk_native.rca.incident_report import templates
+    plain = _ticket(db, description=f"VPN drops every hour; key {SECRET} pasted by the user")
+    base = f"/helpdesk/tickets/{plain.id}/rca"
+    assert client.post(base).status_code == 400  # the RCA itself: Problems and major incidents only
+    got = client.get(f"{base}/report")
+    assert got.status_code == 200 and got.json()["latest"] is None and got.json()["templates"]
+
+    started = client.post(f"{base}/report", json={"template": "pir"})
+    assert started.status_code == 201, started.text
+    keys = templates.ai_fields(templates.get("pir"))
+    ai.answer = {k: f"Drafted {k} for the VPN outage." for k in keys}
+    drafted = client.post(f"{base}/report/1/draft", json={"revision": started.json()["revision"]})
+    assert drafted.status_code == 200, drafted.text
+    assert drafted.json()["fields"][keys[0]]["origin"] == "ai"
+    sent = json.dumps(ai.calls[-1]["messages"])
+    assert SECRET not in sent and "VPN drops" in sent
+
+    assert client.get(f"{base}/report/1/export?format=docx").content[:2] == b"PK"
+    assert client.get(f"{base}/report/1/export?format=html").status_code == 200
+
+
+def test_the_incident_report_is_refused_on_a_service_request_and_another_tenants_incident(db, client, tenant):
+    request = _ticket(db, process="service_request")
+    assert client.get(f"/helpdesk/tickets/{request.id}/rca/report").status_code == 400
+    incident = _ticket(db)
+    tenant["tid"] = 2
+    assert client.get(f"/helpdesk/tickets/{incident.id}/rca/report").status_code == 404
