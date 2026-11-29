@@ -290,9 +290,11 @@ def list_plugins(
     # Rules that can actually be run: the same filter, switched on. This is the denominator the Assets
     # tab, the rule search and the per-user panel use ("approved, enabled rules").
     enabled_total = q.filter(CompliancePlugin.enabled.is_(True)).count()
-    # Severity counts over the WHOLE filtered library, not the capped page of rows sent back.
+    # Severity counts over the WHOLE filtered library (not the capped page of rows sent back), on the
+    # page's one basis: approved AND enabled, the same rules the rule search lists.
     severity_counts = {str(sev or "").lower(): int(n) for sev, n in
-                       q.with_entities(CompliancePlugin.severity, func.count(CompliancePlugin.id))
+                       q.filter(CompliancePlugin.enabled.is_(True))
+                        .with_entities(CompliancePlugin.severity, func.count(CompliancePlugin.id))
                         .group_by(CompliancePlugin.severity).all()}
     plugins = q.order_by(CompliancePlugin.benchmark.asc(), CompliancePlugin.rule_id.asc()).limit(limit).all()
     # Aggregate per-plugin pass/fail/error counts for the library table.

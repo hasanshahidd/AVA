@@ -611,22 +611,25 @@ export default function CompliancePluginsPage() {
         <div className="bg-white border-l-4 border-l-red-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Critical</div>
           <div className="text-2xl font-semibold text-red-600 mt-1">
-            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => { setSeverity('critical'); setTab('library'); }} title="List the approved critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
+            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => window.location.assign('/compliance-plugins/library?f.severity=critical')} title="Open the rule search on the approved, enabled critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
           </div>
-          <div className="text-xs text-gray-400 mt-1">approved critical rules</div>
+          <div className="text-xs text-gray-400 mt-1">approved, enabled critical rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-orange-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">High</div>
           <div className="text-2xl font-semibold text-orange-600 mt-1">
-            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => { setSeverity('high'); setTab('library'); }} title="List the approved high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
+            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => window.location.assign('/compliance-plugins/library?f.severity=high')} title="Open the rule search on the approved, enabled high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
           </div>
-          <div className="text-xs text-gray-400 mt-1">approved high-severity rules</div>
+          <div className="text-xs text-gray-400 mt-1">approved, enabled high-severity rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-amber-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Pending Review</div>
-          <div className="text-2xl font-semibold text-amber-600 mt-1">{kpi.pendingTotal}</div>
+          <div className="text-2xl font-semibold text-amber-600 mt-1">
+            <button type="button" data-kpi="pending" data-count={kpi.pendingTotal} onClick={() => window.location.assign('/compliance-plugins/ingest')} title="Open the review queue: the rules waiting for review"
+              className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.pendingTotal.toLocaleString()}</button>
+          </div>
           <div className="text-xs text-gray-400 mt-1" title="Rules extracted from PDFs that are below the auto-approval confidence threshold and waiting for your review on the Import CIS PDF page.">
-            {kpi.pendingTotal > 0 ? 'awaiting your review' : 'all caught up'}
+            {kpi.pendingTotal > 0 ? 'rules waiting for review' : 'no rule is waiting for review'}
           </div>
         </div>
         <div className="bg-white border-l-4 border-l-blue-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
