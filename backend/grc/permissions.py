@@ -339,6 +339,8 @@ PERMISSION_MATRIX = [
              "actions": ["view", "author"]},
             {"name": "settings", "display_name": "Help Desk Settings & SLA",
              "actions": ["view", "manage"]},
+            {"name": "reports", "display_name": "Help Desk Reports (Reports > Help Desk datasets only)",
+             "actions": ["view"]},
         ]
     }
 ]

@@ -164,6 +164,7 @@ _SETTINGS_ALTER_COLUMNS = [
     ("sla_warn2_pct", "INTEGER DEFAULT 90"),  # wave-a
     ("assignment_strategy", "VARCHAR(20) DEFAULT 'round_robin'"),  # wave-a
     ("csat_followup_threshold", "INTEGER DEFAULT 2"),  # night-a
+    ("time_zone", "VARCHAR(64)"),  # r3-reports
 ]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
@@ -193,6 +194,8 @@ _CONTRACT_ALTER_COLUMNS = [
     ("hours_period", "VARCHAR(10)"),  # night-f
     ("hours_rollover", "BOOLEAN NOT NULL DEFAULT FALSE"),  # night-f
     ("hours_alerts_sent", "JSON"),  # night-f
+    ("po_number", "VARCHAR(120)"),  # r3-reports
+    ("po_date", "TIMESTAMP"),  # r3-reports
 ]
 # The contract hours bank a billable worklog draws from (contracts/hours.py).
 _WORKLOG_ALTER_COLUMNS = [
@@ -591,6 +594,7 @@ _HD_ROLES = {
             "helpdesk:requests:create",
             "helpdesk:requests:view_own",
             "helpdesk:settings:view",
+            "helpdesk:reports:view",  # r3-reports: Reports > Help Desk datasets
         ],
     },
     # night-d: the Help Desk administrator — the agent console plus Service Desk
@@ -611,6 +615,7 @@ _HD_ROLES = {
             "helpdesk:requests:view_own",
             "helpdesk:settings:view",
             "helpdesk:settings:manage",
+            "helpdesk:reports:view",  # r3-reports
         ],
     },
 }
