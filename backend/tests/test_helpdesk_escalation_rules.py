@@ -366,3 +366,19 @@ def test_major_incident_action_calls_declare(db, monkeypatch):
     assert er.run(db, NOW) == 1
     assert calls == [(1, tk.id, "escalation-rule")]
     assert db.emitted == [("ticket_escalated", tk.id)]
+
+
+def test_auto_assign_runs_for_any_open_category_status_not_only_the_label_open(db):
+    """ITSM processes start tickets at "New": it must auto-assign like "Open"; a paused one must not."""
+    (a,) = _users(db, "a@x")
+    team = _team(db, "Desk")
+    db.add_all([TeamMember(team_id=team.id, user_id=a.id), HDAgent(tenant_id=1, user="a@x", agent_name="A")])
+    new_st = HDTicketStatus(tenant_id=1, label_agent="New", category="Open", enabled=True)
+    hold = HDTicketStatus(tenant_id=1, label_agent="On Hold", category="Paused", enabled=True)
+    db.add_all([new_st, hold]); db.flush()
+    t_new = _ticket(db, agent_group_id=team.id, status_id=new_st.id)
+    assignment.auto_assign(db, t_new)
+    assert t_new.assigned_agent == "a@x"
+    t_hold = _ticket(db, agent_group_id=team.id, status_id=hold.id)
+    assignment.auto_assign(db, t_hold)
+    assert t_hold.assigned_agent is None

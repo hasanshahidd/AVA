@@ -38,10 +38,6 @@ from ...models import GRCUser, HDAgent, HDSettings, HDTicket, HDTicketActivity, 
 
 logger = logging.getLogger(__name__)
 
-# Status whose label is exactly "Open" — the core assign_condition keys on the
-# status *label* string `status == 'Open'` (hd_team.py:assign_condition), and the
-# native contract surfaces that label via HDTicketStatus.label_agent.
-OPEN_LABEL = "Open"
 # status_category "Open" is what remove_assignment_if_not_in_team gates on
 # (hd_ticket.py:431 — `self.status_category == "Open"`).
 OPEN_CATEGORY = "Open"
@@ -217,7 +213,9 @@ def auto_assign(db: Session, ticket) -> None:
     if ticket.agent_group_id is None:
         return
     status = ticket.status
-    if status is None or status.label_agent != OPEN_LABEL:
+    # Any status in the Open category ("New", "Open", "Assigned"...), not only the label "Open":
+    # the ITSM processes start tickets at "New", which never auto-assigned.
+    if status is None or status.category != OPEN_CATEGORY:
         return
     team = ticket.team
     if team is None or not team.is_active:  # AVA Team uses is_active (was HDTeam.disabled)
