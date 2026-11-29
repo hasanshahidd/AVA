@@ -5,10 +5,11 @@
 // some embedded views). Private file: not a route.
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
-import { Btn, Field, FormError, Input, Modal, Textarea, hdCall } from "./_admin";
+import { Btn, Field, FormError, Input, Modal, Textarea, Toggle, hdCall } from "./_admin";
 import { AiSuggest } from "./_ai_assist";
 
-export type FieldSpec = { key: string; label: string; required?: boolean; textarea?: boolean; type?: string; max?: number };
+// toggle: an on/off field, sent as "true" / "false" (pydantic reads both as a bool)
+export type FieldSpec = { key: string; label: string; required?: boolean; textarea?: boolean; type?: string; max?: number; toggle?: boolean; hint?: string };
 
 /** One modal for create (row = null) and edit. `save` gets the trimmed values. */
 export function EditModal({ open, title, fields, row, onClose, save, onSaved, ai }: {
@@ -19,7 +20,7 @@ export function EditModal({ open, title, fields, row, onClose, save, onSaved, ai
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    if (open) { setV(Object.fromEntries(fields.map((f) => [f.key, String(row?.[f.key] ?? "")]))); setErr(null); }
+    if (open) { setV(Object.fromEntries(fields.map((f) => [f.key, f.toggle ? String(!!row?.[f.key]) : String(row?.[f.key] ?? "")]))); setErr(null); }
   }, [open, row, fields]);
   const missing = fields.some((f) => f.required && !(v[f.key] || "").trim());
   const submit = async () => {
@@ -33,7 +34,12 @@ export function EditModal({ open, title, fields, row, onClose, save, onSaved, ai
       footer={<><Btn onClick={onClose}>Cancel</Btn><Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} disabled={missing} onClick={submit}>Save</Btn></>}>
       <FormError msg={err} />
       <div className="grid gap-3">
-        {fields.map((f) => (
+        {fields.map((f) => f.toggle ? (
+          <div key={f.key}>
+            <Toggle checked={v[f.key] === "true"} onChange={(b) => setV({ ...v, [f.key]: String(b) })} label={f.label} />
+            {f.hint && <p className="mt-1 text-[11.5px] text-slate-500">{f.hint}</p>}
+          </div>
+        ) : (
           <Field key={f.key} label={f.label} required={f.required}>
             {f.textarea
               ? <Textarea value={v[f.key] || ""} maxLength={f.max} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />

@@ -15,6 +15,7 @@ const FIELDS: FieldSpec[] = [
   { key: "email_id", label: "Email", type: "email", required: true },
   { key: "phone", label: "Phone", max: 40 },
   { key: "company_name", label: "Company" },
+  { key: "is_vip", label: "VIP requester", toggle: true, hint: "VIP requesters: their tickets show a VIP chip, and escalation rules can act on them with the condition Requester is VIP." },
 ];
 const full = (c: any) => [c.first_name, c.last_name].filter(Boolean).join(" ") || c.name || "";
 
@@ -44,15 +45,17 @@ export default function ContactsPage() {
       <HowThisWorks>
         Contacts are the people who raise tickets, usually outside your own staff. A ticket can name a contact in its
         side panel, and a customer&apos;s contact list (Customers → manage) is picked from here, so create the person here
-        first. Deleting a contact keeps their tickets; the tickets only lose the contact link. Adding and editing needs
-        the Help Desk settings permission.
+        first. Switch on <b>VIP requester</b> in the edit form for a key person: tickets they raise or are the contact
+        on show a VIP chip, and an escalation rule with the condition Requester is VIP can act on them. Deleting a
+        contact keeps their tickets; the tickets only lose the contact link. Adding and editing needs the Help Desk
+        settings permission.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="contacts" /> : rows.length === 0 ? <Empty icon={Contact} title={q ? "No contacts found" : "No contacts yet"} hint={q ? "Try a different search." : canWrite ? "Add your first contact with New contact." : "Ask a Help Desk admin to add contacts."} /> : (
         <Table head={canWrite ? ["Name", "Email", "Phone", "Company", ""] : ["Name", "Email", "Phone", "Company"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">
-              <td className="px-4 py-2.5"><div className="flex items-center gap-3"><Avatar name={full(c)} size={32} /><span className="font-medium text-[var(--color-text)]">{full(c) || "—"}</span></div></td>
+              <td className="px-4 py-2.5"><div className="flex items-center gap-3"><Avatar name={full(c)} size={32} /><span className="font-medium text-[var(--color-text)]">{full(c) || "—"}</span>{c.is_vip && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">VIP</span>}</div></td>
               <td className="px-4 py-2.5 text-slate-600">{c.email_id || "—"}</td>
               <td className="px-4 py-2.5 text-slate-600">{c.phone || "—"}</td>
               <td className="px-4 py-2.5 text-slate-600">{c.company_name || "—"}</td>

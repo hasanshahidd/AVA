@@ -984,11 +984,19 @@ export function GeneralSection() {
       <HowThisWorks id="settings-general">
         These are workspace-wide defaults and take effect when you press Save changes. Auto-assignment decides how a
         ticket that lands on a team is shared among that team&apos;s active agents: round robin takes turns, load
-        balanced picks whoever has the fewest open tickets, and skills-based picks the least-busy agent with the
-        required skills (falling back to round robin). Default ticket status is where a ticket goes when the requester
+        balanced picks whoever has the fewest open tickets, skills-based picks the least-busy agent with the
+        required skills (falling back to round robin), and weighted shares tickets in proportion to each member&apos;s
+        weight (set the weights on Help Desk → Teams). The same strategy runs again whenever a ticket moves to another
+        team (an edit, a bulk move, an escalation, a rule or a sync): the new team picks the agent, inactive agents are
+        skipped, and if nobody is available the ticket waits unassigned, its timeline says why and the team lead is
+        notified. Default ticket status is where a ticket goes when the requester
         writes again before any agent has replied. Default agent status is where agents are moved when their status is
         disabled. Reopen status is where a ticket goes when the requester writes again after an agent has replied
-        (leave it on None and the status stays as it is). Restrict tickets by team limits team-scoped saved replies to
+        (leave it on None and the status stays as it is). Restrict tickets to own team: agents who are not
+        administrators or Help Desk admins then see only the tickets of the teams they belong to (as a member or team
+        lead) plus the tickets assigned to them, everywhere: the ticket list and search, CSV export, opening a ticket,
+        bulk actions, the dashboard and its counts, reports and the OData feed (a feed key sees what the admin who
+        created it sees). Tickets with no team are then visible only to admins. It also limits team-scoped saved replies to
         members of that team, and hiding workspace-wide saved replies leaves agents only their team ones. Auto-close
         runs every 5 minutes and closes tickets that have sat in the chosen status (usually Resolved) with no new
         message for the number of days you set; turn it on, pick the status and the days, then save.
@@ -1019,7 +1027,7 @@ export function GeneralSection() {
             </Select>
           </Field>
           <div className="flex flex-col gap-2.5 border-t border-[#EEF1F5] pt-3">
-            <Toggle checked={!!s.restrict_tickets_by_agent_group} onChange={(v) => set({ restrict_tickets_by_agent_group: v })} label="Restrict tickets by team" />
+            <Toggle checked={!!s.restrict_tickets_by_agent_group} onChange={(v) => set({ restrict_tickets_by_agent_group: v })} label="Restrict tickets to own team (agents see their teams' tickets and their own)" />
             <Toggle checked={!!s.disable_saved_replies_global_scope} onChange={(v) => set({ disable_saved_replies_global_scope: v })} label="Hide workspace-wide saved replies from agents" />
           </div>
           <div className="flex flex-col gap-3 border-t border-[#EEF1F5] pt-3">
@@ -1039,11 +1047,12 @@ export function GeneralSection() {
               </div>
             )}
           </div>
-          <Field label="Auto-assignment" hint="How new tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin.">
+          <Field label="Auto-assignment" hint="How new and re-routed tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin. Weighted uses the member weights on Help Desk → Teams.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
               <option value="round_robin">Round robin (take turns)</option>
               <option value="load_balanced">Load balanced (fewest open tickets first)</option>
               <option value="skills">Skills-based (least-busy agent with the required skills)</option>
+              <option value="weighted">Weighted (share by each member&apos;s weight)</option>
             </Select>
           </Field>
         </div>
