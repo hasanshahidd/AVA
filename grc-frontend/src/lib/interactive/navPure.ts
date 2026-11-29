@@ -14,6 +14,8 @@ export type NavState = {
   __navFrom?: string;
   /** same-page pushes (tab, drawer, filter) since the user arrived on this page */
   __navDepth?: number;
+  /** the URL of the previous entry in this tab (any push): lets "up one level" be a real Back when it is one */
+  __navPrev?: string;
 };
 
 /** Only a same-origin path is ever accepted as an origin: never an absolute or protocol-relative URL (open redirect). */
@@ -51,11 +53,11 @@ export function withFrom(href: string, origin: string): string {
 const pathOf = (url: string) => split(url).path;
 
 /** The state of the entry a pushState / replaceState is about to write. */
-export function nextState(kind: 'push' | 'replace', cur: NavState | null | undefined, curUrl: string, nextUrl: string, newKey: string): Required<Pick<NavState, '__navIdx' | '__navKey' | '__navDepth'>> & Pick<NavState, '__navFrom'> {
+export function nextState(kind: 'push' | 'replace', cur: NavState | null | undefined, curUrl: string, nextUrl: string, newKey: string): Required<Pick<NavState, '__navIdx' | '__navKey' | '__navDepth'>> & Pick<NavState, '__navFrom' | '__navPrev'> {
   const idx = cur?.__navIdx ?? 0, depth = cur?.__navDepth ?? 0;
-  if (kind === 'replace') return { __navIdx: idx, __navKey: cur?.__navKey ?? newKey, __navDepth: depth, __navFrom: cur?.__navFrom };
+  if (kind === 'replace') return { __navIdx: idx, __navKey: cur?.__navKey ?? newKey, __navDepth: depth, __navFrom: cur?.__navFrom, __navPrev: cur?.__navPrev };
   const cross = pathOf(nextUrl) !== pathOf(curUrl);
-  return { __navIdx: idx + 1, __navKey: newKey, __navDepth: cross ? 0 : depth + 1, __navFrom: cross ? stripFrom(curUrl) : cur?.__navFrom };
+  return { __navIdx: idx + 1, __navKey: newKey, __navDepth: cross ? 0 : depth + 1, __navFrom: cross ? stripFrom(curUrl) : cur?.__navFrom, __navPrev: curUrl };
 }
 
 /* ----- wording: the name of the place a URL points at ----- */

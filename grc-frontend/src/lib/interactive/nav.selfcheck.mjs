@@ -14,13 +14,13 @@ assert.equal(withFrom('https://x.example/a', '/b'), 'https://x.example/a');     
 
 // history bookkeeping
 const a = nextState('push', null, '/assets?tab=overview', '/assets?tab=overview&drill=x', 'k1');
-assert.deepEqual(a, { __navIdx: 1, __navKey: 'k1', __navDepth: 1, __navFrom: undefined });  // same page: drawer open
+assert.deepEqual(a, { __navIdx: 1, __navKey: 'k1', __navDepth: 1, __navFrom: undefined, __navPrev: '/assets?tab=overview' });  // same page: drawer open
 const b = nextState('push', a, '/assets?tab=overview&drill=x', '/assets/5', 'k2');
-assert.deepEqual(b, { __navIdx: 2, __navKey: 'k2', __navDepth: 0, __navFrom: '/assets?tab=overview&drill=x' });
+assert.deepEqual(b, { __navIdx: 2, __navKey: 'k2', __navDepth: 0, __navFrom: '/assets?tab=overview&drill=x', __navPrev: '/assets?tab=overview&drill=x' });
 const c = nextState('push', b, '/assets/5', '/assets/5?tab=hardware', 'k3');
-assert.deepEqual(c, { __navIdx: 3, __navKey: 'k3', __navDepth: 1, __navFrom: '/assets?tab=overview&drill=x' });  // Back link = go(-2)
+assert.deepEqual(c, { __navIdx: 3, __navKey: 'k3', __navDepth: 1, __navFrom: '/assets?tab=overview&drill=x', __navPrev: '/assets/5' });  // Back link = go(-2)
 assert.deepEqual(nextState('replace', c, '/assets/5?tab=hardware', '/assets/5?tab=hardware&q=a', 'k4'), c);
-assert.deepEqual(nextState('replace', null, '/x', '/x?a=1', 'k5'), { __navIdx: 0, __navKey: 'k5', __navDepth: 0, __navFrom: undefined });
+assert.deepEqual(nextState('replace', null, '/x', '/x?a=1', 'k5'), { __navIdx: 0, __navKey: 'k5', __navDepth: 0, __navFrom: undefined, __navPrev: undefined });
 
 assert.equal(pageLabel('/assets?tab=overview&drill=x'), 'Inventory overview');
 assert.equal(pageLabel('/assets?tab=inventory'), 'Inventory register');
