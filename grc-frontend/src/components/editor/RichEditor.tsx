@@ -274,7 +274,7 @@ export function RichEditor({
       {painter && <div className="border-b border-sky-200 bg-sky-50 px-3 py-1 text-[12px] text-sky-800">Format Painter: select the text you want to format (Esc or the brush to cancel).</div>}
 
       <div className={`flex-1 overflow-auto ${view.width === "full" ? "bg-white" : "bg-[#eef0f4] px-3 py-3"}`}
-        onClick={(e) => { if (e.target === e.currentTarget) editor.chain().focus("end").run(); }}>
+        onClick={(e) => { if (!(e.target as HTMLElement).closest(".ProseMirror")) editor.chain().focus("end").run(); }}>
         <div className={`mx-auto bg-white ${view.width === "full" ? "" : "border border-[#dde1e8] shadow-sm"} ${view.showMarks ? "rte-show-marks" : ""} ${painter ? "rte-painting" : ""}`}
           style={{ maxWidth: page.max, padding: MARGINS[view.margins].pad, zoom: view.zoom / 100, minHeight: view.fullscreen ? "calc(100vh - 170px)" : minHeight }}
           onKeyDown={(e) => { if (e.key === "Escape" && painter) setPainter(null); }}>
