@@ -23,7 +23,7 @@ import { Btn, Textarea, hdCall } from "./_admin";
 export type AiValue = string | number | boolean | null;
 export type AiBinding = [AiValue | undefined, (v: any, label: string) => void];
 type Suggestion = { field: string; field_label: string; value: AiValue; label: string; confidence: number; reason: string };
-type Result = { configured?: boolean; enabled?: boolean; message?: string; error?: string; suggestions?: Suggestion[] };
+type Result = { configured?: boolean; enabled?: boolean; message?: string; error?: string; note?: string; suggestions?: Suggestion[] };
 type Status = { configured: boolean; form_suggestions: boolean; email_category: boolean };
 
 const DEBOUNCE_MS = 800;
@@ -95,7 +95,8 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
         if (!ctl.signal.aborted) setBusy(false);
       }
     }, DEBOUNCE_MS);
-    return () => { clearTimeout(timer); ctl.abort(); };
+    // a cancelled ask must not leave the spinner on (the next ask sets it again when it starts)
+    return () => { clearTimeout(timer); ctl.abort(); setBusy(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, on]);
 
@@ -135,9 +136,13 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
       </div>
       {shown.length === 0 ? (
         <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">
-          {result?.error || (busy ? "Reading what you typed…" : plain
-            ? "Describe it in your own words and we'll suggest the right options. Nothing changes until you choose."
-            : "Type a description and the AI suggests the other fields from your real options. Nothing changes until you Apply.")}
+          {result?.error || (busy ? (ticket ? "Reading this ticket…" : "Reading what you typed…")
+            : result?.note || (result ? (ticket
+              ? "Nothing to suggest from this ticket yet. Add a reply or note to it, or type here, and the AI looks again."
+              : "Nothing to suggest from this yet: add a little more detail.")
+            : ticket ? "The AI reads this ticket and suggests values here. Nothing changes until you Apply."
+            : plain ? "Describe it in your own words and we'll suggest the right options. Nothing changes until you choose."
+            : "Type a description and the AI suggests the other fields from your real options. Nothing changes until you Apply."))}
         </p>
       ) : (
         <ul className="m-0 mt-1.5 flex list-none flex-col gap-1.5 p-0">

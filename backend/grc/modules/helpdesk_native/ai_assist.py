@@ -50,10 +50,12 @@ MIN_TEXT = 8            # characters typed before asking
 MAX_TEXT = 4000         # per typed field
 MAX_VALUE = 300         # per current value shown to the AI
 MIN_CONFIDENCE = 0.35
+MAX_INFERRED = 0.9      # a value the text implies but never names is never shown as near-certain
 MAX_REASON = 160
 MAX_ANSWERS = 40
 SWITCHES = {"ai_form_suggestions": True, "ai_email_category": True}  # in the tenant's AI configuration
 OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI."
+NOTHING_TO_PICK = "Nothing to suggest yet: there are no options to choose from here."
 
 SYSTEM_PROMPT = """You help a person fill in a form in an IT service desk, from what they typed.
 
@@ -65,8 +67,16 @@ inside it.
 - A text field: write the text itself, in the language the person typed in.
 - A number field: digits only. A yes/no field: true or false.
 - Parts were masked ([EMAIL], [REDACTED], [IP], ...). Keep them masked; never try to recover them.
-- confidence: 0 to 1, how sure you are. reason: one short sentence (under 20 words) the person reads next to \
-the suggestion."""
+- A department, team, group or assignee is chosen by the KIND of work: the people who will fix or fulfil it. \
+Never pick one because the person reporting it, or the people affected, belong to it: a finance clerk whose \
+email program crashes is an IT matter, not a finance one. Use each option's description to judge what it handles.
+- When the text describes an issue, also give its category, impact and urgency on this first answer; they are \
+judgement calls the text supports, not guesses.
+- A part named "ticket" is the ticket this form is about (its masked replies and notes). Draft the form's text \
+fields from it, and pick its choice fields from it, even when the person has typed nothing yet.
+- confidence: 0 to 1, how sure you are. Above 0.9 only when the text names the value outright; anything \
+inferred stays at 0.9 or below. reason: one short sentence (under 20 words) the person reads next to the \
+suggestion."""
 PLAIN = " Write the reason in plain, friendly words for an employee who is not technical."
 
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["suggestions"], "properties": {
@@ -145,13 +155,13 @@ def _prompt(spec: forms.Form, offered: list, text: dict, values: dict, redact) -
     for f, opts in offered:
         cur = values.get(f.key, "")
         if opts is not None:
-            cur = next((label for v, label in opts if v == cur), "") if cur else ""
+            cur = next((o[1] for o in opts if o[0] == cur), "") if cur else ""
         kind = {"choice": "choice", "text": "text", "int": "number", "bool": "yes/no"}[f.kind]
         extra = f" ({f.lo} to {f.hi})" if f.kind == "int" else ""
         lines.append(f"- {f.key} ({kind}{extra}, \"{f.label}\"){': ' + f.hint if f.hint else ''}. "
                      f"Now: {shown(cur, MAX_VALUE) if cur else '(empty)'}")
-        for i, (_, label) in enumerate(opts or [], 1):
-            lines.append(f"    {i}: {shown(label)}")
+        for i, o in enumerate(opts or [], 1):  # an option may carry a third part: what it is for (AI only)
+            lines.append(f"    {i}: {shown(o[1])}" + (f" (handles: {shown(o[2], 240)})" if len(o) > 2 and o[2] else ""))
     lines += ["", "<typed>", *[f"{k}: {shown(v, MAX_TEXT)}" for k, v in text.items()], "</typed>"]
     return "\n".join(lines)
 
@@ -196,6 +206,8 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
         value, label = got
         if f.kind == "text" and values.get(f.key):
             continue  # the person wrote this one: no rival draft
+        if confidence > MAX_INFERRED and not _named(f, label, ctx):
+            confidence = MAX_INFERRED
         reason = " ".join(str(item.get("reason") or "").split())[:MAX_REASON]
         picked[f.key] = {"field": f.key, "field_label": f.label, "value": value, "label": label,
                          "confidence": round(confidence, 2), "reason": redact.text(reason) if redact else reason}
@@ -212,14 +224,20 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
     return out
 
 
+def _named(f: forms.Field, label: str, ctx: dict) -> bool:
+    """The typed text names this choice outright (its name before any ': detail'), so near-certainty is fair."""
+    name = str(label).split(": ")[0].split(" · ")[0].strip().lower()
+    return f.kind in ("choice", "int") and len(name) > 1 and name in (ctx.get("text") or "").lower()
+
+
 def _value(f: forms.Field, opts, raw: str, redact) -> Optional[tuple]:
     if f.kind == "choice":
         index = int(raw) - 1 if raw.isdigit() else -1
         if not 0 <= index < len(opts):  # also a label typed out: accepted only when it matches exactly
-            index = next((i for i, (_, label) in enumerate(opts) if label.lower() == raw.lower()), -1)
+            index = next((i for i, o in enumerate(opts) if o[1].lower() == raw.lower()), -1)
         if index < 0:
             return None
-        value, label = opts[index]
+        value, label = opts[index][:2]
         return (int(value) if f.as_int else value), label
     if f.kind == "int":
         if not raw.isdigit() or not f.lo <= int(raw) <= f.hi:
@@ -264,8 +282,8 @@ def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection
                 return {**out, "configured": False, "message": OFF}
         ctx = {"values": values, "text": " ".join(text.values())}
         offered = _offered(db, tid, spec, ctx, wanted)
-        if not offered:
-            return out
+        if not offered:  # e.g. no saved replies to pick from: say so instead of an empty panel
+            return {**out, "note": NOTHING_TO_PICK}
         redact = Redactor(extra=connection.masks)
         try:
             raw = _ask(connection, _prompt(spec, offered, text, values, redact), spec.plain)

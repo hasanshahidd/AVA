@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from grc.models import (
     AuditLog, GRCUser, HDBusinessService, HDChangeType, HDCIAttribute, HDCIType, HDCommunication, HDContact,
-    HDDepartment, HDRcaSettings, HDRoleMap, HDServiceCategory, HDTicket, HDTicketComment, Team, Tenant, get_db,
+    HDDepartment, HDRcaSettings, HDTicketTemplate, HDTicketType, HDRoleMap, HDServiceCategory, HDTicket, HDTicketComment, Team, Tenant, get_db,
 )
 from grc.modules.helpdesk_native import ai_assist, cmdb_admin, common
 from grc.modules.helpdesk_native import ai_assist_forms as forms
@@ -34,7 +34,8 @@ NEW_FORMS = {"catalogue_item": forms.SETTINGS, "catalogue_service": forms.SETTIN
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, AuditLog, Team, HDDepartment, HDChangeType, HDServiceCategory, HDBusinessService,
-              HDCIType, HDCIAttribute, HDRoleMap, HDTicket, HDCommunication, HDTicketComment, HDContact, HDRcaSettings):
+              HDCIType, HDCIAttribute, HDRoleMap, HDTicket, HDCommunication, HDTicketComment, HDContact, HDRcaSettings,
+              HDTicketTemplate, HDTicketType):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([Tenant(id=1, name="Bank A", slug="bank-a"),

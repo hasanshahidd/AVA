@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from grc.models import (
     AuditLog, GRCUser, HDAgent, HDAgentSkill, HDAiSuggestion, HDArticleCategory, HDChangeCategory, HDChangeType,
-    HDCIType, HDConfigurationItem, HDCustomer, HDDepartment, HDIncidentCategory, HDProblemCategory, HDRcaSettings,
+    HDCIType, HDConfigurationItem, HDCustomer, HDDepartment, HDIncidentCategory, HDProblemCategory, HDRcaSettings, HDTicketTemplate,
     HDSupportGroupMap, HDTicket, HDTicketPriority, HDTicketStatus, HDTicketType, Team, Tenant, get_db,
 )
 from grc.modules.helpdesk_native import ai_assist, common
@@ -34,7 +34,7 @@ def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, AuditLog, Team, HDAgent, HDAgentSkill, HDDepartment, HDSupportGroupMap,
               HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDChangeType, HDCIType, HDConfigurationItem,
-              HDCustomer, HDArticleCategory, HDTicketStatus, HDTicketPriority, HDTicketType, HDTicket, HDRcaSettings,
+              HDCustomer, HDArticleCategory, HDTicketStatus, HDTicketPriority, HDTicketType, HDTicketTemplate, HDTicket, HDRcaSettings,
               HDAiSuggestion):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
