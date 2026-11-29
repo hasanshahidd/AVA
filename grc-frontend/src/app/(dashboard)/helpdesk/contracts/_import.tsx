@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Download, FileUp } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Btn, Field, FormError, Modal, Note, Select } from "../_admin";
+import { DocumentBulkUpload } from "./_import_docs";
 
 type Analysis = {
   columns: string[]; row_count: number; suggested_mapping: Record<string, string | null>;
@@ -40,6 +41,8 @@ export function ContractImport({ onClose, onDone }: { onClose: () => void; onDon
   const [res, setRes] = useState<RunResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [mode, setMode] = useState<"records" | "documents">("records");
+  const docs = mode === "documents";
 
   const analyze = async (f: File) => {
     setFile(f); setAn(null); setRes(null); setErr(null); setBusy(true);
@@ -71,13 +74,23 @@ export function ContractImport({ onClose, onDone }: { onClose: () => void; onDon
 
   return (
     <Modal open onClose={() => !busy && onClose()} wide fullscreen title="Import contracts"
-      subtitle="Migrate an existing contract repository from Excel or CSV. Addenda and renewals point at their master with a parent reference."
+      subtitle="Migrate an existing contract repository: the records from Excel or CSV, then the signed documents as a ZIP."
       footer={<>
-        <Btn variant="ghost" onClick={onClose} disabled={busy}>{res?.committed ? "Close" : "Cancel"}</Btn>
-        {an && !res?.committed && <Btn variant="ghost" busy={busy} onClick={() => run(false)}>Preview</Btn>}
-        {res && !res.committed && <Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy}
+        <Btn variant="ghost" onClick={onClose} disabled={busy}>{res?.committed || docs ? "Close" : "Cancel"}</Btn>
+        {!docs && an && !res?.committed && <Btn variant="ghost" busy={busy} onClick={() => run(false)}>Preview</Btn>}
+        {!docs && res && !res.committed && <Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy}
           disabled={res.errors > 0} onClick={() => run(true)}>Import {res.total} contract{res.total === 1 ? "" : "s"}</Btn>}
       </>}>
+      <div role="tablist" aria-label="What to import" className="mb-4 inline-flex rounded-[9px] border border-[#E2E5EC] bg-[#F6F7FB] p-0.5">
+        {([["records", "Contract records (CSV / XLSX)"], ["documents", "Signed documents (ZIP)"]] as const).map(([k, label]) => (
+          <button key={k} type="button" role="tab" aria-selected={mode === k} disabled={busy}
+            onClick={() => setMode(k)}
+            className={`h-7 rounded-[7px] px-3 text-[12.5px] font-semibold ${mode === k ? "bg-white text-[#0F172A] shadow-sm" : "text-slate-500 hover:text-[#334155]"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {docs ? <DocumentBulkUpload onDone={onDone} /> : <>
       <div className="flex flex-wrap items-center gap-3">
         <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">
           <FileUp size={14} /> {file ? file.name : "Choose .csv or .xlsx"}
@@ -130,6 +143,7 @@ export function ContractImport({ onClose, onDone }: { onClose: () => void; onDon
           </div>
         </div>
       )}
+      </>}
     </Modal>
   );
 }

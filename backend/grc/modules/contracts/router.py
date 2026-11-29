@@ -14,6 +14,7 @@ GET    /contracts/import/template       CSV template for the bulk import
 POST   /contracts/import/analyze        sheet -> suggested column mapping (no writes)
 POST   /contracts/import/preview        dry run: per-row result, rolled back
 POST   /contracts/import/commit         import (all-or-nothing)
+POST   /contracts/import/documents      ZIP of signed documents -> their contracts (bulk_documents.py)
 + the document repository (documents.py): /contracts/{id}/documents ...
 
 Reads need helpdesk:tickets:view (agents see the contract on a ticket); writes need
@@ -38,7 +39,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 
 from grc.modules.helpdesk_native.audit import hd_audit
 
-from . import documents, hours, importer, service
+from . import bulk_documents, documents, hours, importer, service
 
 router = APIRouter(prefix="/contracts", tags=["Contract Management"])
 
@@ -233,6 +234,7 @@ async def import_commit(file: UploadFile = File(...), mapping: str = Form(...), 
     return await _import(file, mapping, True, db, current_user)
 
 
+router.include_router(bulk_documents.router)  # before documents: /import/documents is not /{contract_id}/documents
 router.include_router(documents.router)
 
 

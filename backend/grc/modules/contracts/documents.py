@@ -73,6 +73,23 @@ def _doc(d: ContractDocument) -> dict:
             "created_at": d.created_at.isoformat() if d.created_at else None}
 
 
+def attach(db: Session, tid: int, contract_id: int, doc_type: str, key: str, size: int, name: str,
+           content_type: Optional[str], actor: Optional[str]) -> ContractDocument:
+    """The next version of (contract, doc_type) for a file already in the store; audited, not committed."""
+    version = 1 + (db.query(func.max(ContractDocument.version))
+                   .filter(ContractDocument.tenant_id == tid, ContractDocument.contract_id == contract_id,
+                           ContractDocument.doc_type == doc_type).scalar() or 0)
+    row = ContractDocument(tenant_id=tid, contract_id=contract_id, doc_type=doc_type, version=version,
+                           filename=name, content_type=content_type or None, size_bytes=size,
+                           storage_key=key, uploaded_by=actor)
+    db.add(row)
+    db.flush()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="contract.document.upload",
+             entity="contract", entity_id=contract_id,
+             after={"document_id": row.id, "doc_type": doc_type, "version": version})
+    return row
+
+
 @router.get("/{contract_id}/documents", dependencies=[Depends(_can_view)])
 def list_documents(contract_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     tid = _tenant(user, db)
@@ -94,17 +111,7 @@ async def upload_document(contract_id: int, file: UploadFile = File(...), doc_ty
         raise HTTPException(status_code=400, detail=f"doc_type must be one of {', '.join(DOC_TYPES)}.")
     key, size, name = await store.write_upload(tid, file)   # 415 / 413 / 400 before any row
     try:
-        version = 1 + (db.query(func.max(ContractDocument.version))
-                       .filter(ContractDocument.tenant_id == tid, ContractDocument.contract_id == contract_id,
-                               ContractDocument.doc_type == doc_type).scalar() or 0)
-        row = ContractDocument(tenant_id=tid, contract_id=contract_id, doc_type=doc_type, version=version,
-                               filename=name, content_type=file.content_type or None, size_bytes=size,
-                               storage_key=key, uploaded_by=user.email)
-        db.add(row)
-        db.flush()
-        hd_audit(db, tenant_id=tid, actor_email=user.email, action="contract.document.upload",
-                 entity="contract", entity_id=contract_id,
-                 after={"document_id": row.id, "doc_type": doc_type, "version": version})
+        row = attach(db, tid, contract_id, doc_type, key, size, name, file.content_type, user.email)
         db.commit()
     except Exception:
         db.rollback()

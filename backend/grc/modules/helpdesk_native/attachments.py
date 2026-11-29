@@ -206,6 +206,13 @@ async def write_upload(tid: int, file: UploadFile) -> tuple:
     # Read with a hard ceiling so an oversized upload can't exhaust memory:
     # pull MAX+1 bytes and reject if the file is still not exhausted.
     contents = await file.read(MAX_SIZE_BYTES + 1)
+    return save_bytes(tid, file.filename, contents)
+
+
+def save_bytes(tid: int, filename: Optional[str], contents: bytes) -> tuple:
+    """Size-check and write already-read bytes (type already validated by the caller)
+    under a random, tenant-scoped storage key. Used by write_upload and the contract
+    bulk document upload (contracts/bulk_documents.py)."""
     if len(contents) > MAX_SIZE_BYTES:
         raise HTTPException(
             status_code=413,
@@ -218,7 +225,7 @@ async def write_upload(tid: int, file: UploadFile) -> tuple:
     on_disk = os.path.join(_storage_dir(tid), storage_key)
     with open(on_disk, "wb") as fh:
         fh.write(contents)
-    return storage_key, len(contents), _safe_filename(file.filename)
+    return storage_key, len(contents), _safe_filename(filename)
 
 
 async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
