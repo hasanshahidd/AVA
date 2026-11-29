@@ -11,7 +11,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
-    GRCUser, HDAgent, HDTicket, HDTicketStatus, Permission, Role, RolePermission, Tenant, UserRole,
+    GRCUser, HDAgent, HDCommunication, HDHoliday, HDServiceDay, HDServiceHolidayList,
+    HDServiceLevelAgreement, HDServiceLevelPriority, HDTicket, HDTicketActivity, HDTicketStatus,
+    HDTicketWorklog, Permission, Role, RolePermission, Tenant, UserRole,
 )
 from grc.modules.helpdesk_native import dashboard as d
 
@@ -27,7 +29,10 @@ def at(days_ago: int, hour: int = 9) -> datetime:
 def db():
     engine = create_engine("sqlite://")
     for m in (Tenant, GRCUser, Role, Permission, RolePermission, UserRole,
-              HDTicketStatus, HDAgent, HDTicket):
+              HDTicketStatus, HDAgent, HDTicket,
+              # utilisation / FCR (agent_metrics) read these too
+              HDServiceHolidayList, HDHoliday, HDServiceLevelAgreement, HDServiceLevelPriority,
+              HDServiceDay, HDCommunication, HDTicketActivity, HDTicketWorklog):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="T", slug="t"))

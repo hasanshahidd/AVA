@@ -399,6 +399,9 @@ export type AgentPerfRow = {
   avg_first_response_hours: number | null; avg_resolution_days: number | null;
   sla_met: number; sla_breached: number; sla_fulfilled_pct: number | null;
   avg_feedback_rating: number | null; feedback_count: number;
+  // round-3: utilisation = logged worklog ÷ SLA-calendar working time; FCR = one reply, never reopened
+  utilisation_pct?: number | null; logged_hours?: number; working_hours?: number | null;
+  fcr_pct?: number | null; fcr_count?: number;
 };
 type PerfKey = keyof AgentPerfRow;
 const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPerfRow) => ReactNode }[] = [
@@ -412,6 +415,11 @@ const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPer
       {r.sla_fulfilled_pct == null ? "—" : `${r.sla_fulfilled_pct}%`}<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.sla_met}/{r.sla_met + r.sla_breached}</span>
     </span>) },
   { key: "avg_feedback_rating", label: "CSAT", title: "Avg rating /5 (rated count)", fmt: (r) => (r.avg_feedback_rating == null ? "—" : <>{r.avg_feedback_rating.toFixed(1)}<span className="ml-1 text-[10.5px] text-[#94A3B8]">({r.feedback_count})</span></>) },
+  { key: "utilisation_pct", label: "Utilisation", title: "Logged worklog time ÷ working hours on the SLA calendar", fmt: (r) => (
+    <span title={r.working_hours == null ? "No SLA working hours configured" : `${r.logged_hours ?? 0}h logged of ${r.working_hours}h working`}>
+      {r.utilisation_pct == null ? "—" : `${r.utilisation_pct}%`}
+    </span>) },
+  { key: "fcr_pct", label: "FCR", title: "First-contact resolution: resolved with one agent reply, never reopened", fmt: (r) => (r.fcr_pct == null ? "—" : <>{r.fcr_pct}%<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.fcr_count}/{r.resolved}</span></>) },
 ];
 export function AgentPerformance({ rows, periodLabel, loading, error }: { rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null }) {
   const [sort, setSort] = useState<{ key: PerfKey; desc: boolean }>({ key: "assigned", desc: true });
@@ -438,7 +446,7 @@ export function AgentPerformance({ rows, periodLabel, loading, error }: { rows: 
         <Empty icon={<Inbox size={16} />} title="No agent activity in this window" body="Rows appear once tickets are assigned to agents." compact />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-[12px]">
+          <table className="w-full min-w-[820px] border-collapse text-[12px]">
             <thead>
               <tr className="text-[10.5px] text-[#94A3B8]">
                 {th("agent_name", "Agent", "Assignee", true)}
