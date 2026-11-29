@@ -20,6 +20,9 @@ import { useDrillTarget } from './Drill';
 import { useOverlays } from './overlays';
 import { useTileTools } from './tileTools';
 
+/** Dispatched on a tile's "⋯" button with `detail: { x, y }` to open its menu at that point (right-click on the tile). */
+export const TILE_MENU_EVENT = 'idash:tile-menu';
+
 export function TileMenu({ entity: entityKey, filters, title, actions, scope, className = '' }: {
   /** Omit for a tile with no record list behind it: it still gets image, print, PDF, customize. */
   entity?: EntityKey; filters?: Filters; title?: string; actions?: MenuItem[]; scope?: 'page' | 'none'; className?: string;
@@ -43,9 +46,10 @@ export function TileMenu({ entity: entityKey, filters, title, actions, scope, cl
   }, [focused]);
 
   const name = title ?? (has ? titleFor(entity, target.filters) : 'Tile');
-  const open = () => {
+  // `at` = the pointer position of a right-click on the tile (AutoTiles sends it); without it the menu hangs from the "⋯"
+  const open = (at?: { x: number; y: number }) => {
     const r = btn.current!.getBoundingClientRect();
-    overlays.showMenu(r.right - 208, r.bottom + 4, [
+    overlays.showMenu(at ? at.x : r.right - 208, at ? at.y : r.bottom + 4, [
       ...(has ? [{ label: 'View as table', onSelect: () => drill.open({ ...target, title: name }) }] : []),
       { label: focused ? 'Exit focus' : 'Focus', hint: focused ? 'Esc' : undefined, onSelect: () => setFocused(focused ? null : btn.current!.closest<HTMLElement>('[data-tile]')) },
       ...(has ? [{ label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(drill.linkFor({ ...target, title: name })); } }] : []),
@@ -54,9 +58,19 @@ export function TileMenu({ entity: entityKey, filters, title, actions, scope, cl
       ...(actions?.length ? [{ separator: true as const }, ...actions] : []),
     ], `${name} — tile menu`);
   };
+  // right-click anywhere on the tile opens this same menu at the pointer (the event is dispatched by AutoTiles)
+  const openRef = useRef(open);
+  openRef.current = open;
+  useEffect(() => {
+    const b = btn.current;
+    if (!b) return;
+    const on = (e: Event) => openRef.current((e as CustomEvent<{ x: number; y: number }>).detail);
+    b.addEventListener(TILE_MENU_EVENT, on);
+    return () => b.removeEventListener(TILE_MENU_EVENT, on);
+  }, []);
   return (
     <>
-      <button ref={btn} type="button" onClick={open} aria-haspopup="menu" aria-label={`${name}: tile menu`} title="View as table · Focus · Download · Print · Customize" data-tile-menu data-custom={tools.isCustom ? '' : undefined}
+      <button ref={btn} type="button" onClick={(e) => { e.stopPropagation(); open(); }} aria-haspopup="menu" aria-label={`${name}: tile menu`} title="View as table · Focus · Download · Print · Customize" data-tile-menu data-custom={tools.isCustom ? '' : undefined}
         className={`relative grid h-[24px] w-[24px] shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[#64748B] hover:bg-[#F6F7FB] hover:text-[#0F172A] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#005B96] ${className}`}>
         <MoreHorizontal size={15} aria-hidden />
       </button>

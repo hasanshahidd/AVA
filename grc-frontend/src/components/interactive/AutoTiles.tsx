@@ -7,7 +7,12 @@
  *      draws it — is tagged `data-tile`, so it is in the page image / PDF / print, the layout editor and
  *      the workbook;
  *   2. a tile without its own <TileMenu> gets the "⋯" in its top-right corner (image, data as shown,
- *      PDF, print, customize, hide).
+ *      PDF, print, customize, hide);
+ *   3. EVERY tile, whatever its size, has those tools: a small tile (a KPI tile, a one-line strip) has no
+ *      resting "⋯" (it would cover its content) - its "⋯" appears on hover and on keyboard focus, and a
+ *      right-click anywhere on any tile opens the same menu at the pointer. A small tile's menu also knows
+ *      the records behind its headline number (its largest drill), so "View as table" and CSV / Excel with
+ *      all rows are there too. Inside a tile a drill element or a chart mark keeps its own right-click menu.
  *
  * A page that knows the records behind a card still writes `data-tile` + <TileMenu entity=…> itself
  * (KIT.md §10): that adds "View as table" and "all rows" to the same menu, and this component leaves it alone.
@@ -21,7 +26,9 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePathname } from 'next/navigation';
 import { tileTitle } from '@/lib/interactive/export/custom';
-import { TileMenu } from './TileMenu';
+import { parseTarget } from '@/lib/interactive/filters';
+import type { EntityKey } from '@/lib/interactive/entities';
+import { TILE_MENU_EVENT, TileMenu } from './TileMenu';
 
 const TAGS = new Set(['DIV', 'SECTION', 'ARTICLE', 'ASIDE', 'LI']);
 const RADIUS = 8;                     // px: the product's cards are 10–14, chips and inputs are smaller or not this big
@@ -34,12 +41,29 @@ const MAX_REPEAT = 12;                // more same-parent cards than this is a l
 export const AUTO_TILE_CSS = `
 :where([data-auto-menu-host]){position:relative}
 [data-auto-menu]{position:absolute;top:4px;right:4px;z-index:3;margin:0!important;border:0!important;border-radius:999px;background:rgba(255,255,255,.92);opacity:.6;transition:opacity .15s}
-[data-auto-menu="hover"]{opacity:0}
-[data-tile]:hover>[data-auto-menu],[data-auto-menu]:focus-within{opacity:1;box-shadow:0 1px 4px rgba(15,23,42,.2)}
+[data-auto-menu="hover"],[data-auto-menu="focus"]{opacity:0}
+[data-auto-menu][data-auto-pos="br"]{top:auto;bottom:4px}
+[data-auto-menu="focus"]{pointer-events:none}
+[data-auto-menu="focus"]:focus-within{pointer-events:auto}
+[data-tile]:hover>[data-auto-menu]:not([data-auto-menu="focus"]),[data-auto-menu]:focus-within{opacity:1;box-shadow:0 1px 4px rgba(15,23,42,.2)}
 @media print{[data-auto-menu]{display:none}}
 `;
 
-type Slot = { el: HTMLElement; holder: HTMLElement; title: string };
+/** `drill` = the encoded target of a small tile's headline number (its record list), when it has one */
+type Slot = { el: HTMLElement; holder: HTMLElement; title: string; drill?: string; key: string };
+let slotSeq = 0;   // React key of a slot: two cards can share a title ("Card") and have no data-tile-id yet at first render
+
+/** The records behind a small tile: the target of its headline number = the drill drawn in the largest type. */
+function headline(el: HTMLElement): string | undefined {
+  let best: string | undefined, size = 0;
+  el.querySelectorAll<HTMLElement>('[data-drill-target][data-drill-count]').forEach((d) => {
+    const s = parseFloat(getComputedStyle(d).fontSize) || 0;
+    if (s > size) { size = s; best = d.getAttribute('data-drill-target') ?? undefined; }
+  });
+  return best;
+}
+/** Never the tile menu: these keep the browser's or their own right-click (a drill / chart mark opens its drill menu). */
+const OWN_MENU = 'a[href],input,textarea,select,[contenteditable="true"],[data-drill],[data-no-tile],[data-idash-menu],.recharts-bar-rectangle,.recharts-pie-sector,.recharts-dot,.recharts-active-dot';
 
 const big = (el: HTMLElement, w: number, h: number) => { const r = el.getBoundingClientRect(); return r.width >= w && r.height >= h; };
 
@@ -107,21 +131,34 @@ export function AutoTiles() {
           s.holder.remove(); el.removeAttribute('data-auto-menu-host'); held.delete(el); changed = true;
         }
       });
+      // a small tile's headline number changed its target (a page filter): its menu follows
+      held.forEach((s) => { if (s.drill !== undefined || !big(s.el, MENU_W, MENU_H)) { const d = headline(s.el); if (d !== s.drill) { held.set(s.el, { ...s, drill: d }); changed = true; } } });
       main.querySelectorAll<HTMLElement>('[data-tile]').forEach((el) => {
-        if (held.has(el) || !TAGS.has(el.tagName) || el.closest('[data-no-tile]') || !big(el, MENU_W, MENU_H)) return;
+        if (held.has(el) || !TAGS.has(el.tagName) || el.closest('[data-no-tile]')) return;
         if (Array.from(el.querySelectorAll('[data-tile-menu]')).some((m) => m.closest('[data-tile]') === el)) return;
         const holder = document.createElement('span');
         // the corner is free (card padding): the "⋯" rests there, faint. Something is drawn in the corner (a table
         // header, a button) or the card is off screen: the "⋯" shows on hover / keyboard focus only, so it never covers content.
         const r = el.getBoundingClientRect();
-        const at = r.top >= 0 && r.top + 26 <= window.innerHeight ? document.elementFromPoint(r.right - 15, r.top + 15) : null;
-        const free = !!at && (at === el || (el.contains(at) && !at.closest('button,a,input,select,th,td,[role="button"]')
-          && !Array.from(at.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? '').trim())));
-        holder.setAttribute('data-auto-menu', free ? '' : 'hover');
+        const freeAt = (x: number, y: number) => {
+          const at = y >= 0 && y <= window.innerHeight ? document.elementFromPoint(x, y) : null;   // off screen: not known to be free
+          return !!at && (at === el || (el.contains(at) && !at.closest('button,a,input,select,th,td,[role="button"]')
+            && !Array.from(at.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? '').trim())));
+        };
+        const small = !big(el, MENU_W, MENU_H);
+        const top = freeAt(r.right - 15, r.top + 15);
+        if (!small) holder.setAttribute('data-auto-menu', top ? '' : 'hover');
+        else {
+          // a small tile never carries a resting "⋯": on hover in a free corner (top right, else bottom right);
+          // with both corners in use it shows on keyboard focus only, and the right-click menu serves the mouse
+          const bottom = !top && freeAt(r.right - 15, r.bottom - 15);
+          holder.setAttribute('data-auto-menu', top || bottom ? 'hover' : 'focus');
+          if (bottom) holder.setAttribute('data-auto-pos', 'br');
+        }
         holder.setAttribute('data-no-export', '');
         el.appendChild(holder);
         el.setAttribute('data-auto-menu-host', '');
-        held.set(el, { el, holder, title: tileTitle(el) });
+        held.set(el, { el, holder, title: tileTitle(el), drill: small ? headline(el) : undefined, key: `auto-${slotSeq += 1}` });
         changed = true;
       });
       if (changed) setSlots(Array.from(held.values()));
@@ -132,14 +169,34 @@ export function AutoTiles() {
     stylesIn = false;
     const late = [window.setTimeout(soon, 1500), window.setTimeout(() => { soon(); window.setTimeout(() => { stylesIn = true; }, 400); }, 4000)];
     const mo = new MutationObserver(soon);
-    mo.observe(main, { childList: true, subtree: true });
+    mo.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-drill-target'] });
     window.addEventListener('resize', soon);
+    // Right-click on a tile = its "⋯" menu at the pointer (every tile: its own menu or the one added above).
+    // On window, after React: a drill element, a chart mark or a table row that opened its own menu has already
+    // prevented the default. Shift + right-click, a link, a field or selected text keep the browser's menu.
+    const onContext = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.defaultPrevented || e.shiftKey || !t?.closest || !main.contains(t) || t.closest(OWN_MENU)) return;
+      if (String(window.getSelection() ?? '').trim()) return;
+      const tile = t.closest<HTMLElement>('[data-tile]');
+      const btn = tile && Array.from(tile.querySelectorAll<HTMLElement>('[data-tile-menu]')).find((m) => m.closest('[data-tile]') === tile);
+      if (!tile || !btn) return;
+      e.preventDefault();
+      const kb = e.clientX === 0 && e.clientY === 0, r = tile.getBoundingClientRect();        // Shift+F10 / Menu key: no pointer position
+      btn.dispatchEvent(new CustomEvent(TILE_MENU_EVENT, { detail: { x: kb ? r.left + 12 : e.clientX, y: kb ? r.top + 12 : e.clientY } }));
+    };
+    window.addEventListener('contextmenu', onContext);
     return () => {
+      window.removeEventListener('contextmenu', onContext);
       mo.disconnect(); window.removeEventListener('resize', soon); if (timer) window.clearTimeout(timer); late.forEach((t) => window.clearTimeout(t));
       held.forEach((s, el) => { s.holder.remove(); el.removeAttribute('data-auto-menu-host'); });
       setSlots([]);
     };
   }, [path]);
 
-  return <>{slots.map((s) => createPortal(<TileMenu title={s.title} />, s.holder, s.el.getAttribute('data-tile-id') ?? s.title))}</>;
+  return <>{slots.map((s) => {
+    const t = s.drill ? parseTarget(s.drill) : null;                                           // already the full target: scope "none"
+    return createPortal(t ? <TileMenu title={s.title} entity={t.entity as EntityKey} filters={t.filters} scope="none" /> : <TileMenu title={s.title} />,
+      s.holder, s.key);
+  })}</>;
 }
