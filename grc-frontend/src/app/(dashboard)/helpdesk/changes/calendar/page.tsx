@@ -12,6 +12,7 @@ import { useState } from "react";
 import { AlertTriangle, ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Pencil, Rocket, Snowflake, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "../../_ui";
+import { fromLocalInput, toLocalInput, windowError } from "../../_datetime";
 import { HowThisWorks } from "../../_how";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall, useConfirmDelete } from "../../_admin";
 import { ApprovalBadge } from "../_actions";
@@ -183,11 +184,6 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
 }
 
 // ─── freeze periods (admins) ──────────────────────────────────────────────────
-/** ISO (naive UTC) → value for <input type="datetime-local"> in local time. */
-const toLocalInput = (iso: string) => {
-  const d = utcDate(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
 
 function FreezeAdmin({ onChanged }: { onChanged: () => void }) {
   const { data, loading, error, reload } = useHd<{ freezes: Freeze[] }>("/helpdesk/change-freezes");
@@ -238,9 +234,10 @@ function FreezeEditor({ row, onClose, onSaved }: { row: Partial<Freeze>; onClose
 
   const save = async () => {
     if (!name.trim() || !start || !end) { setErr("Name, start and end are required."); return; }
-    if (new Date(end) <= new Date(start)) { setErr("The freeze must end after it starts."); return; }
+    const bad = windowError(start, end, "freeze end");
+    if (bad) { setErr(bad); return; }
     setBusy(true); setErr(null);
-    const body = { name: name.trim(), start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString(), reason: reason.trim() || null };
+    const body = { name: name.trim(), start_at: fromLocalInput(start), end_at: fromLocalInput(end), reason: reason.trim() || null };
     const r = row.id ? await hdCall("put", `/helpdesk/change-freezes/${row.id}`, body) : await hdCall("post", "/helpdesk/change-freezes", body);
     setBusy(false);
     if (r.ok) onSaved(); else setErr(r.error || "Save failed.");

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -134,14 +134,16 @@ def _as_bool(v) -> bool:
 
 
 def _as_dt(v) -> Optional[datetime]:
+    """Stored form of an API datetime: naive UTC. An offset ("Z", "+05:00") is converted
+    to UTC; a value with no offset is taken as UTC already (the UI sends UTC ISO)."""
     if v in (None, ""):
         return None
-    if isinstance(v, datetime):
-        return v
-    try:
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+    if not isinstance(v, datetime):
+        try:
+            v = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"{v!r} is not a valid date and time.")
+    return v.astimezone(timezone.utc).replace(tzinfo=None) if v.tzinfo else v
 
 
 def _extension_kwargs(payload: dict) -> dict:
@@ -162,6 +164,9 @@ def _extension_kwargs(payload: dict) -> dict:
             out[f] = _as_dt(v)
         else:
             out[f] = v
+    start, end = out.get("planned_start"), out.get("planned_end")
+    if start and end and end <= start:
+        raise HTTPException(status_code=400, detail="The planned end must be after the planned start.")
     return out
 
 

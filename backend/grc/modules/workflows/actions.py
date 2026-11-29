@@ -919,7 +919,10 @@ def helpdesk_create_change(ctx: ActionContext, p: dict) -> dict:
     state = "draft"
     if p.get("submit_for_approval") in (True, "true", 1, "1"):
         from grc.modules.helpdesk_native import change
-        r = change.submit_and_route(ctx.db, ctx.tenant_id, tid, WORKFLOW_ACTOR) or {}
+        try:  # a Normal/Emergency change needs a window + plans first: fail the step, keep the draft
+            r = change.submit_and_route(ctx.db, ctx.tenant_id, tid, WORKFLOW_ACTOR) or {}
+        except Exception as e:  # noqa: BLE001
+            raise _http(e)
         state = r.get("approval_state") or r.get("state") or "pending_approval"
     return {"ticket_id": tid, "approval_state": state}
 

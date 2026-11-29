@@ -11,7 +11,7 @@ app uses via `get_user_tenants`).
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
@@ -98,7 +98,17 @@ def tenant_id(db: Session) -> Optional[int]:
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
-    return dt.isoformat() if dt else None
+    """API timestamp as ISO-8601 UTC with a "Z", so a browser shows it in local time.
+    Help Desk stores naive UTC (datetime.utcnow / tickets._as_dt); every naive value,
+    including rows written before this rule, is read as UTC. An aware value is
+    converted to UTC; a plain date stays a date."""
+    if not dt:
+        return None
+    if not isinstance(dt, datetime):
+        return dt.isoformat()
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt.isoformat() + "Z"
 
 
 # ─── serialization (native row → contract shape) ──────────────────────────
@@ -128,6 +138,7 @@ def ticket_row(ticket) -> dict:
         "agreement_status": ticket.agreement_status,
         "customer": ticket.customer.customer_name if ticket.customer else None,
         "contact": ticket.contact or ticket.raised_by,
+        "raised_by": ticket.raised_by,  # the change list hides Approve from the raiser (SoD)
         "created": iso(ticket.created_at),
         "modified": iso(ticket.updated_at),
         "response_by": iso(ticket.response_by),

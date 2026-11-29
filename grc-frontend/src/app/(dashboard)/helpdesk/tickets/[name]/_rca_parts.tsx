@@ -131,20 +131,33 @@ export function useReportLabels(labels: Map<string, string>, report: RcaReport) 
     const all = new Map(labels);
     report.hypotheses?.forEach((h) => all.set(h.id, `Hypothesis: ${h.statement}`));
     report.looked_at?.forEach((c) => all.set(c.id, `Asked for ${TOOL_LABELS[c.tool] ?? c.tool}${c.reason ? `: ${c.reason}` : ""}`));
-    report.correlation_review?.forEach((r) => all.set(r.id, `Cause chain ${r.id}: ${r.reason}`));
-    report.cause_chains?.forEach((c) => all.set(c.id, `Cause chain ${c.id}: ${c.reason}`));
+    report.correlation_review?.forEach((r) => all.set(r.id, `${evidenceName(r.id)}: ${r.reason}`));
+    report.cause_chains?.forEach((c) => all.set(c.id, `${evidenceName(c.id)}: ${c.reason}`));
     return all;
   }, [labels, report]);
 }
 
-/** One evidence id as a small chip, with what it stands for on hover; `inverse` for the blue cause card. */
+// What each evidence-id prefix stands for (backend rca/: evidence.py A/E/P, metrics.py M,
+// analysis.py I, correlation.py C/O, drilldown.py D, hints.py L, leads.py Q, report.py H).
+const EVIDENCE_KIND: Record<string, string> = {
+  A: "Alert", E: "Log", P: "Log pattern", M: "Metric", I: "Past incident", C: "Cause chain",
+  O: "Onset", D: "Check", L: "Analyst note", Q: "Question", H: "Hypothesis",
+};
+
+/** "A1" -> "Alert 1", "E20" -> "Log 20"; an id of any other shape is shown as it is. */
+export function evidenceName(id: string): string {
+  const m = /^([A-Z])(\d+)$/.exec(id);
+  return m && EVIDENCE_KIND[m[1]] ? `${EVIDENCE_KIND[m[1]]} ${m[2]}` : id;
+}
+
+/** One evidence id as a small chip named for people ("Alert 1"), with what it stands for on hover; `inverse` for the blue cause card. */
 export function EvidenceChip({ id, labels, inverse = false }: { id: string; labels: Map<string, string>; inverse?: boolean }) {
   const label = labels.get(id);
   const look = inverse ? "border-white/30 text-white/90" : "border-slate-200 bg-slate-50 text-slate-500";
   return (
     <span title={label ?? "Not in the evidence shown to you"}
-      className={`rounded-full border px-1.5 font-mono text-[11px] leading-4 tabular-nums ${look} ${label ? "cursor-help" : "opacity-70"}`}>
-      {id}
+      className={`mx-0.5 inline-block whitespace-nowrap rounded-full border px-1.5 text-[11px] leading-4 tabular-nums ${look} ${label ? "cursor-help" : "opacity-70"}`}>
+      {evidenceName(id)}
     </span>
   );
 }

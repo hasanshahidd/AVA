@@ -13,6 +13,7 @@ underpinning contracts: shown to the agent, never driving the ticket clock.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -45,6 +46,8 @@ _PARTY = {"supplier": "supplier_name", "customer": "customer_id", "internal": "d
 _MAX_DEPTH = 50   # a contract tree deeper than this is treated as corrupt
 HOURS_PERIODS = ("one_off", "monthly", "yearly")
 _MAX_HOURS = 100000
+MAX_VALUE = 1_000_000_000_000   # a contract value above this is a typo, not a contract
+MAX_NOTICE_DAYS = 3650
 
 
 def _now() -> datetime:
@@ -130,9 +133,9 @@ def _apply(row: Contract, data: Dict[str, Any]) -> None:
     if "value" in data:
         v = data["value"]
         try:
-            row.value = float(v) if v not in (None, "") else None
+            row.value = float(str(v).replace(",", "")) if v not in (None, "") else None
         except (TypeError, ValueError):
-            raise ValueError("value must be a number.")
+            raise ValueError("Value must be a number.")
     if "parent_id" in data:
         row.parent_id = _int("parent_id", data["parent_id"])
     if "relation" in data:
@@ -220,12 +223,21 @@ def _validate(db: Session, tid: int, row: Contract) -> None:
         raise ValueError(f"contract_type must be one of {', '.join(CONTRACT_TYPES)}.")
     if row.status not in STORED_STATUSES:
         raise ValueError(f"status must be one of {', '.join(STORED_STATUSES)}.")
-    if row.start_date and row.end_date and row.end_date < row.start_date:
-        raise ValueError("end_date is before start_date.")
+    if row.start_date and row.end_date and row.end_date <= row.start_date:
+        raise ValueError("The end date must be after the start date.")
+    if row.value is not None:
+        if not math.isfinite(row.value):
+            raise ValueError("Value must be a number.")
+        if row.value < 0:
+            raise ValueError("Value can't be negative.")
+        if row.value > MAX_VALUE:
+            raise ValueError(f"Value is too large (the most is {MAX_VALUE:,}).")
     if row.po_number and len(row.po_number) > 120:
         raise ValueError("po_number can be at most 120 characters.")
-    if row.notice_days is None or row.notice_days < 0:
+    if row.notice_days is None:
         row.notice_days = 30
+    elif not 0 <= row.notice_days <= MAX_NOTICE_DAYS:
+        raise ValueError(f"Renewal alert must be 0 to {MAX_NOTICE_DAYS} days before the end date.")
     if row.kind == "supplier":
         if not row.supplier_name:
             raise ValueError("supplier_name is required for a supplier contract.")

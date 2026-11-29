@@ -8,7 +8,8 @@
  */
 import { useState } from "react";
 import { Pencil, ShieldCheck } from "lucide-react";
-import { PropRow, utcDate } from "../_ui";
+import { PropRow } from "../_ui";
+import { fmtLocal, fromLocalInput, toLocalInput, windowError } from "../_datetime";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "../_admin";
 import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
@@ -16,7 +17,7 @@ import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
-const fmt = (v?: string | null) => { const d = utcDate(v); return v && !isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
+const fmt = fmtLocal;
 const dash = <span className="text-slate-300">—</span>;
 
 function TextBlock({ label, text }: { label: string; text?: string | null }) {
@@ -51,15 +52,6 @@ export function ChangePlan({ t, onChanged }: { t: any; onChanged: () => void }) 
   );
 }
 
-/** ISO/naive-UTC datetime → datetime-local value, and back. */
-function toLocalInput(v?: string | null): string {
-  const d = utcDate(v);
-  if (!v || isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-const toIso = (local: string) => (local ? new Date(local).toISOString() : null);
-
 function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone: () => void }) {
   const [impl, setImpl] = useState<string>(t.implementation_plan || "");
   const [backout, setBackout] = useState<string>(t.backout_plan || "");
@@ -69,10 +61,11 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
   const [err, setErr] = useState<string | null>(null);
 
   const submit = async () => {
-    if (start && end && new Date(end) <= new Date(start)) { setErr("The planned end must be after the start."); return; }
+    const bad = windowError(start, end);
+    if (bad) { setErr(bad); return; }
     setBusy(true); setErr(null);
     const r = await hdCall("put", `/helpdesk/changes/${encodeURIComponent(t.name)}`, {
-      implementation_plan: impl, backout_plan: backout, planned_start: toIso(start), planned_end: toIso(end),
+      implementation_plan: impl, backout_plan: backout, planned_start: fromLocalInput(start), planned_end: fromLocalInput(end),
     });
     setBusy(false);
     if (!r.ok || r.data?.ok === false) { setErr(r.error || r.data?.error || "Could not save the plan."); return; }

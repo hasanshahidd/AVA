@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 import { Chip, useHd, utcDate } from "../_ui";
+import { fromLocalInput, toLocalInput, windowError } from "../_datetime";
 import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
 import { AiSuggest } from "../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
@@ -36,12 +37,6 @@ export function ReadyBadge({ readiness }: { readiness?: { ready: boolean; blocki
 export const fmtWhen = (iso?: string | null) =>
   iso ? utcDate(iso).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
 
-/** ISO (naive UTC) → <input type="datetime-local"> value in local time. */
-const toLocalInput = (iso?: string | null) => {
-  if (!iso) return "";
-  const d = utcDate(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
 
 export function ReleaseForm({ row, onClose, onSaved }: { row: any | null; onClose: () => void; onSaved: (id: number) => void }) {
   const agents = useHd<{ agents: any[] }>("/helpdesk/agents");
@@ -56,13 +51,14 @@ export function ReleaseForm({ row, onClose, onSaved }: { row: any | null; onClos
 
   const save = async () => {
     if (!f.name.trim()) return setErr("Give the release a name.");
-    if (f.start && f.end && new Date(f.end) < new Date(f.start)) return setErr("The planned window must end after it starts.");
+    const bad = windowError(f.start, f.end);
+    if (bad) return setErr(bad);
     setBusy(true); setErr(null);
     const body = {
       name: f.name.trim(), version: f.version.trim() || null, status: f.status,
       release_manager: f.release_manager || null, notes: f.notes.trim() || null,
-      planned_start: f.start ? new Date(f.start).toISOString() : null,
-      planned_end: f.end ? new Date(f.end).toISOString() : null,
+      planned_start: fromLocalInput(f.start),
+      planned_end: fromLocalInput(f.end),
     };
     const r = row ? await hdCall("put", `/helpdesk/releases/${row.id}`, body) : await hdCall("post", "/helpdesk/releases", body);
     setBusy(false);

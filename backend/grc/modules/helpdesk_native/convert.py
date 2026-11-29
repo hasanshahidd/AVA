@@ -16,7 +16,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ...models import (
-    GRCUser, HDChangeCategory, HDIncidentCategory, HDProblemCategory, get_db,
+    GRCUser, HDChangeCategory, HDIncidentCategory, HDPriorityMatrix, HDProblemCategory,
+    HDTicketPriority, get_db,
 )
 from ...routers.auth_router import require_auth
 from . import tickets
@@ -36,7 +37,7 @@ _CATEGORY = {  # process -> (category model, ticket column)
     "problem": (HDProblemCategory, "problem_category_id"),
     "change": (HDChangeCategory, "change_category_id"),
 }
-_COPIED = ("subject", "description", "impact", "urgency", "ci_id", "business_service_id",
+_COPIED = ("subject", "description", "priority_id", "impact", "urgency", "ci_id", "business_service_id",
            "department_id", "customer_id", "contact", "support_group_code", "agent_group_id")
 
 
@@ -57,6 +58,26 @@ def convert_payload(src, target: str) -> dict:
     return payload
 
 
+def _impact_urgency_for(db: Session, tid: int, priority_id: Optional[int]) -> Optional[tuple]:
+    """(impact, urgency) that give this priority: the tenant's own matrix cell first, then
+    the built-in grid. Used when the source ticket has a priority but no impact/urgency,
+    so the new record's impact/urgency agree with the priority it inherits."""
+    if not priority_id:
+        return None
+    cell = (db.query(HDPriorityMatrix.impact, HDPriorityMatrix.urgency)
+            .filter(HDPriorityMatrix.tenant_id == tid, HDPriorityMatrix.priority_id == priority_id)
+            .order_by(HDPriorityMatrix.id.asc()).first())
+    if cell and cell[0] and cell[1]:
+        return str(cell[0]).lower(), str(cell[1]).lower()
+    name = db.query(HDTicketPriority.name).filter(
+        HDTicketPriority.id == priority_id, HDTicketPriority.tenant_id == tid).scalar()
+    for imp, row in tickets.PRIORITY_MATRIX.items():  # high impact first = the usual reading
+        for urg, pname in row.items():
+            if pname == name:
+                return imp, urg
+    return None
+
+
 def _mapped_category(db: Session, tid: int, src, target: str) -> Optional[int]:
     """Same category in the target taxonomy, matched on the shared natural key."""
     s = _CATEGORY.get(src.process or "incident")
@@ -75,6 +96,10 @@ def convert_ticket(db: Session, tid: int, name: str, target: str,
     if not src:
         return {"ok": False, "error": "not found"}
     payload = convert_payload(src, target)
+    if not (payload.get("impact") and payload.get("urgency")):
+        iu = _impact_urgency_for(db, tid, payload.get("priority_id"))
+        if iu:
+            payload["impact"], payload["urgency"] = iu
     cat = _mapped_category(db, tid, src, target)
     if cat:
         payload[_CATEGORY[target][1]] = cat

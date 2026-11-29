@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
 import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest, RotateCcw } from "lucide-react";
@@ -25,6 +25,8 @@ import { ProblemCard } from "./_problem";
 import { MajorIncident } from "./_major";
 import { RcaPanel } from "./_rca";
 import { ApprovalStages } from "./_stages";
+import { ApprovalPanel } from "../../changes/_approval";
+import { ConvertButtons } from "./_convert";
 import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
 import { TicketLocation } from "./_location";
 import { TicketCustomFields } from "./_customfields";
@@ -97,25 +99,9 @@ export default function TicketDetail() {
   const [composerOpen, setComposerOpen] = useState(false); // on-demand reply/note composer
   const [showMore, setShowMore] = useState(false); // Customer/Contact popover in the toolbar
 
-  // B13/B19 one-click convert — same permissions the backend endpoint enforces.
-  const router = useRouter();
+  // B13/B19 convert — same permissions the backend endpoint enforces; asks first (_convert.tsx).
   const { hasPermission } = usePermissions();
   const canConvert = hasPermission("helpdesk:tickets:edit") && hasPermission("helpdesk:processes:manage");
-  const [converting, setConverting] = useState(false);
-  const convert = async (target: "problem" | "change") => {
-    setConverting(true); setNote(null);
-    let msg = "Couldn't convert this ticket.";
-    try {
-      const res = await apiClient.post(`${base}/convert`, { target });
-      if (res?.data?.ok && res.data.name) {
-        setConverting(false);
-        router.push(`/helpdesk/tickets/${encodeURIComponent(res.data.name)}`);
-        return;
-      }
-      msg = res?.data?.error || msg;
-    } catch (e: any) { msg = e?.response?.data?.detail || msg; }
-    setConverting(false); setNote(msg);
-  };
 
   const { data: canned } = useHd<any>("/helpdesk/canned-responses");
   const { data: attachData, reload: reloadAttachments } = useHd<any>(`${base}/attachments`);
@@ -227,7 +213,8 @@ export default function TicketDetail() {
             </div>
             <h1 className="mt-0.5 truncate text-[16.5px] font-semibold tracking-[-0.01em] text-[var(--color-text)]" title={t.subject || undefined}>{t.subject || `Ticket ${name}`}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <Chip value={t.status} />
+              {/* a change's lifecycle is approval_state (change.py); the header follows it */}
+              {t.process === "change" ? <ApprovalBadge state={t.approval_state || "draft"} /> : <Chip value={t.status} />}
               <Chip value={t.priority} map={PRIORITY_CHIP} />
               <VipChip vip={data?.requester_vip} />
               {(t.severity || t.cve_id) && (
@@ -248,12 +235,7 @@ export default function TicketDetail() {
             <EscalateButton t={t} esc={data?.escalation} onDone={(msg) => { setNote(msg); reload(); }} />
             <ApplyMacro name={t.name || name} onDone={(msg) => { setNote(msg); reload(); }} />
             <CreateKbArticle t={t} onDone={(msg) => { setNote(msg); reload(); }} />
-            {canConvert && ["incident", "service_request", "question"].includes(t.process || "incident") && (
-              <button onClick={() => convert("problem")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><Bug size={14} /> Convert to Problem</button>
-            )}
-            {canConvert && ["incident", "problem"].includes(t.process || "incident") && (
-              <button onClick={() => convert("change")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><GitPullRequest size={14} /> Raise Change Request</button>
-            )}
+            <ConvertButtons base={base} process={t.process} canConvert={canConvert} />
             <MoreMenu name={t.name || name} data={data} />
           </div>
         </div>
@@ -564,68 +546,6 @@ export default function TicketDetail() {
           )}
         </aside>
       </div>
-    </div>
-  );
-}
-
-/** CAB / approval read surface on the ticket detail (flow #4): state, quorum
- * progress, the required CAB roles and every vote cast — so an agent sees the
- * board's decision, not just the Approve/Reject buttons. Hidden when the ticket
- * has no approval (data.approval === null). */
-function ApprovalPanel({ ap }: { ap: any }) {
-  const state = String(ap?.state || "pending").toLowerCase();
-  const q = ap?.required_quorum || 1;
-  const approved = ap?.approve_count || 0;
-  const rejected = ap?.reject_count || 0;
-  const votes: any[] = Array.isArray(ap?.votes) ? ap.votes : [];
-  const roles: string[] = Array.isArray(ap?.required_role_codes) ? ap.required_role_codes : [];
-  const STATE: Record<string, string> = {
-    pending: "bg-amber-50 text-amber-700",
-    approved: "bg-emerald-50 text-emerald-700",
-    rejected: "bg-rose-50 text-rose-600",
-  };
-  const DEC: Record<string, string> = {
-    approve: "text-emerald-600", reject: "text-rose-600", abstain: "text-slate-400",
-  };
-  const kindLabel = ap?.kind === "ecab" ? "Emergency CAB" : ap?.kind === "cab" ? "CAB approval" : "Approval";
-  return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-          <ShieldCheck size={13} /> {kindLabel}
-        </span>
-        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATE[state] || "bg-slate-100 text-slate-600"}`}>
-          {state.replace(/_/g, " ")}
-        </span>
-      </div>
-      <div className="mb-2">
-        <div className="mb-1 flex justify-between text-[11px] text-slate-500">
-          <span>Approvals</span>
-          <span className="font-medium">{approved} of {q}{rejected ? ` · ${rejected} rejected` : ""}</span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
-          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, (approved / q) * 100)}%` }} />
-        </div>
-      </div>
-      {roles.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1">
-          {roles.map((r) => (
-            <span key={r} className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 ring-1 ring-slate-200">{r}</span>
-          ))}
-        </div>
-      )}
-      {votes.length === 0 ? (
-        <p className="text-[11.5px] text-slate-400">No votes yet.</p>
-      ) : (
-        <ul className="space-y-1">
-          {votes.map((v, i) => (
-            <li key={i} className="flex items-center justify-between gap-2 text-[11.5px]">
-              <span className="min-w-0 truncate text-slate-600">{v.approver}{v.role ? ` · ${v.role}` : ""}</span>
-              <span className={`shrink-0 font-semibold ${DEC[(v.decision || "").toLowerCase()] || "text-slate-400"}`}>{v.decision}</span>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

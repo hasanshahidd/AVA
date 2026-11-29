@@ -45,6 +45,7 @@ import { RichEditor } from "@/components/editor/RichEditor";
 import { applyTemplatePrefill } from "./_template_prefill";
 import { useSessionDraft } from "./_use_draft";
 import { confirmDialog } from "./_confirm";
+import { fromLocalInput, windowError } from "./_datetime";
 
 type Dept = { id: number; name: string; enabled: boolean };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
@@ -322,6 +323,8 @@ export function NewTicketDialog({
 
   const submit = async () => {
     if (!subject.trim()) { setErr(SUBJECT_REQUIRED); return; }
+    const badWindow = process === "change" ? windowError(plannedStart, plannedEnd) : null;
+    if (badWindow) { setErr(badWindow); return; }
     setBusy(true); setErr(null);
 
     const payload: Record<string, unknown> = {
@@ -355,8 +358,8 @@ export function NewTicketDialog({
     if (process === "change") {
       payload.change_type = changeType;
       payload.change_risk = changeRisk;
-      if (plannedStart) payload.planned_start = plannedStart;
-      if (plannedEnd) payload.planned_end = plannedEnd;
+      if (plannedStart) payload.planned_start = fromLocalInput(plannedStart); // local wall clock -> UTC
+      if (plannedEnd) payload.planned_end = fromLocalInput(plannedEnd);
       if (implPlan.trim()) payload.implementation_plan = implPlan.trim();
       if (backoutPlan.trim()) payload.backout_plan = backoutPlan.trim();
       if (originProblem) { payload.origin_ticket_id = Number(originProblem); payload.origin_process = "problem"; }
@@ -718,6 +721,7 @@ export function NewTicketDialog({
                 <Input type="datetime-local" value={plannedEnd} onChange={(e) => setPlannedEnd(e.target.value)} />
               </Field>
             </div>
+            <p className="text-[11.5px] text-slate-500">A Normal or Emergency change needs a planned window, an implementation plan and a backout plan before it can be submitted for approval. You can save the draft without them.</p>
             <Field label="Implementation plan">
               <RichEditor value={implPlan} onChange={setImplPlan} placeholder="Steps to implement the change…" minHeight={110} />
             </Field>

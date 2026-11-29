@@ -9,7 +9,7 @@ import type { BlindSpot, ConfidenceBasis, ConfidenceLevel, EvidenceBundle, Hypot
 import { BLIND_SPOT_AREAS } from "./_rca_types";
 import {
   Block, CARD, Caveats, Chips, Citations, EvidenceChip, Pill, RISK_TONE, ROW, Rows, TONE, Tile,
-  plural, useCitationLabels, useReportLabels, utcDateTime, utcTime,
+  plural, useCitationLabels, useReportLabels, utcDateTime, utcTime, evidenceName,
 } from "./_rca_parts";
 import { CauseChainsSection, CorrelationSection } from "./_rca_chains";
 import { LeadsSection } from "./_rca_leads";
@@ -142,7 +142,7 @@ function HypothesesSection({ hypotheses, basis, labels }: { hypotheses: Hypothes
           return (
             <li key={h.id} className={`${ROW} flex flex-col gap-1.5 text-[13px]`}>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-[11px] text-slate-400">{h.id}</span>
+                <span className="font-mono text-[11px] text-slate-400">{evidenceName(h.id)}</span>
                 <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${s.cls}`}><s.Icon size={13} aria-hidden />{s.label}</span>
                 {h.id === basis?.leading && <span className="text-[11.5px] font-semibold text-[#005B96]">the probable cause</span>}
               </div>
