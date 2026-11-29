@@ -60,6 +60,11 @@ const none = (v: string, what: string) => (v === NONE ? `No ${what}` : v);
 
 export const slaLabel = (v: string) => list(v, SLA_LABEL);
 
+/** Server values shown under the term the Help Desk screens use (display only; the value
+ *  itself stays the filter key): the list's Source says "Vulnerability finding", statuses say "On hold". */
+const DISPLAY: Record<string, string> = { "Security finding": "Vulnerability finding", Paused: "On hold" };
+export const displayLabel = (v: string): string => DISPLAY[v] ?? v;
+
 /** A readable chip for one drill filter (never a raw key or code). */
 export function chipLabel(k: string, v: string, all: Record<string, string>): string | null {
   const range = (from?: string, to?: string) =>
@@ -71,13 +76,13 @@ export function chipLabel(k: string, v: string, all: Record<string, string>): st
     case "resolved_to": return all.resolved_from ? null : `Resolved ${range(undefined, v)}`;
     case "category": return `Category: ${none(v, "category")}`;
     case "department": return `Department: ${none(v, "department")}`;
-    case "channel": return `Channel: ${v}`;
+    case "channel": return `Channel: ${displayLabel(v)}`;
     case "has": return list(v, HAS_LABEL);
     case "csat": return `CSAT ${v.split(",").join(" or ")} ★`;
     case "fr_sla": return `First response ${list(v, WL)}`;
     case "res_sla": return `Resolution ${list(v, WL)}`;
     case "fcr": return "First-contact resolution";
-    case "status_category": return `Status group: ${v === "Paused" ? "On hold" : v}`;
+    case "status_category": return `Status group: ${displayLabel(v)}`;
     case "age": return list(v, AGE_LABEL);
     default: return null;
   }

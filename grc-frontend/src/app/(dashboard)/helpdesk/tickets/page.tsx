@@ -28,6 +28,7 @@ import { ViewsMenu, type Filters } from "./_views";
 import { TagChip } from "../_tagchip";
 import { CHIP_KEYS, NONE, SERVER_KEYS, backLabel, chipKeys, chipLabel, safeBack, slaLabel } from "../_drill";
 import { ageBucket, isOpenT } from "../_dash";
+import { matchVerb } from "@/lib/hdFormat";
 
 const PROCESSES: { v: string; l: string }[] = [
   { v: "incident", l: "Incidents" }, { v: "problem", l: "Problems" }, { v: "change", l: "Changes" },
@@ -283,7 +284,7 @@ function HelpDeskTickets() {
       )}
 
       <p className="m-0 text-[13px] text-[#334155]" aria-live="polite">
-        {loading ? "Counting tickets…" : <><b className="text-[15px] font-semibold text-[#0F172A]">{rows.length.toLocaleString()}</b> {rows.length === 1 ? "ticket" : "tickets"}{active ? " match these filters" : ""}</>}
+        {loading ? "Counting tickets…" : <><b className="text-[15px] font-semibold text-[#0F172A]">{rows.length.toLocaleString()}</b> {rows.length === 1 ? "ticket" : "tickets"}{active ? ` ${matchVerb(rows.length)} these filters` : ""}</>}
       </p>
 
       <ViewsMenu me={me} current={f} onApply={apply} />

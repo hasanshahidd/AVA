@@ -15,7 +15,8 @@ import {
   Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { fmtDate, fmtDay } from "./_dates";
-import { NONE, type Drill, type DrillFn } from "./_drill";
+import { NONE, displayLabel, type Drill, type DrillFn } from "./_drill";
+import { deltaText, fmtDuration, fmtDurationDays, splitByActivity } from "@/lib/hdFormat";
 import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
 import { Avatar } from "./_ui";
@@ -33,17 +34,25 @@ const PRIORITY_TONE: Record<string, Tone> = {
 const STATUS_TONE: Record<string, Tone> = {
   open: { label: "Open", c: "#2563EB", ink: "#1D4ED8", bg: "#E9F0FE" },
   resolved: { label: "Resolved", c: "#047857", ink: "#047857", bg: "#E7F5EE" },
-  paused: { label: "Paused", c: "#B45309", ink: "#92400E", bg: "#FEF4E4" },
+  paused: { label: "On hold", c: "#B45309", ink: "#92400E", bg: "#FEF4E4" },
   closed: { label: "Closed", c: "#64748B", ink: "#475569", bg: "#F1F5F9" },
 };
 const toneFor = (name: string, i: number, map?: Record<string, Tone>): string =>
   map?.[name.toLowerCase()]?.c ?? CAT[i % CAT.length];
 
 /* ---------- formatters ---------- */
-/** Hours → "45m" / "3.2h" / "1.4d". */
-export const fmtH = (h: number | null | undefined) =>
-  h == null ? "—" : h < 1 ? `${Math.round(h * 60)}m` : h < 48 ? `${h.toFixed(1)}h` : `${(h / 24).toFixed(1)}d`;
-export const fmtD = (d: number | null | undefined) => (d == null ? "—" : `${d.toFixed(d < 10 ? 1 : 0)}d`);
+/** Hours → "45m" / "3.2h" / "1.4d" (the one adaptive formatter, lib/hdFormat). */
+export const fmtH = (h: number | null | undefined, empty?: string) => fmtDuration(h, empty);
+/** Days → the same adaptive unit ("1.2h", not "0.0d"). */
+export const fmtD = (d: number | null | undefined, empty?: string) => fmtDurationDays(d, empty);
+/** A table cell with no value yet: muted words saying why, not a bare dash. */
+export const Nil = ({ children, tip }: { children: ReactNode; tip?: string }) => (
+  <span className="whitespace-nowrap text-[10.5px] font-normal text-[#94A3B8]" title={tip}>{children}</span>
+);
+/** A KPI tile value with no data yet ("No ratings yet"), smaller and muted. */
+export const NoData = ({ children }: { children: ReactNode }) => (
+  <span className="text-[14px] font-medium text-[#94A3B8]">{children}</span>
+);
 
 /* ---------- KPI tile (delta-aware), matching the exec dashboard's Kpi ---------- */
 export type DeltaInfo = { delta: number | null; suffix?: string; negativeIsBetter?: boolean; caption?: string };
@@ -69,18 +78,18 @@ export function Kpi({ icon, label, value, sub, href, delta }: {
     : <div className={cls}>{body}</div>;
 }
 
-// Time deltas use the same formatter as the KPI value beside them (no "22.0d" next to "652.6hrs").
-const fmtDelta = (n: number, unit: string) => (unit === "hrs" ? fmtH(n) : unit === "days" ? fmtD(n) : `${n}${unit}`);
-/** Period-over-period change. `negativeIsBetter` flips the colour (fewer tickets / faster = good). */
+/** Period-over-period change (time deltas use the KPI value's own adaptive unit; rates are in
+ *  percentage points). Hidden when there is no previous period. `negativeIsBetter` flips the colour. */
 export function DeltaBadge({ delta, suffix = "%", negativeIsBetter, caption }: DeltaInfo) {
-  if (delta == null) return <span className="text-[10.5px] font-medium text-[#94A3B8]" title={caption}>new</span>;
+  const text = deltaText(delta, suffix);
+  if (text == null || delta == null) return null;
   const flat = Math.abs(delta) < 0.05;
   const good = flat ? null : negativeIsBetter ? delta < 0 : delta > 0;
   const color = good == null ? "#64748B" : good ? T.success : T.danger;
   const Icon = flat ? Minus : delta > 0 ? ArrowUpRight : ArrowDownRight;
   return (
     <span className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold tabular-nums" style={{ color }} title={caption}>
-      <Icon size={13} aria-hidden />{fmtDelta(Math.abs(delta), suffix.trim())}
+      <Icon size={13} aria-hidden />{text}
     </span>
   );
 }
@@ -97,7 +106,7 @@ export function Breakdown({ title, sub, data, kind, drill, param, noneLabel }: {
     .filter(([, v]) => v > 0)
     .sort((a, b) => (kind === "priority" ? a[0].localeCompare(b[0]) : b[1] - a[1]))  // P1 … P5
     .map(([name, n], i) => ({
-      key: name, label: map?.[name.toLowerCase()]?.label ?? name, n, c: toneFor(name, i, map),
+      key: name, label: map?.[name.toLowerCase()]?.label ?? displayLabel(name), n, c: toneFor(name, i, map),
       href: drill && param ? drill({ [param]: name === noneLabel ? NONE : name }) : undefined,
     })),
     [data, map, drill, param, noneLabel, kind]);
@@ -129,18 +138,20 @@ export function TrendChart({ data, slaByDate, drill }: { data: TrendRow[]; slaBy
   const link = "font-semibold text-[#005B96] hover:underline";
   return (
     <div className="w-full">
-    <div className={`h-64 w-full ${drill ? "cursor-pointer" : ""}`}>
+    {/* recharts' keyboard layer focuses the svg on click: no browser focus box, a subtle ring for keyboard focus only */}
+    <div className={`h-64 w-full [&_.recharts-surface:focus-visible]:rounded-[6px] [&_.recharts-surface:focus-visible]:outline [&_.recharts-surface:focus-visible]:outline-1 [&_.recharts-surface:focus-visible]:outline-offset-2 [&_.recharts-surface:focus-visible]:outline-[#CBD5E1] [&_.recharts-surface:focus]:outline-none [&_.recharts-wrapper:focus]:outline-none ${drill ? "cursor-pointer" : ""}`}>
       <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={rows} margin={{ top: 8, right: hasSla ? 6 : 10, left: -20, bottom: 0 }} onClick={drill ? onPick : undefined}>
+        <ComposedChart data={rows} margin={{ top: 8, right: hasSla ? 6 : 12, left: 0, bottom: 0 }} onClick={drill ? onPick : undefined}>
           <defs>
             <linearGradient id="hdCreated" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={ACCENT} stopOpacity={0.28} /><stop offset="95%" stopColor={ACCENT} stopOpacity={0} /></linearGradient>
             <linearGradient id="hdResolved" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={T.success} stopOpacity={0.28} /><stop offset="95%" stopColor={T.success} stopOpacity={0} /></linearGradient>
           </defs>
           <CartesianGrid strokeDasharray="3 3" stroke="#EEF1F5" vertical={false} />
-          <XAxis dataKey="date" tick={{ fontSize: 10, fill: T.faint }} tickFormatter={(d: string) => fmtDay(d)} interval={4} tickLine={false} axisLine={{ stroke: "#E2E5EC" }} />
-          <YAxis yAxisId="l" tick={{ fontSize: 10, fill: T.faint }} allowDecimals={false} tickLine={false} axisLine={false} width={34} />
+          <XAxis dataKey="date" tick={{ fontSize: 10, fill: T.faint }} tickFormatter={(d: string) => fmtDay(d)}
+            interval="preserveStartEnd" minTickGap={28} padding={{ left: 14, right: 14 }} tickLine={false} axisLine={{ stroke: "#E2E5EC" }} />
+          <YAxis yAxisId="l" tick={{ fontSize: 10, fill: T.faint }} allowDecimals={false} tickLine={false} axisLine={false} width={30} />
           {hasSla && <YAxis yAxisId="r" orientation="right" domain={[0, 100]} unit="%" tick={{ fontSize: 10, fill: T.faint }} tickLine={false} axisLine={false} width={34} />}
-          <Tooltip contentStyle={{ borderRadius: 10, border: "1px solid #E2E5EC", fontSize: 12, boxShadow: "0 6px 20px rgba(15,23,42,.12)" }} />
+          <Tooltip labelFormatter={(d) => fmtDate(String(d))} contentStyle={{ borderRadius: 10, border: "1px solid #E2E5EC", fontSize: 12, boxShadow: "0 6px 20px rgba(15,23,42,.12)" }} />
           <Legend wrapperStyle={{ fontSize: 11.5, paddingTop: 6 }} iconType="plainline" />
           <Area yAxisId="l" type="monotone" dataKey="created" name="Created" stroke={ACCENT} fill="url(#hdCreated)" strokeWidth={2} />
           <Area yAxisId="l" type="monotone" dataKey="resolved" name="Resolved" stroke={T.success} fill="url(#hdResolved)" strokeWidth={2} />
@@ -393,7 +404,9 @@ const Cell = ({ href, children, title }: { href?: string; children: ReactNode; t
 export function AgentLeaderboard({ rows: all, periodLabel, loading, error, drill }: {
   rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null; drill?: DrillFn;
 }) {
-  const rows = useMemo(() => [...(all || [])].sort((a, b) => b.assigned - a.assigned || a.agent_name.localeCompare(b.agent_name)).slice(0, 8), [all]);
+  // only agents with tickets in the window (the full roster, idle ones included, is in Agent performance)
+  const rows = useMemo(() => splitByActivity(all || []).active
+    .sort((a, b) => b.assigned - a.assigned || a.agent_name.localeCompare(b.agent_name)).slice(0, 8), [all]);
   const d = (r: AgentPerfRow, f: Drill = {}) => drill?.({ agent: r.agent, ...f });
   return (
     <Card title="Agent leaderboard" sub={`Busiest agents · tickets created in the last ${periodLabel}`} href="/helpdesk/agents" cta="Agents" ctaIcon>
@@ -406,10 +419,10 @@ export function AgentLeaderboard({ rows: all, periodLabel, loading, error, drill
           <thead>
             <tr className="text-[10.5px] uppercase tracking-[.04em] text-[#94A3B8]">
               <th className="py-1 text-left font-semibold">Agent</th>
-              <th className="w-[52px] py-1 text-right font-semibold" title="Tickets assigned to the agent and created in the window">Load</th>
-              <th className="w-[48px] py-1 text-right font-semibold" title="Their tickets open now, any age">Open</th>
-              <th className="w-[52px] py-1 text-right font-semibold" title="met ÷ (met + breached) over their window tickets">SLA</th>
-              <th className="w-[48px] py-1 text-right font-semibold" title="Avg CSAT /5 over their rated window tickets">CSAT</th>
+              <th className="w-[44px] py-1 text-right font-semibold" title="Tickets assigned to the agent and created in the window">Load</th>
+              <th className="w-[44px] py-1 text-right font-semibold" title="Their tickets open now, any age">Open</th>
+              <th className="w-[48px] py-1 text-right font-semibold" title="met ÷ (met + breached) over their window tickets">SLA</th>
+              <th className="w-[48px] py-1 pr-1 text-right font-semibold" title="Avg CSAT /5 over their rated window tickets">CSAT</th>
             </tr>
           </thead>
           <tbody>
@@ -417,14 +430,14 @@ export function AgentLeaderboard({ rows: all, periodLabel, loading, error, drill
               const judged = r.sla_met + r.sla_breached;
               return (
                 <tr key={r.agent} className="border-t border-[#F1F3F7]">
-                  <td className="py-1.5 pr-2"><Link href={d(r) || "/helpdesk/agents"} className="flex min-w-0 items-center gap-2 hover:underline" title={`Open ${r.agent_name}'s ${nfmt(r.assigned)} tickets`}><Avatar name={r.agent_name} size={22} /><span className="min-w-0 truncate text-[#0F172A]">{r.agent_name}</span></Link></td>
+                  <td className="py-1.5 pr-2"><Link href={d(r) || "/helpdesk/agents"} className="flex min-w-0 items-center gap-2 hover:underline" title={`Open ${r.agent_name}'s ${nfmt(r.assigned)} tickets`}><Avatar name={r.agent_name} size={22} /><span className="min-w-0 break-words leading-[1.25] text-[#0F172A] line-clamp-2">{r.agent_name}</span></Link></td>
                   <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]"><Cell href={d(r)}>{nfmt(r.assigned)}</Cell></td>
                   <td className="py-1.5 text-right tabular-nums text-[#334155]"><Cell href={d(r, { status: "__open", created_from: null, created_to: null })}>{nfmt(r.open_now)}</Cell></td>
                   <td className="py-1.5 text-right tabular-nums" style={{ color: r.sla_fulfilled_pct == null ? T.faint : r.sla_fulfilled_pct >= 90 ? T.success : r.sla_fulfilled_pct >= 60 ? T.warning : T.danger }}>
-                    <Cell href={judged ? d(r, { sla: "met,breached" }) : undefined} title={`${r.sla_met} met of ${judged} with an SLA verdict`}>{r.sla_fulfilled_pct == null ? "—" : `${Math.round(r.sla_fulfilled_pct)}%`}</Cell>
+                    <Cell href={judged ? d(r, { sla: "met,breached" }) : undefined} title={`${r.sla_met} met of ${judged} with an SLA verdict`}>{r.sla_fulfilled_pct == null ? <Nil tip="No SLA verdict yet on their tickets">none</Nil> : `${Math.round(r.sla_fulfilled_pct)}%`}</Cell>
                   </td>
-                  <td className="py-1.5 text-right tabular-nums text-[#334155]">
-                    <Cell href={r.feedback_count ? d(r, { has: "rating" }) : undefined} title={`${r.feedback_count} rated`}>{r.avg_feedback_rating == null ? "—" : r.avg_feedback_rating.toFixed(1)}</Cell>
+                  <td className="py-1.5 pr-1 text-right tabular-nums text-[#334155]">
+                    <Cell href={r.feedback_count ? d(r, { has: "rating" }) : undefined} title={`${r.feedback_count} rated`}>{r.avg_feedback_rating == null ? <Nil tip="No ratings yet">none</Nil> : r.avg_feedback_rating.toFixed(1)}</Cell>
                   </td>
                 </tr>
               );
@@ -471,31 +484,33 @@ const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPer
   { key: "assigned", label: "Assigned", title: "Assigned tickets created in the window", fmt: (r) => nfmt(r.assigned) },
   { key: "resolved", label: "Resolved", title: "Resolved in the window", fmt: (r) => nfmt(r.resolved) },
   { key: "open_now", label: "Open", title: "Currently open, any age", fmt: (r) => nfmt(r.open_now) },
-  { key: "avg_first_response_hours", label: "1st resp.", title: "Avg time to first reply", fmt: (r) => fmtH(r.avg_first_response_hours) },
-  { key: "avg_resolution_days", label: "Resolution", title: "Avg time to resolve", fmt: (r) => fmtD(r.avg_resolution_days) },
-  { key: "sla_fulfilled_pct", label: "SLA", title: "met ÷ (met + breached)", fmt: (r) => (
+  { key: "avg_first_response_hours", label: "1st resp.", title: "Avg time to first reply", fmt: (r) => (r.avg_first_response_hours == null ? <Nil tip="No first reply on their tickets yet">No replies</Nil> : fmtH(r.avg_first_response_hours)) },
+  { key: "avg_resolution_days", label: "Resolution", title: "Avg time to resolve", fmt: (r) => (r.avg_resolution_days == null ? <Nil tip="None of their tickets is resolved yet">None resolved</Nil> : fmtD(r.avg_resolution_days)) },
+  { key: "sla_fulfilled_pct", label: "SLA", title: "met ÷ (met + breached)", fmt: (r) => (r.sla_fulfilled_pct == null ? <Nil tip="No SLA verdict yet on their tickets">No verdict</Nil> :
     <span title={`${r.sla_met} met · ${r.sla_breached} breached`} style={{ color: r.sla_fulfilled_pct == null ? T.faint : r.sla_fulfilled_pct >= 90 ? T.success : r.sla_fulfilled_pct >= 60 ? T.warning : T.danger }}>
-      {r.sla_fulfilled_pct == null ? "—" : `${r.sla_fulfilled_pct}%`}<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.sla_met}/{r.sla_met + r.sla_breached}</span>
+      {`${r.sla_fulfilled_pct}%`}<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.sla_met}/{r.sla_met + r.sla_breached}</span>
     </span>) },
-  { key: "avg_feedback_rating", label: "CSAT", title: "Avg rating /5 (rated count)", fmt: (r) => (r.avg_feedback_rating == null ? "—" : <>{r.avg_feedback_rating.toFixed(1)}<span className="ml-1 text-[10.5px] text-[#94A3B8]">({r.feedback_count})</span></>) },
+  { key: "avg_feedback_rating", label: "CSAT", title: "Avg rating /5 (rated count)", fmt: (r) => (r.avg_feedback_rating == null ? <Nil tip="None of their tickets is rated yet">No ratings</Nil> : <>{r.avg_feedback_rating.toFixed(1)}<span className="ml-1 text-[10.5px] text-[#94A3B8]">({r.feedback_count})</span></>) },
   { key: "utilisation_pct", label: "Utilisation", title: "Logged worklog time ÷ working hours on the SLA calendar", fmt: (r) => (
     <span title={r.working_hours == null ? "No SLA working hours configured" : `${r.logged_hours ?? 0}h logged of ${r.working_hours}h working`}>
-      {r.utilisation_pct == null ? "—" : `${r.utilisation_pct}%`}
+      {r.utilisation_pct == null ? <Nil>{r.working_hours == null ? "No hours set" : "No time logged"}</Nil> : `${r.utilisation_pct}%`}
     </span>) },
-  { key: "fcr_pct", label: "FCR", title: "First-contact resolution: resolved with one agent reply, never reopened", fmt: (r) => (r.fcr_pct == null ? "—" : <>{r.fcr_pct}%<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.fcr_count}/{r.resolved}</span></>) },
+  { key: "fcr_pct", label: "FCR", title: "First-contact resolution: resolved with one agent reply, never reopened", fmt: (r) => (r.fcr_pct == null ? <Nil tip="None of their tickets is resolved in the window">None resolved</Nil> : <>{r.fcr_pct}%<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.fcr_count}/{r.resolved}</span></>) },
 ];
 export function AgentPerformance({ rows, periodLabel, loading, error, drill, window: win }: {
   rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null; drill?: DrillFn; window?: Win;
 }) {
   const [sort, setSort] = useState<{ key: PerfKey; desc: boolean }>({ key: "assigned", desc: true });
-  const sorted = useMemo(() => [...(rows || [])].sort((a, b) => {
+  const [showIdle, setShowIdle] = useState(false);
+  const { active, idle } = useMemo(() => splitByActivity(rows || []), [rows]);
+  const sorted = useMemo(() => [...active, ...(showIdle ? idle : [])].sort((a, b) => {
     const x = a[sort.key], y = b[sort.key];
     if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1; // blanks last either way
     const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
     return sort.desc ? -c : c;
-  }), [rows, sort]);
+  }), [active, idle, showIdle, sort]);
   const th = (key: PerfKey, label: string, title: string, left = false) => (
-    <th scope="col" className={`py-1 font-semibold ${left ? "text-left" : "text-right"}`} title={title}
+    <th scope="col" className={`py-1 font-semibold ${left ? "text-left" : "pl-3 text-right last:pr-2"}`} title={title}
       aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"}>
       <button type="button" onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : !left }))}
         className="inline-flex items-center gap-0.5 uppercase tracking-[.04em] hover:text-[#334155]">
@@ -507,10 +522,10 @@ export function AgentPerformance({ rows, periodLabel, loading, error, drill, win
     <Card title="Agent performance" sub={`Per assignee · last ${periodLabel} · SLA = met ÷ (met + breached)`} href="/helpdesk/agents" cta="Agents" ctaIcon>
       {loading && !rows ? <Loading rows={5} /> : error && !rows ? (
         <Empty icon={<Inbox size={16} />} title="Agent performance unavailable" body={error} compact />
-      ) : sorted.length === 0 ? (
+      ) : active.length === 0 && !showIdle ? (
         <Empty icon={<Inbox size={16} />} title="No agent activity in this window" body="Rows appear once tickets are assigned to agents." compact />
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto pb-1">
           <table className="w-full min-w-[820px] border-collapse text-[12px]">
             <thead>
               <tr className="text-[10.5px] text-[#94A3B8]">
@@ -529,7 +544,7 @@ export function AgentPerformance({ rows, periodLabel, loading, error, drill, win
                   {PERF_COLS.map((c) => {
                     const f = drill && win ? PERF_DRILL[c.key]?.(r, win) : null;
                     return (
-                      <td key={c.key} className="py-1.5 text-right tabular-nums text-[#334155]">
+                      <td key={c.key} className="py-1.5 pl-3 text-right tabular-nums text-[#334155] last:pr-2">
                         <Cell href={f ? drill!({ agent: r.agent, ...f }) : undefined} title={PERF_TIP[c.key]?.(r)}>{c.fmt(r)}</Cell>
                       </td>
                     );
@@ -539,6 +554,12 @@ export function AgentPerformance({ rows, periodLabel, loading, error, drill, win
             </tbody>
           </table>
         </div>
+      )}
+      {idle.length > 0 && !(loading && !rows) && (
+        <button type="button" onClick={() => setShowIdle((v) => !v)} aria-expanded={showIdle}
+          className="mt-2 self-start rounded-[6px] px-1 text-[11.5px] font-semibold text-[#005B96] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]">
+          {showIdle ? `Hide the ${nfmt(idle.length)} with no activity` : `Show ${nfmt(idle.length)} ${idle.length === 1 ? "agent" : "agents"} with no activity in this window`}
+        </button>
       )}
     </Card>
   );

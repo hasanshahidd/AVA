@@ -20,14 +20,15 @@
  * The "My performance" toggle swaps in the technician's own KPIs (_mykpi.tsx).
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { AlertTriangle, Clock, Gauge, Inbox, Layers, LifeBuoy, RefreshCw, ShieldAlert, Star, Timer } from "lucide-react";
 import { Card, Empty, Eyebrow, Loading, T, nfmt } from "../../dashboard/_components/kit";
 import {
   AgentLeaderboard, AgentPerformance, type AgentPerfRow, BacklogAging, Breakdown, BreachTrend, ComplianceGauge, CsatDistribution,
   DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, NumLink, type Period, PERIODS, PeriodSelect,
-  SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
+  NoData, SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
+import { useScrollRestore } from "../_scroll";
 import { createdIn, useDrill } from "../_drill";
 import { HowThisWorks } from "../_how";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
@@ -112,17 +113,20 @@ export default function HelpDeskDashboard() {
   const judged = (a?.sla_met ?? 0) + (a?.sla_breached ?? 0);
   const kpis = [
     { icon: <Layers size={15} />, label: "Tickets", value: nfmt(a?.total ?? 0), sub: `created · last ${periodLabel}`, delta: deltaOf(nc[0]), href: dw({}) },
-    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? "—" : `${a.sla_fulfilled_pct}%`, sub: `${nfmt(a?.sla_met ?? 0)} met of ${nfmt(judged)} with a verdict`, delta: deltaOf(nc[1]), href: dw({ sla: "met,breached" }) },
-    { icon: <Clock size={15} />, label: "Avg first response", value: fmtH(a?.avg_first_response_hours), sub: `over ${nfmt(a?.first_response_count ?? 0)} answered tickets`, delta: deltaOf(nc[2]), href: dw({ has: "response" }) },
-    { icon: <Timer size={15} />, label: "Avg resolution", value: fmtD(a?.avg_resolution_days), sub: `over ${nfmt(a?.resolution_count ?? 0)} resolved tickets`, delta: deltaOf(nc[3]), href: dw({ has: "resolution" }) },
-    { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? "—" : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "no ratings yet", delta: deltaOf(nc[4]), href: dw({ has: "rating" }) },
+    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? <NoData>No verdicts yet</NoData> : `${a.sla_fulfilled_pct}%`, sub: `${nfmt(a?.sla_met ?? 0)} met of ${nfmt(judged)} with a verdict`, delta: deltaOf(nc[1]), href: dw({ sla: "met,breached" }) },
+    { icon: <Clock size={15} />, label: "Avg first response", value: a?.avg_first_response_hours == null ? <NoData>No replies yet</NoData> : fmtH(a.avg_first_response_hours), sub: `over ${nfmt(a?.first_response_count ?? 0)} answered tickets`, delta: deltaOf(nc[2]), href: dw({ has: "response" }) },
+    { icon: <Timer size={15} />, label: "Avg resolution", value: a?.avg_resolution_days == null ? <NoData>None resolved yet</NoData> : fmtD(a.avg_resolution_days), sub: `over ${nfmt(a?.resolution_count ?? 0)} resolved tickets`, delta: deltaOf(nc[3]), href: dw({ has: "resolution" }) },
+    { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? <NoData>No ratings yet</NoData> : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "on tickets created in the window", delta: deltaOf(nc[4]), href: dw({ has: "rating" }) },
   ];
 
   const refreshAll = () => { setRefreshNonce((n) => n + 1); A.reload(); cards.reload(); master.reload(); trendX.reload(); breaches.reload(); feedback.reload(); perf.reload(); base.reload(); tix.reload(); };
   const busy = A.loading || cards.loading || master.loading || trendX.loading || perf.loading || base.loading || tix.loading;
+  // Back from a drill-down returns to the same scroll position once the cards have loaded
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !busy && !breaches.loading && !feedback.loading);
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 text-[#0F172A]">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -142,7 +146,7 @@ export default function HelpDeskDashboard() {
             ))}
           </div>
           <PeriodSelect value={period} onChange={setPeriod} />
-          <Link href={dn({ source: "vulnerability" })} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ShieldAlert size={14} /> Security tickets</Link>
+          <Link href={dn({ source: "vulnerability" })} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ShieldAlert size={14} /> Vulnerability tickets</Link>
           <button onClick={refreshAll} disabled={busy} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB] disabled:opacity-70">
             <RefreshCw size={13} className={busy ? "animate-spin" : ""} style={{ color: T.base }} />{busy ? "Refreshing" : "Refresh"}
           </button>
@@ -158,7 +162,7 @@ export default function HelpDeskDashboard() {
         <ul className="m-0 mt-1 list-disc pl-5">
           <li><b>Window</b>: tickets <i>created</i> in it (KPIs, breakdowns, TAT, agents, CSAT, breach trend); &quot;resolved&quot;
             counts use the resolution date. Backlog aging, SLA health, at-risk and &quot;open now&quot; are live, any age.</li>
-          <li><b>Open</b>: any status outside the Resolved group, so On hold (Paused) counts as open.</li>
+          <li><b>Open</b>: any status outside the Resolved group, so On hold counts as open.</li>
           <li><b>Breached</b>: the SLA verdict is failed (first response or resolution past its due time, also while still open).
             <b> Met</b>: fulfilled. A change still waiting for approval or its window has no verdict yet (&quot;not started&quot;).</li>
           <li><b>At risk</b>: open, clock running, no verdict yet, and the next deadline is within 24 hours or a pre-breach warning fired.</li>
