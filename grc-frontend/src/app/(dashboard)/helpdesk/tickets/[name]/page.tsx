@@ -37,6 +37,7 @@ import { CreateKbArticle } from "./_kbdraft";
 import { TicketHowTo } from "./_guide";
 import { AgentAssist } from "./_assist";
 import { ItsmSyncCard } from "./_itsmsync";
+import { TicketFamily } from "./_family";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -529,6 +530,7 @@ export default function TicketDetail() {
           <ApprovalStages ap={data?.approval} />
           <TicketCustomFields name={t.name || name} block={data?.custom_fields} onChanged={reload} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
+          <TicketFamily name={t.name || name} family={data?.family} onChanged={reload} />
           <TicketTags name={t.name || name} tags={data?.tags} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
           <WatchersCard name={t.name || name} />

@@ -55,3 +55,4 @@ from ._73_helpdesk_mail_notify_models import *  # noqa: F401,F403 - HD mailbox r
 from ._78_helpdesk_ai_assist_models import *  # noqa: F401,F403 - HD AI form suggestions + pending ticket suggestions (ai-fill)
 from ._79_helpdesk_ai_kb_models import *  # noqa: F401,F403 - HD knowledge captured from resolved tickets (ai-kb)
 from ._80_helpdesk_itsm_sync_models import *  # noqa: F401,F403 - HD two-way ITSM sync links, mappings, sync log (itsm-sync)
+from ._86_helpdesk_ticket_family_models import *  # noqa: F401,F403 - HD parent/child tickets (ui-polish)
