@@ -124,10 +124,16 @@ const RESULT_LABEL: Record<string, string> = {
   skipped_upn_only: "Skipped (login name, no mailbox)", group_members: "Agent group members",
 };
 
+const STATUS_TEXT: Record<string, string> = { ok: "finished", blocked: "stopped (nothing changed)", failed: "failed" };
+
 function DirectorySync() {
   const dir = useHd<any>("/itsm-integrations/directory");
+  const people = useHd<any[]>("/itsm-integrations/directory/people");
   const [group, setGroup] = useState<string | null>(null);
   const [insecure, setInsecure] = useState<boolean | null>(null);
+  const [source, setSource] = useState<string | null>(null);
+  const [conn, setConn] = useState<number | null | undefined>(undefined);
+  const [schedule, setSchedule] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState<"save" | "preview" | "run" | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -135,44 +141,92 @@ function DirectorySync() {
   const d = dir.data || {};
   const g = group ?? d.agent_group_dn ?? "";
   const ins = insecure ?? !!d.allow_insecure;
+  const src = source ?? d.source ?? "ldap";
+  const cid = conn === undefined ? d.entra_connection_id ?? null : conn;
+  const sch = schedule ?? d.schedule ?? "off";
+  const entra = src === "entra";
+  const conns: { id: number; name: string }[] = d.entra_connections || [];
+  const ready = entra ? !!cid && cid === d.entra_connection_id && d.source === "entra" : d.ldap_configured && !!password;
+  const peopleRows = Array.isArray(people.data) ? people.data : [];
 
   const save = async () => {
     setBusy("save"); setErr(null);
-    const r = await hdCall("put", "/itsm-integrations/directory", { agent_group_dn: g, allow_insecure: ins });
+    const r = await hdCall("put", "/itsm-integrations/directory", {
+      agent_group_dn: g, allow_insecure: ins, source: src, entra_connection_id: cid, schedule: entra ? sch : "off",
+    });
     setBusy(null);
-    if (r.ok) dir.reload(); else setErr(r.error || "Save failed.");
+    if (r.ok) { setSource(null); setConn(undefined); setSchedule(null); dir.reload(); } else setErr(r.error || "Save failed.");
   };
   const run = async (dry: boolean, force = false) => {
     setBusy(dry ? "preview" : "run"); setErr(null); setResult(null);
     const r = await hdCall("post", "/itsm-integrations/directory/sync", { password, dry_run: dry, force });
     setBusy(null);
+    dir.reload();
     if (!r.ok) return setErr(r.error || "Sync failed.");
     setResult(r.data);
-    if (!dry && !r.data.blocked) { setPassword(""); dir.reload(); }
+    if (!dry && !r.data.blocked) { setPassword(""); people.reload(); }
   };
 
   return (
-    <Section title="Directory sync" description="Bring people from Active Directory / LDAP into the Help Desk as contacts. Nothing is ever deleted.">
+    <Section title="Directory sync" description="Bring people from Active Directory / LDAP or Microsoft Entra ID into the Help Desk as contacts. Nothing is ever deleted.">
+      <HowThisWorks id="hd-directory-sync">
+        Pick where people come from. <b>Active Directory / LDAP</b> uses the LDAP connection in Administration; its bind
+        password is typed for each run and never stored, so it only runs when you press Run sync. <b>Microsoft Entra ID</b> uses
+        a Microsoft Entra ID connection from Administration → Connectors (its app needs the User.Read.All and
+        GroupMember.Read.All application permissions with admin consent) and can also run by itself every hour or day.
+        Each person becomes a Help Desk contact; their department and manager are recorded. With an agent group set
+        (a DN for AD, the group&apos;s Object ID for Entra), its members, including members of nested groups, become agents
+        if they already have a CAIVA account. Preview first: it shows the counts without changing anything. A run that
+        would switch off more than a fifth of the people stops and asks you to confirm; a scheduled run never confirms
+        on its own, so check the last-run line below.
+      </HowThisWorks>
       {dir.error ? <ErrorBanner msg={dir.error} /> : dir.loading ? <Loading what="directory settings" /> : (
         <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-5">
-          {!d.ldap_configured && <Note>Set up the LDAP connection first in Administration (server, base DN and bind DN).</Note>}
-          {d.ldap_configured && <p className="m-0 text-[12.5px] text-slate-600">Directory: <code>{d.ldap_server}</code> · <code>{d.ldap_base_dn}</code></p>}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Source">
+              <Select value={src} onChange={(e) => setSource(e.target.value)}>
+                <option value="ldap">Active Directory / LDAP</option>
+                <option value="entra">Microsoft Entra ID</option>
+              </Select>
+            </Field>
+            {entra && (
+              <Field label="Entra ID connection" hint={conns.length ? undefined : "Add a Microsoft Entra ID connector in Administration → Connectors first."}>
+                <Select value={cid ?? ""} onChange={(e) => setConn(e.target.value ? Number(e.target.value) : null)}>
+                  <option value="">Pick a connection</option>
+                  {conns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </Field>
+            )}
+            {entra && (
+              <Field label="Run automatically">
+                <Select value={sch} onChange={(e) => setSchedule(e.target.value)}>
+                  <option value="off">Off (only when I press Run sync)</option>
+                  <option value="hourly">Every hour</option>
+                  <option value="daily">Every day</option>
+                </Select>
+              </Field>
+            )}
+          </div>
+          {!entra && !d.ldap_configured && <Note>Set up the LDAP connection first in Administration (server, base DN and bind DN).</Note>}
+          {!entra && d.ldap_configured && <p className="m-0 text-[12.5px] text-slate-600">Directory: <code>{d.ldap_server}</code> · <code>{d.ldap_base_dn}</code></p>}
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Agent group (optional)" hint="Members of this group become Help Desk agents if they already have a CAIVA account. Blank = contacts only.">
-              <Input value={g} onChange={(e) => setGroup(e.target.value)} placeholder="CN=Service Desk,OU=Groups,DC=bank,DC=local" />
+            <Field label="Agent group (optional)" hint={entra ? "The Entra group's Object ID. Members (nested groups too) become Help Desk agents if they already have a CAIVA account. Blank = contacts only." : "Members (nested groups too) become Help Desk agents if they already have a CAIVA account. Blank = contacts only."}>
+              <Input value={g} onChange={(e) => setGroup(e.target.value)} placeholder={entra ? "00000000-0000-0000-0000-000000000000" : "CN=Service Desk,OU=Groups,DC=bank,DC=local"} />
             </Field>
             <div className="flex flex-col justify-end gap-2 pb-1">
-              <Toggle checked={ins} onChange={setInsecure} label="Allow an unencrypted ldap:// connection (not recommended)" />
+              {!entra && <Toggle checked={ins} onChange={setInsecure} label="Allow an unencrypted ldap:// connection (not recommended)" />}
               <div><Btn variant="ghost" busy={busy === "save"} onClick={save}>Save settings</Btn></div>
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Bind password" hint="Used for this run only; never stored.">
-              <Input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
-            </Field>
+            {!entra ? (
+              <Field label="Bind password" hint="Used for this run only; never stored.">
+                <Input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
+              </Field>
+            ) : <p className="m-0 self-end pb-2 text-[12.5px] text-slate-600">{ready ? "Uses the saved Entra ID connection." : "Save the source and connection first."}</p>}
             <div className="flex items-end gap-2 pb-1">
-              <Btn variant="ghost" busy={busy === "preview"} disabled={!password || !d.ldap_configured} onClick={() => run(true)}>Preview changes</Btn>
-              <Btn variant="primary" busy={busy === "run"} disabled={!password || !d.ldap_configured} onClick={() => run(false)}>Run sync</Btn>
+              <Btn variant="ghost" busy={busy === "preview"} disabled={!ready} onClick={() => run(true)}>Preview changes</Btn>
+              <Btn variant="primary" busy={busy === "run"} disabled={!ready} onClick={() => run(false)}>Run sync</Btn>
             </div>
           </div>
           <FormError msg={err} />
@@ -181,7 +235,7 @@ function DirectorySync() {
               <p className="m-0 mb-2 font-semibold text-[#0F172A]">{result.blocked ? "Stopped: nothing has been changed" : result.dry_run ? "Preview: nothing has been changed yet" : "Sync finished"}{result.agents_enabled ? "" : " (contacts only: no agent group set)"}</p>
               {(result.warnings || []).map((w: string) => <div key={w} className="mb-2"><Note>{w}</Note></div>)}
               {result.blocked && !result.dry_run && result.seen > 0 && (
-                <div className="mb-2"><Btn variant="danger" busy={busy === "run"} disabled={!password} onClick={() => run(false, true)}>Run anyway</Btn></div>
+                <div className="mb-2"><Btn variant="danger" busy={busy === "run"} disabled={!ready} onClick={() => run(false, true)}>Run anyway</Btn></div>
               )}
               <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
                 {Object.entries(RESULT_LABEL).map(([k, label]) => <div key={k}><span className="text-slate-500">{label}:</span> <b>{result[k] ?? 0}</b></div>)}
@@ -191,7 +245,29 @@ function DirectorySync() {
               )}
             </div>
           )}
-          {d.last_run_at && !result && <p className="m-0 text-[12px] text-slate-500">Last sync: {when(d.last_run_at)}</p>}
+          {d.last_run_at && (
+            <p className={`m-0 text-[12px] ${d.last_status === "failed" ? "text-rose-600" : d.last_status === "blocked" ? "text-amber-700" : "text-slate-500"}`}>
+              Last run: {when(d.last_run_at)} ({d.last_trigger === "schedule" ? "scheduled" : "by hand"}) {STATUS_TEXT[d.last_status] || ""}
+              {d.last_error ? `: ${d.last_error}` : ""}
+            </p>
+          )}
+          {peopleRows.length === 0 && !result && <p className="m-0 text-[12px] text-slate-500">No one synced yet: run a sync (Preview first) to see the people it brings in.</p>}
+          {peopleRows.length > 0 && (
+            <div>
+              <p className="m-0 mb-2 text-[12px] font-semibold text-[#475569]">People from the directory (latest {peopleRows.length})</p>
+              <Table head={["Email", "Department", "Manager", "In directory", "Agent"]}>
+                {peopleRows.map((p) => (
+                  <tr key={p.email} className="hover:bg-slate-50">
+                    <td className="px-4 py-2 text-[12.5px]">{p.email}</td>
+                    <td className="px-4 py-2 text-[12.5px] text-slate-600">{p.department || "—"}</td>
+                    <td className="px-4 py-2 text-[12.5px] text-slate-600">{p.manager_email || "—"}</td>
+                    <td className="px-4 py-2 text-[12.5px]">{p.in_directory ? "Yes" : "Left"}</td>
+                    <td className="px-4 py-2 text-[12.5px]">{p.agent_managed ? "Synced agent" : "—"}</td>
+                  </tr>
+                ))}
+              </Table>
+            </div>
+          )}
         </div>
       )}
     </Section>
