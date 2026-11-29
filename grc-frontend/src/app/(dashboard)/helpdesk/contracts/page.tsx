@@ -13,6 +13,7 @@ import { ContractImport } from "./_import";
 import { ContractHours, PERIOD_LABEL } from "./_hours";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
@@ -41,8 +42,11 @@ export default function ContractsPage() {
   const opts = useHd<Options>("/contracts/options");
   const del = useConfirmDelete();
   const [q, setQ] = useState("");
-  const [kind, setKind] = useState("");
-  const [status, setStatus] = useState("");
+  // filters in the URL (?kind=&status=) so Back from a contract and reload keep them
+  const [kind, setKindParam] = useQueryParam<string>("kind", "", (v) => v in KIND_LABEL);
+  const [status, setStatusParam] = useQueryParam<string>("status", "", (v) => TILES.some((t) => t.key === v));
+  const setKind = (v: string) => setKindParam(v, { replace: true });
+  const setStatus = (v: string) => setStatusParam(v, { replace: true });
   const [editing, setEditing] = useState<{ key: number; row?: any } | null>(null);
   const [importing, setImporting] = useState(false);
   const [hoursFor, setHoursFor] = useState<any>(null);

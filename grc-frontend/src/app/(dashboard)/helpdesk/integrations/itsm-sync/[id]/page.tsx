@@ -10,6 +10,7 @@ import { ArrowLeft, ArrowLeftRight, Check, Copy, KeyRound, Plus, RefreshCw, Rota
 import { Btn, Field, FormError, Input, Note, Section, Select, Toggle, hdCall } from "../../../_admin";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, timeAgo, useHd } from "../../../_ui";
 import { HowThisWorks } from "../../../_how";
+import { confirmDialog } from "../../../_confirm";
 
 type Row = { hd: string; ext: string };
 type Cfg = {
@@ -78,7 +79,7 @@ function Webhook({ cfg, onRotated }: { cfg: Cfg; onRotated: () => void }) {
   const url = typeof window !== "undefined" ? `${window.location.origin}/api${cfg.webhook.path}` : `/api${cfg.webhook.path}`;
   const copy = (what: string, v: string) => { navigator.clipboard?.writeText(v); setCopied(what); };
   const rotate = async () => {
-    if (cfg.webhook.has_secret && !window.confirm(`Replace the secret? ${tool} must be updated with the new one, or its calls will be refused.`)) return;
+    if (cfg.webhook.has_secret && !(await confirmDialog({ message: `Replace the secret? ${tool} must be updated with the new one, or its calls will be refused.`, confirmLabel: "Replace secret", danger: true }))) return;
     setBusy(true); setErr(null);
     const r = await hdCall("post", `/itsm-integrations/sync/connections/${cfg.connection.id}/webhook-secret`);
     setBusy(false);

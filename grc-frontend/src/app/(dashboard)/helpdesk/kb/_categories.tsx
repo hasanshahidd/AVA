@@ -8,6 +8,7 @@ import { Merge, Trash2 } from "lucide-react";
 import { useHd } from "../_ui";
 import { Btn, FormError, Modal, Select, hdCall } from "../_admin";
 import { HowThisWorks } from "../_how";
+import { confirmDialog } from "../_confirm";
 
 type Cat = { name: string; category_name: string; article_count: number };
 
@@ -23,7 +24,7 @@ export function ManageCategoriesModal({ onClose, onChanged }: { onClose: () => v
   const merge = async (c: Cat) => {
     const target = list.find((t) => t.name === into[c.name]);
     if (!target) return;
-    if (!window.confirm(`Merge “${c.category_name}” into “${target.category_name}”? All its articles move there and “${c.category_name}” is removed.`)) return;
+    if (!(await confirmDialog({ message: `Merge “${c.category_name}” into “${target.category_name}”? All its articles move there and “${c.category_name}” is removed.`, confirmLabel: "Merge", danger: true }))) return;
     setBusy(c.name); setErr(null);
     const r = await hdCall("post", "/helpdesk/kb/categories/merge", { source: c.name, target: target.name });
     setBusy(null);
@@ -31,7 +32,7 @@ export function ManageCategoriesModal({ onClose, onChanged }: { onClose: () => v
   };
 
   const remove = async (c: Cat) => {
-    if (!window.confirm(`Delete “${c.category_name}”? Any articles in it move to General. This cannot be undone.`)) return;
+    if (!(await confirmDialog({ message: `Delete “${c.category_name}”? Any articles in it move to General. This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     setBusy(c.name); setErr(null);
     const r = await hdCall("delete", `/helpdesk/kb/categories/${encodeURIComponent(c.name)}`);
     setBusy(null);

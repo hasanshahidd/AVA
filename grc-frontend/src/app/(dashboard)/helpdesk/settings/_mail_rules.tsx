@@ -14,6 +14,7 @@ import { AiSuggest } from "../_ai_assist";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../_admin";
 import { EmailSection } from "./_sections";
 import { HowItWorks } from "./_guide";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 const SUBTABS = [
   { key: "settings", label: "Settings" },
@@ -22,7 +23,7 @@ const SUBTABS = [
 ] as const;
 
 export function EmailTabs() {
-  const [sub, setSub] = useState<string>("settings");
+  const [sub, setSub] = useQueryParam("sub", "settings", SUBTABS.map((t) => t.key)); // in the URL: Back/reload keep it
   return (
     <div className="flex flex-col gap-4">
       <div className="flex gap-1 border-b border-[#E2E5EC]">

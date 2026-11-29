@@ -25,6 +25,8 @@ import { RichView } from "@/components/editor/RichView";
 import { isEmptyHtml } from "@/components/editor/content";
 import { HowThisWorks } from "../../_how";
 import { KbTabs } from "../_tabs";
+import { confirmDialog } from "../../_confirm";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 type View = "review" | "published" | "skipped";
 type Settings = { mode: string; min_agent_replies: number; skip_codes: string[]; codes: string[]; ai: boolean; ai_note: string };
@@ -131,7 +133,7 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
     onDone(msg);
   };
   const discard = async () => {
-    if (!window.confirm("Discard this AI draft? The article is deleted; the ticket stays as it is.")) return;
+    if (!(await confirmDialog({ message: "Discard this AI draft? The article is deleted; the ticket stays as it is.", confirmLabel: "Discard", danger: true }))) return;
     setBusy(true);
     const r = await hdCall("post", `/helpdesk/kb/captured/${item.id}/discard`);
     setBusy(false);
@@ -186,7 +188,7 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
 }
 
 export default function CapturedKnowledgePage() {
-  const [view, setView] = useState<View>("review");
+  const [view, setView] = useQueryParam<View>("view", "review", ["review", "published", "skipped"]); // ?view=: Back/reload keep it
   const { data, loading, error, reload } = useHd<{ items: Item[]; counts: Record<View, number>; settings: Settings }>(
     `/helpdesk/kb/captured?view=${view}`);
   const { hasPermission } = usePermissions();

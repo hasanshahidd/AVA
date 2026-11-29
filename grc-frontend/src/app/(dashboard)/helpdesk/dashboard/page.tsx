@@ -32,6 +32,7 @@ import { HowThisWorks } from "../_how";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
 import { TatCard } from "../_tat";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 const VIEWS = [{ id: "desk", label: "Service desk" }, { id: "mine", label: "My performance" }] as const;
 type View = (typeof VIEWS)[number]["id"];
@@ -50,8 +51,12 @@ const deltaOf = (c?: NumberCard): DeltaInfo | null =>
   c ? { delta: c.delta, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
 
 export default function HelpDeskDashboard() {
-  const [period, setPeriod] = useState<Period>(30);
-  const [view, setView] = useState<View>("desk");
+  // range + view live in the URL (?range=&view=) so Back and reload keep them;
+  // a new view is a Back step, a new range just updates the current entry
+  const [rangeParam, setRangeParam] = useQueryParam<string>("range", "30", PERIODS.map((p) => String(p.days)));
+  const period = Number(rangeParam) as Period;
+  const setPeriod = (p: Period) => setRangeParam(String(p), { replace: true });
+  const [view, setView] = useQueryParam<View>("view", "desk", VIEWS.map((v) => v.id));
   const [refreshNonce, setRefreshNonce] = useState(0); // remounts My performance so Refresh refetches it
   const range = periodRange(period);
   const q = `from_date=${range.from_date}&to_date=${range.to_date}`;

@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { X, Plus, Loader2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { alertDialog, confirmDialog } from "./_confirm";
 
 // ── apiClient mutation wrapper ──────────────────────────────────────────────
 /** POST/PUT/DELETE a helpdesk endpoint; returns {ok,data} or {ok:false,error}. */
@@ -251,12 +252,12 @@ export function Section({
 export function useConfirmDelete() {
   const [pending, setPending] = useState<string | null>(null);
   const run = async (key: string, label: string, fn: () => Promise<{ ok: boolean; error?: string }>, onDone: () => void) => {
-    if (!window.confirm(`Delete “${label}”? This cannot be undone.`)) return;
+    if (!(await confirmDialog({ title: "Delete?", message: `Delete “${label}”? This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     setPending(key);
     const r = await fn();
     setPending(null);
     if (r.ok) onDone();
-    else window.alert(r.error || "Delete failed.");
+    else void alertDialog(r.error || "The delete did not go through. Please try again.", "Could not delete");
   };
   return { pending, run };
 }

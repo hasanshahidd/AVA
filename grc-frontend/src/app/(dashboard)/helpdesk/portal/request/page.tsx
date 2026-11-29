@@ -21,6 +21,7 @@
  * step auto-advances so the user never sees a pointless one-option page.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { readWizard, wizardSearch } from "./_wizard_url";
 import Link from "next/link";
 import { ClipboardList, CheckCircle2, ArrowLeft, ArrowRight, Check, Search, FolderOpen, Layers, Inbox, BookOpen, ShieldCheck, Clock } from "lucide-react";
 import { Empty, Loading, PageHeader, useHd } from "../../_ui";
@@ -260,15 +261,15 @@ export default function RequestSomething() {
   // at triage (keeps the taxonomy clean; no free-typed categories). Reuses the same
   // request_category/request_subcategory plumbing every real item already uses.
   const OTHER_KEY = "__other";
-  const makeOther = (): Item => ({
+  const makeOther = (cKey = categoryKey, cName = categoryName, sKey = serviceKey, sName = serviceName): Item => ({
     key: OTHER_KEY,
     requestItemId: null,
-    name: `Something else${categoryName ? ` in ${categoryName}` : ""}`,
+    name: `Something else${cName ? ` in ${cName}` : ""}`,
     description: "",
-    categoryKey: categoryKey || `n:${categoryName}`,
-    category: categoryName,
-    serviceKey: serviceKey || GENERAL,
-    service: serviceName,
+    categoryKey: cKey || `n:${cName}`,
+    category: cName,
+    serviceKey: sKey || GENERAL,
+    service: sName,
     approvalRequired: false,
     slaHours: null,
     cost: null,
@@ -299,17 +300,77 @@ export default function RequestSomething() {
     if (v) { setErr(v); return; }
     setErr(null); setStep((s) => Math.min(s + 1, STEPS.length - 1));
   };
-  const back = () => {
+  // Going back to the step this history entry came from pops it (like browser Back), so the
+  // in-page Back button and the browser Back button walk the same history.
+  const stepBackTo = (target: number) => {
     setErr(null);
+    if (window.history.state?.hdWizFrom === target) window.history.back();
+    else setStep(target);
+  };
+  const back = () => {
     // if the service step was auto-skipped (single service), skip it going back too
-    if (step === 2 && services.length === 1) { setStep(0); return; }
-    setStep((s) => Math.max(s - 1, 0));
+    stepBackTo(step === 2 && services.length === 1 ? 0 : Math.max(step - 1, 0));
   };
   const jump = (i: number) => {
     if (i >= step) return;
-    if (i === 1 && services.length === 1) { setErr(null); setStep(0); return; }
-    setErr(null); setStep(i);
+    stepBackTo(i === 1 && services.length === 1 ? 0 : i);
   };
+
+  // ── step + choices live in the URL: browser Back = previous step, reload = same step ──
+  // Restore from the URL (first load, Back/Forward). Anything the URL names that no longer exists
+  // drops back to the last valid step, and the URL is corrected in place.
+  const restoreFromUrl = (fresh: boolean) => {
+    const w = readWizard(window.location.search);
+    let s = w.step;
+    const c = w.cat ? categories.find((x) => x.key === w.cat) : undefined;
+    const svc = c && w.svc ? servicesFor(c.key).find((x) => x.key === w.svc) : undefined;
+    const sName = svc ? (svc.name === "General" ? "" : svc.name) : "";
+    const it = c && svc && w.item
+      ? (w.item === OTHER_KEY ? makeOther(c.key, c.name, svc.key, sName)
+        : items.find((i) => i.key === w.item && i.categoryKey === c.key && i.serviceKey === svc.key))
+      : undefined;
+    if (!c) s = 0;
+    else if (s >= 2 && !svc) s = 1;
+    else if (s >= 3 && !it) s = 2;
+    setCategoryKey(c?.key ?? null); setCategoryName(c?.name ?? "");
+    setServiceKey(svc?.key ?? null); setServiceName(sName);
+    if (fresh || (it?.key ?? null) !== (item?.key ?? null)) { if (it) pickItem(it); else setItem(null); }
+    setErr(null); setStep(s);
+    const fixed = wizardSearch(window.location.search, { step: s, cat: c?.key ?? null, svc: svc?.key ?? null, item: it?.key ?? null });
+    if (fixed !== window.location.search) window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${window.location.pathname}${fixed}`);
+  };
+  const restoreRef = useRef(restoreFromUrl);
+  restoreRef.current = restoreFromUrl;
+  const doneRef = useRef(doneId);
+  doneRef.current = doneId;
+  const [urlReady, setUrlReady] = useState(false);
+  useEffect(() => {
+    if (loading || urlReady) return;
+    restoreRef.current(false);
+    setUrlReady(true);
+  }, [loading, urlReady]);
+  useEffect(() => {
+    const onPop = () => {
+      // Back from the "submitted" screen starts a fresh request at that step (no double submit)
+      const fresh = !!doneRef.current;
+      if (fresh) reset();
+      restoreRef.current(fresh);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Write each change back: a new step is a new history entry; a new choice on the same step is not.
+  useEffect(() => {
+    if (!urlReady || doneId) return;
+    const { pathname, search } = window.location;
+    const want = wizardSearch(search, { step, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
+    if (want === search) return;
+    const from = readWizard(search).step;
+    if (from !== step) window.history.pushState({ hdWizFrom: from }, "", `${pathname}${want}`);
+    // keep this entry's "came from" marker (no Next internals here, so Next still sees the new URL)
+    else window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${want}`);
+  }, [urlReady, doneId, step, categoryKey, serviceKey, item?.key]);
 
   // Bring the top of the wizard into view whenever the step changes (not on first paint).
   const topRef = useRef<HTMLDivElement | null>(null);
@@ -360,6 +421,8 @@ export default function RequestSomething() {
     setAttachNote(failed.length ? evidenceFailureText(name, failed) : null);
     setNeedsApproval(item.approvalRequired);
     setDoneId(name);
+    // the request is in: a reload starts a fresh one instead of reopening the review step
+    window.history.replaceState(null, "", window.location.pathname);
   };
 
   const reset = () => {

@@ -18,6 +18,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
+import { useOverlayParam } from "@/lib/useQueryParam";
 import { HowThisWorks } from "../_how";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
@@ -86,7 +87,8 @@ function HelpDeskTickets() {
   const me: string | null = meData?.user?.email || null;
 
   const [f, setF] = useState<Filters>({});
-  const [showNew, setShowNew] = useState(false);
+  const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
+  const showNew = newForm.isOpen;
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [page, setPage] = useState(1);
@@ -202,7 +204,7 @@ function HelpDeskTickets() {
         actions={<>
           <Btn icon={<Download size={14} />} onClick={exportCsv} disabled={!rows.length} title="Download every ticket matching the filters">Export CSV</Btn>
           <Btn icon={<Download size={14} />} onClick={exportXlsx} disabled={!rows.length} title="Download every ticket matching the filters">Excel</Btn>
-          <NewBtn label="New ticket" onClick={() => setShowNew(true)} />
+          <NewBtn label="New ticket" onClick={newForm.open} />
         </>} />
 
       <HowThisWorks>
@@ -318,8 +320,8 @@ function HelpDeskTickets() {
         </div>
       )}
 
-      <NewTicketDialog open={showNew} onClose={() => setShowNew(false)}
-        onCreated={() => { setShowNew(false); reload(); }} />
+      <NewTicketDialog open={showNew} onClose={newForm.close}
+        onCreated={reload} />
     </div>
   );
 }

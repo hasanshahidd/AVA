@@ -12,6 +12,7 @@ import { Btn } from "./_admin";
 import { fmtH } from "./_dash";
 import { HowThisWorks } from "./_how";
 import { useHd } from "./_ui";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 type TatRow = {
   group: string; agent?: string; tickets: number;
@@ -29,7 +30,8 @@ const pctCell = (v: number | null) => (
 
 export function TatCard({ q, periodDays, periodLabel }: { q: string; periodDays: number; periodLabel: string }) {
   const tat = useHd<Tat>(`/helpdesk/dashboard-tat?${q}`);
-  const [tab, setTab] = useState<Tab>("by_team");
+  const [tab, setTabParam] = useQueryParam<Tab>("tat", "by_team", TABS.map((t) => t.id)); // reload/Back keep it
+  const setTab = (t: Tab) => setTabParam(t, { replace: true });
   const [busy, setBusy] = useState<"" | "csv" | "xlsx">("");
   const [err, setErr] = useState<string | null>(null);
   const [schedule, setSchedule] = useState<ScheduleEditor | null>(null);

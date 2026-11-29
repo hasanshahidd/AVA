@@ -13,6 +13,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn } from "../_admin";
 import { ApprovalBadge, ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
+import { useOverlayParam } from "@/lib/useQueryParam";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 
@@ -30,7 +31,8 @@ function PlannedWindow({ start, end }: { start?: string | null; end?: string | n
 export default function HelpDeskChanges() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/changes");
   const [q, setQ] = useState("");
-  const [showNew, setShowNew] = useState(false);
+  const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
+  const showNew = newForm.isOpen;
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
@@ -44,7 +46,7 @@ export default function HelpDeskChanges() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={GitPullRequest} title="Changes" subtitle="Planned changes moving through the approval workflow"
-        actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><ExportButtons name="changes" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Approval", (t) => t.approval_state], ["Type", (t) => t.change_type], ["Risk", (t) => t.change_risk], ["Planned start", (t) => t.planned_start], ["Planned end", (t) => t.planned_end], ["Priority", (t) => t.priority], ["Status", (t) => t.status], ["SLA status", (t) => t.agreement_status], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={() => setShowNew(true)}>New change</Btn></>} />
+        actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><ExportButtons name="changes" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Approval", (t) => t.approval_state], ["Type", (t) => t.change_type], ["Risk", (t) => t.change_risk], ["Planned start", (t) => t.planned_start], ["Planned end", (t) => t.planned_end], ["Priority", (t) => t.priority], ["Status", (t) => t.status], ["SLA status", (t) => t.agreement_status], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New change</Btn></>} />
 
       <HowThisWorks>
         A change is a planned modification to a service or system. Create it with <b>New change</b>; it starts as a draft. Use the
@@ -102,7 +104,7 @@ export default function HelpDeskChanges() {
         </Table>
       )}
       {showNew && (
-        <NewTicketDialog open lockProcess="change" onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); reload(); }} />
+        <NewTicketDialog open lockProcess="change" onClose={newForm.close} onCreated={reload} />
       )}
     </div>
   );
