@@ -41,6 +41,7 @@ Proof: `C:/Users/HP/idash-tools/flows/nav-matrix.mjs` (section 5).
    | `__navKey` | id of the entry; scroll positions are stored under it |
    | `__navFrom` | full URL (path + query) of the page the user came from; set when a push changes the pathname |
    | `__navDepth` | same-page pushes (tabs, drawer, filters) since the user arrived on this page |
+   | `__navPrev` | URL of the previous entry: the drawer's Up one level / breadcrumb is a real Back when it is that level |
 
    So a record page knows its real origin **without any link having to say it**: drawer rows, tile links,
    register rows, the Ctrl+K palette, relation chips and plain `router.push` all get it for free.
@@ -171,3 +172,11 @@ with Back, since the scope is in the URL), the asset Vulnerabilities panel "Back
 (browser Back, then the in-app Back link). Before leaving it records URL, active tabs, chips, drawer title and
 total, drawer breadcrumb, selected row and the scroll position of every scrolled region; after coming back every
 field must be equal (scroll within 3 px). Results: `shots/3219/nav-matrix-<size>.json`.
+
+## Drawer history rules (owner's acceptance test, `flows/nav-generic.mjs`)
+- Opening the drawer from a card pushes; it never replaces the dashboard entry, so Back with the drawer open closes it.
+- Drilling deeper pushes. Up one level / a breadcrumb: `history.back()` when the previous entry is exactly that level
+  (its search, page, group-by and scroll come back), otherwise a push.
+- Close (✕, Esc) pushes, so Back reopens the drawer; a no-op push is skipped, so there is never a dead Back.
+- These live in `drill.tsx`, so every `<Drill>`, `FindingsNum`, `TileMenu` "View as table" and register drill gets them.
+- A fresh document gets its own entry key at load, so a new page never inherits another page's scroll.

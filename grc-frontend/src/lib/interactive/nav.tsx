@@ -130,7 +130,8 @@ function install() {
         if (p) { load().set(st.__navKey, { ...p }); save(); }
       }
       const out = orig.call(this, { ...(data && typeof data === 'object' ? data : {}), ...st }, unused, url);
-      sync();
+      // not synchronously: Next calls pushState inside a useInsertionEffect, where a React update is dropped
+      queueMicrotask(sync);
       return out;
     };
   };
@@ -150,6 +151,8 @@ function install() {
     if (withOrigin !== href) a.setAttribute('href', withOrigin);
   }, true);
 
+  // a fresh document has no state: give its entry its own key, or every fresh load would share (and restore) one
+  if (!read().__navKey) h.replaceState(h.state, '');
   sync();
   restore();   // a reload keeps history.state, so the entry's scroll comes back too
 }

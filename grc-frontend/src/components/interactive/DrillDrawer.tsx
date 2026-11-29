@@ -262,7 +262,7 @@ function Panel({ target }: { target: DrillTarget }) {
                       const deeper = !!entity.rowDrill?.(r), href = entity.rowHref?.(r) ?? null;
                       const name = entity.columns[0].text(r);
                       return (
-                        <tr key={entity.rowKey(r) ?? `row-${ri}`} role="button" tabIndex={0} data-drill-row aria-label={`${name}. Press Enter to ${deeper ? 'drill deeper' : 'open'}.`}
+                        <tr key={entity.rowKey(r) ?? `row-${ri}`} role="button" tabIndex={0} data-drill-row aria-label={deeper || href ? `${name}. Press Enter to ${deeper ? 'drill deeper' : 'open'}.` : name}
                           onClick={(e) => openRow(r, e)} onAuxClick={(e) => { if (e.button === 1) openRow(r, e); }}
                           onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r); } }}
                           onContextMenu={(e) => {
