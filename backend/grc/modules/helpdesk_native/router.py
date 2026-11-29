@@ -41,6 +41,7 @@ from . import team_scope, team_weights, vip  # r3-assign: restrict tickets to ow
 from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, AI KB suggestions, agent assist
 from . import ticket_family  # ui-polish: parent / child tickets
 from . import status_flow  # r4: allowed next statuses
+from . import script_reports, change_risk_ai  # r5-insight: SQL script reports, AI change risk
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -424,3 +425,5 @@ from .rca.router import router as rca_router  # noqa: E402 — AI root cause ana
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*
 from . import tat  # noqa: E402 — round-3 reports: MIS / TAT per team, priority, agent + export
 helpdesk_native_router.include_router(tat.router)                            # /helpdesk/dashboard-tat (+ /export)
+helpdesk_native_router.include_router(script_reports.router)                 # /helpdesk/script-reports (r5-insight)
+helpdesk_native_router.include_router(change_risk_ai.router)                 # /helpdesk/changes/{id}/ai-risk (r5-insight)
