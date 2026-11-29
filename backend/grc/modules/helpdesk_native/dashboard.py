@@ -29,6 +29,7 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
+from . import team_scope  # r3-assign: restrict tickets to own team
 from .common import iso, require_view, tenant_id
 from .sla import CHANGE_PRE_IMPLEMENTATION
 
@@ -42,7 +43,7 @@ def recent(db: Session, tid: int) -> dict:
     modified tickets (proxy's rows[:8], ordered by modified desc)."""
     rows = (
         db.query(HDTicket)
-        .filter(HDTicket.tenant_id == tid)
+        .filter(HDTicket.tenant_id == tid, *team_scope.where(db))
         .order_by(HDTicket.updated_at.desc())
         .limit(8)
         .all()
@@ -103,7 +104,8 @@ def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
     lo = datetime.combine(from_d, datetime.min.time())
     hi = datetime.combine(to_d + timedelta(days=1), datetime.min.time())
     resolved_ids = _status_ids_by_category(db, tid).get(RESOLVED, set())
-    q = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.assigned_agent.isnot(None))
+    q = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.assigned_agent.isnot(None),
+                                  *team_scope.where(db))
     if agent:
         q = q.filter(HDTicket.assigned_agent == agent)
 
@@ -138,7 +140,7 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     to_date are given (the 7/30/90-day selector, via /dashboard-overview), the
     KPIs + breakdowns are scoped to tickets CREATED in [from, to] and the trend
     spans those days. Empty → zeros/None/empty, never 4xx (§E)."""
-    all_rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid).all()
+    all_rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all()
     # Native timestamps are UTC (datetime.utcnow); the proxy used datetime.now().
     # Using utcnow keeps the window aligned with how rows are stamped.
     now = datetime.utcnow()
@@ -330,7 +332,7 @@ class NativeDashboard:
                    .filter(Team.tenant_id == tid, Team.name == team).first())
             self.team_id = row.id if row else -1
 
-        self.rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid).all()
+        self.rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all()
 
     # ─── scope / window predicates ──────────────────────────────────────────
     def _scope(self, t) -> bool:

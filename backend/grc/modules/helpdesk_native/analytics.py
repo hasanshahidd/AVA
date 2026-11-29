@@ -39,6 +39,7 @@ from ...models import (
     get_db,
 )
 from . import sla as sla_mod
+from . import team_scope  # r3-assign: restrict tickets to own team
 from .common import require_view, tenant_id
 from .dashboard import (
     NativeDashboard,
@@ -84,7 +85,7 @@ def get_feedback_received(db: Session, tid: int, scope: str, value) -> dict:
     customer_id = _resolve_customer_id(db, tid, value) if scope == "customer" else None
     distribution = dict.fromkeys(range(1, 6), 0)
     total = weighted = 0
-    for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid).all():
+    for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all():
         if not (t.feedback_rating and t.feedback_rating > 0):
             continue
         if not _scope_match(t, scope, value, customer_id):
@@ -117,7 +118,7 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
         lo = datetime.combine(lo_d, datetime.min.time())
         hi = datetime.combine(hi_d + timedelta(days=1), datetime.min.time())
         out = []
-        for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid).all():
+        for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all():
             if t.created_at is None or not (lo <= t.created_at < hi):
                 continue
             # same breach rule as the dashboard's SLA card (Failed or open past due)
@@ -570,7 +571,7 @@ def get_ticket_analytics(db: Session, tid: int, name: str) -> dict:
     except (TypeError, ValueError):
         return _empty_ticket_analytics()
     ticket = (db.query(HDTicket)
-              .filter(HDTicket.id == pk, HDTicket.tenant_id == tid).first())
+              .filter(HDTicket.id == pk, HDTicket.tenant_id == tid, *team_scope.where(db)).first())
     if not ticket:
         return _empty_ticket_analytics()
 

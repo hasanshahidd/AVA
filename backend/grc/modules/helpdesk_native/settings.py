@@ -57,7 +57,7 @@ _WRITABLE = {
     "sla_warn1_pct", "sla_warn2_pct", "assignment_strategy",
     "csat_followup_threshold",  # night-a: low-CSAT follow-up (0 = off)
 }
-ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced", "skills")
+ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced", "skills", "weighted")
 
 
 class SettingsBody(BaseModel):
@@ -117,7 +117,7 @@ def _validate(db: Session, tid: int, s: HDSettings) -> None:
     if not 0 <= s.csat_followup_threshold <= 4:
         raise HTTPException(status_code=400, detail="Low-CSAT threshold must be between 0 (off) and 4 stars")
     if (s.assignment_strategy or "round_robin") not in ASSIGNMENT_STRATEGIES:
-        raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin, load_balanced or skills")
+        raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin, load_balanced, skills or weighted")
     # validate_auto_close_days
     if s.auto_close_tickets and (s.auto_close_after_days or 0) <= 0:
         raise HTTPException(status_code=400, detail="Day count for auto closing tickets cannot be negative or zero")

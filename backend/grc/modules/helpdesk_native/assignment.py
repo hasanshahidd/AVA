@@ -10,16 +10,16 @@ cleanup.
 Model reality (see docs/HELPDESK_NATIVE_MODEL_MAP.md): the core `Assignment Rule`
 doctype was NOT converted — `HDTeam.assignment_rule` is just a String holding the
 Frappe rule name. So the native model carries **no** strategy field, **no** per-member
-`weight`, and **no** `last_user` pointer. Consequences, all handled here without a
-model change:
+`weight`, and **no** `last_user` pointer. Consequences, handled here:
   * strategy defaults to "Round Robin" (Frappe's Assignment Rule default); see
     `_select` — a future `HDTeam.assignment_strategy` column would be honoured
     automatically but is not required.
   * round-robin's "last assigned user" state is reconstructed from the durable
     ticket store (the newest already-assigned ticket in the team) instead of a
     `last_user` column — DB-backed + tenant-scoped.
-  * weighted distribution degenerates to round-robin (no per-member weight to
-    distribute by).
+  * weighted distribution reads each member's share from grc_team_members.weight
+    (r3-assign; default 1, set on Help Desk -> Teams) and balances the team's recent
+    assignments in proportion to it.
 
 The ticket core already persists the single current assignee on
 `HDTicket.assigned_agent` (manual assign, §A15); this module adds the automatic
@@ -27,10 +27,16 @@ selection. Never raises for empty input.
 """
 from __future__ import annotations
 
+import logging
+from collections import Counter
+from typing import Optional
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ...models import HDAgent, HDSettings, HDTicket, HDTicketActivity
+from ...models import GRCUser, HDAgent, HDSettings, HDTicket, HDTicketActivity, Team, TeamMember
+
+logger = logging.getLogger(__name__)
 
 # Status whose label is exactly "Open" — the core assign_condition keys on the
 # status *label* string `status == 'Open'` (hd_team.py:assign_condition), and the
@@ -123,13 +129,40 @@ def _load_balanced(db: Session, ticket, team, members: list):
     return min(members, key=lambda m: (counts.get(m, 0), members.index(m)))
 
 
+WEIGHT_WINDOW = 100  # the team's most recent assigned tickets the shares are balanced over
+MAX_WEIGHT = 100
+
+
+def member_weights(db: Session, team, members: list) -> dict:
+    """{login: weight >= 1} from grc_team_members.weight (missing / null = 1). A tenant
+    DB the boot heal hasn't reached yet (no column) gets equal weights, never an error."""
+    try:
+        with db.begin_nested():
+            rows = (db.query(GRCUser.email, TeamMember.weight)
+                    .join(TeamMember, TeamMember.user_id == GRCUser.id)
+                    .filter(TeamMember.team_id == team.id).all())
+    except Exception:  # noqa: BLE001
+        logger.warning("helpdesk weighted assignment: weights unreadable, using 1", exc_info=True)
+        rows = []
+    got = {e: max(1, int(w or 1)) for e, w in rows if e}
+    return {m: got.get(m, 1) for m in members}
+
+
+def pick_weighted(members: list, weights: dict, counts: dict):
+    """The member whose share after one more ticket is lowest for their weight:
+    min((count + 1) / weight), ties by member order. Weights 3:1 -> a,a,a,b,a,a,a,b."""
+    return min(members, key=lambda m: ((counts.get(m, 0) + 1) / weights.get(m, 1), members.index(m)))
+
+
 def _weighted(db: Session, ticket, team, members: list):
-    """Distribute across `weighted_users` proportional to `weight`. The native
-    model has no per-member weight (HDTeamMember carries no `weight` column), so
-    every member weighs 1 and this degenerates to the round-robin rotation.
-    # ponytail: equal weights — add HDTeamMember.weight to restore true weighting.
-    """
-    return _round_robin(db, ticket, team, members)
+    """Distribute across the members proportional to their weight, over the team's
+    last WEIGHT_WINDOW assigned tickets (a sliding window, so a member who joins late
+    catches up within a window instead of taking every ticket for weeks)."""
+    recent = (db.query(HDTicket.assigned_agent)
+              .filter(HDTicket.tenant_id == ticket.tenant_id, HDTicket.agent_group_id == team.id,
+                      HDTicket.assigned_agent.in_(members), HDTicket.id != ticket.id)
+              .order_by(HDTicket.id.desc()).limit(WEIGHT_WINDOW).all())
+    return pick_weighted(members, member_weights(db, team, members), Counter(a for (a,) in recent))
 
 
 _STRATEGIES = {
@@ -139,7 +172,8 @@ _STRATEGIES = {
 }
 
 
-_SETTING_STRATEGY = {"round_robin": "Round Robin", "load_balanced": "Load Balancing", "skills": "Skills"}
+_SETTING_STRATEGY = {"round_robin": "Round Robin", "load_balanced": "Load Balancing", "skills": "Skills",
+                     "weighted": "Weighted Distribution"}
 
 
 def _skills(db: Session, ticket, team, members: list):
@@ -160,7 +194,7 @@ def _skills(db: Session, ticket, team, members: list):
 
 def _select(db: Session, ticket, team, members: list):
     """(agent, note or None). Strategy: a per-team column if one ever exists, else HD
-    Settings assignment_strategy (round_robin default | load_balanced | skills)."""
+    Settings assignment_strategy (round_robin default | load_balanced | skills | weighted)."""
     setting = (db.query(HDSettings.assignment_strategy)
                .filter(HDSettings.tenant_id == ticket.tenant_id).scalar())
     strategy = (getattr(team, "assignment_strategy", None)
@@ -198,31 +232,58 @@ def auto_assign(db: Session, ticket) -> None:
         db.add(HDTicketActivity(tenant_id=ticket.tenant_id, ticket_id=ticket.id, action=note[:500]))
 
 
-def remove_if_not_in_team(db: Session, ticket) -> None:
-    """Clear the assignee when the team changes and they aren't on the new team.
+def route_to_team(db: Session, ticket, old_team_id, *, keep_assignee: bool = True) -> Optional[str]:
+    """THE one re-assignment after a team / support-group move. Every path that changes
+    a ticket's team calls it: SLA + manual escalation, escalation-rule reassign, manual and
+    bulk team edits and ITSM inbound (tickets.assign), the rail / workflow set_field team
+    and support-group edits (tickets.update). Mail-rule routing sets the team at create,
+    where create_ticket's auto_assign runs.
 
-    §2.3 remove_assignment_if_not_in_team (hd_ticket.py:422): when agent_group
-    changes and the ticket is Open-category, if the current assignee is NOT a
-    member of the new team AND the new team's rule has users, clear the assignment
-    so the rule can reassign to someone on the right team. (tickets.py calls this
-    right after re-setting agent_group, so the "agent_group changed" guard is the
-    call itself.)
-    """
-    if not ticket.assigned_agent or ticket.agent_group_id is None:
-        return
-    if (ticket.status_category or "") != OPEN_CATEGORY:
-        return
-    team = ticket.team
-    # users_present_in_team_assignment_rule (hd_ticket.py:453): a disabled rule or a
-    # rule with no users must NOT trigger a clear.
-    if team is None or not team.is_active:  # AVA Team uses is_active (was HDTeam.disabled)
-        return
-    members = _members(db, ticket.tenant_id, team)
-    if not members:
-        return
-    # agent_in_assigned_team (hd_ticket.py:444): assignee present in the new team?
-    if ticket.assigned_agent not in members:
-        ticket.assigned_agent = None  # clear_all_assignments
+    The new team picks the agent with the tenant's strategy (round robin / load balanced /
+    skills / weighted) over its ACTIVE agent members. An assignee who is already an active
+    member of the new team is kept unless `keep_assignee` is False (escalation: the next tier
+    takes over). Nobody available -> left unassigned, an activity line says why, and the team
+    lead is belled. Resolved / merged tickets keep their assignee. Caller commits.
+    Returns "assigned", "waiting" or None (nothing changed)."""
+    if ticket.agent_group_id is None or ticket.agent_group_id == old_team_id:
+        return None
+    if (ticket.status_category or "") == "Resolved" or getattr(ticket, "is_merged", False):
+        return None
+    team = (db.query(Team).filter(Team.id == ticket.agent_group_id, Team.tenant_id == ticket.tenant_id)
+            .first())
+    members = _members(db, ticket.tenant_id, team) if team is not None and team.is_active else []
+    if keep_assignee and ticket.assigned_agent in members:
+        return None
+    previous = ticket.assigned_agent
+    ticket.assigned_agent = None
+    agent, note = _select(db, ticket, team, members) if members else (None, None)
+    name = team.name if team is not None else f"team #{ticket.agent_group_id}"
+    from . import notify  # lazy: notify imports mail, mail imports tickets
+    if agent:
+        ticket.assigned_agent = agent
+        _note(db, ticket, f"Moved to {name}: " + (note or f"auto-assigned to {agent}"))
+        # shortcut: the email goes out before the caller commits; move to an after-commit hook if a
+        # rolled-back move ever mails someone.
+        notify.notify_users(db, ticket.tenant_id, subject=f"Ticket #{ticket.id} assigned to you",
+                            message=f"'{ticket.subject}' moved to {name} and was auto-assigned to you.",
+                            emails=[agent], ticket_id=ticket.id, event="assigned")
+        return "assigned"
+    why = ("the team is inactive" if team is not None and not team.is_active
+           else "the team has no members" if team is None or not team.members
+           else "none of its members is an active agent")
+    _note(db, ticket, f"Moved to {name}; waiting for an agent: {why}"
+                      + (f" (was assigned to {previous})" if previous else ""))
+    lead = team.lead_user_id if team is not None else None
+    if lead:
+        notify.notify_users(db, ticket.tenant_id, subject=f"Ticket #{ticket.id} is waiting in {name}",
+                            message=f"'{ticket.subject}' moved to {name} but nobody could be auto-assigned: "
+                                    f"{why}. Assign it, or add active agents to the team.",
+                            user_ids=[lead], ticket_id=ticket.id, kind="warning", event="assigned")
+    return "waiting"
+
+
+def _note(db: Session, ticket, action: str) -> None:
+    db.add(HDTicketActivity(tenant_id=ticket.tenant_id, ticket_id=ticket.id, action=action[:500]))
 
 
 if __name__ == "__main__":  # pure round-robin cycle math (no DB needed)
@@ -231,4 +292,10 @@ if __name__ == "__main__":  # pure round-robin cycle math (no DB needed)
     assert _next_in_cycle(["a", "b", "c"], None) == "a"     # no prior
     assert _next_in_cycle(["a", "b", "c"], "x") == "a"      # unknown last (left team)
     assert _next_in_cycle(["a"], "a") == "a"                # single member
+    seq, cnt = [], {}
+    for _ in range(8):  # weights 3:1 -> 6 of 8 to a
+        m = pick_weighted(["a", "b"], {"a": 3, "b": 1}, cnt)
+        seq.append(m)
+        cnt[m] = cnt.get(m, 0) + 1
+    assert seq == ["a", "a", "a", "b", "a", "a", "a", "b"], seq
     print("assignment self-check ok")

@@ -97,6 +97,12 @@ def _met(done, due):
     return type_coerce(case((or_(done.is_(None), due.is_(None)), None), else_=done <= due), Boolean)
 
 
+def _hd_scope(db: Session) -> list:
+    """Help Desk "restrict tickets to own team" criteria bound by _auth (helpdesk_native/team_scope.py)."""
+    from grc.modules.helpdesk_native import team_scope  # lazy: helpdesk_native imports the world
+    return team_scope.where(db)
+
+
 def _tickets_base(db: Session, tid: int) -> Query:
     return (db.query(HDTicket.id).select_from(HDTicket)
             .outerjoin(HDTicketStatus, HDTicketStatus.id == HDTicket.status_id)
@@ -104,14 +110,14 @@ def _tickets_base(db: Session, tid: int) -> Query:
             .outerjoin(HDTicketType, HDTicketType.id == HDTicket.ticket_type_id)
             .outerjoin(HDDepartment, HDDepartment.id == HDTicket.department_id)
             .outerjoin(Team, Team.id == HDTicket.agent_group_id)
-            .filter(HDTicket.tenant_id == tid))
+            .filter(HDTicket.tenant_id == tid, *_hd_scope(db)))
 
 
 def _sla_base(db: Session, tid: int) -> Query:
     return (db.query(HDTicket.id).select_from(HDTicket)
             .outerjoin(HDServiceLevelAgreement, HDServiceLevelAgreement.id == HDTicket.sla_id)
             .outerjoin(HDTicketPriority, HDTicketPriority.id == HDTicket.priority_id)
-            .filter(HDTicket.tenant_id == tid,
+            .filter(HDTicket.tenant_id == tid, *_hd_scope(db),
                     or_(HDTicket.response_by.isnot(None), HDTicket.resolution_by.isnot(None))))
 
 
@@ -119,11 +125,13 @@ def _csat_base(db: Session, tid: int) -> Query:
     return (db.query(HDTicket.id).select_from(HDTicket)
             .outerjoin(HDTicketFeedbackOption, HDTicketFeedbackOption.id == HDTicket.feedback_id)
             .outerjoin(Team, Team.id == HDTicket.agent_group_id)
-            .filter(HDTicket.tenant_id == tid, HDTicket.feedback_rating.isnot(None)))
+            .filter(HDTicket.tenant_id == tid, HDTicket.feedback_rating.isnot(None), *_hd_scope(db)))
 
 
 def _worklog_base(db: Session, tid: int) -> Query:
-    return db.query(HDTicketWorklog.id).filter(HDTicketWorklog.tenant_id == tid)
+    q = db.query(HDTicketWorklog.id).filter(HDTicketWorklog.tenant_id == tid)
+    scope = _hd_scope(db)
+    return q.filter(HDTicketWorklog.ticket_id.in_(db.query(HDTicket.id).filter(*scope))) if scope else q
 
 
 T = HDTicket
@@ -456,6 +464,9 @@ def _auth(request: Request, db: Session):
     if not key:
         raise _unauthorized()
     _rate(key.id)
+    # Help Desk "restrict tickets to own team": a feed key sees what its creator may see
+    from grc.modules.helpdesk_native import team_scope  # lazy: helpdesk_native imports the world
+    team_scope.bind(db, team_scope.for_email(db, key.tenant_id, key.created_by))
     return key
 
 

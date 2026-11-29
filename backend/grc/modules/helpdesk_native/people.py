@@ -48,7 +48,7 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import agent_status
+from . import agent_status, vip
 from .audit import hd_audit
 from .common import require_settings_manage, require_settings_view, tenant_id
 
@@ -111,8 +111,17 @@ def list_teams(db: Session, tid: int) -> dict:
         "team_name": t.name,
         "assignment_rule": None,
         "disabled": not bool(t.is_active),
-        "members": [{"name": m.user.email} for m in t.members if m.user and m.user.email],
+        "members": _members(db, t),
     } for t in rows]}
+
+
+def _members(db: Session, team: Team) -> list:
+    """Member logins + their weighted-assignment share (r3-assign; one guarded query per team)."""
+    from .assignment import member_weights  # lazy: assignment is the engine, people the API layer
+    emails = [m.user.email for m in team.members if m.user and m.user.email]
+    weights = member_weights(db, team, emails)
+    return [{"name": m.user.email, "user_id": m.user_id, "weight": weights[m.user.email]}
+            for m in team.members if m.user and m.user.email]
 
 
 def list_customers(db: Session, tid: int) -> dict:
@@ -155,6 +164,7 @@ def list_customers(db: Session, tid: int) -> dict:
         "contacts_count": counts.get(c.id, 0),
         "primary_contact": c.primary_contact,
         "contacts": members.get(c.id, []),
+        "is_vip": bool(c.is_vip),  # r3-assign
     } for c in rows]}
 
 
@@ -288,6 +298,7 @@ class CustomerCreate(BaseModel):
     image: str | None = None
     country: str | None = None
     primary_contact: PrimaryContact | None = None
+    is_vip: bool | None = None  # r3-assign
 
 
 class CustomerUpdate(BaseModel):
@@ -296,6 +307,7 @@ class CustomerUpdate(BaseModel):
     domain: str | None = None
     image: str | None = None
     country: str | None = None
+    is_vip: bool | None = None  # r3-assign
 
 
 class AddContacts(BaseModel):
@@ -365,6 +377,7 @@ def create_customer(db: Session, tid: int, payload: dict, actor: str | None) -> 
     )
     db.add(row)
     db.flush()                      # need row.id for membership
+    vip.set_flag(db, tid, row, payload.get("is_vip"), entity="customer", actor=actor)  # r3-assign
 
     pc = payload.get("primary_contact")
     if pc and pc.get("email"):
@@ -389,13 +402,14 @@ def create_customer(db: Session, tid: int, payload: dict, actor: str | None) -> 
     return {"ok": True, "name": str(row.id)}
 
 
-def update_customer(db: Session, tid: int, name: str, payload: dict) -> dict:
+def update_customer(db: Session, tid: int, name: str, payload: dict, actor: str | None = None) -> dict:
     c = _get_customer(db, tid, name)
     if not c:
         raise HTTPException(status_code=404, detail="not found")
     for field in ("customer_name", "customer_type", "domain", "image", "country"):
         if payload.get(field) is not None:
             setattr(c, field, payload[field])
+    vip.set_flag(db, tid, c, payload.get("is_vip"), entity="customer", actor=actor)  # r3-assign
     db.commit()
     return {"ok": True}
 
@@ -514,8 +528,8 @@ def customer_create(body: CustomerCreate, db: Session = Depends(get_db),
 
 @people_write_router.post("/customers/{name}/update")
 def customer_update(name: str, body: CustomerUpdate, db: Session = Depends(get_db),
-                    _: bool = Depends(require_settings_manage)):
-    return update_customer(db, tenant_id(db), name, body.model_dump(exclude_unset=True))
+                    current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_settings_manage)):
+    return update_customer(db, tenant_id(db), name, body.model_dump(exclude_unset=True), actor=current_user.email)
 
 
 @people_write_router.delete("/customers/{name}")

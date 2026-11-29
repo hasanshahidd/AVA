@@ -15,11 +15,12 @@ Conditions (one per rule):
   similar_incidents       X or more similar incidents within cluster_window_minutes
                           (escalation_cluster: its own action, suggest or declare a
                           major incident, instead of the per-ticket actions below)
+  requester_vip           the requester is a VIP customer or contact (vip.py); no value,
+                          fires once per open ticket like every rule
 Actions (any combination): notify (assignee / team lead / listed users / a Governance
 role), reassign to a team, raise priority one step, mark escalated with a reason,
 open a major incident (helpdesk_native.major_incident, called lazily: if that module
 isn't installed the firing is recorded as skipped).
-No VIP filter: neither HDCustomer nor HDContact carries a VIP flag yet.
 """
 from __future__ import annotations
 
@@ -36,13 +37,15 @@ from ...models import (
     GRCUser, HDEscalationRule, HDRoleMap, HDTicket, HDTicketActivity, HDTicketPriority, Team, get_db,
 )
 from ...routers.auth_router import require_auth
-from . import assignment, escalation, escalation_cluster, notify, sla_watch
+from . import assignment, escalation, escalation_cluster, notify, sla_watch, vip
 from .audit import hd_audit
 from .common import iso, require_edit, require_settings_manage, require_settings_view, tenant_id
 
 logger = logging.getLogger(__name__)
 
-CONDITIONS = ("sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached", "similar_incidents")
+CONDITIONS = ("sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached", "similar_incidents",
+              "requester_vip")
+NO_VALUE = ("breached", "requester_vip")  # conditions without a number
 PROCESS = Literal["incident", "problem", "change", "service_request", "question"]
 RULE_ACTIVITY = "Escalation rule "
 _SEVERITY = {"urgent": 1, "critical": 1, "high": 2, "medium": 3, "low": 4}
@@ -83,7 +86,8 @@ def last_touch(db: Session, tid: int, tickets: List[HDTicket]) -> Dict[int, date
             for t in tickets if t.created_at or t.last_agent_response or acts.get(t.id)}
 
 
-def matches(rule: HDEscalationRule, t: HDTicket, now: datetime, touched: Optional[datetime]) -> bool:
+def matches(rule: HDEscalationRule, t: HDTicket, now: datetime, touched: Optional[datetime],
+            vip_requester: bool = False) -> bool:
     if rule.process and (t.process or "incident") != rule.process:
         return False
     if rule.priority_id and t.priority_id != rule.priority_id:
@@ -91,6 +95,8 @@ def matches(rule: HDEscalationRule, t: HDTicket, now: datetime, touched: Optiona
     c, v = rule.condition_type, float(rule.condition_value or 0)
     if c == "breached":
         return t.agreement_status == "Failed" or escalation.breached_deadline(t, now) is not None
+    if c == "requester_vip":
+        return vip_requester
     if c == "unassigned_for_minutes":
         # shortcut: measured from creation, not from the last un-assign; add an
         # unassigned_since column if re-queued tickets need their own clock.
@@ -111,8 +117,9 @@ def _apply_actions(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -
     if rule.reassign_team_id:
         team = db.query(Team).filter(Team.id == rule.reassign_team_id, Team.tenant_id == tid).first()
         if team and team.id != t.agent_group_id:
+            old_team = t.agent_group_id
             t.agent_group_id, t.team = team.id, team
-            assignment.remove_if_not_in_team(db, t)
+            assignment.route_to_team(db, t, old_team)  # the new team's auto-assignment picks the agent
             done.append(f"moved to team {team.name}")
     if rule.raise_priority:
         p = higher_priority(db, tid, t.priority)
@@ -193,6 +200,7 @@ def run(db: Session, now: Optional[datetime] = None) -> int:
     cands = sla_watch._open_running(db, tid)
     fired = sla_watch.fired_keys(db, tid, (t.id for t in cands))
     touched = last_touch(db, tid, cands)
+    vips = vip.lookup(db, tid) if any(r.condition_type == "requester_vip" for r in rules) else None
     n = 0
     for rule in rules:
         rid, key = rule.id, f"rule:{rule.id}"
@@ -200,7 +208,8 @@ def run(db: Session, now: Optional[datetime] = None) -> int:
             n += escalation_cluster.run_rule(db, tid, rule, now)
             continue
         for t in cands:
-            if (t.id, key) in fired or not matches(rule, t, now, touched.get(t.id)):
+            if (t.id, key) in fired or not matches(rule, t, now, touched.get(t.id),
+                                                   vips is not None and vip.why_vip(t, vips) is not None):
                 continue
             try:
                 n += _fire(db, tid, rule, t)
@@ -252,7 +261,7 @@ class RuleIn(BaseModel):
     process: Optional[PROCESS] = None
     priority_id: Optional[int] = None
     condition_type: Literal["sla_elapsed_pct", "unassigned_for_minutes", "no_update_for_hours", "breached",
-                            "similar_incidents"]
+                            "similar_incidents", "requester_vip"]
     condition_value: float = Field(0, ge=0, le=1_000_000)
     notify_assignee: bool = False
     notify_team_lead: bool = False
@@ -281,7 +290,9 @@ def _clean(db: Session, tid: int, body: RuleIn) -> dict:
     if not d["name"]:
         raise HTTPException(status_code=400, detail="name is required")
     c, v = d["condition_type"], d["condition_value"]
-    if c != "breached" and v <= 0:
+    if c in NO_VALUE:
+        d["condition_value"] = v = 0
+    elif v <= 0:
         raise HTTPException(status_code=400, detail="The condition needs a value above 0.")
     if c == "sla_elapsed_pct" and v > 1000:
         raise HTTPException(status_code=400, detail="SLA elapsed % must be 1–1000.")

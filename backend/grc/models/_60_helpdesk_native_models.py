@@ -475,6 +475,7 @@ class HDCustomer(Base):
     primary_contact = Column(String(255), nullable=True)   # -> Frappe Contact
     email_id = Column(String(255), nullable=True)
     mobile_no = Column(String(60), nullable=True)
+    is_vip = Column(Boolean, default=False, nullable=False)  # r3-assign: "Requester is VIP" escalation condition
     # `contacts` (Table HD Customer Member) deferred — child doctype not in scope.
 
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -755,6 +756,7 @@ class HDContact(Base):
     company_name = Column(String(255), nullable=True)
     image = Column(String(255), nullable=True)
     user = Column(String(255), nullable=True)              # -> AVA/Frappe User login (invited contacts)
+    is_vip = Column(Boolean, default=False, nullable=False)  # r3-assign: "Requester is VIP" escalation condition
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

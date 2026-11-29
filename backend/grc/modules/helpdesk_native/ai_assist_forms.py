@@ -374,7 +374,8 @@ FORMS: dict[str, Form] = {
                             texts=("name",), fields=(
         Field("condition_type", "Condition", source=_fixed([
             ("sla_elapsed_pct", "SLA time used is at least N percent"), ("unassigned_for_minutes", "Unassigned for N minutes"),
-            ("no_update_for_hours", "No update for N hours"), ("breached", "SLA is breached")])),
+            ("no_update_for_hours", "No update for N hours"), ("breached", "SLA is breached"),
+            ("requester_vip", "The requester is a VIP customer or contact")])),
         # not "similar_incidents": a cluster rule needs its window and action set by hand
         Field("condition_value", "Value", "int", lo=1, hi=10_000, hint="the N of the condition"),
         Field("process", "Process", source=_fixed(PROCESS_OPTS)),
