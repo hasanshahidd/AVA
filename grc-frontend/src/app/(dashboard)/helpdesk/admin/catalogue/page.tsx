@@ -4,7 +4,7 @@
 // (with the business <-> technical dependency links) and request items.
 // Backend: /helpdesk/admin/catalogue/* (catalogue_admin.py). Retiring is
 // reversible (enabled=false) so a retired row can be restored.
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   FolderTree, Layers, Server, ClipboardList, Pencil, Archive, RotateCcw,
   ChevronRight, ChevronDown, Link2, Plus, X, Search, BookMarked, Sparkles,
@@ -21,7 +21,7 @@ import { htmlToText, isHtml } from "@/components/editor/content";
 const plain = (v: any) => (isHtml(String(v || "")) ? htmlToText(String(v)) : v);
 import { AiSuggest } from "../../_ai_assist";
 import { confirmDialog } from "../../_confirm";
-import { useQueryParam } from "@/lib/useQueryParam";
+import { useOpenRecord, useQueryParam } from "@/lib/useQueryParam";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -160,8 +160,16 @@ function EntityTab({
     });
   }, [rows, q, showRetired]);
 
-  const openCreate = () => { setForm(initForm(fields)); setErr(null); setEditing({ row: null }); };
-  const openEdit = (row: any) => { setForm(initForm(fields, row)); setErr(null); setEditing({ row }); };
+  // the record being edited is in the URL (?tab=…&open=<id> / open=new): Back closes the dialog and stays on this tab
+  const openP = useOpenRecord(loading ? undefined : rows);
+  useEffect(() => {
+    setErr(null);
+    if (openP.isNew) { setForm(initForm(fields)); setEditing({ row: null }); }
+    else if (openP.row) { setForm(initForm(fields, openP.row)); setEditing({ row: openP.row }); }
+    else setEditing(null);
+  }, [openP.id, !!openP.row]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openCreate = () => openP.open("new");
+  const openEdit = (row: any) => openP.open(row.id);
 
   const save = async () => {
     if (!editing) return;
@@ -181,7 +189,7 @@ function EntityTab({
       ? await write("patch", `${BASE}${path}/${editing.row.id}`, payload)
       : await write("post", `${BASE}${path}`, payload);
     setBusy(false);
-    if (r.ok) { setEditing(null); reloadAll(); }
+    if (r.ok) { openP.close(); reloadAll(); }
     else setErr(r.error || "Save failed.");
   };
 
@@ -290,11 +298,11 @@ function EntityTab({
 
       <Modal
         open={!!editing}
-        onClose={() => setEditing(null)}
-        title={`${editing && editing.row ? "Edit" : "New"} ${noun.toLowerCase()}`}
+        onClose={openP.close}
+        title={editing && editing.row ? `${noun} — ${editing.row.name || editing.row.code}` : `New ${noun.toLowerCase()}`}
         subtitle={editing && editing.row ? `Code ${editing.row.code}` : undefined}
         footer={<>
-          <Btn variant="ghost" onClick={() => setEditing(null)}>Cancel</Btn>
+          <Btn variant="ghost" onClick={openP.close}>Cancel</Btn>
           <Btn variant="primary" busy={busy} onClick={save}>{editing && editing.row ? "Save changes" : "Create"}</Btn>
         </>}
       >

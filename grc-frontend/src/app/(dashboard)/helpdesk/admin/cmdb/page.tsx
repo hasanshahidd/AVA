@@ -3,7 +3,7 @@
 // Help Desk CMDB admin: CI types (+ attribute definitions), configuration items,
 // relationship types, relationships, and a grouped graph view.
 // All data comes from /helpdesk/admin/cmdb/* (tenant-scoped through apiClient).
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Boxes, Layers, Server, GitBranch, Link2, Network, Pencil, Trash2, Ban, Plus, ListChecks, ChevronRight, ChevronDown, ExternalLink, RefreshCw, X } from "lucide-react";
 import Link from "next/link";
 import { apiClient } from "@/lib/api";
@@ -13,7 +13,7 @@ import { HowThisWorks } from "../../_how";
 import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 import { confirmDialog } from "../../_confirm";
-import { useQueryParam } from "@/lib/useQueryParam";
+import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
 
 const BASE = "/helpdesk/admin/cmdb";
 const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
@@ -599,6 +599,20 @@ function CisTab() {
     disp: { name: c.name, type: (typeName.get(c.ci_type_id) as string) || "", status: c.status, criticality: c.criticality, environment: c.environment, owner: c.owner },
   });
 
+  // The open CI is in the URL (?tab=cis&open=<id> / open=new): Back closes the dialog and stays on
+  // Configuration Items; a reload reopens it (an endpoint is found once the child rows are loaded).
+  const openP = useOpenParam();
+  useEffect(() => {
+    if (!openP.id) { setEdit(null); return; }
+    if (edit && String(edit.id ?? "new") === openP.id) return;
+    if (openP.id === "new") { setEdit(blank); return; }
+    const row = [...cis, ...(childRows || [])].find((c: any) => String(c.id) === openP.id);
+    if (row) { openEdit(row); return; }
+    if (loading) return;
+    if (childRows === null) { if (!childBusy) void loadChildren(); return; }
+    openP.close(); // not in this workspace any more: drop the stale param
+  }, [openP.id, cis, childRows, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const renderRow = (c: any, depth: number) => {
     const expandable = !flat && (c.ci_kind === "domain" || (c.child_count || 0) > 0);
     const open = expandable && expanded.has(c.id);
@@ -639,7 +653,7 @@ function CisTab() {
         <td className="px-4 py-2.5 text-slate-600">{c.owner || <span className="text-slate-300">—</span>}</td>
         <td className="px-4 py-2.5">
           <RowBtns>
-            <Btn icon={<Pencil size={13} />} onClick={() => openEdit(c)}>{c.managed_by_inventory ? "View" : "Edit"}</Btn>
+            <Btn icon={<Pencil size={13} />} onClick={() => openP.open(c.id)}>{c.managed_by_inventory ? "View" : "Edit"}</Btn>
             {c.managed_by_inventory ? (
               // Inventory owns the lifecycle: the sync retires the CI when the asset leaves AVA inventory.
               <span title="Retired automatically when the asset leaves CAIVA inventory" aria-label="Retired automatically when the asset leaves CAIVA inventory"
@@ -689,7 +703,7 @@ function CisTab() {
         </div>
         <div className="flex items-center gap-2">
           <RefreshBtn onClick={reloadAll} loading={loading} />
-          <NewBtn label="New CI" onClick={() => setEdit(blank)} />
+          <NewBtn label="New CI" onClick={() => openP.open("new")} />
         </div>
       </div>
       {error && <ErrorBanner msg={error} />}
@@ -698,7 +712,7 @@ function CisTab() {
         anyFilter ? <Empty icon={Server} title="No configuration items match" hint="Try clearing the filters." /> : (
           <EmptyAction icon={Server} title="No configuration items yet — add your first"
             hint="Create a CI, or sync from the CAIVA inventory above."
-            action={<NewBtn label="New CI" onClick={() => setEdit(blank)} />} />
+            action={<NewBtn label="New CI" onClick={() => openP.open("new")} />} />
         )
       ) : (
         <Table head={["Name", "Type", "Category", "Status", "Criticality", "Owner", ""]}>
@@ -718,7 +732,7 @@ function CisTab() {
           })}
         </Table>
       )}
-      {edit && <CiModal init={edit} types={types} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reloadAll(); }} />}
+      {edit && openP.id && <CiModal key={openP.id} init={edit} types={types} onClose={openP.close} onSaved={() => { openP.close(); reloadAll(); }} />}
       {preview && <SyncModal preview={preview} onClose={() => setPreview(null)} onSynced={onSynced} />}
     </div>
   );
