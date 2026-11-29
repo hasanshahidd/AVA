@@ -898,20 +898,33 @@ function SupportGroupsTab() {
   const hd = useHd<any>(`${G}/support-groups`);
   const tm = useHd<any>("/helpdesk/teams");
   const { err, busy, act } = useAct(hd.reload);
+  const [modal, setModal] = useState<"one" | "tiers" | null>(null);
   const groups: any[] = toList(hd.data, "support_groups");
   const teams: any[] = toList(tm.data, "teams");
+  const remove = (g: any) => {
+    if (!window.confirm(`Delete the support group ${g.code}? Tickets already in it keep the code but stop escalating through it.`)) return;
+    act(`del${g.id}`, () => call("delete", `${G}/support-groups/${g.id}`));
+  };
+  const actions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <RefreshBtn onClick={hd.reload} loading={hd.loading} />
+      <Btn icon={<Plus size={14} />} onClick={() => setModal("one")}>Add support group</Btn>
+      <Btn variant="primary" icon={<Layers size={14} />} onClick={() => setModal("tiers")}>Set up L1 / L2 / L3</Btn>
+    </div>
+  );
   return (
-    <Section title="Support groups" description="Maps each Help Desk support group to a CAIVA Administration team. Changes save immediately."
-      action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
+    <Section title="Support groups" description="Each support group points to a CAIVA team. Escalation moves a ticket L1 → L2 → L3 through groups coded GRP-NAME-L1, -L2 and -L3."
+      action={actions}>
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="support groups">
-        {groups.length === 0 ? <Empty icon={Users} title="No support groups" hint="Support groups come from the ITSM baseline your CAIVA administrator loads when the workspace is set up. If this stays empty, ask them to load it; you can then map each group to a team here." /> : (
-          <Table head={["Code", "Name", "Tier", "CAIVA team"]}>
+        {groups.length === 0 ? <Empty icon={Users} title="No support groups yet"
+          hint="Start with Set up L1 / L2 / L3: pick the team for each level and the escalation ladder is ready. When a ticket breaches its SLA it moves to the next level's team, which auto-assigns an agent." /> : (
+          <Table head={["Code", "Name", "Tier", "CAIVA team", ""]}>
             {groups.map((g) => (
               <tr key={g.id} className="hover:bg-slate-50/60">
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{g.code}</td>
-                <td className="px-4 py-2.5 text-xs text-slate-600">{/L([1-3])$/i.test(g.code || "") ? `Support tier L${(g.code as string).slice(-1)} (escalation)` : <Muted>—</Muted>}</td>
                 <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{g.name || <Muted>—</Muted>}</td>
+                <td className="px-4 py-2.5 text-xs text-slate-600">{/L([1-3])$/i.test(g.code || "") ? `Support tier L${(g.code as string).slice(-1)} (escalation)` : <Muted>—</Muted>}</td>
                 <td className="w-72 px-4 py-2">
                   <Select value={g.team_id != null ? String(g.team_id) : ""} disabled={busy === `g${g.id}`}
                     aria-label={`CAIVA team for ${g.name || g.code}`}
@@ -921,12 +934,87 @@ function SupportGroupsTab() {
                     {g.team_id != null && !teams.some((t) => t.id === g.team_id) && <option value={String(g.team_id)}>{g.team || `#${g.team_id}`}</option>}
                   </Select>
                 </td>
+                <td className="w-12 px-2 py-2 text-right">
+                  <IconBtn title={`Delete ${g.code}`} danger disabled={busy === `del${g.id}`} onClick={() => remove(g)}><Trash2 size={14} /></IconBtn>
+                </td>
               </tr>
             ))}
           </Table>
         )}
       </Gate>
+      {modal === "one" && <SupportGroupModal teams={teams} onClose={() => setModal(null)} onSaved={() => { setModal(null); hd.reload(); }} />}
+      {modal === "tiers" && <SupportTiersModal teams={teams} onClose={() => setModal(null)} onSaved={() => { setModal(null); hd.reload(); }} />}
     </Section>
+  );
+}
+
+function TeamPick({ value, onChange, teams, label }: { value: string; onChange: (v: string) => void; teams: any[]; label: string }) {
+  return (
+    <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>
+      <option value="">— pick a team —</option>
+      {teams.filter((t) => !t.disabled).map((t) => <option key={t.id} value={String(t.id)}>{t.team_name || t.name}</option>)}
+    </Select>
+  );
+}
+
+function SupportGroupModal({ teams, onClose, onSaved }: { teams: any[]; onClose: () => void; onSaved: () => void }) {
+  const [code, setCode] = useState("GRP-");
+  const [name, setName] = useState("");
+  const [team, setTeam] = useState("");
+  const { saving, err, save } = useSave(onSaved);
+  const valid = /^GRP-[A-Z0-9]{1,20}(-L[1-3])?$/.test(code) && !!name.trim();
+  const submit = () => save(() => call("post", `${G}/support-groups`, { code, name: name.trim(), team_id: team ? Number(team) : null }));
+  return (
+    <Modal open onClose={onClose} title="Add support group"
+      footer={<>
+        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn variant="primary" busy={saving} onClick={submit} disabled={!valid}>Add group</Btn>
+      </>}>
+      <FormError msg={err} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Code" required hint="GRP-NAME, or GRP-NAME-L1 / -L2 / -L3 for an escalation level. Capitals and digits.">
+          <Input value={code} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))} placeholder="GRP-NETWORK-L1" />
+        </Field>
+        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Network L1" /></Field>
+        <Field label="CAIVA team" hint="The team that works tickets in this group."><TeamPick value={team} onChange={setTeam} teams={teams} label="CAIVA team" /></Field>
+      </div>
+    </Modal>
+  );
+}
+
+function SupportTiersModal({ teams, onClose, onSaved }: { teams: any[]; onClose: () => void; onSaved: () => void }) {
+  const [label, setLabel] = useState("Service Desk");
+  const [stem, setStem] = useState("SD");
+  const [l1, setL1] = useState("");
+  const [l2, setL2] = useState("");
+  const [l3, setL3] = useState("");
+  const { saving, err, save } = useSave(onSaved);
+  const valid = /^[A-Z0-9]{1,20}$/.test(stem) && !!label.trim() && !!l1 && !!l2 && !!l3;
+  const submit = () => save(() => call("post", `${G}/support-groups/tiers`, {
+    stem, label: label.trim(), l1_team_id: Number(l1), l2_team_id: Number(l2), l3_team_id: Number(l3),
+  }));
+  return (
+    <Modal open onClose={onClose} title="Set up L1 / L2 / L3"
+      footer={<>
+        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn variant="primary" busy={saving} onClick={submit} disabled={!valid}>Create the three levels</Btn>
+      </>}>
+      <FormError msg={err} />
+      <p className="mb-3 text-[13px] text-slate-600">
+        Creates GRP-{stem || "…"}-L1, -L2 and -L3. A ticket starts at L1; when it breaches its SLA it moves to L2, then L3,
+        and the new level&apos;s team auto-assigns an agent. The same team can serve more than one level. The SLA times
+        themselves stay as set in Settings → SLA.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Name" required><Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Service Desk" /></Field>
+        <Field label="Short code" required hint="Capitals and digits, used in GRP-CODE-L1.">
+          <Input value={stem} onChange={(e) => setStem(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 20))} placeholder="SD" />
+        </Field>
+        <Field label="L1 team (first line)" required><TeamPick value={l1} onChange={setL1} teams={teams} label="L1 team" /></Field>
+        <Field label="L2 team" required><TeamPick value={l2} onChange={setL2} teams={teams} label="L2 team" /></Field>
+        <Field label="L3 team" required><TeamPick value={l3} onChange={setL3} teams={teams} label="L3 team" /></Field>
+      </div>
+    </Modal>
   );
 }
 

@@ -47,6 +47,7 @@ from ...models import (
     HDSLATarget,
     HDStateTransition,
     HDSupportGroupMap,
+    HDTicket,
     HDTicketPriority,
     HDTicketStatus,
     Team,
@@ -1179,5 +1180,86 @@ def r_list_support_groups(db: Session = Depends(get_db), _: bool = Depends(requi
 
 @router.patch("/support-groups/{gid}")
 def r_update_support_group(gid: int, body: SupportGroupUpdate, db: Session = Depends(get_db),
+                           current_user: GRCUser = Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
-    return update_support_group(db, tenant_id(db), gid, body)
+    tid = tenant_id(db)
+    res = update_support_group(db, tid, gid, body)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.update",
+             entity="support_group", entity_id=gid, after={"team_id": res["support_group"]["team_id"]})
+    db.commit()
+    return res
+
+
+# Codes the escalation engine understands: GRP-<STEM> or GRP-<STEM>-L1/L2/L3 (escalation.py).
+_SG_CODE = r"^GRP-[A-Z0-9]{1,20}(-L[1-3])?$"
+
+
+class SupportGroupCreate(BaseModel):
+    code: str = Field(..., pattern=_SG_CODE, max_length=40)
+    name: str = Field(..., min_length=1, max_length=200)
+    team_id: Optional[int] = None
+
+
+class SupportTierSetup(BaseModel):
+    stem: str = Field(..., pattern=r"^[A-Z0-9]{1,20}$")  # GRP-<stem>-L1..L3
+    label: str = Field(..., min_length=1, max_length=150)
+    l1_team_id: int
+    l2_team_id: int
+    l3_team_id: int
+
+
+def create_support_group(db: Session, tid: int, body: SupportGroupCreate) -> HDSupportGroupMap:
+    if db.query(HDSupportGroupMap.id).filter(HDSupportGroupMap.tenant_id == tid,
+                                             HDSupportGroupMap.code == body.code).first():
+        raise HTTPException(status_code=409, detail=f"Support group {body.code} already exists")
+    _require_team(db, tid, body.team_id)
+    row = HDSupportGroupMap(tenant_id=tid, code=body.code, name=body.name.strip(), team_id=body.team_id)
+    db.add(row)
+    db.flush()
+    return row
+
+
+@router.post("/support-groups")
+def r_create_support_group(body: SupportGroupCreate, db: Session = Depends(get_db),
+                           current_user: GRCUser = Depends(require_auth),
+                           _: bool = Depends(require_settings_manage)):
+    tid = tenant_id(db)
+    row = create_support_group(db, tid, body)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.create",
+             entity="support_group", entity_id=row.id, after={"code": row.code, "team_id": row.team_id})
+    db.commit()
+    return {"ok": True, "support_group": _support_group_row(row)}
+
+
+@router.post("/support-groups/tiers")
+def r_setup_support_tiers(body: SupportTierSetup, db: Session = Depends(get_db),
+                          current_user: GRCUser = Depends(require_auth),
+                          _: bool = Depends(require_settings_manage)):
+    """One escalation ladder: GRP-<stem>-L1/L2/L3, each mapped to its team, all or nothing."""
+    tid = tenant_id(db)
+    teams = {1: body.l1_team_id, 2: body.l2_team_id, 3: body.l3_team_id}
+    rows = [create_support_group(db, tid, SupportGroupCreate(
+        code=f"GRP-{body.stem}-L{n}", name=f"{body.label.strip()} L{n}", team_id=team)) for n, team in teams.items()]
+    for row in rows:
+        hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.create",
+                 entity="support_group", entity_id=row.id, after={"code": row.code, "team_id": row.team_id})
+    db.commit()
+    return {"ok": True, "support_groups": [_support_group_row(r) for r in rows]}
+
+
+@router.delete("/support-groups/{gid}")
+def r_delete_support_group(gid: int, db: Session = Depends(get_db),
+                           current_user: GRCUser = Depends(require_auth),
+                           _: bool = Depends(require_settings_manage)):
+    tid = tenant_id(db)
+    row = _get_or_404(db, HDSupportGroupMap, tid, gid, "support group")
+    in_use = (db.query(HDTicket.id).filter(HDTicket.tenant_id == tid, HDTicket.support_group_code == row.code,
+                                           HDTicket.status_category != "Resolved").count())
+    if in_use:
+        raise HTTPException(status_code=409, detail=f"{in_use} open ticket(s) are in {row.code}: move or resolve them first")
+    code = row.code
+    db.delete(row)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.delete",
+             entity="support_group", entity_id=gid, before={"code": code})
+    db.commit()
+    return {"ok": True}
