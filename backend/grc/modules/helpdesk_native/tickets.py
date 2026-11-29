@@ -627,7 +627,8 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
             src, fid = ticket_channel(t, False, agents), None
             kind = src.lower()
         out[str(t.id)] = {"department": dept, "source": src,
-                          "source_kind": kind, "source_finding_id": fid}
+                          "source_kind": kind, "source_finding_id": fid,
+                          "channel": ticket_channel(t, bool(vid), agents)}  # r6-dash: the dashboard's channel
     return out
 
 
@@ -645,9 +646,12 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
     if raised_by:
         query = query.filter(func.lower(HDTicket.raised_by) == raised_by.lower())
     rows = query.order_by(HDTicket.updated_at.desc()).all()
+    from . import drill  # r6-dash: the dashboard's drill-down filters, same definitions as its cards
+    rows = drill.apply(db, tid, rows, filters.get("drill") or {})
     ci_map, bs_map = _ci_bs_maps(db, tid, rows)
     origin = _origin_fields(db, tid, rows)
     risk = sla_watch.at_risk_ids(db, tid)  # tickets with a fired pre-breach warning
+    now = datetime.utcnow()
     # logged time is agent-only: the requester portal (raised_by set) doesn't get it
     spent = {} if raised_by else dict(
         db.query(HDTicketWorklog.ticket_id, func.sum(HDTicketWorklog.minutes))
@@ -659,6 +663,7 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
             **locations.row_fields(t, locs),
             **origin.get(str(t.id), {}),
             "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED,
+            **drill.row_fields(t, now, risk),
             **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0),
                                      "tags": tagged.get(t.id, [])})}
            for t in rows]

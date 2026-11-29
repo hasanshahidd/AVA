@@ -14,10 +14,11 @@ import { ArrowDown, ArrowDownRight, ArrowUp, ArrowUpRight, Inbox, Minus, Star } 
 import {
   Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { fmtDay, fmtMonth } from "./_dates";
+import { fmtDate, fmtDay } from "./_dates";
+import { NONE, type Drill, type DrillFn } from "./_drill";
 import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
-import { Avatar, changeSlaWaiting, useHd } from "./_ui";
+import { Avatar } from "./_ui";
 
 /* ---------- tokens shared with the breakdowns ---------- */
 export const ACCENT = T.base;
@@ -85,19 +86,25 @@ export function DeltaBadge({ delta, suffix = "%", negativeIsBetter, caption }: D
 }
 
 /* ---------- categorical breakdown as an on-brand 100% stacked bar + legend ---------- */
-export function Breakdown({ title, sub, data, kind, href }: {
+/** `param` = the ticket-list filter each part opens (with the card's window, via `drill`);
+ *  `noneLabel` = the server's "not set" label, opened as the list's "__none". */
+export function Breakdown({ title, sub, data, kind, drill, param, noneLabel }: {
   title: string; sub?: string; data: Record<string, number> | null | undefined;
-  kind?: "priority" | "status" | "cat"; href?: string;
+  kind?: "priority" | "status" | "cat"; drill?: DrillFn; param?: string; noneLabel?: string;
 }) {
   const map = kind === "priority" ? PRIORITY_TONE : kind === "status" ? STATUS_TONE : undefined;
   const parts: Part[] = useMemo(() => Object.entries(data || {})
     .filter(([, v]) => v > 0)
     .sort((a, b) => (kind === "priority" ? a[0].localeCompare(b[0]) : b[1] - a[1]))  // P1 … P5
-    .map(([name, n], i) => ({ key: name, label: map?.[name.toLowerCase()]?.label ?? name, n, c: toneFor(name, i, map) })),
-    [data, map]);
+    .map(([name, n], i) => ({
+      key: name, label: map?.[name.toLowerCase()]?.label ?? name, n, c: toneFor(name, i, map),
+      href: drill && param ? drill({ [param]: name === noneLabel ? NONE : name }) : undefined,
+    })),
+    [data, map, drill, param, noneLabel, kind]);
   const total = parts.reduce((s, p) => s + p.n, 0);
   return (
-    <Card title={title} sub={sub} href={href} cta="View tickets" ctaIcon>
+    <Card title={title} sub={<>{sub} · <b className="font-semibold text-[#334155]">{nfmt(total)}</b> tickets</>}
+      href={drill?.({})} cta={`Open all ${nfmt(total)} tickets`} ctaIcon>
       {parts.length === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-8 text-center text-[11.5px] text-[#94A3B8]">No tickets in this window</div>
       ) : (
@@ -112,13 +119,19 @@ export function Breakdown({ title, sub, data, kind, href }: {
 
 /* ---------- created vs resolved trend (+ optional SLA-fulfilled line) ---------- */
 export type TrendRow = { date: string; created: number; resolved: number };
-export function TrendChart({ data, slaByDate }: { data: TrendRow[]; slaByDate?: Record<string, number | null> }) {
+/** `drill`: clicking a day shows that day's created / resolved counts, each opening its list. */
+export function TrendChart({ data, slaByDate, drill }: { data: TrendRow[]; slaByDate?: Record<string, number | null>; drill?: DrillFn }) {
   const hasSla = slaByDate && Object.values(slaByDate).some((v) => v != null);
   const rows = data.map((r) => ({ ...r, sla: slaByDate?.[r.date] ?? null }));
+  const [picked, setPicked] = useState<string | null>(null);
+  const day = rows.find((r) => r.date === picked);
+  const onPick = (st: any) => { const d = st?.activeLabel; if (typeof d === "string") setPicked(d); };
+  const link = "font-semibold text-[#005B96] hover:underline";
   return (
-    <div className="h-64 w-full">
+    <div className="w-full">
+    <div className={`h-64 w-full ${drill ? "cursor-pointer" : ""}`}>
       <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={rows} margin={{ top: 8, right: hasSla ? 6 : 10, left: -20, bottom: 0 }}>
+        <ComposedChart data={rows} margin={{ top: 8, right: hasSla ? 6 : 10, left: -20, bottom: 0 }} onClick={drill ? onPick : undefined}>
           <defs>
             <linearGradient id="hdCreated" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={ACCENT} stopOpacity={0.28} /><stop offset="95%" stopColor={ACCENT} stopOpacity={0} /></linearGradient>
             <linearGradient id="hdResolved" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={T.success} stopOpacity={0.28} /><stop offset="95%" stopColor={T.success} stopOpacity={0} /></linearGradient>
@@ -134,6 +147,16 @@ export function TrendChart({ data, slaByDate }: { data: TrendRow[]; slaByDate?: 
           {hasSla && <Line yAxisId="r" type="monotone" dataKey="sla" name="SLA fulfilled %" stroke="#7C3AED" strokeWidth={2} dot={false} connectNulls />}
         </ComposedChart>
       </ResponsiveContainer>
+    </div>
+      {drill && (
+        <p className="m-0 mt-1 min-h-[18px] text-[11.5px] text-[#64748B]" aria-live="polite">
+          {day ? <>
+            <b className="font-semibold text-[#0F172A]">{fmtDate(day.date)}</b>:{" "}
+            <Link href={drill({ created_from: day.date, created_to: day.date })} className={link}>{nfmt(day.created)} created</Link>{" · "}
+            <Link href={drill({ created_from: null, created_to: null, resolved_from: day.date, resolved_to: day.date })} className={link}>{nfmt(day.resolved)} resolved</Link>
+          </> : "Click a day on the chart to open the tickets created or resolved that day."}
+        </p>
+      )}
     </div>
   );
 }
@@ -151,46 +174,55 @@ export function StarRating({ value, size = 18 }: { value: number; size?: number 
   );
 }
 
-/* ---------- tenant-wide SLA health, derived from the ticket list ---------- */
-const isOpenStatus = (s?: string) => !/resolved|closed|cancelled/i.test(s || "");
-export function slaBuckets(tickets: any[], now = Date.now()) {
-  const soon = now + 24 * 3600 * 1000;
-  let breached = 0, atRisk = 0, fulfilled = 0, onTrack = 0;
+/* ---------- tenant-wide SLA health, from the server's per-ticket sla_state ---------- */
+/** Open = not in a Resolved-category status (the server's status_category, as every card counts it). */
+export const isOpenT = (t: any) => (t.status_category ? t.status_category !== "Resolved" : !/resolved|closed|cancelled/i.test(t.status || ""));
+/** sla_state is computed on the server with the one breach rule (backend drill.py / sla_state.py). */
+export function slaBuckets(tickets: any[]) {
+  let breached = 0, atRisk = 0, fulfilled = 0, onTrack = 0, waiting = 0;
   for (const t of tickets) {
-    if (changeSlaWaiting(t)) { onTrack++; continue; } // clock not started yet
-    if (t.agreement_status === "Failed") { breached++; continue; }
-    if (t.agreement_status === "Fulfilled") { fulfilled++; continue; }
-    // agreement_status is the server's LIVE verdict (sla_state.py), the same one the reports count
-    if (!isOpenStatus(t.status)) continue; // resolved w/o verdict → ignore
-    const due = [t.response_by, t.resolution_by]
-      .map((d) => (d ? new Date(d).getTime() : NaN))
-      .filter((ms) => !Number.isNaN(ms));
-    if (due.some((ms) => ms <= soon)) atRisk++; else onTrack++;
+    if (t.sla_state === "breached") breached++;
+    else if (t.sla_state === "at_risk") atRisk++;
+    else if (t.sla_state === "met") fulfilled++;
+    else if (t.sla_state === "on_track") onTrack++;
+    else if (t.sla_state === "waiting") waiting++;
   }
-  return { breached, atRisk, fulfilled, onTrack };
+  return { breached, atRisk, fulfilled, onTrack, waiting };
 }
 
-export function SlaPanel({ tickets, href }: { tickets: any[]; href?: string }) {
+/** A big count that opens its list; the same look as the plain figure. */
+export function NumLink({ href, n, color = "#0F172A", label, big }: { href?: string; n: number; color?: string; label: string; big?: boolean }) {
+  const body = <><p className={`m-0 ${big ? "text-[28px]" : "text-[18px]"} font-semibold leading-none tabular-nums`} style={{ color }}>{nfmt(n)}</p><p className={`m-0 mt-1 ${big ? "text-[11px]" : "text-[10.5px]"} text-[#64748B]`}>{label}</p></>;
+  return href
+    ? <Link href={href} className="block rounded-[6px] px-1 hover:bg-[#F6F7FB]" title={`Open the ${nfmt(n)} ${label} tickets`}>{body}</Link>
+    : <div className="px-1">{body}</div>;
+}
+
+export function SlaPanel({ tickets, drill }: { tickets: any[]; drill?: DrillFn }) {
   const b = useMemo(() => slaBuckets(tickets), [tickets]);
-  const total = b.breached + b.atRisk + b.fulfilled + b.onTrack;
+  const total = b.breached + b.atRisk + b.fulfilled + b.onTrack + b.waiting;
   const decided = b.fulfilled + b.breached;
   const pct = decided ? (b.fulfilled / decided) * 100 : null;
+  const to = (sla: string) => drill?.({ sla });
   const parts: Part[] = [
-    { key: "breached", label: "Breached", n: b.breached, c: T.danger },
-    { key: "atRisk", label: "At risk (≤24h)", n: b.atRisk, c: "#B45309" },
-    { key: "onTrack", label: "On track", n: b.onTrack, c: T.base },
-    { key: "fulfilled", label: "Met SLA", n: b.fulfilled, c: T.success },
+    { key: "breached", label: "Breached", n: b.breached, c: T.danger, href: to("breached") },
+    { key: "atRisk", label: "At risk (≤24h)", n: b.atRisk, c: "#B45309", href: to("at_risk") },
+    { key: "onTrack", label: "On track", n: b.onTrack, c: T.base, href: to("on_track") },
+    { key: "fulfilled", label: "Met SLA", n: b.fulfilled, c: T.success, href: to("met") },
+    ...(b.waiting ? [{ key: "waiting", label: "Not started (change)", n: b.waiting, c: "#94A3B8", href: to("waiting") }] : []),
   ];
   return (
-    <Card title="SLA health" sub="All tickets, all time · breached = SLA failed or open past due" href={href} cta="View tickets" ctaIcon>
+    <Card title="SLA health" sub={<>Every ticket with an SLA clock, any age · <b className="font-semibold text-[#334155]">{nfmt(total)}</b> tickets</>}
+      href={to("met,breached,at_risk,on_track,waiting")} cta={`Open all ${nfmt(total)} tickets with an SLA`} ctaIcon>
       <div className="mb-3 flex items-end gap-3">
         <div>
           <p className="m-0 text-[28px] font-semibold leading-none text-[#0F172A]">{pct == null ? "—" : `${Math.round(pct)}%`}</p>
-          <p className="m-0 mt-1 text-[11px] text-[#64748B]">met ÷ (met + breached) · {nfmt(b.fulfilled)} of {nfmt(decided)}</p>
+          <p className="m-0 mt-1 text-[11px] text-[#64748B]">met ÷ (met + breached) · {nfmt(b.fulfilled)} of{" "}
+            {drill ? <Link href={to("met,breached")!} className="font-semibold text-[#005B96] hover:underline">{nfmt(decided)}</Link> : nfmt(decided)}</p>
         </div>
-        <div className="ml-auto flex gap-4 text-right">
-          <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.danger }}>{nfmt(b.breached)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">breached</p></div>
-          <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: "#B45309" }}>{nfmt(b.atRisk)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">at risk</p></div>
+        <div className="ml-auto flex gap-3 text-right">
+          <NumLink href={to("breached")} n={b.breached} color={T.danger} label="breached" />
+          <NumLink href={to("at_risk")} n={b.atRisk} color="#B45309" label="at risk" />
         </div>
       </div>
       {total === 0 ? (
@@ -228,23 +260,26 @@ export function PeriodSelect({ value, onChange }: { value: Period; onChange: (p:
 }
 
 /* ---------- executive summary bar (open / overdue / unassigned) ---------- */
-const isOpenS = (s?: string) => !/resolved|closed|cancelled/i.test(s || "");
-export function execStats(tickets: any[], now = Date.now()) {
+/** open = not Resolved-category; overdue = open with sla_state "breached" (the list's Open + SLA Breached). */
+export function execStats(tickets: any[]) {
   let open = 0, overdue = 0, unassigned = 0;
   for (const t of tickets) {
-    if (!isOpenS(t.status)) continue;
+    if (!isOpenT(t)) continue;
     open++;
-    const res = t.resolution_by ? new Date(t.resolution_by).getTime() : NaN;
-    if (!changeSlaWaiting(t) && (t.agreement_status === "Failed" || (!Number.isNaN(res) && res < now))) overdue++;
+    if (t.sla_state === "breached") overdue++;
     if (!t.agent) unassigned++;
   }
   return { open, overdue, unassigned, total: tickets.length };
 }
-export function ExecSummaryBar({ tickets, slaPct, periodLabel, updatedLabel, loading, error }: {
+export function ExecSummaryBar({ tickets, slaPct, periodLabel, updatedLabel, loading, error, drill, slaHref }: {
   tickets: any[]; slaPct: number | null; periodLabel: string; updatedLabel?: string; loading?: boolean; error?: string | null;
+  drill?: DrillFn; slaHref?: string;
 }) {
   const s = useMemo(() => execStats(tickets), [tickets]);
-  const B = ({ children }: { children: ReactNode }) => <b className="font-semibold text-[#0F172A]">{children}</b>;
+  const B = ({ children, href }: { children: ReactNode; href?: string }) => href
+    ? <Link href={href} className="font-semibold text-[#0F172A] underline decoration-[#CBD5E1] underline-offset-2 hover:text-[#005B96]">{children}</Link>
+    : <b className="font-semibold text-[#0F172A]">{children}</b>;
+  const open = (f: Drill = {}) => drill?.({ status: "__open", ...f });
   return (
     <section aria-label="Executive summary"
       className={`flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[14px] border border-[#E2E5EC] bg-white px-4 py-3 ${CARD_SHADOW}`}
@@ -253,10 +288,10 @@ export function ExecSummaryBar({ tickets, slaPct, periodLabel, updatedLabel, loa
         <Eyebrow>Service desk · right now</Eyebrow>
         <p className="m-0 mt-0.5 text-[13.5px] leading-[1.5] text-[#0F172A]" aria-live="polite">
           {loading && s.total === 0 ? "Loading tickets…" : error && s.total === 0 ? error : s.total === 0 ? "No tickets in this tenant yet — new tickets will appear here as they come in." : (
-            <><B>{nfmt(s.open)}</B> {s.open === 1 ? "ticket is" : "tickets are"} open
-              {s.overdue > 0 ? <>, <span style={{ color: T.danger }}><B>{nfmt(s.overdue)}</B> past SLA due</span></> : ", none past SLA due"}
-              {s.unassigned > 0 ? <>, <span style={{ color: T.warning }}><B>{nfmt(s.unassigned)}</B> unassigned</span></> : ""}
-              {slaPct != null ? <>. SLA compliance <B>{Math.round(slaPct)}%</B> (last {periodLabel}).</> : "."}</>
+            <><B href={open()}>{nfmt(s.open)}</B> {s.open === 1 ? "ticket is" : "tickets are"} open
+              {s.overdue > 0 ? <>, <span style={{ color: T.danger }}><B href={open({ sla: "breached" })}>{nfmt(s.overdue)}</B> past SLA due</span></> : ", none past SLA due"}
+              {s.unassigned > 0 ? <>, <span style={{ color: T.warning }}><B href={open({ agent: NONE })}>{nfmt(s.unassigned)}</B> unassigned</span></> : ""}
+              {slaPct != null ? <>. SLA compliance <B href={slaHref}>{Math.round(slaPct)}%</B> (last {periodLabel}).</> : "."}</>
           )}
         </p>
       </div>
@@ -303,32 +338,44 @@ const AGE_BUCKETS: { key: string; label: string; lo: number; hi: number; c: stri
   { key: "d7", label: "7–14 days", lo: 7, hi: 14, c: SEV.high.c },
   { key: "d14", label: "14+ days", lo: 14, hi: Infinity, c: SEV.critical.c },
 ];
-export function agingRows(tickets: any[], now = Date.now()): { rows: BarRow[]; open: number; oldest: number } {
+// server timestamps are naive UTC (same rule as _ui.utcDate)
+const ageDays = (t: any, now: number): number | null => {
+  const iso = t.created ? String(t.created) : "";
+  const ms = iso ? new Date(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`).getTime() : NaN;
+  return Number.isNaN(ms) ? null : (now - ms) / 86400000;
+};
+/** The backlog-aging bucket of a ticket; the list's ?age= filter uses this same function. */
+export function ageBucket(t: any, now = Date.now()): string | null {
+  const days = ageDays(t, now);
+  if (days == null) return null;
+  return (AGE_BUCKETS.find((x) => days >= x.lo && days < x.hi) || AGE_BUCKETS[AGE_BUCKETS.length - 1]).key;
+}
+export function agingRows(tickets: any[], now = Date.now(), drill?: DrillFn): { rows: BarRow[]; open: number; oldest: number } {
   const counts: Record<string, number> = {};
   let open = 0, oldest = 0;
   for (const t of tickets) {
-    if (!isOpenS(t.status)) continue;
-    const ms = t.created ? new Date(t.created).getTime() : NaN;
-    if (Number.isNaN(ms)) continue;
+    if (!isOpenT(t)) continue;
+    const days = ageDays(t, now);
+    if (days == null) continue;
     open++;
-    const days = (now - ms) / 86400000;
     if (days > oldest) oldest = days;
-    const b = AGE_BUCKETS.find((x) => days >= x.lo && days < x.hi) || AGE_BUCKETS[AGE_BUCKETS.length - 1];
-    counts[b.key] = (counts[b.key] || 0) + 1;
+    const k = ageBucket(t, now)!;
+    counts[k] = (counts[k] || 0) + 1;
   }
-  const rows: BarRow[] = AGE_BUCKETS.map((b) => ({ key: b.key, label: b.label, n: counts[b.key] || 0, c: b.c }));
+  const rows: BarRow[] = AGE_BUCKETS.map((b) => ({ key: b.key, label: b.label, n: counts[b.key] || 0, c: b.c,
+    href: drill?.({ status: "__open", age: b.key }) }));
   return { rows, open, oldest: Math.floor(oldest) };
 }
-export function BacklogAging({ tickets, href }: { tickets: any[]; href?: string }) {
-  const { rows, open, oldest } = useMemo(() => agingRows(tickets), [tickets]);
+export function BacklogAging({ tickets, drill }: { tickets: any[]; drill?: DrillFn }) {
+  const { rows, open, oldest } = useMemo(() => agingRows(tickets, Date.now(), drill), [tickets, drill]);
   return (
-    <Card title="Backlog aging" sub="Open tickets by time since created" href={href} cta="View tickets" ctaIcon>
+    <Card title="Backlog aging" sub="Open tickets by time since created, any age" href={drill?.({ status: "__open" })} cta={`Open all ${nfmt(open)} open tickets`} ctaIcon>
       {open === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-8 text-center text-[11.5px] text-[#94A3B8]">No open tickets</div>
       ) : (
         <div className="flex flex-1 flex-col">
           <div className="mb-3 flex items-end gap-3">
-            <div><p className="m-0 text-[28px] font-semibold leading-none text-[#0F172A]">{nfmt(open)}</p><p className="m-0 mt-1 text-[11px] text-[#64748B]">open in backlog</p></div>
+            <NumLink big href={drill?.({ status: "__open" })} n={open} label="open in backlog" />
             <div className="ml-auto text-right"><p className="m-0 text-[18px] font-semibold leading-none text-[#0F172A]">{oldest}d</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">oldest open</p></div>
           </div>
           <div className="flex-1"><BarList rows={rows} fill /></div>
@@ -338,54 +385,47 @@ export function BacklogAging({ tickets, href }: { tickets: any[]; href?: string 
   );
 }
 
-/* ---------- agent leaderboard (derived from the ticket list) ---------- */
-type AgentStat = { agent: string; handled: number; open: number; resolved: number; slaMet: number; slaFailed: number; csatSum: number; csatN: number };
-export function agentLeaderboard(tickets: any[]): AgentStat[] {
-  const by: Record<string, AgentStat> = {};
-  for (const t of tickets) {
-    const a = t.agent;
-    if (!a) continue;
-    const s = (by[a] = by[a] || { agent: a, handled: 0, open: 0, resolved: 0, slaMet: 0, slaFailed: 0, csatSum: 0, csatN: 0 });
-    s.handled++;
-    if (isOpenS(t.status)) s.open++; else s.resolved++;
-    if (t.agreement_status === "Fulfilled") s.slaMet++;
-    else if (t.agreement_status === "Failed") s.slaFailed++;
-    if (t.feedback_rating && t.feedback_rating > 0) { s.csatSum += t.feedback_rating * 5; s.csatN++; }
-  }
-  return Object.values(by).sort((a, b) => b.handled - a.handled);
-}
-export function AgentLeaderboard({ tickets, href }: { tickets: any[]; href?: string }) {
-  const rows = useMemo(() => agentLeaderboard(tickets).slice(0, 8), [tickets]);
-  // show the agent's name, as every other Help Desk table does (email local-part only if unknown)
-  const ag = useHd<{ agents: { email: string; agent_name: string }[] }>("/helpdesk/agents");
-  const nameOf = (email: string) => ag.data?.agents?.find((x) => (x.email || "").toLowerCase() === email.toLowerCase())?.agent_name || email.split("@")[0];
+/* ---------- agent leaderboard: the busiest rows of the server's windowed agent performance ---------- */
+const cellLink = "rounded-[4px] px-0.5 hover:bg-[#F6F7FB] hover:underline";
+/** A table cell value that opens its list (title says how many tickets it opens). */
+const Cell = ({ href, children, title }: { href?: string; children: ReactNode; title?: string }) =>
+  href ? <Link href={href} className={cellLink} title={title}>{children}</Link> : <>{children}</>;
+export function AgentLeaderboard({ rows: all, periodLabel, loading, error, drill }: {
+  rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null; drill?: DrillFn;
+}) {
+  const rows = useMemo(() => [...(all || [])].sort((a, b) => b.assigned - a.assigned || a.agent_name.localeCompare(b.agent_name)).slice(0, 8), [all]);
+  const d = (r: AgentPerfRow, f: Drill = {}) => drill?.({ agent: r.agent, ...f });
   return (
-    <Card title="Agent leaderboard" sub="Busiest agents · load, SLA & CSAT" href={href} cta="Agents" ctaIcon>
-      {rows.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-8 text-center text-[11.5px] text-[#94A3B8]">No assigned tickets yet</div>
+    <Card title="Agent leaderboard" sub={`Busiest agents · tickets created in the last ${periodLabel}`} href="/helpdesk/agents" cta="Agents" ctaIcon>
+      {loading && !all ? <Loading rows={5} /> : error && !all ? (
+        <Empty icon={<Inbox size={16} />} title="Leaderboard unavailable" body={error} compact />
+      ) : rows.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-8 text-center text-[11.5px] text-[#94A3B8]">No assigned tickets in this window</div>
       ) : (
-        <table className="w-full border-collapse text-[12px]">
+        <table className="w-full table-fixed border-collapse text-[12px]">
           <thead>
             <tr className="text-[10.5px] uppercase tracking-[.04em] text-[#94A3B8]">
               <th className="py-1 text-left font-semibold">Agent</th>
-              <th className="py-1 text-right font-semibold" title="Tickets handled">Load</th>
-              <th className="py-1 text-right font-semibold" title="Currently open">Open</th>
-              <th className="py-1 text-right font-semibold" title="SLA met vs breached">SLA</th>
-              <th className="py-1 text-right font-semibold" title="Avg CSAT /5">CSAT</th>
+              <th className="w-[52px] py-1 text-right font-semibold" title="Tickets assigned to the agent and created in the window">Load</th>
+              <th className="w-[48px] py-1 text-right font-semibold" title="Their tickets open now, any age">Open</th>
+              <th className="w-[52px] py-1 text-right font-semibold" title="met ÷ (met + breached) over their window tickets">SLA</th>
+              <th className="w-[48px] py-1 text-right font-semibold" title="Avg CSAT /5 over their rated window tickets">CSAT</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((s) => {
-              const slaTot = s.slaMet + s.slaFailed;
-              const slaPct = slaTot ? Math.round((s.slaMet / slaTot) * 100) : null;
-              const csat = s.csatN ? s.csatSum / s.csatN : null;
+            {rows.map((r) => {
+              const judged = r.sla_met + r.sla_breached;
               return (
-                <tr key={s.agent} className="border-t border-[#F1F3F7]">
-                  <td className="py-1.5 pr-2"><span className="flex min-w-0 items-center gap-2"><Avatar name={nameOf(s.agent)} size={22} /><span className="min-w-0 truncate text-[#0F172A]" title={s.agent}>{nameOf(s.agent)}</span></span></td>
-                  <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]">{nfmt(s.handled)}</td>
-                  <td className="py-1.5 text-right tabular-nums text-[#334155]">{nfmt(s.open)}</td>
-                  <td className="py-1.5 text-right tabular-nums" style={{ color: slaPct == null ? T.faint : slaPct >= 90 ? T.success : slaPct >= 60 ? T.warning : T.danger }}>{slaPct == null ? "—" : `${slaPct}%`}</td>
-                  <td className="py-1.5 text-right tabular-nums text-[#334155]">{csat == null ? "—" : csat.toFixed(1)}</td>
+                <tr key={r.agent} className="border-t border-[#F1F3F7]">
+                  <td className="py-1.5 pr-2"><Link href={d(r) || "/helpdesk/agents"} className="flex min-w-0 items-center gap-2 hover:underline" title={`Open ${r.agent_name}'s ${nfmt(r.assigned)} tickets`}><Avatar name={r.agent_name} size={22} /><span className="min-w-0 truncate text-[#0F172A]">{r.agent_name}</span></Link></td>
+                  <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]"><Cell href={d(r)}>{nfmt(r.assigned)}</Cell></td>
+                  <td className="py-1.5 text-right tabular-nums text-[#334155]"><Cell href={d(r, { status: "__open", created_from: null, created_to: null })}>{nfmt(r.open_now)}</Cell></td>
+                  <td className="py-1.5 text-right tabular-nums" style={{ color: r.sla_fulfilled_pct == null ? T.faint : r.sla_fulfilled_pct >= 90 ? T.success : r.sla_fulfilled_pct >= 60 ? T.warning : T.danger }}>
+                    <Cell href={judged ? d(r, { sla: "met,breached" }) : undefined} title={`${r.sla_met} met of ${judged} with an SLA verdict`}>{r.sla_fulfilled_pct == null ? "—" : `${Math.round(r.sla_fulfilled_pct)}%`}</Cell>
+                  </td>
+                  <td className="py-1.5 text-right tabular-nums text-[#334155]">
+                    <Cell href={r.feedback_count ? d(r, { has: "rating" }) : undefined} title={`${r.feedback_count} rated`}>{r.avg_feedback_rating == null ? "—" : r.avg_feedback_rating.toFixed(1)}</Cell>
+                  </td>
                 </tr>
               );
             })}
@@ -405,8 +445,28 @@ export type AgentPerfRow = {
   // round-3: utilisation = logged worklog ÷ SLA-calendar working time; FCR = one reply, never reopened
   utilisation_pct?: number | null; logged_hours?: number; working_hours?: number | null;
   fcr_pct?: number | null; fcr_count?: number;
+  first_response_count?: number; resolution_count?: number; // how many tickets each average covers
 };
 type PerfKey = keyof AgentPerfRow;
+/** The list each column's number opens for that agent (with the dashboard window); the count shown equals it. */
+type Win = { from_date: string; to_date: string };
+const resolvedWin = (w: Win): Drill => ({ created_from: null, created_to: null, resolved_from: w.from_date, resolved_to: w.to_date });
+const PERF_DRILL: Partial<Record<PerfKey, (r: AgentPerfRow, w: Win) => Drill | null>> = {
+  assigned: () => ({}),
+  resolved: (r, w) => (r.resolved ? resolvedWin(w) : null),
+  open_now: (r) => (r.open_now ? { created_from: null, created_to: null, status: "__open" } : null),
+  avg_first_response_hours: (r) => (r.first_response_count ? { has: "response" } : null),
+  avg_resolution_days: (r) => (r.resolution_count ? { has: "resolution" } : null),
+  sla_fulfilled_pct: (r) => (r.sla_met + r.sla_breached ? { sla: "met,breached" } : null),
+  avg_feedback_rating: (r) => (r.feedback_count ? { has: "rating" } : null),
+  fcr_pct: (r, w) => (r.fcr_count ? { ...resolvedWin(w), fcr: 1 } : null),
+};
+const PERF_TIP: Partial<Record<PerfKey, (r: AgentPerfRow) => string>> = {
+  avg_first_response_hours: (r) => `Average over ${r.first_response_count ?? 0} tickets with a first response`,
+  avg_resolution_days: (r) => `Average over ${r.resolution_count ?? 0} resolved tickets`,
+  sla_fulfilled_pct: (r) => `${r.sla_met} met of ${r.sla_met + r.sla_breached} with an SLA verdict`,
+  fcr_pct: (r) => `${r.fcr_count ?? 0} first-contact resolutions`,
+};
 const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPerfRow) => ReactNode }[] = [
   { key: "assigned", label: "Assigned", title: "Assigned tickets created in the window", fmt: (r) => nfmt(r.assigned) },
   { key: "resolved", label: "Resolved", title: "Resolved in the window", fmt: (r) => nfmt(r.resolved) },
@@ -424,7 +484,9 @@ const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPer
     </span>) },
   { key: "fcr_pct", label: "FCR", title: "First-contact resolution: resolved with one agent reply, never reopened", fmt: (r) => (r.fcr_pct == null ? "—" : <>{r.fcr_pct}%<span className="ml-1 text-[10.5px] text-[#94A3B8]">{r.fcr_count}/{r.resolved}</span></>) },
 ];
-export function AgentPerformance({ rows, periodLabel, loading, error }: { rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null }) {
+export function AgentPerformance({ rows, periodLabel, loading, error, drill, window: win }: {
+  rows: AgentPerfRow[] | null; periodLabel: string; loading?: boolean; error?: string | null; drill?: DrillFn; window?: Win;
+}) {
   const [sort, setSort] = useState<{ key: PerfKey; desc: boolean }>({ key: "assigned", desc: true });
   const sorted = useMemo(() => [...(rows || [])].sort((a, b) => {
     const x = a[sort.key], y = b[sort.key];
@@ -459,8 +521,19 @@ export function AgentPerformance({ rows, periodLabel, loading, error }: { rows: 
             <tbody>
               {sorted.map((r) => (
                 <tr key={r.agent} className="border-t border-[#F1F3F7]">
-                  <td className="py-1.5 pr-2"><span className="flex min-w-0 items-center gap-2"><Avatar name={r.agent} size={22} /><span className="min-w-0 truncate text-[#0F172A]" title={r.agent}>{r.agent_name}</span></span></td>
-                  {PERF_COLS.map((c) => <td key={c.key} className="py-1.5 text-right tabular-nums text-[#334155]">{c.fmt(r)}</td>)}
+                  <td className="py-1.5 pr-2">
+                    <Cell href={drill?.({ agent: r.agent })} title={`Open ${r.agent_name}'s ${nfmt(r.assigned)} tickets`}>
+                      <span className="inline-flex min-w-0 max-w-full items-center gap-2 align-middle"><Avatar name={r.agent_name} size={22} /><span className="min-w-0 truncate text-[#0F172A]">{r.agent_name}</span></span>
+                    </Cell>
+                  </td>
+                  {PERF_COLS.map((c) => {
+                    const f = drill && win ? PERF_DRILL[c.key]?.(r, win) : null;
+                    return (
+                      <td key={c.key} className="py-1.5 text-right tabular-nums text-[#334155]">
+                        <Cell href={f ? drill!({ agent: r.agent, ...f }) : undefined} title={PERF_TIP[c.key]?.(r)}>{c.fmt(r)}</Cell>
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
@@ -474,15 +547,16 @@ export function AgentPerformance({ rows, periodLabel, loading, error }: { rows: 
 /* ---------- CSAT distribution: 1–5 star histogram (tenant-wide) ---------- */
 const STAR_C: Record<number, string> = { 5: T.success, 4: "#10B981", 3: SEV.medium.c, 2: SEV.high.c, 1: SEV.critical.c };
 export type FeedbackDist = { data: Record<string, number>; average: number; total: number };
-export function CsatDistribution({ fb, href }: { fb: FeedbackDist | null; href?: string }) {
+export function CsatDistribution({ fb, drill, periodLabel }: { fb: FeedbackDist | null; drill?: DrillFn; periodLabel: string }) {
   const dist = fb?.data || {};
   const total = fb?.total ?? 0;
   const rows: BarRow[] = [5, 4, 3, 2, 1].map((star) => {
     const n = Number(dist[String(star)] ?? dist[star as any] ?? 0);
-    return { key: String(star), label: <span className="inline-flex items-center gap-1 tabular-nums">{star}<Star size={11} fill={STAR_C[star]} strokeWidth={0} /></span>, n, c: STAR_C[star], title: `${star}-star · ${n} (${pctOf(n, total)}%)` };
+    return { key: String(star), label: <span className="inline-flex items-center gap-1 tabular-nums">{star}<Star size={11} fill={STAR_C[star]} strokeWidth={0} /></span>, n, c: STAR_C[star],
+      title: `${star}-star · ${n} (${pctOf(n, total)}%)`, href: n ? drill?.({ csat: star }) : undefined };
   });
   return (
-    <Card title="Customer satisfaction" sub="CSAT rating distribution · all rated tickets" href={href} cta="View tickets" ctaIcon>
+    <Card title="Customer satisfaction" sub={`CSAT ratings · tickets created in the last ${periodLabel}`} href={total ? drill?.({ has: "rating" }) : undefined} cta={`Open the ${nfmt(total)} rated tickets`} ctaIcon>
       {total === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[12px] bg-[#F6F7FB] py-8 text-center">
           <Star size={18} className="text-[#CBD5E1]" />
@@ -494,7 +568,8 @@ export function CsatDistribution({ fb, href }: { fb: FeedbackDist | null; href?:
           <div className="mb-3 flex items-center gap-3">
             <p className="m-0 text-[28px] font-semibold leading-none text-[#0F172A]">{fb?.average?.toFixed(1)}<span className="text-[15px] font-medium text-[#94A3B8]">/5</span></p>
             <StarRating value={fb?.average ?? 0} size={18} />
-            <span className="ml-auto text-[11px] text-[#64748B]">{nfmt(total)} rated</span>
+            {drill ? <Link href={drill({ has: "rating" })} className="ml-auto text-[11px] font-semibold text-[#005B96] hover:underline">{nfmt(total)} rated</Link>
+              : <span className="ml-auto text-[11px] text-[#64748B]">{nfmt(total)} rated</span>}
           </div>
           <div className="flex-1"><BarList rows={rows} labelWidth={44} fill /></div>
         </div>
@@ -504,29 +579,39 @@ export function CsatDistribution({ fb, href }: { fb: FeedbackDist | null; href?:
 }
 
 /* ---------- SLA-breach trend (tenant-wide Failed-SLA over time) ---------- */
-export type ViolationSeries = { data: { date: string; count: number }[]; total: number; percentage_change: number | null };
-export function BreachTrend({ series, periodLabel, href }: { series: ViolationSeries | null; periodLabel: string; href?: string }) {
+export type ViolationSeries = { data: { date: string; count: number; from?: string; to?: string }[]; total: number; percentage_change: number | null };
+const bucketLabel = (d: { date: string; from?: string; to?: string }) =>
+  d.from && d.to ? (d.from === d.to ? fmtDay(d.from) : `${fmtDay(d.from)} – ${fmtDay(d.to)}`) : d.date;
+export function BreachTrend({ series, periodLabel, drill }: { series: ViolationSeries | null; periodLabel: string; drill?: DrillFn }) {
   const data = series?.data || [];
   const total = series?.total ?? 0;
   const max = Math.max(1, ...data.map((d) => d.count));
+  const all = drill?.({ sla: "breached" });
   return (
-    <Card title="SLA breaches over time" sub={`Created in the last ${periodLabel} · SLA failed or open past due`} href={href} cta="View tickets" ctaIcon>
+    <Card title="SLA breaches over time" sub={`Created in the last ${periodLabel} · SLA failed or open past due`} href={total ? all : undefined} cta={`Open the ${nfmt(total)} breached tickets`} ctaIcon>
       <div className="mb-3 flex items-center gap-2">
-        <p className="m-0 text-[28px] font-semibold leading-none" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</p>
+        {all ? <Link href={all} className="m-0 text-[28px] font-semibold leading-none hover:underline" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</Link>
+          : <p className="m-0 text-[28px] font-semibold leading-none" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</p>}
         <p className="m-0 text-[11px] text-[#64748B]">breached</p>
         {series?.percentage_change != null && <span className="ml-auto"><DeltaBadge delta={series.percentage_change} suffix="%" negativeIsBetter caption={`vs prior ${periodLabel}`} /></span>}
       </div>
       {data.length === 0 || total === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-6 text-center text-[11.5px] text-[#94A3B8]">No SLA breaches in this window</div>
       ) : (
-        <div className="flex flex-1 items-end gap-[3px] pt-2" role="img" aria-label={`SLA breaches per bucket, ${data.map((d) => `${d.date}: ${d.count}`).join(", ")}`} style={{ minHeight: 96 }}>
-          {data.map((d) => (
-            <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1" title={`${d.date}: ${d.count} breached`}>
+        <div className="flex flex-1 items-end gap-[3px] pt-2" aria-label={`SLA breaches per bucket, ${data.map((d) => `${bucketLabel(d)}: ${d.count}`).join(", ")}`} style={{ minHeight: 96 }}>
+          {data.map((d) => {
+            const tip = `${bucketLabel(d)}: ${d.count} breached`;
+            const body = (<>
               <span className="text-[10px] font-semibold tabular-nums text-[#64748B]">{d.count || ""}</span>
               <i className="block w-full max-w-[26px] rounded-t-[4px]" style={{ height: `${Math.max(d.count ? 3 : 0, (d.count / max) * 80)}px`, background: d.count ? SEV.critical.c : "transparent" }} />
-              <span className="w-full truncate text-center text-[9px] text-[#94A3B8]">{d.date.length > 7 ? fmtDay(d.date) : fmtMonth(`${d.date}-01`)}</span>
-            </div>
-          ))}
+              {/* a week bucket shows its first day; the full range is in the tooltip */}
+              <span className="w-full truncate text-center text-[9px] text-[#94A3B8]">{d.from ? fmtDay(d.from) : d.date}</span>
+            </>);
+            const cls = "flex min-w-0 flex-1 flex-col items-center justify-end gap-1";
+            return d.count && drill && d.from && d.to
+              ? <Link key={d.date} href={drill({ sla: "breached", created_from: d.from, created_to: d.to })} className={`${cls} rounded-[4px] hover:bg-[#FDF2F2]`} title={`${tip} — open them`}>{body}</Link>
+              : <div key={d.date} className={cls} title={tip}>{body}</div>;
+          })}
         </div>
       )}
     </Card>
@@ -534,16 +619,9 @@ export function BreachTrend({ series, periodLabel, href }: { series: ViolationSe
 }
 
 /* ---------- at-risk tickets (open, SLA breached or due within 24h) ---------- */
-export function atRiskTickets(tickets: any[], now = Date.now()): any[] {
-  const soon = now + 24 * 3600 * 1000;
-  return tickets.filter((t) => {
-    if (!isOpenS(t.status) || changeSlaWaiting(t)) return false;
-    if (t.agreement_status === "Failed") return true;
-    return [t.response_by, t.resolution_by].some((d) => {
-      const ms = d ? new Date(d).getTime() : NaN;
-      return !Number.isNaN(ms) && ms <= soon;
-    });
-  }).sort((a, b) => {
+/** Open tickets the server marks breached or at risk (the list's Open + SLA "breached,at_risk"). */
+export function atRiskTickets(tickets: any[]): any[] {
+  return tickets.filter((t) => isOpenT(t) && (t.sla_state === "breached" || t.sla_state === "at_risk")).sort((a, b) => {
     const da = Math.min(...[a.response_by, a.resolution_by].map((d) => (d ? new Date(d).getTime() : Infinity)));
     const db = Math.min(...[b.response_by, b.resolution_by].map((d) => (d ? new Date(d).getTime() : Infinity)));
     return da - db;

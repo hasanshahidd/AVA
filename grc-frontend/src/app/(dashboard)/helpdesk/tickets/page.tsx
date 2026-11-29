@@ -3,18 +3,21 @@
 /**
  * Help Desk — the unified ticket list (every process, every department).
  *
- * Reads GET /helpdesk/tickets once and filters client-side. Every filter lives in
+ * Reads GET /helpdesk/tickets and filters client-side. Every filter lives in
  * the URL query (?process=&status=&priority=&team=&agent=&source=&sla=&tag=&q=), so a
  * filtered list survives Back/refresh and can be shared as a link; saved views
  * store the same filter object. Rows can be multi-selected for bulk changes.
+ * Dashboard drill-downs add the _drill.ts SERVER_KEYS (created/resolved window, category,
+ * department, channel, has, csat, fr_sla, res_sla, fcr), which the server applies with the
+ * dashboard's own definitions, and `back` (the dashboard URL to return to).
  * shortcut: the whole list is loaded and filtered in the browser — fine for a few
  * thousand tickets; move filtering server-side (list_tickets **filters) beyond that.
  */
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, utcDate, changeSlaWaiting } from "../_ui";
+import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, changeSlaWaiting } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
@@ -23,6 +26,8 @@ import { HowThisWorks } from "../_how";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
 import { TagChip } from "../_tagchip";
+import { CHIP_KEYS, NONE, SERVER_KEYS, backLabel, chipKeys, chipLabel, safeBack, slaLabel } from "../_drill";
+import { ageBucket, isOpenT } from "../_dash";
 
 const PROCESSES: { v: string; l: string }[] = [
   { v: "incident", l: "Incidents" }, { v: "problem", l: "Problems" }, { v: "change", l: "Changes" },
@@ -36,9 +41,9 @@ const SOURCE_LABEL: Record<string, string> = {
   vulnerability: "Vulnerability finding", linked: "Linked ticket", email: "Email", portal: "Portal",
   agent: "Agent", integration: "Integration", whatsapp: "WhatsApp",
 };
-const FILTER_KEYS =["process", "status", "priority", "team", "agent", "source", "sla", "major", "location", "tag", "q"] as const;
-const OPEN = "__open", UNASSIGNED = "__none", ME = "__me";
-const DONE_CATEGORIES = ["resolved", "closed"];
+const FILTER_KEYS = ["process", "status", "priority", "team", "agent", "source", "sla", "major", "location", "tag", "q", ...CHIP_KEYS] as const;
+const OPEN = "__open", UNASSIGNED = NONE, ME = "__me";
+const SLA_OPTS = [{ v: "breached", l: "Breached" }, { v: "at_risk", l: "At risk (≤24h)" }, { v: "on_track", l: "On track" }, { v: "met", l: "Met" }];
 const PAGE_SIZE = 50;
 
 /** "Where did this ticket come from" cell: a finding deep-links to the vuln. */
@@ -63,6 +68,8 @@ function readUrl(p: URLSearchParams): Filters {
 function writeUrl(f: Filters, page = 1) {
   const p = new URLSearchParams();
   FILTER_KEYS.forEach((k) => f[k] && p.set(k, f[k]));
+  const back = new URLSearchParams(window.location.search).get("back");
+  if (back) p.set("back", back); // keep the way back to the dashboard while filters change
   if (page > 1) p.set("page", String(page));
   const qs = p.toString();
   window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
@@ -78,7 +85,15 @@ export default function HelpDeskTicketsPage() {
 
 function HelpDeskTickets() {
   const searchParams = useSearchParams();
-  const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/tickets");
+  // drill-down filters go to the server (same definitions as the dashboard card); the rest filter here
+  const serverQs = useMemo(() => {
+    const sp = new URLSearchParams();
+    SERVER_KEYS.forEach((k) => { const v = searchParams.get(k); if (v) sp.set(k, v); });
+    const qs = sp.toString();
+    return qs ? `?${qs}` : "";
+  }, [searchParams]);
+  const back = safeBack(searchParams.get("back"));
+  const { data, loading, error, reload } = useHd<{ tickets: any[] }>(`/helpdesk/tickets${serverQs}`);
   const { data: meta } = useHd<any>("/helpdesk/meta");
   const { data: teamsData } = useHd<any>("/helpdesk/teams");
   const { data: agentsData } = useHd<any>("/helpdesk/agents");
@@ -104,42 +119,32 @@ function HelpDeskTickets() {
   }, []);
   const set = (k: string, v: string) => apply({ ...f, [k]: v });
 
+  const [now] = useState(() => Date.now()); // one clock for the age filter, like the dashboard's backlog card
   const tickets = data?.tickets || [];
-  const statusCat = useMemo(() => {
-    const m: Record<string, string> = {};
-    (meta?.statuses || []).forEach((s: any) => { m[s.name] = (s.category || "").toLowerCase(); });
-    return m;
-  }, [meta]);
-  const isDone = useCallback(
-    (t: any) => DONE_CATEGORIES.includes(statusCat[t.status] || "") || /resolved|closed/i.test(t.status || ""),
-    [statusCat],
-  );
-  const breached = useCallback((t: any) => {
-    if (t.agreement_status === "Failed") return true;
-    if (isDone(t) || changeSlaWaiting(t) || !t.resolution_by) return false;
-    return utcDate(t.resolution_by).getTime() < Date.now();
-  }, [isDone]);
+  // open/done and the SLA state come from the server row (status_category, sla_state): the dashboard's definitions
+  const isDone = useCallback((t: any) => !isOpenT(t), []);
 
   // everything but the process filter (so the process tabs can show counts)
   const base = useMemo(() => {
     const needle = (f.q || "").trim().toLowerCase().replace(/^#/, "");
     return tickets.filter((t) => {
       if (f.status === OPEN ? isDone(t) : f.status && t.status !== f.status) return false;
-      if (f.priority && t.priority !== f.priority) return false;
-      if (f.team && t.team !== f.team) return false;
+      if (f.priority && (f.priority === NONE ? !!t.priority : t.priority !== f.priority)) return false;
+      if (f.team && (f.team === NONE ? !!t.team : t.team !== f.team)) return false;
+      if (f.status_category && (t.status_category || "Open") !== f.status_category) return false;
+      if (f.age && ageBucket(t, now) !== f.age) return false;
       if (f.agent === UNASSIGNED ? !!t.agent
         : f.agent === ME ? !me || (t.agent || "").toLowerCase() !== me.toLowerCase()
         : f.agent && t.agent !== f.agent) return false;
       if (f.source && t.source_kind !== f.source) return false;
       if (f.location && t.location !== f.location && !(t.location || "").startsWith(`${f.location} › `)) return false; // a site matches its buildings/floors
       if (f.tag && !(t.tags || []).includes(f.tag)) return false;
-      if (f.sla === "breached" && !breached(t)) return false;
-      if (f.sla === "at_risk" && (!t.sla_at_risk || breached(t))) return false;
+      if (f.sla && !f.sla.split(",").includes(t.sla_state || "")) return false;
       if (f.major === "major" ? !t.is_major : f.major === "linked" ? !t.is_major && !t.major_parent_id : false) return false;
       if (needle && ![t.subject, t.name, t.contact].some((v) => String(v || "").toLowerCase().includes(needle))) return false;
       return true;
     });
-  }, [tickets, f, me, isDone, breached]);
+  }, [tickets, f, me, isDone, now]);
   const rows = useMemo(
     () => (f.process ? base.filter((t) => (t.process || "incident") === f.process) : base),
     [base, f.process],
@@ -188,6 +193,16 @@ function HelpDeskTickets() {
   const exportXlsx = () => downloadXlsx(`tickets-${new Date().toISOString().slice(0, 10)}.xlsx`, EXPORT_HEAD, exportRows(), "Tickets");
   const toggle = (n: string) => setSel((s) => { const x = new Set(s); x.has(n) ? x.delete(n) : x.add(n); return x; });
   const active = FILTER_KEYS.some((k) => f[k]);
+  // filters with no dropdown (from a dashboard link), each removable
+  const chips = CHIP_KEYS.flatMap((k) => {
+    const v = f[k];
+    const label = v ? chipLabel(k, v, f as Record<string, string>) : null;
+    return label ? [{ k, label }] : [];
+  });
+  const drop = (k: string) => apply(Object.fromEntries(Object.entries(f).filter(([key]) => !chipKeys(k).includes(key))) as Filters);
+  // the dropdowns can show a value that came from a link even when it is not a stock option
+  const withCurrent = (k: string, opts: { v: string; l: string }[], label: (v: string) => string) =>
+    f[k] && !opts.some((o) => o.v === f[k]) ? [...opts, { v: f[k]!, l: label(f[k]!) }] : opts;
 
   const SEL = "h-8 rounded-[9px] border border-[#E2E5EC] bg-white px-2 text-[12.5px] text-[#334155] outline-none focus:border-[#005B96]";
   const pick = (k: string, label: string, opts: { v: string; l: string }[]) => (
@@ -209,6 +224,7 @@ function HelpDeskTickets() {
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Ticket} title="Tickets" subtitle="Every request across all processes and departments"
         actions={<>
+          {back && <Link href={back} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ArrowLeft size={14} /> {backLabel(back)}</Link>}
           <Btn icon={<Download size={14} />} onClick={exportCsv} disabled={!rows.length} title="Download every ticket matching the filters">Export CSV</Btn>
           <Btn icon={<Download size={14} />} onClick={exportXlsx} disabled={!rows.length} title="Download every ticket matching the filters">Excel</Btn>
           <NewBtn label="New ticket" onClick={newForm.open} />
@@ -219,6 +235,8 @@ function HelpDeskTickets() {
         request, problem, change); the dropdowns narrow it further, and every filter is kept in the page address so you can bookmark
         or share a filtered list. <b>Save view</b> stores the current filters for one-click reuse. Tick rows to change status,
         priority, team or assignee, or send one reply, for all of them at once. <b>Export CSV</b> downloads whatever the filters currently show.
+        Opened from a dashboard number, the list applies that card&apos;s exact rule (listed under <b>Also filtered by</b>), the
+        ticket total above equals the number you clicked, and <b>Back to Help Desk dashboard</b> returns to the same window and view.
       </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
@@ -236,14 +254,14 @@ function HelpDeskTickets() {
             placeholder="Search subject, #id or contact…"
             className="h-8 w-full rounded-[9px] border border-[#E2E5EC] bg-white pl-9 pr-3 text-[13px] outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15" />
         </div>
-        {pick("status", "Status", [{ v: OPEN, l: "Open (not resolved/closed)" }, ...plain(statuses)])}
-        {pick("priority", "Priority", plain(priorities))}
-        {pick("team", "Team", plain(teams))}
-        {pick("agent", "Assignee", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))])}
+        {pick("status", "Status", [{ v: OPEN, l: "Open (not in the Resolved group)" }, ...plain(statuses)])}
+        {pick("priority", "Priority", withCurrent("priority", [...plain(priorities), { v: NONE, l: "No priority" }], (v) => v))}
+        {pick("team", "Team", withCurrent("team", [...plain(teams), { v: NONE, l: "No team" }], (v) => v))}
+        {pick("agent", "Assignee", withCurrent("agent", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))], (v) => v))}
         {pick("source", "Source", sources)}
         {locs.length > 0 && pick("location", "Location", locs)}
         {(tagsData?.tags || []).length > 0 && pick("tag", "Tag", plain((tagsData?.tags || []).map((x) => x.name)))}
-        {pick("sla", "SLA", [{ v: "breached", l: "Breached / overdue" }, { v: "at_risk", l: "SLA: at risk" }])}
+        {pick("sla", "SLA", withCurrent("sla", SLA_OPTS, slaLabel))}
         {pick("major", "Major", [{ v: "major", l: "Major incidents" }, { v: "linked", l: "Major + linked incidents" }])}
         {active && (
           <button onClick={() => apply({})} className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#475569] hover:text-[#005B96]">
@@ -251,6 +269,22 @@ function HelpDeskTickets() {
           </button>
         )}
       </div>
+
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Filters from the dashboard">
+          <span className="text-[12px] text-[#64748B]">Also filtered by:</span>
+          {chips.map((c) => (
+            <button key={c.k} onClick={() => drop(c.k)} title="Remove this filter"
+              className="inline-flex items-center gap-1 rounded-full border border-[#005B96]/30 bg-[#005B96]/5 px-2.5 py-0.5 text-[12px] font-medium text-[#005B96] hover:bg-[#005B96]/10">
+              {c.label} <X size={12} aria-hidden />
+            </button>
+          ))}
+        </div>
+      )}
+
+      <p className="m-0 text-[13px] text-[#334155]" aria-live="polite">
+        {loading ? "Counting tickets…" : <><b className="text-[15px] font-semibold text-[#0F172A]">{rows.length.toLocaleString()}</b> {rows.length === 1 ? "ticket" : "tickets"}{active ? " match these filters" : ""}</>}
+      </p>
 
       <ViewsMenu me={me} current={f} onApply={apply} />
 
@@ -308,14 +342,14 @@ function HelpDeskTickets() {
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
                 <td className="px-4 py-2.5">
                   <SlaBadge due={t.resolution_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} />
-                  {t.sla_at_risk && !breached(t) && !isDone(t) && <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700">At risk</span>}
+                  {t.sla_state === "at_risk" && <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700">At risk</span>}
                 </td>
                 <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
               </tr>
             ))}
           </Table>
           <div className="mt-2 flex items-center justify-between text-[12.5px] text-[#475569]">
-            <span>Showing {(cur - 1) * PAGE_SIZE + 1}–{(cur - 1) * PAGE_SIZE + pageRows.length} of {rows.length}</span>
+            <span>Showing {((cur - 1) * PAGE_SIZE + 1).toLocaleString()}–{((cur - 1) * PAGE_SIZE + pageRows.length).toLocaleString()} of {rows.length.toLocaleString()}</span>
             {pages > 1 && (
               <div className="flex items-center gap-1.5">
                 <Btn icon={<ChevronLeft size={14} />} disabled={cur <= 1} onClick={() => goPage(cur - 1)} aria-label="Previous page">Prev</Btn>

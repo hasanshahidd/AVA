@@ -61,7 +61,9 @@ export default function ReleasesPage() {
               <td className="px-4 py-2.5 font-mono text-[12px] text-[#475569]">{r.version || "—"}</td>
               <td className="px-4 py-2.5"><ReleaseStatus status={r.status} /></td>
               <td className="px-4 py-2.5 text-[12px] text-[#475569]">{r.planned_start ? `${fmtWhen(r.planned_start)} → ${fmtWhen(r.planned_end) || "?"}` : "—"}</td>
-              <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{r.readiness?.total ?? 0}</td>
+              <td className="px-4 py-2.5 text-[12.5px] tabular-nums text-[#475569]">
+                {r.readiness?.total ? <Link href={`/helpdesk/releases/${r.id}`} className="font-medium text-[#005B96] hover:underline" title="Open the release to see its changes">{r.readiness.total}</Link> : 0}
+              </td>
               <td className="px-4 py-2.5"><ReadyBadge readiness={r.readiness} /></td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{r.release_manager || "—"}</td>
             </tr>

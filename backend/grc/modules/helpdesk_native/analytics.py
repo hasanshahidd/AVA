@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Optional
 
 from dateutil.relativedelta import relativedelta
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -80,21 +80,24 @@ def _scope_match(t, scope: str, identifier, customer_id: Optional[int]) -> bool:
 # ═══════════════════════════════════════════════════════════════════════════
 # ticket_stats.py  →  per-entity feedback / SLA violations / avg-time
 # ═══════════════════════════════════════════════════════════════════════════
-def get_feedback_received(db: Session, tid: int, scope: str, value) -> dict:
-    """ticket_stats.get_feedback_received — 1–5 star distribution + weighted avg."""
+def get_feedback_received(db: Session, tid: int, scope: str, value,
+                          from_date=None, to_date=None) -> dict:
+    """ticket_stats.get_feedback_received — 1–5 star distribution + average. With a window,
+    only tickets CREATED in it (the dashboard's KPI window). The average is the mean of the
+    raw ratings (x5), the same figure as the dashboard's Avg feedback KPI; the bars use stars."""
+    from . import drill
     customer_id = _resolve_customer_id(db, tid, value) if scope == "customer" else None
     distribution = dict.fromkeys(range(1, 6), 0)
-    total = weighted = 0
-    for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all():
-        if not (t.feedback_rating and t.feedback_rating > 0):
+    raw = []
+    f = drill.parse({"created_from": from_date, "created_to": to_date})
+    for t in drill.apply(db, tid, db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all(), f):
+        star = drill.stars(t.feedback_rating)
+        if star is None or not _scope_match(t, scope, value, customer_id):
             continue
-        if not _scope_match(t, scope, value, customer_id):
-            continue
-        star = max(1, min(5, int(round(float(t.feedback_rating) * 5))))
         distribution[star] += 1
-        total += 1
-        weighted += star
-    average = round(weighted / total, 1) if total else 0.0
+        raw.append(float(t.feedback_rating) * 5)
+    total = len(raw)
+    average = round(sum(raw) / total, 1) if total else 0.0
     return {"data": distribution, "average": average, "total": total}
 
 
@@ -137,7 +140,8 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
         counts = Counter(d.isoformat() for d in current)
         data, cur = [], current_from
         while cur <= current_to:
-            data.append({"date": cur.isoformat(), "count": counts.get(cur.isoformat(), 0)})
+            data.append({"date": cur.isoformat(), "count": counts.get(cur.isoformat(), 0),
+                         "from": cur.isoformat(), "to": cur.isoformat()})
             cur += timedelta(days=1)
     elif bucket == "weekly":
         counts = Counter(d.strftime("%G-%V") for d in current)
@@ -146,7 +150,9 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
             iso = cur.strftime("%G-%V")
             end = cur + timedelta(days=6)
             label = f"{cur.strftime('%b')} {cur.day} – {end.strftime('%b')} {end.day}"
-            week[iso] = {"date": label, "count": counts.get(iso, 0)}
+            # from/to: the days this bar counts (clamped to the window) — the drill-down range
+            week[iso] = {"date": label, "count": counts.get(iso, 0),
+                         "from": max(cur, current_from).isoformat(), "to": min(end, current_to).isoformat()}
             cur += timedelta(weeks=1)
         data = list(week.values())
     else:  # monthly
@@ -155,8 +161,11 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
         now = datetime.utcnow()
         data = []
         for i in range(num_months - 1, -1, -1):
-            label = (now - relativedelta(months=i)).strftime("%b %Y")
-            data.append({"date": label, "count": counts.get(label, 0)})
+            first = (now - relativedelta(months=i)).date().replace(day=1)
+            label = first.strftime("%b %Y")
+            last = first + relativedelta(months=1) - timedelta(days=1)
+            data.append({"date": label, "count": counts.get(label, 0),
+                         "from": max(first, current_from).isoformat(), "to": min(last, current_to).isoformat()})
 
     return {"data": data, "total": current_total,
             "percentage_change": pct_change(current_total, previous_total)}
@@ -606,11 +615,16 @@ def sla_violations_overview(period: str = "last month",
 
 
 @router.get("/analytics/feedback-overview")
-def feedback_overview(db: Session = Depends(get_db),
+def feedback_overview(from_date: Optional[str] = None, to_date: Optional[str] = None,
+                      db: Session = Depends(get_db),
                       _: bool = Depends(require_view)):
-    """Tenant-wide 1–5 star CSAT distribution + weighted average — the
-    dashboard's feedback histogram. Ungated read-only; empty → zeros (§E)."""
-    return get_feedback_received(db, tenant_id(db), "all", None)
+    """Tenant-wide 1–5 star CSAT distribution + average — the dashboard's feedback
+    histogram, over tickets created in the window when one is given. Empty → zeros (§E)."""
+    from . import drill
+    try:
+        return get_feedback_received(db, tenant_id(db), "all", None, from_date, to_date)
+    except drill.DrillError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/analytics/ticket/{name}")

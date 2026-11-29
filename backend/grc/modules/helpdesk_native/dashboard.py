@@ -29,7 +29,10 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import sla_state, team_scope  # r3-assign: restrict tickets to own team
+from . import drill, sla_state, team_scope  # r3-assign: restrict tickets to own team
+from .tat import NO_PRIORITY, NO_TEAM
+
+NO_CATEGORY, NO_DEPARTMENT = "No category", "No department"
 from .common import iso, require_view, tenant_id
 from .sla import CHANGE_PRE_IMPLEMENTATION
 
@@ -83,6 +86,9 @@ def _window_metrics(rows, resolved_ids, now: datetime) -> dict:
         "sla_breached": sla_breached,
         "avg_first_response_hours": _mean(resp_hrs),
         "avg_resolution_days": _mean(res_days),
+        # how many tickets each average is taken over (the drill-down list: has=response / resolution)
+        "first_response_count": len(resp_hrs),
+        "resolution_count": len(res_days),
         "avg_feedback_rating": round(_mean(ratings) * 5, 2) if ratings else None,
         "feedback_count": len(ratings),
     }
@@ -128,7 +134,7 @@ def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
     for email, tickets in by_agent.items():
         assigned = [t for t in tickets if _in(t.created_at)]
         resolved = sum(1 for t in tickets if _in(t.resolution_date))
-        open_now = sum(1 for t in tickets if t.status_id not in resolved_ids)
+        open_now = sum(1 for t in tickets if drill.status_category(t) != RESOLVED)
         if not (assigned or resolved or open_now):
             continue
         out.append({"agent": email, "agent_name": names.get(email) or email,
@@ -184,15 +190,17 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     def _by(key, default: str) -> dict:
         return dict(Counter(key(t) or default for t in rows))
 
+    # the "not set" labels below are what the dashboard maps to the list's "__none" filter
     return {
         "total": total,
         **m,
         "trend": trend,
-        "by_team": _by(lambda t: t.team.name if t.team else None, "Unassigned"),
+        "by_team": _by(lambda t: t.team.name if t.team else None, NO_TEAM),
         "by_priority": _by(
-            lambda t: (t.priority.name or t.priority.level) if t.priority else None, "—"),
-        "by_type": _by(lambda t: t.ticket_type.name if t.ticket_type else None, "Unset"),
-        "by_status_category": _by(lambda t: t.status_category, "Open"),
+            lambda t: (t.priority.name or t.priority.level) if t.priority else None, NO_PRIORITY),
+        "by_type": _by(lambda t: t.ticket_type.name if t.ticket_type else None, NO_CATEGORY),
+        "by_department": _by(lambda t: t.department.name if t.department else None, NO_DEPARTMENT),
+        "by_status_category": _by(drill.status_category, "Open"),
     }
 
 
@@ -442,8 +450,8 @@ class NativeDashboard:
                 "tooltip": "Avg. time taken to resolve a ticket"}
 
     def _avg_feedback(self, window):
-        # keyed off resolution_date (feedback belongs to the resolution period)
-        vals = [t.feedback_rating * 5 for t in self._scoped(window, "resolution_date")
+        # tickets CREATED in the window, like the Avg feedback value analytics() shows beside it
+        vals = [t.feedback_rating * 5 for t in self._scoped(window)
                 if t.feedback_rating and t.feedback_rating > 0]
         return sum(vals) / len(vals) if vals else None
 
@@ -453,7 +461,7 @@ class NativeDashboard:
         return {"title": "Avg. Feedback Rating", "value": self._round(cur),
                 "suffix": "/5", "delta": self._change(cur, prev),
                 "deltaSuffix": " stars",
-                "tooltip": "Avg. feedback rating for tickets resolved in this period"}
+                "tooltip": "Avg. feedback rating for tickets created in this period"}
 
     # ─── trend (get_trend_data) ──────────────────────────────────────────────
     def trend(self) -> list:
@@ -462,6 +470,7 @@ class NativeDashboard:
     def _ticket_trend(self) -> dict:
         by_day: dict = {}
         total = 0
+        now = datetime.utcnow()
         for t in self._scoped(self._cur):
             d = t.created_at.date().isoformat()
             row = by_day.setdefault(d, {"date": d, OPEN: 0, "Closed": 0,
@@ -471,10 +480,11 @@ class NativeDashboard:
                 row[OPEN] += 1
             if t.status_id in self.resolved_ids:
                 row["Closed"] += 1
-            if t.sla_id is not None and t.status_id in self.resolved_ids:
+            # SLA % per day = met / (met + breached), the same verdict as the SLA card
+            verdict = sla_verdict(t, self.resolved_ids, now)
+            if verdict:
                 row["_sla"] += 1
-                if t.agreement_status == "Fulfilled":
-                    row["_f"] += 1
+                row["_f"] += verdict == "met"
         data = []
         for d in sorted(by_day):
             row = by_day[d]
