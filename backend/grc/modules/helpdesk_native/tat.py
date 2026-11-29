@@ -74,11 +74,13 @@ def figures(tickets: List[HDTicket]) -> dict:
         "median_first_response_hours": _r(statistics.median(fr)) if fr else None,
         "first_response_sla_pct": _pct(sum(1 for t in fr_judged if t.first_responded_on <= t.response_by),
                                        len(fr_judged)),
+        "first_response_judged": len(fr_judged),  # the % denominator (drill: fr_sla=within,late)
         "resolved": len(res),
         "avg_resolution_hours": _r(statistics.fmean(res)) if res else None,
         "median_resolution_hours": _r(statistics.median(res)) if res else None,
         "resolution_sla_pct": _pct(sum(1 for t in res_judged if t.resolution_date <= t.resolution_by),
                                    len(res_judged)),
+        "resolution_judged": len(res_judged),
     }
 
 
@@ -114,14 +116,16 @@ def _agent_names(db: Session, tid: int) -> Dict[str, str]:
 def tat(db: Session, tid: int, from_date=None, to_date=None, agent: Optional[str] = None) -> dict:
     """Dashboard TAT over tickets created in the window. `agent` (a non-manager's own email)
     limits only the per-agent rows; team and priority stay tenant-wide like the KPIs."""
-    from .dashboard import _to_date  # lazy: dashboard imports nothing from here
+    from .dashboard import _to_date  # lazy: dashboard imports this module's labels
     now = datetime.utcnow()
     to_d = _to_date(to_date, now.date())
     from_d = _to_date(from_date, to_d - timedelta(days=29))
     lo = datetime.combine(from_d, datetime.min.time())
     hi = datetime.combine(to_d + timedelta(days=1), datetime.min.time())
+    from . import team_scope  # r6-dash: the same "own team" scope as the KPIs and the ticket list
     rows = (db.query(HDTicket)
-            .filter(HDTicket.tenant_id == tid, HDTicket.created_at >= lo, HDTicket.created_at < hi)
+            .filter(HDTicket.tenant_id == tid, HDTicket.created_at >= lo, HDTicket.created_at < hi,
+                    *team_scope.where(db))
             .all())
     out = breakdown(rows, _agent_names(db, tid))
     if agent:

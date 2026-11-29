@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -146,9 +146,14 @@ def dashboard_view(db: Session = Depends(get_db), _: bool = Depends(require_view
 
 # ─── tickets (CORE — converted) ────────────────────────────────────────────
 @router.get("/tickets")
-def list_tickets(status: Optional[str] = None, q: Optional[str] = None,
+def list_tickets(request: Request, status: Optional[str] = None, q: Optional[str] = None,
                  db: Session = Depends(get_db), _: bool = Depends(require_view)):
-    return tickets.list_tickets(db, tenant_id(db), status, q)
+    from . import drill  # r6-dash: dashboard drill-down filters (created_from, has, channel, ...)
+    try:
+        f = drill.parse(request.query_params)
+    except drill.DrillError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return tickets.list_tickets(db, tenant_id(db), status, q, drill=f)
 
 
 @router.get("/meta")
