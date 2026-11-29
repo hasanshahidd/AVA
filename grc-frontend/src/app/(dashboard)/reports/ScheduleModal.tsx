@@ -27,7 +27,10 @@ export type ScheduleEditor =
   | {
       mode: 'new';
       /** Where the report definition comes from; omit to pick a saved report in the dialog. */
-      source?: { kind: 'saved'; slug: string; name?: string } | { kind: 'inline'; snapshot: BuilderSnapshot };
+      source?:
+        | { kind: 'saved'; slug: string; name?: string }
+        | { kind: 'inline'; snapshot: BuilderSnapshot }
+        | { kind: 'script'; id: number; name: string }; // a Help Desk script report (dataset hd_script:<id>)
     }
   | { mode: 'edit'; schedule: ReportSchedule };
 
@@ -108,8 +111,8 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       setActive(s.active);
     } else {
       const src = editor.source;
-      setName(src?.kind === 'inline' ? `${datasetLabel(src.snapshot.dataset)} report` : src?.kind === 'saved' ? src.name ?? '' : '');
-      setUseSaved(src?.kind !== 'inline');
+      setName(src?.kind === 'inline' ? `${datasetLabel(src.snapshot.dataset)} report` : src?.kind === 'saved' || src?.kind === 'script' ? src.name ?? '' : '');
+      setUseSaved(src?.kind !== 'inline' && src?.kind !== 'script');
       setSlug(src?.kind === 'saved' ? src.slug : '');
       setFrequency('weekly');
       setStartLocal(tomorrowAt(8, tz));
@@ -122,12 +125,16 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
   }, [editor, tz]);
 
   // An inline definition exists when the dialog was opened from the builder, or edits an inline schedule.
+  const isScript =
+    shown?.mode === 'new' ? shown.source?.kind === 'script' : !!shown?.schedule.dataset?.startsWith('hd_script:');
   const hasInline =
     shown?.mode === 'new'
       ? shown.source?.kind === 'inline'
-      : !!shown && !shown.schedule.saved_report_slug;
+      : !!shown && !shown.schedule.saved_report_slug && !isScript;
   const inlineSummary = (() => {
     if (!shown) return '';
+    if (shown.mode === 'new' && shown.source?.kind === 'script') return `Script report: ${shown.source.name}`;
+    if (shown.mode === 'edit' && isScript) return shown.schedule.dataset_label ?? 'Script report';
     if (shown.mode === 'new' && shown.source?.kind === 'inline') {
       const s = shown.source.snapshot;
       return `${datasetLabel(s.dataset)} · ${s.columns.length} column${s.columns.length === 1 ? '' : 's'} · ${s.filters.length} filter${s.filters.length === 1 ? '' : 's'}` + (s.assetIds?.length ? ` · ${s.assetIds.length} asset${s.assetIds.length === 1 ? '' : 's'}` : '');
@@ -163,6 +170,8 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
         body.logic = s.logic;
         body.asset_ids = s.assetIds ?? [];
         body.asset_categories = s.assetCategories ?? [];
+      } else if (shown.mode === 'new' && shown.source?.kind === 'script') {
+        body.dataset = `hd_script:${shown.source.id}`;
       } // editing an inline schedule without switching source: leave its definition untouched
       if (startTouched && startLocal) body.start_local = startLocal; // read in the workspace zone server-side
       if (shown.mode === 'edit') {
@@ -242,7 +251,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">Report</span>
-            {hasInline && (
+            {hasInline && !isScript && (
               <div className="inline-flex overflow-hidden rounded-lg border border-[var(--color-border)] text-xs">
                 {[
                   { v: false, label: 'Builder definition' },
@@ -297,7 +306,9 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
             <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] px-3 py-2 text-sm text-[var(--color-text)]">
               {inlineSummary}
               <span className="block text-[12px] text-[var(--color-muted)]">
-                {shown?.mode === 'edit'
+                {isScript
+                  ? 'Each email runs the saved query at send time: edit it under Script reports and the next email follows it.'
+                  : shown?.mode === 'edit'
                   ? 'Columns and filters stay as they were. To change them, save the report in the builder and switch this schedule to it.'
                   : 'Exactly what is configured in the builder right now.'}
               </span>
@@ -336,7 +347,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
         <div>
           <span className={fieldLabel}>File format</span>
           <div className="inline-flex overflow-hidden rounded-lg border border-[var(--color-border)]">
-            {FORMATS.map((f) => (
+            {FORMATS.filter((f) => !isScript || f.value !== 'pdf').map((f) => (
               <button
                 key={f.value}
                 onClick={() => setFormat(f.value)}

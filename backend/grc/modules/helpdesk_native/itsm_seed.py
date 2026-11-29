@@ -631,6 +631,7 @@ _HD_ROLES = {
             "helpdesk:settings:view",
             "helpdesk:settings:manage",
             "helpdesk:reports:view",  # r3-reports
+            "helpdesk:reports:script",  # r5-insight: Reports > Script reports (read-only SQL)
         ],
     },
 }
@@ -1439,6 +1440,9 @@ def run_boot_heal() -> None:
             except Exception:  # noqa: BLE001
                 sess.rollback()
                 logger.warning("helpdesk data seed failed tenant=%s", slug, exc_info=True)
+        if schema_on:
+            from .script_reports import ensure_views  # r5-insight: rpt_hd_* views + read-only role
+            ensure_views(sess, force=True)
     logger.warning("helpdesk boot heal: processed %d tenant(s) (schema_sync=%s data_seed=%s)",
                    n, schema_on, data_on)
 

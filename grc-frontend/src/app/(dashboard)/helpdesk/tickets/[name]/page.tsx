@@ -19,6 +19,7 @@ import { ImpactedCis } from "./_impacted";
 import { Knowledge } from "./_knowledge";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
 import { ChangePlan, ChangeReview } from "../../changes/_detail";
+import { AiRiskCard } from "../../changes/_ai_risk";
 import { ResolveDialog } from "./_resolve";
 import { EscalateButton } from "./_escalate";
 import { ProblemCard } from "./_problem";
@@ -514,6 +515,7 @@ export default function TicketDetail() {
               <ChangeReview pir={t.pir} closure={data?.closure_approval} />
             </div>
           )}
+          {t.process === "change" && <AiRiskCard t={t} onChanged={reload} />}
           <ChangeRelease t={t} release={data?.release} />
           {data?.approval && <ApprovalPanel ap={data.approval} />}
           <ApprovalStages ap={data?.approval} />

@@ -340,7 +340,7 @@ PERMISSION_MATRIX = [
             {"name": "settings", "display_name": "Help Desk Settings & SLA",
              "actions": ["view", "manage"]},
             {"name": "reports", "display_name": "Help Desk Reports (Reports > Help Desk datasets only)",
-             "actions": ["view"]},
+             "actions": ["view", "script"]},  # script: write/run read-only SQL script reports (admins)
         ]
     }
 ]
