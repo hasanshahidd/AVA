@@ -12,6 +12,8 @@ import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Select, Textarea, To
 import { HowThisWorks } from "../../_how";
 import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
+import { confirmDialog } from "../../_confirm";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 const BASE = "/helpdesk/admin/cmdb";
 const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
@@ -108,7 +110,7 @@ function RelPill({ children }: { children: React.ReactNode }) {
 }
 
 export default function CmdbAdminPage() {
-  const [tab, setTab] = useState<Tab>("types");
+  const [tab, setTab] = useQueryParam<Tab>("tab", "types", TABS.map((t) => t.id)); // ?tab=: Back/reload keep it
   const activeTab = TABS.find((t) => t.id === tab) || TABS[0];
   return (
     <div className="space-y-5 p-6">
@@ -252,7 +254,7 @@ function AttributesModal({ type, onClose }: { type: any; onClose: () => void }) 
   };
 
   const remove = async (a: any) => {
-    if (!window.confirm(`Delete attribute “${a.name}”? This cannot be undone.`)) return;
+    if (!(await confirmDialog({ message: `Delete attribute “${a.name}”? This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     setErr(null);
     const r = await cmdb("delete", `/attributes/${a.id}`);
     if (r.ok) reload(); else setErr(r.error || "Could not delete the attribute.");
@@ -578,7 +580,7 @@ function CisTab() {
   };
 
   const retire = async (c: any) => {
-    if (!window.confirm(`Retire “${c.name}”? It will be marked retired.`)) return;
+    if (!(await confirmDialog({ message: `Retire “${c.name}”? It will be marked retired.`, confirmLabel: "Retire", danger: true }))) return;
     setRowErr(null);
     const r = await cmdb("post", `/cis/${c.id}/retire`);
     if (r.ok) reloadAll(); else setRowErr(r.error || "Could not retire the configuration item.");
@@ -1065,7 +1067,7 @@ function RelsTab() {
   const [rowErr, setRowErr] = useState<string | null>(null);
 
   const remove = async (r: any) => {
-    if (!window.confirm("Delete this relationship? This cannot be undone.")) return;
+    if (!(await confirmDialog({ message: "Delete this relationship? This cannot be undone.", confirmLabel: "Delete", danger: true }))) return;
     setRowErr(null);
     const res = await cmdb("delete", `/relationships/${r.id}`);
     if (res.ok) reload(); else setRowErr(res.error || "Could not delete the relationship.");

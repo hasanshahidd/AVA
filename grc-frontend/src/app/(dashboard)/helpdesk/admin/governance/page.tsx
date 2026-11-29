@@ -12,6 +12,8 @@ import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle 
 import { KpisTab } from "./_kpis";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
+import { confirmDialog } from "../../_confirm";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 // Help Desk governance + org-mapping admin: the ITSM rules (priority matrix, SLA
 // targets, change types, risk matrix, CAB model, state transitions, incident
@@ -500,8 +502,8 @@ function CabTab() {
   const { err, busy, act } = useAct(hd.reload);
   const [edit, setEdit] = useState<{ item: any | null } | null>(null);
   const items: any[] = toList(hd.data, "items");
-  const remove = (c: any) => {
-    if (!window.confirm(`Delete the CAB setting “${c.item}”? This cannot be undone.`)) return;
+  const remove = async (c: any) => {
+    if (!(await confirmDialog({ message: `Delete the CAB setting “${c.item}”? This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     act(`del${c.id}`, () => call("delete", `${G}/cab/${c.id}`));
   };
   return (
@@ -543,7 +545,7 @@ function CabTab() {
 // 6. State transitions
 // ════════════════════════════════════════════════════════════════════════════
 function TransitionsTab() {
-  const [proc, setProc] = useState("incident");
+  const [proc, setProc] = useQueryParam("process", "incident", PROCESSES.map(([v]) => v)); // reload/Back keep the process
   const hd = useHd<any>(`${G}/transitions?process=${encodeURIComponent(proc)}`);
   const st = useHd<any>("/helpdesk/ticket-statuses");
   const { err, busy, act } = useAct(hd.reload);
@@ -561,15 +563,15 @@ function TransitionsTab() {
     }));
     if (ok) { setGuard(""); setRole(""); }
   };
-  const remove = (t: any) => {
-    if (!window.confirm(`Remove the transition ${t.from_status || "?"} → ${t.to_status || "?"}?`)) return;
+  const remove = async (t: any) => {
+    if (!(await confirmDialog({ message: `Remove the transition ${t.from_status || "?"} → ${t.to_status || "?"}?`, confirmLabel: "Remove", danger: true }))) return;
     act(`del${t.id}`, () => call("delete", `${G}/transitions/${t.id}`));
   };
 
   return (
     <Section title="State transitions" description="Which status moves are allowed in each process lifecycle."
       action={<div className="flex items-center gap-2">
-        <Select value={proc} onChange={(e) => setProc(e.target.value)} className="!w-44" aria-label="Process">
+        <Select value={proc} onChange={(e) => setProc(e.target.value, { replace: true })} className="!w-44" aria-label="Process">
           {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </Select>
         <RefreshBtn onClick={hd.reload} loading={hd.loading} />
@@ -707,8 +709,8 @@ function CategoriesTab() {
   const roots = tree.filter((r) => showRetired || r.enabled);
 
   const toggle = (id: number) => setCollapsed((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
-  const retire = (n: any) => {
-    if (!window.confirm(`Retire “${n.name}”? Existing tickets keep it; it is no longer offered for new tickets.`)) return;
+  const retire = async (n: any) => {
+    if (!(await confirmDialog({ message: `Retire “${n.name}”? Existing tickets keep it; it is no longer offered for new tickets.`, confirmLabel: "Retire", danger: true }))) return;
     act(`r${n.id}`, () => call("post", `${G}/incident-categories/${n.id}/retire`));
   };
   const enable = (n: any) => act(`r${n.id}`, () => call("patch", `${G}/incident-categories/${n.id}`, { enabled: true }));
@@ -792,8 +794,8 @@ function DepartmentsTab() {
   const [edit, setEdit] = useState<{ dept: any | null } | null>(null);
   const depts: any[] = toList(hd.data, "departments");
   const teams: any[] = toList(tm.data, "teams");
-  const retire = (d: any) => {
-    if (!window.confirm(`Retire the department “${d.name}”? Historic tickets keep it; it is no longer offered for new tickets.`)) return;
+  const retire = async (d: any) => {
+    if (!(await confirmDialog({ message: `Retire the department “${d.name}”? Historic tickets keep it; it is no longer offered for new tickets.`, confirmLabel: "Retire", danger: true }))) return;
     act(`ret${d.id}`, () => call("post", `${G}/departments/${d.id}/retire`));
   };
   return (
@@ -901,8 +903,8 @@ function SupportGroupsTab() {
   const [modal, setModal] = useState<"one" | "tiers" | null>(null);
   const groups: any[] = toList(hd.data, "support_groups");
   const teams: any[] = toList(tm.data, "teams");
-  const remove = (g: any) => {
-    if (!window.confirm(`Delete the support group ${g.code}? Tickets already in it keep the code but stop escalating through it.`)) return;
+  const remove = async (g: any) => {
+    if (!(await confirmDialog({ message: `Delete the support group ${g.code}? Tickets already in it keep the code but stop escalating through it.`, confirmLabel: "Delete", danger: true }))) return;
     act(`del${g.id}`, () => call("delete", `${G}/support-groups/${g.id}`));
   };
   const actions = (
@@ -1037,7 +1039,8 @@ const TABS: { id: string; label: string; icon: LucideIcon; group: "rules" | "org
 ];
 
 export default function GovernancePage() {
-  const [tab, setTab] = useState(TABS[0].id);
+  // ?tab= in the URL: Back returns to the previous section, reload keeps it
+  const [tab, setTab] = useQueryParam("tab", TABS[0].id, TABS.map((t) => t.id));
   const active = TABS.find((t) => t.id === tab) || TABS[0];
   const Active = active.Comp;
   return (

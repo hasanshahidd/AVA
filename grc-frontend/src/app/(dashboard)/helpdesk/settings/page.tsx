@@ -5,8 +5,8 @@
  * section-nav and every entity's Create / Edit / Delete buttons. Deep-linkable
  * via ?tab=<key>. Each section is a self-contained component in _sections.tsx.
  */
-import { Suspense, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
+import { useQueryParam } from "@/lib/useQueryParam";
 import Link from "next/link";
 import {
   Settings, Building2, UserCog, CircleDot,
@@ -44,16 +44,11 @@ const TABS: { key: string; label: string; icon: any; render: () => JSX.Element }
   { key: "rca", label: "AI root cause analysis", icon: RcaIcon, render: () => <div className="flex flex-col gap-6"><RcaSettingsSection /><AiAssistSettingsSection /></div> },
 ];
 
-function SettingsInner() {
-  const router = useRouter();
-  const params = useSearchParams();
-  const initial = params.get("tab") || "departments";
-  const [active, setActive] = useState(TABS.some((t) => t.key === initial) ? initial : "departments");
+const TAB_KEYS = TABS.map((t) => t.key);
 
-  const go = (key: string) => {
-    setActive(key);
-    router.replace(`/helpdesk/settings?tab=${key}`, { scroll: false });
-  };
+function SettingsInner() {
+  // ?tab= in the URL; each section is its own Back step; opens on General
+  const [active, go] = useQueryParam("tab", "general", TAB_KEYS);
   const current = TABS.find((t) => t.key === active) || TABS[0];
 
   return (

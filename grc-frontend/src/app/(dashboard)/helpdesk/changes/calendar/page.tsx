@@ -15,6 +15,7 @@ import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "
 import { HowThisWorks } from "../../_how";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall, useConfirmDelete } from "../../_admin";
 import { ApprovalBadge } from "../_actions";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 type Chg = {
   name: string; subject: string; approval_state: string; change_type: string | null; change_risk: string | null;
@@ -40,8 +41,19 @@ const fmt = (iso?: string | null) => (iso ? utcDate(iso).toLocaleString(undefine
 const onDay = (s: string, e: string | null, d: Date) =>
   utcDate(s).getTime() < addDays(d, 1).getTime() && utcDate(e || s).getTime() >= d.getTime();
 
+const MONTH_RE = /^(19|20)\d\d-(0[1-9]|1[0-2])$/;
+
 export default function ChangeCalendar() {
-  const [month, setMonth] = useState(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1); });
+  // ?month=YYYY-MM keeps the month across Back from a change and reload; the current month has no param
+  const [monthParam, setMonthParam] = useQueryParam<string>("month", "", (v) => MONTH_RE.test(v));
+  const month = monthParam
+    ? new Date(Number(monthParam.slice(0, 4)), Number(monthParam.slice(5, 7)) - 1, 1)
+    : (() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1); })();
+  const setMonth = (d: Date) => {
+    const n = new Date();
+    const cur = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth();
+    setMonthParam(cur ? null : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`, { replace: true });
+  };
   // Monday-first grid covering the whole month
   const gridStart = addDays(month, -((month.getDay() + 6) % 7));
   const nextMonth = new Date(month.getFullYear(), month.getMonth() + 1, 1);

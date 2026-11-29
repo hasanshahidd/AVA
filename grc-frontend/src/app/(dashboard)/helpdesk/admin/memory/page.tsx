@@ -15,6 +15,8 @@ import { Btn, FormError, Input, Modal, Note, Section, Toggle, hdCall } from "../
 import { PlaybookView } from "../../tickets/[name]/_rca_similar";
 import { Pill, TONE } from "../../tickets/[name]/_rca_parts";
 import type { Choice, Playbook } from "../../tickets/[name]/_rca_types";
+import { confirmDialog } from "../../_confirm";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 type Episode = {
   id: string; incident_id: number; name: string | null; resolved_at: string | null; source: string; problem_summary: string;
@@ -94,7 +96,7 @@ function Backfill({ canManage, onDone }: { canManage: boolean; onDone: () => voi
   if (!canManage || !preview.data) return null;
   const { resolved, missing } = preview.data;
   const run = async () => {
-    if (!window.confirm(`Add ${missing} resolved ticket${missing === 1 ? "" : "s"} to the memory? Each becomes an episode the RCA can recall. Tickets already in the memory, or forgotten, are left as they are.`)) return;
+    if (!(await confirmDialog({ message: `Add ${missing} resolved ticket${missing === 1 ? "" : "s"} to the memory? Each becomes an episode the RCA can recall. Tickets already in the memory, or forgotten, are left as they are.`, confirmLabel: "Add to memory" }))) return;
     setBusy(true); setMsg(null); setErr(null);
     const r = await hdCall("post", "/helpdesk/rca/memory/backfill");
     setBusy(false);
@@ -134,7 +136,7 @@ function EpisodesTab({ canManage }: { canManage: boolean }) {
   const causeLabel = (key: string | null) => data?.options.causes.find((c) => c.key === key)?.label ?? "—";
 
   const forget = async (e: Episode) => {
-    if (!window.confirm(`Take “${e.name || `ticket #${e.incident_id}`}” out of the memory? New RCAs and ticket pages will no longer show it.`)) return;
+    if (!(await confirmDialog({ message: `Take “${e.name || `ticket #${e.incident_id}`}” out of the memory? New RCAs and ticket pages will no longer show it.`, confirmLabel: "Remove from memory", danger: true }))) return;
     setErr(null);
     const r = await hdCall("delete", `/helpdesk/rca/memory/episodes/${e.id}`);
     if (!r.ok) { setErr(r.error || "The episode could not be forgotten."); return; }
@@ -231,7 +233,7 @@ function PlaybooksTab() {
 export default function IncidentMemoryPage() {
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("helpdesk:settings:manage");
-  const [tab, setTab] = useState<"episodes" | "playbooks">("episodes");
+  const [tab, setTab] = useQueryParam<"episodes" | "playbooks">("tab", "episodes", ["episodes", "playbooks"]); // ?tab=: Back/reload keep it
   const tabCls = (on: boolean) => `rounded-md px-3 py-1.5 text-[12.5px] font-semibold ${on ? "bg-[#005B96]/10 text-[#005B96]" : "text-slate-500 hover:bg-slate-50"}`;
   return (
     <div className="flex flex-col gap-4 p-6 text-[#0F172A]">

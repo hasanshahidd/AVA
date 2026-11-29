@@ -20,6 +20,8 @@ import { htmlToText, isHtml } from "@/components/editor/content";
 // a request item's description is editor HTML (older rows plain text): one-line cells and search use its text
 const plain = (v: any) => (isHtml(String(v || "")) ? htmlToText(String(v)) : v);
 import { AiSuggest } from "../../_ai_assist";
+import { confirmDialog } from "../../_confirm";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -184,7 +186,7 @@ function EntityTab({
   };
 
   const retire = async (row: any) => {
-    if (!window.confirm(`Retire “${row.name || row.code}”? It stays in the catalogue but is hidden from new requests, and can be restored.`)) return;
+    if (!(await confirmDialog({ message: `Retire “${row.name || row.code}”? It stays in the catalogue but is hidden from new requests, and can be restored.`, confirmLabel: "Retire", danger: true }))) return;
     setPending(row.id); setRowErr(null);
     const r = await write("post", `${BASE}${path}/${row.id}/retire`);
     setPending(null);
@@ -410,6 +412,7 @@ function Dependencies({ service, technical, reloadAll }: { service: any; technic
 
 // ── page ────────────────────────────────────────────────────────────────────
 type TabKey = "categories" | "services" | "technical" | "requests" | "skills";
+const TAB_KEYS: readonly TabKey[] = ["categories", "services", "technical", "requests", "skills"];
 
 export default function CatalogueAdminPage() {
   const cats = useHd<any>(`${BASE}/categories`);
@@ -424,7 +427,7 @@ export default function CatalogueAdminPage() {
     const list: any[] = Array.isArray(d) ? d : Array.isArray(d?.teams) ? d.teams : [];
     return new Map(list.map((t) => [t.id, t.team_name || t.name]));
   }, [teamsRes.data]);
-  const [tab, setTab] = useState<TabKey>("categories");
+  const [tab, setTab] = useQueryParam<TabKey>("tab", "categories", TAB_KEYS); // ?tab=: Back/reload keep it
 
   const categories: any[] = Array.isArray(cats.data?.categories) ? cats.data.categories : [];
   const services: any[] = Array.isArray(svcs.data?.services) ? svcs.data.services : [];

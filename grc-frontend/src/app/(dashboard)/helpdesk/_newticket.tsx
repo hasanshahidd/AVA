@@ -22,7 +22,7 @@
  * state ONLY inside applyTemplate (the card onClick); changing the department
  * filter just changes which cards are visible and never mutates the form.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import {
   Monitor, KeyRound, Mail, Wifi, Laptop, Download, Package, Printer, Lock,
@@ -43,6 +43,8 @@ import { AiSuggest, ciBinding } from "./_ai_assist";
 import { useRouter } from "next/navigation";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { applyTemplatePrefill } from "./_template_prefill";
+import { useSessionDraft } from "./_use_draft";
+import { confirmDialog } from "./_confirm";
 
 type Dept = { id: number; name: string; enabled: boolean };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
@@ -112,6 +114,9 @@ const derivePriority = (impact: string, urgency: string): string | null =>
 const LEVELS = ["low", "medium", "high"];
 
 type Section = { header: string; items: Tpl[] };
+
+// Fields whose value means the user has typed something worth keeping (or warning about).
+const DRAFT_CONTENT_KEYS = ["subject", "description", "contact", "rootCause", "symptom", "implPlan", "backoutPlan", "linkedIncs", "ci", "cf"] as const;
 
 export function NewTicketDialog({
   open,
@@ -225,7 +230,11 @@ export function NewTicketDialog({
   const subCats = catId
     ? (procCats.data?.categories || []).filter((c) => c.level === "subcategory" && c.parent_id === Number(catId))
     : [];
-  useEffect(() => { setCatId(""); setSubcatId(""); }, [process]);
+  const keepCats = useRef(false); // a restored draft sets process and category together
+  useEffect(() => {
+    if (keepCats.current) { keepCats.current = false; return; }
+    setCatId(""); setSubcatId("");
+  }, [process]);
 
   // Open incidents to link into a Problem (ITIL: a problem groups recurring incidents).
   const probIncidents = useHd<{ tickets: { name: string; subject?: string }[] }>("/helpdesk/incidents");
@@ -273,11 +282,41 @@ export function NewTicketDialog({
     setFiles([]); setCreatedName(null);
   };
 
-  const close = () => {
+  // Draft in sessionStorage: browser Back / reload / an accidental close keep what was typed.
+  // Attachments (File objects) cannot be stored, so they are not part of the draft.
+  const draftValues = {
+    process, departmentId, subject, description, contact, customerId, assignee, team, supportGroup, ci,
+    impact, urgency, category, subcategory, catId, subcatId, rootCause, symptom, linkedIncs,
+    changeType, changeRisk, plannedStart, plannedEnd, implPlan, backoutPlan, originProblem, locationId, cf,
+  };
+  const draft = useSessionDraft(`new-ticket:${lockProcess || "any"}`, open, draftValues, DRAFT_CONTENT_KEYS, (d) => {
+    const p = lockProcess ?? d.process ?? "incident";
+    if (p !== process) keepCats.current = true;
+    setProcess(p); setDepartmentId(d.departmentId || ""); setSubject(d.subject || ""); setDescription(d.description || "");
+    setContact(d.contact || ""); setCustomerId(d.customerId || ""); setAssignee(d.assignee || ""); setTeam(d.team || "");
+    setSupportGroup(d.supportGroup || ""); setCi(d.ci || null); setImpact(d.impact || ""); setUrgency(d.urgency || "");
+    setCategory(d.category || ""); setSubcategory(d.subcategory || ""); setCatId(d.catId || ""); setSubcatId(d.subcatId || "");
+    setRootCause(d.rootCause || ""); setSymptom(d.symptom || ""); setLinkedIncs(Array.isArray(d.linkedIncs) ? d.linkedIncs : []);
+    setChangeType(d.changeType || "normal"); setChangeRisk(d.changeRisk || "medium");
+    setPlannedStart(d.plannedStart || ""); setPlannedEnd(d.plannedEnd || ""); setImplPlan(d.implPlan || "");
+    setBackoutPlan(d.backoutPlan || ""); setOriginProblem(d.originProblem || ""); setLocationId(d.locationId || ""); setCf(d.cf || {});
+  });
+
+  const close = async () => {
     if (busy) return;
     const created = createdName;
+    if (!created && draft.hasContent) {
+      const discard = await confirmDialog({
+        title: "Discard this ticket?",
+        message: "What you have typed so far will be lost.",
+        confirmLabel: "Discard", cancelLabel: "Keep editing", danger: true,
+      });
+      if (!discard) return;
+    }
+    draft.clear();
     reset();
-    if (created) onCreated(); else onClose(); // a created ticket must refresh the list
+    if (created) onCreated(); // a created ticket must refresh the list
+    onClose();
   };
 
   const submit = async () => {
@@ -337,6 +376,7 @@ export function NewTicketDialog({
       return;
     }
     const name = String(create.data.name);
+    draft.clear(); // the ticket exists now; nothing left to restore
     const failed = files.length ? await uploadTicketEvidence(name, files) : [];
     setBusy(false);
     if (failed.length) {
@@ -346,7 +386,8 @@ export function NewTicketDialog({
     }
     reset();
     onCreated();
-    router.push(`/helpdesk/tickets/${encodeURIComponent(name)}`); // straight into the new ticket
+    // replace, not push: the new ticket takes the form's place, so Back returns to the list
+    router.replace(`/helpdesk/tickets/${encodeURIComponent(name)}`);
   };
 
   const activeBadge = PROCESS_BADGE[process];
@@ -363,7 +404,7 @@ export function NewTicketDialog({
         createdName ? (
           <>
             <Btn variant="ghost" onClick={close}>Close</Btn>
-            <Btn variant="primary" onClick={() => router.push(`/helpdesk/tickets/${encodeURIComponent(createdName)}`)}>
+            <Btn variant="primary" onClick={() => router.replace(`/helpdesk/tickets/${encodeURIComponent(createdName)}`)}>
               Open ticket #{createdName}
             </Btn>
           </>
@@ -378,6 +419,14 @@ export function NewTicketDialog({
       }
     >
       <FormError msg={err} />
+      {draft.restored && !createdName && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#005B96]/20 bg-[#005B96]/5 px-3 py-2 text-[12.5px] text-[#334155]">
+          <span>We restored the ticket you had not finished. Attachments are not kept in a draft, so add them again.</span>
+          <button type="button" className="font-semibold text-[#005B96] hover:underline" onClick={() => { draft.clear(); reset(); if (lockProcess) setProcess(lockProcess); }}>
+            Start over
+          </button>
+        </div>
+      )}
       {/* Locked once the ticket exists: edits could no longer be saved. */}
       <fieldset disabled={!!createdName}
         className={`m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0 ${createdName ? "pointer-events-none opacity-60" : ""}`}>

@@ -10,7 +10,7 @@ import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, History, Inbox, Loader2, Play, Plus, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
-import { useTabParam } from '@/lib/useTabParam';
+import { useQueryParam } from '@/lib/useQueryParam';
 import { workflowsApi, wfError, type Catalog, type Workflow } from '@/lib/workflowsApi';
 import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from '../reports/shared';
 import RunDetail, { StatusChip } from './_components/RunDetail';
@@ -195,7 +195,8 @@ function ApprovalsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
 }
 
 export default function WorkflowsPage() {
-  const [tab, setTab] = useTabParam<TabId>('workflows', TAB_IDS);
+  // push, not replace: each tab is its own Back step (Runs -> Back -> Templates)
+  const [tab, setTab] = useQueryParam<TabId>('tab', 'workflows', TAB_IDS);
   const [runId, setRunId] = useState<number | null>(null);
   return (
     <div className="space-y-4">

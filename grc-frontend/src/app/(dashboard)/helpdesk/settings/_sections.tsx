@@ -24,6 +24,7 @@ import { CsatFollowupCard } from "./_csat";
 import { HowThisWorks } from "../_how";
 import { AiSuggest } from "../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
+import { alertDialog, confirmDialog } from "../_confirm";
 
 // ── small shared row-action cluster ─────────────────────────────────────────
 export function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDisabled, title }: {
@@ -152,7 +153,7 @@ export function AgentsSection() {
     setPending(email);
     const r = await hdCall("post", `/helpdesk/agents/${encodeURIComponent(email)}/active`, { is_active });
     setPending(null);
-    if (r.ok) reload(); else window.alert(r.error || "Update failed.");
+    if (r.ok) reload(); else void alertDialog(r.error || "The change did not go through. Please try again.", "Could not update");
   };
 
   return (
@@ -318,11 +319,11 @@ export function TicketStatusesSection() {
   const rows = data?.ticket_statuses || [];
 
   const disable = async (s: any) => {
-    if (!window.confirm(`Disable the “${s.label_agent}” status?`)) return;
+    if (!(await confirmDialog({ message: `Disable the “${s.label_agent}” status?`, confirmLabel: "Disable", danger: true }))) return;
     setPending(s.name);
     const r = await hdCall("post", `/helpdesk/ticket-statuses/${s.name}/disable`);
     setPending(null);
-    if (r.ok) reload(); else window.alert(r.error || "Could not disable.");
+    if (r.ok) reload(); else void alertDialog(r.error || "The status could not be disabled. Please try again.", "Could not disable");
   };
 
   return (
@@ -785,7 +786,7 @@ function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any
     setBusy(false);
     if (!r.ok) { setErr(r.error || "Save failed."); return; }
     const warns: string[] = r.data?.warnings || [];
-    if (warns.length) window.alert(warns.join("\n"));
+    if (warns.length) void alertDialog(warns.join("\n"), "Saved, with warnings");
     onSaved();
   };
 
@@ -895,7 +896,7 @@ function HolidayListsSection() {
                       title={!h.weekly_off || !h.from_date || !h.to_date ? "Set a weekly off day and a from/to date range first" : `Add every ${h.weekly_off} in the range`}
                       onClick={() => act(`w${h.name}`, `/helpdesk/holiday-lists/${h.name}/weekly-off`)}>Add weekly offs</Btn>
                     <Btn busy={busy === `c${h.name}`} disabled={!!busy || !(h.total_holidays ?? (h.holidays || []).length)}
-                      onClick={() => { if (window.confirm(`Remove every date from “${h.holiday_list_name}”?`)) act(`c${h.name}`, `/helpdesk/holiday-lists/${h.name}/clear`); }}>Clear dates</Btn>
+                      onClick={async () => { if ((await confirmDialog({ message: `Remove every date from “${h.holiday_list_name}”?`, confirmLabel: "Remove", danger: true }))) act(`c${h.name}`, `/helpdesk/holiday-lists/${h.name}/clear`); }}>Clear dates</Btn>
                     <RowActions deleting={del.pending === h.name}
                       onDelete={() => del.run(h.name, h.holiday_list_name, () => hdCall("delete", `/helpdesk/holiday-lists/${h.name}`), reload)} />
                   </div>

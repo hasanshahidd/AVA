@@ -11,13 +11,15 @@ import { AlertCircle, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
+import { useOverlayParam } from "@/lib/useQueryParam";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 
 export default function HelpDeskIncidents() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/incidents");
   const [q, setQ] = useState("");
-  const [showNew, setShowNew] = useState(false);
+  const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
+  const showNew = newForm.isOpen;
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
@@ -34,7 +36,7 @@ export default function HelpDeskIncidents() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
-        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => t.impact], ["Urgency", (t) => t.urgency], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={() => setShowNew(true)}>New incident</Btn></>} />
+        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => t.impact], ["Urgency", (t) => t.urgency], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
 
       <HowThisWorks>
         An incident is an unplanned disruption: something that used to work and now doesn&apos;t. Use <b>New incident</b> and set
@@ -88,7 +90,7 @@ export default function HelpDeskIncidents() {
         </Table>
       )}
       {showNew && (
-        <NewTicketDialog open lockProcess="incident" onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); reload(); }} />
+        <NewTicketDialog open lockProcess="incident" onClose={newForm.close} onCreated={reload} />
       )}
     </div>
   );
