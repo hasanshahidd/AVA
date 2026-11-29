@@ -16,10 +16,10 @@ Proof: `C:/Users/HP/idash-tools/flows/nav-matrix.mjs` (section 5).
 
    | State | Param | Written with |
    |---|---|---|
-   | tab / pane / mode / sub-tab | `tab`, `pane`, `cis`, `view`, `scope`, `rtab`, `h.mode`, `a.ov` | `useUrlState(key, default, valid)` or `useTabParam` (same thing) |
+   | tab / pane / mode / sub-tab | `tab`, `pane`, `cis`, `view`, `scope`, `rtab`, `stage`, `h.mode`, `a.ov` | `useUrlState(key, default, valid)` or `useTabParam` (same thing) |
    | page cross-filter | `pf.<facet>` | `usePageFilters()` |
    | register filters | `f.<facet>`, `f.q`, `f.match` | `useUrlFilters('f')` |
-   | a register's own controls, selected row, compare | `r.<key>`, `r.sel`, `r.compare` | `useUrlFilters('r')` |
+   | a register's own controls, selected row, compare | `r.<key>`, `r.sel`, `r.compare`; pentest run finding `fsel` | `useUrlFilters('r')` |
    | open drill drawer: the whole path | `drill=<target>|<target>` | `useDrill()` (unchanged format) |
    | drawer search / match-on / sort / group-by / page | `d.q` `d.match` `d.sort` `d.group` `d.p` | the drawer |
 
@@ -56,7 +56,7 @@ Proof: `C:/Users/HP/idash-tools/flows/nav-matrix.mjs` (section 5).
 
 6. **`from=` for new tabs.** A link opened in a new tab has no history. On a Ctrl / ⌘ / Shift / middle / right
    press on any in-app `<a href>` that leads to another page, the kit adds `from=<current URL>` to its `href`
-   (sidebar links excluded). Rows that are not links (drawer rows, `EntityRegister` rows) open a new tab on
+   (sidebar links excluded). A same-origin `target="_blank"` link gets it on a plain click too, since it always opens a new tab. Rows that are not links (drawer rows, `EntityRegister` rows) open a new tab on
    Ctrl / middle click through `openHref(href, event)`, which adds the same param. `from` is only ever accepted
    when it is a same-origin path (`safeFrom`: no `//`, no scheme, no backslash), so it cannot redirect off-site.
    An origin never carries its own `from`, so links do not grow.
