@@ -234,6 +234,8 @@ def _run_to_dict(r: CompliancePluginRun, plugin: Optional[CompliancePlugin] = No
         "plugin_id": r.plugin_id,
         "plugin_key": plugin.plugin_key if plugin else None,
         "plugin_title": plugin.title if plugin else None,
+        # how the rule is evaluated ('manual' = a human attestation, else the automated runner)
+        "runner_type": plugin.runner_type if plugin else None,
         "asset_id": r.asset_id,
         "asset_name": asset.name if asset else None,
         "connection_id": r.connection_id,

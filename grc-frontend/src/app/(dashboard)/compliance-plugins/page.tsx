@@ -54,6 +54,8 @@ type Run = {
   evidence_hash?: string | null;
   duration_ms?: number | null;
   triggered_by: string;
+  /** the rule's runner: 'manual' = a human attestation, anything else = an automated check */
+  runner_type?: string | null;
   triggered_by_user?: UserRef | null;
   triggered_by_user_id?: number | null;
   started_at?: string | null;
@@ -137,6 +139,15 @@ export default function CompliancePluginsPage() {
   const [hashCopied, setHashCopied] = useState<number | null>(null);
   // Runs activity filter — "all team" vs "only my actions"
   const [runScope, setRunScope] = useState<'all' | 'mine'>('all');
+  // Recent Runs can list exactly what the "Your pass rate" tile counts: your latest pass/fail result per rule (?runs=assessed).
+  const [assessedOnly, setAssessedOnlyState] = useState(false);
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('runs') === 'assessed') { setAssessedOnlyState(true); setRunScope('mine'); } }, []);
+  const setAssessedOnly = (on: boolean) => {
+    setAssessedOnlyState(on);
+    const p = new URLSearchParams(window.location.search);
+    if (on) p.set('runs', 'assessed'); else p.delete('runs');
+    window.history.replaceState(null, '', `${window.location.pathname}?${p.toString()}`);
+  };
 
   // Current user — used to filter "Mine" runs and to mark "(you)" tag.
   // /auth/me returns { authenticated, user: {...} } so we unwrap.
@@ -428,7 +439,7 @@ export default function CompliancePluginsPage() {
     const passRateDenominator = total;  // total approved rules in current filter
     const assessed = passed + failed;
     const passRate = assessed > 0 ? Math.round((passed / assessed) * 100) : null;
-    const manualAssessed = latestPerPlugin.filter((r) => (r.status === 'passed' || r.status === 'failed') && /manual attestation/i.test(r.result_summary || '')).length;
+    const manualAssessed = latestPerPlugin.filter((r) => (r.status === 'passed' || r.status === 'failed') && r.runner_type === 'manual').length;
 
     // Pending review count for the new "Pending Review" KPI card
     // (replaces the old "Approved" card which always equalled Total
@@ -616,9 +627,9 @@ export default function CompliancePluginsPage() {
           </div>
           <div className="text-xs text-gray-400 mt-1" title="Numerator = distinct rules whose latest run-by-you passed. Denominator = total approved rules. The All-team / Mine toggle drives only the Teammates panel below; this card always reflects your own coverage.">
             {kpi.assessed > 0 ? (
-              <button type="button" data-your-assessed={kpi.assessed} onClick={() => { setRunScope('mine'); setTab('runs'); }}
+              <button type="button" data-your-assessed={kpi.assessed} onClick={() => { setRunScope('mine'); setTab('runs'); setAssessedOnly(true); }}
                 className="cursor-pointer border-0 bg-transparent p-0 text-left text-xs text-gray-500 underline decoration-dotted underline-offset-[3px] hover:text-blue-700"
-                title="Open the runs you triggered: the latest result of each rule is what this tile counts">
+                title="Open your latest pass or fail result for each rule: exactly the results this tile counts">
                 {kpi.assessed.toLocaleString()} of {kpi.passRateDenominator.toLocaleString()} library rules assessed by you ({(kpi.assessed - kpi.manualAssessed).toLocaleString()} scanned, {kpi.manualAssessed.toLocaleString()} manual attestations)
               </button>
             ) : 'no scans yet'}
@@ -1181,10 +1192,19 @@ export default function CompliancePluginsPage() {
         // AND the runs feed: "view yourself" vs "view your colleagues".
         const minRuns = allRuns.filter(isMine);
         const teamRuns = allRuns.filter((r) => !isMine(r));
-        const visibleRuns = runScope === 'mine' ? minRuns : teamRuns;
+        // The tile's basis: your latest run per rule (the feed is newest first), kept when it is a pass or a fail.
+        const seenRule = new Set<number>();
+        const assessedRuns = minRuns.filter((r) => (seenRule.has(r.plugin_id) ? false : (seenRule.add(r.plugin_id), true))).filter((r) => r.status === 'passed' || r.status === 'failed');
+        const visibleRuns = assessedOnly ? assessedRuns : runScope === 'mine' ? minRuns : teamRuns;
         return (
         <div>
-          <div className="text-xs text-gray-500 mb-2 px-1">
+          {assessedOnly && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs text-blue-900" data-runs-assessed={assessedRuns.length}>
+              <span>Your latest pass or fail result for each rule: <b>{assessedRuns.length}</b> rule{assessedRuns.length === 1 ? '' : 's'} assessed (what the “Your pass rate” tile counts). Earlier runs of the same rule are hidden.</span>
+              <button type="button" onClick={() => setAssessedOnly(false)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-blue-700 underline">Show every run</button>
+            </div>
+          )}
+          <div className="text-xs text-gray-500 mb-2 px-1" style={assessedOnly ? { display: 'none' } : undefined}>
             {runScope === 'mine'
               ? `Showing ${minRuns.length} scan${minRuns.length === 1 ? '' : 's'} you personally triggered. Switch to "All team" above to see colleagues' runs.`
               : (teamRuns.length === 0
