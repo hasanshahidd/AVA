@@ -69,8 +69,10 @@ FIELDS: Dict[str, dict] = {
     "secondary_contact_phone": _f("Secondary contact phone"),
     "secondary_contact_role": _f("Secondary contact role"),
     "notes": _f("Notes", "remarks", "comments"),
+    "po_number": _f("PO number", "po", "po no", "purchase order", "purchase order number"),
+    "po_date": _f("PO date", "purchase order date"),
 }
-_DATE_FIELDS = ("start_date", "end_date")
+_DATE_FIELDS = ("start_date", "end_date", "po_date")
 
 
 def template_csv() -> str:
@@ -80,7 +82,7 @@ def template_csv() -> str:
     w.writerow(["MSA-001", "Core banking support", "", "", "supplier", "support", "Temenos", "", "",
                 "TMN-88", "2026-01-01", "2028-12-31", "no", "30", "90,60,30", "250000", "USD", "active",
                 "legal@bank.example", "IT Operations", "Jane Doe", "jane@vendor.example", "+1 555 0100",
-                "Account manager", "", "", "", "", ""])
+                "Account manager", "", "", "", "", "", "PO-4471", "2025-12-15"])
     w.writerow(["MSA-001-A1", "Addendum 1: DR site", "MSA-001", "addendum"] + [""] * (len(FIELDS) - 4))
     return buf.getvalue()
 
@@ -153,7 +155,8 @@ def _to_data(db: Session, tid: int, rec: Dict[str, Any], parent_id: Optional[int
     """Sheet record -> the dict build_contract takes (names resolved to ids)."""
     data: Dict[str, Any] = {k: rec[k] for k in ("reference", "title", "relation", "kind", "contract_type",
                                                  "supplier_name", "support_reference", "notice_days",
-                                                 "alert_days", "value", "currency", "status", "notes") if k in rec}
+                                                 "alert_days", "value", "currency", "status", "notes",
+                                                 "po_number") if k in rec}
     for k in _DATE_FIELDS:
         if k in rec:
             d = M._parse_date(rec[k])

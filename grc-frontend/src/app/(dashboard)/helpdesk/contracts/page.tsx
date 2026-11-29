@@ -12,6 +12,7 @@ import { ContractForm, KIND_LABEL, RELATION_LABEL, TYPE_LABEL, type Options } fr
 import { ContractImport } from "./_import";
 import { ContractHours, PERIOD_LABEL } from "./_hours";
 import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   active: { label: "Active", cls: "bg-emerald-50 text-emerald-700" },
@@ -60,7 +61,7 @@ export default function ContractsPage() {
     const s = q.trim().toLowerCase();
     return rows.filter((c) =>
       (!kind || c.kind === kind) && (!status || c.effective_status === status) &&
-      (!s || [c.reference, c.title, c.supplier_name, c.support_reference].some((v) => (v || "").toLowerCase().includes(s))));
+      (!s || [c.reference, c.title, c.supplier_name, c.support_reference, c.po_number].some((v) => (v || "").toLowerCase().includes(s))));
   }, [rows, q, kind, status]);
 
   // Tree: a contract whose parent is filtered out shows as a top-level row.
@@ -98,6 +99,7 @@ export default function ContractsPage() {
               <div className="font-medium text-[var(--color-text)]">{c.title}</div>
               <div className="text-[12px] text-slate-500">{c.reference} · {TYPE_LABEL[c.contract_type] || c.contract_type}
                 {children.length > 0 && ` · ${children.length} linked`}</div>
+              {c.po_number && <div className="text-[12px] text-slate-500">PO {c.po_number}{c.po_date ? ` · ${fmtDay(c.po_date)}` : ""}</div>}
               {parent && <div className="text-[12px] text-[#005B96]">{RELATION_LABEL[c.relation] || "Addendum to"} {parent.reference}</div>}
             </div>
           </div>
@@ -146,6 +148,7 @@ export default function ContractsPage() {
             {Object.entries(KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
           <RefreshBtn onClick={reload} loading={list.loading} />
+          <ExportButtons name="contracts" rows={shown} cols={[["Contract number", (c) => c.reference], ["Title", (c) => c.title], ["Kind", (c) => KIND_LABEL[c.kind] || c.kind], ["Type", (c) => TYPE_LABEL[c.contract_type] || c.contract_type], ["Party", (c) => party(c)], ["Status", (c) => (STATUS[c.effective_status] || STATUS.active).label], ["Start", (c) => c.start_date?.slice(0, 10)], ["End", (c) => c.end_date?.slice(0, 10)], ["PO number", (c) => c.po_number], ["PO date", (c) => c.po_date?.slice(0, 10)], ["Value", (c) => c.value], ["Currency", (c) => c.currency], ["Supplier support ID", (c) => c.support_reference], ["Assets", (c) => (c.assets || []).length], ["Parent", (c) => (c.parent_id ? byId.get(c.parent_id)?.reference : "")]]} />
           {canManage && <Btn variant="ghost" icon={<FileUp size={14} />} onClick={() => setImporting(true)}>Import</Btn>}
           {canManage && <NewBtn label="New contract" onClick={() => setEditing({ key: Date.now() })} />}
         </>} />
@@ -155,7 +158,9 @@ export default function ContractsPage() {
         wins), and only while it is Active or Expiring soon. A covering customer or internal contract with an SLA sets
         that ticket&apos;s SLA clock; supplier contracts are shown to the agent but never drive the clock. The owners you
         set get a bell and email as the end date crosses each notice window. Start with <b>New contract</b>, or{" "}
-        <b>Import</b> a spreadsheet of existing ones; use <b>Hours</b> to add a pre-paid hours bank.
+        <b>Import</b> a spreadsheet of existing ones; use <b>Hours</b> to add a pre-paid hours bank. Record the
+        purchase order on the contract (PO number and date): search finds a contract by its PO number, and{" "}
+        <b>CSV</b> / <b>Excel</b> download the contracts shown, PO included.
       </HowThisWorks>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -177,7 +182,7 @@ export default function ContractsPage() {
         <Empty icon={FileSignature} title={rows.length ? "No contracts match" : "No contracts yet"}
           hint={rows.length ? "Change the search or filters." : canManage ? "Add your first supplier contract or customer SLA with “New contract”, or use Import." : "Ask a Help Desk admin to add the first contract."} />
       ) : (
-        <Table head={["Contract", "Party", "Kind", "Covers", "Ends", "Status", ""]}>
+        <Table head={["Contract / PO", "Party", "Kind", "Covers", "Ends", "Status", ""]}>
           {(() => { const seen = new Set<number>(); return roots.flatMap((c) => renderRow(c, 0, seen)); })()}
         </Table>
       )}

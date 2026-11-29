@@ -73,6 +73,8 @@ class ContractBody(BaseModel):
     supplier_email: Optional[Any] = None
     supplier_phone: Optional[Any] = None
     support_reference: Optional[Any] = None
+    po_number: Optional[Any] = None
+    po_date: Optional[Any] = None
     supplier_terms: Optional[Any] = None
     sla_id: Optional[Any] = None
     start_date: Optional[Any] = None
