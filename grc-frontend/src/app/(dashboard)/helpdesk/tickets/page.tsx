@@ -159,6 +159,13 @@ function HelpDeskTickets() {
   const locs = useMemo(() => Array.from(new Set(tickets.flatMap((t) => (t.location ? t.location.split(" › ").map((_: string, i: number, a: string[]) => a.slice(0, i + 1).join(" › ")) : []))))
     .sort().map((p) => ({ v: p, l: p })), [tickets]);
   const statuses: string[] = (meta?.statuses || []).map((s: any) => s.name);
+  // r4: the bulk "Set status" offers only the statuses of the selected tickets' processes
+  // (each ticket's workflow still decides per ticket, and a refusal is reported per ticket)
+  const bulkStatuses: string[] = useMemo(() => {
+    const procs = new Set(tickets.filter((t) => sel.has(t.name)).map((t) => t.process || "incident"));
+    return (meta?.statuses || []).filter((s: any) => !s.process || s.process === "shared" || procs.has(s.process))
+      .map((s: any) => s.name);
+  }, [meta, tickets, sel]);
   const tagColor = useMemo(() => new Map((tagsData?.tags || []).map((x) => [x.name, x.color])), [tagsData]);
   const priorities: string[] = meta?.priorities || [];
   const teams: string[] = (teamsData?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name);
@@ -254,7 +261,7 @@ function HelpDeskTickets() {
         </div>
       )}
 
-      <BulkBar selected={Array.from(sel)} statuses={statuses} priorities={priorities} teams={teams} agents={agents}
+      <BulkBar selected={Array.from(sel)} statuses={bulkStatuses} priorities={priorities} teams={teams} agents={agents}
         onClear={() => setSel(new Set())}
         onDone={(msg) => { setNotice(msg); setSel(new Set()); reload(); }} />
 

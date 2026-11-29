@@ -22,7 +22,7 @@ from ...models import (
 )
 from .html_sanitize import html_to_text  # ui-polish
 
-Opt = tuple[str, str]  # (value as the form holds it, label a person reads)
+Opt = tuple  # (value as the form holds it, label a person reads[, what it is for: shown to the AI only])
 MAX_OPTIONS = 150
 MAX_CI_OPTIONS = 40
 LEVELS: list[Opt] = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
@@ -68,8 +68,23 @@ def _fixed(opts: list[Opt]) -> Callable:
 
 # --- option sources (all tenant-scoped) ---------------------------------------------------------------
 def departments(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    """Each department with what it handles (its description, the ticket types and request templates it owns,
+    its team), so the AI routes by the kind of work rather than by a name that matches the reporter."""
+    owns: dict[int, list[str]] = {}
+    for dept_id, name in [*db.query(HDTicketType.department_id, HDTicketType.name).filter(
+            HDTicketType.tenant_id == tid, HDTicketType.department_id.isnot(None), HDTicketType.disabled.isnot(True)),
+            *db.query(HDTicketTemplate.department_id, HDTicketTemplate.template_name).filter(
+            HDTicketTemplate.tenant_id == tid, HDTicketTemplate.department_id.isnot(None),
+            HDTicketTemplate.enabled.isnot(False))]:
+        if name:
+            owns.setdefault(dept_id, []).append(name)
     rows = db.query(HDDepartment).filter(HDDepartment.tenant_id == tid, HDDepartment.enabled.isnot(False))
-    return [(str(d.id), d.name) for d in rows.order_by(HDDepartment.name).limit(MAX_OPTIONS)]
+    out = []
+    for d in rows.order_by(HDDepartment.name).limit(MAX_OPTIONS):
+        about = [html_to_text(d.description or "")[:160], ", ".join(owns.get(d.id, [])[:8]),
+                 f"team {d.default_team.name}" if d.default_team else ""]
+        out.append((str(d.id), d.name, "; ".join(a for a in about if a)))
+    return out
 
 
 def _teams(db: Session, tid: int):
@@ -301,7 +316,8 @@ FORMS: dict[str, Form] = {
     "ticket": Form(EDIT, "An agent raising a new Help Desk ticket.", texts=("subject", "description"), fields=(
         Field("subject", "Subject", "text", hint="a short summary, under 12 words", max_chars=200),
         Field("process", "Process", source=_fixed(PROCESS_OPTS)),
-        Field("department", "Department", source=departments),
+        Field("department", "Department", source=departments,
+              hint="the department whose people do the work to fix or fulfil it, never the reporter's own"),
         Field("category", "Category", source=categories, after=_CAT_AFTER, only=_CATEGORISED),
         Field("subcategory", "Subcategory", source=subcategories, after=_CAT_AFTER, check=_under_category,
               only=_CATEGORISED),
@@ -365,11 +381,14 @@ FORMS: dict[str, Form] = {
     "macro": Form(KB_AUTHOR, "An agent writing a saved reply (macro) to reuse on tickets.", texts=("message",), fields=(
         Field("title", "Title", "text", hint="short, says when to use it, e.g. Waiting on customer logs", max_chars=80),
     )),
-    "macro_pick": Form(EDIT, "An agent choosing the saved reply that fits a ticket.", texts=("ticket",), fields=(
+    "macro_pick": Form(EDIT, "An agent choosing the saved reply that fits a ticket.", thread=True, texts=("ticket",), fields=(
         Field("macro", "Macro", source=macros, hint="only one that clearly fits the ticket"),
     )),
-    "resolve": Form(EDIT, "An agent resolving a ticket.", texts=("ticket", "notes"), fields=(
-        Field("code", "Resolution code", source=resolution_codes),
+    "resolve": Form(EDIT, "An agent resolving a ticket.", thread=True, texts=("ticket", "notes"), fields=(
+        Field("code", "Resolution code", source=resolution_codes,
+              hint="how the ticket ended, from its replies and notes; leave out if they don't say"),
+        Field("notes", "Resolution notes", "text", hint="what was wrong and what fixed it, only from the ticket's "
+                                                         "replies and notes, two or three sentences", max_chars=1500),
     )),
     "contract": Form(SETTINGS, "A contract manager recording a supplier or customer contract.",
                      texts=("title", "reference", "notes"), fields=(

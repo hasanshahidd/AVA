@@ -448,10 +448,10 @@ def transition_allowed(db: Session, tid: int, ticket, new_status) -> tuple[bool,
                    HDStateTransition.to_status_id == new_status.id)
            .first())
     if row is None:
-        return False, (f"illegal transition: this {process} cannot move to "
-                       f"'{new_status.label_agent}' from its current state")
+        from .status_flow import refusal  # r4: plain words + where it CAN go
+        return False, refusal(db, tid, process, cur, new_status.label_agent)
     if row.guard == "approved" and (getattr(ticket, "approval_state", None) or "") != "approved":
-        return False, f"moving to '{new_status.label_agent}' requires approval first"
+        return False, f"This needs approval before it can move to {new_status.label_agent}."
     return True, None
 
 
@@ -753,7 +753,7 @@ def meta(db: Session, tid: int) -> dict:
     return {
         "priorities": [p.name or p.level for p in priorities],
         "ticket_types": [t.name for t in types if t.name],
-        "statuses": [{"name": s.label_agent, "category": s.category} for s in statuses],
+        "statuses": [{"name": s.label_agent, "category": s.category, "process": s.process} for s in statuses],
         "feedback_options": [{"label": f.label, "rating": f.rating} for f in feedback],
     }
 
@@ -889,10 +889,10 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
         return {"ok": False, "error": "not found"}
     new_status = _status_by_label(db, tid, status_label)
     if not new_status:
-        return {"ok": False, "error": "unknown status"}
+        return {"ok": False, "error": "That status doesn't exist any more. Refresh the page and pick another."}
     ok, reason = transition_allowed(db, tid, ticket, new_status)
     if not ok:
-        return {"ok": False, "error": reason}
+        return {"ok": False, "error": reason, "code": "transition"}
     old_label = ticket.status.label_agent if ticket.status else None
     old_category = ticket.status_category
     _apply_status_change(db, tid, ticket, new_status)
@@ -1049,10 +1049,12 @@ def update(db: Session, tid: int, name: str, payload: dict,
     pending_status = None
     if payload.get("status"):
         pending_status = _status_by_label(db, tid, payload["status"])
+        if pending_status is None:
+            return {"ok": False, "error": "That status doesn't exist any more. Refresh the page and pick another."}
         if pending_status:
             ok, reason = transition_allowed(db, tid, ticket, pending_status)
             if not ok:
-                return {"ok": False, "error": reason}
+                return {"ok": False, "error": reason, "code": "transition"}
 
     if payload.get("priority"):
         from .sla_unify import canonical_name  # a caller still sending 'High' means 'P2 – High'

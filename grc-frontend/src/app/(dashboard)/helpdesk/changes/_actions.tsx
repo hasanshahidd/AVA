@@ -17,6 +17,7 @@ import { Modal, Field, Input, Textarea, Select, Toggle, Btn, FormError, hdCall }
 import { AiSuggest } from "../_ai_assist";
 import { RowActionsMenu, type RowAction } from "../../assets/_workspace/RowActionsMenu";
 import { RichEditor } from "@/components/editor/RichEditor";
+import { toEditorHtml } from "@/components/editor/content";
 
 // approval_state → the transitions allowed from it (mirrors change.py's map).
 type ChangeModal = "schedule" | "pir" | "complete";
@@ -230,7 +231,7 @@ function PirModal({ change, onClose, onDone }: { change: any; onClose: () => voi
         <Field label="Lessons learned">
           <RichEditor value={lessons} onChange={setLessons} minHeight={120} placeholder="What went well, what to do differently next time" />
         </Field>
-        <div className="mt-3"><AiSuggest form="pir" ticket={String(change.name)} text={{ lessons_learned: lessons }} fields={{ outcome: [outcome, setOutcome], lessons_learned: [lessons, setLessons] }} /></div>
+        <div className="mt-3"><AiSuggest form="pir" ticket={String(change.name)} text={{ lessons_learned: lessons }} fields={{ outcome: [outcome, setOutcome], lessons_learned: [lessons, (v: string) => setLessons(toEditorHtml(v))] }} /></div>
       </div>
     </Modal>
   );

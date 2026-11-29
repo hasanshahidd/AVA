@@ -4,7 +4,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
-import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
+import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest, RotateCcw } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
@@ -168,9 +168,8 @@ export default function TicketDetail() {
   const act = async (path: string, body: any, ok: string) => {
     try {
       const res = await apiClient.post(`${base}/${path}`, body);
-      // The ticket action endpoints return HTTP 200 with {ok:false, error} on a
-      // LOGICAL rejection (e.g. an illegal status transition) — they don't throw.
-      // Surface the backend reason and don't claim success / don't reload.
+      // Some ticket actions still answer 200 {ok:false, error} on a logical refusal; status/update
+      // answer a 4xx whose detail is a plain-words reason (caught below). Never claim success.
       if (res?.data?.ok === false) { setNote(res.data.error || "That action couldn't be completed."); return false; }
       setNote(ok); reload(); return true;
     } catch (e: any) {
@@ -210,7 +209,11 @@ export default function TicketDetail() {
   const customers: any[] = custData?.customers || [];
   const priorities: string[] = meta?.priorities || [];
   const types: string[] = meta?.ticket_types || [];
-  const statuses: { name: string; category?: string }[] = meta?.statuses || [];
+  // r4: only this ticket's process statuses the workflow allows from here (the backend's own rule)
+  const statuses: { name: string; category?: string; current?: boolean }[] = data?.next_statuses || meta?.statuses || [];
+  const canClose = statuses.some((s) => s.name === "Closed" && !s.current);
+  const reopenTo = /resolved|closed/i.test(statuses.find((s) => s.current)?.category || "")
+    ? statuses.find((s) => !s.current && s.category === "Open")?.name : undefined;
   const cannedList: any[] = canned?.responses || [];
 
   return (
@@ -240,7 +243,8 @@ export default function TicketDetail() {
             {data?.can_resolve && (
               <button onClick={() => setResolving(true)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
             )}
-            <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>
+            {canClose && <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>}
+            {reopenTo && <button onClick={() => act("status", { status: reopenTo }, `Ticket reopened: it is back in ${reopenTo}.`)} title={`Move it back to ${reopenTo}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><RotateCcw size={14} /> Reopen</button>}
             <EscalateButton t={t} esc={data?.escalation} onDone={(msg) => { setNote(msg); reload(); }} />
             <ApplyMacro name={t.name || name} onDone={(msg) => { setNote(msg); reload(); }} />
             <CreateKbArticle t={t} onDone={(msg) => { setNote(msg); reload(); }} />
@@ -269,7 +273,7 @@ export default function TicketDetail() {
           (Customer, Contact) fold into "More" so all 8 stay editable without
           crowding — the spacious one-line treatment of the Vulnerability Register. */}
       <div className="border-b border-slate-200 bg-slate-50/70 px-6 py-2.5">
-        <div className="grid items-start gap-x-3" style={{ gridTemplateColumns: "minmax(0,2.3fr) minmax(0,1.9fr) minmax(0,2.9fr) minmax(0,3.3fr) minmax(0,3.2fr) minmax(0,3.4fr) max-content" }}>
+        <div className="grid items-start gap-x-3" style={{ gridTemplateColumns: "minmax(0,2.6fr) minmax(0,2.8fr) minmax(0,2.1fr) minmax(0,3.6fr) minmax(0,2.6fr) minmax(0,2.8fr) max-content" }}>
           <PropField label="Status">
             {statuses.length > 0 ? (
               <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="— Select —"

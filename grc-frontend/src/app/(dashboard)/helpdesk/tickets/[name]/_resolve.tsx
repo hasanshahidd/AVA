@@ -12,7 +12,7 @@ import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useHd } from "../../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
-import { isHtml } from "@/components/editor/content";
+import { isHtml, toEditorHtml } from "@/components/editor/content";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
 
@@ -76,7 +76,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
         <Field label="Resolution notes" required hint="What was wrong and what fixed it. Kept on the ticket.">
           <RichEditor value={notes} onChange={setNotes} maxChars={10000} minHeight={120} placeholder="What was wrong and what fixed it…" />
         </Field>
-        <AiSuggest form="resolve" ticket={t.name} text={{ notes }} fields={{ code: [code, setCode] }} />
+        <AiSuggest form="resolve" ticket={t.name} text={{ notes }} fields={{ code: [code, setCode], notes: [notes, (v: string) => setNotes(toEditorHtml(v))] }} />
         <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">
           <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
           Email these notes to the requester

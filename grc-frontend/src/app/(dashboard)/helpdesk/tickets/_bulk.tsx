@@ -29,8 +29,9 @@ async function applyAll(names: string[], kind: Kind, value: string) {
   for (let i = 0; i < names.length; i += BATCH) {
     await Promise.all(names.slice(i, i + BATCH).map(async (n) => {
       const r = await hdCall("post", path(encodeURIComponent(n)), body);
-      // some endpoints answer 200 with {ok:false,error} (e.g. an illegal status transition)
-      const err = !r.ok ? r.error : r.data?.ok === false ? r.data?.error || "refused" : null;
+      // a refused status change is a 409 whose detail says why in plain words (hdCall's error);
+      // {ok:false} is still read for any endpoint that answers 200
+      const err = !r.ok ? r.error : r.data?.ok === false ? r.data?.error || "it couldn't be changed" : null;
       if (err) failed.push({ name: n, err });
     }));
   }

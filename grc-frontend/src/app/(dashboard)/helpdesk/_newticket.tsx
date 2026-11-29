@@ -112,6 +112,7 @@ const derivePriority = (impact: string, urgency: string): string | null =>
   impact && urgency ? MATRIX[impact]?.[urgency] ?? null : null;
 
 const LEVELS = ["low", "medium", "high"];
+const SUBJECT_REQUIRED = "Subject is required.";
 
 type Section = { header: string; items: Tpl[] };
 
@@ -320,7 +321,7 @@ export function NewTicketDialog({
   };
 
   const submit = async () => {
-    if (!subject.trim()) { setErr("Subject is required."); return; }
+    if (!subject.trim()) { setErr(SUBJECT_REQUIRED); return; }
     setBusy(true); setErr(null);
 
     const payload: Record<string, unknown> = {
@@ -418,7 +419,8 @@ export function NewTicketDialog({
         )
       }
     >
-      <FormError msg={err} />
+      {/* r4: the "subject is required" note goes as soon as a subject is typed or applied */}
+      <FormError msg={err === SUBJECT_REQUIRED && subject.trim() ? null : err} />
       {draft.restored && !createdName && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#005B96]/20 bg-[#005B96]/5 px-3 py-2 text-[12.5px] text-[#334155]">
           <span>We restored the ticket you had not finished. Attachments are not kept in a draft, so add them again.</span>
