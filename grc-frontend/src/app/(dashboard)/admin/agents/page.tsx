@@ -270,7 +270,7 @@ export default function AgentsAdminPage() {
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-900">
             Installed agents
-            {allAgents.length > 0 && (
+            {!q.isLoading && (   // the bar's "N of M", shown at 0 too
               <span className="ml-2 rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"><span data-register-total={agents.length}>{agents.length}</span>{filtering ? ` of ${allAgents.length}` : ''}</span>
             )}
           </h2>

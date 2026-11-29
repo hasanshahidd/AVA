@@ -115,7 +115,7 @@ export function AssetCveSidebar({
         </div>
         <div style={{ position: 'relative' }}>
           <Search size={14} style={{ position: 'absolute', left: 9, top: 9, color: FAINT }} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search asset or CVE…"
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search scanned assets or CVEs…"
             style={{ width: '100%', height: 32, border: `1px solid ${BORDER}`, borderRadius: 8, padding: '0 10px 0 28px', fontSize: 12, outline: 'none', color: INK }} />
         </div>
         {headerExtra && <div style={{ marginTop: 9 }}>{headerExtra}</div>}

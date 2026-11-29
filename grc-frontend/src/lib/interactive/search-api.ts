@@ -40,8 +40,8 @@ export type SchemaEntity = {
 };
 export type Schema = { entities: SchemaEntity[]; palette: string[] };
 
-export const globalSearch = async (q: string, scope?: string | null, signal?: AbortSignal) =>
-  (await apiClient.get('/search/global', { params: { q, ...(scope ? { scope } : {}) }, signal })).data as GlobalResult;
+export const globalSearch = async (q: string, scope?: string | null, signal?: AbortSignal, limit?: number) =>
+  (await apiClient.get('/search/global', { params: { q, ...(scope ? { scope } : {}), ...(limit ? { limit } : {}) }, signal })).data as GlobalResult;
 
 /** Sent when the palette opens: the server loads the caller's modules so the first keystroke is fast. */
 export const warmSearch = () => { apiClient.get('/search/global', { params: { warm: true } }).catch(() => undefined); };
@@ -50,6 +50,9 @@ export const explore = async (body: { q?: string; query?: QTree; sort?: string; 
   (await apiClient.post('/search/explore', body, { signal })).data as ExploreResult;
 
 export const searchSchema = async () => (await apiClient.get('/search/schema')).data as Schema;
+
+/** The Filters panel: the caller's record types and the filter values present in the tenant's data, with counts. */
+export const searchFilters = async () => (await apiClient.get('/search/filters')).data as import('./searchFilters').FilterCatalogue;
 
 /** Help Desk tickets through the Help Desk's own list API (read-only; a 403 simply means "no group"). */
 export type TicketHit = { name: string; subject: string; status?: string | null; priority?: string | null; process?: string | null };

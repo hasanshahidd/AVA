@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .data import SIMPLE, Ctx, Row, haystack, values
 from .qparse import QueryError, build_tree, entity_words, normalize_cond, parse, to_text, to_words
-from .schema import ENTITIES, MAX_DEPTH, PALETTE_ORDER, SEVERITIES, Entity, Field
+from .schema import ENTITIES, FILTERS, MAX_DEPTH, PALETTE_ORDER, SEVERITIES, TYPE_WORDS, Entity, Field, filter_reach
 from .versions import compare, vkey
 
 SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
@@ -317,10 +317,11 @@ def global_search(ctx: Ctx, text: str, scope: Optional[str] = None, limit: int =
     }
     if ast.empty:
         return out
+    only = {s.strip() for s in scope.split(",") if s.strip()} if scope else None     # "What to search": one type or several
     needle = " ".join(ast.words).lower()
     for key in PALETTE_ORDER:
         ent = ENTITIES[key]
-        if (scope and scope != key) or (ast.type and ast.type != key) or not ctx.can(ent.permission):
+        if (only and key not in only) or (ast.type and ast.type != key) or not ctx.can(ent.permission):
             continue
         try:
             tree = build_tree(ast, key, ctx.can)
@@ -340,7 +341,7 @@ def global_search(ctx: Ctx, text: str, scope: Optional[str] = None, limit: int =
         })
     if ast.words and not ast.terms and not ast.rels and not ast.type:
         for key, label, permission, lookup in SIMPLE:
-            if (scope and scope != key) or not ctx.can(permission):
+            if (only and key not in only) or not ctx.can(permission):
                 continue
             total, hits = lookup(ctx, ast.words, limit)
             if not total:
@@ -349,6 +350,55 @@ def global_search(ctx: Ctx, text: str, scope: Optional[str] = None, limit: int =
                 h["relations"] = _explore_link(ctx, h.pop("explore", None))
             out["groups"].append({"key": key, "label": label, "total": total, "q": None, "page": hits[0]["href"], "hits": hits})
     return out
+
+
+DAY_PRESETS = (("0..7", "Last 7 days", 0, 7), ("0..30", "Last 30 days", 0, 30), ("0..90", "Last 90 days", 0, 90), ("91..", "More than 90 days ago", 91, None))
+
+
+def filter_options(ctx: Ctx) -> Dict[str, Any]:
+    """What the Filters panel offers, from the tenant's own records: the record types the caller may search
+    (with totals) and, per filter, its values with the number of records of its home entity carrying each.
+    A count equals the total of the query the UI builds from that value (same match_rows, same defaults)."""
+    simple = {k: (perm, lookup) for k, _l, perm, lookup in SIMPLE}
+    types = []
+    for key, name, heading, meaning in TYPE_WORDS:
+        if key in ENTITIES:
+            if key not in PALETTE_ORDER or not ctx.can(ENTITIES[key].permission):
+                continue
+            total: Optional[int] = len(default_ids(ctx, key))
+        elif key in simple:
+            if not ctx.can(simple[key][0]):
+                continue
+            total = simple[key][1](ctx, [], 0)[0]
+        else:
+            total = None                                  # tickets: the Help Desk answers for itself
+        types.append({"key": key, "name": name, "heading": heading, "meaning": meaning, "total": total})
+    keys = [t["key"] for t in types if t["key"] in ENTITIES]
+    filters = []
+    for f in FILTERS:
+        ent = ENTITIES[f.home]
+        if not ctx.can(ent.permission):
+            continue
+        field = ent.field(f.key)
+        node = {**EMPTY_NODE, "where": [{"field": "is", "op": "eq", "value": "any", "not": False}]} if f.prefix else EMPTY_NODE
+        options: List[Dict[str, Any]] = []
+        if f.kind == "days":                      # the panel's presets, counted the way `key>=lo` / `key<=hi` match
+            nums = [min(v) for v in (values(ctx, f.home, field.key, r) for r in match_rows(ctx, f.home, node)) if v]
+            options = [{"value": v, "label": l, "count": sum(1 for n in nums if (lo is None or n >= lo) and (hi is None or n <= hi))}
+                       for v, l, lo, hi in DAY_PRESETS]
+        else:
+            items = _facet_items(ctx, ent, field, match_rows(ctx, f.home, node), 200)
+            if f.kind == "bool":
+                options = [{"value": "yes" if i["value"] == "Yes" else "no", "label": f.yes if i["value"] == "Yes" else f.no, "count": i["count"]} for i in items]
+            else:
+                rank = {o: n for n, o in enumerate(field.options)}
+                items.sort(key=lambda i: rank.get(i["value"], len(rank)))          # severity order; others stay by count
+                options = [{"value": i["value"], "label": i["value"].replace("_", " "), "count": i["count"]} for i in items]
+        reach = {k: filter_reach(f.key, k, ctx.can) for k in keys}
+        filters.append({"key": f.key, "field": field.key, "label": f.label, "kind": f.kind, "prefix": f.prefix, "home": f.home,
+                        "counts": _words(f.home, 2), "options": options, "applies": [k for k in keys if reach[k]],
+                        "reach": {k: v for k, v in reach.items() if v}})      # "own" or the relation the filter rides on
+    return {"types": types, "filters": filters}
 
 
 def _explore_link(ctx: Ctx, text: Optional[str]) -> List[Dict[str, Any]]:

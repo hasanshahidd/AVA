@@ -17,12 +17,14 @@
  * filtering of a few thousand rows is far inside one frame. <Mark> (re-exported) highlights the hits.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, ListFilter, Plus, Search, X } from 'lucide-react';
+import { Check, Globe, ListFilter, Search, SlidersHorizontal, X } from 'lucide-react';
 import { clean, dec, enc, type Filters } from '@/lib/interactive/filters';
 import { chipsFor, getEntity, type EntityKey, type Facet, type FacetOption } from '@/lib/interactive/entities';
 import { Mark, matches } from '@/lib/interactive/mark';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useOverlays } from './overlays';
+import { carry, openEverywhere } from '@/lib/interactive/searchFilters';
+import { plainText } from '@/lib/interactive/specLinks';
 
 export type SmartSearchState = { q: string; matchOn: string[]; filters: Filters };
 export const EMPTY_SEARCH: SmartSearchState = { q: '', matchOn: [], filters: {} };
@@ -78,13 +80,15 @@ if (typeof window !== 'undefined') {
 
 const btn = 'inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
 
-export function SmartSearch({ value, onChange, entity, facets: facetsProp, searchFields: fieldsProp, placeholder, slash = true, chips = true, className = '', children }: {
+export function SmartSearch({ value, onChange, entity, facets: facetsProp, searchFields: fieldsProp, placeholder, slash = true, chips = true, everywhere = true, className = '', children }: {
   value: SmartSearchState; onChange: (next: SmartSearchState) => void;
   /** Take facets + search fields from a registered entity… */
   entity?: EntityKey;
   /** …or pass them (cards and tables that are not an entity). */
   facets?: Facet[]; searchFields?: { key: string; label: string }[];
   placeholder?: string; slash?: boolean; chips?: boolean; className?: string;
+  /** The "Search everywhere for …" escape under the bar (opens the global palette with this text and the filters it can carry). */
+  everywhere?: boolean;
   /** Extra controls on the right of the bar (Group by, Export…). */
   children?: ReactNode;
 }) {
@@ -114,6 +118,12 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
 
   const setFilter = (key: string, v: string | null) => onChange({ ...value, q: text, filters: clean({ ...value.filters, [key]: v ?? '' }) });
   const list = chipsFor({ facets }, value.filters);
+  const nFilters = Object.keys(value.filters).length;
+  /** Cross-level search: this bar's text and filters, taken to the global palette (every module). */
+  const goEverywhere = () => {
+    const c = carry(def?.key, value.filters, (k) => facets.find((f) => f.key === k)?.label ?? k);
+    openEverywhere({ q: plainText(text), picks: { types: [], f: c.f }, dropped: c.dropped, from: (placeholder ?? `Search ${def?.plural ?? 'this list'}`).replace(/^Search\s+/i, '').replace(/[….\s]*(\(\s*\/\s*\))?[….\s]*$/, '') });
+  };
   const matchLabel = value.matchOn.length ? value.matchOn.map((k) => fields.find((f) => f.key === k)?.label ?? k).join(', ') : 'All fields';
   const openMatch = (e: React.MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -148,12 +158,20 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
         )}
         {facets.length > 0 && (
           <span className="relative">
-            <button type="button" className={btn} onClick={() => setPicker((o) => !o)} aria-haspopup="dialog" aria-expanded={picker}><Plus size={13} aria-hidden />Filter</button>
+            <button type="button" className={btn} onClick={() => setPicker((o) => !o)} aria-haspopup="dialog" aria-expanded={picker} data-bar-filters title="Filter this list">
+              <SlidersHorizontal size={13} aria-hidden />Filters{nFilters > 0 && <span className="rounded-full bg-[#005B96] px-1.5 text-[10.5px] leading-[16px] text-white">{nFilters}</span>}
+            </button>
             {picker && <FacetPicker facets={facets} filters={value.filters} onSet={setFilter} onClose={() => setPicker(false)} />}
           </span>
         )}
         {children}
       </div>
+      {everywhere && text.trim().length >= 2 && (
+        <button type="button" onClick={goEverywhere} data-search-everywhere title="Search this text in every module (assets, vulnerabilities, software, hosts, advisories…), with the filters that apply there"
+          className="inline-flex max-w-full cursor-pointer items-center gap-1 self-start border-0 bg-transparent p-0 text-[11.5px] font-medium text-[#005B96] underline-offset-2 hover:underline outline-none focus-visible:underline">
+          <Globe size={12} aria-hidden /><span className="truncate">Search everywhere for “{text.trim()}”</span>
+        </button>
+      )}
       {chips && list.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5" aria-label="Active filters">
           {list.map((c) => (

@@ -99,6 +99,7 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
             F("env", "Environment", aliases=("environment",), group="Identity", facet=True),
             F("location", "Location", group="Identity"),
             F("status", "Status", group="Identity"),
+            F("seen", "Last seen (days ago)", "number", aliases=("last_seen",), group="Identity", hint="seen<=30"),
             F("os", "Operating system", group="Software", hint='os:"Windows Server 2019"', facet=True),
             F("build", "OS build", "version", aliases=("osbuild",), group="Software", hint="build<22631", facet=True),
             F("osver", "OS version", "version", aliases=("osversion",), group="Software", facet=True),
@@ -131,7 +132,7 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
             F("epss", "EPSS (0-1)", "number", group="Risk"),
             F("cvss", "CVSS", "number", group="Risk"),
             F("is", "State", "enum", ("open", "closed", "any"), group="Finding", hint="is:open"),
-            F("status", "Status", group="Finding", facet=True),
+            F("status", "Status", aliases=("finding_status",), group="Finding", facet=True),
             F("source", "Source", group="Finding", facet=True),
             F("age", "Age (days)", "number", group="Finding"),
             F("host", "Affected host", group="Finding"),
@@ -225,6 +226,65 @@ ALL_KEYS = {"id"} | {n for _e in ENTITIES.values() for _f in _e.fields for n in 
 # Order in which the palette shows module groups.
 PALETTE_ORDER = ("assets", "findings", "cves", "advisories", "hosts", "packages", "services", "agents",
                  "pentest_runs", "pentest_findings")
+
+
+# ---------------------------------------------------------------- the Filters panel (plain language)
+# What the palette and Explore offer under "What to search": (key, name, heading of its result group, meaning).
+# Keys are entity keys, the SIMPLE palette sources (data.SIMPLE) and "tickets" (Help Desk, searched by the frontend).
+TYPE_WORDS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("assets", "Assets", "Assets in your inventory", "Your inventory: the systems you manage"),
+    ("findings", "Vulnerabilities", "Vulnerabilities on your assets", "Open issues found on your assets"),
+    ("cves", "CVEs", "CVEs behind your vulnerabilities", "The public vulnerability IDs behind those issues"),
+    ("advisories", "Advisories", "Advisories (published security alerts)", "Published security alerts"),
+    ("hosts", "Hosts found by discovery", "Hosts found by discovery", "Devices seen on your networks, in the inventory or not"),
+    ("packages", "Software", "Software installed on your assets", "Packages installed on your assets"),
+    ("services", "Services", "Services running on your assets", "Services running on your assets"),
+    ("agents", "Agents", "Agents on your assets", "CAIVA agents installed on your assets"),
+    ("pentest_runs", "Pentest runs", "AI Pentest runs", "Runs of the AI Pentest"),
+    ("pentest_findings", "Pentest findings", "AI Pentest findings", "What the AI Pentest found exploitable"),
+    ("cis_rules", "CIS rules", "CIS rules in the library", "Benchmark checks in the CIS library"),
+    ("reports", "Reports", "Reports", "Saved and scheduled reports"),
+    ("users", "Users", "Users", "People with an account"),
+    ("departments", "Departments", "Departments", "Departments of your organisation"),
+    ("teams", "Teams", "Teams", "Owning teams"),
+    ("tickets", "Tickets", "Help Desk tickets", "Help Desk tickets"),
+)
+
+
+@dataclass(frozen=True)
+class Filter:
+    key: str                # the qualifier the UI writes (a field key or alias declared above)
+    label: str
+    home: str               # the entity the filter is a fact of; option counts count ITS records
+    kind: str               # multi (any of) | single | bool | days (a from..to range of days ago)
+    prefix: str = ""        # qualifier sent with it (the status filter needs is:any to reach closed findings)
+    yes: str = "Yes"
+    no: str = "No"
+
+
+FILTERS: Tuple[Filter, ...] = (
+    Filter("sev", "Severity", "findings", "multi"),
+    Filter("finding_status", "Vulnerability status", "findings", "single", prefix="is:any"),
+    Filter("assettype", "Asset type", "assets", "single"),
+    Filter("crit", "Criticality", "assets", "multi"),
+    Filter("dept", "Department", "assets", "single"),
+    Filter("owner", "Owner", "assets", "single"),
+    Filter("os", "Operating system", "assets", "single"),
+    Filter("exposed", "Internal / External", "assets", "bool", yes="External (internet-facing)", no="Internal"),
+    Filter("kev", "Known exploited (CISA KEV)", "findings", "bool", yes="Known exploited", no="Not known exploited"),
+    Filter("exploit", "Exploitable (public exploit)", "findings", "bool", yes="Public exploit exists", no="No public exploit"),
+    Filter("age", "First seen", "findings", "days"),
+    Filter("seen", "Last seen", "assets", "days"),
+)
+
+
+def filter_reach(key: str, entity: str, can) -> Optional[str]:
+    """How a filter reaches an entity, by the SAME rule as qparse._build: its own field ("own"), or the
+    first related entity that has the field (that entity's key); None = the filter cannot apply."""
+    ent = ENTITIES[entity]
+    if ent.field(key):
+        return "own"
+    return next((r for r in ent.relations if ENTITIES[r].field(key) and can(ENTITIES[r].permission)), None)
 
 
 def public_schema(can) -> list:

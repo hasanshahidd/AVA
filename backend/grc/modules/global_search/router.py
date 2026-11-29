@@ -24,7 +24,7 @@ from grc.models import GRCUser, get_db
 from grc.routers.auth_router import get_user_tenants, require_auth
 
 from .data import Ctx
-from .engine import explore, global_search
+from .engine import explore, filter_options, global_search
 from .permissions import load_grants
 from .qparse import MAX_TEXT_LEN, QueryError, build_tree, default_entity, parse, validate_tree
 from .schema import ENTITIES, MAX_LIMIT, PALETTE_ORDER, public_schema
@@ -60,7 +60,7 @@ def _fail(e: Exception):
 @router.get("/global")
 def search_global(
     q: str = Query("", max_length=MAX_TEXT_LEN),
-    scope: Optional[str] = Query(None, max_length=40, description="Limit to one module (a group key)."),
+    scope: Optional[str] = Query(None, max_length=300, description="Limit to one module (a group key) or several, comma-separated."),
     limit: int = Query(6, ge=1, le=25, description="Hits per module."),
     warm: bool = Query(False, description="Load the caller's modules into the row store and return nothing (sent when the palette opens)."),
     db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
@@ -102,6 +102,15 @@ def search_explore(body: ExploreIn, db: Session = Depends(get_db), user: GRCUser
         _fail(e)
     out["took_ms"] = round((time.perf_counter() - t0) * 1000)
     return out
+
+
+@router.get("/filters")
+def search_filters(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)) -> Dict[str, Any]:
+    """The Filters panel of the palette and Explore: record types and filter values from the caller's own data, with counts."""
+    try:
+        return filter_options(_ctx(db, user))
+    except (QueryError, PermissionError) as e:
+        _fail(e)
 
 
 @router.get("/schema")
