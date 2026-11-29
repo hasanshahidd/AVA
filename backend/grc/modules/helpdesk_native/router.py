@@ -38,6 +38,7 @@ from . import kb_draft  # night-a: KB article from a resolved ticket
 from . import mail_rules, notify_prefs, collab_posts  # night-b: mailbox rules, my notifications + digest, channel posts
 from . import ai_assist  # ai-fill: AI form suggestions + email-ticket AI category
 from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, AI KB suggestions, agent assist
+from . import ticket_family  # ui-polish: parent / child tickets
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -184,6 +185,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["cluster_suggestion"] = escalation_cluster.block(db, tid, t)  # night-e: suggested major incident
         detail["release"] = releases.for_change(db, tid, t)  # night-e: the change's release
         detail["tags"] = tags.serialize_ticket_tags(db, t.id)  # night-a
+        detail["family"] = ticket_family.block(db, tid, t)  # ui-polish: parent / child tickets
     return detail
 
 
@@ -400,6 +402,7 @@ helpdesk_native_router.include_router(ai_assist.router)                      # /
 helpdesk_native_router.include_router(kb_capture.router)                     # /helpdesk/kb/captured + kb/capture-settings (ai-kb)
 helpdesk_native_router.include_router(kb_suggest.router)                     # /helpdesk/portal/kb/suggest + ai/kb-status (ai-kb)
 helpdesk_native_router.include_router(agent_assist.router)                   # /helpdesk/tickets/{id}/ai/summary|reply-draft (ai-kb)
+helpdesk_native_router.include_router(ticket_family.router)                  # /helpdesk/tickets/{id}/children|parent (ui-polish)
 from . import sla_unify  # noqa: E402 — sla-unify: one priority scale + requester priority preview
 helpdesk_native_router.include_router(sla_unify.router)                      # /helpdesk/priority-preview (sla-unify)
 from .rca.router import router as rca_router  # noqa: E402 — AI root cause analysis (ported from Avacom)

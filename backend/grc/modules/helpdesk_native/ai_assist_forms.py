@@ -20,6 +20,7 @@ from ...models import (
     HDDepartment, HDIncidentCategory, HDProblemCategory, HDRequestItem, HDSavedReply, HDSupportGroupMap,
     HDTicketPriority, HDTicketTemplate, HDTicketType, Team,
 )
+from .html_sanitize import html_to_text  # ui-polish
 
 Opt = tuple[str, str]  # (value as the form holds it, label a person reads)
 MAX_OPTIONS = 150
@@ -224,7 +225,7 @@ def portal_items(db: Session, tid: int, ctx: dict) -> list[Opt]:
     service-request templates it falls back to."""
     items = db.query(HDRequestItem).filter_by(tenant_id=tid, enabled=True).order_by(HDRequestItem.name).limit(MAX_OPTIONS).all()
     if items:
-        return [(f"item-{r.id}", r.name + (f": {r.description[:80]}" if r.description else "")) for r in items]
+        return [(f"item-{r.id}", r.name + (f": {html_to_text(r.description)[:80]}" if r.description else "")) for r in items]
     tpls = (db.query(HDTicketTemplate).filter(HDTicketTemplate.tenant_id == tid, HDTicketTemplate.enabled.is_(True))
             .order_by(HDTicketTemplate.template_name).limit(MAX_OPTIONS).all())
     srs = [t for t in tpls if (t.process or "") == "service_request"] or tpls

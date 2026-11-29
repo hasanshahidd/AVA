@@ -811,6 +811,7 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         ci = _validate_ci(db, tid, ci_id)
         if ci.business_service_id and not business_service_id:
             business_service_id = ci.business_service_id
+        location_id = location_id or ci.location_id  # ui-polish: no location of its own -> the CI's
     if business_service_id is not None:
         _validate_bs(db, tid, business_service_id)
 
@@ -959,6 +960,8 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
             db.rollback()
             logger.warning("helpdesk: resolve reply to requester failed ticket=%s", name, exc_info=True)
             notified = False
+    from . import ticket_family  # lazy (ui-polish): it imports this module
+    ticket_family.after_resolve(db, tid, ticket, notify_requester, actor_email)  # the parent's choice; never raises
     return {"ok": True, "status": target.label_agent, "notified": notified}
 
 
@@ -1090,6 +1093,8 @@ def update(db: Session, tid: int, name: str, payload: dict,
             if (ci.business_service_id and not ticket.business_service_id
                     and "business_service_id" not in payload):
                 ticket.business_service_id = ci.business_service_id
+            if ci.location_id and not ticket.location_id:  # ui-polish: prefill from the CI
+                ticket.location_id = ci.location_id
     if "business_service_id" in payload:
         bs_id = payload["business_service_id"]
         if bs_id is None:

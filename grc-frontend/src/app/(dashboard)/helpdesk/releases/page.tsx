@@ -13,6 +13,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "./_shared";
+import { HowThisWorks } from "../_how";
 
 const LINK = "inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]";
 
@@ -33,16 +34,14 @@ export default function ReleasesPage() {
           {canManage && <NewBtn label="New release" onClick={() => setCreating(true)} />}
         </>} />
 
-      <div className="rounded-xl border border-[#E2E5EC] bg-white px-4 py-3 text-[12.5px] text-[#475569]">
-        <div className="mb-1 font-semibold text-[#0F172A]">How releases work</div>
-        <ol className="m-0 list-decimal space-y-0.5 pl-5">
-          <li>Create a release with a name, version and planned deployment window.</li>
-          <li>Open it and add the changes that ship together (a change can be in one release).</li>
-          <li>The release is <b>ready</b> once every change is approved or scheduled through its CAB workflow.
-            Only a ready release can be moved to In progress or Deployed.</li>
-          <li>Releases appear on the change calendar, and each change shows its release.</li>
-        </ol>
-      </div>
+      <HowThisWorks>
+        A release bundles the changes that are deployed together in one window. Start with <b>New release</b>: give it a
+        name, version and planned window. Open it and add the changes that ship with it; a change can belong to one
+        release only. The release turns <b>ready</b> once every change in it is approved or scheduled through its own CAB
+        workflow, and only a ready release can be moved to In progress or Deployed: the server refuses it otherwise and
+        names the changes holding it back. Releases appear on the change calendar, and each change shows its release.
+        Creating and editing releases needs the process-manage permission; everyone else can follow them here.
+      </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="releases" /> : rows.length === 0 ? (

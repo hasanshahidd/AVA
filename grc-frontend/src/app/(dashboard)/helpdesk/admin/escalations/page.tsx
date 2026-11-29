@@ -8,6 +8,7 @@ import { useState } from "react";
 import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../../_ui";
 import { AiSuggest } from "../../_ai_assist";
+import { HowThisWorks } from "../../_how";
 import {
   Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete,
 } from "../../_admin";
@@ -79,6 +80,16 @@ export default function EscalationRulesPage() {
     <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
       <PageHeader icon={AlertTriangle} title="Escalation rules"
         subtitle="Notify, reassign or raise priority when tickets age, go unassigned or run out of SLA time." />
+      <HowThisWorks>
+        Every 5 minutes the system first runs the built-in SLA escalation (a missed deadline moves the ticket up the
+        L1 → L2 → L3 support tiers), then checks your rules here from top to bottom against every open ticket that matches
+        a rule&apos;s process and priority filters. A rule has one condition (share of the SLA used, unassigned for N minutes,
+        no update for N hours, breached, or similar incidents reaching N) and any mix of actions: notify people or a role,
+        reassign to a team, raise the priority one step, mark the ticket escalated with a reason, or open a major incident.
+        Each rule acts on a ticket at most once, so a ticket is never notified twice by the same rule. Start with
+        <b> New rule</b>, for example notify the team lead when 80% of the SLA is used; agents can also escalate one ticket
+        by hand with its Escalate button.
+      </HowThisWorks>
       <Section title="Rules" description="Checked every 5 minutes, top to bottom. Each rule acts on a ticket at most once."
         action={<NewBtn label="New rule" onClick={() => setEdit({ ...BLANK, sort_order: (rules.length + 1) * 10 })} />}>
         <Note>The built-in SLA escalation always runs: a missed deadline moves the ticket up the support tiers L1 → L2 → L3 (escalation), via the GRP-…-L1/L2/L3 support groups in Governance. Tiers are who handles the ticket, not its priority (P1–P5). These rules add to it.</Note>

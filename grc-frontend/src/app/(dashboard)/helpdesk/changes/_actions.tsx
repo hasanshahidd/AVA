@@ -15,6 +15,7 @@ import { useState, type ElementType } from "react";
 import { Ban, CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, Play, Send, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import { Modal, Field, Input, Textarea, Select, Toggle, Btn, FormError, hdCall } from "../_admin";
 import { RowActionsMenu, type RowAction } from "../../assets/_workspace/RowActionsMenu";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 // approval_state → the transitions allowed from it (mirrors change.py's map).
 type ChangeModal = "schedule" | "pir" | "complete";
@@ -226,7 +227,7 @@ function PirModal({ change, onClose, onDone }: { change: any; onClose: () => voi
       </div>
       <div className="mt-3.5">
         <Field label="Lessons learned">
-          <Textarea value={lessons} maxLength={10000} onChange={(e) => setLessons(e.target.value)} placeholder="What went well, what to do differently next time" />
+          <RichEditor value={lessons} onChange={setLessons} minHeight={120} placeholder="What went well, what to do differently next time" />
         </Field>
       </div>
     </Modal>

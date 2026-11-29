@@ -287,6 +287,9 @@ class HDConfigurationItem(Base):
     owner = Column(String(255), nullable=True)             # owning user/team email
     ava_asset_id = Column(Integer, nullable=True, index=True)  # soft link to AVA discovered IT asset (no cross-module FK)
     attributes = Column(JSON, nullable=True)               # values keyed by HDCIAttribute.name
+    # Help Desk site › building › floor node: soft link to grc_hd_location (that table is created
+    # after this one, and locations.py refuses to delete a node in use). Boot-healed in itsm_seed (ui-polish).
+    location_id = Column(Integer, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

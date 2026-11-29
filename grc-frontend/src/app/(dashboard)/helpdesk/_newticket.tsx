@@ -692,7 +692,7 @@ export function NewTicketDialog({
 
         {/* Affected CI — optional; agents link the configuration item this ticket is about. */}
         <Field label="Affected CI" hint="Optional — the configuration item this ticket is about. Drives exposure-aware change governance.">
-          <AffectedCiPicker value={ci} onChange={setCi} />
+          <AffectedCiPicker value={ci} onChange={(c) => { setCi(c); if (c?.location_id && !locationId) setLocationId(String(c.location_id)); }} />
         </Field>
         <Field label="Location" hint="Optional — site › building › floor."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
         <CustomFieldInputs process={process} values={cf} onChange={setCf} />

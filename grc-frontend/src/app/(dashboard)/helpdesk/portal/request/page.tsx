@@ -31,6 +31,12 @@ import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
 import { AiRequestFinder, AiSuggest } from "../../_ai_assist";
 import { PriorityHint } from "../../_priority_hint";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
+import { htmlToText, isEmptyHtml, isHtml, textToHtml, toEditorHtml } from "@/components/editor/content";
+
+// Catalogue / template descriptions may be editor HTML (or older plain text): cards and search use the text.
+const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -213,7 +219,7 @@ export default function RequestSomething() {
       (i) =>
         i.categoryKey === categoryKey &&
         i.serviceKey === serviceKey &&
-        (!s || [i.name, i.description].some((v) => (v || "").toLowerCase().includes(s))),
+        (!s || [i.name, plain(i.description || "")].some((v) => (v || "").toLowerCase().includes(s))),
     );
   }, [items, categoryKey, serviceKey, search]);
 
@@ -328,7 +334,10 @@ export default function RequestSomething() {
       if (v) { setErr(v); setStep(s); return; }
     }
     setBusy(true); setErr(null);
-    const description = [notes.trim() || item.defaultDescription, ...answerLines()].filter(Boolean).join("\n");
+    // the details box is editor HTML; field answers follow as escaped lines
+    const lines = answerLines();
+    const description = (isEmptyHtml(notes) ? toEditorHtml(item.defaultDescription) : notes)
+      + (lines.length ? textToHtml(lines.join("\n")) : "");
     const body: Record<string, unknown> = {
       subject: item.name,
       description: description || null,
@@ -553,7 +562,7 @@ export default function RequestSomething() {
                             </span>
                             <span className="block font-semibold text-[#0F172A]">{i.name}</span>
                             {i.description && (
-                              <span className="mt-1 line-clamp-3 block text-xs text-slate-500">{i.description}</span>
+                              <span className="mt-1 line-clamp-3 block text-xs text-slate-500">{plain(i.description)}</span>
                             )}
                             <span className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                               {i.approvalRequired && (
@@ -599,7 +608,7 @@ export default function RequestSomething() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold">{item.name}</div>
-                    {item.description && <p className="mt-0.5 text-xs text-slate-500">{item.description}</p>}
+                    {item.description && <RichView value={item.description} className="mt-0.5 text-xs text-slate-500"><p className="mt-0.5 text-xs text-slate-500">{item.description}</p></RichView>}
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                       <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">{item.category}</span>
                       {item.service && <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">{item.service}</span>}
@@ -670,13 +679,10 @@ export default function RequestSomething() {
 
                 <div className="flex flex-col gap-4 border-t border-[#EEF1F5] pt-5">
                   <Field label="Anything else we should know?" hint="Why you need it, who it's for, when you need it by.">
-                    <Textarea
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder={item.defaultDescription || "Add any details…"}
-                    />
+                    <RichEditor value={notes} onChange={setNotes} compact minHeight={110}
+                      placeholder={plain(item.defaultDescription) || "Add any details…"} />
                   </Field>
-                  <AiSuggest form="portal_request_details" plain text={{ notes, request: notes ? item.name : "" }} fields={{ urgency: [urgency, setUrgency] }} />
+                  <AiSuggest form="portal_request_details" plain text={{ notes: isEmptyHtml(notes) ? "" : htmlToText(notes), request: isEmptyHtml(notes) ? "" : item.name }} fields={{ urgency: [urgency, setUrgency] }} />
 
                   <Field label="Attachments" hint="Optional — screenshots or documents that support the request.">
                     <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
@@ -739,7 +745,7 @@ export default function RequestSomething() {
                       onEdit={() => jump(3)}
                     />
                   ))}
-                  <ReviewRow label="Details" value={notes.trim() || "—"} onEdit={() => jump(3)} />
+                  <ReviewRow label="Details" value={isEmptyHtml(notes) ? "—" : htmlToText(notes)} onEdit={() => jump(3)} />
                   <ReviewRow label="Attachments" value={files.length ? files.map((f) => f.name).join(", ") : "—"} onEdit={() => jump(3)} />
                   <ReviewRow label="Urgency" value={urgencyLabel(urgency)} onEdit={() => jump(3)} />
                 </dl>

@@ -56,3 +56,4 @@ from ._78_helpdesk_ai_assist_models import *  # noqa: F401,F403 - HD AI form sug
 from ._79_helpdesk_ai_kb_models import *  # noqa: F401,F403 - HD knowledge captured from resolved tickets (ai-kb)
 from ._80_helpdesk_itsm_sync_models import *  # noqa: F401,F403 - HD two-way ITSM sync links, mappings, sync log (itsm-sync)
 from ._83_helpdesk_mail_ldap_models import *  # noqa: F401,F403 - HD mail Message-ID threading + LDAP first-sign-in attempts (mail-ldap)
+from ._86_helpdesk_ticket_family_models import *  # noqa: F401,F403 - HD parent/child tickets (ui-polish)

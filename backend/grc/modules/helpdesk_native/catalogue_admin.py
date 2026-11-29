@@ -44,6 +44,7 @@ from ...models import (
     get_db,
 )
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
+from .html_sanitize import clean_rich  # ui-polish: a request item's description is editor HTML
 
 router = APIRouter(prefix="/helpdesk/admin/catalogue", tags=["Help Desk Catalogue Admin (native)"])
 
@@ -654,7 +655,7 @@ def create_request_item(db: Session, tid: int, body: RequestItemCreate) -> dict:
         business_service_id=body.business_service_id,
         category_id=body.category_id,
         ci_type_id=body.ci_type_id,
-        description=body.description,
+        description=clean_rich(body.description),
         approval_required=bool(body.approval_required),
         approver_role=body.approver_role,
         fulfilment_team_id=body.fulfilment_team_id,
@@ -677,6 +678,8 @@ def update_request_item(db: Session, tid: int, rid: int, body: RequestItemUpdate
         _require_category(db, tid, data["category_id"])
     if "ci_type_id" in data:
         _require_ci_type(db, tid, data["ci_type_id"])
+    if "description" in data:
+        data["description"] = clean_rich(data["description"])
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()

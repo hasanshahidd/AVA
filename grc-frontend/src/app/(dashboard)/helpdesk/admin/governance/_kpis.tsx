@@ -7,9 +7,11 @@ import { useState } from "react";
 import Link from "next/link";
 import { Gauge, Pencil, Plus, Trash2 } from "lucide-react";
 import { ErrorBanner, Loading, RefreshBtn, Table, useHd } from "../../_ui";
-import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, hdCall, useConfirmDelete } from "../../_admin";
+import { Btn, Field, FormError, Input, Modal, Section, Select, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
 
 const G = "/helpdesk/admin/governance/kpis";
 const PROCESSES: [string, string][] = [
@@ -59,7 +61,7 @@ function KpiModal({ row, onClose, onSaved }: { row: Kpi | null; onClose: () => v
         </Field>
         <Field label="Review frequency"><Input value={frequency} maxLength={60} onChange={(e) => setFrequency(e.target.value)} placeholder="e.g. Monthly" /></Field>
         <Field label="Definition" hint="How it is measured, so everyone reads the number the same way.">
-          <Textarea value={definition} maxLength={4000} onChange={(e) => setDefinition(e.target.value)} />
+          <RichEditor value={definition} onChange={setDefinition} minHeight={110} />
         </Field>
         <AiSuggest form="kpi" text={{ kpi }} context={{ process }} fields={{ definition: [definition, setDefinition], target: [target, setTarget], frequency: [frequency, setFrequency] }} />
       </div>
@@ -99,7 +101,7 @@ export function KpisTab() {
               <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{k.kpi}</td>
               <td className="px-4 py-2.5 text-slate-700">{k.target || <span className="text-slate-300">—</span>}</td>
               <td className="px-4 py-2.5 text-slate-500">{k.frequency || <span className="text-slate-300">—</span>}</td>
-              <td className="max-w-md whitespace-pre-wrap px-4 py-2.5 text-[12.5px] text-slate-500">{k.definition || <span className="text-slate-300">—</span>}</td>
+              <td className="max-w-md whitespace-pre-wrap px-4 py-2.5 text-[12.5px] text-slate-500">{k.definition ? <RichView value={k.definition} /> : <span className="text-slate-300">—</span>}</td>
               <td className="px-4 py-2.5">
                 <div className="flex justify-end gap-1">
                   <button type="button" title="Edit" aria-label={`Edit ${k.kpi}`} onClick={() => setEdit({ row: k })}

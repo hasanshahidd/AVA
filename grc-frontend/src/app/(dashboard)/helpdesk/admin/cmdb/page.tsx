@@ -10,9 +10,11 @@ import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, PRIORITY_CHIP, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd, timeAgo, PropRow } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Select, Textarea, Toggle } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 
 const BASE = "/helpdesk/admin/cmdb";
+const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 type Tab = "types" | "cis" | "reltypes" | "rels" | "graph";
@@ -116,7 +118,9 @@ export default function CmdbAdminPage() {
         come from the AVA asset inventory: on <b>Configuration Items</b>, use <b>Preview sync</b> to see what would be
         created, updated or retired, then <b>Confirm sync</b>. Synced CIs are read-only here; change them in the inventory.
         Add CIs by hand only for things the inventory does not track, after defining their <b>CI Type</b>. Relationships
-        link CIs (for example an application runs on a server) and the Graph shows them.
+        link CIs (for example an application runs on a server) and the Graph shows them. Give a CI a <b>Location</b>
+        (site › building › floor, set up under Service Desk Admin → Locations), even a synced one: a ticket raised against
+        the CI without a location of its own then gets the CI&apos;s.
       </HowThisWorks>
       <div role="tablist" aria-label="CMDB sections" className="flex flex-wrap gap-1 border-b border-slate-200">
         {TABS.map((t) => {
@@ -580,12 +584,13 @@ function CisTab() {
     if (r.ok) reloadAll(); else setRowErr(r.error || "Could not retire the configuration item.");
   };
 
-  const blank = { code: "", name: "", ci_type_id: typeFilter, business_service_id: svcFilter.trim(), status: "active", criticality: "medium", environment: "production", owner: "", attributes: {}, managed: false, ava: null };
+  const blank = { code: "", name: "", ci_type_id: typeFilter, business_service_id: svcFilter.trim(), status: "active", criticality: "medium", environment: "production", owner: "", location_id: "", attributes: {}, managed: false, ava: null };
   const anyFilter = !!typeFilter || !!svcFilter.trim() || flat;
 
   const openEdit = (c: any) => setEdit({
     id: c.id, code: c.code || "", name: c.name || "", ci_type_id: c.ci_type_id ?? "", business_service_id: c.business_service_id ?? "",
     status: c.status || "active", criticality: c.criticality || "medium", environment: c.environment || "", owner: c.owner || "",
+    location_id: c.location_id != null ? String(c.location_id) : "",
     attributes: c.attributes && typeof c.attributes === "object" ? c.attributes : {},
     managed: !!c.managed_by_inventory,
     ava: c.attributes?.ava && typeof c.attributes.ava === "object" ? c.attributes.ava : null,
@@ -840,7 +845,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
     setBusy(true); setErr(null);
     const body = {
       code: f.code.trim(), name: f.name.trim(), ci_type_id: typeId, business_service_id: intOrNull(f.business_service_id),
-      status: f.status, criticality: f.criticality, environment: strOrNull(f.environment), owner: strOrNull(f.owner), attributes: buildAttrs(f.attributes),
+      status: f.status, criticality: f.criticality, environment: strOrNull(f.environment), owner: strOrNull(f.owner), location_id: intOrNull(f.location_id), attributes: buildAttrs(f.attributes),
     };
     const r = isEdit ? await cmdb("patch", `/cis/${init.id}`, body) : await cmdb("post", "/cis", body);
     setBusy(false);
@@ -913,6 +918,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Business service ID" hint="Editable"><Input type="number" min={0} value={f.business_service_id ?? ""} onChange={(e) => set({ business_service_id: e.target.value })} /></Field>
+              <Field label="Location" hint={LOC_HINT}><LocationSelect value={f.location_id ?? ""} onChange={(v) => set({ location_id: v })} /></Field>
             </div>
           </>
         ) : (
@@ -946,6 +952,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
               <Field label="Criticality"><OptSelect value={f.criticality} options={CRITICALITIES} onChange={(v) => set({ criticality: v })} /></Field>
               <Field label="Environment"><OptSelect value={f.environment} options={ENVIRONMENTS} blank="Not set" onChange={(v) => set({ environment: v })} /></Field>
               <Field label="Owner"><Input value={f.owner} onChange={(e) => set({ owner: e.target.value })} placeholder="Name or email" /></Field>
+              <Field label="Location" hint={LOC_HINT}><LocationSelect value={f.location_id ?? ""} onChange={(v) => set({ location_id: v })} /></Field>
             </div>
           </>
         )}

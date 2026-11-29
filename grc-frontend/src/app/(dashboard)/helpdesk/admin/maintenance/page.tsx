@@ -10,6 +10,7 @@ import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 type Opt = { id: number; name: string };
 type Options = { processes: string[]; teams: Opt[]; priorities: Opt[]; cis: Opt[] };
@@ -171,7 +172,7 @@ function ScheduleForm({ row, options, onClose, onSaved }: { row?: Sched; options
             </Select>
           </Field>
         ) : <div className="hidden sm:block" />}
-        <Field label="Description"><Textarea rows={3} maxLength={20000} value={f.description} onChange={(e) => set("description", e.target.value)} /></Field>
+        <div className="sm:col-span-2"><Field label="Description" hint="Shown at the top of every ticket this schedule opens."><RichEditor value={f.description} onChange={(v) => set("description", v)} minHeight={110} placeholder="What the technician should know before starting…" /></Field></div>
         <Field label="Checklist" hint="One step per line; it is added to the ticket as a list."><Textarea rows={3} maxLength={10000} value={f.checklist} onChange={(e) => set("checklist", e.target.value)} /></Field>
         <div className="sm:col-span-2"><AiSuggest form="maintenance" text={{ name: f.name, description: f.description }} deps={[f.process]} obj={f} keys={["subject", "process", "category_id", "team_id", "priority_id", "checklist"]} patch={(p) => setF((x) => ({ ...x, ...p }))} /></div>
       </div>

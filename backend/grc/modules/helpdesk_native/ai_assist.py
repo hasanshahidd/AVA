@@ -34,6 +34,7 @@ from ...models import GRCUser, HDAiSuggestion, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import ai_assist_forms as forms
 from .audit import hd_audit
+from .html_sanitize import html_to_text  # ui-polish
 from .common import _require_any, current_user_email, require_edit, require_settings_manage, require_settings_view, \
     require_view, tenant_id
 
@@ -107,7 +108,8 @@ def _norm(v: Any) -> str:
 
 def _clean(spec: forms.Form, text: dict, values: dict) -> tuple[dict, dict]:
     keys = {f.key for f in spec.fields} | {"process"}
-    t = {k: str(v)[:MAX_TEXT] for k, v in (text or {}).items() if k in spec.texts and isinstance(v, str) and v.strip()}
+    # rich fields arrive as editor HTML: the AI reads their text
+    t = {k: html_to_text(v)[:MAX_TEXT] for k, v in (text or {}).items() if k in spec.texts and isinstance(v, str) and v.strip()}
     vals = {k: _norm(v)[:MAX_TEXT] for k, v in (values or {}).items() if k in keys}
     return t, vals
 

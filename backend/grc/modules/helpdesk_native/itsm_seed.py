@@ -204,6 +204,7 @@ _DIRECTORY_SYNC_ALTER_COLUMNS = [
     ("last_trigger", "VARCHAR(20)"),  # mail-ldap
 ]
 _DIRECTORY_PERSON_ALTER_COLUMNS = [("department", "VARCHAR(255)"), ("manager_email", "VARCHAR(255)")]  # mail-ldap
+_CI_ALTER_COLUMNS = [("location_id", "INTEGER")]  # ui-polish: CMDB CI site › building › floor
 # The contract hours bank a billable worklog draws from (contracts/hours.py).
 _WORKLOG_ALTER_COLUMNS = [
     ("contract_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # night-f
@@ -716,6 +717,7 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_ticket_worklog", _WORKLOG_ALTER_COLUMNS)  # night-f
              + _alter_add_columns(db, "grc_itsm_directory_sync", _DIRECTORY_SYNC_ALTER_COLUMNS)  # mail-ldap
              + _alter_add_columns(db, "grc_itsm_directory_people", _DIRECTORY_PERSON_ALTER_COLUMNS)  # mail-ldap
+             + _alter_add_columns(db, "grc_hd_ci", _CI_ALTER_COLUMNS)  # ui-polish
              + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
