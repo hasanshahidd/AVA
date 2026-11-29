@@ -21,6 +21,7 @@
  */
 import apiClient from '@/lib/api';
 import { dnsName, isExternalAsset, rollupAssets } from '@/lib/domains';
+import { startsFromAllRows } from './assetScope';
 import { dec, type Filters } from './filters';
 import { matches } from './mark';
 import type { ITAsset } from '@/types';
@@ -204,8 +205,7 @@ export const SEARCH_FIELDS: { key: string; label: string; get: (a: AssetRec) => 
 
 /** The rows a filter set means (see the bases in the header). Pure. */
 export function applyAssetFilters<T extends AssetRec>(all: T[], f: Filters, q?: string, matchOn?: string[]): T[] {
-  const everything = f.scope === 'all' || dec.include(f.id).length > 0 ||   // naming assets widens the basis; excluding some does not
-    dec.include(f.scan_mode).includes('uncredential');
+  const everything = startsFromAllRows(f);   // rule + self-check: assetScope.ts
   let rows = everything ? all : all.filter((a) => modeOf(a) !== 'uncredential');
   if (dec.bool(f.rollup)) rows = rollupAssets(rows, isExternalAsset, dnsName) as T[];
   const tests: ((a: AssetRec) => boolean)[] = [];

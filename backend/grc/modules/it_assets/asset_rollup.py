@@ -221,3 +221,14 @@ if __name__ == "__main__":  # self-check — no DB needed
     keys |= {unit_key_for(_A(id=3002, name="DESKTOP-B", origin_source="agent"))}
     assert len(keys) == 5, sorted(keys)
     print("asset_rollup self-check OK")
+
+
+def mark_formally_assessed(assets, assessments, tags) -> None:
+    """Set ``tags[asset.id]["fa"]`` on every asset: True when the asset's roll-up unit has an APPROVED
+    criticality assessment on any of its names (the rule behind the overview's "Not formally assessed"
+    count). ``assessments`` = iterable of (linked_asset_id, approval_status). ``tags`` is keyed by the
+    asset's own id exactly as given (int), and existing tags of an asset are kept, never replaced."""
+    approved = {aid for aid, status in assessments if aid is not None and status == "approved"}
+    units = {unit_key_for(a) for a in assets if _field(a, "id") in approved}
+    for a in assets:
+        tags.setdefault(_field(a, "id"), {})["fa"] = unit_key_for(a) in units

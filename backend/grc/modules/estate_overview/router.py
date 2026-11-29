@@ -131,12 +131,10 @@ def _overview(db: Session, current_user: GRCUser, tags_out=None, members_out=Non
         # number and the assets it opens are the same units.
         try:
             from grc.models import InfoSystemCriticalityItem as ISCA, InfraAssetCriticalityItem as IACA
-            from grc.modules.it_assets.asset_rollup import unit_key_for
-            approved = {aid for M in (ISCA, IACA) for (aid,) in db.query(M.linked_asset_id).filter(
-                M.tenant_id.in_(tids), M.approval_status == "approved", M.linked_asset_id.isnot(None))}
-            units = {unit_key_for(a) for a in assets if a.id in approved}
-            for a in assets:
-                tags_out.setdefault(a.id, {})["fa"] = unit_key_for(a) in units   # same int key summarize() writes
+            from grc.modules.it_assets.asset_rollup import mark_formally_assessed
+            items = [row for M in (ISCA, IACA) for row in db.query(M.linked_asset_id, M.approval_status).filter(
+                M.tenant_id.in_(tids), M.linked_asset_id.isnot(None))]
+            mark_formally_assessed(assets, items, tags_out)   # keyed by the same int id summarize() writes
         except Exception:  # noqa: BLE001 - assessment tables not provisioned: nothing is formally assessed
             db.rollback()
     return out

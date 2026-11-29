@@ -65,6 +65,9 @@ function Panel({ target }: { target: DrillTarget }) {
   const sort = ds.text('sort') || entity?.defaultSort || '';
   const page = Math.max(0, Number(ds.text('p')) || 0);
   const tKey = encodeTarget({ entity: target.entity, filters: target.filters });
+  // ticked rows for the entity's optional selectAction (e.g. Compare assets); a new target starts empty
+  const [picked, setPicked] = useState<(string | number)[]>([]);
+  useEffect(() => { setPicked([]); }, [tKey]);
   const ok = !!entity?.implemented;
 
   const rows = useQuery({
@@ -208,6 +211,16 @@ function Panel({ target }: { target: DrillTarget }) {
               {exporting && exporting !== 'Preparing…' && <p role="status" className="m-0 mt-1.5 text-[11.5px] text-[#047857]">{exporting}</p>}
             </div>
 
+            {entity.selectAction && picked.length > 0 && (
+              <div data-drill-selection className="flex shrink-0 items-center gap-2 border-b border-[#E2E5EC] bg-[#F1F6FA] px-4 py-1.5 text-[12px] text-[#334155]">
+                <b className="tabular-nums">{picked.length}</b> selected
+                {picked.length >= entity.selectAction.min && picked.length <= entity.selectAction.max
+                  ? <button type="button" data-drill-select-action onClick={() => router.push(entity.selectAction!.href(picked))}
+                      className="cursor-pointer rounded-md border border-[#005B96] bg-[#005B96] px-2.5 py-[3px] text-[12px] font-medium text-white hover:bg-[#014A81]">{entity.selectAction.label} {picked.length}</button>
+                  : <span className="text-[#64748B]">{entity.selectAction.label} needs {entity.selectAction.min}–{entity.selectAction.max}</span>}
+                <button type="button" onClick={() => setPicked([])} className="ml-auto cursor-pointer border-0 bg-transparent p-0 text-[12px] text-[#005B96] hover:underline">Clear</button>
+              </div>
+            )}
             {/* body */}
             <div className="relative min-h-0 flex-1 overflow-auto" data-drill-body aria-busy={rows.isFetching || undefined}>
               {rows.isError ? (
@@ -263,6 +276,12 @@ function Panel({ target }: { target: DrillTarget }) {
                           className="cursor-pointer border-b border-[#F1F3F7] outline-none hover:bg-[#F7FAFC] focus-visible:bg-[#EAF2F8]">
                           {entity.columns.map((c, i) => (
                             <td key={c.key} className="overflow-hidden px-2 py-[7px] align-middle text-[12px] first:pl-4 last:pr-4" style={{ textAlign: c.align ?? 'left' }}>
+                              {i === 0 && entity.selectAction ? (
+                                <input type="checkbox" data-drill-select aria-label={`Select ${name}`} checked={picked.includes(entity.rowKey(r))}
+                                  onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
+                                  onChange={() => { const k = entity.rowKey(r); setPicked((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p, k])); }}
+                                  className="float-left mr-2 mt-[3px] h-[14px] w-[14px] cursor-pointer accent-[#005B96]" />
+                              ) : null}
                               {i === 0 && deeper && href ? (
                                 <span className="flex min-w-0 items-center gap-1.5">
                                   <span className="min-w-0 flex-1">{c.render(r, { q })}</span>
