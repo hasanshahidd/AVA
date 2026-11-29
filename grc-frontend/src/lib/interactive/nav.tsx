@@ -46,7 +46,7 @@ const keyNow = () => read().__navKey ?? 'entry0';
 /* ------------------------------------------------------------------ scroll per history entry */
 type Pos = Record<string, [number, number]>;
 // RESTORE_MS: a pane that renders after slow data (dev) still gets its scroll back; any user input ends it sooner
-const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 15000, SETTLE_MS = 700;
+const STORE = 'idash.nav.scroll', MAX_ENTRIES = 60, RESTORE_MS = 15000, RESTORE_CAP_MS = 60000, SETTLE_MS = 700;
 let positions: Map<string, Pos> | null = null;
 let restoreTimer: number | null = null, saveTimer: number | null = null;
 
@@ -105,8 +105,13 @@ function restore() {
   const t0 = Date.now();
   let settledAt = 0;
   document.documentElement.setAttribute('data-nav-restoring', '');
+  let waited = 0, last = Date.now();
   restoreTimer = window.setInterval(() => {
-    const late = Date.now() - t0 > RESTORE_MS;
+    // the clock does not run while a drawer is still loading its rows (slow data), up to a hard cap
+    const now = Date.now();
+    if (!document.querySelector('[data-drill-total][data-loading]')) waited += now - last;
+    last = now;
+    const late = waited > RESTORE_MS || now - t0 > RESTORE_CAP_MS;
     let all = true;
     for (const [id, [top, left]] of Object.entries(want)) {
       const el = elOf(id);
