@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { cisCoverage } from '@/lib/cisCoverage';
 import { compliancePluginsApi, assetsApi, integrationsApi, apiClient } from '@/lib/api';
 import ScanProgressModal from './_scan-progress-modal';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -421,8 +422,13 @@ export default function CompliancePluginsPage() {
     // rules scanned so far). This way the KPI reads "60 / 424 — 14%" and
     // stays comparable across users / over time, instead of moving with
     // however many rules each user has personally scanned.
+    // The CIS pass % rule used everywhere: passed / (passed + failed). The library total is the COVERAGE
+    // denominator ("2 of 20,801 library rules assessed"), never the pass-rate denominator: dividing by it
+    // showed "0%" for 2 passed and 0 failed.
     const passRateDenominator = total;  // total approved rules in current filter
-    const passRate = passRateDenominator > 0 ? Math.round((passed / passRateDenominator) * 100) : null;
+    const assessed = passed + failed;
+    const passRate = assessed > 0 ? Math.round((passed / assessed) * 100) : null;
+    const manualAssessed = latestPerPlugin.filter((r) => (r.status === 'passed' || r.status === 'failed') && /manual attestation/i.test(r.result_summary || '')).length;
 
     // Pending review count for the new "Pending Review" KPI card
     // (replaces the old "Approved" card which always equalled Total
@@ -433,7 +439,7 @@ export default function CompliancePluginsPage() {
     // delta between "all rules ingested" (visible in ingest jobs) and
     // the approved library. Approximate as 0 unless surfaced.
     const pendingTotal = (pluginsQ.data as { pending_total?: number } | undefined)?.pending_total ?? 0;
-    return { total, critical, high, enabled, totalRuns, passed, failed, passRate, passRateDenominator, pendingTotal };
+    return { total, critical, high, enabled, totalRuns, passed, failed, passRate, passRateDenominator, pendingTotal, assessed, manualAssessed };
   }, [plugins, pluginsQ.data, runScope, runsQ.data, meQ.data]);
   const assets = useMemo<Array<{ id: number; name: string }>>(() => {
     const a = assetsQ.data;
@@ -603,11 +609,19 @@ export default function CompliancePluginsPage() {
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">
             Your Pass Rate
           </div>
-          <div className="text-2xl font-semibold text-blue-700 mt-1">
+          <div className={`text-2xl font-semibold mt-1 ${cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? 'text-gray-400' : 'text-blue-700'}`}
+            data-your-pass-rate={kpi.passRate ?? ''} data-cis-low={cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? '1' : '0'} title={cisCoverage(kpi.assessed, kpi.passRateDenominator).note || undefined}>
             {kpi.passRate !== null ? `${kpi.passRate}%` : '—'}
+            {kpi.passRate !== null && <span className="ml-1.5 text-[11px] font-normal text-gray-500">of {kpi.assessed.toLocaleString()} assessed{cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? ' · provisional' : ''}</span>}
           </div>
           <div className="text-xs text-gray-400 mt-1" title="Numerator = distinct rules whose latest run-by-you passed. Denominator = total approved rules. The All-team / Mine toggle drives only the Teammates panel below; this card always reflects your own coverage.">
-            {kpi.passRateDenominator > 0 ? `${kpi.passed} / ${kpi.passRateDenominator}` : 'no scans yet'}
+            {kpi.assessed > 0 ? (
+              <button type="button" data-your-assessed={kpi.assessed} onClick={() => { setRunScope('mine'); setTab('runs'); }}
+                className="cursor-pointer border-0 bg-transparent p-0 text-left text-xs text-gray-500 underline decoration-dotted underline-offset-[3px] hover:text-blue-700"
+                title="Open the runs you triggered: the latest result of each rule is what this tile counts">
+                {kpi.assessed.toLocaleString()} of {kpi.passRateDenominator.toLocaleString()} library rules assessed by you ({(kpi.assessed - kpi.manualAssessed).toLocaleString()} scanned, {kpi.manualAssessed.toLocaleString()} manual attestations)
+              </button>
+            ) : 'no scans yet'}
           </div>
         </div>
       </div>
