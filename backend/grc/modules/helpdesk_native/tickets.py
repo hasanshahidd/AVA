@@ -43,6 +43,7 @@ from ...models import (
 from ...routers.auth_router import require_auth
 from . import sla, assignment, cmdb_admin, sla_watch
 from . import locations, custom_fields  # wave-e
+from . import first_response  # r7-flow: only genuine agent responses stamp it
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
     require_tickets_delete,
@@ -443,6 +444,8 @@ def transition_allowed(db: Session, tid: int, ticket, new_status,
     cur = ticket.status_id
     if cur is None or new_status.id == cur:
         return True, None
+    if not ticket.assigned_agent and (new_status.label_agent or "").strip().lower() == "assigned":
+        return False, "Pick an assignee first. The ticket moves to Assigned once someone owns it."
     if system and new_status.category == RESOLVED:
         return True, None
     process = (ticket.process or "incident")
@@ -533,10 +536,9 @@ def _apply_status_change(db: Session, tid: int, ticket: HDTicket, new_status: HD
             ticket.resolution_time = None
         elif ticket.resolution_date is None or old_cat != RESOLVED:
             ticket.resolution_date = now
-        # set_first_responded_on (§1.4): resolving/pausing records a first
-        # response even without an explicit agent reply.
-        if ticket.first_responded_on is None and new_status.category in (RESOLVED, PAUSED):
-            ticket.first_responded_on = now
+        # r7: no first-response stamp here. This runs for system moves too (approval
+        # parking, auto-close, cancel), which are not a response; first_response.py stamps
+        # only genuine agent responses, before this recompute.
         sla.recompute(db, ticket, prev_status_category=old_cat)
 
     label = new_status.label_agent
@@ -906,6 +908,8 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
         return {"ok": False, "error": reason, "code": "transition"}
     old_label = ticket.status.label_agent if ticket.status else None
     old_category = ticket.status_category
+    if not system:
+        first_response.on_agent_status(db, tid, ticket, new_status)
     _apply_status_change(db, tid, ticket, new_status)
     db.commit()
     hd_audit(
@@ -957,6 +961,8 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
     if not target:
         return {"ok": False, "error": "no Resolved status is configured for this process"}
     ticket.resolution_code, ticket.resolution_details = code, notes
+    if not system and ticket.first_responded_on is None:
+        ticket.first_responded_on = datetime.utcnow()  # an agent's resolution notes answer the requester
     res = set_status(db, tid, name, target.label_agent, actor_email=actor_email, system=system)
     if not res.get("ok"):
         db.rollback()  # set_status refused before committing: drop the code/notes too
@@ -1146,6 +1152,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
 
     old_category = ticket.status_category
     if pending_status is not None:
+        first_response.on_agent_status(db, tid, ticket, pending_status)
         _apply_status_change(db, tid, ticket, pending_status)
 
     db.commit()
