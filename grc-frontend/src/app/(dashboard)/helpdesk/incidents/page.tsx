@@ -14,6 +14,7 @@ import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam } from "@/lib/useQueryParam";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
+import { humanize, impactUrgency } from "@/lib/hdFormat";
 
 export default function HelpDeskIncidents() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/incidents");
@@ -36,7 +37,7 @@ export default function HelpDeskIncidents() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
-        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => t.impact], ["Urgency", (t) => t.urgency], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
+        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => humanize(t.impact)], ["Urgency", (t) => humanize(t.urgency)], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
 
       <HowThisWorks>
         An incident is an unplanned disruption: something that used to work and now doesn&apos;t. Use <b>New incident</b> and set
@@ -66,7 +67,7 @@ export default function HelpDeskIncidents() {
           hint={q ? "Try a different term or clear the search box." : "Use New incident to log the first one; tickets raised as incidents anywhere in the Help Desk also land here."}
         />
       ) : (
-        <Table head={["#", "Subject", "Status", "Priority", "Impact", "Urgency", "Team", "Assignee", "SLA", "Created"]}>
+        <Table head={["#", "Subject", "Status", "Priority", "Impact · urgency", "Team", "Assignee", "SLA", "Created"]}>
           {filtered.map((t) => (
             <tr key={t.name} className="hover:bg-[#F9FAFC]">
               <td className="px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">
@@ -79,8 +80,7 @@ export default function HelpDeskIncidents() {
               </td>
               <td className="px-4 py-2.5"><Chip value={t.status} /></td>
               <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
-              <td className="px-4 py-2.5"><Chip value={t.impact} map={PRIORITY_CHIP} /></td>
-              <td className="px-4 py-2.5"><Chip value={t.urgency} map={PRIORITY_CHIP} /></td>
+              <td className="whitespace-nowrap px-4 py-2.5 text-[12.5px] text-[#475569]">{impactUrgency(t.impact, t.urgency) || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
               <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} /></td>

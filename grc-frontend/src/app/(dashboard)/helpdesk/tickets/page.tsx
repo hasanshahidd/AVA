@@ -28,7 +28,7 @@ import { ViewsMenu, type Filters } from "./_views";
 import { TagChip } from "../_tagchip";
 import { CHIP_KEYS, NONE, SERVER_KEYS, backLabel, chipKeys, chipLabel, safeBack, slaLabel } from "../_drill";
 import { ageBucket, isOpenT } from "../_dash";
-import { matchVerb } from "@/lib/hdFormat";
+import { humanize, matchVerb } from "@/lib/hdFormat";
 
 const PROCESSES: { v: string; l: string }[] = [
   { v: "incident", l: "Incidents" }, { v: "problem", l: "Problems" }, { v: "change", l: "Changes" },
@@ -158,7 +158,7 @@ function HelpDeskTickets() {
 
   const sources = useMemo(
     () => (Array.from(new Set(tickets.map((t) => t.source_kind).filter(Boolean))) as string[]).sort()
-      .map((k) => ({ v: k, l: SOURCE_LABEL[k] || k })),
+      .map((k) => ({ v: k, l: SOURCE_LABEL[k] || humanize(k) })),
     [tickets],
   );
   // every path on a ticket plus its ancestors ("HQ", "HQ › Tower B", …)

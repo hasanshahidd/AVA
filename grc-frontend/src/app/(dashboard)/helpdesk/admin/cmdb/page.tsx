@@ -14,6 +14,7 @@ import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 import { confirmDialog } from "../../_confirm";
 import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
+import { humanize } from "@/lib/hdFormat";
 
 const BASE = "/helpdesk/admin/cmdb";
 const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
@@ -66,7 +67,7 @@ function OptSelect({ value, options, onChange, blank }: { value: string; options
   return (
     <Select value={value} onChange={(e) => onChange(e.target.value)}>
       {blank !== undefined && <option value="">{blank}</option>}
-      {opts.map((o) => <option key={o} value={o}>{o}</option>)}
+      {opts.map((o) => <option key={o} value={o}>{humanize(o)}</option>)}
     </Select>
   );
 }
@@ -169,11 +170,13 @@ function TypesTab() {
           hint="Create a type (e.g. Server, Database) to start adding configuration items."
           action={<NewBtn label="New CI type" onClick={() => setEdit({ code: "", name: "", description: "", parent_id: "" })} />} />
       ) : (
-        <Table head={["Code", "Name", "Parent", "Description", ""]}>
+        <Table head={["CI type", "Parent", "Description", ""]}>
           {types.map((t: any) => (
             <tr key={t.id} className="hover:bg-slate-50/60">
-              <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{t.code}</td>
-              <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.name}</td>
+              <td className="px-4 py-2.5">
+                <div className="font-medium text-[var(--color-text)]">{t.name}</div>
+                <div className="font-mono text-[11px] text-slate-400">{t.code}</div>
+              </td>
               <td className="px-4 py-2.5 text-slate-600">{t.parent_id ? (byId.get(t.parent_id) as any)?.name || `#${t.parent_id}` : <span className="text-slate-300">—</span>}</td>
               <td className="max-w-xs truncate px-4 py-2.5 text-slate-500">{t.description || <span className="text-slate-300">—</span>}</td>
               <td className="px-4 py-2.5">
@@ -315,7 +318,6 @@ const CATEGORY_OPTS: [string, string][] = [["all", "All categories"], ["easm", "
 const num = (n: any): string => (typeof n === "number" ? n.toLocaleString() : n != null && n !== "" ? String(n) : "—");
 const yn = (v: any): any => (v === true ? "Yes" : v === false ? "No" : v == null || v === "" ? null : v);
 const joinArr = (v: any): any => (Array.isArray(v) ? (v.length ? v.join(", ") : null) : v);
-const humanize = (k: string): string => k.replace(/_/g, " ").replace(/\b\w/g, (m) => m.toUpperCase());
 
 /** Keep only filled-in attribute values, but never drop the sync-owned `ava` mirror. */
 function buildAttrs(src: any): Record<string, any> {
@@ -648,8 +650,8 @@ function CisTab() {
         </td>
         <td className="px-4 py-2.5 text-slate-600">{(typeName.get(c.ci_type_id) as string) || (c.ci_type_id ? `#${c.ci_type_id}` : "—")}</td>
         <td className="px-4 py-2.5">{cat ? <MiniBadge className={CATEGORY_CHIP[cat] || "bg-slate-100 text-slate-600"}>{CATEGORY_LABEL[cat] || cat}</MiniBadge> : <span className="text-slate-300">—</span>}</td>
-        <td className="px-4 py-2.5"><Chip value={c.status} map={CI_STATUS_CHIP} /></td>
-        <td className="px-4 py-2.5">{c.criticality ? <Chip value={c.criticality} map={CRIT_CHIP} /> : <span className="text-slate-300">—</span>}</td>
+        <td className="px-4 py-2.5"><Chip value={humanize(c.status)} map={CI_STATUS_CHIP} /></td>
+        <td className="px-4 py-2.5">{c.criticality ? <Chip value={humanize(c.criticality)} map={CRIT_CHIP} /> : <span className="text-slate-300">—</span>}</td>
         <td className="px-4 py-2.5 text-slate-600">{c.owner || <span className="text-slate-300">—</span>}</td>
         <td className="px-4 py-2.5">
           <RowBtns>
@@ -899,7 +901,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
               <div className="flex items-center gap-1.5 text-[13px] font-semibold text-sky-900"><Boxes size={14} /> From CAIVA inventory</div>
               {ava ? (
                 <div className="space-y-3">
-                  <InfoGrid title="Source" rows={[["Category", CATEGORY_LABEL[src.category] || src.category], ["Origin", src.origin_source], ["Last seen", src.last_seen_at ? timeAgo(src.last_seen_at) : null], ["Discovery", src.discovery_state], ["Credentialed", yn(src.credentialed)]]} />
+                  <InfoGrid title="Source" rows={[["Category", CATEGORY_LABEL[src.category] || src.category], ["Origin", humanize(src.origin_source)], ["Last seen", src.last_seen_at ? timeAgo(src.last_seen_at) : null], ["Discovery", humanize(src.discovery_state)], ["Credentialed", yn(src.credentialed)]]} />
                   <InfoGrid title="Network" rows={[["FQDN", net.fqdn], ["IP address", net.ip_address], ["Known IPs", joinArr(net.known_ips)], ["Segment", net.network_segment], ["Internet-facing", yn(net.internet_facing)], ["MAC", net.primary_mac]]} />
                   <InfoGrid title="Operating system" rows={[["Family", os.family], ["Version", os.version || os.normalized], ["Build", os.build], ["Edition", os.edition]]} />
                   <InfoGrid title="Hardware" rows={[["CPU cores", hw.cpu_cores], ["Memory (GB)", hw.memory_gb], ["Storage (GB)", hw.storage_gb], ["Manufacturer", hw.manufacturer], ["Model", hw.model], ["Serial", hw.serial_number]]} />
@@ -925,9 +927,9 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
               <div className="grid gap-3 sm:grid-cols-2">
                 <PropRow label="Name">{init.disp?.name || "—"}</PropRow>
                 <PropRow label="CI type">{init.disp?.type || "—"}</PropRow>
-                <PropRow label="Status"><Chip value={init.disp?.status} map={CI_STATUS_CHIP} /></PropRow>
-                <PropRow label="Criticality">{init.disp?.criticality ? <Chip value={init.disp.criticality} map={CRIT_CHIP} /> : "—"}</PropRow>
-                <PropRow label="Environment">{init.disp?.environment || "—"}</PropRow>
+                <PropRow label="Status"><Chip value={humanize(init.disp?.status)} map={CI_STATUS_CHIP} /></PropRow>
+                <PropRow label="Criticality">{init.disp?.criticality ? <Chip value={humanize(init.disp.criticality)} map={CRIT_CHIP} /> : "—"}</PropRow>
+                <PropRow label="Environment">{humanize(init.disp?.environment) || "—"}</PropRow>
                 <PropRow label="Owner">{init.disp?.owner || "—"}</PropRow>
               </div>
               <Note>Managed by inventory sync — edit it in CAIVA inventory.</Note>
@@ -1235,7 +1237,7 @@ function GraphTab() {
                           <div className="truncate font-medium text-[var(--color-text)]" title={n.name || n.code}>{n.name || n.code}</div>
                           <div className="mt-0.5 truncate font-mono text-xs text-slate-400">{n.code}</div>
                         </div>
-                        <Chip value={n.status} map={CI_STATUS_CHIP} />
+                        <Chip value={humanize(n.status)} map={CI_STATUS_CHIP} />
                       </div>
 
                       <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 text-xs">

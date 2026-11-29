@@ -1,6 +1,6 @@
 // Self-check for the Help Desk display helpers. Run: node scripts/hdFormat.selfcheck.mjs (Node 22.18+).
 import assert from 'node:assert/strict';
-import { deltaText, fmtDuration, fmtDurationDays, matchVerb, splitByActivity } from '../src/lib/hdFormat.ts';
+import { deltaText, fmtDuration, fmtDurationDays, humanize, impactUrgency, matchVerb, splitByActivity } from '../src/lib/hdFormat.ts';
 
 // Adaptive duration: minutes, hours, days — never "0.0d" for a short average.
 assert.equal(fmtDuration(35 / 60), '35m');
@@ -41,5 +41,15 @@ const { active, idle } = splitByActivity(rows);
 assert.deepEqual(active.map((r) => r.id), ['a', 'c']);
 assert.deepEqual(idle.map((r) => r.id), ['b']);
 assert.equal(rows.length, 3, 'input not mutated');
+
+// Stored code words shown to people: one helper, sentence case, acronyms untouched.
+assert.equal(humanize('in_use'), 'In use');
+assert.equal(humanize('network_sweep'), 'Network sweep');
+assert.equal(humanize('preventive maintenance'), 'Preventive maintenance');
+assert.equal(humanize('P1 – Critical'), 'P1 – Critical');
+assert.equal(humanize('VPN'), 'VPN');
+assert.equal(humanize(null), '');
+assert.equal(impactUrgency('medium', 'high'), 'Medium impact · High urgency');
+assert.equal(impactUrgency('low', null), 'Low impact');
 
 console.log('hdFormat.selfcheck OK');
