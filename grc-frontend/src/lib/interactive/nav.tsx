@@ -162,7 +162,9 @@ function install() {
 
   // A plain in-app <a href> (not a Next <Link>) would reload the whole document: the new page then has no history
   // state and its Back link cannot know the origin. Nothing else handled the click: make it a client navigation.
-  document.addEventListener('click', (e) => followLink(e, e.target as Element | null));
+  // on window, not document: React's own listeners sit on document (the app router's root), and they must run first
+  // (a Next <Link> or a Back link has called preventDefault by then)
+  window.addEventListener('click', (e) => followLink(e, e.target as Element | null));
 
   // a fresh document has no state: give its entry its own key, or every fresh load would share (and restore) one
   if (!read().__navKey) h.replaceState(h.state, '');
