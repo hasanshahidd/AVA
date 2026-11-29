@@ -287,7 +287,7 @@ function FieldTrackerView({ rows, entries, estate, period, assetCount, capped, i
           <span className="sr-only">Search fields</span>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: MUTED }} aria-hidden />
           <input className="search" value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder={estate ? 'Search field, value or asset' : 'Search field or value'} style={{ fontFamily: 'inherit', color: INK }} />
+            placeholder={estate ? 'Search asset changes: field, value or asset…' : 'Search the change history of this asset: field or value…'} style={{ fontFamily: 'inherit', color: INK }} />
         </label>
         <div className="segwrap" role="group" aria-label="Which fields">
           <button type="button" aria-pressed={!changedOnly} onClick={() => setChangedOnly(false)} className={segBtn(!changedOnly)} style={SEG_STYLE}>All fields</button>

@@ -17,12 +17,14 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Download, ExternalLink, Loader2, Play, X } from 'lucide-react';
 import { SavedViews, updateUrl, useOverlays, useTileTools, type MenuItem } from '@/components/interactive';
 import { CrossSearch, recordQueries } from '@/components/search/CrossSearch';
+import { FilterButton, FilterChips, FiltersPanel, useFilterCatalogue } from '@/components/search/FiltersPanel';
 import { QueryBuilder } from '@/components/search/QueryBuilder';
 import { RelationChips, relationOpensDrawer, useOpenRelation } from '@/components/search/RelationChips';
 import { registerLink, type RegisterLink } from '@/components/search/registerLink';
 import { addToReportItem } from '@/lib/interactive/addToReport';
 import { exploreEntity } from '@/lib/interactive/entities/_search';
 import { explore, exploreHref, searchError, searchSchema, type Cond, type ExploreResult, type FacetValue, type Hit, type QTree, type SchemaEntity } from '@/lib/interactive/search-api';
+import { fromTree, qualifiers, withFilter, type Picks } from '@/lib/interactive/searchFilters';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
 
 const DEFAULT_Q = 'type:asset';
@@ -49,6 +51,12 @@ function Explore() {
   const [text, setText] = useState(q);
   const [limit, setLimit] = useState(PAGE);
   const [buildError, setBuildError] = useState('');
+  const [panel, setPanel] = useState(false);
+  // "Advanced" = the typed query and the visual builder; closed by default, remembered per browser
+  const [advanced, setAdvanced] = useState(false);
+  useEffect(() => { try { setAdvanced(localStorage.getItem('idash.explore.advanced') === '1'); } catch { /* private mode */ } }, []);
+  const toggleAdvanced = () => setAdvanced((o) => { try { localStorage.setItem('idash.explore.advanced', o ? '0' : '1'); } catch { /* private mode */ } return !o; });
+  const [words, setWords] = useState('');
   useEffect(() => { setText(q); setLimit(PAGE); setBuildError(''); }, [q]);
 
   const schema = useQuery({ queryKey: ['idash', 'search-schema'], queryFn: searchSchema, staleTime: 5 * 60_000 });
@@ -67,6 +75,21 @@ function Explore() {
   };
   const addCond = (cond: Cond) => data && applyTree({ ...data.query, where: [...data.query.where, cond] });
   const reg = data && ent ? registerLink(data.query, ent) : null;
+  // the plain-language Filters: read from the query tree, written back to it (the backend stays the only writer of the grammar)
+  const cat = useFilterCatalogue().data;
+  const picks = useMemo<Picks>(() => ({ types: data ? [data.entity] : [], f: data && cat ? fromTree(data.query, cat) : {} }), [data, cat]);
+  useEffect(() => { setWords(data?.query.q ?? ''); }, [data?.query.q]);
+  const setPicks = (next: Picks) => {
+    if (!data || !cat) return;
+    const type = next.types[0] ?? data.entity;
+    if (type !== data.entity) {            // another record type: the same words and the filters that can reach it
+      run(`type:${type} ${data.query.q} ${qualifiers(next.f, cat, (d) => !!d.reach[type])}`.replace(/\s+/g, ' '));
+      return;
+    }
+    let tree: QTree | null = data.query;
+    for (const d of cat.filters) if ((next.f[d.key] ?? '') !== (picks.f[d.key] ?? '') && tree) tree = withFilter(tree, d, next.f[d.key] ?? '');
+    if (tree) void applyTree(tree);
+  };
   const lensRow = data?.rows.find((r) => String(r.id) === lens);
   const stale = (res.isFetching || res.isPlaceholderData) && !!data;      // the rows on screen belong to the previous query
   const error = buildError || (res.isError ? searchError(res.error) : '');
@@ -74,16 +97,26 @@ function Explore() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 text-[12.5px] text-[#0F172A]" data-explore>
       <div className={`${card} shrink-0 p-3`}>
-        <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); run(text); }}>
+        <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (data) void applyTree({ ...data.query, q: words.trim() }); }} data-explore-plain>
+          <input value={words} onChange={(e) => setWords(e.target.value)} spellCheck={false} autoComplete="off" maxLength={200} aria-label="Search within these records" data-explore-words-input
+            placeholder={`Search ${ent?.plural ?? 'records'} by name, IP address, CVE, software…`}
+            className="h-[32px] min-w-0 flex-1 rounded-[8px] border border-[#E2E5EC] bg-white !px-2.5 !py-0 !text-[12.5px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] focus:border-[#005B96] focus:ring-2 focus:ring-[rgba(0,91,150,.18)]" />
+          <button type="submit" className="inline-flex h-[32px] cursor-pointer items-center gap-1.5 rounded-[8px] border-0 bg-[#005B96] px-3 text-[12px] font-semibold text-white hover:bg-[#014A81]">Search</button>
+          <FilterButton open={panel} n={Object.keys(picks.f).length} onClick={() => setPanel((o) => !o)} />
+          <button type="button" onClick={toggleAdvanced} aria-expanded={advanced} data-advanced className="cursor-pointer whitespace-nowrap border-0 bg-transparent p-0 text-[11.5px] font-medium text-[#64748B] underline-offset-2 hover:text-[#005B96] hover:underline">Advanced</button>
+          <SavedViews scope="explore" current={{ q, sort, group }} onApply={(p) => setParams({ q: String(p.q ?? ''), sort: String(p.sort ?? '') || null, group: String(p.group ?? '') || null, lens: null })} />
+        </form>
+        {Object.keys(picks.f).length > 0 && <div className="pt-2"><FilterChips cat={cat} picks={{ types: [], f: picks.f }} onChange={(p) => setPicks({ types: picks.types, f: p.f })} /></div>}
+        {panel && <FiltersPanel cat={cat} picks={picks} onChange={setPicks} single typeKeys={schema.data?.palette} className="mt-2 max-h-[236px] border-t border-[#F1F3F7] pt-2" />}
+        {advanced && <form className="mt-2 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); run(text); }}>
           <input value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} autoComplete="off" maxLength={600} aria-label="Query" data-explore-text
             placeholder='type:asset os:"Windows 11" pkg:openssl<3.0.8 has:findings(sev:critical kev:yes) no:agents'
             className="h-[32px] min-w-0 flex-1 rounded-[8px] border border-[#E2E5EC] bg-white !px-2.5 !py-0 font-mono !text-[12.5px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] focus:border-[#005B96] focus:ring-2 focus:ring-[rgba(0,91,150,.18)]" />
-          <button type="submit" className="inline-flex h-[32px] cursor-pointer items-center gap-1.5 rounded-[8px] border-0 bg-[#005B96] px-3 text-[12px] font-semibold text-white hover:bg-[#014A81]"><Play size={12} />Run</button>
-          <SavedViews scope="explore" current={{ q, sort, group }} onApply={(p) => setParams({ q: String(p.q ?? ''), sort: String(p.sort ?? '') || null, group: String(p.group ?? '') || null, lens: null })} />
-        </form>
+          <button type="submit" className="inline-flex h-[32px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Play size={12} />Run</button>
+        </form>}
         {data && !error && <p className="m-0 pt-2 text-[12px] leading-[1.4] text-[#334155]" data-explore-words><span className="text-[#64748B]">Showing: </span>{data.words}</p>}
         {error && <p role="alert" className="m-0 pt-2 text-[12px] text-[#B91C1C]" data-explore-error>{error} {res.isError && <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#005B96] underline" onClick={() => res.refetch()}>Retry</button>}</p>}
-        {schema.data && data && <div className="mt-2.5 max-h-[158px] overflow-y-auto"><QueryBuilder schema={schema.data} tree={data.query} onChange={applyTree} /></div>}
+        {advanced && schema.data && data && <div className="mt-2.5 max-h-[158px] overflow-y-auto"><QueryBuilder schema={schema.data} tree={data.query} onChange={applyTree} /></div>}
       </div>
 
       <div className="flex min-h-0 flex-1 gap-3">

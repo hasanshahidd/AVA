@@ -388,8 +388,9 @@ def filter_options(ctx: Ctx) -> Dict[str, Any]:
                 items.sort(key=lambda i: rank.get(i["value"], len(rank)))          # severity order; others stay by count
                 options = [{"value": i["value"], "label": i["value"].replace("_", " "), "count": i["count"]} for i in items]
         reach = {k: filter_reach(f.key, k, ctx.can) for k in keys}
-        filters.append({"key": f.key, "label": f.label, "kind": f.kind, "prefix": f.prefix, "home": f.home,
-                        "counts": _words(f.home, 2), "options": options, "applies": [k for k in keys if reach[k]]})
+        filters.append({"key": f.key, "field": field.key, "label": f.label, "kind": f.kind, "prefix": f.prefix, "home": f.home,
+                        "counts": _words(f.home, 2), "options": options, "applies": [k for k in keys if reach[k]],
+                        "reach": {k: v for k, v in reach.items() if v}})      # "own" or the relation the filter rides on
     return {"types": types, "filters": filters}
 
 

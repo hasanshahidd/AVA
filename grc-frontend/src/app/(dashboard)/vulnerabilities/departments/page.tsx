@@ -236,7 +236,7 @@ export default function DepartmentsManagementPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search departments..."
+            placeholder="Search departments in this list…"
             className="cw-field w-full py-2 pl-10 pr-4 text-sm"
           />
         </div>
