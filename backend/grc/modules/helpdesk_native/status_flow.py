@@ -36,7 +36,9 @@ def next_statuses(db: Session, tid: int, ticket) -> list[dict]:
     if cur is not None and all(s.id != cur.id for s in out):
         out.insert(0, cur)  # a legacy ticket in another process's status still shows where it is
     out.sort(key=lambda s: 0 if s.id == ticket.status_id else 1)
-    return [{"name": s.label_agent, "category": s.category, "current": s.id == ticket.status_id} for s in out]
+    from .resolution_gate import resolves
+    return [{"name": s.label_agent, "category": s.category, "current": s.id == ticket.status_id,
+             "resolves": resolves(s)} for s in out]  # r9: picking a resolving status opens Resolve
 
 
 def allowed_labels(db: Session, tid: int, process: str, from_status_id: int) -> list[str]:

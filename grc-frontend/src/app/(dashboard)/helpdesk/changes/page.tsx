@@ -11,7 +11,7 @@ import { useMemo, useState } from "react";
 import { CalendarDays, GitPullRequest, Inbox, Rocket, Search, ShieldAlert } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, timeAgo, useHd, utcDate } from "../_ui";
 import { Btn } from "../_admin";
-import { ApprovalBadge, ChangeActions } from "./_actions";
+import { ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam } from "@/lib/useQueryParam";
 import { HowThisWorks } from "../_how";
@@ -76,7 +76,7 @@ export default function HelpDeskChanges() {
           hint={q ? "Try a different term or clear the search box." : "Use New change to draft the first change request, then submit it for approval."}
         />
       ) : (
-        <Table head={["#", "Subject", "Approval", "Type", "Planned window", "Priority", "SLA", "Created", ""]}>
+        <Table head={["#", "Subject", "Status", "Type", "Planned window", "Priority", "SLA", "Created", ""]}>
           {filtered.map((t) => (
             <tr key={t.name} className="hover:bg-[#F9FAFC]">
               <td className="px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">
@@ -92,7 +92,8 @@ export default function HelpDeskChanges() {
                   </div>
                 )}
               </td>
-              <td className="px-4 py-2.5"><ApprovalBadge state={t.approval_state} /></td>
+              {/* r9: the real status (it follows the approval lifecycle), as on the ticket, list and reports */}
+              <td className="px-4 py-2.5"><Chip value={t.status} /></td>
               <td className="px-4 py-2.5 text-[12.5px] capitalize text-[#475569]">{t.change_type || "—"}</td>
               <td className="px-4 py-2.5"><PlannedWindow start={t.planned_start} end={t.planned_end} /></td>
               <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>

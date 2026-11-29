@@ -198,7 +198,7 @@ export default function TicketDetail() {
   const priorities: string[] = meta?.priorities || [];
   const types: string[] = meta?.ticket_types || [];
   // r4: only this ticket's process statuses the workflow allows from here (the backend's own rule)
-  const statuses: { name: string; category?: string; current?: boolean }[] = data?.next_statuses || meta?.statuses || [];
+  const statuses: { name: string; category?: string; current?: boolean; resolves?: boolean }[] = data?.next_statuses || meta?.statuses || [];
   const canClose = statuses.some((s) => s.name === "Closed" && !s.current);
   const reopenTo = /resolved|closed/i.test(statuses.find((s) => s.current)?.category || "")
     ? statuses.find((s) => !s.current && s.category === "Open")?.name : undefined;
@@ -215,8 +215,8 @@ export default function TicketDetail() {
             </div>
             <h1 className="mt-0.5 truncate text-[16.5px] font-semibold tracking-[-0.01em] text-[var(--color-text)]" title={t.subject || undefined}>{t.subject || `Ticket ${name}`}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              {/* a change's lifecycle is approval_state (change.py); the header follows it */}
-              {t.process === "change" ? <ApprovalBadge state={t.approval_state || "draft"} /> : <Chip value={t.status} />}
+              {/* r9: the real status everywhere (a change's status follows its approval lifecycle, change.py) */}
+              <Chip value={t.status} />
               <Chip value={t.priority} map={PRIORITY_CHIP} />
               <VipChip vip={data?.requester_vip} />
               {(t.severity || t.cve_id) && (
@@ -229,10 +229,13 @@ export default function TicketDetail() {
           <div className="relative flex shrink-0 items-center gap-2">
             <button onClick={() => { setTab("reply"); resetDraft(); setComposerOpen(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 text-[13px] font-medium text-white hover:opacity-90"><MessageSquare size={14} /> Reply</button>
             {/* Status/assignee are edited ONLY in the property toolbar below; the header keeps the outcomes. */}
-            {data?.can_resolve && (
+            {data?.can_resolve ? (
               <button onClick={() => setResolving(true)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
+            ) : data?.resolve_hint && (
+              // r9: not resolvable from here: say why instead of hiding the button
+              <button aria-disabled onClick={() => setNote(data.resolve_hint)} title={data.resolve_hint} className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-400"><CheckCircle2 size={14} /> Resolve</button>
             )}
-            {canClose && <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>}
+            {canClose && <button onClick={() => (t.status_category !== "Resolved" ? setResolving(true) : act("status", { status: "Closed" }, "Ticket closed."))} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>}
             {reopenTo && <button onClick={() => act("status", { status: reopenTo }, `Ticket reopened: it is back in ${reopenTo}.`)} title={`Move it back to ${reopenTo}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><RotateCcw size={14} /> Reopen</button>}
             <EscalateButton t={t} esc={data?.escalation} onDone={(msg) => { setNote(msg); reload(); }} />
             <ApplyMacro name={t.name || name} onDone={(msg) => { setNote(msg); reload(); }} />
@@ -262,7 +265,12 @@ export default function TicketDetail() {
             {statuses.length > 0 ? (
               <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="— Select —"
                 options={statuses.map((s) => ({ value: s.name, label: s.name }))}
-                onChange={(v) => { if (v) act("update", { status: v }, "Status updated."); }} />
+                onChange={(v) => {
+                  if (!v) return;
+                  // r9: resolving needs a code + notes, so a resolving pick opens Resolve (the server refuses it otherwise)
+                  if (statuses.find((s) => s.name === v)?.resolves && t.status_category !== "Resolved") { setResolving(true); return; }
+                  act("update", { status: v }, "Status updated.");
+                }} />
             ) : <Chip value={t.status} />}
           </PropField>
           <PropField label="Priority">
@@ -469,11 +477,11 @@ export default function TicketDetail() {
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">SLA{sla.policy ? ` · ${sla.policy}` : ""}</span>
             {sla.agreement_status && !changeSlaWaiting(t) && (
-              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : sla.cancelled ? "bg-slate-100 text-slate-500" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
             )}
           </div>
           <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span>{t.status_category === "Resolved" && !sla.first_responded_on ? <NoResponseBadge t={t} sla={sla} /> : <SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} />}</PropRow>
-          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} /></PropRow>
+          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span>{sla.cancelled ? <span className="text-xs font-medium text-slate-400">Not applicable</span> : <SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} />}</PropRow>
           {/* covering contract(s) — renders nothing when none applies */}
           {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
           {/* Affected CI — agents link/change/clear the configuration item this ticket is about. */}

@@ -110,7 +110,7 @@ def test_solarwinds_trigger_repeat_recovery_resolves_and_routes_to_the_team(db):
 
     created = S.ingest_alert(db, T, key, SW_DOWN)
     t = db.get(HDTicket, created["ticket_id"])
-    assert created["action"] == "created" and t.status.label_agent == "New"
+    assert created["action"] == "created" and t.status.label_agent == "Assigned"  # r9: owned on create
     assert (t.department_id, t.agent_group_id, t.assigned_agent) == (dept.id, team.id, "noc@bank")
 
     again = S.ingest_alert(db, T, key, SW_DOWN)

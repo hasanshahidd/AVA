@@ -127,7 +127,7 @@ def can_assign(monkeypatch):
 
 def test_apply_runs_every_action_and_audits(db, monkeypatch, can_assign):
     seen = []
-    monkeypatch.setattr(tickets, "update", lambda _db, tid, name, payload, actor_email=None: seen.append((tid, name, payload)))
+    monkeypatch.setattr(tickets, "update", lambda _db, tid, name, payload, actor_email=None, **_: seen.append((tid, name, payload)))
     rid = _saved(db, MACRO + [{"action_type": "Set Status", "value": "Nope"}])
     res = replies.apply_saved_reply_actions(db, 1, "1", rid, None)
     assert [a["action_type"] for a in res["applied"]] == [a["action_type"] for a in MACRO]

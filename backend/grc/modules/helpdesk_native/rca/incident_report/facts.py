@@ -279,7 +279,7 @@ def build_facts(tenant_id: str, incident_id: UUID | str, now: datetime.datetime 
             "name": m.text(incident.user_generated_name or incident.ai_generated_name or "Incident", 300),
             "summary": m.text(incident.user_summary or incident.generated_summary or ""),
             "severity": _severity(incident.severity),
-            "status": status,
+            "status": getattr(incident, "status_label", None) or status,  # r9: "Cancelled", not "resolved"
             "assignee": incident.assignee,
             "services": m.texts(s for s in incident.affected_services or []
                                 if isinstance(s, str) and s.strip().lower() not in ("null", "none")),

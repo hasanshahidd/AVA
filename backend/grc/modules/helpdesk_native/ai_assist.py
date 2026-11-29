@@ -213,8 +213,11 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
             continue  # the person wrote this one: no rival draft
         if f.match and not _named(f, label, ctx):
             opt = next((o for o in opts if str(o[0]) == str(value)), (value, label))
+            about = " ".join(str(x) for x in opt[1:])
+            if not ai_relevance.shares_term(about, ctx.get("text") or ""):
+                continue  # r9: no meaningful word in common = not about this ticket, whatever the AI says
             confidence = ai_relevance.matched_confidence(
-                confidence, ai_relevance.overlap(" ".join(str(x) for x in opt[1:]), ctx.get("text") or ""))
+                confidence, ai_relevance.overlap(about, ctx.get("text") or ""))
             if confidence < MIN_CONFIDENCE:
                 continue
         if f.grounded and not ai_relevance.grounded(value, ctx.get("text") or ""):

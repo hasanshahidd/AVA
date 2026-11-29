@@ -46,6 +46,27 @@ def overlap(option: str, text: str) -> float:
     return min(1.0, len(want & words(text)) / min(len(want), FULL_MATCH))
 
 
+# r9: words too generic to tie a saved reply / catalogue item to a ticket on their own, plus the
+# labels the ticket text carries ("Subject:", "Requester:") and a template's {{ placeholders }}.
+_GENERIC = frozenset(
+    "issue issues problem problems request requests version versions help user users please subject "
+    "description requester category ticket tickets thanks hello dear regards team report reported reporting "
+    "which what where there".split())
+_PLACEHOLDER = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
+TERM_MIN = 4
+
+
+def terms(text) -> set:
+    """The meaningful terms of a text: 4+ letters, not a stopword, not generic; placeholders dropped."""
+    plain = _PLACEHOLDER.sub(" ", str(text or "")).lower()
+    return {_stem(w) for w in _WORD.findall(plain) if len(w) >= TERM_MIN and w not in _STOP and w not in _GENERIC}
+
+
+def shares_term(option: str, text: str) -> bool:
+    """The option (its title + what it says) and the ticket share at least one meaningful term."""
+    return bool(terms(option) & terms(text))
+
+
 def matched_confidence(confidence: float, rel: float) -> float:
     """The AI's confidence, never above what the match supports; 0 when nothing matches."""
     return round(min(confidence, MATCH_FLOOR + MATCH_SPAN * rel), 2) if rel > 0 else 0.0

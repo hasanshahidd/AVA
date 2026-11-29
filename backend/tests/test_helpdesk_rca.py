@@ -22,7 +22,7 @@ from grc.models import (
     AuditLog, HDBusinessService, HDCIRelationship, HDCommunication, HDConfigurationItem, HDRcaAnalysis, HDRcaAudit,
     HDRcaDelivery, HDRcaEpisode, HDRcaFix, HDRcaHint, HDRcaIncidentReport, HDRcaPendingReanalysis, HDRcaPlaybook,
     HDRcaRoute, HDRcaSettings, HDTicket, HDTicketActivity, HDTicketCI, HDTicketComment, HDTicketPriority,
-    HDTicketWorklog, IntegrationConnection, ITAsset, SyncHistory, Tenant, get_db,
+    HDTicketStatus, HDTicketWorklog, IntegrationConnection, ITAsset, SyncHistory, Tenant, get_db,
 )
 from grc.modules.helpdesk_native import common
 from grc.modules.helpdesk_native.rca import router as rca_router
@@ -42,7 +42,7 @@ def db():
               HDTicketCI, HDBusinessService, HDConfigurationItem, HDCIRelationship, ITAsset, AuditLog,
               IntegrationConnection, SyncHistory, ItsmAlertLink, HDRcaAnalysis, HDRcaEpisode, HDRcaPlaybook, HDRcaFix,
               HDRcaIncidentReport, HDRcaHint, HDRcaPendingReanalysis, HDRcaRoute, HDRcaDelivery, HDRcaAudit,
-              HDRcaSettings):
+              HDRcaSettings, HDTicketStatus):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([Tenant(id=1, name="Bank A", slug="bank-a"), Tenant(id=2, name="Bank B", slug="bank-b")])
@@ -247,6 +247,18 @@ def test_the_incident_report_renders_with_the_actions_taken(db, client, ai):
     assert "prepared with CAIVA" in html.text and "AVACOM" not in html.text.upper()  # RFP row 48
     docx = client.get(f"/helpdesk/tickets/{problem.id}/rca/report/1/export?format=docx")
     assert docx.status_code == 200 and docx.content[:2] == b"PK"
+
+
+def test_the_report_says_the_tickets_real_status_not_resolved(db, client, ai):
+    st = HDTicketStatus(tenant_id=1, label_agent="Cancelled", category="Resolved", process="shared", enabled=True)
+    db.add(st)
+    db.commit()
+    problem = _problem(db)
+    problem.status_id, problem.status_category = st.id, "Resolved"
+    db.commit()
+    started = client.post(f"/helpdesk/tickets/{problem.id}/rca/report", json={"template": "pir"})
+    assert started.status_code == 201, started.text
+    assert started.json()["facts"]["incident"]["status"] == "Cancelled"  # r9: was "resolved"
 
 
 def test_the_panels_other_reads_answer_after_a_run(db, client, ai):

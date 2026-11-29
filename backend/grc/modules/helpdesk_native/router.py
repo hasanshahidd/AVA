@@ -185,8 +185,12 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["merge_links"] = merge.links_block(db, tid, t)
         # Resolve button only when the process workflow allows moving to Resolved now.
         target = tickets._resolved_status(db, tid, t.process)
-        detail["can_resolve"] = bool(target) and t.status_category != tickets.RESOLVED \
-            and tickets.transition_allowed(db, tid, t, target)[0]
+        open_ = t.status_category != tickets.RESOLVED
+        ok, why = tickets.transition_allowed(db, tid, t, target) if target and open_ else (False, None)
+        detail["can_resolve"] = ok
+        # r9: say why Resolve isn't offered on an open ticket (a change resolves through its lifecycle)
+        detail["resolve_hint"] = None if ok or not open_ or t.process == "change" else (
+            why or "No resolving status is set up for this kind of ticket (Governance → Statuses).")
         detail["escalation"] = escalation_rules.detail_block(db, t)  # level/reason for the Escalate button
         detail["location"] = locations.detail_block(db, tid, t)  # wave-e
         detail["custom_fields"] = custom_fields.detail_block(db, tid, t)  # wave-e
@@ -226,7 +230,8 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
 @router.post("/tickets/{name}/status")
 def set_ticket_status(name: str, body: StatusUpdate, db: Session = Depends(get_db),
                       current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
-    return _refused_as_http(tickets.set_status(db, tenant_id(db), name, body.status, actor_email=current_user.email))
+    return _refused_as_http(tickets.set_status(db, tenant_id(db), name, body.status, actor_email=current_user.email,
+                                                  require_resolution=True))
 
 
 def _refused_as_http(res: dict) -> dict:
@@ -271,7 +276,7 @@ def reply_ticket(name: str, body: ReplyBody, db: Session = Depends(get_db),
 def update_ticket(name: str, body: TicketUpdate, db: Session = Depends(get_db),
                   current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
     return _refused_as_http(tickets.update(db, tenant_id(db), name, body.model_dump(exclude_unset=True),
-                                           actor_email=current_user.email))
+                                           actor_email=current_user.email, require_resolution=True))
 
 
 @router.post("/tickets/{name}/assign")

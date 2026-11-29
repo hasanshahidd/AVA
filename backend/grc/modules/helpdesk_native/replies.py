@@ -690,7 +690,8 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
     # field sets in one save (status runs its SLA/resolution hooks, team runs the
     # membership cleanup — both via the native ticket-update path)
     if field_payload:
-        res = tickets.update(db, tid, str(ticket.id), field_payload, actor_email=me)
+        res = tickets.update(db, tid, str(ticket.id), field_payload, actor_email=me,
+                             require_resolution=True)  # r9: a macro can't resolve without a record
         if isinstance(res, dict) and res.get("ok") is False:
             # the update is all-or-nothing (e.g. an illegal status transition): report every field set as skipped
             moved = [a for a in applied if ACTIONS[a["action_type"]]["kind"] == "field"]

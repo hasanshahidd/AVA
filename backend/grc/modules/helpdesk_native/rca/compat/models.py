@@ -32,6 +32,7 @@ from grc.models import (
     HDRcaRoute,
     HDTicket,
     HDTicketPriority,
+    HDTicketStatus,
 )
 
 # --- the RCA's own tables, under Avacom's names --------------------------------------------------------
@@ -168,6 +169,9 @@ class RcaIncident(Base):
     status = column_property(case((_t.c.status_category.in_(RESOLVED_CATEGORIES), IncidentStatus.RESOLVED.value),
                                   (_t.c.first_responded_on.is_not(None), IncidentStatus.ACKNOWLEDGED.value),
                                   else_=IncidentStatus.FIRING.value))
+    # r9: the ticket's own status name (Cancelled, Closed...) for what the report SAYS; `status` drives the logic
+    status_label = column_property(select(HDTicketStatus.label_agent)
+                                   .where(HDTicketStatus.id == _t.c.status_id).scalar_subquery())
     creation_time = synonym("created_at")
     start_time = synonym("created_at")
     last_seen_time = synonym("updated_at")

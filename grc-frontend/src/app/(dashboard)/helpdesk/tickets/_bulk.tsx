@@ -8,8 +8,9 @@
  * Reply sends one text reply to every selected ticket (POST /tickets/bulk-reply).
  */
 import { useState } from "react";
-import { MessageSquare, X } from "lucide-react";
-import { Btn, Field, FormError, Modal, Textarea, hdCall } from "../_admin";
+import { CheckCircle2, MessageSquare, X } from "lucide-react";
+import { Btn, Field, FormError, Modal, Select, hdCall } from "../_admin";
+import { useHd } from "../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 type Kind = "status" | "priority" | "team" | "agent";
@@ -41,9 +42,10 @@ async function applyAll(names: string[], kind: Kind, value: string) {
 const SEL =
   "h-8 rounded-[9px] border border-white/30 bg-white/10 px-2 text-[12.5px] text-white outline-none [&>option]:text-[#0F172A]";
 
-export function BulkBar({ selected, statuses, priorities, teams, agents, onDone, onClear }: {
+export function BulkBar({ selected, statuses, resolving = [], priorities, teams, agents, onDone, onClear }: {
   selected: string[];
   statuses: string[];
+  resolving?: string[];  // r9: statuses that resolve: they go through the bulk Resolve dialog (code + notes)
   priorities: string[];
   teams: string[];
   agents: { email: string; label: string }[];
@@ -52,10 +54,12 @@ export function BulkBar({ selected, statuses, priorities, teams, agents, onDone,
 }) {
   const [busy, setBusy] = useState(false);
   const [replying, setReplying] = useState(false);
+  const [resolveTo, setResolveTo] = useState<string | null>(null);
   if (!selected.length) return null;
 
   const run = async (kind: Kind, value: string) => {
     if (!value) return;
+    if (kind === "status" && resolving.includes(value)) return setResolveTo(value);
     setBusy(true);
     const failed = await applyAll(selected, kind, value);
     setBusy(false);
@@ -95,6 +99,8 @@ export function BulkBar({ selected, statuses, priorities, teams, agents, onDone,
     </div>
     {replying && <BulkReply names={selected} onClose={() => setReplying(false)}
       onDone={(msg) => { setReplying(false); onDone(msg); }} />}
+    {resolveTo && <BulkResolve names={selected} onClose={() => setResolveTo(null)}
+      onDone={(msg) => { setResolveTo(null); onDone(msg); }} />}
   </>);
 }
 
@@ -134,6 +140,68 @@ function BulkReply({ names, onClose, onDone }: { names: string[]; onClose: () =>
           <RichEditor value={text} onChange={setText} autoFocus maxChars={20000} minHeight={150}
             placeholder="e.g. We've identified the outage and expect service back within the hour." />
         </Field>
+      </div>
+    </Modal>
+  );
+}
+
+
+/** r9: resolving needs a resolution code + notes, so a bulk resolve collects them once and resolves
+ *  each ticket through POST /tickets/{n}/resolve, the same rule as the ticket's own Resolve. */
+function BulkResolve({ names, onClose, onDone }: { names: string[]; onClose: () => void; onDone: (msg: string) => void }) {
+  const { data } = useHd<{ codes: string[] }>("/helpdesk/resolution-codes");
+  const [code, setCode] = useState("");
+  const [notes, setNotes] = useState("");
+  const [notify, setNotify] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (!code) return setErr("Pick a resolution code.");
+    if (!notes.replace(/<[^>]*>/g, "").trim()) return setErr("Describe how these were resolved.");
+    setBusy(true); setErr(null);
+    const failed: { name: string; err: string }[] = [];
+    for (let i = 0; i < names.length; i += BATCH) {
+      await Promise.all(names.slice(i, i + BATCH).map(async (n) => {
+        const r = await hdCall("post", `/helpdesk/tickets/${encodeURIComponent(n)}/resolve`,
+          { resolution_code: code, notes: notes.trim(), notify_requester: notify });
+        const e = !r.ok ? r.error : r.data?.ok === false ? r.data?.error || "it couldn't be resolved" : null;
+        if (e) failed.push({ name: n, err: e });
+      }));
+    }
+    setBusy(false);
+    const okCount = names.length - failed.length;
+    onDone(failed.length
+      ? `Resolved ${okCount} of ${names.length}. Not resolved: ${failed.map((f) => `#${f.name} (${f.err})`).join("; ")}`
+      : `Resolved ${okCount} ticket${okCount === 1 ? "" : "s"}: ${code}.`);
+  };
+
+  return (
+    <Modal open onClose={() => !busy && onClose()} title={`Resolve ${names.length} ticket${names.length === 1 ? "" : "s"}`}
+      subtitle={`#${names.slice(0, 8).join(", #")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}`}
+      footer={<>
+        <Btn onClick={onClose} disabled={busy}>Cancel</Btn>
+        <Btn variant="primary" busy={busy} icon={<CheckCircle2 size={14} />} onClick={submit}>Resolve all</Btn>
+      </>}>
+      <FormError msg={err} />
+      <div className="flex flex-col gap-3.5">
+        <p className="m-0 rounded-lg bg-slate-50 px-3 py-2 text-[12px] text-slate-600">
+          Resolving records a resolution code and notes on every selected ticket, exactly like Resolve on a ticket.
+          A ticket its workflow can&apos;t resolve yet is left as it is and listed afterwards.
+        </p>
+        <Field label="Resolution code" required>
+          <Select value={code} onChange={(e) => setCode(e.target.value)} autoFocus>
+            <option value="">— Select —</option>
+            {(data?.codes || []).map((c) => <option key={c} value={c}>{c}</option>)}
+          </Select>
+        </Field>
+        <Field label="Resolution notes" required hint="What was wrong and what fixed it. Kept on each ticket.">
+          <RichEditor value={notes} onChange={setNotes} maxChars={10000} minHeight={120} placeholder="What was wrong and what fixed it…" />
+        </Field>
+        <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">
+          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
+          Email these notes to each requester
+        </label>
       </div>
     </Modal>
   );
