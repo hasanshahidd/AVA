@@ -201,12 +201,14 @@ export default function IntegrationsDashboardPage() {
         {(() => { const ids = ((ov?.asset_ids ?? []) as number[]).filter((id) => scannerAssetIds.includes(id)); const n = ov?.total_assets || 0; return ids.length === n
           ? <Drill as="div" entity="assets" scope="none" filters={{ id: idList(ids) }} count={n} label="Assets with scanner findings" title="Assets with scanner findings" variant="none" className="cursor-pointer"><StatCard label="Assets" value={n} icon={Server} color="slate" /></Drill>
           : <StatCard label="Assets" value={n} icon={Server} color="slate" />; })()}
-        <StatCard
-          label="SLA Rate"
-          value={`${slaData?.compliance_rate || 0}%`}
-          icon={TrendingUp}
-          color={slaData?.compliance_rate >= 80 ? 'emerald' : slaData?.compliance_rate >= 50 ? 'amber' : 'rose'}
-        />
+        <Link href="/vulnerabilities/sla" title="SLA compliance by severity - open the SLA breakdown" className="block no-underline">
+          <StatCard
+            label="SLA Rate"
+            value={`${slaData?.compliance_rate || 0}%`}
+            icon={TrendingUp}
+            color={slaData?.compliance_rate >= 80 ? 'emerald' : slaData?.compliance_rate >= 50 ? 'amber' : 'rose'}
+          />
+        </Link>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

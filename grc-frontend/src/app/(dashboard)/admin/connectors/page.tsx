@@ -163,7 +163,7 @@ export default function ConnectorsAdminPage() {
         </div>
       </div>
       <SmartSearch entity="connectors" value={s} onChange={setS} placeholder="Search providers and connections: name, provider, category, console URL…">
-        <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}>{hits.length}</b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}>{visibleProviders}</b> provider{visibleProviders === 1 ? '' : 's'}</span>
+        <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}>{visibleProviders}</b> provider{visibleProviders === 1 ? '' : 's'}</span>
       </SmartSearch>
       {catalog && visibleProviders === 0 && (
         <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500" data-register-state="empty">
@@ -386,7 +386,7 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">{label}</h4>
+            <h4 className="truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
             {conns.length > 0 && (
               <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
@@ -645,7 +645,7 @@ function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProp
         <ProviderLogo provider={provider} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">{provider.label}</h4>
+            <h4 className="truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>
             {connections.length > 0 && (
               <Drill entity="connectors" scope="none" filters={{ kind: 'connector', provider: provider.provider }} count={connections.length} label={`${provider.label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{connections.length} connected

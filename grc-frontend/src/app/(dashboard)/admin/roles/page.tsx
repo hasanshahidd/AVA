@@ -282,7 +282,8 @@ export default function RolesManagementPage() {
             <span>{role.user_count}</span>
           </button>
         ) : (
-          <span className="text-slate-400">0</span>
+          <button type="button" onClick={() => handleViewMembers(role)} title="No users hold this role — open the (empty) member list"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-slate-400 hover:bg-slate-100 hover:text-primary-600 transition-colors"><Users size={14} /><span>0</span></button>
         )
       ),
     },
@@ -290,7 +291,7 @@ export default function RolesManagementPage() {
       id: 'permissions',
       header: 'Permissions',
       accessor: (role: AdminRole) => (
-        <span className="text-slate-600">{role.bypasses_all ? 'Full access' : role.permissions.length}</span>
+        <button type="button" onClick={() => handleEdit(role)} title="Open this role's permissions" className="rounded-md px-2 py-0.5 text-slate-600 hover:bg-slate-100 hover:text-primary-600">{role.bypasses_all ? 'Full access' : role.permissions.length}</button>
       ),
     },
     {

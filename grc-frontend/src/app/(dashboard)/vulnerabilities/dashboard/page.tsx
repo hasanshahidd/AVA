@@ -584,10 +584,10 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {data.top_priority_vulns.map((v, i) => (
-                    <tr key={v.id} className="hover:bg-gray-50">
+                    <tr key={v.id} className="ix-hit hover:bg-gray-50">{/* the whole row opens the finding */}
                       <td className="py-1.5 pr-2 text-gray-400 font-mono">{i + 1}</td>
                       <td className="py-1.5 pr-2">
-                        <a href={`/vulnerabilities/${v.id}`} className="text-blue-600 hover:underline truncate inline-block max-w-[160px]" title={v.title}>
+                        <a data-hit="" href={`/vulnerabilities/${v.id}`} className="text-blue-600 hover:underline truncate inline-block max-w-[160px]" title={v.title}>
                           {v.title}
                         </a>
                         {v.kev_flag && (

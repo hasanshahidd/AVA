@@ -157,7 +157,7 @@ export function IntegrationPlatformsCard() {
                       </span>
                     )}
                   </p>
-                  <p className="text-xs text-slate-500 truncate">{p.description}</p>
+                  <p className="text-xs text-slate-500 truncate" title={p.description}>{p.description}</p>
                 </div>
               </div>
               <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${

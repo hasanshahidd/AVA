@@ -257,7 +257,7 @@ export default function LicensesPage() {
 
   const tiles = (
     <nav aria-label="License indicators" className="grid shrink-0 grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
-      <Tile icon={<BadgeCheck size={15} />} label="License compliance" loading={sumLoading}
+      <Tile icon={<BadgeCheck size={15} />} label="License compliance" loading={sumLoading} onClick={s ? () => changeView('positions') : undefined}
         value={s && tracked && s.compliance_pct != null ? `${Math.round(s.compliance_pct)}%` : none}
         sub={s ? (tracked
           ? `${nfmt(s.compliant)} of ${nfmt(tracked)} products compliant${unmeasurable ? ` · ${nfmt(unmeasurable)} not measurable` : ''}`
@@ -266,17 +266,18 @@ export default function LicensesPage() {
       <Tile icon={<ShieldAlert size={15} />} label="Unlicensed software" tone={T.danger} loading={sumLoading}
         value={s ? nfmt(s.unlicensed_count) : none} valueColor={s && s.unlicensed_count > 0 ? T.danger : T.text}
         sub={s ? 'installs with no entitlement on record' : 'unavailable'}
-        onClick={s && s.unlicensed_count > 0 ? () => changeView('unlicensed') : undefined} title="Open the unlicensed software list" />
+        onClick={s ? () => changeView('unlicensed') : undefined} title="Open the unlicensed software list" />
       <Tile icon={<Layers size={15} />} label="Over-deployed products" tone={T.danger} loading={sumLoading}
         value={s ? nfmt(s.over_deployed) : none} valueColor={s && s.over_deployed > 0 ? T.danger : T.text}
         sub={s ? (s.over_deployed === 0 ? 'no product exceeds its entitlement'
           : priced > 0 ? `≈ ${money(priced, cur, true)} to cover${unpriced ? ` · ${nfmt(unpriced)} unpriced` : ''}`
             : unpriced ? `${nfmt(unpriced)} unpriced — add unit costs` : 'installs exceed entitlement') : 'unavailable'}
-        onClick={s && s.over_deployed > 0 ? () => changeView('positions') : undefined} title="Open the license position view" />
+        onClick={s ? () => changeView('positions') : undefined} title="Open the license position view" />
       <Tile icon={<CalendarClock size={15} />} label="Expiring within 30 days" tone={T.warning} loading={sumLoading}
         value={s ? nfmt(s.expiring_30) : none} valueColor={s && s.expiring_30 > 0 ? T.warning : T.text}
         sub={s ? `60 days: ${nfmt(s.expiring_60)} · 90 days: ${nfmt(s.expiring_90)}${s.expired_lines ? ` · ${nfmt(s.expired_lines)} already expired` : ''}` : 'unavailable'}
-        title="Live entitlements whose licence or support ends inside the window. The windows are cumulative: 90 days includes the 30 and 60." />
+        onClick={s ? () => changeView('entitlements') : undefined}
+        title="Open the entitlements register. Live entitlements whose licence or support ends inside the window. The windows are cumulative: 90 days includes the 30 and 60." />
       <Tile icon={<Wallet size={15} />} label="Annual license spend" loading={sumLoading}
         value={s && s.annual_spend > 0 ? money(s.annual_spend, cur, true) : none}
         sub={s ? (s.annual_spend > 0 ? `renewals due in 90 days: ${s.renewal_cost_90d > 0 ? money(s.renewal_cost_90d, cur, true) : none}` : tracked ? 'no unit costs recorded' : 'no entitlements recorded yet') : 'unavailable'}
@@ -284,7 +285,8 @@ export default function LicensesPage() {
       <Tile icon={<PiggyBank size={15} />} label="Reclaimable seats" tone={T.success} loading={sumLoading}
         value={s ? nfmt(s.reclaimable_count) : none}
         sub={s ? (s.reclaimable_count > 0 && s.reclaimable_savings > 0 ? `≈ ${money(s.reclaimable_savings, cur, true)} potential savings` : 'surplus or idle seats found') : 'unavailable'}
-        title="Estimated from surplus entitlements and stale or decommissioned hosts — not from usage metering" />
+        onClick={s ? () => changeView('positions') : undefined}
+        title="Open the license position view. Estimated from surplus entitlements and stale or decommissioned hosts — not from usage metering" />
     </nav>
   );
 
