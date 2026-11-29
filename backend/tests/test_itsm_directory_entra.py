@@ -78,7 +78,7 @@ def test_entra_sync_reads_users_pages_department_manager_and_skips_disabled(db, 
     fake = _graph(monkeypatch)
     _entra(db, _conn(db))
     r = DS.run(db, TID, "", dry_run=False, actor="admin@bank.com")
-    assert (r["seen"], r["contacts_created"], r["skipped_upn_only"]) == (2, 1, 1)
+    assert (r["seen"], r["contacts_created"], r["skipped_upn_only"], r["disabled_in_directory"]) == (3, 1, 1, 1)
     first_users = [c for c in fake.calls if c[0] == "GET" and "/users" in c[1]][0]
     assert first_users[2]["params"]["$expand"] == "manager($select=mail,userPrincipalName)"
     assert "department" in first_users[2]["params"]["$select"]
@@ -144,7 +144,7 @@ def test_schedule_runs_only_when_due(db, monkeypatch):
     assert DS.run_if_due(db, TID) is None and fake.calls == []
     _entra(db, conn, schedule="hourly")
     r = DS.run_if_due(db, TID)
-    assert r and r["seen"] == 2
+    assert r and r["seen"] == 3  # 2 enabled + 1 disabled (counted as gone)
     s = DS.get_settings(db, TID)
     assert (s.last_status, s.last_trigger) == ("ok", "schedule")
     calls = len(fake.calls)

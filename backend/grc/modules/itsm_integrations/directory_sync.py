@@ -7,17 +7,24 @@ Rules agreed with the Help Desk module (it owns grc_hd_contact / grc_hd_agent):
   the group sets is_active=False, and only on agent rows this sync activated. No
   GRCUser, role or grant is ever created: a group member without an account is reported
   as "needs account".
-- Connection (source "ldap"): Administration's LDAP settings; bind password per run, never
-  stored or returned, so an LDAP sync only runs by hand. ldaps:// or StartTLS unless the
-  admin explicitly allows plain ldap://.
+- Connection (source "ldap"): Administration's LDAP settings. The bind password is typed per
+  run, or saved ENCRYPTED with the connector secret encryption (connector_credentials) so
+  the sync can run on a schedule; it is never returned by any API. ldaps:// or StartTLS
+  unless the admin explicitly allows plain ldap://.
 - Connection (source "entra"): an Administration -> Connectors Microsoft Entra ID
   connection over Microsoft Graph (directory_entra); its stored credentials let the
   sync run on a schedule (off / hourly / daily) from the celery beat.
+- CAIVA accounts: a directory account (external_provider ldap / entra_id, imported by
+  Administration or created on first sign-in) whose person is gone from the synced scope,
+  or disabled there (AD userAccountControl ACCOUNTDISABLE, Entra accountEnabled=false), is
+  set inactive, one audit row each. Local accounts and Administrators are never touched;
+  an account is never re-enabled by the sync (an admin does that).
 - Department and manager are recorded per person (grc_itsm_directory_people).
 - Paged search (AD truncates at 1000 otherwise). One audit row per run with counts only.
 - Dry run computes the same counts and rolls everything back.
 - Safety: an empty read changes nothing; a run that would flag/deactivate more than
-  20% of tracked people needs an explicit force=True (a scheduled run never forces);
+  20% of tracked people, or disable more than 20% of directory accounts, needs an explicit
+  force=True (a scheduled run never forces);
   a blank agent group never touches agents (switching synced agents off is not a side
   effect of clearing it).
 
@@ -41,7 +48,9 @@ from grc.models._60_helpdesk_native_models import HDAgent, HDContact
 from .models import ItsmDirectoryPerson, ItsmDirectorySync
 
 ATTRS = ["mail", "userPrincipalName", "givenName", "sn", "displayName", "cn", "telephoneNumber",
-         "mobile", "company", "memberOf", "department", "manager"]
+         "mobile", "company", "memberOf", "department", "manager", "userAccountControl"]
+ACCOUNTDISABLE = 0x2  # AD userAccountControl bit
+ACCOUNT_PROVIDER = {"ldap": "ldap", "entra": "entra_id"}  # GRCUser.external_provider per source
 PAGE_SIZE = 500
 MAX_CHANGE_SHARE = 0.20   # above this share of tracked people, a run needs force=True
 IN_CHAIN = "1.2.840.113556.1.4.1941"  # AD: membership through nested groups
@@ -78,7 +87,20 @@ def _ldap_config(db: Session):
         return None
 
 
+def _next_run(s: ItsmDirectorySync) -> Optional[str]:
+    every = SCHEDULES.get(s.schedule or "off")
+    if not every:
+        return None
+    return (s.last_run_at + every).isoformat() if s.last_run_at else _now().isoformat()
+
+
+def _schedulable(s: ItsmDirectorySync) -> bool:
+    return (s.source or "ldap") == "entra" or bool(s.bind_secret_enc)
+
+
 def settings_view(db: Session, tid: int) -> dict:
+    from grc.services.connector_credentials import has_master_key
+
     from .directory_entra import entra_connections
     s = get_settings(db, tid)
     ldap = _ldap_config(db)
@@ -87,6 +109,8 @@ def settings_view(db: Session, tid: int) -> dict:
             "source": s.source or "ldap", "entra_connection_id": s.entra_connection_id,
             "schedule": s.schedule or "off", "last_status": s.last_status, "last_error": s.last_error,
             "last_trigger": s.last_trigger, "entra_connections": entra_connections(db, tid),
+            "bind_password_saved": bool(s.bind_secret_enc), "encryption_key_set": has_master_key(),
+            "next_run_at": _next_run(s),
             "ldap_server": getattr(ldap, "ldap_server", None), "ldap_base_dn": getattr(ldap, "ldap_base_dn", None),
             "ldap_configured": bool(ldap and ldap.ldap_server and ldap.ldap_base_dn and ldap.ldap_bind_dn)}
 
@@ -97,7 +121,11 @@ _SETTING_KEYS = ("agent_group_dn", "allow_insecure", "source", "entra_connection
 def save_settings(db: Session, tid: int, data: Dict[str, Any], user: Optional[str]) -> dict:
     from .directory_entra import entra_connections, is_group_id
     s = get_settings(db, tid)
-    before = {k: getattr(s, k) for k in _SETTING_KEYS}
+    before = {**{k: getattr(s, k) for k in _SETTING_KEYS}, "stored_bind_credential": bool(s.bind_secret_enc)}
+    if data.get("bind_password"):
+        s.bind_secret_enc = _encrypt_password(data["bind_password"])
+    elif data.get("forget_bind_password"):
+        s.bind_secret_enc = None
     if "agent_group_dn" in data:
         s.agent_group_dn = (data["agent_group_dn"] or "").strip() or None
     if "allow_insecure" in data:
@@ -116,19 +144,41 @@ def save_settings(db: Session, tid: int, data: Dict[str, Any], user: Optional[st
             raise ValueError("The schedule is off, hourly or daily.")
         s.schedule = data["schedule"]
     entra = (s.source or "ldap") == "entra"
-    if (s.schedule or "off") != "off" and not entra:
-        raise ValueError("Only a Microsoft Entra ID sync can run on a schedule: the LDAP bind password is never stored.")
+    if (s.schedule or "off") != "off" and not _schedulable(s):
+        raise ValueError("To run Active Directory / LDAP on a schedule, save the bind password first.")
     if entra and s.agent_group_dn and not is_group_id(s.agent_group_dn):
         raise ValueError("For Microsoft Entra ID the agent group is the group's Object ID (a GUID).")
     s.updated_by = user
     db.commit()
-    after = {k: getattr(s, k) for k in _SETTING_KEYS}
+    after = {**{k: getattr(s, k) for k in _SETTING_KEYS}, "stored_bind_credential": bool(s.bind_secret_enc)}
     if after != before:
         from grc.modules.helpdesk_native.audit import hd_audit
         hd_audit(db, tenant_id=tid, actor_email=user, action="directory.settings", entity="directory",
                  entity_id=s.id, before=before, after=after)
         db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return settings_view(db, tid)
+
+
+def _encrypt_password(password: str) -> str:
+    from grc.services.connector_credentials import ConnectorCredentialError, encrypt_credentials
+    if len(password) > 1024:
+        raise ValueError("The bind password is too long.")
+    try:
+        return encrypt_credentials({"bind_password": password})
+    except ConnectorCredentialError:
+        raise ValueError("The password was not saved: the server's encryption key is not set up correctly. "
+                         "Ask your administrator to check CONNECTOR_MASTER_KEY.")
+
+
+def _stored_password(s: ItsmDirectorySync) -> str:
+    from grc.services.connector_credentials import decrypt_credentials
+    if not s.bind_secret_enc:
+        return ""
+    data = decrypt_credentials(s.bind_secret_enc)
+    if not isinstance(data, dict) or not data.get("bind_password"):
+        raise ValueError("The saved bind password can no longer be read (the server's encryption key changed). "
+                         "Replace it and run again.")
+    return str(data["bind_password"])
 
 
 def people_view(db: Session, tid: int, limit: int = 100) -> List[dict]:
@@ -205,7 +255,9 @@ def fetch_people(server_url: str, base_dn: str, bind_dn: str, password: str, use
             a = e.get("attributes", {}) or {}
             groups = a.get("memberOf") or []
             mail = _first(a, "mail")
+            uac = _first(a, "userAccountControl")
             people.append({
+                "disabled": bool(uac and uac.isdigit() and int(uac) & ACCOUNTDISABLE),
                 "dn": e.get("dn"), "email": (mail or _first(a, "userPrincipalName") or "").lower(),
                 "upn_only": not mail,
                 "first_name": _first(a, "givenName"), "last_name": _first(a, "sn"),
@@ -251,12 +303,37 @@ def _maps(db: Session, tid: int):
     return contacts, persons, agents, users
 
 
+def _is_admin(db: Session, user: GRCUser) -> bool:
+    from grc.modules.helpdesk_native.views import _is_admin as is_admin
+    return is_admin(db, user)
+
+
+def _accounts_to_disable(db: Session, source: str, seen: set, present: set, disabled: set):
+    """Active directory accounts of this source whose person is gone or disabled.
+    Returns (active directory account count, [(user, reason)], Administrators kept)."""
+    prov = ACCOUNT_PROVIDER.get(source, source)
+    rows = (db.query(GRCUser).filter(GRCUser.external_provider == prov, GRCUser.is_active.is_(True),
+                                     GRCUser.external_id.isnot(None)).all())
+    out, kept = [], 0
+    for u in rows:
+        key = norm_dn(u.external_id if source == "ldap" else f"entra:{u.external_id}")
+        email = (u.email or "").strip().lower()
+        if email in seen or key in present:
+            continue
+        if _is_admin(db, u):
+            kept += 1                      # never lock an Administrator out from a directory read
+            continue
+        out.append((u, "disabled_in_directory" if (email in disabled or key in disabled) else "not_in_directory"))
+    return len(rows), out, kept
+
+
 def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optional[str],
-          dry_run: bool = False, force: bool = False) -> dict:
+          dry_run: bool = False, force: bool = False, source: str = "ldap", actor: Optional[str] = None) -> dict:
     people = list(people)
     counts = {"seen": len(people), "skipped_no_email": 0, "skipped_upn_only": 0, "contacts_created": 0,
               "contacts_updated": 0, "agents_activated": 0, "agents_deactivated": 0, "needs_account": 0,
-              "left_directory": 0, "group_members": 0}
+              "left_directory": 0, "group_members": 0, "disabled_in_directory": 0, "accounts_disabled": 0,
+              "admins_kept": 0}
     warnings: List[str] = []
     needs: List[str] = []
     group = norm_dn(agent_group_dn) or None
@@ -271,9 +348,15 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
     contacts, persons, agents, users = _maps(db, tid)
     tracked_before = sum(1 for p in persons.values() if p.in_directory)
     seen = set()
+    present = {norm_dn(p.get("dn")) for p in people if not p.get("disabled")} - {""}
+    disabled = set()
 
     for p in people:
         email = (p.get("email") or "").strip().lower()
+        if p.get("disabled"):             # disabled in the directory counts as gone (below)
+            counts["disabled_in_directory"] += 1
+            disabled.update({email, norm_dn(p.get("dn"))} - {""})
+            continue
         if "@" not in email:
             counts["skipped_no_email"] += 1
             continue
@@ -342,21 +425,41 @@ def apply(db: Session, tid: int, people: Iterable[dict], agent_group_dn: Optiona
             agent.is_active = False
             counts["agents_deactivated"] += 1
 
+    n_accounts, to_disable, counts["admins_kept"] = _accounts_to_disable(db, source, seen, present, disabled)
+    for u, _reason in to_disable:
+        u.is_active = False
+        counts["accounts_disabled"] += 1
+        agent = agents.get((u.email or "").strip().lower())
+        if agent is not None and agent.is_active:
+            agent.is_active = False
+            counts["agents_deactivated"] += 1
+    if counts["admins_kept"]:
+        warnings.append(f"{counts['admins_kept']} Administrator account(s) are no longer in the directory but were "
+                        "left active. Review them in Administration -> Users.")
+
     if group and counts["group_members"] == 0:
         warnings.append("Nobody in the directory is a member of the agent group. Check the group DN.")
     risky = counts["left_directory"] + counts["agents_deactivated"]
-    blocked = bool(tracked_before) and risky > max(2, MAX_CHANGE_SHARE * tracked_before) and not force
+    too_many_people = bool(tracked_before) and risky > max(2, MAX_CHANGE_SHARE * tracked_before)
+    too_many_accounts = counts["accounts_disabled"] > max(2, MAX_CHANGE_SHARE * n_accounts)
+    blocked = (too_many_people or too_many_accounts) and not force
     if blocked:
-        warnings.append(f"This run would mark {counts['left_directory']} people as gone and switch off "
-                        f"{counts['agents_deactivated']} agents (over {int(MAX_CHANGE_SHARE * 100)}% of "
-                        f"{tracked_before} tracked people). Nothing was changed; confirm to run it anyway.")
+        warnings.append(f"This run would mark {counts['left_directory']} people as gone, switch off "
+                        f"{counts['agents_deactivated']} agents and disable {counts['accounts_disabled']} CAIVA "
+                        f"accounts (over {int(MAX_CHANGE_SHARE * 100)}% of the {tracked_before} tracked people or "
+                        f"{n_accounts} directory accounts). Nothing was changed; confirm to run it anyway.")
 
     result = {**counts, "needs_account_emails": needs[:50], "dry_run": dry_run, "agents_enabled": bool(group),
               "blocked": blocked, "warnings": warnings}
     if dry_run or blocked:
         db.rollback()
-    else:
-        db.commit()
+        return result
+    from grc.modules.helpdesk_native.audit import hd_audit
+    for u, reason in to_disable:          # one row per account, in the same transaction
+        hd_audit(db, tenant_id=tid, actor_email=actor or "directory-sync", action="directory.account_disabled",
+                 entity="user", entity_id=u.id, before={"is_active": True},
+                 after={"is_active": False, "reason": reason, "source": source})
+    db.commit()
     return result
 
 
@@ -366,8 +469,9 @@ def _read(db: Session, tid: int, s: ItsmDirectorySync, password: str) -> List[di
     if (s.source or "ldap") == "entra":
         from .directory_entra import fetch_people as fetch_entra
         return fetch_entra(db, tid, s.entra_connection_id, s.agent_group_dn)
+    password = password or _stored_password(s)
     if not password:
-        raise ValueError("The LDAP bind password is required for each run (it is never stored).")
+        raise ValueError("Type the bind password, or save it for scheduled runs.")
     ldap = _ldap_config(db)
     if not ldap or not (ldap.ldap_server and ldap.ldap_base_dn and ldap.ldap_bind_dn):
         raise ValueError("Set up the LDAP connection in Administration first (server, base DN, bind DN).")
@@ -402,7 +506,7 @@ def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str
             db.rollback()
             _record(db, tid, "failed", trigger, str(exc)[:500])
         raise
-    result = apply(db, tid, people, s.agent_group_dn, dry_run=dry_run, force=force)
+    result = apply(db, tid, people, s.agent_group_dn, dry_run=dry_run, force=force, source=source, actor=actor)
     if dry_run:
         return result
     if result["blocked"]:
@@ -420,11 +524,12 @@ def run(db: Session, tid: int, password: str, dry_run: bool, actor: Optional[str
 
 
 def run_if_due(db: Session, tid: int) -> Optional[dict]:
-    """The beat's entry point: run a scheduled (Entra) sync once its interval has passed.
-    Never forces: a run that would switch off too many people stops and says so."""
+    """The beat's entry point: run a scheduled sync (Entra, or LDAP with a saved bind password)
+    once its interval has passed. Never forces: a run that would switch off too many people
+    stops and says so."""
     s = get_settings(db, tid)
     every = SCHEDULES.get(s.schedule or "off")
-    if not every or (s.source or "ldap") != "entra":
+    if not every or not _schedulable(s):
         return None
     if s.last_run_at and _now() - s.last_run_at < every - _SLACK:
         return None

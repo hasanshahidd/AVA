@@ -123,7 +123,10 @@ const RESULT_LABEL: Record<string, string> = {
   agents_activated: "Agents activated", agents_deactivated: "Agents deactivated",
   needs_account: "Agents without a CAIVA account", left_directory: "No longer in the directory", skipped_no_email: "Skipped (no email)",
   skipped_upn_only: "Skipped (login name, no mailbox)", group_members: "Agent group members",
+  disabled_in_directory: "Disabled in the directory", accounts_disabled: "CAIVA accounts disabled",
+  admins_kept: "Administrators left active",
 };
+const MAX_PW = 1024;
 
 const STATUS_TEXT: Record<string, string> = { ok: "finished", blocked: "stopped (nothing changed)", failed: "failed" };
 
@@ -136,6 +139,8 @@ function DirectorySync() {
   const [conn, setConn] = useState<number | null | undefined>(undefined);
   const [schedule, setSchedule] = useState<string | null>(null);
   const [password, setPassword] = useState("");
+  const [savedPw, setSavedPw] = useState("");
+  const [replacing, setReplacing] = useState(false);
   const [busy, setBusy] = useState<"save" | "preview" | "run" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
@@ -147,18 +152,27 @@ function DirectorySync() {
   const sch = schedule ?? d.schedule ?? "off";
   const entra = src === "entra";
   const conns: { id: number; name: string }[] = d.entra_connections || [];
-  const ready = entra ? !!cid && cid === d.entra_connection_id && d.source === "entra" : d.ldap_configured && !!password;
+  const pwSaved = !!d.bind_password_saved;
+  const ready = entra ? !!cid && cid === d.entra_connection_id && d.source === "entra" : d.ldap_configured && (!!password || pwSaved);
+  const pwTooLong = password.length > MAX_PW || savedPw.length > MAX_PW;
   const peopleRows = Array.isArray(people.data) ? people.data : [];
 
-  const save = async () => {
+  const save = async (extra: Record<string, unknown> = {}) => {
+    if (pwTooLong) return setErr("The bind password is too long.");
+    if (!entra && sch !== "off" && !pwSaved && !savedPw && !("forget_bind_password" in extra)) {
+      return setErr("To run Active Directory / LDAP on a schedule, enter the bind password to save first.");
+    }
     setBusy("save"); setErr(null);
     const r = await hdCall("put", "/itsm-integrations/directory", {
-      agent_group_dn: g, allow_insecure: ins, source: src, entra_connection_id: cid, schedule: entra ? sch : "off",
+      agent_group_dn: g, allow_insecure: ins, source: src, entra_connection_id: cid, schedule: sch,
+      ...(!entra && savedPw ? { bind_password: savedPw } : {}), ...extra,
     });
     setBusy(null);
-    if (r.ok) { setSource(null); setConn(undefined); setSchedule(null); dir.reload(); } else setErr(r.error || "Save failed.");
+    if (r.ok) { setSource(null); setConn(undefined); setSchedule(null); setSavedPw(""); setReplacing(false); dir.reload(); }
+    else setErr(r.error || "Save failed.");
   };
   const run = async (dry: boolean, force = false) => {
+    if (pwTooLong) return setErr("The bind password is too long.");
     setBusy(dry ? "preview" : "run"); setErr(null); setResult(null);
     const r = await hdCall("post", "/itsm-integrations/directory/sync", { password, dry_run: dry, force });
     setBusy(null);
@@ -171,15 +185,18 @@ function DirectorySync() {
   return (
     <Section title="Directory sync" description="Bring people from Active Directory / LDAP or Microsoft Entra ID into the Help Desk as contacts. Nothing is ever deleted.">
       <HowThisWorks id="hd-directory-sync">
-        Pick where people come from. <b>Active Directory / LDAP</b> uses the LDAP connection in Administration; its bind
-        password is typed for each run and never stored, so it only runs when you press Run sync. <b>Microsoft Entra ID</b> uses
-        a Microsoft Entra ID connection from Administration → Connectors (its app needs the User.Read.All and
-        GroupMember.Read.All application permissions with admin consent) and can also run by itself every hour or day.
+        Pick where people come from. <b>Active Directory / LDAP</b> uses the LDAP connection in Administration. Type its
+        bind password for a single run, or save it to let the sync run by itself every hour or day: it is stored encrypted
+        and never shown again (Replace changes it). <b>Microsoft Entra ID</b> uses a Microsoft Entra ID connection from
+        Administration → Connectors (its app needs the User.Read.All and GroupMember.Read.All application permissions
+        with admin consent) and can also run every hour or day.
         Each person becomes a Help Desk contact; their department and manager are recorded. With an agent group set
         (a DN for AD, the group&apos;s Object ID for Entra), its members, including members of nested groups, become agents
-        if they already have a CAIVA account. Preview first: it shows the counts without changing anything. A run that
-        would switch off more than a fifth of the people stops and asks you to confirm; a scheduled run never confirms
-        on its own, so check the last-run line below.
+        if they already have a CAIVA account. A CAIVA account that came from the directory is disabled when the person is
+        removed from the synced OU or filter, or disabled in the directory; each one is written to the audit log. Local
+        accounts and Administrators are never disabled, and nobody is re-enabled automatically. Preview first: it shows
+        the counts without changing anything. A run that would switch off more than a fifth of the people or accounts
+        stops and asks you to confirm; a scheduled run never confirms on its own, so check the last-run line below.
       </HowThisWorks>
       {dir.error ? <ErrorBanner msg={dir.error} /> : dir.loading ? <Loading what="directory settings" /> : (
         <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-5">
@@ -198,8 +215,8 @@ function DirectorySync() {
                 </Select>
               </Field>
             )}
-            {entra && (
-              <Field label="Run automatically">
+            {(
+              <Field label="Run automatically" hint={entra ? undefined : "Needs the bind password saved below."}>
                 <Select value={sch} onChange={(e) => setSchedule(e.target.value)}>
                   <option value="off">Off (only when I press Run sync)</option>
                   <option value="hourly">Every hour</option>
@@ -210,19 +227,38 @@ function DirectorySync() {
           </div>
           {!entra && !d.ldap_configured && <Note>Set up the LDAP connection first in Administration (server, base DN and bind DN).</Note>}
           {!entra && d.ldap_configured && <p className="m-0 text-[12.5px] text-slate-600">Directory: <code>{d.ldap_server}</code> · <code>{d.ldap_base_dn}</code></p>}
+          {!entra && d.ldap_configured && (
+            <Field label="Saved bind password (for scheduled runs)" hint={pwSaved && !replacing ? undefined : "Stored encrypted when you press Save settings; never shown again."}>
+              {pwSaved && !replacing ? (
+                <div className="flex items-center gap-2 text-[12.5px] text-slate-700">
+                  <Check size={14} className="text-emerald-600" /> Saved
+                  <Btn variant="ghost" onClick={() => setReplacing(true)}>Replace</Btn>
+                  <Btn variant="ghost" busy={busy === "save"} onClick={() => save({ forget_bind_password: true, schedule: "off" })}>Remove</Btn>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Input type="password" autoComplete="new-password" maxLength={MAX_PW} value={savedPw} onChange={(e) => setSavedPw(e.target.value)} placeholder="Service account password" />
+                  {replacing && <Btn variant="ghost" onClick={() => { setReplacing(false); setSavedPw(""); }}>Cancel</Btn>}
+                </div>
+              )}
+            </Field>
+          )}
+          {!entra && savedPw && d.encryption_key_set === false && (
+            <Note>This server has no encryption key set (CONNECTOR_MASTER_KEY), so a saved password is only encoded. Ask your administrator to set the key before saving a real password.</Note>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Agent group (optional)" hint={entra ? "The Entra group's Object ID. Members (nested groups too) become Help Desk agents if they already have a CAIVA account. Blank = contacts only." : "Members (nested groups too) become Help Desk agents if they already have a CAIVA account. Blank = contacts only."}>
               <Input value={g} onChange={(e) => setGroup(e.target.value)} placeholder={entra ? "00000000-0000-0000-0000-000000000000" : "CN=Service Desk,OU=Groups,DC=bank,DC=local"} />
             </Field>
             <div className="flex flex-col justify-end gap-2 pb-1">
               {!entra && <Toggle checked={ins} onChange={setInsecure} label="Allow an unencrypted ldap:// connection (not recommended)" />}
-              <div><Btn variant="ghost" busy={busy === "save"} onClick={save}>Save settings</Btn></div>
+              <div><Btn variant="ghost" busy={busy === "save"} onClick={() => save()}>Save settings</Btn></div>
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             {!entra ? (
-              <Field label="Bind password" hint="Used for this run only; never stored.">
-                <Input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
+              <Field label="Bind password for this run" hint={pwSaved ? "Optional: leave blank to use the saved password." : "Used for this run only."}>
+                <Input type="password" autoComplete="off" maxLength={MAX_PW} value={password} onChange={(e) => setPassword(e.target.value)} />
               </Field>
             ) : <p className="m-0 self-end pb-2 text-[12.5px] text-slate-600">{ready ? "Uses the saved Entra ID connection." : "Save the source and connection first."}</p>}
             <div className="flex items-end gap-2 pb-1">
@@ -252,6 +288,7 @@ function DirectorySync() {
               {d.last_error ? `: ${d.last_error}` : ""}
             </p>
           )}
+          {d.next_run_at && <p className="m-0 text-[12px] text-slate-500">Next scheduled run: around {when(d.next_run_at)}</p>}
           {peopleRows.length === 0 && !result && <p className="m-0 text-[12px] text-slate-500">No one synced yet: run a sync (Preview first) to see the people it brings in.</p>}
           {peopleRows.length > 0 && (
             <div>

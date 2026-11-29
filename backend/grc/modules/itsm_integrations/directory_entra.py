@@ -9,7 +9,7 @@ Returns the same person dicts as directory_sync.fetch_people, so directory_sync.
 (contacts, agents, safety limits) is shared by both sources:
   * users: mail/UPN, names, phones, company, department, accountEnabled, manager (expand)
   * agent group: transitiveMembers, so members of nested groups count
-A disabled account is left out, so it counts as "no longer in the directory".
+A disabled account is marked "disabled", so apply() counts it as no longer in the directory.
 """
 from __future__ import annotations
 
@@ -97,12 +97,11 @@ def fetch_people(db: Session, tid: int, connection_id: Optional[int], agent_grou
         raise ValueError(f"Could not read Microsoft Entra ID ({type(exc).__name__}): {str(exc)[:200]}")
     people: List[dict] = []
     for u in users:
-        if u.get("accountEnabled") is False:
-            continue
         mail = (u.get("mail") or "").strip()
         mgr: Dict = u.get("manager") or {}
         phones = u.get("businessPhones") or []
         people.append({
+            "disabled": u.get("accountEnabled") is False,  # apply() treats it as gone
             "dn": f"entra:{u.get('id')}", "email": (mail or u.get("userPrincipalName") or "").lower(),
             "upn_only": not mail,
             "first_name": u.get("givenName"), "last_name": u.get("surname"),

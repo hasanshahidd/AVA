@@ -1,8 +1,8 @@
 """Help Desk scheduled directory sync (itsm_integrations.directory_sync.run_if_due).
 
 Beat-scheduled every 15 minutes. Walks every active tenant that has the directory-sync
-table and runs its Microsoft Entra ID sync when the tenant chose hourly or daily and the
-interval has passed. LDAP syncs never run here: their bind password is never stored.
+table and runs its directory sync when the tenant chose hourly or daily and the interval
+has passed: Microsoft Entra ID, or AD/LDAP once its bind password is saved (encrypted).
 Best-effort per tenant; each run records its own last-run status.
 """
 from __future__ import annotations
