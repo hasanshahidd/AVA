@@ -207,6 +207,8 @@ export default function RequestSomething() {
   const [locationId, setLocationId] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // the step a message belongs to: a message only shows on the step where Next / Submit was tried
+  const [errAt, setErrAt] = useState(-1);
   const [doneId, setDoneId] = useState<string | null>(null);
   const [needsApproval, setNeedsApproval] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -292,7 +294,7 @@ export default function RequestSomething() {
   };
   const next = () => {
     const v = validate(step);
-    if (v) { setErr(v); return; }
+    if (v) { setErr(v); setErrAt(step); return; }
     setErr(null); setStep((s) => Math.min(s + 1, STEPS.length - 1));
   };
   // Going back to the step this history entry came from pops it (like browser Back), so the
@@ -393,7 +395,7 @@ export default function RequestSomething() {
     if (!item) return;
     for (let s = 0; s < 4; s++) {
       const v = validate(s);
-      if (v) { setErr(v); setStep(s); return; }
+      if (v) { setErr(v); setErrAt(s); setStep(s); return; }
     }
     setBusy(true); setErr(null);
     // the details box is editor HTML; field answers follow as escaped lines
@@ -415,7 +417,7 @@ export default function RequestSomething() {
     if (asset) body.ci_id = asset.id;
     if (locationId) body.location_id = Number(locationId);
     const r = await hdCall("post", "/helpdesk/portal/requests", body);
-    if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
+    if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); setErrAt(step); return; }
     const name = String(r.data.name);
     const failed = files.length ? await uploadTicketEvidence(name, files) : [];
     setBusy(false);
@@ -507,7 +509,7 @@ export default function RequestSomething() {
       <Stepper step={step} onJump={jump} />
 
       <div className="rounded-2xl border border-[#EEF1F5] bg-white p-5 sm:p-6">
-        <FormError msg={err} />
+        <FormError msg={errAt === step ? err : null} />
 
         {loading ? (
           <Loading what="the catalogue" />
