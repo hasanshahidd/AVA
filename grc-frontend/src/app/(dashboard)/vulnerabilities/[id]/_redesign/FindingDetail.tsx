@@ -407,7 +407,7 @@ function AffectedAssets({ links, vulnId }: { links?: any[]; vulnId: number }) {
                   {l?.asset_internet_facing && <span style={{ ...pill('#C0682F', '#FCEEE2'), fontSize: 10 }}><Globe size={10} />Internet-exposed</span>}
                 </div>
               )}
-              {opens > 0 && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>{opens} other open finding{opens === 1 ? '' : 's'} on this host</div>}
+              {opens > 0 && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>{l?.asset_id != null ? <Link href={`/vulnerabilities?pane=reg&f.asset=${l.asset_id}`} title="Open this host's findings in the register" style={{ color: INK, fontWeight: 600 }}>{opens}</Link> : opens} other open finding{opens === 1 ? '' : 's'} on this host</div>}
               {l?.asset_id != null && <Link href={`/assets/${l.asset_id}`} style={{ ...btn, textDecoration: 'none', width: '100%', justifyContent: 'center', marginTop: 9, padding: '6px 10px' }}>View asset details →</Link>}
             </div>
           );

@@ -30,7 +30,8 @@ function ChainAssets({ ids, label, children, className }: { ids: number[]; label
   const f: Filters = { id: ids.join(',') || '0' };
   const q = useQuery({ queryKey: ['idash', 'choke-assets', f.id], queryFn: async () => (await getEntity('assets')!.fetch(f, { skip: 0, limit: 1 })).total, staleTime: 60_000 });
   if (q.data !== ids.length) {
-    return <span className={className} data-findings-num-plain title={q.data == null ? undefined : `${ids.length - q.data} of ${ids.length} ${ids.length === 1 ? 'is an ad-hoc scan target' : 'are ad-hoc scan targets'}, not in the asset inventory: no inventory record to open.`}>{children}</span>;
+    if (q.data == null) return <span className={className} data-findings-num-plain>{children}</span>;
+    return <Drill as="span" variant="text" scope="none" entity="assets" disabled data-findings-num-plain="" className={className} label={`${label} (${ids.length - q.data} of ${ids.length} ${ids.length === 1 ? 'is an ad-hoc scan target' : 'are ad-hoc scan targets'}, not in the inventory)`}>{children}</Drill>;
   }
   return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
 }

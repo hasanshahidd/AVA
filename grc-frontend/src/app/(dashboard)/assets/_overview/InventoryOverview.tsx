@@ -121,8 +121,8 @@ function D({ f, n, label, variant = 'text', as = 'span', className, children, en
 }
 /** An assets number whose members are a known id list (scores, product hosts). Plain text until the ids are loaded. */
 function Ids({ ids, n, label, title, className, children }: { ids?: (number | string)[]; n: number; label: string; title: string; className?: string; children?: ReactNode }) {
-  if (!ids || ids.length !== n || !n) return <span className={className}>{children ?? nfmt(n)}</span>;
-  return <D f={{ id: ids.join(',') }} n={n} label={label} title={title} className={className}>{children}</D>;
+  if (!ids || ids.length !== n) return <span className={className}>{children ?? nfmt(n)}</span>;
+  return <D f={{ id: ids.join(',') || '0' }} n={n} label={label} title={title} className={className}>{children}</D>;
 }
 const datums = (rows: Named[] | undefined, key: string, color: string = T.base): Datum[] =>
   (rows ?? []).map((x) => ({ key: x.label, label: x.label, n: x.n, c: x.gap ? GREY : color, filters: { ...ALL, [key]: facetValue(key, x.label) } }));
@@ -664,7 +664,7 @@ function SidePanel({ kind, q, lists, note, stats, roots, className }: {
         <div className="mt-3 border-t border-[#EEF1F5] pt-2.5">
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
             <Eyebrow>Surface concentration</Eyebrow>
-            <span className="text-[11px] text-[#64748B]">{nfmt(roots.named)} names · {nfmt(roots.distinct)} registrable {roots.distinct === 1 ? 'domain' : 'domains'}</span>
+            <span className="text-[11px] text-[#64748B]"><D f={{ side: 'external' }} n={roots.named} label="Internet-facing names" className="font-semibold text-[#0F172A]" /> names · <D f={{ side: 'external', rollup: '1' }} n={roots.distinct} label="Registrable domains" className="font-semibold text-[#0F172A]" /> registrable {roots.distinct === 1 ? 'domain' : 'domains'}</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {roots.top.map((r) => (
@@ -907,7 +907,8 @@ function OsBar({ os, total, max, color }: { os: Sub; total: number; max: number;
   const label = <>{os.label}{suffix ? <span className="text-[11.5px] text-[#64748B]"> · {suffix}</span> : null}</>;
   const openable = os.n > 0 && (vers.length > 0 || (os.samples?.length ?? 0) > 0);
   const row = <BarRowBody label={label} n={os.n} total={total} max={max} gap={os.gap} color={color} expandable={openable} onExpand={() => setOpen(true)} />;
-  if (!openable) return <li className="flex min-h-[31px] flex-col justify-center gap-[4px] px-1.5" title={`${os.label}: ${nfmt(os.n)}${suffix ? ` (${suffix})` : ''}`}>{row}</li>;
+  // nothing to expand: the row still opens its hosts (a zero opens an honest empty list)
+  if (!openable) return <li title={`${os.label}: ${nfmt(os.n)}${suffix ? ` (${suffix})` : ''}`}><D as="div" variant="row" f={{ side: 'internal', os: lc(os.label) }} n={os.n} label={os.label} className={triggerCls}>{row}</D></li>;
   return (
     <li>
       <D as="div" variant="row" f={{ side: 'internal', os: lc(os.label) }} n={os.n} label={os.label} className={triggerCls}>{row}</D>

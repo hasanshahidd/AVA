@@ -578,7 +578,7 @@ export default function CtemScopesRedesign() {
             </svg>
           ) : n === 1 ? (
             <>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: BLUE }}>{w && w.cycleOpen && pts[0].v === w.findings ? findN(w) : pts[0].v}</b><span style={{ fontSize: 11, color: MUTED }}>findings · Cycle {pts[0].no} live</span></div>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: BLUE }}>{w && w.cycleOpen && pts[0].v === w.findings ? findN(w) : pts[0].v}</b><span style={{ fontSize: 11, color: MUTED }} title="Stored finding records in scope (one per scan result), not distinct findings">records · Cycle {pts[0].no} live</span></div>
               <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>The trend line builds as you close cycles — each close freezes a point.</div>
             </>
           ) : <div style={{ fontSize: 11.5, color: MUTED, padding: '8px 4px' }}>No cycles yet — open one and the trend starts here.</div>)}

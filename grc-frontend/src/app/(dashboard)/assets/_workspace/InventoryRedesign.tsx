@@ -404,8 +404,8 @@ export default function InventoryRedesign(p: Props) {
             <FilterChips entity="assets" filters={Object.fromEntries(Object.entries(f.filters).filter(([k]) => !notAppliedKeys('assets', f.filters).includes(k)))} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
             <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
             <span style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>
-              <b className="num" data-register-total={rows.length} style={{ color: 'var(--ink)' }}>{rows.length.toLocaleString()}</b> {f.bool('rollup') ? (rows.length === 1 ? 'asset' : 'assets') : (rows.length === 1 ? 'host' : 'hosts')}
-              {!f.bool('rollup') && orderedRows.length !== rows.length ? <> in {orderedRows.length.toLocaleString()} rows (subdomains folded under their domain)</> : null}
+              <b className="num" data-register-total={rows.length} style={{ color: 'var(--ink)' }}><Drill entity="assets" scope="none" filters={eff} count={rows.length} label="Rows of this register" variant="text" as="span">{rows.length.toLocaleString()}</Drill></b> {f.bool('rollup') ? (rows.length === 1 ? 'asset' : 'assets') : (rows.length === 1 ? 'host' : 'hosts')}
+              {!f.bool('rollup') && orderedRows.length !== rows.length ? <> in <Drill entity="assets" scope="none" filters={{ ...eff, rollup: '1' }} count={orderedRows.length} label="Register rows, subdomains folded under their domain" variant="text" as="span">{orderedRows.length.toLocaleString()}</Drill> rows (subdomains folded under their domain)</> : null}
             </span>
           </div>
           {tab === 'reg' ? (

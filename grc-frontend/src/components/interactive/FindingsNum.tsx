@@ -15,7 +15,9 @@ export function FindingsNum({ n, filters, label, children }: { n: number; filter
   const q = useQuery({ queryKey: ['idash', 'findings-num', filters], queryFn: () => findingsSummary(filters), staleTime: 60_000, retry: 1 });
   const total = q.data?.total;
   if (total !== n) {
-    return <span data-findings-num-plain title={total == null ? undefined : `The findings list behind this number holds ${total}, not ${n}: it was counted on another basis, so it does not open a list.`}>{children ?? n}</span>;
+    // still a control: a disabled drill opens the findings register, its tooltip says the list is not filtered to it
+    if (total == null) return <span data-findings-num-plain>{children ?? n}</span>;
+    return <Drill as="span" variant="text" scope="none" entity="findings" disabled data-findings-num-plain="" label={`${label} (the list behind it holds ${total}, not ${n})`}>{children ?? n}</Drill>;
   }
   return <Drill as="span" variant="text" scope="none" entity="findings" filters={filters} count={n} label={label} title={label}>{children ?? n}</Drill>;
 }

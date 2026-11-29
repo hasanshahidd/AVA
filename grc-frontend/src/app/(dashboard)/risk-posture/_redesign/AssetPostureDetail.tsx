@@ -129,11 +129,11 @@ function Card({ title, sub, grow, children }: { title: string; sub?: string; gro
 function Hbar({ label, sub, pct, pts, ev, col, link }: { label: string; sub: string; pct: number; pts: number; ev: string; col: string; link?: ReactNode }) {
   const w = Math.min(100, Math.max(0, Math.round(pct)));
   return (
-    <div style={{ padding: '8px 0', borderBottom: '1px solid #F4F6F7' }}>
+    <div className={link ? 'ix-hit' : undefined} style={{ padding: '8px 0', borderBottom: '1px solid #F4F6F7' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <span style={{ flex: '0 0 150px', minWidth: 0 }}>
           <span style={{ fontSize: 12, color: SEC, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
-          <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</span>
+          <span style={{ fontSize: 9.5, color: FAINT, display: 'block', overflowWrap: 'anywhere' }} title={sub}>{sub}</span>
         </span>
         <span style={{ flex: 1, minWidth: 56, height: 8, borderRadius: 99, background: '#F0F3F5', overflow: 'hidden', display: 'block' }}>
           <i style={{ display: 'block', height: '100%', width: `${w}%`, background: col, borderRadius: 99 }} />
@@ -494,11 +494,11 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   };
   const dimLink = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk', muted: boolean): ReactNode => {
     switch (k) {
-      case 'vuln': return <Drill entity="assetFindings" scope="none" filters={{ asset: String(asset.id) }} count={comp.vuln.active_count} title={`Open findings on ${asset.name}`} label="Open findings behind the vulnerability points" variant="text" style={lnkStyle}>Findings →</Drill>;
-      case 'cis': return <Link href={`/compliance-plugins/asset/${asset.id}`} style={lnkStyle}>CIS →</Link>;
-      case 'cia': return <button style={lnkBtn} onClick={() => setOpen(true)}>{muted ? 'Set ratings →' : 'Edit →'}</button>;
-      case 'ctrl': return <Link href={`/assets/${asset.id}`} style={lnkStyle}>Link →</Link>;
-      case 'risk': return <button style={lnkBtn} onClick={() => toast.toast({ title: 'Risk register', message: 'Open the risk register to link risks to this asset.', type: 'info' })}>Risks →</button>;
+      case 'vuln': return <Drill data-hit="" entity="assetFindings" scope="none" filters={{ asset: String(asset.id) }} count={comp.vuln.active_count} title={`Open findings on ${asset.name}`} label="Open findings behind the vulnerability points" variant="text" style={lnkStyle}>Findings →</Drill>;
+      case 'cis': return <Link data-hit="" href={`/compliance-plugins/asset/${asset.id}`} style={lnkStyle}>CIS →</Link>;
+      case 'cia': return <button data-hit="" style={lnkBtn} onClick={() => setOpen(true)}>{muted ? 'Set ratings →' : 'Edit →'}</button>;
+      case 'ctrl': return <Link data-hit="" href={`/assets/${asset.id}`} style={lnkStyle}>Link →</Link>;
+      case 'risk': return <button data-hit="" style={lnkBtn} onClick={() => toast.toast({ title: 'Risk register', message: 'Open the risk register to link risks to this asset.', type: 'info' })}>Risks →</button>;
     }
   };
 

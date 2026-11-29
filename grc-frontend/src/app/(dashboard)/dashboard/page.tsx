@@ -408,12 +408,12 @@ function PostureHero({ risk, assetsN, units }: { risk: Qs<RiskDash>; assetsN: nu
         <div className="mt-1 flex items-center gap-2"><Pill tone={tone} /><span className="text-[11.5px] text-[#64748B]">{tone.desc}</span></div>
         {x && (
           <p className="m-0 mt-2 text-center text-[11px] leading-[1.5] text-[#64748B]">
-            External {nfmt(x.ext)}{x.extHosts > x.ext ? ` · ${nfmt(x.extHosts)} hosts` : ''} · avg {x.extAvg == null ? '—' : x.extAvg.toFixed(1)}<br />Internal {nfmt(x.int)} · avg {x.intAvg == null ? '—' : x.intAvg.toFixed(1)}
+            External <AssetNum ids={unitIds((units ?? []).filter((u) => u.external))} n={x.ext} label="External assets (one per domain)" className="!font-medium !text-inherit">{nfmt(x.ext)}</AssetNum>{x.extHosts > x.ext ? <> · <AssetNum ids={(d?.assets ?? []).filter((a) => isExternalAsset(a)).map((a) => a.id)} n={x.extHosts} label="External hosts (every name)" className="!font-medium !text-inherit">{nfmt(x.extHosts)}</AssetNum> hosts</> : ''} · avg {x.extAvg == null ? '—' : x.extAvg.toFixed(1)}<br />Internal <AssetNum ids={unitIds((units ?? []).filter((u) => !u.external))} n={x.int} label="Internal assets" className="!font-medium !text-inherit">{nfmt(x.int)}</AssetNum> · avg {x.intAvg == null ? '—' : x.intAvg.toFixed(1)}
           </p>
         )}
       </div>
       <div className="flex min-w-0 flex-1 basis-[250px] flex-col">
-        <div className="mb-2 flex items-baseline justify-between gap-2"><Eyebrow>Assets by risk band</Eyebrow><span className="text-[11.5px] text-[#64748B]"><AssetNum ids={unitIds(scored)} n={s.scored_count} label="Scored assets" className="!font-medium !text-inherit">{nfmt(s.scored_count)}</AssetNum> of {nfmt(s.asset_count)} scored</span></div>
+        <div className="mb-2 flex items-baseline justify-between gap-2"><Eyebrow>Assets by risk band</Eyebrow><span className="text-[11.5px] text-[#64748B]"><AssetNum ids={unitIds(scored)} n={s.scored_count} label="Scored assets" className="!font-medium !text-inherit">{nfmt(s.scored_count)}</AssetNum> of <AssetNum ids={units ? unitIds(units) : null} n={s.asset_count} label="Assets in the risk register" className="!font-medium !text-inherit">{nfmt(s.asset_count)}</AssetNum> scored</span></div>
         {bandsOk ? <IxStackBar entity="assets" scope="none" parts={bandData} label="Assets by risk band" height={14} /> : <StackBar parts={parts} label="Assets by risk band" height={14} />}
         <div className="mt-2.5">{bandsOk ? <LegendRows entity="assets" scope="none" parts={bandData} total={s.asset_count} cols={2} /> : <PartLegend parts={parts} total={s.asset_count} cols={2} />}</div>
         {x && x.top.length > 0 && (

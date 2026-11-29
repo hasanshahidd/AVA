@@ -832,6 +832,7 @@ function InboxView() {
   const unclaimed = rows0.filter(needsLogin).length;
   const review = rows0.filter((o: any) => o.resolution === 'review').length;
   const other = Math.max(0, rows0.length - unclaimed - review);
+  const loginRaw = rows0.filter((o: any) => o.resolution === 'unclaimed' || o.resolution === 'pending').length;
   const recOf = (o: any) => o.resolution === 'review' ? 'Compare then merge' : (o.resolution_note || '').toLowerCase().startsWith('login failed') ? 'Choose another login' : 'Give it a login in Connect';
   const iconOf = (o: any) => o.resolution === 'review' ? '⇄' : (o.resolution_note || '').toLowerCase().startsWith('login failed') ? '!' : '?';
   const rows = rows0.filter((o: any) => {
@@ -846,10 +847,11 @@ function InboxView() {
       <div className="page-line"><div><h2>Exceptions inbox</h2><p>Only findings that automation cannot safely settle. Decisions persist across future scans.</p></div></div>
       <DhcpEnrichPanel />
       <div className="stat-strip">
-        <div className="stat"><b className="warn">{rows0.length}</b><span>Open exceptions</span><small>Waiting on a decision</small></div>
-        <div className="stat"><b>{unclaimed}</b><span>Need a login</span><small>Give them a login in Connect</small></div>
-        <div className="stat"><b>{review}</b><span>Possible duplicates</span><small>Human merge decision</small></div>
-        <div className="stat"><b className="good">{other}</b><span>Other exceptions</span><small>Adopt or ignore</small></div>
+        {/* every tile opens the inbox rows it counts; a filter that would not reproduce the count opens the inbox register instead */}
+        <div className="stat ix-hit"><b className="warn"><O hit f={{ inbox: 'open' }} n={rows0.length} label="Open exceptions" /></b><span>Open exceptions</span><small>Waiting on a decision</small></div>
+        <div className="stat ix-hit"><b><O hit f={{ inbox: 'open', resolution: 'unclaimed,pending' }} n={unclaimed} off={loginRaw !== unclaimed} label="Exceptions that need a login" /></b><span>Need a login</span><small>Give them a login in Connect</small></div>
+        <div className="stat ix-hit"><b><O hit f={{ inbox: 'open', resolution: 'review' }} n={review} label="Possible duplicates" /></b><span>Possible duplicates</span><small>Human merge decision</small></div>
+        <div className="stat ix-hit"><b className="good"><O hit f={{ inbox: 'open', resolution: '!unclaimed,!pending,!review' }} n={other} off={rows0.length - loginRaw - review !== other} label="Other exceptions" /></b><span>Other exceptions</span><small>Adopt or ignore</small></div>
       </div>
       <section className="panel">
         <div className="toolbar">
@@ -2047,8 +2049,8 @@ function H({ f = {}, n, label, entity = 'hosts', hit, children }: { f?: Filters;
   return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
 }
 /** A PER-RUN number (or the review queue): opens that run's observation rows, the rows the backend counted. */
-function O({ f, n, label, hit, children }: { f: Filters; n: number; label: string; hit?: boolean; children?: React.ReactNode }) {
-  return <Drill entity="discoveryObservations" scope="none" filters={f} count={n} label={label} variant="text" as="span" data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
+function O({ f, n, label, hit, off, children }: { f: Filters; n: number; label: string; hit?: boolean; /** filter would not reproduce n */ off?: boolean; children?: React.ReactNode }) {
+  return <Drill entity="discoveryObservations" scope="none" filters={f} count={n} label={label} variant="text" as="span" disabled={off} data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
 }
 /** Fit the page into ONE window whatever the engine does with CSS zoom and % heights: set a height,
     measure what it really takes on screen, correct once. Re-runs when the shell resizes. */

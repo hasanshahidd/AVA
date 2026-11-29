@@ -393,7 +393,7 @@ export default function RiskPostureWorkspace() {
         {/* Row 2B — Risk concentration (searchable ranked list of all assets) */}
         <Card title="Risk concentration" sub="Every host ranked by score · open the breakdown" menu={<TileMenu entity="riskAssets" filters={search.filters} title="Hosts ranked by risk" />}>
           <SmartSearch entity="riskAssets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" className="mb-2">
-            <span className="whitespace-nowrap text-[11.5px] text-[#64748B]"><b className="tabular-nums text-[#0F172A]" data-register-total={concentration.length}>{nfmt(concentration.length)}</b> hosts</span>
+            <span className="whitespace-nowrap text-[11.5px] text-[#64748B]"><b className="tabular-nums text-[#0F172A]" data-register-total={concentration.length}><Drill entity="riskAssets" scope="none" filters={search.filters} count={concentration.length} disabled={!!search.q} label="Hosts in this ranked list" variant="text" as="span">{nfmt(concentration.length)}</Drill></b> hosts</span>
           </SmartSearch>
           {/* a filter that arrived in ?f.* but this list cannot apply (e.g. a telemetry state) is shown, never dropped silently */}
           <NotApplied entity="riskAssets" filters={search.filters} onRemove={(k) => setSearch({ ...search, filters: Object.fromEntries(Object.entries(search.filters).filter(([x]) => x !== k)) })} />
