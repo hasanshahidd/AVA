@@ -333,7 +333,7 @@ export default function InventoryRedesign(p: Props) {
         <div className="rib-att">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><AlertTriangle size={16} style={{ color: '#8A5A0C' }} /><span style={{ fontSize: 12, color: '#7A4E0A', fontWeight: 500 }}>Needs attention</span><span style={{ marginLeft: 'auto' }}><TileMenu entity="assets" filters={R} title="Assets needing attention" /></span></div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-            <Att f={{ ...R, has_findings: '1' }} n={c.withVulns} label="Assets with open findings">with vulns</Att>
+            <Att f={{ ...R, has_findings: '1' }} n={c.withVulns} label="Domains with open findings (one row per domain, like every count in this ribbon)">domains with vulns</Att>
             <Att f={{ ...R, owned: '0' }} n={c.unowned} label="Assets without an owner">unowned</Att>
             <Att f={{ ...R, assessed: '0' }} n={c.needcia} label="Assets without a CIA assessment">unassessed</Att>
             <Att f={{ ...R, stale: '1' }} n={c.stale} label="Assets not seen for 30+ days">stale</Att>

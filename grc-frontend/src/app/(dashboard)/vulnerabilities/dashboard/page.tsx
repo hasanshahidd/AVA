@@ -752,6 +752,15 @@ function HeatmapTooltip({ active, payload }: { active?: boolean; payload?: Array
   );
 }
 
+/** "Assets with open findings" on the ONE basis every page uses: distinct inventory assets that carry an open
+    finding of the register (the hosts the findings summary groups by) - the same number as the Vulnerabilities overview. */
+function AssetsWithFindings() {
+  const q = useQuery({ queryKey: ['idash', 'assets-with-open-findings'], queryFn: () => findingsSummary({}, 'asset'), staleTime: 60_000 });
+  const ids = (q.data?.groups ?? []).filter((g) => g.key !== 'none').map((g) => Number(g.key));
+  if (!q.data) return <span>…</span>;
+  return <><AssetsNum ids={ids} label="Assets with open findings" /> asset{ids.length === 1 ? '' : 's'} with open findings</>;
+}
+
 function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
   // a tile is an asset: it opens that asset (its open-finding count is counted on this card's own basis)
   const rd = useRechartsDrill<any>('assets', (d) => (d?.asset_id ? { id: String(d.asset_id) } : null), (d) => `Asset · ${d?.asset_name ?? ''}`);
@@ -773,7 +782,7 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
           Asset Risk Heatmap
         </h3>
         <div className="text-xs text-gray-500">
-          <SameOnOverview what="Where the risk concentrates" /> · {assetsDrill(rows, data.summary.total_assets, 'Assets with open findings')} asset{data.summary.total_assets === 1 ? '' : 's'} with open vulns
+          <SameOnOverview what="Where the risk concentrates" /> · <AssetsWithFindings /> · heat map: {assetsDrill(rows, data.summary.total_assets, 'Assets in the heat map: any stored vulnerability row, not de-duplicated')} asset{data.summary.total_assets === 1 ? '' : 's'} with any stored vulnerability row
           {data.summary.assets_with_kev && data.summary.assets_with_kev > 0 ? (
             <> · <span className="font-semibold text-red-700">{assetsDrill(kevRows, data.summary.assets_with_kev, 'Assets with a CISA KEV finding')}</span> with KEV exposure</>
           ) : null}

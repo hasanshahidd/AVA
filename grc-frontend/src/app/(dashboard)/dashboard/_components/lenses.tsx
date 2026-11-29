@@ -566,7 +566,7 @@ export function CtemProgramme({ q }: { q: Qs<Ctem> }) {
           <Link href="/vulnerabilities/ctem-scopes" className="flex items-center gap-3 rounded-[10px] border border-[#F1F3F7] px-3 py-2.5 hover:border-[#C7D2E4] hover:bg-[#F6F7FB]">
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[12.5px] font-semibold text-[#0F172A]">{s.name}</span>
-              <span className="block text-[11px] text-[#64748B]">{plural(s.assets, 'asset')} · {plural(s.findings, 'finding')} · {nfmt(s.dangerous)} on viable attack paths</span>
+              <span className="block text-[11px] text-[#64748B]">{plural(s.assets, 'asset')} · <span title="Stored finding records in this scope (one per scan result), not distinct findings">{plural(s.findings, 'record')}</span> · {nfmt(s.dangerous)} on viable attack paths</span>
             </span>
             <Pill tone={s.cycleOpen ? BAND.contained : SEV.info}>{s.cycleOpen ? `Cycle ${s.cycleNo}${s.cycleDay != null ? ` · day ${s.cycleDay}` : ''}` : 'No open cycle'}</Pill>
           </Link>

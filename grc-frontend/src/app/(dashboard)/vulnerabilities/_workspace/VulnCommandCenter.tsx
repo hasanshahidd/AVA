@@ -374,8 +374,8 @@ export default function VulnCommandCenter({
 
   // Hosts are assets, not findings: the number drills into the asset list (no page cross-filter on it).
   const hosts = (
-    <Drill as="span" variant="text" entity="assets" scope="none" filters={{ id: m.hostIds?.length ? m.hostIds.join(',') : '0' }} count={m.distinctAssets} label="Hosts carrying an open finding"
-      title="Hosts carrying an open finding" disabled={!ready || !m.hostIds} style={{ fontWeight: 700, color: INK, ...TNUM }}>{m.distinctAssets}</Drill>
+    <Drill as="span" variant="text" entity="assets" scope="none" filters={{ id: m.hostIds?.length ? m.hostIds.join(',') : '0' }} count={m.distinctAssets} label="Assets with open findings"
+      title="Assets with open findings" disabled={!ready || !m.hostIds} style={{ fontWeight: 700, color: INK, ...TNUM }}>{m.distinctAssets}</Drill>
   );
   // Headline chips — every one is a populated, high-signal number.
   const chips: { label: string; value: number; sub: ReactNode; Icon: typeof Flame; tone: string; f?: Filters }[] = [
@@ -409,7 +409,7 @@ export default function VulnCommandCenter({
             <span style={cap}>Open security posture</span>
             <p style={{ fontSize: 12.5, color: SEC, lineHeight: 1.5, margin: '2px 0 0' }}>
               {m.totalOpen === 0 ? 'No open findings in the register — the backlog is clear.' : <>
-                <N f={CH} n={m.critHigh} label="Critical and high findings" /> of <N f={{}} n={m.totalOpen} label="Open findings" tone="inherit" /> open findings are <b style={{ color: '#C0682F' }}>Critical or High</b>, concentrated on {hosts} host{m.distinctAssets === 1 ? '' : 's'}.{m.exposedCritHigh > 0 ? <> <N f={{ ...CH, ...WEB }} n={m.exposedCritHigh} label="Critical and high findings on internet-facing assets" tone={EXPOSED_TONE} /> of them are reachable from the internet — the surface an adversary reaches first.</> : m.exposed > 0 ? <> <b style={{ color: EXPOSED_TONE }}>{m.exposed}</b> sit on internet-facing hosts.</> : ''}
+                <N f={CH} n={m.critHigh} label="Critical and high findings" /> of <N f={{}} n={m.totalOpen} label="Open findings" tone="inherit" /> open findings are <b style={{ color: '#C0682F' }}>Critical or High</b>, concentrated on {hosts} asset{m.distinctAssets === 1 ? '' : 's'} with open findings.{m.exposedCritHigh > 0 ? <> <N f={{ ...CH, ...WEB }} n={m.exposedCritHigh} label="Critical and high findings on internet-facing assets" tone={EXPOSED_TONE} /> of them are reachable from the internet — the surface an adversary reaches first.</> : m.exposed > 0 ? <> <b style={{ color: EXPOSED_TONE }}>{m.exposed}</b> sit on internet-facing hosts.</> : ''}
               </>}
             </p>
           </div>

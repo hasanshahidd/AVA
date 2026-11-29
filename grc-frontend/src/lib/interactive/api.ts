@@ -36,7 +36,10 @@ export async function findingsFlow(f: Filters, days = 90): Promise<FindingFlow> 
 /** Filters (+ search) -> query params of GET /vuln-management/vulnerabilities[/summary]. */
 export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] } = {}): Record<string, unknown> {
   // raw=1: count stored rows instead of distinct findings (the trend's "resolved" series, the AI-pentest lens)
-  const p: Record<string, unknown> = { distinct: f.raw !== '1' };
+  // ...but never with nothing else to narrow it: the unfiltered stored-rows list skips the finding basis and would
+  // include advisory template rows. An unfiltered "records" query therefore falls back to distinct findings.
+  const narrowed = Object.keys(f).some((k) => k !== 'raw' && !!f[k]);
+  const p: Record<string, unknown> = { distinct: !(f.raw === '1' && narrowed) };
   for (const k of ['first', 'resolved', 'changed'] as const) {
     if (!f[k]) continue;
     const [from, to] = f[k].includes('..') ? f[k].split('..') : [f[k], f[k]];   // one date = that day
