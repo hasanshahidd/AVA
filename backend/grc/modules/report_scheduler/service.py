@@ -108,6 +108,15 @@ def _rr():
     return importlib.import_module("grc.routers.reporting_router")
 
 
+def _is_script(dataset: Any) -> bool:
+    return str(dataset or "").startswith("hd_script:")
+
+
+def _scripts():
+    """Help Desk script reports (a schedule's dataset ``hd_script:<id>``), imported lazily."""
+    return importlib.import_module("grc.modules.helpdesk_native.script_reports")
+
+
 def _ensure_report_defs(db: Session) -> None:
     try:
         _rr()._ensure_report_table(db)
@@ -349,6 +358,14 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         row.dataset = d.dataset
         row.columns, row.filters, row.logic = [], [], "AND"
         row.scope = None  # a linked saved report carries its own scope
+    elif _is_script(data.get("dataset")):  # a Help Desk script report (hd_script:<id>)
+        try:
+            _scripts().schedule_target(db, user, _one_line(data["dataset"]))
+        except ValueError as exc:
+            raise ScheduleError(str(exc)) from exc
+        row.saved_report_id = row.saved_report_slug = row.scope = None
+        row.dataset = _one_line(data["dataset"])
+        row.columns, row.filters, row.logic = [], [], "AND"
     elif data.get("dataset"):
         dataset = _one_line(data["dataset"])
         ds = _dataset_spec(db, user, dataset)
@@ -367,7 +384,7 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         row.scope = _norm_scope(data)
     elif creating:
         raise ScheduleError("Choose a saved report, or a dataset to report on.")
-    elif any(k in data for k in ("columns", "filters", "logic", "asset_ids", "asset_categories"))             and row.saved_report_id is None and row.dataset:
+    elif any(k in data for k in ("columns", "filters", "logic", "asset_ids", "asset_categories"))             and row.saved_report_id is None and row.dataset and not _is_script(row.dataset):
         # editing the inline definition in place
         ds = _dataset_spec(db, user, row.dataset)
         columns = [str(c) for c in (data["columns"] if "columns" in data else row.columns or [])]
@@ -394,6 +411,8 @@ def _apply(db: Session, user: Any, row: ScheduledReport, data: Dict[str, Any], *
         if fmt not in FORMATS:
             raise ScheduleError(f"Format must be one of: {', '.join(FORMATS)}.")
         row.format = fmt
+    if _is_script(row.dataset) and row.format == "pdf":
+        raise ScheduleError("Script reports are emailed as Excel or CSV, not PDF.")
     if creating or "recipients" in data:
         row.recipients = clean_recipients(data.get("recipients"))
     if "message" in data:
@@ -499,7 +518,8 @@ def serialize(db: Session, rows: List[ScheduledReport], viewer_id: Optional[int]
             "saved_report_name": d.name if d is not None else None,
             "saved_report_missing": missing,
             "dataset": dataset,
-            "dataset_label": rr._dataset_label(dataset) if dataset else None,
+            "dataset_label": (_scripts().schedule_label(db, dataset) if _is_script(dataset)
+                              else rr._dataset_label(dataset) if dataset else None),
             "columns": list(r.columns or []),
             "filters": list(r.filters or []),
             "logic": r.logic or "AND",
@@ -573,6 +593,9 @@ def resolve_run_spec(db: Session, row: ScheduledReport) -> Dict[str, Any]:
         return spec
     if not row.dataset:
         raise ScheduleError("This schedule has no report configured.")
+    if _is_script(row.dataset):
+        return {"dataset": row.dataset, "columns": [], "filters": [], "logic": "AND", "search": None,
+                "sorts": [], "source_label": _scripts().schedule_label(db, row.dataset)}
     return {
         "dataset": row.dataset,
         "columns": [str(c) for c in (row.columns or [])],
@@ -607,6 +630,20 @@ def _scope_body(spec: Dict[str, Any]) -> Any:
 
 def generate_report_file(db: Session, user: Any, spec: Dict[str, Any], fmt: str, *,
                          name: str, now: datetime) -> GeneratedReport:
+    if _is_script(spec["dataset"]):
+        sid = spec["dataset"].split(":", 1)[1]
+        if not sid.isdigit():
+            raise ScheduleError("This schedule's script report is not valid. Edit the schedule and pick another.")
+        try:
+            resp, n, _ = _scripts().file_for(db, user, int(sid), fmt, _slug(name) or "script-report")
+        except ValueError as exc:
+            db.rollback()
+            raise ScheduleError(str(exc)) from exc
+        data, media = _response_bytes(resp), (getattr(resp, "media_type", None) or "").split(";")[0].strip()
+        ext = _EXT_BY_MEDIA.get(media, fmt)
+        return GeneratedReport(filename=f"{_slug(name) or 'script-report'}-{now:%Y-%m-%d}.{ext}",
+                               mimetype=_MIME.get(ext, media or "application/octet-stream"), data=data,
+                               rows_total=n, rows_exported=n)
     rr = _rr()
     ds = _dataset_spec(db, user, spec["dataset"])                # permission re-checked on every run
     _validate_filters(rr, db, ds, spec["filters"], spec["logic"], spec.get("search"))
@@ -659,7 +696,7 @@ def build_email(row: ScheduledReport, spec: Dict[str, Any], gen: GeneratedReport
     """(subject, plain text, html). Every user-supplied string is escaped in the HTML."""
     rr = _rr()
     esc = _html.escape
-    dataset_label = rr._dataset_label(spec["dataset"])
+    dataset_label = "Help Desk script report" if _is_script(spec["dataset"]) else rr._dataset_label(spec["dataset"])
     local = tenant_tz.to_local(now, tenant_tz.zone(tz_name)) if tz_name != "UTC" else now
     when = f"{local:%Y-%m-%d %H:%M} {tz_name}"
     subject = _one_line(f"[Ava] {row.name} - {local:%Y-%m-%d}")
