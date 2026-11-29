@@ -40,6 +40,7 @@ from . import ai_assist  # ai-fill: AI form suggestions + email-ticket AI catego
 from . import team_scope, team_weights, vip  # r3-assign: restrict tickets to own team, weights, VIP requesters
 from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, AI KB suggestions, agent assist
 from . import ticket_family  # ui-polish: parent / child tickets
+from . import status_flow  # r4: allowed next statuses
 from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -188,6 +189,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["tags"] = tags.serialize_ticket_tags(db, t.id)  # night-a
         detail["family"] = ticket_family.block(db, tid, t)  # ui-polish: parent / child tickets
         detail["requester_vip"] = vip.detail_block(db, tid, t)  # r3-assign: header VIP chip
+        detail["next_statuses"] = status_flow.next_statuses(db, tid, t)  # r4: the status picker's real options
     return detail
 
 
@@ -218,7 +220,15 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
 @router.post("/tickets/{name}/status")
 def set_ticket_status(name: str, body: StatusUpdate, db: Session = Depends(get_db),
                       current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
-    return tickets.set_status(db, tenant_id(db), name, body.status, actor_email=current_user.email)
+    return _refused_as_http(tickets.set_status(db, tenant_id(db), name, body.status, actor_email=current_user.email))
+
+
+def _refused_as_http(res: dict) -> dict:
+    """r4: a refused status change / edit is a real HTTP error (404 / 409 / 400), never 200 {ok:false}."""
+    if res.get("ok") is False:
+        code = 404 if res.get("error") == "not found" else 409 if res.get("code") == "transition" else 400
+        raise HTTPException(status_code=code, detail="That ticket no longer exists." if code == 404 else res["error"])
+    return res
 
 
 class ResolveBody(BaseModel):
@@ -254,8 +264,8 @@ def reply_ticket(name: str, body: ReplyBody, db: Session = Depends(get_db),
 @router.post("/tickets/{name}/update")
 def update_ticket(name: str, body: TicketUpdate, db: Session = Depends(get_db),
                   current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_edit)):
-    return tickets.update(db, tenant_id(db), name, body.model_dump(exclude_unset=True),
-                          actor_email=current_user.email)
+    return _refused_as_http(tickets.update(db, tenant_id(db), name, body.model_dump(exclude_unset=True),
+                                           actor_email=current_user.email))
 
 
 @router.post("/tickets/{name}/assign")

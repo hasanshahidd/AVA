@@ -132,7 +132,7 @@ def test_legal_transition_allowed(sdb):
 def test_illegal_transition_rejected(sdb):
     ids = seed_states(sdb)
     ok, reason = transition_allowed(sdb, TENANT, tk(ids["New"]), SimpleNamespace(id=ids["Resolved"], label_agent="Resolved"))
-    assert not ok and "illegal transition" in reason
+    assert not ok and "can't go from" in reason
 
 
 def test_noop_same_status_allowed(sdb):
@@ -185,7 +185,7 @@ def test_update_editor_rejects_illegal_status(tdb):
     tdb.add(t); tdb.commit()
     # the label editor (update) must reject an illegal jump, same as set_status
     res = update(tdb, TENANT, str(t.id), {"status": "Resolved"})
-    assert res["ok"] is False and "illegal" in res["error"]
+    assert res["ok"] is False and "can't go from New to Resolved" in res["error"]
     tdb.refresh(t)
     assert t.status_id == st["New"].id      # nothing mutated on reject
 

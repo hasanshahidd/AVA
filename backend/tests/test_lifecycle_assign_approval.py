@@ -177,7 +177,7 @@ def test_set_status_illegal_transition_returns_ok_false_dict(db):
     t = _mk(db, "incident", "New")
     r = tickets.set_status(db, TENANT, str(t.id), "Approved")
     assert r["ok"] is False
-    assert "illegal transition" in (r.get("error") or "")
+    assert "can't go from New to Approved" in (r.get("error") or "")
     assert _status_label(db, t) == "New"  # nothing changed
 
 
