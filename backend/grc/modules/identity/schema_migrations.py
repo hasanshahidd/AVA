@@ -122,6 +122,9 @@ _COLUMN_ADDS = [
     ("grc_identity_provider_configs", "ldap_bind_dn", "VARCHAR(500)"),  # rfp-c (was never healed)
     ("grc_identity_provider_configs", "ldap_user_filter", "VARCHAR(500)"),  # rfp-c (was never healed)
     ("grc_identity_provider_configs", "ldap_login_enabled", "BOOLEAN"),  # rfp-c
+    ("grc_identity_provider_configs", "ldap_jit_enabled", "BOOLEAN"),  # mail-ldap
+    ("grc_identity_provider_configs", "ldap_jit_role_id", "INTEGER"),  # mail-ldap
+    ("grc_identity_provider_configs", "ldap_jit_group_dn", "VARCHAR(500)"),  # mail-ldap
     # Tier-2 IGA governance connector (client secret supplied per-sync)
     ("grc_identity_provider_configs", "iga_base_url", "VARCHAR(255)"),
     ("grc_identity_provider_configs", "iga_vendor", "VARCHAR(32)"),

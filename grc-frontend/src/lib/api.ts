@@ -4063,6 +4063,9 @@ export interface LdapConfig {
   ldap_bind_dn?: string | null;
   ldap_user_filter?: string | null;
   ldap_login_enabled?: boolean;
+  ldap_jit_enabled?: boolean;
+  ldap_jit_role_id?: number | null;
+  ldap_jit_group_dn?: string | null;
   allowed_email_domains?: string[];
   last_tested_at?: string | null;
   last_test_status?: string | null;

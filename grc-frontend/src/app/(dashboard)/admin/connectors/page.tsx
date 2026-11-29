@@ -8,7 +8,7 @@ import {
   Cloud, Boxes,
 } from 'lucide-react';
 import {
-  connectorsApi, integrationsApi, cloudConnectorsApi, ssoApi,
+  connectorsApi, integrationsApi, cloudConnectorsApi, ssoApi, adminApi,
   type ConnectorProviderMeta, type ConnectorRow, type CloudConnector, type LdapConfig,
 } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -955,6 +955,7 @@ function LdapCard() {
 function LdapModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ['ldap', 'config'], queryFn: async () => (await ssoApi.getLdap()).data });
+  const { data: roles } = useQuery({ queryKey: ['admin', 'roles'], queryFn: async () => (await adminApi.getRoles()).data });
   const [cfg, setCfg] = useState<Partial<LdapConfig>>({ ldap_user_filter: '(&(objectClass=user)(objectCategory=person))' });
   const [pw, setPw] = useState('');
   const [probe, setProbe] = useState({ username: '', password: '' });
@@ -976,6 +977,9 @@ function LdapModal({ onClose }: { onClose: () => void }) {
         ldap_bind_dn: cfg.ldap_bind_dn || '',
         ldap_user_filter: cfg.ldap_user_filter || '',
         ldap_login_enabled: !!cfg.ldap_login_enabled,
+        ldap_jit_enabled: !!cfg.ldap_jit_enabled,
+        ...(cfg.ldap_jit_role_id ? { ldap_jit_role_id: cfg.ldap_jit_role_id } : {}),
+        ldap_jit_group_dn: cfg.ldap_jit_group_dn || '',
         is_enabled: true,
       });
       setCfg(r.data); refresh();
@@ -1056,6 +1060,40 @@ function LdapModal({ onClose }: { onClose: () => void }) {
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
               {busy === 'signin' ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookOpenCheck className="h-4 w-4" />} Test sign-in
             </button>
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3 space-y-3">
+          <label className="flex items-start gap-2 text-sm text-slate-800">
+            <input type="checkbox" className="mt-0.5" checked={!!cfg.ldap_jit_enabled}
+              onChange={(e) => setCfg((p) => ({ ...p, ldap_jit_enabled: e.target.checked }))} />
+            <span>
+              Create the account on first LDAP sign-in
+              <span className="block text-xs text-slate-500">
+                How this works: when someone with no CAIVA account signs in with their work email (their userPrincipalName)
+                and directory password, CAIVA checks the password against the directory, reads their own entry under the
+                base DN, and creates their account with the directory email and name and the role below. It needs
+                directory sign-in (above) on and the base DN set. Repeated wrong passwords for the same name (the password
+                policy&apos;s lockout threshold) lock that name for the policy&apos;s lockout time. Every account it creates is written to the audit log; an email
+                that already belongs to a local account is refused, never linked.
+              </span>
+            </span>
+          </label>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Role for new accounts<span className="text-rose-500 ml-0.5">*</span></label>
+              <select value={cfg.ldap_jit_role_id ?? ''} aria-label="Role for new directory accounts"
+                onChange={(e) => setCfg((p) => ({ ...p, ldap_jit_role_id: e.target.value ? Number(e.target.value) : null }))}
+                className={INPUT_CLS}>
+                <option value="">Pick a role</option>
+                {(roles || []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Only members of this group (optional)</label>
+              <input value={cfg.ldap_jit_group_dn || ''} onChange={(e) => setCfg((p) => ({ ...p, ldap_jit_group_dn: e.target.value }))}
+                placeholder="CN=CAIVA Users,OU=Groups,DC=bank,DC=local" className={INPUT_CLS} />
+              <span className="mt-1 block text-[11px] text-slate-500">Members of nested groups count too. Blank = anyone in the base DN.</span>
+            </div>
           </div>
         </div>
         {msg && (

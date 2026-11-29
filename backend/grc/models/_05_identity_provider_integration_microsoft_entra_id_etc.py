@@ -45,6 +45,11 @@ class IdentityProviderConfig(Base):
     # Opt-in: directory-imported users may sign in with their AD/LDAP password
     # (checked by an LDAP bind at login, never stored). Local accounts unaffected.
     ldap_login_enabled = Column(Boolean, default=False, nullable=True)  # rfp-c
+    # Opt-in: a directory user with no account yet gets one on their first successful
+    # LDAP sign-in, with this role; optionally only members (nested) of this group.
+    ldap_jit_enabled = Column(Boolean, default=False, nullable=True)  # mail-ldap
+    ldap_jit_role_id = Column(Integer, nullable=True)  # mail-ldap: soft link grc_roles.id
+    ldap_jit_group_dn = Column(String(500), nullable=True)  # mail-ldap
 
     # Tier-2 IGA governance connector (SailPoint, Saviynt, …): the API base URL +
     # vendor. The client secret is NEVER stored — supplied per-sync. Lives on the
