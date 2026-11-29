@@ -6,7 +6,8 @@
  * from the same rows the drawer lists. Where they are not (or the bases differ), it links to Explore using
  * the public query format of the global search (docs/interactive/SEARCH.md: /search?q=<query text>).
  */
-import type { MouseEvent, ReactNode } from 'react';
+import { stopLink } from './nav';
+import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Drill } from '@/components/interactive/Drill';
 import { loadAdvisories, loadPentest } from './cData';
@@ -14,7 +15,7 @@ import { loadAdvisories, loadPentest } from './cData';
 /** The Explore URL (same format as lib/interactive/search-api.ts `exploreHref`; copied so this branch does not import it). */
 export const exploreHref = (text: string) => `/search?${new URLSearchParams({ q: text }).toString()}`;
 
-const stop = (e: MouseEvent) => e.stopPropagation();
+const stop = stopLink;   // stops the row and keeps the navigation client-side (Back knows the origin)
 const link = 'text-[#005B96] hover:underline';
 
 /** "2 advisories name this CVE" — advisories whose CVE list contains the CVE. Renders nothing when none does. */

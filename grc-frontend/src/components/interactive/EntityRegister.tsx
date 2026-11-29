@@ -101,7 +101,7 @@ export function EntityRegister({ entity: key, ns = 'f', fixed, placeholder, chil
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={entity.rowKey(r)} role="button" tabIndex={0} data-register-row onClick={(e) => openRow(r, e)} onAuxClick={(e) => { if (e.button === 1) openRow(r, e); }}
+                <tr key={entity.rowKey(r)} role="button" tabIndex={0} data-register-row onClick={(e) => { if ((e.target as Element).closest('a[href]')) return; openRow(r, e); }} onAuxClick={(e) => { if (e.button === 1 && !(e.target as Element).closest('a[href]')) openRow(r, e); }}
                   onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r); } }}
                   aria-label={`${entity.columns[0].text(r)}. Press Enter to ${entity.rowDrill?.(r) ? 'drill deeper' : 'open'}.`}
                   className="cursor-pointer border-b border-[#F1F3F7] outline-none hover:bg-[#F7FAFC] focus-visible:bg-[#EAF2F8]">

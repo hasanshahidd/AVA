@@ -151,6 +151,10 @@ function install() {
     if (withOrigin !== href) a.setAttribute('href', withOrigin);
   }, true);
 
+  // A plain in-app <a href> (not a Next <Link>) would reload the whole document: the new page then has no history
+  // state and its Back link cannot know the origin. Nothing else handled the click: make it a client navigation.
+  document.addEventListener('click', (e) => followLink(e, e.target as Element | null));
+
   // a fresh document has no state: give its entry its own key, or every fresh load would share (and restore) one
   if (!read().__navKey) h.replaceState(h.state, '');
   sync();
@@ -236,6 +240,30 @@ export function NavBridge() {
 export function navigate(href: string) {
   if (routerRef && href.startsWith('/') && !href.startsWith('//')) routerRef.push(href);
   else window.location.assign(href);
+}
+
+/** The in-app path a plain left click on this link should go to client-side, or null (new tab, file, other site, anchor). */
+function spaHref(a: HTMLAnchorElement | null): string | null {
+  if (!a || (a.target && a.target !== '_self') || a.hasAttribute('download') || a.origin !== window.location.origin) return null;
+  if (a.pathname.startsWith('/api/') || /\.[a-z0-9]{2,5}$/i.test(a.pathname)) return null;   // files and API downloads
+  if (a.pathname === window.location.pathname && a.search === window.location.search && a.hash) return null;   // in-page anchor
+  return `${a.pathname}${a.search}${a.hash}`;
+}
+type LinkEvent = { defaultPrevented: boolean; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; preventDefault: () => void };
+function followLink(e: LinkEvent, from: Element | null) {
+  if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || !routerRef) return;
+  const href = spaHref((from?.closest?.('a[href]') as HTMLAnchorElement | null) ?? null);
+  if (!href) return;
+  e.preventDefault();
+  routerRef.push(href);
+}
+/**
+ * onClick for an <a href> inside a clickable row/card that must not trigger the row: stops the row AND keeps the
+ * navigation client-side (a stopped click never reaches the kit's document listener, so it would reload the page).
+ */
+export function stopLink(e: LinkEvent & { stopPropagation: () => void; currentTarget: EventTarget }) {
+  e.stopPropagation();
+  followLink(e, e.currentTarget as Element);
 }
 
 type ClickLike = { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; button?: number };
