@@ -171,10 +171,12 @@ def priority_names(db: Session, tid: int, ctx: dict) -> list[Opt]:
     return [(p.name, " · ".join(x for x in (p.name, p.level) if x)) for p in _priorities(db, tid)]
 
 
-def priority_levels(db: Session, tid: int, ctx: dict) -> list[Opt]:
-    """The levels the tenant's priorities use (read from the table, not a fixed vocabulary)."""
-    found = sorted({p.level for p in db.query(HDTicketPriority).filter(HDTicketPriority.tenant_id == tid) if p.level})
-    return [(lv, lv) for lv in found]
+def priority_ranks(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    """The P1-P5 scale as the tenant's own rows name it (rank as a string, the form's state)."""
+    rows = (db.query(HDTicketPriority).filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.code.isnot(None),
+                                              HDTicketPriority.rank.isnot(None), HDTicketPriority.disabled.isnot(True))
+            .order_by(HDTicketPriority.rank))
+    return [(str(p.rank), f"Same severity as {p.name}") for p in rows]
 
 
 def _types(db: Session, tid: int):
@@ -419,7 +421,7 @@ FORMS: dict[str, Form] = {
         Field("description", "Description", "text", hint="when to use this type, one sentence", max_chars=300),
     )),
     "priority": Form(SETTINGS, "An admin adding a ticket priority.", texts=("name",), fields=(
-        Field("level", "Level", source=priority_levels),
+        Field("rank", "Severity", source=priority_ranks),
         Field("description", "Description", "text", hint="when to use it, one sentence", max_chars=300),
     )),
     "change_type": Form(SETTINGS, "An admin adding a change type.", texts=("name", "code"), fields=(
