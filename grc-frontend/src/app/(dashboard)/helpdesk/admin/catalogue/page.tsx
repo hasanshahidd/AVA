@@ -14,6 +14,7 @@ import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Textarea, Toggle } from "../../_admin";
 import { SkillRequirementsTab } from "../../_skills";
 import { HowThisWorks } from "../../_how";
+import { AiSuggest } from "../../_ai_assist";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -120,8 +121,9 @@ function EmptyAction({ icon: Icon, title, hint, action }: {
 
 // ── one CRUD tab (table + create/edit modal + retire/restore) ───────────────
 function EntityTab({
-  noun, icon, rows, loading, path, fields, columns, reloadAll, renderExpanded,
+  noun, icon, rows, loading, path, fields, columns, reloadAll, renderExpanded, ai,
 }: {
+  ai?: string; // AI-suggest form key
   noun: string;
   icon: typeof FolderTree;
   rows: any[];
@@ -291,6 +293,7 @@ function EntityTab({
       >
         <FormError msg={err} />
         <div className="space-y-3.5">
+          {ai && editing && <AiSuggest form={ai} text={{ name: String(form.name ?? ""), description: String(form.description ?? "") }} obj={form} keys={fields.filter((d) => d.key !== "code" && d.key !== "name").map((d) => d.key)} patch={(p) => setForm((f) => ({ ...f, ...p }))} />}
           {fields.map((d) => {
             if (d.createOnly && editing && editing.row) return null;
             const set = (v: string | boolean) => setForm((f) => ({ ...f, [d.key]: v }));
@@ -554,7 +557,7 @@ export default function CatalogueAdminPage() {
       )}
       {tab === "services" && (
         <EntityTab noun="Business service" icon={Layers} rows={services} loading={svcs.loading} path="/services"
-          fields={serviceFields} columns={serviceCols} reloadAll={reloadAll}
+          fields={serviceFields} columns={serviceCols} reloadAll={reloadAll} ai="catalogue_service"
           renderExpanded={(row) => <Dependencies service={row} technical={technical} reloadAll={reloadAll} />} />
       )}
       {tab === "technical" && (
@@ -563,7 +566,7 @@ export default function CatalogueAdminPage() {
       )}
       {tab === "requests" && (
         <EntityTab noun="Request item" icon={ClipboardList} rows={requests} loading={reqs.loading} path="/requests"
-          fields={requestFields} columns={requestCols} reloadAll={reloadAll} />
+          fields={requestFields} columns={requestCols} reloadAll={reloadAll} ai="catalogue_item" />
       )}
       {tab === "skills" && <SkillRequirementsTab />}
     </div>

@@ -14,6 +14,7 @@ import {
   Modal, Field, Input, Textarea, Select, Toggle, Btn, NewBtn, FormError, Section, hdCall, useConfirmDelete,
 } from "../_admin";
 import { HowThisWorks } from "../_how";
+import { AiSuggest } from "../_ai_assist";
 import { RowActions } from "./_sections";
 
 const PROCESSES = [
@@ -176,6 +177,7 @@ function TemplateForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
             <Input value={f.default_subject} onChange={(e) => set("default_subject")(e.target.value)} maxLength={255} placeholder={f.template_name} />
           </Field>
         </div>
+        <AiSuggest form="request_template" text={{ template_name: f.template_name, default_description: f.default_description }} deps={[f.process]} obj={f} keys={["process", "department_id", "default_subject", "default_description", "default_category", "default_subcategory", "default_impact", "default_urgency", "default_team_id", "icon"]} patch={(p) => setF((x) => ({ ...x, ...p }))} />
         <Field label="Description">
           <Textarea value={f.default_description} onChange={(e) => set("default_description")(e.target.value)} maxLength={20000}
             placeholder="The starting text, e.g. the details the requester should add." />

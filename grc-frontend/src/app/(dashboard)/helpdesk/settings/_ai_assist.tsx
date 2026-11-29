@@ -13,7 +13,7 @@ type Key = "ai_form_suggestions" | "ai_email_category";
 
 const SWITCHES: [Key, string, string][] = [
   ["ai_form_suggestions", "AI form suggestions",
-    "While someone types in a Help Desk form (new ticket, portal request, change plan, KB article, rules and the other settings forms), the AI suggests the other fields from your real options."],
+    "While someone types in a Help Desk form (new ticket, portal request, change plan, KB article, catalogue, templates, approval chains, custom fields, rules and the other settings forms), the AI suggests the other fields from your real options. On a ticket, the Escalate reason, worklog note, major-incident update and change review are drafted from the ticket's masked replies and notes."],
   ["ai_email_category", "AI category on channel tickets",
     "A ticket that arrives with no category by email, WhatsApp, the requester portal, the intake API or a monitoring alert gets the AI's category, type and priority as suggestions an agent applies on the ticket."],
 ];

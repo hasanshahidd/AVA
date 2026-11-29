@@ -445,8 +445,17 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
             if body.ticket.isdigit() else None
         if t is None:
             raise HTTPException(status_code=404, detail="Ticket not found.")
-        text["ticket"] = f"{t.subject or ''}\n{(t.description or '')[:MAX_TEXT]}"
+        text["ticket"] = _thread(db, tid, t) if spec.thread else f"{t.subject or ''}\n{(t.description or '')[:MAX_TEXT]}"
     return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None)
+
+
+def _thread(db: Session, tid, t: HDTicket) -> str:
+    """The masked thread (replies, internal notes, resolution) for an agent's form, the newest part kept."""
+    from . import kb_ai
+    with kb_ai._bound(db):
+        text = kb_ai.thread_text(db, tid, t, kb_ai.Masker(db, tid, t))
+    head, _, rest = text.partition("\n")
+    return f"{head}\n{rest[-(MAX_TEXT - len(head) - 1):]}" if len(text) > MAX_TEXT else text
 
 
 def _shown(v: Scalar) -> Scalar:

@@ -11,6 +11,10 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, Input, Textarea, hdCall } from "../../_admin";
 import { utcDate } from "../../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
+import { AiSuggest } from "../../_ai_assist";
+
+const plainText = (h: string) => h.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+const asHtml = (s: string) => `<p>${s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`;
 
 const httpUrl = (u?: string | null) => (u && /^https?:\/\//i.test(u) ? u : null);
 
@@ -134,6 +138,7 @@ export function MajorIncident({ t, major, name, onChanged }: { t: any; major: an
           <div className="mt-3">
             <RichEditor ariaLabel="Major incident update" placeholder="Post an update for everyone affected…" value={msg}
               maxChars={5000} onChange={setMsg} compact minHeight={70} />
+            <div className="mt-1.5"><AiSuggest form="major_update" ticket={t.name} text={{ message: plainText(msg) }} fields={{ message: [plainText(msg), (v: string) => setMsg(asHtml(v))] }} /></div>
             <div className="mt-1.5 flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-2 text-[12px] text-slate-600">
                 <input type="checkbox" checked={fanOut} onChange={(e) => setFanOut(e.target.checked)} className="h-4 w-4 accent-[#005B96]" />
