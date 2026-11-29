@@ -47,7 +47,7 @@ import { useSessionDraft } from "./_use_draft";
 import { confirmDialog } from "./_confirm";
 import { fromLocalInput, windowError } from "./_datetime";
 
-type Dept = { id: number; name: string; enabled: boolean };
+type Dept = { id: number; name: string; enabled: boolean; default_team?: string | null };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
 type Team = { id: number; name: string; team_name?: string | null; disabled?: boolean };
 
@@ -498,6 +498,12 @@ export function NewTicketDialog({
               allowCustom={false}
               displayLabelInsteadOfValue
             />
+            {departmentId && !team && !supportGroup && !deptList.find((d) => String(d.id) === departmentId)?.default_team && (
+              <span className="mt-1.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11.5px] font-medium text-amber-800"
+                title="An admin can set it in Settings → Departments. Until then, pick a Team below.">
+                No team for this department yet: the ticket will wait unassigned unless you pick a Team below
+              </span>
+            )}
           </Field>
           <Field label="Subject" required>
             <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Short summary of the request" autoFocus />

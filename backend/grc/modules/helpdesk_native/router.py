@@ -424,3 +424,6 @@ from .rca.router import router as rca_router  # noqa: E402 — AI root cause ana
 helpdesk_native_router.include_router(rca_router)                            # /helpdesk/tickets/{id}/rca/* + /helpdesk/rca/*
 from . import tat  # noqa: E402 — round-3 reports: MIS / TAT per team, priority, agent + export
 helpdesk_native_router.include_router(tat.router)                            # /helpdesk/dashboard-tat (+ /export)
+from . import holidays, routing_setup  # noqa: E402 — r5-ops: named holidays + routing setup checklist
+helpdesk_native_router.include_router(holidays.router)                       # /helpdesk/holiday-lists/{id}/holidays (r5-ops)
+helpdesk_native_router.include_router(routing_setup.router)                  # /helpdesk/routing-setup (r5-ops)

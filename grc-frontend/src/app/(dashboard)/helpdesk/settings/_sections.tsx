@@ -20,6 +20,8 @@ import {
   FormError, Note, Section, hdCall, useConfirmDelete,
 } from "../_admin";
 import { SlaTargetsSection } from "./_sla_targets";
+import { HolidayListsSection } from "./_holidays";
+import { RoutingSetupCard } from "./_routing_setup";
 import { CsatFollowupCard } from "./_csat";
 import { HowThisWorks } from "../_how";
 import { AiSuggest } from "../_ai_assist";
@@ -857,101 +859,6 @@ function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any
   );
 }
 
-function HolidayListsSection() {
-  const { data, loading, error, reload } = useHd<{ holiday_lists: any[] }>("/helpdesk/holiday-lists");
-  const [open, setOpen] = useState(false);
-  const del = useConfirmDelete();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [actErr, setActErr] = useState<string | null>(null);
-  const rows = data?.holiday_lists || [];
-  const act = async (key: string, path: string) => {
-    setBusy(key); setActErr(null);
-    const r = await hdCall("post", path);
-    setBusy(null);
-    if (r.ok) reload(); else setActErr(r.error || "That didn't work. Please try again.");
-  };
-
-  return (
-    <Section title="Holiday lists" description="Non-working dates that pause SLA clocks."
-      action={<NewBtn label="New holiday list" onClick={() => setOpen(true)} />}>
-      <HowThisWorks id="settings-holidays">
-        SLA clocks stop on every date in a list that an SLA policy uses (pick the list on the policy).{" "}
-        <b>Add weekly offs</b> fills in every chosen weekday (for example each Sunday) between the list&apos;s from and
-        to dates; dates already there are kept. <b>Clear dates</b> empties the list so you can start over. Open
-        tickets on a linked policy get their deadlines recalculated straight away.
-      </HowThisWorks>
-      <FormError msg={actErr} />
-      {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="holiday lists" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No holiday lists yet" hint="Create your first list with a date range and weekly off day, then add its weekly offs." />
-        : (
-          <Table head={["Name", "From", "To", "Weekly off", "Holidays", ""]}>
-            {rows.map((h) => (
-              <tr key={h.name} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{h.holiday_list_name}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.from_date || "—"}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.to_date || "—"}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.weekly_off || "—"}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.total_holidays ?? (h.holidays || []).length}</td>
-                <td className="px-4 py-2.5">
-                  <div className="flex items-center justify-end gap-1.5">
-                    <Btn busy={busy === `w${h.name}`} disabled={!!busy || !h.weekly_off || !h.from_date || !h.to_date}
-                      title={!h.weekly_off || !h.from_date || !h.to_date ? "Set a weekly off day and a from/to date range first" : `Add every ${h.weekly_off} in the range`}
-                      onClick={() => act(`w${h.name}`, `/helpdesk/holiday-lists/${h.name}/weekly-off`)}>Add weekly offs</Btn>
-                    <Btn busy={busy === `c${h.name}`} disabled={!!busy || !(h.total_holidays ?? (h.holidays || []).length)}
-                      onClick={async () => { if ((await confirmDialog({ message: `Remove every date from “${h.holiday_list_name}”?`, confirmLabel: "Remove", danger: true }))) act(`c${h.name}`, `/helpdesk/holiday-lists/${h.name}/clear`); }}>Clear dates</Btn>
-                    <RowActions deleting={del.pending === h.name}
-                      onDelete={() => del.run(h.name, h.holiday_list_name, () => hdCall("delete", `/helpdesk/holiday-lists/${h.name}`), reload)} />
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      {open && <HolidayListForm onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
-    </Section>
-  );
-}
-
-function HolidayListForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
-  const [name, setName] = useState("");
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
-  const [weeklyOff, setWeeklyOff] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const save = async () => {
-    if (!name.trim()) { setErr("Name is required."); return; }
-    setBusy(true); setErr(null);
-    const r = await hdCall("post", "/helpdesk/holiday-lists", {
-      holiday_list_name: name.trim(), from_date: fromDate || null, to_date: toDate || null, weekly_off: weeklyOff || null, holidays: [],
-    });
-    setBusy(false);
-    r.ok ? onSaved() : setErr(r.error || "Create failed.");
-  };
-
-  return (
-    <Modal open onClose={() => !busy && onClose()} title="New holiday list"
-      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Create</Btn></>}>
-      <FormError msg={err} />
-      <div className="flex flex-col gap-3.5">
-        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. 2026 Public Holidays" autoFocus /></Field>
-        <div className="grid grid-cols-2 gap-3.5">
-          <Field label="From date"><Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} /></Field>
-          <Field label="To date"><Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} /></Field>
-        </div>
-        <Field label="Weekly off day" hint="After creating the list, use “Add weekly offs” to fill in this day across the date range.">
-          <Select value={weeklyOff} onChange={(e) => setWeeklyOff(e.target.value)}>
-            <option value="">— None —</option>
-            {WEEKDAYS.map((d) => <option key={d} value={d}>{d}</option>)}
-          </Select>
-        </Field>
-      </div>
-    </Modal>
-  );
-}
-
 // ════════════════════════════════════════════════════════════════════════════
 // GENERAL / BRANDING  (consume existing /helpdesk/settings read + write)
 // ════════════════════════════════════════════════════════════════════════════
@@ -1007,6 +914,7 @@ export function GeneralSection() {
         runs every 5 minutes and closes tickets that have sat in the chosen status (usually Resolved) with no new
         message for the number of days you set; turn it on, pick the status and the days, then save.
       </HowThisWorks>
+      <div className="mb-5"><RoutingSetupCard /></div>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
       {msg && <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
