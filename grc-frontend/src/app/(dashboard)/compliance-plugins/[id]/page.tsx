@@ -10,6 +10,7 @@ import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch'
 import { PLUGIN_MAPPINGS, PLUGIN_RUNS } from '@/lib/interactive/pageLists';
 import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi, assetsApi } from '@/lib/api';
+import { BackLink } from '@/components/interactive/BackLink';
 
 type Plugin = {
   id: number;
@@ -173,7 +174,7 @@ export default function CompliancePluginDetailPage() {
   if (pluginQ.isError || !plugin) {
     return (
       <div className="p-6">
-        <Link href="/compliance/plugins" className="text-blue-600 hover:underline">← Back to plugins</Link>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-blue-600 hover:underline" />
         <div className="mt-4 text-red-600">Plugin not found.</div>
       </div>
     );
@@ -182,9 +183,7 @@ export default function CompliancePluginDetailPage() {
   return (
     <div className="p-6 space-y-6">
       <div>
-        <Link href="/compliance/plugins" className="text-sm text-blue-600 hover:underline">
-          ← Back to plugin library
-        </Link>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-sm text-blue-600 hover:underline" />
         <div className="mt-2 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-xs text-gray-500">

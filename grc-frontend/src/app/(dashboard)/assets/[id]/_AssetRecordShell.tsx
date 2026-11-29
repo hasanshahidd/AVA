@@ -7,7 +7,7 @@
  * the page: `asset` + `overviewData` (buildOverviewData) — no new fetches.
  */
 
-import Link from 'next/link';
+import { BackLink } from '@/components/interactive/BackLink';
 import '../inventory-redesign.css'; // .inv2 tokens (Poppins, mint-teal)
 
 type Sig = { label?: string; value?: string; text?: string; tone?: string };
@@ -98,7 +98,7 @@ export default function AssetRecordShell({
     <div className="inv2" data-one-window style={{ margin: '-16px', background: '#F4F6F7', height: 'calc(100vh - 48px)', overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
       {/* slim back link — the global top bar now carries the breadcrumb, so no second bar */}
       <div style={{ padding: '10px 18px 0' }}>
-        <Link href="/assets?tab=inventory" style={{ fontSize: 11.5, color: '#8A95A1', display: 'inline-flex', alignItems: 'center', gap: 4 }}>‹ Back to register</Link>
+        <BackLink fallback="/assets?tab=inventory" fallbackLabel="Inventory register" style={{ fontSize: 11.5, color: '#8A95A1' }} />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 16, padding: '10px 18px 14px', alignItems: 'stretch', flex: 1, minHeight: 0 }}>

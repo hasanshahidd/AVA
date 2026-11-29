@@ -20,6 +20,7 @@ import {
 import { adminApi } from '@/lib/api';
 import { PageLoader } from '@/components/ui';
 import Link from 'next/link';
+import { useUrlState } from '@/lib/interactive/nav';
 
 type PeriodKey = '7d' | '30d' | '90d';
 
@@ -121,7 +122,7 @@ function StatCard({
 
 export default function UsageMonitoringPage() {
   const [period, setPeriod] = useState<PeriodKey>('30d');
-  const [view, setView] = useState<'overview' | 'detail'>('overview');
+  const [view, setView] = useUrlState<'overview' | 'detail'>('view', 'overview', ['overview', 'detail']);
   const [expanded, setExpanded] = useState<string | null>(null);
   const range = useMemo(() => periodRange(period), [period]);
 

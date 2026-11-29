@@ -11,6 +11,7 @@ import { ListBar, SortBtn, useListSearch, type ListDef } from '@/lib/interactive
 import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
 import ScanProgressModal from '../../_scan-progress-modal';
+import { BackLink } from '@/components/interactive/BackLink';
 
 type RuleRow = {
   plugin_id: number;
@@ -223,9 +224,7 @@ export default function ComplianceAssetDashboardPage() {
   if (q.isError || !q.data) {
     return (
       <div className="p-6">
-        <Link href="/compliance-plugins" className="text-sm text-blue-600 hover:underline">
-          ← Back to CIS Benchmark
-        </Link>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark" icon="←" className="text-sm text-blue-600 hover:underline" />
         <div className="mt-4 text-sm text-red-600">
           Failed to load asset. It may have been deleted or you don't have access.
         </div>
@@ -248,12 +247,7 @@ export default function ComplianceAssetDashboardPage() {
         scope="asset"
       />
       <div className="flex items-center justify-between gap-4">
-        <Link
-          href="/compliance-plugins"
-          className="text-sm text-blue-600 hover:underline"
-        >
-          ← Back to CIS Benchmark
-        </Link>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark" icon="←" className="text-sm text-blue-600 hover:underline" />
         <button
           onClick={() => scanMut.mutate()}
           disabled={scanMut.isPending || progress !== null}

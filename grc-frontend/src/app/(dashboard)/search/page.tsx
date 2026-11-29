@@ -24,6 +24,7 @@ import { addToReportItem } from '@/lib/interactive/addToReport';
 import { exploreEntity } from '@/lib/interactive/entities/_search';
 import { explore, exploreHref, searchError, searchSchema, type Cond, type ExploreResult, type FacetValue, type Hit, type QTree, type SchemaEntity } from '@/lib/interactive/search-api';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
+import { navigate } from '@/lib/interactive/nav';
 
 const DEFAULT_Q = 'type:asset';
 const PAGE = 50;
@@ -250,13 +251,13 @@ function ResultTable({ data, columns, lens, onLens, onRelation }: {
     e.preventDefault();
     const kb = e.clientX === 0 && e.clientY === 0, b = e.currentTarget.getBoundingClientRect();
     const items: MenuItem[] = [
-      { label: 'Open record', onSelect: () => { window.location.href = r.href; } },
+      { label: 'Open record', onSelect: () => { navigate(r.href); } },
       { label: 'Open in new tab', onSelect: () => { window.open(r.href, '_blank', 'noopener'); } },
       { label: String(r.id) === lens ? 'Close relation lens' : 'Relation lens', hint: 'click', onSelect: () => onLens(String(r.id)) },
       { separator: true },
       ...r.relations.filter((x) => x.count > 0).map((x): MenuItem => ({ label: `Open ${x.count.toLocaleString()} ${x.label}`, hint: relationOpensDrawer(x) ? 'drill-down' : 'Explore', onSelect: () => onRelation(x) })),
       { separator: true },
-      { label: 'Search everywhere for this name', onSelect: () => { window.location.href = exploreHref(r.title); } },
+      { label: 'Search everywhere for this name', onSelect: () => { navigate(exploreHref(r.title)); } },
       { label: 'Copy name', onSelect: () => { void navigator.clipboard?.writeText(r.title); } },
       { label: 'Copy link', onSelect: () => { void navigator.clipboard?.writeText(new URL(r.href, window.location.origin).toString()); } },
     ];

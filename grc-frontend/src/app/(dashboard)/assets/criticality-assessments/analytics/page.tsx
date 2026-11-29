@@ -20,6 +20,7 @@ import { BarList, Donut, Drill, FilterChips, LegendRows, TileMenu, merge, usePag
 import {
   CRIT_BANDS, CRIT_BAND_COLOR, CRIT_SLA_DAYS, CRIT_STATUS_COLOR, applyCritFilters, critBand, critDaysInReview, critRows, critStatus,
 } from '@/lib/interactive/entities/critAssessments';
+import { BackLink } from '@/components/interactive/BackLink';
 
 const words = (s: string) => (s === 'none' ? 'Not scored' : s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()));
 const BAND_WEIGHT: Record<string, number> = { mission_critical: 4, high: 3, moderate: 2, low: 1, none: 0 };
@@ -55,10 +56,7 @@ export default function CriticalityAnalyticsPage() {
     <div className="space-y-4">
       <header className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-3">
-          <Link href="/assets/criticality-assessments" className="inline-flex items-center gap-1.5 text-sm text-slate-600 hover:text-slate-900">
-            <ArrowLeft className="h-4 w-4" />
-            Back to assessments
-          </Link>
+          <BackLink fallback="/assets/criticality-assessments" fallbackLabel="assessments" icon={<ArrowLeft className="h-4 w-4" />} className="text-sm text-slate-600 hover:text-slate-900" style={{ gap: 6 }} />
           <h1 className="text-lg font-semibold text-slate-900">Criticality Analytics</h1>
         </div>
       </header>

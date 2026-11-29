@@ -41,6 +41,7 @@ import CisBenchmark from './_cis/CisBenchmark';
 import './_suite/asset-suite.css';
 import { InventoryStats } from './_suite/InventoryStats';
 import { updateUrl } from '@/lib/interactive/useUrlFilters';
+import { useUrlState } from '@/lib/interactive/nav';
 import { OneWindow } from '@/components/interactive/OneWindow';
 
 type StatusFilter = 'all' | 'active' | 'inactive' | 'decommissioned';
@@ -59,14 +60,17 @@ export default function AssetsPage() {
   const tabParam = searchParams.get('tab');
   const hasRegisterFilters = Array.from(searchParams.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.') || k === 'view' || k === 'scan_mode' || k === 'scan_depth');
   const activeView: 'overview' | 'inventory' | 'cis' | 'history' =
-    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'history' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
+    tabParam === 'cis' || tabParam === 'inventory' || tabParam === 'history' || tabParam === 'overview' ? tabParam : hasRegisterFilters ? 'inventory' : 'overview';
+  // The view is always explicit in the URL (?tab=): a filter never decides which view Back returns to.
+  // A legacy link without ?tab= is resolved once (above) and written back without a history entry.
+  useEffect(() => { if (!tabParam) updateUrl((p) => { p.set('tab', activeView); }, 'replace'); }, [tabParam, activeView]);
   const switchView = (v: 'overview' | 'inventory' | 'cis' | 'history') => updateUrl((p) => {
-    Array.from(p.keys()).filter((k) => /^(f|r|pf|d|h)\./.test(k) || ['drill', 'view', 'scan_mode', 'scan_depth'].includes(k)).forEach((k) => p.delete(k));
-    if (v === 'overview') p.delete('tab'); else p.set('tab', v);
+    Array.from(p.keys()).filter((k) => /^(f|r|pf|d|h)\./.test(k) || ['drill', 'view', 'scan_mode', 'scan_depth', 'cis'].includes(k)).forEach((k) => p.delete(k));
+    p.set('tab', v);
   });
   // CIS Benchmark sub-view — its Dashboard/Hierarchy toggle renders on the main
   // tab row (right-aligned), so CisBenchmark is a controlled switch on this.
-  const [cisView, setCisView] = useState<'dashboard' | 'hierarchy'>('dashboard');
+  const [cisView, setCisView] = useUrlState<'dashboard' | 'hierarchy'>('cis', 'dashboard', ['dashboard', 'hierarchy']);
   const { hasPermission } = usePermissions();
   const canCreate = hasPermission('assets:asset_inventory:create');
   const canEdit = hasPermission('assets:asset_inventory:edit');

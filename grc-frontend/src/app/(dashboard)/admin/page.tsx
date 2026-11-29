@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { updateUrl } from '@/lib/interactive/useUrlFilters';
 import { Building2, Users as UsersIcon, ShieldCheck, ScrollText, Lock, UsersRound, Plug } from 'lucide-react';
 import OrganizationProfilePage from './organization/page';
 import UsersManagementPage from './users/page';
@@ -34,7 +35,9 @@ export default function AdminPage() {
     if (rawTab && VALID_ADMIN_TABS.has(rawTab as AdminTab)) return rawTab as AdminTab;
     return 'company';
   })();
-  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  // the tab IS the URL: a switch is a history entry, Back / reload / a shared link reopen the same tab
+  const activeTab = initialTab;
+  const setActiveTab = (t: AdminTab) => updateUrl((p) => { p.set('tab', t); });
   const connectorsInitialCategory: ConnectorCategory = LEGACY_TAB_CATEGORY[rawTab] ?? 'external';
 
   const adminTabs: { id: AdminTab; label: string; icon: typeof Building2 }[] = [

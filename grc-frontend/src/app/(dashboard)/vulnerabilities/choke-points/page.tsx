@@ -49,6 +49,7 @@ function ReachCount({ bucket, label }: { bucket?: string; label: string }) {
 import {
   Crosshair, RefreshCw, Loader2, ChevronDown, ChevronRight, AlertTriangle,
 } from 'lucide-react';
+import { BackLink } from '@/components/interactive/BackLink';
 
 interface Chain { asset_id: number; snapshot_id: number; verdict: string }
 interface Entry {
@@ -99,9 +100,7 @@ export default function ChokePointsPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link href="/vulnerabilities" className="text-xs text-slate-500 hover:text-slate-800">
-            ← Register
-          </Link>
+          <BackLink fallback="/vulnerabilities?pane=reg" fallbackLabel="Register" icon="←" prefix="" className="text-xs text-slate-500 hover:text-slate-800" />
           {canEdit && (
             <button
               onClick={() => recompute.mutate()}

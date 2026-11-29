@@ -41,6 +41,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { Drill, FilterChips, type Filters } from '@/components/interactive';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { CRIT_BANDS, CRIT_BAND_COLOR, applyCritFilters, critBand, critRows, type CritRow } from '@/lib/interactive/entities/critAssessments';
+import { useUrlState } from '@/lib/interactive/nav';
 
 /* ---------- drill filters + band counters ----------
    ?f.* (band, status, overdue, linked, asset, id, kind, q) narrows both lists with the same rule the
@@ -127,7 +128,9 @@ const TABS: Array<{ key: TabKey; label: string; icon: typeof FileText; hint: str
 ];
 
 export default function CriticalityAssessmentsPage() {
-  const [activeTab, setActiveTab] = useState<TabKey>('info-system');
+  // the tab lives in ?tab=; a click is a history entry, a tab chosen by a deep link is not
+  const [activeTab, setTabUrl] = useUrlState<TabKey>('tab', 'info-system', ['info-system', 'infra-asset']);
+  const setActiveTab = (t: TabKey, mode: 'push' | 'replace' = 'replace') => setTabUrl(t, mode);
   // Deep-link triggers — driven by `?open=KIND:ID` and `?create=KIND&asset=N`.
   // Resolved once on mount; the URL is cleared so refresh doesn't replay.
   const [pendingOpen, setPendingOpen] = useState<{ kind: 'isca' | 'iaca'; id: number } | null>(null);
@@ -164,7 +167,7 @@ export default function CriticalityAssessmentsPage() {
     if (openRaw || createRaw) {
       // Strip params so a refresh doesn't re-trigger the action.
       const url = new URL(window.location.href);
-      url.search = '';
+      for (const k of ['open', 'create', 'asset']) url.searchParams.delete(k);
       window.history.replaceState({}, '', url.toString());
     }
   }, []);
@@ -203,7 +206,7 @@ export default function CriticalityAssessmentsPage() {
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => setActiveTab(tab.key, 'push')}
                 title={tab.hint}
                 className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
                   active

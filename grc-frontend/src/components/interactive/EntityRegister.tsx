@@ -15,6 +15,7 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { getEntity, type EntityKey } from '@/lib/interactive/entities';
 import { without, type Filters } from '@/lib/interactive/filters';
 import { useDrill } from '@/lib/interactive/drill';
+import { openHref, wantsNewTab } from '@/lib/interactive/nav';
 import { SmartSearch, useUrlSmartSearch } from './SmartSearch';
 import { TileMenu } from './TileMenu';
 
@@ -43,10 +44,11 @@ export function EntityRegister({ entity: key, ns = 'f', fixed, placeholder, chil
     placeholderData: keepPreviousData,
   });
   const rows = q.data?.rows ?? [], total = q.data?.total ?? 0;
-  const openRow = (r: unknown) => {
+  const openRow = (r: unknown, e?: React.MouseEvent) => {
+    const href = entity.rowHref?.(r);
+    if (href && wantsNewTab(e)) return openHref(href, e);   // Ctrl / middle click: the record in a new tab, origin kept
     const deeper = entity.rowDrill?.(r);
     if (deeper) return drill.open(deeper);
-    const href = entity.rowHref?.(r);
     if (href) router.push(href);
   };
   const active = !!s.q || Object.keys(s.filters).length > 0;
@@ -99,7 +101,7 @@ export function EntityRegister({ entity: key, ns = 'f', fixed, placeholder, chil
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={entity.rowKey(r)} role="button" tabIndex={0} data-register-row onClick={() => openRow(r)}
+                <tr key={entity.rowKey(r)} role="button" tabIndex={0} data-register-row onClick={(e) => openRow(r, e)} onAuxClick={(e) => { if (e.button === 1) openRow(r, e); }}
                   onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openRow(r); } }}
                   aria-label={`${entity.columns[0].text(r)}. Press Enter to ${entity.rowDrill?.(r) ? 'drill deeper' : 'open'}.`}
                   className="cursor-pointer border-b border-[#F1F3F7] outline-none hover:bg-[#F7FAFC] focus-visible:bg-[#EAF2F8]">

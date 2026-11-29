@@ -24,6 +24,7 @@ import { ColumnFilter, type ColSection } from './ColumnFilter';
 import { Drill, FilterChips, SavedViews } from '@/components/interactive';
 import { writeNs, type Filters } from '@/lib/interactive/filters';
 import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { useSearchParams } from 'next/navigation';
 import { OneWindow } from '@/components/interactive/OneWindow';
 
 // Sentinels for the two "absence" column-filter choices (no real value collides).
@@ -196,16 +197,15 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
   // with the register one click away. When scoped to a CTEM scope the register
   // itself is the point, so land there instead (the Overview reads the whole list).
   // The pane lives in the URL (?pane=reg) so "Back" from a finding returns to the register, not Overview.
-  const [pane, setPaneState] = useState<Pane>(scoped ? 'reg' : 'cmd');
-  useEffect(() => {  // after mount (no SSR/hydration mismatch)
-    const sp = new URLSearchParams(window.location.search);
-    const fromUrl = sp.get('pane');
-    if (PANE_META.some((m) => m.key === fromUrl)) setPaneState(fromUrl as Pane);
-    // a link that carries register filters means the register, whatever the default pane is
-    else if (Array.from(sp.keys()).some((k) => k.startsWith('f.') || k.startsWith('r.'))) setPaneState('reg');
-  }, []);
+  // It FOLLOWS the URL (not a copy read once), and a pane switch is a history entry: Back steps through the panes.
+  const paneSp = useSearchParams();
+  const paneRaw = paneSp?.get('pane') ?? null;
+  // a legacy link without ?pane= that carries register filters means the register; the choice is then written
+  // back, so from there on the pane is explicit and a filter never decides which pane Back returns to
+  const pane: Pane = PANE_META.some((m) => m.key === paneRaw) ? (paneRaw as Pane)
+    : scoped || Array.from(paneSp?.keys() ?? []).some((k) => k.startsWith('f.') || k.startsWith('r.')) ? 'reg' : 'cmd';
+  useEffect(() => { if (!paneRaw) updateUrl((sp) => { sp.set('pane', pane); }, 'replace'); }, [paneRaw, pane]);
   const setPane = (p: Pane) => {
-    setPaneState(p);
     // Through the kit's updateUrl: a replaceState that carries Next's own history state is not seen by
     // useSearchParams, and the register would not pick the filters up.
     updateUrl((sp) => {
@@ -214,7 +214,7 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
       if (p === 'reg') for (const [k, val] of Array.from(sp.entries())) {
         if (k.startsWith('pf.')) { sp.set(`f.${k.slice(3)}`, val); sp.delete(k); }
       }
-    }, 'replace');
+    }, 'push');
   };
   const sort = rv('sort') || 'after';
   const setSort = (k: string) => rUrl.set('sort', k === 'after' ? null : k, 'replace');

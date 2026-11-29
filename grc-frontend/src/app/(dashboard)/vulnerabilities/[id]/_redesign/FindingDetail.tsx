@@ -31,6 +31,8 @@ import { shortenVulnTitle, assessmentType } from '../../_workspace/lib';
 import { NotesPanel } from '@/components/shared/EntityExtras';
 import RelatedChips from './RelatedChips';
 import { KillChainList, exploitVerdict, EXPLOIT_VERDICT_LABEL, classLabel, type ExploitVerdictKey } from '../../../pentest/_evidence';
+import { BackLink } from '@/components/interactive/BackLink';
+import { useUrlState } from '@/lib/interactive/nav';
 
 // ── mock palette ──
 const AC = '#005B96', ACS = '#014A81', BORDER = '#E8ECEE', BORDER2 = '#F0F3F5', INK = '#0F1F2B', SEC = '#3A4653', MUTED = '#8A95A1', FAINT = '#AEB8C2';
@@ -147,7 +149,7 @@ function computeScore(v: any, asset: any) {
 
 export default function FindingDetail({ vulnId }: { vulnId: number }) {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'an' | 'rm' | 'ex' | 'hi' | 'no' | 'xc'>('an');
+  const [tab, setTab] = useUrlState<'an' | 'rm' | 'ex' | 'hi' | 'no' | 'xc'>('tab', 'an', ['an', 'rm', 'ex', 'hi', 'no', 'xc']);
 
   const { data: v, isLoading } = useQuery({
     queryKey: ['vulnerability', vulnId],
@@ -223,7 +225,7 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
 
   return (
     <div className="inv2" style={{ margin: '-16px', background: '#F4F6F7', minHeight: '100vh', padding: '10px 22px 40px', fontSize: 13.5, color: INK }}>
-      <Link href="/vulnerabilities?tab=vulnerabilities&pane=reg" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: MUTED, marginBottom: 8 }}><ArrowLeft size={14} />Back to register</Link>
+      <BackLink fallback="/vulnerabilities?tab=vulnerabilities&pane=reg" fallbackLabel="Vulnerability register" icon={<ArrowLeft size={14} />} style={{ gap: 6, fontSize: 12, color: MUTED, marginBottom: 8 }} />
 
       {/* header */}
       <div style={{ ...card, padding: '11px 16px', marginBottom: 10 }}>

@@ -11,6 +11,7 @@ import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { advisoriesApi, assetsApi, ctemScopesApi } from '@/lib/api';
+import { navigate } from '@/lib/interactive/nav';
 
 export interface AdvisoryApplicabilityRow {
   asset_id: number;
@@ -222,8 +223,8 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
           ) : <span>Affected assets ({ap?.affected_count ?? 0})</span>}
           {/* a span, not <a>: the card itself can be a link and links must not nest */}
           <span role="link" tabIndex={0} data-cve-register={cve.cve_id}
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); window.location.assign(`/vulnerabilities?pane=reg&f.cve=${encodeURIComponent(cve.cve_id)}`); }}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); window.location.assign(`/vulnerabilities?pane=reg&f.cve=${encodeURIComponent(cve.cve_id)}`); } }}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/vulnerabilities?pane=reg&f.cve=${encodeURIComponent(cve.cve_id)}`); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); navigate(`/vulnerabilities?pane=reg&f.cve=${encodeURIComponent(cve.cve_id)}`); } }}
             className="cursor-pointer font-medium text-[var(--color-primary)] hover:underline" title={`Findings that carry ${cve.cve_id} in the Vulnerability Register`}>Findings for this CVE →</span>
         </p>
         {affected.length === 0 ? (

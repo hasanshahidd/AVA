@@ -12,6 +12,9 @@ export { OverlayProvider, useOverlays } from './overlays';
 export { FilterChips } from './FilterChips';
 export { TileMenu } from './TileMenu';
 export { Breadcrumbs, type Crumb } from './Breadcrumbs';
+// navigation: Back returns to exactly where the user was (docs/interactive/NAVIGATION.md)
+export { BackLink } from './BackLink';
+export { useBackTarget, useUrlState, useNavState, navigate, withFrom, pageLabel, type BackTarget } from '@/lib/interactive/nav';
 export { SmartSearch, Mark, matches, applySmartSearch, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from './SmartSearch';
 export { SavedViews } from './SavedViews';
 // The charts are exported through ./customizable: same names and props, plus the viewer's own
