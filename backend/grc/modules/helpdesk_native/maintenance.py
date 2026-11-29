@@ -39,6 +39,7 @@ from ...models import (
 from ...routers.auth_router import require_auth
 from . import tickets
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX, clean_rich, is_html, sanitize_html  # ui-polish
 from .common import iso, require_settings_manage, tenant_id
 
 logger = logging.getLogger(__name__)
@@ -142,8 +143,9 @@ def upcoming(s, after: datetime, n: int = 3) -> List[datetime]:
 # ─── firing ──────────────────────────────────────────────────────────────────
 def _description(s: HDMaintenanceSchedule, occ: datetime) -> str:
     parts = [f"<p><em>Preventive maintenance: {html.escape(s.name)} ({occ:%d %b %Y %H:%M} UTC)</em></p>"]
-    if s.description:
-        parts.append("<p>" + html.escape(s.description).replace("\n", "<br>") + "</p>")
+    if s.description:  # editor HTML (sanitized on save) or an older plain-text description
+        parts.append(sanitize_html(s.description) if is_html(s.description)
+                     else "<p>" + html.escape(s.description).replace("\n", "<br>") + "</p>")
     items = [ln.strip() for ln in (s.checklist or "").splitlines() if ln.strip()]
     if items:
         parts.append("<p><strong>Checklist</strong></p><ul>"
@@ -217,7 +219,7 @@ class ScheduleBody(BaseModel):
     enabled: bool = True
     process: str = Field("service_request", max_length=20)
     subject: str = Field(..., min_length=1, max_length=300)
-    description: Optional[str] = Field(None, max_length=20000)
+    description: Optional[str] = Field(None, max_length=RICH_MAX)
     checklist: Optional[str] = Field(None, max_length=10000)
     team_id: Optional[int] = None
     ci_id: Optional[int] = None
@@ -254,6 +256,7 @@ def _clean(db: Session, tid: int, b: ScheduleBody) -> dict:
         raise HTTPException(status_code=400, detail="end_date is before start_date.")
     data = b.model_dump()
     data["process"] = process
+    data["description"] = clean_rich(b.description)
     data["weekdays"] = None
     try:
         _hm(b.time_of_day)

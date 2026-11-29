@@ -19,7 +19,10 @@ import { BookOpen, CheckCircle2, Loader2, Settings2, Sparkles, Tag, Ticket, Tras
 import { usePermissions } from "@/hooks/usePermissions";
 import { apiClient } from "@/lib/api";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
-import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../../_admin";
+import { Btn, Field, FormError, Input, Modal, Select, hdCall } from "../../_admin";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
+import { isEmptyHtml } from "@/components/editor/content";
 import { HowThisWorks } from "../../_how";
 import { KbTabs } from "../_tabs";
 
@@ -120,7 +123,7 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
 
   const fields = () => ({ title: title.trim(), content, ...(categoryId ? { category_id: Number(categoryId) } : {}) });
   const run = async (fn: () => Promise<{ ok: boolean; error?: string }>, msg: string) => {
-    if (!title.trim() || !content.trim()) return setErr("The article needs a title and content.");
+    if (!title.trim() || !content.trim() || isEmptyHtml(content)) return setErr("The article needs a title and content.");
     setBusy(true); setErr(null);
     const r = await fn();
     setBusy(false);
@@ -164,7 +167,7 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
               {(cats.data?.categories || []).map((c: any) => <option key={c.name} value={c.name}>{c.category_name}</option>)}
             </Select>
           </Field>
-          <Field label="Content" hint="Markdown: ## headings, numbered steps, **bold**.">
+          <Field label="Content" hint="Headings, numbered steps, bold and pictures; the AI's Markdown draft opens formatted.">
             <div className="mb-1 flex justify-end">
               <button type="button" onClick={() => setPreview((p) => !p)} className="text-xs font-medium text-[var(--color-base)] hover:underline">
                 {preview ? "Edit" : "Preview"}
@@ -172,9 +175,9 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
             </div>
             {preview ? (
               <div className="prose prose-sm min-h-[220px] max-w-none rounded-lg border border-slate-200 bg-white p-4">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Empty._"}</ReactMarkdown>
+                <RichView value={content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Empty._"}</ReactMarkdown></RichView>
               </div>
-            ) : <Textarea value={content} onChange={(e) => setContent(e.target.value)} rows={14} />}
+            ) : <RichEditor value={content} onChange={setContent} legacy="markdown" minHeight={300} />}
           </Field>
         </div>
       )}

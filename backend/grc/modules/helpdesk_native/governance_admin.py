@@ -55,6 +55,7 @@ from ...models import (
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
 from .audit import hd_audit
 from . import sla_unify
+from .html_sanitize import RICH_MAX, clean_rich  # ui-polish
 from ...routers.auth_router import require_auth
 
 router = APIRouter(prefix="/helpdesk/admin/governance", tags=["Help Desk Governance Admin (native)"])
@@ -652,7 +653,7 @@ def r_delete_cab(cid: int, db: Session = Depends(get_db),
 class KPIPut(BaseModel):
     process: str = Field(max_length=40)
     kpi: str = Field(max_length=200)
-    definition: Optional[str] = Field(None, max_length=4000)
+    definition: Optional[str] = Field(None, max_length=RICH_MAX)
     target: Optional[str] = Field(None, max_length=120)
     frequency: Optional[str] = Field(None, max_length=60)
     sort_order: Optional[int] = None
@@ -678,12 +679,13 @@ def put_kpi(db: Session, tid: int, body: KPIPut) -> dict:
            .filter(HDKPI.tenant_id == tid, HDKPI.process == process, HDKPI.kpi == kpi)
            .first())
     created = row is None
+    definition = clean_rich(body.definition)  # ui-polish: the definition is editor HTML
     if created:
-        row = HDKPI(tenant_id=tid, process=process, kpi=kpi, definition=body.definition,
+        row = HDKPI(tenant_id=tid, process=process, kpi=kpi, definition=definition,
                     target=body.target, frequency=body.frequency, sort_order=body.sort_order)
         db.add(row)
     else:
-        row.definition = body.definition
+        row.definition = definition
         row.target = body.target
         row.frequency = body.frequency
         if body.sort_order is not None:

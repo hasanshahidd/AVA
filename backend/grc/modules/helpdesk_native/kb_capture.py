@@ -32,6 +32,7 @@ from ...models import (GRCUser, HDArticle, HDCommunication, HDKBCapture, HDKBCap
 from ...routers.auth_router import require_auth
 from . import kb, kb_ai, kb_draft, tickets
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX  # ui-polish: the review editor stores HTML
 from .common import _require_any, iso, require_kb_author, require_kb_view, require_settings_manage, tenant_id
 
 logger = logging.getLogger(__name__)
@@ -299,7 +300,7 @@ require_capture_view = _require_any("helpdesk:tickets:view", "helpdesk:kb:view")
 
 class PublishBody(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
-    content: Optional[str] = Field(None, min_length=1, max_length=100_000)
+    content: Optional[str] = Field(None, min_length=1, max_length=RICH_MAX)
     category_id: Optional[int] = None
 
 

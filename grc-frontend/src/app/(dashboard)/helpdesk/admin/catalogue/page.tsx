@@ -14,6 +14,11 @@ import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Textarea, Toggle } from "../../_admin";
 import { SkillRequirementsTab } from "../../_skills";
 import { HowThisWorks } from "../../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { htmlToText, isHtml } from "@/components/editor/content";
+
+// a request item's description is editor HTML (older rows plain text): one-line cells and search use its text
+const plain = (v: any) => (isHtml(String(v || "")) ? htmlToText(String(v)) : v);
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -57,7 +62,7 @@ type Opt = { value: string; label: string };
 type FieldDef = {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "number" | "select" | "ref" | "bool";
+  kind: "text" | "textarea" | "rich" | "number" | "select" | "ref" | "bool";
   required?: boolean;
   createOnly?: boolean;
   options?: Opt[];
@@ -147,7 +152,7 @@ function EntityTab({
     return rows.filter((r) => {
       if (!showRetired && r.enabled === false) return false;
       if (!s) return true;
-      return [r.code, r.name, r.description].some((v) => String(v || "").toLowerCase().includes(s));
+      return [r.code, r.name, plain(r.description)].some((v) => String(v || "").toLowerCase().includes(s));
     });
   }, [rows, q, showRetired]);
 
@@ -301,6 +306,8 @@ function EntityTab({
             let control: ReactNode;
             if (d.kind === "textarea") {
               control = <Textarea value={val} onChange={(e) => set(e.target.value)} />;
+            } else if (d.kind === "rich") {
+              control = <RichEditor value={val} onChange={set} minHeight={110} />;
             } else if (d.kind === "number") {
               control = <Input type="number" step="any" value={val} onChange={(e) => set(e.target.value)} />;
             } else if (d.kind === "select" || d.kind === "ref") {
@@ -461,7 +468,7 @@ export default function CatalogueAdminPage() {
     { key: "business_service_id", label: "Business service", kind: "ref", options: svcOpts },
     { key: "category_id", label: "Category", kind: "ref", options: catOpts },
     { key: "ci_type_id", label: "Asset type (CI type)", kind: "ref", options: ciTypeOpts },
-    { key: "description", label: "Description", kind: "textarea" },
+    { key: "description", label: "Description", kind: "rich", hint: "Shown to requesters when they pick this item in the portal." },
     { key: "approval_required", label: "Approval required", kind: "bool" },
     { key: "approver_role", label: "Approver role", kind: "text" },
     { key: "fulfilment_team_id", label: "Fulfilment team ID", kind: "number" },
@@ -473,7 +480,7 @@ export default function CatalogueAdminPage() {
   const nameCell = (r: any) => (
     <div>
       <div className="font-medium text-[var(--color-text)]">{r.name}</div>
-      {r.description && <Sub>{r.description}</Sub>}
+      {r.description && <Sub>{plain(r.description)}</Sub>}
     </div>
   );
   const codeCell = (r: any) => <span className="font-mono text-xs text-slate-500">{r.code}</span>;

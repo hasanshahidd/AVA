@@ -45,6 +45,7 @@ from ...models import (
 from ...routers.auth_router import require_auth
 from . import request_templates
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX, clean_rich  # ui-polish: template description is editor HTML
 from .common import tenant_id, require_view, require_masterdata_view, require_settings_manage
 from .itsm_seed import SERVICE_CATALOG
 
@@ -468,7 +469,7 @@ class TemplateBody(BaseModel):
     process: Optional[_TPL_PROCESS] = None
     department_id: Optional[int] = None
     default_subject: Optional[str] = Field(None, max_length=255)
-    default_description: Optional[str] = Field(None, max_length=20000)
+    default_description: Optional[str] = Field(None, max_length=RICH_MAX)
     default_category: Optional[str] = Field(None, max_length=100)
     default_subcategory: Optional[str] = Field(None, max_length=100)
     default_impact: Optional[_TPL_LEVEL] = None
@@ -509,6 +510,8 @@ def _clean_template(db: Session, tid: int, vals: dict, self_id: Optional[int] = 
     """Strip text ("" -> None) and check every reference resolves in THIS tenant."""
     vals = {k: (v.strip() or None) if isinstance(v, str) else v for k, v in vals.items()}
     vals["process"] = vals.get("process") or "incident"
+    if "default_description" in vals:
+        vals["default_description"] = clean_rich(vals["default_description"])
     vals["enabled"] = vals.get("enabled") is not False
     name = vals.get("template_name")
     if not name:

@@ -14,6 +14,7 @@ import {
   Modal, Field, Input, Textarea, Select, Toggle, Btn, NewBtn, FormError, Section, hdCall, useConfirmDelete,
 } from "../_admin";
 import { HowThisWorks } from "../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
 import { RowActions } from "./_sections";
 
 const PROCESSES = [
@@ -176,8 +177,8 @@ function TemplateForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
             <Input value={f.default_subject} onChange={(e) => set("default_subject")(e.target.value)} maxLength={255} placeholder={f.template_name} />
           </Field>
         </div>
-        <Field label="Description">
-          <Textarea value={f.default_description} onChange={(e) => set("default_description")(e.target.value)} maxLength={20000}
+        <Field label="Description" hint="Fills the ticket's description, formatting included.">
+          <RichEditor value={f.default_description || ""} onChange={set("default_description")} minHeight={110}
             placeholder="The starting text, e.g. the details the requester should add." />
         </Field>
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">

@@ -24,7 +24,7 @@ from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
 from . import change_calendar  # wave-e freeze periods
 from .audit import hd_audit
-from .html_sanitize import RICH_MAX  # rte
+from .html_sanitize import RICH_MAX, clean_rich  # rte
 from .common import require_processes_manage, require_processes_view, tenant_id
 
 router = APIRouter(prefix="/helpdesk/changes", tags=["Help Desk (native)"])
@@ -290,7 +290,7 @@ class PirBody(BaseModel):
     outcome: Literal["successful", "successful_with_issues", "failed", "rolled_back"]
     objectives_met: bool
     incidents_caused: int = Field(0, ge=0, le=100000)
-    lessons_learned: str = Field("", max_length=10000)
+    lessons_learned: str = Field("", max_length=RICH_MAX)
 
 
 def save_pir(db: Session, tid: int, cid: int, body: PirBody,
@@ -304,7 +304,7 @@ def save_pir(db: Session, tid: int, cid: int, body: PirBody,
     if (change.approval_state or DRAFT) != "review":
         raise HTTPException(status_code=400,
                             detail="A post-implementation review can only be recorded in the Review stage")
-    pir = {**body.model_dump(), "lessons_learned": body.lessons_learned.strip(),
+    pir = {**body.model_dump(), "lessons_learned": clean_rich(body.lessons_learned.strip()),
            "reviewed_by": actor_email, "reviewed_at": datetime.utcnow().isoformat()}
     change.pir = json.dumps(pir)
     db.commit()
