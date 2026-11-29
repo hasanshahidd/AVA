@@ -64,6 +64,11 @@ export default function ReportIssue() {
 
   const kb = useHd<{ articles: any[] }>("/helpdesk/portal/kb");
   const cats = useHd<{ categories: { id: number; name: string }[] }>("/helpdesk/portal/incident-categories");
+  // the catch-all "Other" category IS the "Not sure / other" choice: one entry, not two
+  const catList = cats.data?.categories || [];
+  const other = catList.find((c) => c.name.trim().toLowerCase() === "other");
+  const otherId = other ? String(other.id) : "";
+  const pickedCategory = categoryId || otherId;
   const keywordSuggestions = useMemo(
     () => suggestArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
     [subject, kb.data],
@@ -82,7 +87,7 @@ export default function ReportIssue() {
       // category so they don't land uncategorised.
       impact: urgency,
       request_category: "Incident",
-      ...(categoryId ? { incident_category_id: Number(categoryId) } : {}),
+      ...(pickedCategory ? { incident_category_id: Number(pickedCategory) } : {}),
       ...(asset ? { ci_id: asset.id } : {}),
       ...(locationId ? { location_id: Number(locationId) } : {}),
     });
@@ -172,9 +177,9 @@ export default function ReportIssue() {
             <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
           </Field>
           <Field label="What's it about?" hint="Optional — pick the area so we can route it faster.">
-            <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-              <option value="">Not sure / other</option>
-              {(cats.data?.categories || []).map((c) => (
+            <Select value={pickedCategory} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value={otherId}>Not sure / other</option>
+              {catList.filter((c) => c !== other).map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </Select>
