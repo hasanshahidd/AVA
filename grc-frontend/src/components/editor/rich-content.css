@@ -50,3 +50,4 @@
 .rte-show-marks .ProseMirror-rte h2::after,
 .rte-show-marks .ProseMirror-rte h3::after { content: "¶"; color: #94a3b8; margin-left: 2px; font-weight: 400; }
 .rte-painting .ProseMirror-rte { cursor: copy; }
+.ProseMirror-rte { flex: 1 1 auto; }  /* editor only: fill the page so clicks below the text still focus */

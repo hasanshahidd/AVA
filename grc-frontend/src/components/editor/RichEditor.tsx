@@ -275,10 +275,10 @@ export function RichEditor({
 
       <div className={`flex-1 overflow-auto ${view.width === "full" ? "bg-white" : "bg-[#eef0f4] px-3 py-3"}`}
         onClick={(e) => { if (!(e.target as HTMLElement).closest(".ProseMirror")) editor.chain().focus("end").run(); }}>
-        <div className={`mx-auto bg-white ${view.width === "full" ? "" : "border border-[#dde1e8] shadow-sm"} ${view.showMarks ? "rte-show-marks" : ""} ${painter ? "rte-painting" : ""}`}
+        <div className={`mx-auto flex flex-col bg-white ${view.width === "full" ? "" : "border border-[#dde1e8] shadow-sm"} ${view.showMarks ? "rte-show-marks" : ""} ${painter ? "rte-painting" : ""}`}
           style={{ maxWidth: page.max, padding: MARGINS[view.margins].pad, zoom: view.zoom / 100, minHeight: view.fullscreen ? "calc(100vh - 170px)" : minHeight }}
           onKeyDown={(e) => { if (e.key === "Escape" && painter) setPainter(null); }}>
-          <EditorContent editor={editor} />
+          <EditorContent editor={editor} className="flex flex-1 flex-col" />{/* the typing area fills the page: a click anywhere lands in it */}
         </div>
       </div>
 
