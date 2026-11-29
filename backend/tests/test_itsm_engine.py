@@ -120,7 +120,8 @@ def seed_states(sdb):
 
 
 def tk(status_id, process="incident", approval_state=None):
-    return SimpleNamespace(status_id=status_id, process=process, approval_state=approval_state)
+    return SimpleNamespace(status_id=status_id, process=process, approval_state=approval_state,
+                           assigned_agent="agent@x.com")  # r7: Assigned needs an owner
 
 
 def test_legal_transition_allowed(sdb):
