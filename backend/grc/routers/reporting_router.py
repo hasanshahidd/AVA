@@ -179,6 +179,12 @@ def _hd_std_spec(key: str) -> DatasetSpec:
     )
 
 
+def _hd_opening_date(t: Any) -> Optional[str]:
+    from ..modules.report_scheduler import house_dates
+    d = house_dates.local_date(t.created_at, house_dates.session_tz(t)) or t.opening_date
+    return d.isoformat() if d else None
+
+
 def _hd_tat_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
     from ..modules.helpdesk_native import tat  # lazy: the HD package is heavy to import
     return tat.report_rows(db, rows)
@@ -547,10 +553,10 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
             "resolution_time": "number", "feedback_rating": "number",
         },
         default_order=("opening_date", "desc"),
-        # opening_date is only set on some write paths; fall back to the ticket's creation day.
+        # opening_date: the ticket's creation day in the workspace time zone (the stored column
+        # is only a legacy fallback), so it matches the day the ticket UI shows.
         # first_response_sla: Met / Breached against response_by (blank = no reply or no target).
-        computed={"opening_date": lambda t: (t.opening_date or t.created_at.date()).isoformat()
-                  if (t.opening_date or t.created_at) else None,
+        computed={"opening_date": lambda t: _hd_opening_date(t),
                   "first_response_sla": lambda t: (None if not (t.first_responded_on and t.response_by)
                                                    else "Met" if t.first_responded_on <= t.response_by
                                                    else "Breached")},
@@ -1107,11 +1113,14 @@ def _fmt_duration(v: Any) -> Any:
     return f"{m}m" if m else f"{sec}s"
 
 
-def _cell_text(v: Any) -> Any:
-    """A file cell as a person reads it: Yes/No, not True/False; '2026-09-24 22:39',
-    not '2026-09-24T22:39:57.027399' (a midnight timestamp shows as the date)."""
+def _cell_text(v: Any, tz: Any = None) -> Any:
+    """A file cell as a person reads it: Yes/No, not True/False; '24 Sep 2026, 22:39' in the
+    workspace zone `tz`, not '2026-09-24T22:39:57.027399' (a midnight timestamp shows as the date)."""
     if isinstance(v, bool):
         return "Yes" if v else "No"
+    if tz is not None:
+        from ..modules.report_scheduler import house_dates
+        return house_dates.cell(v, tz)
     if isinstance(v, datetime):
         v = v.isoformat()
     if isinstance(v, str):
@@ -1804,7 +1813,10 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     valid = set(spec.fields) | set(spec.user_fields.values())
     chosen = [c for c in body.columns if c in valid] or _report_columns(spec)
     headers = [spec.export_labels.get(c) or _col_label(c) for c in chosen]
-    out_rows = [[_cell_text(_fmt_duration(row.get(c)) if c in _DURATION_COLUMNS else row.get(c)) for c in chosen]
+    from ..modules.report_scheduler import house_dates, tenant_tz
+    tz_name = tenant_tz.tenant_tz_name(db, _tenant_id(user, db))
+    tz = tenant_tz.zone(tz_name)
+    out_rows = [[_cell_text(_fmt_duration(row.get(c)) if c in _DURATION_COLUMNS else row.get(c), tz) for c in chosen]
                 for row in serialized]
 
     fmt = (body.format or "csv").lower()
@@ -1819,7 +1831,7 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
         return _html_response(body.dataset, label, tenant_name, headers, out_rows, scope)
 
     from .search_router import _report_export  # lazy import: no load-time coupling
-    info = [("Report", label), ("Generated", datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")),
+    info = [("Report", label), ("Generated", f"{house_dates.fmt_datetime(datetime.utcnow(), tz)} ({tz_name})"),
             ("Tenant", tenant_name or "—"), ("Rows", len(out_rows)), ("Columns", len(headers)),
             ("Scope", scope)]
     if body.dataset == "sbp_inventory":

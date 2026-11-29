@@ -65,3 +65,22 @@ export function fmtDateTimeIn(d: Date, timeZone?: string): string {
   );
   return `${Number(p.day)} ${MONTHS[Number(p.month) - 1]} ${p.year}, ${p.hour}:${p.minute}`;
 }
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([zZ]|[+-]\d{2}:?\d{2})?$/;
+
+/**
+ * A report cell value in the house format, the same rules as the server's file export
+ * (backend report_scheduler/house_dates.py): a calendar date stays that day; an instant shows
+ * as wall-clock time in `timeZone` (the workspace zone); a naive midnight timestamp is a date
+ * stored in a DateTime column and shows as that date. Anything else is returned unchanged.
+ */
+export function fmtCell(v: string, timeZone?: string): string {
+  const s = v.trim();
+  if (ISO_DATE.test(s)) return fmtDate(s);
+  const m = ISO_DATETIME.exec(s);
+  if (!m) return v;
+  if (!m[5] && m[1] === '00' && m[2] === '00' && !/[1-9]/.test(`${m[3] ?? ''}${m[4] ?? ''}`)) return fmtDate(s.slice(0, 10));
+  const d = parseServerDate(s);
+  return d ? fmtDateTimeIn(d, timeZone) : v;
+}

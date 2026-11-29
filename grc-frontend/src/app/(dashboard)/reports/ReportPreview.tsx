@@ -24,7 +24,8 @@ import {
 import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
-import { fmtDateTimeIn } from './dates';
+import { fmtCell, fmtDateTimeIn } from './dates';
+import { useWorkspaceTimeZone } from './TimeZoneSetting';
 import {
   breakdownColumns, buildKpis, columnBlurb, coverageScore, datasetNoun, sliceName, topSlices,
   type Breakdowns, type Kpi, type Slice,
@@ -96,9 +97,10 @@ const sliceColor = (s: Slice, i: number) => NAMED_COLORS[s.name.toLowerCase()] ?
 const pct = (v: number, total: number) => (total > 0 ? Math.round((v / total) * 100) : 0);
 const sumOf = (slices: Slice[]) => slices.reduce((s, d) => s + d.value, 0);
 
-function cellText(v: unknown): string {
+function cellText(v: unknown, timeZone?: string): string {
   if (v === null || v === undefined || v === '') return '—';
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (typeof v === 'string') return fmtCell(v, timeZone);
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
 }
 
@@ -373,6 +375,7 @@ function MixCard({ cols, breakdowns }: { cols: string[]; breakdowns: Breakdowns 
 }
 
 function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Record<string, unknown>[]; labels?: Record<string, string> }) {
+  const timeZone = useWorkspaceTimeZone();
   return (
     <div className={`overflow-hidden ${CARD}`}>
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
@@ -395,7 +398,7 @@ function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Reco
             {rows.map((r, i) => (
               <tr key={i} className={i % 2 ? 'bg-slate-50/60' : 'bg-white'}>
                 {columns.map((c) => (
-                  <td key={c} className="max-w-[260px] truncate border-t border-slate-100 px-3 py-1.5 text-slate-700">{cellText(r[c])}</td>
+                  <td key={c} className="max-w-[260px] truncate border-t border-slate-100 px-3 py-1.5 text-slate-700">{cellText(r[c], timeZone)}</td>
                 ))}
               </tr>
             ))}
@@ -459,6 +462,7 @@ export default function ReportPreview({
   req, filterable, onClose,
 }: { req: PreviewRequest; filterable: Record<string, string>; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const workspaceTz = useWorkspaceTimeZone();
   const [chartMode, setChartMode] = useState<ChartMode>('donut');
   const [view, setView] = useState<'dashboard' | 'records'>('dashboard');
 
@@ -480,7 +484,7 @@ export default function ReportPreview({
         .sort((a, b) => b.n - a.n)[0]?.c ?? null
     : null;
   const gridCols = data ? data.cols.filter((c) => c !== rankCol) : [];
-  const when = fmtDateTimeIn(new Date());
+  const when = fmtDateTimeIn(new Date(), workspaceTz);
 
   return (
     <div className="space-y-3">

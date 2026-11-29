@@ -16,6 +16,8 @@ import { apiClient } from '@/lib/api';
 import { useQueryParam } from '@/lib/useQueryParam';
 import { apiErrorMessage, blobErrorMessage, saveBlob } from '@/lib/reportingExtrasApi';
 import { HowThisWorks } from '../helpdesk/_how';
+import { fmtCell } from './dates';
+import { useWorkspaceTimeZone } from './TimeZoneSetting';
 import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnGhost, btnPrimary, fieldLabel, fmtWhen, inputCls } from './shared';
 
 interface ViewCol { name: string; description: string }
@@ -42,7 +44,7 @@ function sqlProblem(sql: string): string | null {
   return null;
 }
 
-const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+const cell = (v: unknown, tz?: string) => (v === null || v === undefined ? '' : typeof v === 'string' ? fmtCell(v, tz) : typeof v === 'object' ? JSON.stringify(v) : String(v));
 
 export default function ScriptReportsPanel({ onSchedule }: { onSchedule: (r: { id: number; name: string }) => void }) {
   const qc = useQueryClient();
@@ -342,6 +344,7 @@ function ViewList({ views }: { views: ViewDef[] }) {
 }
 
 function ResultTable({ r }: { r: RunResp }) {
+  const tz = useWorkspaceTimeZone();
   if (r.columns.length === 0 || r.rows.length === 0) {
     return <EmptyBlock icon={Table2} title="The query returned no rows">Loosen the WHERE clause, or check the values you filter on.</EmptyBlock>;
   }
@@ -360,7 +363,7 @@ function ResultTable({ r }: { r: RunResp }) {
           <tbody>
             {r.rows.map((row, i) => (
               <tr key={i} className="border-t border-[var(--color-border)]">
-                {row.map((v, j) => <td key={j} className="max-w-[320px] truncate whitespace-nowrap px-3 py-1.5 text-[var(--color-text)]" title={cell(v)}>{cell(v)}</td>)}
+                {row.map((v, j) => <td key={j} className="max-w-[320px] truncate whitespace-nowrap px-3 py-1.5 text-[var(--color-text)]" title={cell(v, tz)}>{cell(v, tz)}</td>)}
               </tr>
             ))}
           </tbody>
