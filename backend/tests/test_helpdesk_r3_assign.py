@@ -23,6 +23,7 @@ from grc.modules.helpdesk_native import (
     assignment, dashboard, escalation, escalation_rules as er, people, team_scope, team_weights,
     tickets, vip,
 )
+from hd_roles import grant_ticket_role
 
 NOW = datetime(2026, 11, 29, 12, 0)
 H = timedelta(hours=1)
@@ -61,6 +62,7 @@ def _team(db, name, *agents, lead=None, inactive=(), weights=None):
         db.add(TeamMember(team_id=t.id, user_id=u.id, weight=(weights or {}).get(e, 1)))
         if not db.query(HDAgent).filter(HDAgent.user == e).first():
             db.add(HDAgent(tenant_id=1, user=e, agent_name=e, is_active=e not in inactive))
+            grant_ticket_role(db, u)  # r5-ops: assignees need a ticket-capable role
     db.commit()
     return t
 

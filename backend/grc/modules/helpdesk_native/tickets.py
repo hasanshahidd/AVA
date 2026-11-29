@@ -1204,6 +1204,10 @@ def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
     if row.is_active is False:
         return (f"{agent} is an inactive agent and can't be assigned tickets. "
                 "Reactivate them on the Agents page or pick someone else.")
+    from .workable import can_work  # r5-ops: the role must be able to open and edit tickets
+    if not can_work(db, agent):
+        return (f"{row.agent_name or agent} can't work tickets: their role has no Help Desk ticket access. "
+                "Give them the Help Desk Agent role (Agents → Access) or pick someone else.")
     return None
 
 
@@ -1213,13 +1217,16 @@ def resolve_assignee(db: Session, tid: int, ticket: HDTicket, agent: str) -> Opt
     activity line saying why. Returns the assignee now on the ticket (None = unassigned).
     For internal creators; caller commits."""
     row = db.query(HDAgent.is_active).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
-    if row and row[0] is not False:
+    from .workable import can_work  # r5-ops
+    able = bool(row) and row[0] is not False and can_work(db, agent)
+    if able:
         ticket.assigned_agent = agent
         return agent
     before = ticket.assigned_agent
     assignment.auto_assign(db, ticket)
     got = ticket.assigned_agent
-    why = "is inactive" if row else "is not an agent of this workspace"
+    why = ("is not an agent of this workspace" if not row else "is inactive" if row[0] is False
+           else "has no Help Desk ticket access")
     outcome = (f"auto-assigned to {got}" if got and got != before
                else f"kept with {got}" if got else "left unassigned (auto-assignment found nobody)")
     _activity(db, tid, ticket, f"{agent} {why}; {outcome}"[:500])

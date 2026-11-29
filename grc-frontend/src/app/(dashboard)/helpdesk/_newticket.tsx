@@ -199,7 +199,7 @@ export function NewTicketDialog({
   const [createdName, setCreatedName] = useState<string | null>(null);
 
   const deptList = (depts.data?.departments || []).filter((d) => d.enabled);
-  const agentList = agentsRes.data?.agents || [];
+  const agentList = (agentsRes.data?.agents || []).filter((a: any) => a.is_active !== false && a.can_work !== false);
   const teamList = (teamsRes.data?.teams || []).filter((t) => !t.disabled);
 
   const catalog: Record<string, string[]> = useMemo(() => {

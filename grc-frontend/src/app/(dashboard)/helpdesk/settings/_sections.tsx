@@ -164,7 +164,9 @@ export function AgentsSection() {
         a manual, bulk or macro assignment to an inactive agent is refused and auto-assignment skips them, so use
         Deactivate when someone leaves (their existing tickets stay with them until you reassign). Availability
         (Active, Away...) is shown next to the agent but does not change who auto-assignment picks. To receive
-        auto-assigned tickets an agent must also be a member of a team in Administration → Teams.
+        auto-assigned tickets an agent must also be a member of a team in Administration → Teams, and their role must
+        let them view and edit tickets (the Help Desk Agent or Admin role, Agents → Access). An agent marked
+        <b>No ticket access</b> is never auto-assigned and is left out of every assignee picker until their role is fixed.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {enabledStatuses.length === 0 && <Note>Create at least one enabled <b>Agent status</b> (below) before adding agents — a new agent must be given a status.</Note>}
@@ -174,7 +176,8 @@ export function AgentsSection() {
           <Table head={["Agent", "Email", "Availability", "Active", ""]}>
             {rows.map((a) => (
               <tr key={a.email} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{a.agent_name || a.email}</td>
+                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{a.agent_name || a.email}
+                  {a.can_work === false && <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700" title="Their role can't view and edit tickets, so they are never assigned any. Give them the Help Desk Agent role in Agents → Access.">No ticket access</span>}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{a.email}</td>
                 <td className="px-4 py-2.5"><Chip value={a.availability} /></td>
                 <td className="px-4 py-2.5">{yesNo(!!a.is_active)}</td>

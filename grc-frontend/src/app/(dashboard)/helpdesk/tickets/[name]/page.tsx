@@ -190,7 +190,7 @@ export default function TicketDetail() {
     </div>
   );
 
-  const agents: any[] = agentsData?.agents || [];
+  const agents: any[] = (agentsData?.agents || []).filter((a: any) => (a.is_active && a.can_work !== false) || a.email === t.assigned_agent);
   const teams: any[] = teamsData?.teams || [];
   const departments: any[] = (deptData?.departments || []).filter((d: any) => d.enabled);
   const customers: any[] = custData?.customers || [];

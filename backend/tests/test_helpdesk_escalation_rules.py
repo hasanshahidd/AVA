@@ -17,9 +17,10 @@ from sqlalchemy.pool import StaticPool
 from grc.models import (
     AuditLog, GRCUser, HDAgent, HDEmailAccount, HDEscalationFiring, HDEscalationRule, HDRoleMap,
     HDServiceDay, HDServiceLevelAgreement, HDServiceLevelPriority, HDSettings, HDSupportGroupMap,
-    HDTicket, HDTicketActivity, HDTicketPriority, HDTicketStatus, Role, Team, TeamMember, Tenant,
-    UserRole, WorkflowNotification,
+    HDTicket, HDTicketActivity, HDTicketPriority, HDTicketStatus, Permission, Role, RolePermission, Team,
+    TeamMember, Tenant, UserRole, WorkflowNotification,
 )
+from hd_roles import grant_ticket_role
 from grc.modules.helpdesk_native import (
     assignment, escalation, escalation_rules as er, settings, sla, sla_watch, tickets,
 )
@@ -33,6 +34,7 @@ def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Team, TeamMember, HDAgent, HDTicketStatus, HDTicketPriority, HDTicket,
               HDTicketActivity, HDSettings, HDEmailAccount, HDSupportGroupMap, HDRoleMap, Role, UserRole,
+              Permission, RolePermission,  # r5-ops: assignees need a ticket-capable role
               WorkflowNotification, AuditLog, HDEscalationRule, HDEscalationFiring,
               HDServiceLevelAgreement, HDServiceLevelPriority, HDServiceDay):
         m.__table__.create(engine)
@@ -305,6 +307,7 @@ def test_assignment_strategy_switch(db):
     team = _team(db, "Desk")
     db.add_all([TeamMember(team_id=team.id, user_id=a.id), TeamMember(team_id=team.id, user_id=b.id),
                 HDAgent(tenant_id=1, user="a@x", agent_name="A"), HDAgent(tenant_id=1, user="b@x", agent_name="B")])
+    grant_ticket_role(db, a), grant_ticket_role(db, b)
     st = HDTicketStatus(tenant_id=1, label_agent="Open", category="Open", enabled=True)
     db.add(st); db.flush()
     _ticket(db, agent_group_id=team.id, assigned_agent="a@x")
@@ -373,6 +376,7 @@ def test_auto_assign_runs_for_any_open_category_status_not_only_the_label_open(d
     (a,) = _users(db, "a@x")
     team = _team(db, "Desk")
     db.add_all([TeamMember(team_id=team.id, user_id=a.id), HDAgent(tenant_id=1, user="a@x", agent_name="A")])
+    grant_ticket_role(db, a)
     new_st = HDTicketStatus(tenant_id=1, label_agent="New", category="Open", enabled=True)
     hold = HDTicketStatus(tenant_id=1, label_agent="On Hold", category="Paused", enabled=True)
     db.add_all([new_st, hold]); db.flush()

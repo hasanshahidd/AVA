@@ -34,7 +34,7 @@ function useChoices() {
       case "Set Priority": return opts(meta.data?.priorities || []);
       case "Set Ticket Type": return opts(meta.data?.ticket_types || []);
       case "Set Team": return opts((teams.data?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name));
-      case "Assign Agent": return (agents.data?.agents || []).filter((a: any) => a.is_active)
+      case "Assign Agent": return (agents.data?.agents || []).filter((a: any) => a.is_active && a.can_work !== false)
         .map((a: any) => ({ value: a.email, label: a.agent_name || a.email }));
       case "Add Tag": case "Remove Tag": return opts((tags.data?.tags || []).map((t: any) => t.name));
       default: return [];

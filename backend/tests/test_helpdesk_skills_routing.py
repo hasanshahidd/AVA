@@ -18,7 +18,9 @@ from grc.models import (
     HDSettings, HDSkillRequirement, HDTicket, HDTicketActivity, HDTicketStatus, HDTicketType, Team,
     TeamMember, Tenant,
 )
+from grc.models import Permission, Role, RolePermission, UserRole
 from grc.modules.helpdesk_native import assignment, settings, skills
+from hd_roles import grant_ticket_role
 from grc.modules.helpdesk_native.skills import SkillIn
 
 
@@ -27,7 +29,8 @@ def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, Team, TeamMember, HDAgent, HDTicketStatus, HDTicketType, HDTicket,
               HDTicketActivity, HDSettings, AuditLog, HDAgentSkill, HDSkillRequirement, HDIncidentCategory,
-              HDBusinessService, HDRequestItem):
+              HDBusinessService, HDRequestItem,
+              Role, Permission, RolePermission, UserRole):  # r5-ops: agents need a ticket-capable role
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([Tenant(id=1, name="Acme", slug="acme"), Tenant(id=2, name="Other", slug="other")])
@@ -46,6 +49,7 @@ def _desk(db, *emails, strategy="skills"):
         db.add(u)
         db.flush()
         db.add_all([TeamMember(team_id=team.id, user_id=u.id), HDAgent(tenant_id=1, user=e, agent_name=e)])
+        grant_ticket_role(db, u)
     st = HDTicketStatus(tenant_id=1, label_agent="Open", category="Open", enabled=True)
     db.add_all([st, HDSettings(tenant_id=1, assignment_strategy=strategy)])
     db.commit()

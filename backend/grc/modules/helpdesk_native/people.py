@@ -77,12 +77,15 @@ def list_agents(db: Session, tid: int) -> dict:
             e = (m.user.email or "").lower() if m.user else ""
             if e:
                 email_teams.setdefault(e, []).append(team.name)
+    from .workable import workable  # r5-ops: pickers offer only people whose role can work tickets
+    able = workable(db, [a.user for a in rows if a.user])
     return {"agents": [{
         "name": a.user,
         "agent_name": a.agent_name or a.user,
         "email": a.user,
         "availability": a.availability or ("Active" if a.is_active else "Unavailable"),
         "is_active": bool(a.is_active),
+        "can_work": a.user in able,
         "teams": email_teams.get((a.user or "").lower(), []),
     } for a in rows]}
 

@@ -169,7 +169,7 @@ function HelpDeskTickets() {
   const tagColor = useMemo(() => new Map((tagsData?.tags || []).map((x) => [x.name, x.color])), [tagsData]);
   const priorities: string[] = meta?.priorities || [];
   const teams: string[] = (teamsData?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name);
-  const agents = (agentsData?.agents || []).filter((a: any) => a.is_active)
+  const agents = (agentsData?.agents || []).filter((a: any) => a.is_active && a.can_work !== false)
     .map((a: any) => ({ email: a.email, label: a.agent_name || a.email }));
 
   // client-side pages; select-all covers the current page only
