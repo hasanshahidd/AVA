@@ -494,10 +494,12 @@ def compute_sla_block(db: Session, ticket) -> dict:
     """§A4 nested `sla` block from the ticket's persisted SLA fields + policy.
     FE derives badge state from the timestamps, breach colour from `breached`
     (= status Failed). Safe when no SLA attaches (all null)."""
-    status = ticket.agreement_status
+    from . import sla_state  # lazy: sla_state imports this module
+    status = sla_state.live_status(ticket)  # the list/dashboard rule: finished = verdict, cancelled = N/A
     return {
         "policy": ticket.sla.service_level if ticket.sla else None,
         "agreement_status": status,
+        "cancelled": sla_state.is_cancelled(ticket),
         "breached": status == "Failed",
         "first_responded_on": iso(ticket.first_responded_on),
         "resolution_date": iso(ticket.resolution_date),

@@ -36,14 +36,38 @@ class _Probe:
         object.__setattr__(self, name, value)
 
 
+# Statuses in the Resolved group that END a ticket without resolving it (QA r9 #2): no
+# resolution SLA applies, the stepper shows them as their own end state, and moving into
+# them needs no resolution code. The one rule for all three.
+UNRESOLVED_ENDS = frozenset({"cancelled", "canceled", "rejected"})
+NOT_APPLICABLE = "Not Applicable"
+_DUE = ("First Response Due", "Resolution Due")
+
+
+def ends_unresolved(status) -> bool:
+    return (status is not None and (status.category or "") == "Resolved"
+            and (status.label_agent or "").strip().lower() in UNRESOLVED_ENDS)
+
+
+def is_cancelled(t) -> bool:
+    """The ticket finished as Cancelled / Rejected (not resolved)."""
+    return t.status_category == "Resolved" and ends_unresolved(getattr(t, "status", None))
+
+
 def live_status(t, now: Optional[datetime] = None) -> Optional[str]:
-    """Failed is sticky (as in sla.py); otherwise re-derive from the deadlines."""
+    """Failed is sticky (as in sla.py); a cancelled ticket's SLA is Not Applicable; a finished
+    ticket is judged when it finished and shows its verdict, never a "... Due" label (QA r9 #4)."""
     if t.agreement_status == "Failed":
         return "Failed"
+    if is_cancelled(t):
+        return NOT_APPLICABLE
     if not (t.response_by or t.resolution_by):
         return t.agreement_status
+    finished = t.status_category == "Resolved"
     probe = _Probe(t)
-    sla.refresh_agreement_status(probe, now or datetime.utcnow())
+    sla.refresh_agreement_status(probe, (finished and t.resolution_date) or now or datetime.utcnow())
+    if finished and probe.agreement_status in _DUE:
+        return "Fulfilled"
     return probe.agreement_status
 
 

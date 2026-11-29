@@ -164,14 +164,21 @@ function HelpDeskTickets() {
   // every path on a ticket plus its ancestors ("HQ", "HQ › Tower B", …)
   const locs = useMemo(() => Array.from(new Set(tickets.flatMap((t) => (t.location ? t.location.split(" › ").map((_: string, i: number, a: string[]) => a.slice(0, i + 1).join(" › ")) : []))))
     .sort().map((p) => ({ v: p, l: p })), [tickets]);
-  const statuses: string[] = (meta?.statuses || []).map((s: any) => s.name);
+  // r9: one option per label (processes may each have their own "Open"); the filter matches by label, so all of them
+  const statuses: string[] = Array.from(new Set<string>((meta?.statuses || []).map((s: any) => s.name)));
   // r4: the bulk "Set status" offers only the statuses of the selected tickets' processes
   // (each ticket's workflow still decides per ticket, and a refusal is reported per ticket)
   const bulkStatuses: string[] = useMemo(() => {
     const procs = new Set(tickets.filter((t) => sel.has(t.name)).map((t) => t.process || "incident"));
     return (meta?.statuses || []).filter((s: any) => !s.process || s.process === "shared" || procs.has(s.process))
-      .map((s: any) => s.name);
+      .map((s: any) => s.name).filter((n: string, i: number, a: string[]) => a.indexOf(n) === i);
   }, [meta, tickets, sel]);
+  // r9: a resolving status on a selection with open tickets needs a code + notes (bulk Resolve dialog);
+  // already-resolved tickets move on (Resolved -> Closed) directly
+  const bulkResolving: string[] = useMemo(() => {
+    if (!tickets.some((t) => sel.has(t.name) && !isDone(t))) return [];
+    return (meta?.statuses || []).filter((s: any) => s.resolves).map((s: any) => s.name);
+  }, [meta, tickets, sel, isDone]);
   const tagColor = useMemo(() => new Map((tagsData?.tags || []).map((x) => [x.name, x.color])), [tagsData]);
   const priorities: string[] = meta?.priorities || [];
   const teams: string[] = (teamsData?.teams || []).filter((t: any) => !t.disabled).map((t: any) => t.name);
@@ -255,7 +262,7 @@ function HelpDeskTickets() {
             placeholder="Search subject, #id or contact…"
             className="h-8 w-full rounded-[9px] border border-[#E2E5EC] bg-white pl-9 pr-3 text-[13px] outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15" />
         </div>
-        {pick("status", "Status", [{ v: OPEN, l: "Open (not in the Resolved group)" }, ...plain(statuses)])}
+        {pick("status", "Status", [{ v: OPEN, l: "Any open status (not resolved)" }, ...plain(statuses)])}
         {pick("priority", "Priority", withCurrent("priority", [...plain(priorities), { v: NONE, l: "No priority" }], (v) => v))}
         {pick("team", "Team", withCurrent("team", [...plain(teams), { v: NONE, l: "No team" }], (v) => v))}
         {pick("agent", "Assignee", withCurrent("agent", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))], (v) => v))}
@@ -296,7 +303,7 @@ function HelpDeskTickets() {
         </div>
       )}
 
-      <BulkBar selected={Array.from(sel)} statuses={bulkStatuses} priorities={priorities} teams={teams} agents={agents}
+      <BulkBar selected={Array.from(sel)} statuses={bulkStatuses} resolving={bulkResolving} priorities={priorities} teams={teams} agents={agents}
         onClear={() => setSel(new Set())}
         onDone={(msg) => { setNotice(msg); setSel(new Set()); reload(); }} />
 

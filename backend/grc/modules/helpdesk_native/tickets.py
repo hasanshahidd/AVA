@@ -44,6 +44,7 @@ from ...routers.auth_router import require_auth
 from . import sla, assignment, cmdb_admin, sla_watch
 from . import locations, custom_fields  # wave-e
 from . import first_response  # r7-flow: only genuine agent responses stamp it
+from . import resolution_gate  # r9: a real resolve needs a code + notes
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
     require_tickets_delete,
@@ -770,7 +771,8 @@ def meta(db: Session, tid: int) -> dict:
     return {
         "priorities": [p.name or p.level for p in priorities],
         "ticket_types": [t.name for t in types if t.name],
-        "statuses": [{"name": s.label_agent, "category": s.category, "process": s.process} for s in statuses],
+        "statuses": [{"name": s.label_agent, "category": s.category, "process": s.process,
+                      "resolves": resolution_gate.resolves(s)} for s in statuses],  # r9: bulk Resolve dialog
         "feedback_options": [{"label": f.label, "rating": f.rating} for f in feedback],
     }
 
@@ -871,6 +873,8 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         resolve_assignee(db, tid, ticket, payload["assigned_agent"])
     else:
         assignment.auto_assign(db, ticket)
+    if ticket.assigned_agent:
+        _auto_advance_on_assign(db, tid, ticket)  # r9: owned from the start -> New->Assigned, as assign() does
     # §A4: compute the SLA now so a brand-new ticket shows response_by/resolution_by/
     # agreement_status immediately (not only on the first status change). Guarded —
     # a ticket must still be created when no SLA policy matches.
@@ -899,9 +903,11 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
 
 
 def set_status(db: Session, tid: int, name: str, status_label: str,
-               actor_email: Optional[str] = None, system: bool = False) -> dict:
+               actor_email: Optional[str] = None, system: bool = False,
+               require_resolution: bool = False) -> dict:
     """§A12. Status by label (the UI sends the status `name` = our label).
-    `system` = an integration's recovery resolve (see transition_allowed); audited as such."""
+    `system` = an integration's recovery resolve (see transition_allowed); audited as such.
+    `require_resolution` (the agent endpoints): a real resolve must go through resolve()."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
@@ -911,6 +917,8 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
     ok, reason = transition_allowed(db, tid, ticket, new_status, system=system)
     if not ok:
         return {"ok": False, "error": reason, "code": "transition"}
+    if require_resolution and resolution_gate.refusal(ticket, new_status):
+        return {"ok": False, "error": resolution_gate.NEEDS_RESOLVE, "code": "transition"}
     old_label = ticket.status.label_agent if ticket.status else None
     old_category = ticket.status_category
     if not system:
@@ -941,7 +949,8 @@ def _resolved_status(db: Session, tid: int, process: Optional[str]) -> Optional[
                     HDTicketStatus.enabled == True)  # noqa: E712
             .all())
     proc = process or "incident"
-    rows = [s for s in rows if s.process in (proc, "shared", None)]  # never another process's status
+    rows = [s for s in rows if s.process in (proc, "shared", None)  # never another process's status
+            and resolution_gate.resolves(s)]  # r9: never Cancelled / Rejected
     rows.sort(key=lambda s: (0 if s.process == proc else 1, s.order if s.order is not None else 9999))
     return rows[0] if rows else None
 
@@ -1046,8 +1055,9 @@ def _public_reply(db: Session, tid: int, ticket: HDTicket, content: str,
 
 
 def update(db: Session, tid: int, name: str, payload: dict,
-           actor_email: Optional[str] = None) -> dict:
-    """§A14. priority / ticket_type / status / agent_group by their label values."""
+           actor_email: Optional[str] = None, require_resolution: bool = False) -> dict:
+    """§A14. priority / ticket_type / status / agent_group by their label values.
+    `require_resolution`: as set_status (agent edits must resolve through resolve())."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
@@ -1078,6 +1088,8 @@ def update(db: Session, tid: int, name: str, payload: dict,
             ok, reason = transition_allowed(db, tid, ticket, pending_status)
             if not ok:
                 return {"ok": False, "error": reason, "code": "transition"}
+            if require_resolution and resolution_gate.refusal(ticket, pending_status):  # r9: resolving needs code + notes
+                return {"ok": False, "error": resolution_gate.NEEDS_RESOLVE, "code": "transition"}
 
     if payload.get("priority"):
         from .sla_unify import canonical_name  # a caller still sending 'High' means 'P2 – High'
