@@ -528,7 +528,7 @@ export default function CtemScopesRedesign() {
 
   /* ─────────────────── program home ─────────────────── */
   const kpiCell = (label: string, val: React.ReactNode, color?: string) => (
-    <div style={{ flex: '1 1 90px', minWidth: 90 }}>
+    <div style={{ flex: '1 1 0', minWidth: 0 }}>{/* shrinks below 90px at 1366, so the strip never scrolls sideways */}
       <div style={SK}>{label}</div>
       <div style={{ ...SV, ...(color ? { color } : {}) }}>{val}</div>
     </div>
@@ -559,7 +559,7 @@ export default function CtemScopesRedesign() {
     const area = n >= 2 ? `M ${X(0)},104 ` + pts.map((p, i) => `L ${X(i)},${Y(p.v)}`).join(' ') + ` L ${X(n - 1)},104 Z` : '';
     const chartCard = (title: string, sub: string, body: React.ReactNode) => (
       <div style={{ ...CARD, padding: '11px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 }}><b style={{ fontSize: 13, flex: 'none' }}>{title}</b><span style={{ fontSize: 10.5, color: MUTED, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</span></div>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 }}><b style={{ fontSize: 13, flex: 'none' }}>{title}</b><span style={{ fontSize: 10.5, color: MUTED, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={sub}>{sub}</span></div>
         <div style={{ marginTop: 9 }}>{body}</div>
       </div>
     );

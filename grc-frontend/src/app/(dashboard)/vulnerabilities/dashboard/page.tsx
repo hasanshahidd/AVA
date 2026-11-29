@@ -1092,7 +1092,7 @@ export default function VulnerabilityDashboardPage() {
         </div>
         <div className="bg-white border border-gray-200 rounded-xl p-3 border-l-4" style={{ borderLeftColor: slaColor }}>
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide"><Abbr code="SLA" /> Compliance</p>
-          <p className="text-2xl font-bold mt-1" style={{ color: slaColor }}>{slaPercent}%</p>
+          <p className="text-2xl font-bold mt-1" style={{ color: slaColor }}><Link href="/vulnerabilities/sla" title="SLA compliance by severity - open the SLA breakdown" style={{ color: 'inherit' }}>{slaPercent}%</Link></p>
           <p className="text-xs text-gray-400 mt-1"><N n={overdueCount} f={{ overdue: '1' }} label="Open findings past their due date" /> overdue</p>
         </div>
       </div>

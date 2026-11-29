@@ -1852,7 +1852,7 @@ function CsDropdown({ value, onChange, options, placeholder, minWidth }: {
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minWidth: minWidth || 170,
           border: `1px solid ${open ? C.green : C.bInput}`, background: '#fff', color: C.ink, font: `500 13.5px ${FONT}`,
           padding: '10px 14px', borderRadius: 11, cursor: 'pointer', boxShadow: open ? '0 0 0 3px rgba(13,92,72,.10)' : 'none', transition: 'border-color .12s, box-shadow .12s' }}>
-        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{selected ? selected.label : (placeholder || '—')}</span>
+        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={selected ? selected.label : placeholder}>{selected ? selected.label : (placeholder || '—')}</span>
         <span style={{ color: C.muted, fontSize: 11, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .15s' }}>{CS_ICONS.chevron}</span>
       </button>
       {open && (

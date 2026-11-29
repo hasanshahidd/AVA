@@ -155,6 +155,8 @@
 .disc-cc .data-table tbody tr.clickable{cursor:pointer;transition:background .12s}.disc-cc .data-table tbody tr.clickable:hover{background:var(--panel2)}
 .disc-cc .data-table b{color:var(--ink);font-size:12px}.disc-cc .sub{display:block;color:var(--faint);font-size:9.5px;margin-top:2px}
 .disc-cc .data-table.compact{min-width:620px}
+/* 1366: tighter cells so the device tables fit without a sideways scroll */
+@media(max-width:1400px){.disc-cc .data-table th,.disc-cc .data-table td{padding-left:9px;padding-right:9px}.disc-cc .data-table th{white-space:normal}}
 .disc-cc .row-detail td{background:var(--panel2);padding:14px 16px}
 .disc-cc .device-cell{display:flex;align-items:center;gap:10px}
 .disc-cc .device-icon{width:32px;height:32px;border-radius:10px;background:var(--panel2);display:grid;place-items:center;flex:none}

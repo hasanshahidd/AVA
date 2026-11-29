@@ -54,3 +54,12 @@ the whole number. `context` is a regular expression searched in the text around 
 | explore | `\d+` | `ms$| ms` | target | search time in milliseconds (Explore is agent S's page) |
 | explore | `\d+` | `assets ·` | pager | the result count of the search results on screen |
 | vuln-olddash | `\d+` | `open findings \(\d+%\)` | ratio | enrichment percentage; both counts beside it drill |
+
+## Latest proof run (30 Nov 2026, build idash/ui)
+
+- 1440×900, 47 routes: **unjustified dead = 0 on every page**, one window on every page, no sideways scroll
+  (`idash-tools/logs/ui-dead-ui3b-1440.jsonl`; the old dashboard and three pages fixed during the run re-checked in `ui-dead-ui3c-1440.jsonl`).
+- 1366×768, 47 routes: **unjustified dead = 0 on every page**, one window on every page; the two sideways scrolls found
+  (discovery connections table, CTEM KPI strip) were fixed and re-checked in `ui-dead-ui3c-1366.jsonl`.
+- Seen on screen: CIS library Linux 7,862 and Windows 6,982 open drawers of exactly 7,862 and 6,982 rules;
+  the asset report's Total assets 245 opens 245 assets and PCI scope 0 opens an honest empty list.

@@ -520,7 +520,7 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
         <section style={{ ...card, padding: 0, overflow: 'hidden', border: '1px solid #CFF2E7' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 16px 6px' }}>
             <span style={{ width: 34, height: 34, borderRadius: 9, background: '#EFF5FA', color: '#014A81', display: 'grid', placeItems: 'center', flex: 'none' }}><Crosshair size={17} /></span>
-            <div style={{ flex: 1, minWidth: 0 }}><b style={{ fontSize: 15 }}>After</b><div style={{ fontSize: 11, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>scored on this host · {asset?.name || '—'}</div></div>
+            <div style={{ flex: 1, minWidth: 0 }}><b style={{ fontSize: 15 }}>After</b><div style={{ fontSize: 11, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`scored on this host · ${asset?.name || '—'}`}>scored on this host · {asset?.name || '—'}</div></div>
             {score.delta > 0 && <span style={{ ...pill('#1F7A54', '#E7F5EE'), fontSize: 10.5 }}>↓{score.delta}</span>}
             {score.delta < 0 && <span style={{ ...pill('#B23A3A', '#FBEAEA'), fontSize: 10.5 }}>↑{-score.delta}</span>}
             <b className="num" style={{ fontSize: 30, fontWeight: 600 }}>{score.contextual}</b>
