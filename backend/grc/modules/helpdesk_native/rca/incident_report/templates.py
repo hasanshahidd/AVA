@@ -166,7 +166,7 @@ SBP = Template(
         ("Digital channel downtime: PSP&OD Circular No. 01 of 2023",
          "https://www.sbp.org.pk/circulars/pspod-circular-no-01-of-2023"),
     ),
-    disclaimer="Prepared with AVACOM to help with SBP reporting. The bank remains responsible for what it reports "
+    disclaimer="Prepared with CAIVA to help with SBP reporting. The bank remains responsible for what it reports "
                "and for following the State Bank of Pakistan's current instructions.",
 )
 
@@ -197,7 +197,7 @@ PIR = Template(
     sources=(("Google SRE book: example postmortem", "https://sre.google/sre-book/example-postmortem/"),
              ("NIST SP 800-61 Rev. 3: incident response and lessons learned",
               "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-61r3.pdf")),
-    disclaimer="Internal post-incident review prepared with AVACOM.",
+    disclaimer="Internal post-incident review prepared with CAIVA.",
 )
 
 TEMPLATES = {template.key: template for template in (SBP, PIR)}

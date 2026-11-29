@@ -244,6 +244,7 @@ def test_the_incident_report_renders_with_the_actions_taken(db, client, ai):
 
     html = client.get(f"/helpdesk/tickets/{problem.id}/rca/report/1/export?format=html")
     assert html.status_code == 200 and "Recurring card payment failures" in html.text
+    assert "prepared with CAIVA" in html.text and "AVACOM" not in html.text.upper()  # RFP row 48
     docx = client.get(f"/helpdesk/tickets/{problem.id}/rca/report/1/export?format=docx")
     assert docx.status_code == 200 and docx.content[:2] == b"PK"
 
