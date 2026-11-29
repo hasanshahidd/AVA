@@ -28,15 +28,16 @@ from .common import require_edit, tenant_id
 router = APIRouter(prefix="/helpdesk/tickets", tags=["Help Desk (native)"])
 
 
-def _get(db: Session, tid: int, name: str) -> HDTicket:
+def _get(db: Session, tid: int, name: str, missing: str = "This ticket no longer exists.") -> HDTicket:
     t = tickets._get_ticket(db, tid, name)
     if not t:
-        raise HTTPException(status_code=404, detail="not found")
+        raise HTTPException(status_code=404, detail=missing)
     return t
 
 
 def merge_ticket(db: Session, tid: int, name: str, target_name: str, actor: Optional[str]) -> dict:
-    dup, target = _get(db, tid, name), _get(db, tid, target_name)  # both tenant-scoped
+    dup = _get(db, tid, name)  # both tenant-scoped
+    target = _get(db, tid, target_name, f"There is no ticket #{target_name[:20]}. Check the number and try again.")
     if dup.id == target.id:
         raise HTTPException(status_code=400, detail="A ticket can't be merged into itself.")
     if dup.is_merged:

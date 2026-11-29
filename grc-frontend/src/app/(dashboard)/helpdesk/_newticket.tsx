@@ -110,6 +110,7 @@ const derivePriority = (impact: string, urgency: string): string | null =>
   impact && urgency ? MATRIX[impact]?.[urgency] ?? null : null;
 
 const LEVELS = ["low", "medium", "high"];
+const SUBJECT_REQUIRED = "Subject is required.";
 
 type Section = { header: string; items: Tpl[] };
 
@@ -281,7 +282,7 @@ export function NewTicketDialog({
   };
 
   const submit = async () => {
-    if (!subject.trim()) { setErr("Subject is required."); return; }
+    if (!subject.trim()) { setErr(SUBJECT_REQUIRED); return; }
     setBusy(true); setErr(null);
 
     const payload: Record<string, unknown> = {
@@ -377,7 +378,8 @@ export function NewTicketDialog({
         )
       }
     >
-      <FormError msg={err} />
+      {/* r4: the "subject is required" note goes as soon as a subject is typed or applied */}
+      <FormError msg={err === SUBJECT_REQUIRED && subject.trim() ? null : err} />
       {/* Locked once the ticket exists: edits could no longer be saved. */}
       <fieldset disabled={!!createdName}
         className={`m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0 ${createdName ? "pointer-events-none opacity-60" : ""}`}>
