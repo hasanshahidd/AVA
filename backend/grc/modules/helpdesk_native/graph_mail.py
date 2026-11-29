@@ -6,6 +6,10 @@ memory until expiry. Send = ``POST /users/{mailbox}/sendMail``; receive = unread
 messages fed through ``mail.ingest`` (the same loop guard + threading rules as IMAP),
 marked read only after a successful ingest (IMAP PEEK semantics).
 
+Send creates a draft and then sends it: unlike ``sendMail``, the draft returns the
+``internetMessageId`` Exchange will send with, which mail_thread records so a reply's
+In-Reply-To finds the ticket.
+
 Every HTTP call has a timeout. These functions RAISE on failure; ``mail.send`` and
 ``mail.poll`` catch and log, so a blocked outbound link (common at bank sites) never
 breaks a ticket operation. ``test()`` turns failures into readable errors instead.
@@ -101,9 +105,10 @@ def _call(acc, method: str, path: str, headers: Optional[dict] = None, **kw) -> 
 
 
 # ─── send ────────────────────────────────────────────────────────────────────
-def send(acc, recipients: List[str], subject: str, html: str, headers: Optional[dict] = None) -> None:
-    """Send one HTML mail as the mailbox. ``subject`` is already [#id]-tagged by mail.send.
-    Graph only accepts custom headers named X-*, so only those are carried."""
+def send(acc, recipients: List[str], subject: str, html: str, headers: Optional[dict] = None) -> Optional[str]:
+    """Send one HTML mail as the mailbox; returns its Internet Message-ID. ``subject`` is
+    already [#id]-tagged by mail.send. Graph only accepts custom headers named X-*, so
+    only those are carried."""
     message = {
         "subject": subject,
         "body": {"contentType": "HTML", "content": html},
@@ -112,7 +117,9 @@ def send(acc, recipients: List[str], subject: str, html: str, headers: Optional[
     custom = [{"name": k, "value": str(v)} for k, v in (headers or {}).items() if k.lower().startswith("x-")]
     if custom:
         message["internetMessageHeaders"] = custom
-    _call(acc, "POST", "/sendMail", json={"message": message, "saveToSentItems": True})
+    draft = _call(acc, "POST", "/messages", json=message).json()  # lands in Sent Items once sent
+    _call(acc, "POST", f"/messages/{quote(draft['id'], safe='')}/send")
+    return draft.get("internetMessageId")
 
 
 # ─── receive ─────────────────────────────────────────────────────────────────
@@ -124,7 +131,7 @@ def poll_account(db, tid: int, acc) -> int:
 
     r = _call(acc, "GET", "/mailFolders/inbox/messages",
               params={"$filter": "isRead eq false", "$top": "25",
-                      "$select": "id,subject,from,body,internetMessageHeaders"},
+                      "$select": "id,subject,from,body,internetMessageHeaders,internetMessageId"},
               headers={"Prefer": 'outlook.body-content-type="text"'})
     created = 0
     for m in r.json().get("value") or []:
@@ -132,6 +139,8 @@ def poll_account(db, tid: int, acc) -> int:
             hdrs = Message()  # so mail.auto_generated_reason reads the same headers as IMAP
             for h in m.get("internetMessageHeaders") or []:
                 hdrs[h.get("name") or "X-Unnamed"] = h.get("value") or ""
+            if not hdrs["Message-ID"] and m.get("internetMessageId"):
+                hdrs["Message-ID"] = m["internetMessageId"]
             sender = ((m.get("from") or {}).get("emailAddress") or {}).get("address")
             if mail.ingest(db, tid, hdrs, m.get("subject") or "", sender,
                            (m.get("body") or {}).get("content") or "", acc.email_id):

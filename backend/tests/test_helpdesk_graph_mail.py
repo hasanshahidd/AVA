@@ -14,14 +14,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import HDEmailAccount, HDMailBlockedSender, HDMailIntakeLog, HDMailRule, HDTicket
+from grc.models import HDEmailAccount, HDMailBlockedSender, HDMailIntakeLog, HDMailMessage, HDMailRule, HDTicket
 from grc.modules.helpdesk_native import graph_mail, mail
 
 
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (HDEmailAccount, HDTicket, HDMailRule, HDMailBlockedSender, HDMailIntakeLog):
+    for m in (HDEmailAccount, HDTicket, HDMailRule, HDMailBlockedSender, HDMailIntakeLog, HDMailMessage):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s
@@ -54,6 +54,8 @@ class FakeHttp:
             return httpx.Response(200, json={"access_token": self.token, "expires_in": self.expires_in}, request=req)
         if method == "GET" and url.endswith("/messages"):
             return httpx.Response(200, json={"value": self.inbox}, request=req)
+        if method == "POST" and url.endswith("/messages"):  # draft: Exchange assigns the Message-ID
+            return httpx.Response(201, json={"id": "D/1", "internetMessageId": "<AM0PR@eurprd.outlook.com>"}, request=req)
         if method == "PATCH" and self.fail_patch:
             return httpx.Response(500, json={"error": {"code": "x"}}, request=req)
         return httpx.Response(202 if method == "POST" else 200, json={}, request=req)
@@ -97,16 +99,20 @@ def test_send_builds_graph_payload_with_tag_and_headers(db, monkeypatch):
     monkeypatch.setattr(graph_mail.httpx, "request", http)
     res = mail.send(db, 1, ["req@corp.com"], "Ticket #7: received", "<p>hi</p>", ticket_id=7,
                     headers={"X-Auto-Generated": "hd-acknowledgement", "Reply-To": "dropped@x"})
-    assert res == {"sent": True, "recipients": ["req@corp.com"]}
-    (method, url, kw), = http.of("POST", "/sendMail")
-    assert url == "https://graph.microsoft.com/v1.0/users/helpdesk@bank.com/sendMail"
+    assert res == {"sent": True, "recipients": ["req@corp.com"], "message_id": "<AM0PR@eurprd.outlook.com>"}
+    (method, url, kw), sent = http.of("POST", "/messages")
+    assert url == "https://graph.microsoft.com/v1.0/users/helpdesk@bank.com/messages"
+    assert sent[1] == "https://graph.microsoft.com/v1.0/users/helpdesk@bank.com/messages/D%2F1/send"
     assert kw["headers"]["Authorization"] == "Bearer tok-1"
-    m = kw["json"]["message"]
+    m = kw["json"]
     assert m["subject"] == "Ticket #7: received [#7]"
     assert m["toRecipients"] == [{"emailAddress": {"address": "req@corp.com"}}]
     assert m["body"] == {"contentType": "HTML", "content": "<p>hi</p>"}
     # Graph only allows X- custom headers
     assert m["internetMessageHeaders"] == [{"name": "X-Auto-Generated", "value": "hd-acknowledgement"}]
+    # the id Exchange will send with is recorded against the ticket (reply threading)
+    (row,) = db.query(HDMailMessage).all()
+    assert (row.ticket_id, row.message_id, row.direction) == (7, "am0pr@eurprd.outlook.com", "out")
 
 
 def test_send_failure_is_a_guarded_no_op(db, monkeypatch):
