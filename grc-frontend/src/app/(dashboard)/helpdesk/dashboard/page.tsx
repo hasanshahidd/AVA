@@ -25,9 +25,10 @@ import { AlertTriangle, Clock, Gauge, Inbox, Layers, LifeBuoy, RefreshCw, Shield
 import { Card, Empty, Eyebrow, Loading, T, nfmt } from "../../dashboard/_components/kit";
 import {
   AgentLeaderboard, AgentPerformance, type AgentPerfRow, BacklogAging, Breakdown, BreachTrend, ComplianceGauge, CsatDistribution,
-  DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, type Period, PERIODS, PeriodSelect,
+  DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, NumLink, type Period, PERIODS, PeriodSelect,
   SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
+import { createdIn, useDrill } from "../_drill";
 import { HowThisWorks } from "../_how";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
@@ -40,9 +41,10 @@ type View = (typeof VIEWS)[number]["id"];
 interface Analytics {
   total: number; sla_fulfilled_pct: number | null; sla_met?: number; sla_breached?: number; avg_first_response_hours: number | null;
   avg_resolution_days: number | null; avg_feedback_rating: number | null; feedback_count: number;
+  first_response_count?: number; resolution_count?: number;
   trend: TrendRow[];
   by_team: Record<string, number>; by_priority: Record<string, number>;
-  by_type: Record<string, number>; by_status_category: Record<string, number>;
+  by_type: Record<string, number>; by_status_category: Record<string, number>; by_department?: Record<string, number>;
 }
 type NumberCard = { title: string; delta: number | null; deltaSuffix?: string; negativeIsBetter?: boolean; deltaCaption?: string };
 type ChartCfg = { key: string; data: any[] };
@@ -68,16 +70,20 @@ export default function HelpDeskDashboard() {
   const master = useHd<ChartCfg[]>(`/helpdesk/dashboard-data?type=master&${q}`);
   const trendX = useHd<ChartCfg[]>(`/helpdesk/dashboard-data?type=trend&${q}`);
   const breaches = useHd<ViolationSeries>(`/helpdesk/analytics/sla-violations-overview?period=${encodeURIComponent(periodStat)}`);
-  const feedback = useHd<FeedbackDist>("/helpdesk/analytics/feedback-overview");
+  const feedback = useHd<FeedbackDist>(`/helpdesk/analytics/feedback-overview?${q}`);
   const perf = useHd<{ agents: AgentPerfRow[] }>(`/helpdesk/dashboard-agent-performance?${q}`);
   const base = useHd<any>("/helpdesk/dashboard");
   const tix = useHd<any>("/helpdesk/tickets");
+  // drill-down links: `dw` = the window's tickets (created in it), `dn` = live, any age; both carry Back here
+  const dw = useDrill(createdIn(range));
+  const dn = useDrill();
 
   const a = A.data;
   const nc = cards.data || [];
   const recent: any[] = Array.isArray(base.data?.recent) ? base.data.recent : [];
   const tickets: any[] = Array.isArray(tix.data?.tickets) ? tix.data.tickets : [];
-  const atRisk = useMemo(() => atRiskTickets(tickets).slice(0, 8), [tickets]);
+  const atRiskAll = useMemo(() => atRiskTickets(tickets), [tickets]);
+  const atRisk = atRiskAll.slice(0, 8);
   const slab = useMemo(() => slaBuckets(tickets), [tickets]);
   const pastDue = useMemo(() => execStats(tickets).overdue, [tickets]);
   // Ticket-list panels are a live snapshot; until the list arrives show loading/error, never "no tickets".
@@ -102,12 +108,14 @@ export default function HelpDeskDashboard() {
     return Object.fromEntries((ch.data || []).map((r: any) => [r.channel, r.count])) as Record<string, number>;
   }, [master.data]);
 
+  // each tile opens the tickets its number is computed over; the count in the sub line equals that list's total
+  const judged = (a?.sla_met ?? 0) + (a?.sla_breached ?? 0);
   const kpis = [
-    { icon: <Layers size={15} />, label: "Tickets", value: nfmt(a?.total ?? 0), sub: `created · last ${periodLabel}`, delta: deltaOf(nc[0]) },
-    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? "—" : `${a.sla_fulfilled_pct}%`, sub: "met ÷ (met + breached)", delta: deltaOf(nc[1]) },
-    { icon: <Clock size={15} />, label: "Avg first response", value: fmtH(a?.avg_first_response_hours), sub: "time to first reply", delta: deltaOf(nc[2]) },
-    { icon: <Timer size={15} />, label: "Avg resolution", value: fmtD(a?.avg_resolution_days), sub: "time to resolve", delta: deltaOf(nc[3]) },
-    { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? "—" : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "no ratings yet", delta: deltaOf(nc[4]) },
+    { icon: <Layers size={15} />, label: "Tickets", value: nfmt(a?.total ?? 0), sub: `created · last ${periodLabel}`, delta: deltaOf(nc[0]), href: dw({}) },
+    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? "—" : `${a.sla_fulfilled_pct}%`, sub: `${nfmt(a?.sla_met ?? 0)} met of ${nfmt(judged)} with a verdict`, delta: deltaOf(nc[1]), href: dw({ sla: "met,breached" }) },
+    { icon: <Clock size={15} />, label: "Avg first response", value: fmtH(a?.avg_first_response_hours), sub: `over ${nfmt(a?.first_response_count ?? 0)} answered tickets`, delta: deltaOf(nc[2]), href: dw({ has: "response" }) },
+    { icon: <Timer size={15} />, label: "Avg resolution", value: fmtD(a?.avg_resolution_days), sub: `over ${nfmt(a?.resolution_count ?? 0)} resolved tickets`, delta: deltaOf(nc[3]), href: dw({ has: "resolution" }) },
+    { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? "—" : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "no ratings yet", delta: deltaOf(nc[4]), href: dw({ has: "rating" }) },
   ];
 
   const refreshAll = () => { setRefreshNonce((n) => n + 1); A.reload(); cards.reload(); master.reload(); trendX.reload(); breaches.reload(); feedback.reload(); perf.reload(); base.reload(); tix.reload(); };
@@ -134,7 +142,7 @@ export default function HelpDeskDashboard() {
             ))}
           </div>
           <PeriodSelect value={period} onChange={setPeriod} />
-          <Link href="/helpdesk/tickets?source=vulnerability" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ShieldAlert size={14} /> Security tickets</Link>
+          <Link href={dn({ source: "vulnerability" })} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ShieldAlert size={14} /> Security tickets</Link>
           <button onClick={refreshAll} disabled={busy} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12px] font-semibold text-[#334155] hover:bg-[#F6F7FB] disabled:opacity-70">
             <RefreshCw size={13} className={busy ? "animate-spin" : ""} style={{ color: T.base }} />{busy ? "Refreshing" : "Refresh"}
           </button>
@@ -142,21 +150,33 @@ export default function HelpDeskDashboard() {
       </div>
 
       <HowThisWorks>
-        This is the Help Desk landing page: a read-only picture of the service desk for the window you pick (7, 30 or 90 days).
-        SLA compliance counts tickets created in that window that met their target against those that breached; the open-ticket
-        panels (backlog aging, at-risk, SLA health) look at every open ticket regardless of age. Click a card or ticket to jump to
-        the matching list. Switch to <b>My performance</b> to see only your own numbers. If everything is zero, no tickets exist
-        yet: create one from Tickets → New ticket.
+        This is the Help Desk landing page: a read-only picture of the service desk for the window you pick (7, 30 or 90 days,
+        UTC calendar days ending today). <b>Every number is a link</b>: it opens the ticket list filtered to exactly the tickets it
+        counts, the list shows the same total (&quot;N tickets&quot;), and <b>Back</b> returns here with the same window and view.
+        A percentage or an average opens the tickets it is computed over (its &quot;of N&quot; or &quot;over N&quot; count).
+        The definitions every card and the list share:
+        <ul className="m-0 mt-1 list-disc pl-5">
+          <li><b>Window</b>: tickets <i>created</i> in it (KPIs, breakdowns, TAT, agents, CSAT, breach trend); &quot;resolved&quot;
+            counts use the resolution date. Backlog aging, SLA health, at-risk and &quot;open now&quot; are live, any age.</li>
+          <li><b>Open</b>: any status outside the Resolved group, so On hold (Paused) counts as open.</li>
+          <li><b>Breached</b>: the SLA verdict is failed (first response or resolution past its due time, also while still open).
+            <b> Met</b>: fulfilled. A change still waiting for approval or its window has no verdict yet (&quot;not started&quot;).</li>
+          <li><b>At risk</b>: open, clock running, no verdict yet, and the next deadline is within 24 hours or a pre-breach warning fired.</li>
+          <li><b>SLA fulfilled</b> = met ÷ (met + breached). Averages are wall-clock time from creation.</li>
+        </ul>
+        Switch to <b>My performance</b> to see only your own numbers. If everything is zero, no tickets exist yet: create one from
+        Tickets → New ticket.
       </HowThisWorks>
 
       {view === "mine" ? (
-        <MyPerformance key={refreshNonce} q={q} periodLabel={periodLabel} tickets={tickets} ticketsLoading={tix.loading} />
+        <MyPerformance key={refreshNonce} q={q} periodLabel={periodLabel} tickets={tickets} ticketsLoading={tix.loading} dw={dw} dn={dn} />
       ) : !A.loading && !a ? (
         <Card title="Help Desk analytics"><Empty icon={<Inbox size={16} />} title="Analytics unavailable" body="The Help Desk engine didn't respond — try refreshing in a moment." /></Card>
       ) : (
         <>
           {/* Executive summary */}
-          <ExecSummaryBar tickets={tickets} slaPct={a?.sla_fulfilled_pct ?? null} periodLabel={periodLabel} loading={tix.loading} error={tix.error} />
+          <ExecSummaryBar tickets={tickets} slaPct={a?.sla_fulfilled_pct ?? null} periodLabel={periodLabel} loading={tix.loading} error={tix.error}
+            drill={dn} slaHref={dw({ sla: "met,breached" })} />
 
           {/* Hero: SLA-compliance dial · created-vs-resolved trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -166,18 +186,20 @@ export default function HelpDeskDashboard() {
                   <ComplianceGauge value={a?.sla_fulfilled_pct ?? null} />
                   {/* the two counts the % is computed from — same window, same definition */}
                   <div className="flex w-full items-center justify-center gap-6 text-center">
-                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.success }}>{nfmt(a?.sla_met ?? 0)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">met</p></div>
-                    <div><p className="m-0 text-[18px] font-semibold leading-none" style={{ color: T.danger }}>{nfmt(a?.sla_breached ?? 0)}</p><p className="m-0 mt-1 text-[10.5px] text-[#64748B]">breached</p></div>
+                    <NumLink href={dw({ sla: "met" })} n={a?.sla_met ?? 0} color={T.success} label="met" />
+                    <NumLink href={dw({ sla: "breached" })} n={a?.sla_breached ?? 0} color={T.danger} label="breached" />
                   </div>
                   <p className="m-0 text-center text-[11px] text-[#64748B]">
                     {!ticketsReady ? (tix.error ? "Open-ticket counts unavailable" : "Loading open tickets…")
-                      : <>Open now (any age): <b style={{ color: T.danger }}>{nfmt(pastDue)}</b> past due · <b style={{ color: T.warning }}>{nfmt(slab.atRisk)}</b> due ≤24h</>}
+                      : <>Open now (any age):{" "}
+                        <Link href={dn({ status: "__open", sla: "breached" })} className="font-bold hover:underline" style={{ color: T.danger }}>{nfmt(pastDue)}</Link> past due ·{" "}
+                        <Link href={dn({ sla: "at_risk" })} className="font-bold hover:underline" style={{ color: T.warning }}>{nfmt(slab.atRisk)}</Link> at risk</>}
                   </p>
                 </div>
               )}
             </Card>
             <Card title="Ticket trend" sub={`Created vs resolved · last ${periodLabel}${slaByDate ? " · SLA-fulfilled %" : ""}`} className="xl:col-span-2">
-              {A.loading && !a ? <Loading rows={6} /> : (a?.trend?.length ? <TrendChart data={a.trend} slaByDate={slaByDate} /> : <Empty icon={<Inbox size={16} />} title="No activity in this window" compact />)}
+              {A.loading && !a ? <Loading rows={6} /> : (a?.trend?.length ? <TrendChart data={a.trend} slaByDate={slaByDate} drill={dw} /> : <Empty icon={<Inbox size={16} />} title="No activity in this window" compact />)}
             </Card>
           </div>
 
@@ -185,14 +207,14 @@ export default function HelpDeskDashboard() {
           <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-5">
             {A.loading && !a
               ? Array.from({ length: 5 }, (_, i) => <div key={i} className="h-[92px] animate-pulse rounded-[12px] border border-[#E2E5EC] bg-white" />)
-              : kpis.map((k) => <Kpi key={k.label} icon={k.icon} label={k.label} value={k.value} sub={k.sub} delta={k.delta} href="/helpdesk/tickets" />)}
+              : kpis.map((k) => <Kpi key={k.label} icon={k.icon} label={k.label} value={k.value} sub={k.sub} delta={k.delta} href={k.href} />)}
           </div>
 
           {/* Operations: backlog aging · agent leaderboard · CSAT distribution */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {ticketsReady ? <BacklogAging tickets={tickets} href="/helpdesk/tickets" /> : ticketsPending("Backlog aging")}
-            {ticketsReady ? <AgentLeaderboard tickets={tickets} href="/helpdesk/agents" /> : ticketsPending("Agent leaderboard")}
-            <CsatDistribution fb={feedback.data} href="/helpdesk/tickets" />
+            {ticketsReady ? <BacklogAging tickets={tickets} drill={dn} /> : ticketsPending("Backlog aging")}
+            <AgentLeaderboard rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} drill={dw} />
+            <CsatDistribution fb={feedback.data} drill={dw} periodLabel={periodLabel} />
           </div>
 
           {/* Agent performance (windowed, server-computed) */}
@@ -203,28 +225,30 @@ export default function HelpDeskDashboard() {
             agent&apos;s tickets resolved in the window with exactly one agent reply and never reopened. Agents log time with
             <b>Log time</b> in a ticket&apos;s Time card; an admin sets working hours in Settings → SLA &amp; business hours.
           </HowThisWorks>
-          <AgentPerformance rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} />
+          <AgentPerformance rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} drill={dw} window={range} />
 
           {/* MIS / TAT per team, priority, agent + export + scheduled email */}
-          <TatCard key={`tat-${refreshNonce}`} q={q} periodDays={period} periodLabel={periodLabel} />
+          <TatCard key={`tat-${refreshNonce}`} q={q} periodDays={period} periodLabel={periodLabel} drill={dw} />
 
           {/* SLA health · SLA-breach trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {!ticketsReady
               ? ticketsPending("SLA health")
-              : <SlaPanel tickets={tickets} href="/helpdesk/tickets" />}
-            <BreachTrend series={breaches.data} periodLabel={periodLabel} href="/helpdesk/tickets" />
+              : <SlaPanel tickets={tickets} drill={dn} />}
+            <BreachTrend series={breaches.data} periodLabel={periodLabel} drill={dw} />
           </div>
 
           {/* Breakdowns */}
           <div>
             <Eyebrow className="mb-2">Breakdowns</Eyebrow>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Breakdown title="By priority" sub="Demand by urgency" data={a?.by_priority} kind="priority" href="/helpdesk/tickets" />
-              <Breakdown title="By status" sub="Where tickets sit" data={a?.by_status_category} kind="status" href="/helpdesk/tickets" />
-              <Breakdown title="By team" sub="Load across teams" data={a?.by_team} href="/helpdesk/teams" />
-              <Breakdown title="By type" sub="Nature of requests" data={a?.by_type} href="/helpdesk/tickets" />
-              {byChannel && <Breakdown title="By channel" sub="How tickets arrive" data={byChannel} href="/helpdesk/tickets" />}
+            {/* six cards: 2 x 3 at md, 3 x 2 at xl, so no row is left half empty */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <Breakdown title="By priority" sub="Demand by urgency" data={a?.by_priority} kind="priority" drill={dw} param="priority" noneLabel="No priority" />
+              <Breakdown title="By status" sub="Where tickets sit now" data={a?.by_status_category} kind="status" drill={dw} param="status_category" />
+              <Breakdown title="By team" sub="Load across teams" data={a?.by_team} drill={dw} param="team" noneLabel="No team" />
+              <Breakdown title="By category" sub="Nature of requests" data={a?.by_type} drill={dw} param="category" noneLabel="No category" />
+              <Breakdown title="By department" sub="Who the work is for" data={a?.by_department} drill={dw} param="department" noneLabel="No department" />
+              <Breakdown title="By channel" sub="How tickets arrive" data={byChannel} drill={dw} param="channel" />
             </div>
           </div>
 
@@ -250,7 +274,8 @@ export default function HelpDeskDashboard() {
               )}
             </Card>
 
-            <Card title="At-risk tickets" sub="Open · breached or due within 24h" href="/helpdesk/tickets" cta="All tickets">
+            <Card title="At-risk tickets" sub={<>Open · breached or at risk · <b className="font-semibold text-[#334155]">{nfmt(atRiskAll.length)}</b> tickets{atRiskAll.length > atRisk.length ? `, soonest ${atRisk.length} shown` : ""}</>}
+              href={dn({ status: "__open", sla: "breached,at_risk" })} cta={`All ${nfmt(atRiskAll.length)}`}>
               {!ticketsReady ? (tix.error ? <Empty icon={<Inbox size={16} />} title="Tickets unavailable" body={tix.error} compact /> : <Loading rows={5} />) : atRisk.length === 0 ? (
                 <Empty icon={<AlertTriangle size={16} />} title="Nothing at risk" body="No open ticket is breaching or due within 24 hours." compact />
               ) : (

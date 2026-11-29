@@ -3,7 +3,8 @@
 /** MIS / TAT card on the Help Desk dashboard (RFP row 35): first-response and resolution time
  *  per team, priority and agent, with CSV / Excel export of the whole dashboard and a
  *  "Schedule email" that reuses the Reports scheduler (dataset helpdesk_tat). Private file. */
-import { useState } from "react";
+import Link from "next/link";
+import { useState, type ReactNode } from "react";
 import { CalendarClock, Download, FileSpreadsheet, Inbox } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Card, Empty, Loading, T, nfmt } from "../dashboard/_components/kit";
@@ -13,11 +14,13 @@ import { fmtH } from "./_dash";
 import { HowThisWorks } from "./_how";
 import { useHd } from "./_ui";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { NONE, type Drill, type DrillFn } from "./_drill";
 
 type TatRow = {
   group: string; agent?: string; tickets: number;
   responded: number; avg_first_response_hours: number | null; median_first_response_hours: number | null; first_response_sla_pct: number | null;
   resolved: number; avg_resolution_hours: number | null; median_resolution_hours: number | null; resolution_sla_pct: number | null;
+  first_response_judged?: number; resolution_judged?: number;
 };
 type Tat = { from_date: string; to_date: string; by_team: TatRow[]; by_priority: TatRow[]; by_agent: TatRow[] };
 
@@ -34,8 +37,12 @@ type Tab = (typeof TABS)[number]["id"];
 const pctCell = (v: number | null) => (
   <span style={{ color: v == null ? T.faint : v >= 90 ? T.success : v >= 60 ? T.warning : T.danger }}>{v == null ? "—" : `${v}%`}</span>
 );
+// the list filter a row opens: its team / priority / agent ("No team" / "No priority" = not set)
+const rowFilter = (tab: Tab, r: TatRow): Drill =>
+  tab === "by_agent" ? { agent: r.agent } : tab === "by_team" ? { team: r.group === "No team" ? NONE : r.group }
+    : { priority: r.group === "No priority" ? NONE : r.group };
 
-export function TatCard({ q, periodDays, periodLabel }: { q: string; periodDays: number; periodLabel: string }) {
+export function TatCard({ q, periodDays, periodLabel, drill }: { q: string; periodDays: number; periodLabel: string; drill?: DrillFn }) {
   const tat = useHd<Tat>(`/helpdesk/dashboard-tat?${q}`);
   const [tab, setTabParam] = useQueryParam<Tab>("tat", "by_team", TABS.map((t) => t.id)); // reload/Back keep it
   const setTab = (t: Tab) => setTabParam(t, { replace: true });
@@ -88,7 +95,8 @@ export function TatCard({ q, periodDays, periodLabel }: { q: string; periodDays:
           agent&apos;s utilisation and first-contact resolution). <b>Schedule email</b> sends the TAT report on a timer
           (it always covers the last {periodDays} days before each send); manage it under Reports → Scheduled. For your own
           cut, open Reports → Report builder and pick <b>Help Desk TAT (MIS)</b> or <b>Help Desk Tickets</b>, which now
-          includes first-response columns.
+          includes first-response columns. Every name and number in the table opens the tickets it is computed over
+          (an average opens the tickets that have that time; &quot;within SLA&quot; opens the ones with a target).
         </HowThisWorks>
       </div>
       {err && <p className="m-0 mb-2 text-[12px] text-rose-600">{err}</p>}
@@ -121,18 +129,26 @@ export function TatCard({ q, periodDays, periodLabel }: { q: string; periodDays:
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.agent || r.group} className="border-t border-[#F1F3F7] tabular-nums text-[#334155]">
-                  <td className="py-1.5 pr-2 text-[#0F172A]" title={r.agent}>{r.group}</td>
-                  <td className="py-1.5 text-right">{nfmt(r.tickets)}</td>
-                  <td className="py-1.5 text-right">{fmtH(r.avg_first_response_hours)}</td>
-                  <td className="py-1.5 text-right">{fmtH(r.median_first_response_hours)}</td>
-                  <td className="py-1.5 text-right">{pctCell(r.first_response_sla_pct)}</td>
-                  <td className="py-1.5 text-right">{fmtH(r.avg_resolution_hours)}</td>
-                  <td className="py-1.5 text-right">{fmtH(r.median_resolution_hours)}</td>
-                  <td className="py-1.5 text-right">{pctCell(r.resolution_sla_pct)}</td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                // each value opens the tickets it is computed over (same window); the tooltip gives that count
+                const go = (f: Drill, n: number | undefined) => (drill && n ? drill({ ...rowFilter(tab, r), ...f }) : undefined);
+                const cell = (href: string | undefined, body: ReactNode, tip?: string) => href
+                  ? <Link href={href} className="rounded-[4px] px-0.5 hover:bg-[#F6F7FB] hover:underline" title={tip}>{body}</Link> : <span title={tip}>{body}</span>;
+                const fr = go({ has: "response" }, r.responded), res = go({ has: "resolution" }, r.resolved);
+                const frTip = `Over ${nfmt(r.responded)} answered tickets`, resTip = `Over ${nfmt(r.resolved)} resolved tickets`;
+                return (
+                  <tr key={r.agent || r.group} className="border-t border-[#F1F3F7] tabular-nums text-[#334155]">
+                    <td className="max-w-[220px] truncate py-1.5 pr-2 text-[#0F172A]">{cell(go({}, r.tickets), r.group, `Open the ${nfmt(r.tickets)} tickets`)}</td>
+                    <td className="py-1.5 text-right">{cell(go({}, r.tickets), nfmt(r.tickets))}</td>
+                    <td className="py-1.5 text-right">{cell(fr, fmtH(r.avg_first_response_hours), frTip)}</td>
+                    <td className="py-1.5 text-right">{cell(fr, fmtH(r.median_first_response_hours), frTip)}</td>
+                    <td className="py-1.5 text-right">{cell(go({ fr_sla: "within,late" }, r.first_response_judged), pctCell(r.first_response_sla_pct), `Over ${nfmt(r.first_response_judged ?? 0)} tickets with a response target`)}</td>
+                    <td className="py-1.5 text-right">{cell(res, fmtH(r.avg_resolution_hours), resTip)}</td>
+                    <td className="py-1.5 text-right">{cell(res, fmtH(r.median_resolution_hours), resTip)}</td>
+                    <td className="py-1.5 text-right">{cell(go({ res_sla: "within,late" }, r.resolution_judged), pctCell(r.resolution_sla_pct), `Over ${nfmt(r.resolution_judged ?? 0)} tickets with a resolution target`)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
