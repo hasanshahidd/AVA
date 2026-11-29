@@ -8,6 +8,7 @@ import { Search } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, Note, Select, Textarea, Toggle, hdCall } from "../_admin";
 import { AiSuggest } from "../_ai_assist";
 import { ContractDocuments } from "./_docs";
+import { MAX_CONTRACT_VALUE, contractFormError } from "./_validate";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 export type Opt = { id: number; name: string };
@@ -90,6 +91,8 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
     set("asset_ids", f.asset_ids.includes(id) ? f.asset_ids.filter((x) => x !== id) : [...f.asset_ids, id]);
 
   const save = async () => {
+    const bad = contractFormError(f);
+    if (bad) { setErr(bad); return; }
     setErr(null); setBusy(true);
     const body: Record<string, any> = { ...f, notice_days: f.notice_days || "30" };
     if (isSupplier) { body.customer_id = null; body.department_id = null; body.sla_id = null; body.hours_total = null; }
@@ -189,14 +192,14 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
         </>)}
 
         <Field label="Start date"><Input type="date" value={f.start_date} onChange={(e) => set("start_date", e.target.value)} /></Field>
-        <Field label="End date" hint="Blank = open-ended."><Input type="date" value={f.end_date} onChange={(e) => set("end_date", e.target.value)} /></Field>
-        <Field label="Renewal alert (days before end)"><Input type="number" min={0} value={f.notice_days} onChange={(e) => set("notice_days", e.target.value)} /></Field>
+        <Field label="End date" hint="Blank = open-ended."><Input type="date" min={f.start_date || undefined} value={f.end_date} onChange={(e) => set("end_date", e.target.value)} /></Field>
+        <Field label="Renewal alert (days before end)"><Input type="number" min={0} max={3650} value={f.notice_days} onChange={(e) => set("notice_days", e.target.value)} /></Field>
         <Field label="Expiry email alerts (days before end)" hint="Each window emails the accountable and responsible owners once, e.g. 90,60,30.">
           <Input value={f.alert_days} maxLength={40} onChange={(e) => set("alert_days", e.target.value)} placeholder="90,60,30" />
         </Field>
         <Field label="PO number" hint="The purchase order this contract was bought under."><Input value={f.po_number} maxLength={120} onChange={(e) => set("po_number", e.target.value)} placeholder="e.g. PO-2026-0417" /></Field>
         <Field label="PO date"><Input type="date" value={f.po_date} onChange={(e) => set("po_date", e.target.value)} /></Field>
-        <Field label="Value"><Input type="number" min={0} step="0.01" value={f.value} onChange={(e) => set("value", e.target.value)} /></Field>
+        <Field label="Value"><Input type="number" min={0} max={MAX_CONTRACT_VALUE} step="0.01" value={f.value} onChange={(e) => set("value", e.target.value)} /></Field>
         <Field label="Currency"><Input value={f.currency} maxLength={8} onChange={(e) => set("currency", e.target.value.toUpperCase())} /></Field>
         <Field label="Status" hint="Expired and expiring are worked out from the dates.">
           <Select value={f.status} onChange={(e) => set("status", e.target.value)}>

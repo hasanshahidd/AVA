@@ -67,7 +67,7 @@ def test_create_requires_reference_and_title(db):
 def test_create_rejects_unknown_kind_and_bad_dates(db):
     with pytest.raises(ValueError, match="kind"):
         mk(db, kind="partner")
-    with pytest.raises(ValueError, match="before"):
+    with pytest.raises(ValueError, match="after the start date"):
         mk(db, start_date="2027-01-01", end_date="2026-01-01")
 
 
