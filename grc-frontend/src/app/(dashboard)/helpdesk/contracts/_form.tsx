@@ -109,11 +109,11 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
 
   return (
     <Modal open={open} onClose={onClose} wide fullscreen
-      title={contract ? `Edit contract ${contract.reference}` : "New contract"}
+      title={contract ? `Contract — ${contract.title || contract.reference}` : "New contract"}
       subtitle="Supplier contracts record what a vendor owes you. Customer and internal contracts set the SLA for the tickets they cover."
       footer={<>
-        <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} onClick={save}>{contract ? "Save changes" : "Create contract"}</Btn>
+        <Btn variant="ghost" onClick={onClose}>{canManage ? "Cancel" : "Close"}</Btn>
+        {canManage && <Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} onClick={save}>{contract ? "Save changes" : "Create contract"}</Btn>}
       </>}>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Contract number" required><Input value={f.reference} onChange={(e) => set("reference", e.target.value)} placeholder="e.g. CISCO-SNT-2026-014" /></Field>
@@ -242,6 +242,7 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
       )}
       <div className="mt-4"><Field label="Notes"><RichEditor value={f.notes || ""} onChange={(v) => set("notes", v)} minHeight={90} placeholder="Renewal terms, contacts, anything worth remembering…" /></Field></div>
       {!isSupplier && !f.sla_id && <div className="mt-3"><Note>Without an SLA this contract is listed on covered tickets but does not change their deadlines.</Note></div>}
+      {!canManage && <div className="mt-3"><Note>You can view this contract. A Help Desk administrator can change it.</Note></div>}
       <div className="mt-3"><FormError msg={err} /></div>
     </Modal>
   );

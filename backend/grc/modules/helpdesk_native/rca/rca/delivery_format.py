@@ -125,7 +125,7 @@ def compose(incident, report: dict, link: str, model: str | None = None,
                     for number, item in enumerate(steps[:MAX_STEPS], 1)),
         more_steps=max(0, len(steps) - MAX_STEPS),
         link=link,
-        note=f"Written by AI{f' ({model})' if model else ''} from masked evidence: check it before acting. "
+        note="Written by CAIVA AI from masked evidence: check it before acting. "
              "Commands run only through a fix approved in CAIVA.",
         questions=tuple(_line(redact, item.get("question"), 300) for item in report.get("oncall_questions") or []
                         if isinstance(item, dict) and item.get("question"))

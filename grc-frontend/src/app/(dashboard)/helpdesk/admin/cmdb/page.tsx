@@ -3,7 +3,7 @@
 // Help Desk CMDB admin: CI types (+ attribute definitions), configuration items,
 // relationship types, relationships, and a grouped graph view.
 // All data comes from /helpdesk/admin/cmdb/* (tenant-scoped through apiClient).
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Boxes, Layers, Server, GitBranch, Link2, Network, Pencil, Trash2, Ban, Plus, ListChecks, ChevronRight, ChevronDown, ExternalLink, RefreshCw, X } from "lucide-react";
 import Link from "next/link";
 import { apiClient } from "@/lib/api";
@@ -13,7 +13,8 @@ import { HowThisWorks } from "../../_how";
 import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 import { confirmDialog } from "../../_confirm";
-import { useQueryParam } from "@/lib/useQueryParam";
+import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
+import { humanize } from "@/lib/hdFormat";
 
 const BASE = "/helpdesk/admin/cmdb";
 const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
@@ -66,7 +67,7 @@ function OptSelect({ value, options, onChange, blank }: { value: string; options
   return (
     <Select value={value} onChange={(e) => onChange(e.target.value)}>
       {blank !== undefined && <option value="">{blank}</option>}
-      {opts.map((o) => <option key={o} value={o}>{o}</option>)}
+      {opts.map((o) => <option key={o} value={o}>{humanize(o)}</option>)}
     </Select>
   );
 }
@@ -169,11 +170,13 @@ function TypesTab() {
           hint="Create a type (e.g. Server, Database) to start adding configuration items."
           action={<NewBtn label="New CI type" onClick={() => setEdit({ code: "", name: "", description: "", parent_id: "" })} />} />
       ) : (
-        <Table head={["Code", "Name", "Parent", "Description", ""]}>
+        <Table head={["CI type", "Parent", "Description", ""]}>
           {types.map((t: any) => (
             <tr key={t.id} className="hover:bg-slate-50/60">
-              <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{t.code}</td>
-              <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.name}</td>
+              <td className="px-4 py-2.5">
+                <div className="font-medium text-[var(--color-text)]">{t.name}</div>
+                <div className="font-mono text-[11px] text-slate-400">{t.code}</div>
+              </td>
               <td className="px-4 py-2.5 text-slate-600">{t.parent_id ? (byId.get(t.parent_id) as any)?.name || `#${t.parent_id}` : <span className="text-slate-300">—</span>}</td>
               <td className="max-w-xs truncate px-4 py-2.5 text-slate-500">{t.description || <span className="text-slate-300">—</span>}</td>
               <td className="px-4 py-2.5">
@@ -315,7 +318,6 @@ const CATEGORY_OPTS: [string, string][] = [["all", "All categories"], ["easm", "
 const num = (n: any): string => (typeof n === "number" ? n.toLocaleString() : n != null && n !== "" ? String(n) : "—");
 const yn = (v: any): any => (v === true ? "Yes" : v === false ? "No" : v == null || v === "" ? null : v);
 const joinArr = (v: any): any => (Array.isArray(v) ? (v.length ? v.join(", ") : null) : v);
-const humanize = (k: string): string => k.replace(/_/g, " ").replace(/\b\w/g, (m) => m.toUpperCase());
 
 /** Keep only filled-in attribute values, but never drop the sync-owned `ava` mirror. */
 function buildAttrs(src: any): Record<string, any> {
@@ -599,6 +601,20 @@ function CisTab() {
     disp: { name: c.name, type: (typeName.get(c.ci_type_id) as string) || "", status: c.status, criticality: c.criticality, environment: c.environment, owner: c.owner },
   });
 
+  // The open CI is in the URL (?tab=cis&open=<id> / open=new): Back closes the dialog and stays on
+  // Configuration Items; a reload reopens it (an endpoint is found once the child rows are loaded).
+  const openP = useOpenParam();
+  useEffect(() => {
+    if (!openP.id) { setEdit(null); return; }
+    if (edit && String(edit.id ?? "new") === openP.id) return;
+    if (openP.id === "new") { setEdit(blank); return; }
+    const row = [...cis, ...(childRows || [])].find((c: any) => String(c.id) === openP.id);
+    if (row) { openEdit(row); return; }
+    if (loading) return;
+    if (childRows === null) { if (!childBusy) void loadChildren(); return; }
+    openP.close(); // not in this workspace any more: drop the stale param
+  }, [openP.id, cis, childRows, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const renderRow = (c: any, depth: number) => {
     const expandable = !flat && (c.ci_kind === "domain" || (c.child_count || 0) > 0);
     const open = expandable && expanded.has(c.id);
@@ -634,12 +650,12 @@ function CisTab() {
         </td>
         <td className="px-4 py-2.5 text-slate-600">{(typeName.get(c.ci_type_id) as string) || (c.ci_type_id ? `#${c.ci_type_id}` : "—")}</td>
         <td className="px-4 py-2.5">{cat ? <MiniBadge className={CATEGORY_CHIP[cat] || "bg-slate-100 text-slate-600"}>{CATEGORY_LABEL[cat] || cat}</MiniBadge> : <span className="text-slate-300">—</span>}</td>
-        <td className="px-4 py-2.5"><Chip value={c.status} map={CI_STATUS_CHIP} /></td>
-        <td className="px-4 py-2.5">{c.criticality ? <Chip value={c.criticality} map={CRIT_CHIP} /> : <span className="text-slate-300">—</span>}</td>
+        <td className="px-4 py-2.5"><Chip value={humanize(c.status)} map={CI_STATUS_CHIP} /></td>
+        <td className="px-4 py-2.5">{c.criticality ? <Chip value={humanize(c.criticality)} map={CRIT_CHIP} /> : <span className="text-slate-300">—</span>}</td>
         <td className="px-4 py-2.5 text-slate-600">{c.owner || <span className="text-slate-300">—</span>}</td>
         <td className="px-4 py-2.5">
           <RowBtns>
-            <Btn icon={<Pencil size={13} />} onClick={() => openEdit(c)}>{c.managed_by_inventory ? "View" : "Edit"}</Btn>
+            <Btn icon={<Pencil size={13} />} onClick={() => openP.open(c.id)}>{c.managed_by_inventory ? "View" : "Edit"}</Btn>
             {c.managed_by_inventory ? (
               // Inventory owns the lifecycle: the sync retires the CI when the asset leaves AVA inventory.
               <span title="Retired automatically when the asset leaves CAIVA inventory" aria-label="Retired automatically when the asset leaves CAIVA inventory"
@@ -689,7 +705,7 @@ function CisTab() {
         </div>
         <div className="flex items-center gap-2">
           <RefreshBtn onClick={reloadAll} loading={loading} />
-          <NewBtn label="New CI" onClick={() => setEdit(blank)} />
+          <NewBtn label="New CI" onClick={() => openP.open("new")} />
         </div>
       </div>
       {error && <ErrorBanner msg={error} />}
@@ -698,7 +714,7 @@ function CisTab() {
         anyFilter ? <Empty icon={Server} title="No configuration items match" hint="Try clearing the filters." /> : (
           <EmptyAction icon={Server} title="No configuration items yet — add your first"
             hint="Create a CI, or sync from the CAIVA inventory above."
-            action={<NewBtn label="New CI" onClick={() => setEdit(blank)} />} />
+            action={<NewBtn label="New CI" onClick={() => openP.open("new")} />} />
         )
       ) : (
         <Table head={["Name", "Type", "Category", "Status", "Criticality", "Owner", ""]}>
@@ -718,7 +734,7 @@ function CisTab() {
           })}
         </Table>
       )}
-      {edit && <CiModal init={edit} types={types} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reloadAll(); }} />}
+      {edit && openP.id && <CiModal key={openP.id} init={edit} types={types} onClose={openP.close} onSaved={() => { openP.close(); reloadAll(); }} />}
       {preview && <SyncModal preview={preview} onClose={() => setPreview(null)} onSynced={onSynced} />}
     </div>
   );
@@ -885,7 +901,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
               <div className="flex items-center gap-1.5 text-[13px] font-semibold text-sky-900"><Boxes size={14} /> From CAIVA inventory</div>
               {ava ? (
                 <div className="space-y-3">
-                  <InfoGrid title="Source" rows={[["Category", CATEGORY_LABEL[src.category] || src.category], ["Origin", src.origin_source], ["Last seen", src.last_seen_at ? timeAgo(src.last_seen_at) : null], ["Discovery", src.discovery_state], ["Credentialed", yn(src.credentialed)]]} />
+                  <InfoGrid title="Source" rows={[["Category", CATEGORY_LABEL[src.category] || src.category], ["Origin", humanize(src.origin_source)], ["Last seen", src.last_seen_at ? timeAgo(src.last_seen_at) : null], ["Discovery", humanize(src.discovery_state)], ["Credentialed", yn(src.credentialed)]]} />
                   <InfoGrid title="Network" rows={[["FQDN", net.fqdn], ["IP address", net.ip_address], ["Known IPs", joinArr(net.known_ips)], ["Segment", net.network_segment], ["Internet-facing", yn(net.internet_facing)], ["MAC", net.primary_mac]]} />
                   <InfoGrid title="Operating system" rows={[["Family", os.family], ["Version", os.version || os.normalized], ["Build", os.build], ["Edition", os.edition]]} />
                   <InfoGrid title="Hardware" rows={[["CPU cores", hw.cpu_cores], ["Memory (GB)", hw.memory_gb], ["Storage (GB)", hw.storage_gb], ["Manufacturer", hw.manufacturer], ["Model", hw.model], ["Serial", hw.serial_number]]} />
@@ -911,9 +927,9 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
               <div className="grid gap-3 sm:grid-cols-2">
                 <PropRow label="Name">{init.disp?.name || "—"}</PropRow>
                 <PropRow label="CI type">{init.disp?.type || "—"}</PropRow>
-                <PropRow label="Status"><Chip value={init.disp?.status} map={CI_STATUS_CHIP} /></PropRow>
-                <PropRow label="Criticality">{init.disp?.criticality ? <Chip value={init.disp.criticality} map={CRIT_CHIP} /> : "—"}</PropRow>
-                <PropRow label="Environment">{init.disp?.environment || "—"}</PropRow>
+                <PropRow label="Status"><Chip value={humanize(init.disp?.status)} map={CI_STATUS_CHIP} /></PropRow>
+                <PropRow label="Criticality">{init.disp?.criticality ? <Chip value={humanize(init.disp.criticality)} map={CRIT_CHIP} /> : "—"}</PropRow>
+                <PropRow label="Environment">{humanize(init.disp?.environment) || "—"}</PropRow>
                 <PropRow label="Owner">{init.disp?.owner || "—"}</PropRow>
               </div>
               <Note>Managed by inventory sync — edit it in CAIVA inventory.</Note>
@@ -1221,7 +1237,7 @@ function GraphTab() {
                           <div className="truncate font-medium text-[var(--color-text)]" title={n.name || n.code}>{n.name || n.code}</div>
                           <div className="mt-0.5 truncate font-mono text-xs text-slate-400">{n.code}</div>
                         </div>
-                        <Chip value={n.status} map={CI_STATUS_CHIP} />
+                        <Chip value={humanize(n.status)} map={CI_STATUS_CHIP} />
                       </div>
 
                       <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 text-xs">

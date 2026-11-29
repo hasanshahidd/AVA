@@ -89,7 +89,7 @@ def open_by_team_priority(db: Session, rows: list, now: Optional[datetime] = Non
         out.append({"team": team, "priority": prio[1], "open": len(ts),
                     "unassigned": sum(1 for t in ts if not t.assigned_agent),
                     "breached": sum(1 for t in ts if _verdict(t, now) == "breached"),
-                    "oldest_opened": oldest.date().isoformat() if oldest else None,
+                    "oldest_opened": oldest.isoformat() if oldest else None,
                     "avg_age_days": _mean([(now - t.created_at).total_seconds() / 86400 for t in ts if t.created_at])})
     return _rows(out)
 
@@ -225,8 +225,8 @@ def problem_register(db: Session, rows: list, now: Optional[datetime] = None) ->
                     "root_cause": html_to_text(t.root_cause)[:2000] or None,
                     "workaround": html_to_text(t.workaround)[:2000] or None,
                     "linked_incidents": linked,
-                    "opened": t.created_at.date().isoformat() if t.created_at else None,
-                    "resolved": t.resolution_date.date().isoformat() if t.resolution_date else None})
+                    "opened": t.created_at.isoformat() if t.created_at else None,
+                    "resolved": t.resolution_date.isoformat() if t.resolution_date else None})
     out.sort(key=lambda r: (not r["known_error"], -(r["problem"] or 0)))
     return _rows(out)
 

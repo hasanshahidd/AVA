@@ -51,6 +51,22 @@ def unique_by_name(rows: Iterable) -> List:
     return out
 
 
+def picker_rows(rows: Iterable) -> List:
+    """Rows a category picker may offer: enabled ones, one per label among siblings, and no short alias
+    ("Access") beside its fuller twin ("Access & Accounts"). Order kept; the first row of a label wins.
+    A guard for pickers until the boot heal has merged the data (and against duplicates made later)."""
+    live = [r for r in rows if getattr(r, "enabled", True) is not False]
+    tops = {_key(r.name) for r in live if r.parent_id is None}
+    seen, out = set(), []
+    for r in live:
+        k = (r.level, r.parent_id, _key(r.name))
+        if k in seen or (r.parent_id is None and ALIASES.get(k[2]) in tops):
+            continue
+        seen.add(k)
+        out.append(r)
+    return out
+
+
 def merge(db: Session, tid: int, model) -> int:
     """Merge duplicate top-level categories of one tree. Returns rows removed or disabled."""
     tops = (db.query(model).filter(model.tenant_id == tid, model.level == "category", model.parent_id.is_(None))

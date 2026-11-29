@@ -263,6 +263,16 @@ def _headers(out: dict) -> list:
     return [_safe(c) for c in out["columns"]] or ["(no columns)"]
 
 
+def _file_rows(db: Session, out: dict) -> tuple[list, str]:
+    """(result rows for a file, 'generated' stamp): dates in the house format, workspace time zone."""
+    from ..report_scheduler import house_dates, tenant_tz
+    from .tat import _safe
+    name = tenant_tz.tenant_tz_name(db, tenant_id(db))
+    tz = tenant_tz.zone(name)
+    rows = [[_safe(house_dates.cell(c, tz)) for c in r] for r in out["rows"]]
+    return rows, f"{house_dates.fmt_datetime(datetime.utcnow(), tz)} ({name})"
+
+
 def _sha(sql: str) -> str:
     return hashlib.sha256(sql.encode("utf-8")).hexdigest()[:16]
 
@@ -277,7 +287,6 @@ def file_for(db: Session, owner: Any, script_id: int, fmt: str, stem: str) -> tu
     """(Starlette response with the file, rows, truncated) for a saved script report, as ``owner`` may see it.
     Raises ValueError with a message for the schedule's last-error line."""
     from ...routers.search_router import _report_export  # lazy: no load-time coupling
-    from .tat import _safe
     tid = tenant_id(db)
     if not access(db, owner)[0]:
         raise ValueError("The schedule's owner no longer has access to Help Desk reports.")
@@ -289,9 +298,8 @@ def file_for(db: Session, owner: Any, script_id: int, fmt: str, stem: str) -> tu
         out = execute(db, checked)
     except script_sql.ScriptSqlError as exc:
         raise ValueError(f"The script report '{row.name}' could not run: {exc}") from exc
-    rows = [[_safe(c) for c in r] for r in out["rows"]]
-    info = [("Report", row.name), ("Rows", out["row_count"]),
-            ("Generated", datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"))]
+    rows, generated = _file_rows(db, out)
+    info = [("Report", row.name), ("Rows", out["row_count"]), ("Generated", generated)]
     if out["truncated"]:
         info.append(("Note", f"Only the first {MAX_ROWS:,} rows are included."))
     resp = _report_export(_stem(stem), _headers(out), rows, fmt, title=row.name[:31], info=info)
@@ -393,7 +401,6 @@ def run_adhoc(body: SqlBody, db: Session = Depends(get_db), user: GRCUser = Depe
 @router.post("/export")
 def export_adhoc(body: ExportBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     from ...routers.search_router import _report_export
-    from .tat import _safe
     _need(db, user, write=True)
     tid = tenant_id(db)
     checked = check(db, body.sql)
@@ -401,7 +408,7 @@ def export_adhoc(body: ExportBody, db: Session = Depends(get_db), user: GRCUser 
     _audit(db, tid, user, "script_report.export", None,
            {"query_sha": _sha(checked.sql), "views": checked.views, "rows": out["row_count"], "format": body.format})
     return _report_export(f"script-report-{datetime.utcnow():%Y-%m-%d}", _headers(out),
-                          [[_safe(c) for c in r] for r in out["rows"]], body.format, title="Script report")
+                          _file_rows(db, out)[0], body.format, title="Script report")
 
 
 @router.post("")

@@ -372,9 +372,11 @@ def list_process_categories(process: str, db: Session = Depends(get_db),
     rows = (
         db.query(model)
         .filter(model.tenant_id == tid)
-        .order_by(model.sort_order.asc().nullslast(), model.name.asc())
+        .order_by(model.sort_order.asc().nullslast(), model.id.asc())
         .all()
     )
+    from .category_dedupe import picker_rows  # disabled / merged duplicates never reach a picker
+    rows = sorted(picker_rows(rows), key=lambda c: (c.sort_order is None, c.sort_order or 0, c.name.lower()))
     return {"categories": [{
         "id": c.id,
         "name": c.name,

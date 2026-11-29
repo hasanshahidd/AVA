@@ -320,7 +320,7 @@ export function ReportSection({ report, meta, evidence }: ReportProps) {
 
       {meta && (
         <p className="text-[11.5px] text-slate-400">
-          Written by {meta.model} at {utcDateTime(meta.generated_at)} UTC from the evidence below.
+          Written by CAIVA AI at {utcDateTime(meta.generated_at)} UTC from the evidence below.
           {redacted.length > 0 && ` Masked before sending: ${redacted.map(([k, n]) => `${n} ${k}`).join(", ")}.`}
           {meta.citations_dropped.length > 0 && ` ${meta.citations_dropped.length} citations to unknown evidence were removed.`}
         </p>

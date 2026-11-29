@@ -9,6 +9,12 @@ import { useToast } from '@/components/ui';
 import { apiErrorMessage, reportSchedulesApi } from '@/lib/reportingExtrasApi';
 import { btnRow, inputCls } from './shared';
 
+/** The workspace time zone report cells are shown in (undefined until loaded: the viewer's zone). */
+export function useWorkspaceTimeZone(): string | undefined {
+  const { data } = useQuery({ queryKey: ['report-time-zone'], queryFn: async () => (await reportSchedulesApi.timeZone()).data, staleTime: 5 * 60_000 });
+  return data?.time_zone;
+}
+
 function zoneList(current: string): string[] {
   let all: string[] = [];
   try {

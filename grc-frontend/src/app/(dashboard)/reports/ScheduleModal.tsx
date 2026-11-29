@@ -20,6 +20,7 @@ import {
 } from '@/lib/reportingExtrasApi';
 import { ACCENT, btnGhost, btnPrimary, fieldLabel, datasetLabel, inputCls } from './shared';
 import { fmtDateTimeIn, toZoneInput, tomorrowAt } from './dates';
+import HouseDateTimeInput from './HouseDateTimeInput';
 
 const DEFAULT_TZ = 'Asia/Karachi';
 
@@ -329,14 +330,13 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
           </label>
           <label className="block">
             <span className={fieldLabel}>{shown?.mode === 'edit' ? 'Next send' : 'First send'}</span>
-            <input
-              type="datetime-local"
+            <HouseDateTimeInput
+              label={shown?.mode === 'edit' ? 'Next send' : 'First send'}
               value={startLocal}
-              onChange={(e) => {
-                setStartLocal(e.target.value);
+              onChange={(v) => {
+                setStartLocal(v);
                 setStartTouched(true);
               }}
-              className={inputCls}
             />
             <span className="mt-1 block text-[12px] text-[var(--color-muted)]">
               Workspace time zone: {tz}. Later sends keep this time of day{frequency === 'weekly' ? ' and weekday' : frequency === 'monthly' ? ' and day of the month' : ''}.

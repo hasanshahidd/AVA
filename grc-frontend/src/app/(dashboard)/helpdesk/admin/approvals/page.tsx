@@ -5,7 +5,8 @@
 // parallel until the stage quorum is met; any rejection rejects the request.
 // When no chain matches, the classic single-stage approval runs unchanged.
 // Backend: /helpdesk/admin/approval-chains (approval_chains.py).
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useOpenRecord } from "@/lib/useQueryParam";
 import { ShieldCheck, Pencil, Trash2, Plus, X } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Toggle, hdCall, useConfirmDelete } from "../../_admin";
@@ -45,6 +46,12 @@ export default function ApprovalChainsAdmin() {
   const roleName = (code: string) => o?.roles.find((r) => r.code === code)?.name || code;
   const userName = (email: string) => o?.users.find((u) => u.email === email)?.name || email;
   const [draft, setDraft] = useState<Draft | null>(null);
+  // the chain being edited is in the URL (?open=<id> / ?open=new), so Back closes the dialog and stays here
+  const openP = useOpenRecord(data ? chains : undefined);
+  useEffect(() => {
+    setErr(null);
+    setDraft(openP.isNew ? toDraft() : openP.row ? toDraft(openP.row) : null);
+  }, [openP.id, !!openP.row]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const { pending, run } = useConfirmDelete();
@@ -67,14 +74,14 @@ export default function ApprovalChainsAdmin() {
     const r = draft.id ? await hdCall("put", `${BASE}/${draft.id}`, body) : await hdCall("post", BASE, body);
     setBusy(false);
     if (!r.ok) return setErr(r.error || "Couldn't save the chain.");
-    setDraft(null); reload();
+    openP.close(); reload();
   };
 
   return (
     <div className="flex flex-col gap-4 p-6">
       <PageHeader icon={ShieldCheck} title="Approval chains"
         subtitle="Multi-step approvals: stages in order, approvers in a stage in parallel. No match = single-stage approval."
-        actions={<><RefreshBtn onClick={reload} loading={loading} /><NewBtn label="New chain" onClick={() => { setErr(null); setDraft(toDraft()); }} /></>} />
+        actions={<><RefreshBtn onClick={reload} loading={loading} /><NewBtn label="New chain" onClick={() => openP.open("new")} /></>} />
       <HowThisWorks>
         When a change or service request asks for approval, the most specific enabled chain for it is used (one pinned to
         a change type or request category beats a process-wide one). Stages run in order; everyone in a stage is asked at
@@ -105,7 +112,7 @@ export default function ApprovalChainsAdmin() {
               <td className="px-4 py-2.5"><Chip value={c.enabled ? "Active" : "Disabled"} /></td>
               <td className="px-4 py-2.5 text-right">
                 <div className="inline-flex gap-1">
-                  <Btn variant="subtle" icon={<Pencil size={13} />} onClick={() => { setErr(null); setDraft(toDraft(c)); }}>Edit</Btn>
+                  <Btn variant="subtle" icon={<Pencil size={13} />} onClick={() => openP.open(c.id)}>Edit</Btn>
                   <Btn variant="danger" icon={<Trash2 size={13} />} busy={pending === String(c.id)}
                     onClick={() => run(String(c.id), c.name, () => hdCall("delete", `${BASE}/${c.id}`), reload)}>Delete</Btn>
                 </div>
@@ -115,9 +122,9 @@ export default function ApprovalChainsAdmin() {
         </Table>
       )}
 
-      <Modal open={!!draft} onClose={() => setDraft(null)} wide title={draft?.id ? "Edit approval chain" : "New approval chain"}
+      <Modal open={!!draft} onClose={openP.close} wide title={draft?.id ? `Approval chain — ${draft.name || "untitled"}` : "New approval chain"}
         subtitle="Open approvals keep the stages they started with."
-        footer={<><Btn onClick={() => setDraft(null)}>Cancel</Btn><Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} onClick={save}>Save</Btn></>}>
+        footer={<><Btn onClick={openP.close}>Cancel</Btn><Btn variant="primary" className="!bg-[#005B96] !text-white" busy={busy} onClick={save}>Save</Btn></>}>
         {draft && (
           <div className="flex flex-col gap-3">
             <FormError msg={err} />

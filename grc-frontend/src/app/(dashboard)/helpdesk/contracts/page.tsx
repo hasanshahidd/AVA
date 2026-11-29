@@ -13,7 +13,7 @@ import { ContractImport } from "./_import";
 import { ContractHours, PERIOD_LABEL } from "./_hours";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
-import { useQueryParam } from "@/lib/useQueryParam";
+import { useOpenRecord, useQueryParam } from "@/lib/useQueryParam";
 import { fmtDate } from "../_dates";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
@@ -53,13 +53,16 @@ export default function ContractsPage() {
   const [status, setStatusParam] = useQueryParam<string>("status", "", (v) => TILES.some((t) => t.key === v));
   const setKind = (v: string) => setKindParam(v, { replace: true });
   const setStatus = (v: string) => setStatusParam(v, { replace: true });
-  const [editing, setEditing] = useState<{ key: number; row?: any } | null>(null);
   const [importing, setImporting] = useState(false);
   const [hoursFor, setHoursFor] = useState<any>(null);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
 
   const reload = () => { list.reload(); };
   const rows: any[] = Array.isArray(list.data) ? list.data : [];
+  // the open contract is in the URL (?open=<id> / ?open=new): Back closes it and keeps the list as it was
+  const openP = useOpenRecord(Array.isArray(list.data) ? list.data : undefined);
+  // undefined = no dialog; null = the New form (managers only); a row = that contract (once the list has it)
+  const editing: any | null | undefined = openP.isNew ? (canManage ? null : undefined) : openP.row;
   const o = opts.data;
   const nameOf = (arr: { id: number; name: string }[] | undefined, id: any) => arr?.find((x) => x.id === id)?.name;
   const party = (c: any) =>
@@ -114,7 +117,7 @@ export default function ContractsPage() {
               </button>
             ) : <span className="w-5 shrink-0" />}
             <div className="min-w-0">
-              <div className="font-medium text-[var(--color-text)]">{c.title}</div>
+              <button type="button" onClick={() => openP.open(c.id)} className="text-left font-medium text-[var(--color-text)] hover:text-[#005B96] hover:underline">{c.title}</button>
               <div className="text-[12px] text-slate-500">{c.reference} · {TYPE_LABEL[c.contract_type] || c.contract_type}
                 {children.length > 0 && ` · ${children.length} linked`}</div>
               {c.po_number && <div className="text-[12px] text-slate-500">PO {c.po_number}{c.po_date ? ` · ${fmtDay(c.po_date)}` : ""}</div>}
@@ -140,7 +143,7 @@ export default function ContractsPage() {
           <div className="flex justify-end gap-1">
             {c.kind !== "supplier" && <Btn variant="subtle" icon={<Clock size={14} />} aria-label={`Hours bank of ${c.reference}`} onClick={() => setHoursFor(c)}>Hours</Btn>}
           {canManage && <>
-            <Btn variant="subtle" icon={<Pencil size={14} />} aria-label={`Edit ${c.reference}`} onClick={() => setEditing({ key: Date.now(), row: c })}>Edit</Btn>
+            <Btn variant="subtle" icon={<Pencil size={14} />} aria-label={`Edit ${c.reference}`} onClick={() => openP.open(c.id)}>Edit</Btn>
             <Btn variant="danger" icon={<Trash2 size={14} />} aria-label={`Delete ${c.reference}`} busy={del.pending === String(c.id)}
               onClick={() => del.run(String(c.id), c.reference, () => hdCall("delete", `/contracts/${c.id}`), reload)}>Delete</Btn>
           </>}
@@ -169,7 +172,7 @@ export default function ContractsPage() {
           <RefreshBtn onClick={reload} loading={list.loading} />
           <ExportButtons name="contracts" rows={shown} cols={[["Contract number", (c) => c.reference], ["Title", (c) => c.title], ["Kind", (c) => KIND_LABEL[c.kind] || c.kind], ["Type", (c) => TYPE_LABEL[c.contract_type] || c.contract_type], ["Party", (c) => party(c)], ["Status", (c) => (STATUS[c.effective_status] || STATUS.active).label], ["Start", (c) => c.start_date?.slice(0, 10)], ["End", (c) => c.end_date?.slice(0, 10)], ["PO number", (c) => c.po_number], ["PO date", (c) => c.po_date?.slice(0, 10)], ["Value", (c) => c.value], ["Currency", (c) => c.currency], ["Supplier support ID", (c) => c.support_reference], ["Assets", (c) => (c.assets || []).length], ["Parent", (c) => (c.parent_id ? byId.get(c.parent_id)?.reference : "")]]} />
           {canManage && <Btn variant="ghost" icon={<FileUp size={14} />} onClick={() => setImporting(true)}>Import</Btn>}
-          {canManage && <NewBtn label="New contract" onClick={() => setEditing({ key: Date.now() })} />}
+          {canManage && <NewBtn label="New contract" onClick={() => openP.open("new")} />}
         </>} />
 
       <HowThisWorks id="contracts-page">
@@ -210,9 +213,9 @@ export default function ContractsPage() {
         </Table>
       )}
 
-      {editing && (
-        <ContractForm key={editing.key} open contract={editing.row} options={o} contracts={rows} canManage={canManage}
-          onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
+      {editing !== undefined && (
+        <ContractForm key={openP.id} open contract={editing ?? undefined} options={o} contracts={rows} canManage={canManage}
+          onClose={openP.close} onSaved={() => { openP.close(); reload(); }} />
       )}
       {importing && <ContractImport onClose={() => setImporting(false)} onDone={reload} />}
       {hoursFor && <ContractHours contract={hoursFor} onClose={() => setHoursFor(null)} />}

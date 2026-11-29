@@ -44,3 +44,17 @@ export function splitByActivity<R extends { assigned: number; resolved: number }
   for (const r of rows) (r.assigned || r.resolved ? active : idle).push(r);
   return { active, idle };
 }
+
+/** The ONE Help Desk helper for showing a stored code word to a person: "in_use" -> "In use",
+ *  "network_sweep" -> "Network sweep", "preventive maintenance" -> "Preventive maintenance".
+ *  Sentence case only (the first letter), so "VPN" or "P1 – Critical" stay as they are.
+ *  Help Desk Chip colour maps still match: Chip keys "In use" the same as "in_use". */
+export function humanize(v?: string | null): string {
+  const s = (v ?? "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+/** "Medium impact · High urgency" (blank parts dropped). */
+export function impactUrgency(impact?: string | null, urgency?: string | null): string {
+  return [impact && `${humanize(impact)} impact`, urgency && `${humanize(urgency)} urgency`].filter(Boolean).join(" · ");
+}

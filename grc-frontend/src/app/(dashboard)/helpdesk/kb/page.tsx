@@ -25,6 +25,7 @@ import { AiSuggest } from "../_ai_assist";
 import { KbTabs } from "./_tabs";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
+import { useOpenParam } from "@/lib/useQueryParam";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -224,9 +225,10 @@ export default function KnowledgeBasePage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/articles");
   const catsRes = useHd<any>("/helpdesk/kb/categories");
   const [q, setQ] = useState("");
-  const [compose, setCompose] = useState<{ id: string | null } | null>(null);
-  // ?edit=<id> opens that article in the editor (a ticket's "Create KB article" lands here)
-  useEffect(() => { const id = new URLSearchParams(window.location.search).get("edit"); if (id) setCompose({ id }); }, []);
+  // the article being written is in the URL (?edit=<name> / ?edit=new; a ticket's
+  // "Create KB article" lands on ?edit=<name>): Back closes the editor, reload reopens it
+  const composeP = useOpenParam("edit");
+  const compose = composeP.id ? { id: composeP.id === "new" ? null : composeP.id } : null;
   const [moving, setMoving] = useState(false);
   const [managing, setManaging] = useState(false);
 
@@ -245,7 +247,7 @@ export default function KnowledgeBasePage() {
     return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [articles, q]);
 
-  const onSaved = () => { setCompose(null); reload(); catsRes.reload(); };
+  const onSaved = () => { composeP.close(); reload(); catsRes.reload(); };
 
   return (
     <div className="space-y-5 p-6">
@@ -259,7 +261,7 @@ export default function KnowledgeBasePage() {
           <RefreshBtn onClick={reload} loading={loading} />
           {articles.length > 1 && <Btn icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Move articles</Btn>}
           <Btn icon={<FolderCog size={14} />} onClick={() => setManaging(true)}>Categories</Btn>
-          <NewBtn label="New article" onClick={() => setCompose({ id: null })} />
+          <NewBtn label="New article" onClick={() => composeP.open("new")} />
         </>} />
       <KbTabs />
       <HowThisWorks>
@@ -301,7 +303,7 @@ export default function KnowledgeBasePage() {
                         </div>
                       </div>
                     </Link>
-                    <button type="button" onClick={() => setCompose({ id: String(a.name) })} title="Edit article"
+                    <button type="button" onClick={() => composeP.open(String(a.name))} title="Edit article"
                       className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-[var(--color-base)]">
                       <Pencil size={14} />
                     </button>
@@ -312,7 +314,7 @@ export default function KnowledgeBasePage() {
           ))}
         </div>
       )}
-      {compose && <ComposeModal articleId={compose.id} categories={categories} onClose={() => setCompose(null)} onSaved={onSaved} />}
+      {compose && <ComposeModal key={composeP.id} articleId={compose.id} categories={categories} onClose={composeP.close} onSaved={onSaved} />}
       {managing && <ManageCategoriesModal onClose={() => setManaging(false)} onChanged={() => { reload(); catsRes.reload(); }} />}
       {moving && <MoveArticlesModal articles={articles} onClose={() => setMoving(false)} onMoved={() => { setMoving(false); reload(); catsRes.reload(); }} />}
     </div>

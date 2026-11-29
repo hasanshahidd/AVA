@@ -1,18 +1,20 @@
 "use client";
 
 /** The incident report's read-only fact blocks and its editable fields (port of Avacom incident-report
- *  ui/fact-blocks.tsx, field-editor.tsx, lib/format.ts). A report goes to a regulator: its times are UTC. */
+ *  ui/fact-blocks.tsx, field-editor.tsx, lib/format.ts). A report goes to a regulator: times show in the workspace zone with UTC alongside. */
 import type { ChangeEvent, ReactNode } from "react";
 import { Sparkles } from "lucide-react";
 import { Btn } from "../../_admin";
 import { utcDate } from "../../_ui";
 import type { FactBlock, FieldValue, PreventiveAction, ReportStage, ReportTemplate, ReportVersion, StoredField, TemplateField } from "./_rca_report_types";
 import { CARD, Pill, TONE } from "./_rca_parts";
+import { fmtWithUtc } from "../../../reports/dates";
+import { useWorkspaceTimeZone } from "../../../reports/TimeZoneSetting";
 
-const DATE_TIME = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const parse = (v?: string | null) => { const d = utcDate(v); return isNaN(d.getTime()) ? null : d; };
-/** "15 Oct 2026, 08:35 UTC"; the value itself when it is not a time. */
-export const utc = (v?: string | null) => { const d = parse(v); return d ? `${DATE_TIME.format(d)} UTC` : v || "—"; };
+/** "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)" in the workspace zone, as the .docx / printed report
+ *  writes it; the value itself when it is not a time. */
+export const utc = (v: string | null | undefined, tz?: string) => { const d = parse(v); return d ? fmtWithUtc(d, tz) : v || "—"; };
 /** "2 h 05 min", "12 min", "40 s", as the export writes them. */
 function duration(s: number | null | undefined): string {
   if (s === null || s === undefined) return "—";
@@ -63,6 +65,8 @@ const muted = (text: string) => <p className="text-[13px] text-slate-400">{text}
 const by = (who: string | null) => (who ? ` by ${who}` : "");
 
 export function Facts({ block, report }: { block: FactBlock; report: ReportVersion }) {
+  const tz = useWorkspaceTimeZone();
+  const at = (v?: string | null) => utc(v, tz);
   const { incident, durations, rca, fix, deliveries = [], timeline = [] } = report.facts || ({} as ReportVersion["facts"]);
   if (!incident) return null;
   switch (block) {
@@ -71,9 +75,9 @@ export function Facts({ block, report }: { block: FactBlock; report: ReportVersi
         ["Component at fault", rca?.component], ["Summary by the team", incident.summary]]} />;
     case "times":
       return <Pairs rows={[
-        ["First alert", utc(incident.started_at)], ["Opened in CAIVA", utc(incident.opened_at)],
-        ["Acknowledged", incident.acknowledged_at ? utc(incident.acknowledged_at) + by(incident.acknowledged_by) : "Not recorded"],
-        ["Resolved", incident.resolved_at ? utc(incident.resolved_at) + by(incident.resolved_by) : "Not resolved"],
+        ["First alert", at(incident.started_at)], ["Opened in CAIVA", at(incident.opened_at)],
+        ["Acknowledged", incident.acknowledged_at ? at(incident.acknowledged_at) + by(incident.acknowledged_by) : "Not recorded"],
+        ["Resolved", incident.resolved_at ? at(incident.resolved_at) + by(incident.resolved_by) : "Not resolved"],
         ["Time to acknowledge", duration(durations?.to_acknowledge_s)], ["Time to resolve", duration(durations?.to_resolve_s)],
         ["Duration from the first alert", duration(durations?.outage_s)],
       ]} />;
@@ -106,8 +110,8 @@ export function Facts({ block, report }: { block: FactBlock; report: ReportVersi
       return (
         <ol aria-label="Timeline" className={`${CARD} flex flex-col px-4 py-1 text-[13px]`}>
           {timeline.map((e, i) => (
-            <li key={i} className="grid grid-cols-[11rem_1fr_auto] gap-3 border-b border-slate-100 py-2 last:border-b-0">
-              <span className="tabular-nums text-slate-400">{utc(e.at)}</span>
+            <li key={i} className="grid grid-cols-[18rem_1fr_auto] gap-3 border-b border-slate-100 py-2 last:border-b-0">
+              <span className="tabular-nums text-slate-400">{at(e.at)}</span>
               <span className="min-w-0 break-words text-slate-700">{e.event}</span>
               <span className="text-[12px] text-slate-400">{SOURCE[e.source] ?? e.source}</span>
             </li>
@@ -118,24 +122,24 @@ export function Facts({ block, report }: { block: FactBlock; report: ReportVersi
       if (!fix) return muted("No fix was prepared or approved in CAIVA for this ticket.");
       return (
         <>
-          <Pairs rows={[["Fix", fix.status], ["Prepared by", `${fix.prepared_by}, ${utc(fix.prepared_at)}`],
-            [fix.status === "rejected" ? "Rejected by" : "Approved by", fix.decided_by ? `${fix.decided_by}, ${utc(fix.decided_at)}` : "Not decided"],
+          <Pairs rows={[["Fix", fix.status], ["Prepared by", `${fix.prepared_by}, ${at(fix.prepared_at)}`],
+            [fix.status === "rejected" ? "Rejected by" : "Approved by", fix.decided_by ? `${fix.decided_by}, ${at(fix.decided_at)}` : "Not decided"],
             ["Change ticket", fix.change_ticket], ["Audit trail", fix.audit_trail]]} />
-          <List title="Steps" items={fix.steps.map((s) => `${s.number}. ${s.action}${s.host ? ` (${s.host})` : ""}: ${s.status}${by(s.done_by)}${s.finished_at ? `, ${utc(s.finished_at)}` : ""}${s.simulated ? " (simulated)" : ""}`)} />
+          <List title="Steps" items={fix.steps.map((s) => `${s.number}. ${s.action}${s.host ? ` (${s.host})` : ""}: ${s.status}${by(s.done_by)}${s.finished_at ? `, ${at(s.finished_at)}` : ""}${s.simulated ? " (simulated)" : ""}`)} />
         </>
       );
     case "deliveries":
       return deliveries.length
-        ? <List title="Where the root cause analysis was sent" items={deliveries.map((d) => `${utc(d.sent_at)}: ${d.route} (${d.channel}), ${d.status}, ${d.trigger === "manual" ? `by ${d.sent_by}` : "automatic"}`)} />
+        ? <List title="Where the root cause analysis was sent" items={deliveries.map((d) => `${at(d.sent_at)}: ${d.route} (${d.channel}), ${d.status}, ${d.trigger === "manual" ? `by ${d.sent_by}` : "automatic"}`)} />
         : muted("The root cause analysis was not sent from CAIVA.");
     case "signoff":
       return <Pairs rows={[
         ["Version", `${report.version} (${report.stage} report)`], ["Status", STATUS[report.status]],
-        ["Started by", `${report.created_by}, ${utc(report.created_at)}`], ["Changed by", report.editors.join(", ")],
-        ["Submitted for review by", report.submitted_by ? `${report.submitted_by}, ${utc(report.submitted_at)}` : null],
-        ["Approved by", report.approved_by ? `${report.approved_by}, ${utc(report.approved_at)}` : "Not approved"],
+        ["Started by", `${report.created_by}, ${at(report.created_at)}`], ["Changed by", report.editors.join(", ")],
+        ["Submitted for review by", report.submitted_by ? `${report.submitted_by}, ${at(report.submitted_at)}` : null],
+        ["Approved by", report.approved_by ? `${report.approved_by}, ${at(report.approved_at)}` : "Not approved"],
         [report.approved_by ? "Approval comment" : "Review comment", report.review_comment],
-        ["Facts read from CAIVA", utc(report.facts.read_at)],
+        ["Facts read from CAIVA", at(report.facts.read_at)],
         ["Document fingerprint (sha256)", report.approved_digest ? <code className="break-all text-[12px]">{report.approved_digest}</code> : null],
       ]} />;
     default:
@@ -188,11 +192,12 @@ function ActionsTable({ actions, onChange }: { actions: PreventiveAction[]; onCh
 
 /** The value as the export prints it, for whoever only reads the report. */
 function Shown({ field, value }: { field: TemplateField; value: FieldValue | undefined }) {
+  const tz = useWorkspaceTimeZone();
   if (value === undefined || value === null || value === "" || (Array.isArray(value) && !value.length)) return <p className="text-[13px] italic text-slate-400">Not provided</p>;
   if (field.kind === "actions") return <ActionsTable actions={value as PreventiveAction[]} />;
   const text = field.kind === "money" ? money(value as number, field.unit)
     : field.kind === "number" ? `${(value as number).toLocaleString("en-US")} ${field.unit}`.trim()
-    : field.kind === "datetime" ? utc(value as string)
+    : field.kind === "datetime" ? utc(value as string, tz)
     : field.kind === "multi" ? (value as string[]).join(", ")
     : String(value);
   return <p className="whitespace-pre-line text-[13px] text-slate-700">{text}</p>;
