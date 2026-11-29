@@ -119,7 +119,7 @@ export default function TeamsAdminPage() {
                         )}
                       </td>
                       <td className="text-slate-700">{t.lead_user_name ? <Mark text={t.lead_user_name} q={list.q} /> : '—'}</td>
-                      <td className="text-slate-700">{t.member_count}</td>
+                      <td className="text-slate-700"><button type="button" onClick={() => setManaging(t)} title="Open this team's members" className="cursor-pointer font-semibold hover:text-primary-700 hover:underline">{t.member_count}</button></td>
                       <td>
                         <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${t.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-slate-100 text-slate-600'}`}>
                           {t.is_active ? 'Active' : 'Inactive'}

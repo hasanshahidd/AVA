@@ -40,6 +40,7 @@ import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { cisCoverage } from '@/lib/cisCoverage';
 import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
+import { Drill } from '@/components/interactive';
 import { SCAN_ACTIVITY, SCAN_RUNS } from '@/lib/interactive/pageLists';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -949,9 +950,9 @@ export default function CompliancePanel({ asset }: { asset: any }) {
             <div className="text-[11px] text-[#8A95A1] mt-0.5">
               {scored ? (
                 <>
-                  <b className={'text-[#1F7A54] font-semibold ' + MONO}>{scanStats.passed}</b> pass ·{' '}
-                  <b className={'text-[#B23A3A] font-semibold ' + MONO}>{scanStats.failed}</b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}>{scanStats.errored}</b> error</>} ·{' '}
-                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}>{scanStats.passRate}%</b> of {scanStats.evaluated.toLocaleString()} assessed · {cov.text}</span>
+                  <b className={'text-[#1F7A54] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset" variant="text" as="span">{scanStats.passed}</Drill></b> pass ·{' '}
+                  <b className={'text-[#B23A3A] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'failed' }} count={scanStats.failed} label="Failed CIS checks on this asset" variant="text" as="span">{scanStats.failed}</Drill></b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'error' }} count={scanStats.errored} label="Errored CIS checks on this asset" variant="text" as="span">{scanStats.errored}</Drill></b> error</>} ·{' '}
+                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}>{scanStats.passRate}%</b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
                   {/* the parts of that total, so the 537 on the host row reconciles; each part opens its rules */}
                   {' · '}<button type="button" data-cis-part="benchmark" data-count={ruleCount} onClick={() => setCTab('bench')} title={`Open the ${ruleCount.toLocaleString()} rules of ${bench.title} that run on this asset`} className={PART}>host benchmark {ruleCount.toLocaleString()} ({(scanStats.evaluated - manualAssessed).toLocaleString()} assessed)</button>
                   {(manualCount ?? 0) > 0 && <>{' + '}<button type="button" data-cis-part="manual" data-count={manualCount ?? 0} onClick={() => setCTab('manual')} title={`Open the ${(manualCount ?? 0).toLocaleString()} manual attestation checks of this asset`} className={PART}>manual attestations {(manualCount ?? 0).toLocaleString()} ({manualAssessed.toLocaleString()} assessed)</button></>}

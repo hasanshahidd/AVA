@@ -15,15 +15,16 @@ Wherever such a number has a breakdown, the card or row around it still opens th
 ## Justified exceptions
 
 `page` is the route name in `flows/ui2-routes.txt` (`*` = any page). `text` is a regular expression that must match
-the whole number. `context` is a regular expression searched in the text around it (`*` = anything).
+the whole number. `context` is a regular expression searched in the text around it or in the element path the harness records (`*` = anything).
 
 | page | text | context | kind | reason |
 |---|---|---|---|---|
 | * | `\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?` | `*` | identifier | an IP address or CIDR range names a host or network; it is not a count |
 | * | `[\d,]+` | `(Search.*|Showing |^)[\d,]+ of [\d,]+` | pager | "N of N" counts the rows of the list directly under it, which is already on screen |
 | * | `[\d,]+` | `of [\d,]+ (results|rows|entitlements)|Page \d+ of \d+|page \d+ of [\d,]+|^\d+–\d+ of` | pager | pager position and page size of the list on screen |
+| * | `[\d,]+` | `\[level-count\]` | pager | the match count of the page's search bar (agent S's level search); it counts the list on screen and changes as you type |
 | * | `\d+(\.\d+)+` | `Ensure |CIS_` | identifier | a CIS rule number (1.1.1.1) names a rule; the row opens the rule |
-| dashboard | `77\.2` | `avg risk / 100` | score | the mean risk score (0-100). Its drill is turned off because the rolled-up basis differs from the list; the scored-assets count beside it drills |
+| dashboard | `[\d.]+` | `External .*avg|Internal .*avg` | score | the average risk score of the external / internal assets (traced: `p.m-0.mt-2` under the gauge, not the gauge itself, which drills); the asset counts in that line drill |
 | dashboard | `0` | `■` | ratio | the change between two period counts, each of which drills |
 | risk-posture | `77` | `Mean asset risk` | score | mean risk score in the summary sentence; every count in the sentence drills |
 | disc-discover | `.*` | `Manual only` | identifier | the CIDR target of a discovery scope |
@@ -34,10 +35,13 @@ the whole number. `context` is a regular expression searched in the text around 
 | vuln-sla | `7|30|90|180|365` | `days` | target | SLA policy targets per severity (remediation windows), not counts |
 | vuln-ctem-scopes | `\d+` | `Cycle \d+ live` | identifier | the cycle number of a CTEM scope |
 | vuln-ctem-scopes | `[\d.]+%?` | `of real vulns|Coverage` | ratio | coverage percentage |
-| risk-asset | `[\d.]+%?` | `signals|of live weight|% · muted|pts` | score | risk-score weights, points and data-quality ratio of one asset; the row opens the dimension's breakdown |
+| risk-asset | `[\d.]+%?` | `signals|of live weight|% · muted|pts` | score | risk-score weights and points of one asset (each dimension row opens its breakdown). The last two (75, 4) were traced to the card footnote "Data quality 75% · 4 of 5 signals known": a completeness ratio, not a count |
 | inv-register | `55` | `Inventory score` | score | the inventory data-quality score (0-100) |
 | inv-history | `\d+` | `fields|Ownership|Business|Platform|Lifecycle|Identity|Network|Security|Software|Hardware` | ratio | field-change tallies inside changes (one change carries many fields); the change count beside them drills to the changes |
 | asset-detail,asset-hardware,asset-software,asset-security | `.+` | `GB|DDR|Cores|Sockets|VRAM|modules installed|Version|Uptime|Signature|Engine|Signatures|Days since patch|Hotfixes installed|Encrypted` | attribute | a hardware or software attribute of this one device as reported by its agent, not a count of records |
+| asset-compliance | `\d+%?` | `^\d+%$|this asset host|% of \d+ assessed|of \d+ rules assessed` | score | the CIS score ring, its pass rate, the coverage ratio ("2 of 562 rules assessed") and each co-located asset's own score; pass, fail, error and assessed counts drill |
+| asset-compliance | `20\d\d` | `EOL` | date | the benchmark OS's end-of-life year |
+| asset-compliance | `\d+` | `IP Group|co-located|software benchmark` | pager | counts of the co-located rows listed directly under the IP-group heading |
 | cis-dashboard | `[\d.]+%?` | `Pass Rate|of \d+ assessed` | ratio | pass rate and its denominator |
 | cis-dashboard | `[\d,]+` | `Showing [\d,]+ of` | pager | rows shown of the rule list on screen |
 | cis-asset | `[\d.]+%?` | `Pass Rate|rules assessed` | ratio | pass rate and its denominator; the status tiles beside it filter the list |

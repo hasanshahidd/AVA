@@ -564,7 +564,8 @@ export default function ReportPreview({
   const noun = datasetNoun(req.dataset);
   const kpis = data ? buildKpis(req.dataset, data.total, data.breakdowns, data.cols, noun) : [];
   // An asset report with no row filter covers the register (or the picked assets): its totals open those assets.
-  const assetScope: Filters | null = req.dataset === 'assets' && !req.filters.length && !req.assetCategories?.length
+  const allCats = !req.assetCategories?.length || ['credential', 'uncredential', 'easm', 'pci'].every((c) => req.assetCategories!.includes(c));   // every category = no category limit
+  const assetScope: Filters | null = req.dataset === 'assets' && !req.filters.length && allCats
     ? { scope: 'all', ...(req.assetIds?.length ? { id: req.assetIds.join(',') } : {}) } : null;
   const kpiDrill = (label: string): Filters | null => (!assetScope ? null : label === 'Total assets' ? assetScope : label === 'PCI scope' ? { ...assetScope, pci: '1' } : null);
   const score = data ? coverageScore(req.dataset, data.breakdowns) : null;
