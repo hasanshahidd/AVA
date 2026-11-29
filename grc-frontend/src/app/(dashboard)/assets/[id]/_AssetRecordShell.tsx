@@ -7,6 +7,7 @@
  * the page: `asset` + `overviewData` (buildOverviewData) — no new fetches.
  */
 
+import Link from 'next/link';
 import { BackLink } from '@/components/interactive/BackLink';
 import '../inventory-redesign.css'; // .inv2 tokens (Poppins, mint-teal)
 
