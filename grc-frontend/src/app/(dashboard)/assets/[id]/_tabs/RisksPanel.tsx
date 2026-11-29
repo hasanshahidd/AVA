@@ -365,7 +365,7 @@ function CISCard({ assetId, onOpenCompliance }: { assetId: number; onOpenComplia
       {!cis || !cis.known ? (
         <div className="flex items-start gap-2 rounded-lg border border-dashed border-[#E8ECEE] bg-[#F4F6F7] px-4 py-3 text-[12.5px] text-[#8A95A1]">
           <AlertCircle size={14} className="mt-0.5 flex-none" />
-          No CIS benchmark has been scanned against this asset yet. Run a scan from the Compliance tab to populate this.
+          No host CIS benchmark has been scanned against this asset yet. Run a scan from the Compliance tab to populate this. Manual attestations of software benchmarks are counted on the Compliance tab, not here.
         </div>
       ) : (
         <>

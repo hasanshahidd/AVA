@@ -57,7 +57,7 @@ export default function RuleSearch({ onOpenRule }: { onOpenRule: (id: number) =>
         <SmartSearch entity="cisRules" value={s} onChange={setS} placeholder={`Search ${SCOPE}: rule id, title, section, benchmark…`}>
           {active && (
             <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" aria-live="polite" data-list-count={rows.length} data-list-total={total} data-loading={res.isFetching || undefined}>
-              <b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> rule{total === 1 ? '' : 's'} match
+              <b className="font-semibold text-[#0F172A]" data-rule-total={total}>{total.toLocaleString()}</b> rule{total === 1 ? '' : 's'} match
             </span>
           )}
           <SavedViews scope="cis.library" current={s as unknown as Record<string, unknown>}

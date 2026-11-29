@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { cisCoverage } from '@/lib/cisCoverage';
 import { compliancePluginsApi, assetsApi, integrationsApi, apiClient } from '@/lib/api';
 import ScanProgressModal from './_scan-progress-modal';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -53,6 +54,8 @@ type Run = {
   evidence_hash?: string | null;
   duration_ms?: number | null;
   triggered_by: string;
+  /** the rule's runner: 'manual' = a human attestation, anything else = an automated check */
+  runner_type?: string | null;
   triggered_by_user?: UserRef | null;
   triggered_by_user_id?: number | null;
   started_at?: string | null;
@@ -136,6 +139,15 @@ export default function CompliancePluginsPage() {
   const [hashCopied, setHashCopied] = useState<number | null>(null);
   // Runs activity filter — "all team" vs "only my actions"
   const [runScope, setRunScope] = useState<'all' | 'mine'>('all');
+  // Recent Runs can list exactly what the "Your pass rate" tile counts: your latest pass/fail result per rule (?runs=assessed).
+  const [assessedOnly, setAssessedOnlyState] = useState(false);
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('runs') === 'assessed') { setAssessedOnlyState(true); setRunScope('mine'); } }, []);
+  const setAssessedOnly = (on: boolean) => {
+    setAssessedOnlyState(on);
+    const p = new URLSearchParams(window.location.search);
+    if (on) p.set('runs', 'assessed'); else p.delete('runs');
+    window.history.replaceState(null, '', `${window.location.pathname}?${p.toString()}`);
+  };
 
   // Current user — used to filter "Mine" runs and to mark "(you)" tag.
   // /auth/me returns { authenticated, user: {...} } so we unwrap.
@@ -176,7 +188,7 @@ export default function CompliancePluginsPage() {
 
   const benchmarksQ = useQuery({
     queryKey: ['compliance-plugins.benchmarks'],
-    queryFn: async () => (await compliancePluginsApi.benchmarks()).data as { benchmarks: { benchmark: string; runner_type: string; rule_count: number }[] },
+    queryFn: async () => (await compliancePluginsApi.benchmarks()).data as { benchmarks: { benchmark: string; runner_type: string; rule_count: number; approved_count?: number }[] },
   });
 
   const runsQ = useQuery({
@@ -376,8 +388,12 @@ export default function CompliancePluginsPage() {
     // plugins.length here used to show "500" when the real number is 5,385
     // (or 548 for the Windows 11 benchmark filter).
     const total = pluginsQ.data?.total ?? plugins.length;
-    const critical = plugins.filter((p) => p.severity === 'critical').length;
-    const high = plugins.filter((p) => p.severity === 'high').length;
+    // Severity counts cover the whole filtered library (server side), not the capped page of rows loaded here.
+    const extra = pluginsQ.data as { enabled_total?: number; severity_counts?: Record<string, number> } | undefined;
+    const critical = extra?.severity_counts ? (extra.severity_counts.critical ?? 0) : plugins.filter((p) => p.severity === 'critical').length;
+    const high = extra?.severity_counts ? (extra.severity_counts.high ?? 0) : plugins.filter((p) => p.severity === 'high').length;
+    // ONE library denominator on this page: approved rules that are switched on (the rules you can run).
+    const enabledTotal = extra?.enabled_total ?? total;
     const enabled = plugins.filter((p) => p.enabled).length;
     // ───────────────────────────────────────────────────────────────
     // Pass-rate semantics: "latest run per plugin" snapshot.
@@ -421,8 +437,13 @@ export default function CompliancePluginsPage() {
     // rules scanned so far). This way the KPI reads "60 / 424 — 14%" and
     // stays comparable across users / over time, instead of moving with
     // however many rules each user has personally scanned.
-    const passRateDenominator = total;  // total approved rules in current filter
-    const passRate = passRateDenominator > 0 ? Math.round((passed / passRateDenominator) * 100) : null;
+    // The CIS pass % rule used everywhere: passed / (passed + failed). The library total is the COVERAGE
+    // denominator ("2 of 20,801 library rules assessed"), never the pass-rate denominator: dividing by it
+    // showed "0%" for 2 passed and 0 failed.
+    const passRateDenominator = enabledTotal;  // approved, enabled rules in the current filter
+    const assessed = passed + failed;
+    const passRate = assessed > 0 ? Math.round((passed / assessed) * 100) : null;
+    const manualAssessed = latestPerPlugin.filter((r) => (r.status === 'passed' || r.status === 'failed') && r.runner_type === 'manual').length;
 
     // Pending review count for the new "Pending Review" KPI card
     // (replaces the old "Approved" card which always equalled Total
@@ -433,7 +454,7 @@ export default function CompliancePluginsPage() {
     // delta between "all rules ingested" (visible in ingest jobs) and
     // the approved library. Approximate as 0 unless surfaced.
     const pendingTotal = (pluginsQ.data as { pending_total?: number } | undefined)?.pending_total ?? 0;
-    return { total, critical, high, enabled, totalRuns, passed, failed, passRate, passRateDenominator, pendingTotal };
+    return { total, critical, high, enabled, totalRuns, passed, failed, passRate, passRateDenominator, pendingTotal, assessed, manualAssessed, enabledTotal };
   }, [plugins, pluginsQ.data, runScope, runsQ.data, meQ.data]);
   const assets = useMemo<Array<{ id: number; name: string }>>(() => {
     const a = assetsQ.data;
@@ -579,35 +600,55 @@ export default function CompliancePluginsPage() {
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-5">
         <div className="bg-white border border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Total Rules</div>
-          <div className="text-2xl font-semibold text-gray-900 mt-1">{kpi.total}</div>
-          <div className="text-xs text-gray-400 mt-1">in current filter</div>
+          <div className="text-2xl font-semibold text-gray-900 mt-1">
+            <button type="button" data-kpi="enabled" data-count={kpi.enabledTotal} onClick={() => window.location.assign('/compliance-plugins/library')} title="Approved rules that are switched on: the rules that can be run. Opens the rule search, which lists exactly these." className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.enabledTotal.toLocaleString()}</button>
+          </div>
+          <div className="text-xs text-gray-500 mt-1">approved, enabled rules{benchmark || runner || severity ? ' in this filter' : ''}</div>
+          {kpi.total !== kpi.enabledTotal && (
+            <button type="button" data-kpi="approved" data-count={kpi.total} onClick={() => setTab('library')} title="Every approved rule, switched on or off: the Plugin Library list below" className="mt-0.5 block cursor-pointer border-0 bg-transparent p-0 text-left text-[11px] text-gray-500 underline decoration-dotted underline-offset-[3px] hover:text-blue-700">{kpi.total.toLocaleString()} approved in all · {(kpi.total - kpi.enabledTotal).toLocaleString()} switched off</button>
+          )}
         </div>
         <div className="bg-white border-l-4 border-l-red-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Critical</div>
-          <div className="text-2xl font-semibold text-red-600 mt-1">{kpi.critical}</div>
-          <div className="text-xs text-gray-400 mt-1">highest priority</div>
+          <div className="text-2xl font-semibold text-red-600 mt-1">
+            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => window.location.assign('/compliance-plugins/library?f.severity=critical')} title="Open the rule search on the approved, enabled critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
+          </div>
+          <div className="text-xs text-gray-400 mt-1">approved, enabled critical rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-orange-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">High</div>
-          <div className="text-2xl font-semibold text-orange-600 mt-1">{kpi.high}</div>
-          <div className="text-xs text-gray-400 mt-1">important</div>
+          <div className="text-2xl font-semibold text-orange-600 mt-1">
+            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => window.location.assign('/compliance-plugins/library?f.severity=high')} title="Open the rule search on the approved, enabled high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
+          </div>
+          <div className="text-xs text-gray-400 mt-1">approved, enabled high-severity rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-amber-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Pending Review</div>
-          <div className="text-2xl font-semibold text-amber-600 mt-1">{kpi.pendingTotal}</div>
+          <div className="text-2xl font-semibold text-amber-600 mt-1">
+            <button type="button" data-kpi="pending" data-count={kpi.pendingTotal} onClick={() => window.location.assign('/compliance-plugins/ingest')} title="Open the review queue: the rules waiting for review"
+              className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.pendingTotal.toLocaleString()}</button>
+          </div>
           <div className="text-xs text-gray-400 mt-1" title="Rules extracted from PDFs that are below the auto-approval confidence threshold and waiting for your review on the Import CIS PDF page.">
-            {kpi.pendingTotal > 0 ? 'awaiting your review' : 'all caught up'}
+            {kpi.pendingTotal > 0 ? 'rules waiting for review' : 'no rule is waiting for review'}
           </div>
         </div>
         <div className="bg-white border-l-4 border-l-blue-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">
             Your Pass Rate
           </div>
-          <div className="text-2xl font-semibold text-blue-700 mt-1">
+          <div className={`text-2xl font-semibold mt-1 ${cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? 'text-gray-400' : 'text-blue-700'}`}
+            data-your-pass-rate={kpi.passRate ?? ''} data-cis-low={cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? '1' : '0'} title={cisCoverage(kpi.assessed, kpi.passRateDenominator).note || undefined}>
             {kpi.passRate !== null ? `${kpi.passRate}%` : '—'}
+            {kpi.passRate !== null && <span className="ml-1.5 text-[11px] font-normal text-gray-500">of {kpi.assessed.toLocaleString()} assessed{cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? ' · provisional' : ''}</span>}
           </div>
           <div className="text-xs text-gray-400 mt-1" title="Numerator = distinct rules whose latest run-by-you passed. Denominator = total approved rules. The All-team / Mine toggle drives only the Teammates panel below; this card always reflects your own coverage.">
-            {kpi.passRateDenominator > 0 ? `${kpi.passed} / ${kpi.passRateDenominator}` : 'no scans yet'}
+            {kpi.assessed > 0 ? (
+              <button type="button" data-your-assessed={kpi.assessed} onClick={() => { setRunScope('mine'); setTab('runs'); setAssessedOnly(true); }}
+                className="cursor-pointer border-0 bg-transparent p-0 text-left text-xs text-gray-500 underline decoration-dotted underline-offset-[3px] hover:text-blue-700"
+                title="Open your latest pass or fail result for each rule: exactly the results this tile counts">
+                {kpi.assessed.toLocaleString()} of {kpi.passRateDenominator.toLocaleString()} approved, enabled rules assessed by you ({(kpi.assessed - kpi.manualAssessed).toLocaleString()} scanned, {kpi.manualAssessed.toLocaleString()} manual attestations)
+              </button>
+            ) : 'no scans yet'}
           </div>
         </div>
       </div>
@@ -638,14 +679,14 @@ export default function CompliancePluginsPage() {
                 </h3>
                 <p className="text-xs text-gray-500">
                   {runScope === 'mine'
-                    ? `Your coverage against the ${perUserQ.data.total_rules} approved rules. Latest result per rule.`
-                    : `Coverage by everyone else in your tenant. ${perUserQ.data.total_rules} approved rules total.`}
+                    ? `Your latest result per rule, against the ${perUserQ.data.total_rules.toLocaleString()} approved, enabled rules.`
+                    : `Latest result per rule for everyone else in your tenant, against the ${perUserQ.data.total_rules.toLocaleString()} approved, enabled rules.`}
                 </p>
               </div>
               <div className="text-xs text-gray-400">
                 {runScope === 'mine'
                   ? (visibleRows.length === 0 ? 'you are not in the tenant roster' : '')
-                  : `${scannedCount} of ${visibleRows.length} scanned`}
+                  : `${scannedCount} of ${visibleRows.length} teammates have run a rule`}
               </div>
             </div>
             {visibleRows.length === 0 ? (
@@ -662,6 +703,10 @@ export default function CompliancePluginsPage() {
               const total = perUserQ.data!.total_rules || 0;
               const passBarPct = total > 0 ? (row.passed / total) * 100 : 0;
               const failBarPct = total > 0 ? (row.failed / total) * 100 : 0;
+              // same rule as the "Your pass rate" tile: passed / (passed + failed), with coverage and the provisional flag
+              const rowAssessed = row.passed + row.failed;
+              const rowRate = rowAssessed > 0 ? Math.round((row.passed / rowAssessed) * 100) : null;
+              const rowCov = cisCoverage(rowAssessed, total);
               return (
                 <div key={row.user.id} className="px-4 py-3 flex items-center gap-3">
                   <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-sm font-semibold flex-shrink-0">
@@ -681,10 +726,14 @@ export default function CompliancePluginsPage() {
                     </div>
                   </div>
                   <div className="text-right flex-shrink-0 ml-2">
-                    <div className="text-sm font-semibold tabular-nums text-gray-900">
-                      {row.passed} <span className="text-gray-400 font-normal">/</span> {total}
+                    <div className={`text-sm font-semibold tabular-nums ${rowCov.low ? 'text-gray-400' : 'text-gray-900'}`} data-activity-rate={rowRate ?? ''} data-cis-low={rowCov.low ? '1' : '0'} title={rowCov.note || undefined}>
+                      {rowRate !== null ? `${rowRate}%` : '—'} <span className="text-xs font-normal text-gray-500">{rowRate !== null ? `of ${rowAssessed.toLocaleString()} assessed${rowCov.low ? ' · provisional' : ''}` : 'no pass or fail yet'}</span>
                     </div>
-                    <div className="text-xs text-gray-500 tabular-nums">{row.pass_pct}% passing</div>
+                    <div className="text-xs text-gray-500 tabular-nums">
+                      {isYou && rowAssessed > 0
+                        ? <button type="button" data-activity-assessed={rowAssessed} onClick={() => { setRunScope('mine'); setTab('runs'); setAssessedOnly(true); }} title="Open your latest pass or fail result for each rule" className="cursor-pointer border-0 bg-transparent p-0 text-xs text-gray-500 underline decoration-dotted underline-offset-[3px] hover:text-blue-700">{rowCov.text.replace('rules assessed', 'approved, enabled rules assessed')}</button>
+                        : <span data-activity-assessed={rowAssessed}>{rowCov.text.replace('rules assessed', 'approved, enabled rules assessed')}</span>}
+                    </div>
                   </div>
                 </div>
               );
@@ -701,7 +750,7 @@ export default function CompliancePluginsPage() {
           onClick={() => setTab('library')}
           data-testid="tab-library"
         >
-          Plugin Library ({pluginsQ.data?.total ?? plugins.length})
+          Plugin Library ({(pluginsQ.data?.total ?? plugins.length).toLocaleString()} approved)
         </button>
         <button
           className={`px-4 py-2 text-sm font-medium border-b-2 ${tab === 'assets' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-600'}`}
@@ -837,10 +886,10 @@ export default function CompliancePluginsPage() {
                 value={benchmark}
                 onChange={(e) => setBenchmark(e.target.value)}
               >
-                <option value="">All benchmarks ({benchmarks.reduce((s, b) => s + b.rule_count, 0)})</option>
+                <option value="">All benchmarks ({benchmarks.reduce((s, b) => s + (b.approved_count ?? b.rule_count), 0).toLocaleString()} approved rules)</option>
                 {benchmarks.map((b) => (
                   <option key={b.benchmark} value={b.benchmark}>
-                    {b.benchmark.replace('CIS_Microsoft_Windows_', 'Win ').replace('_Benchmark_', ' ')} ({b.rule_count})
+                    {b.benchmark.replace('CIS_Microsoft_Windows_', 'Win ').replace('_Benchmark_', ' ')} ({(b.approved_count ?? b.rule_count).toLocaleString()}{b.approved_count != null && b.approved_count !== b.rule_count ? ` approved of ${b.rule_count.toLocaleString()} ingested` : ''})
                   </option>
                 ))}
               </select>
@@ -902,7 +951,7 @@ export default function CompliancePluginsPage() {
                   </button>
                 </div>
               ) : (
-                <p className="text-xs text-gray-500">Showing {plugins.length} plugin(s). Select rows to bulk-approve.</p>
+                <p className="text-xs text-gray-500" data-library-shown={plugins.length} data-library-total={kpi.total}>Showing {plugins.length.toLocaleString()} of {kpi.total.toLocaleString()} approved rules{plugins.length < kpi.total ? ' (narrow with a filter, or use Search rules, to reach the rest)' : ''}. Select rows to bulk-approve.</p>
               )}
             </div>
             <div className="inline-flex items-center bg-white border border-gray-300 rounded-md p-0.5">
@@ -1167,10 +1216,19 @@ export default function CompliancePluginsPage() {
         // AND the runs feed: "view yourself" vs "view your colleagues".
         const minRuns = allRuns.filter(isMine);
         const teamRuns = allRuns.filter((r) => !isMine(r));
-        const visibleRuns = runScope === 'mine' ? minRuns : teamRuns;
+        // The tile's basis: your latest run per rule (the feed is newest first), kept when it is a pass or a fail.
+        const seenRule = new Set<number>();
+        const assessedRuns = minRuns.filter((r) => (seenRule.has(r.plugin_id) ? false : (seenRule.add(r.plugin_id), true))).filter((r) => r.status === 'passed' || r.status === 'failed');
+        const visibleRuns = assessedOnly ? assessedRuns : runScope === 'mine' ? minRuns : teamRuns;
         return (
         <div>
-          <div className="text-xs text-gray-500 mb-2 px-1">
+          {assessedOnly && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs text-blue-900" data-runs-assessed={assessedRuns.length}>
+              <span>Your latest pass or fail result for each rule: <b>{assessedRuns.length}</b> rule{assessedRuns.length === 1 ? '' : 's'} assessed (what the “Your pass rate” tile counts). Earlier runs of the same rule are hidden.</span>
+              <button type="button" onClick={() => setAssessedOnly(false)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-blue-700 underline">Show every run</button>
+            </div>
+          )}
+          <div className="text-xs text-gray-500 mb-2 px-1" style={assessedOnly ? { display: 'none' } : undefined}>
             {runScope === 'mine'
               ? `Showing ${minRuns.length} scan${minRuns.length === 1 ? '' : 's'} you personally triggered. Switch to "All team" above to see colleagues' runs.`
               : (teamRuns.length === 0

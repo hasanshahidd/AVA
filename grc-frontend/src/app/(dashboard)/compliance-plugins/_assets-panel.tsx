@@ -31,6 +31,12 @@ type AssetRow = {
   applicable_rules?: number;
 };
 
+/** The CIS pass % rule: passed / (passed + failed); null when nothing has a pass or fail verdict. */
+function passRate(a: { passed: number; failed: number }): number | null {
+  const n = (a.passed || 0) + (a.failed || 0);
+  return n > 0 ? Math.round(((a.passed || 0) / n) * 100) : null;
+}
+
 type AssetGroup = {
   os_family: string;
   label: string;
@@ -121,7 +127,7 @@ const CIS_ASSETS: ListDef<AssetRow & { family: string; familyLabel: string }> = 
     { key: 'scanned', label: 'CIS scan', type: 'bool', trueLabel: 'Scanned assets', falseLabel: 'Assets never scanned', get: (a) => !!a.last_scan_at },
     { key: 'has_connection', label: 'Connection', type: 'bool', trueLabel: 'Assets with a saved connection', falseLabel: 'Assets with no connection', get: (a) => !!a.has_connection },
     { key: 'has_failures', label: 'Failed rules', type: 'bool', trueLabel: 'Assets with failed rules', falseLabel: 'Assets with no failed rule', get: (a) => (a.failed ?? 0) > 0 },
-    { key: 'pass_rate', label: 'Pass rate', type: 'range', unit: '%', options: [{ value: '..50', label: 'Below 50 %' }, { value: '50..80', label: '50–80 %' }, { value: '80..', label: '80 % or more' }], get: (a) => (a.last_scan_at ? a.pass_rate : NaN) },
+    { key: 'pass_rate', label: 'Pass rate', type: 'range', unit: '%', options: [{ value: '..50', label: 'Below 50 %' }, { value: '50..80', label: '50–80 %' }, { value: '80..', label: '80 % or more' }], get: (a) => passRate(a) ?? NaN },
   ],
 };
 
@@ -188,6 +194,9 @@ export default function AssetsPanel() {
   }, [progress?.assetId, progress?.startedAtIso, qc]);
 
   const totalRules = q.data?.totals.total_rules ?? 424;
+  // mean of the per-asset pass rates, over assets that have at least one pass or fail
+  const rated = (q.data?.groups ?? []).flatMap((g) => g.assets).map(passRate).filter((r): r is number => r !== null);
+  const avgRate = rated.length ? Math.round(rated.reduce((s, r) => s + r, 0) / rated.length) : null;
 
   const scanMut = useMutation({
     mutationFn: (assetId: number) =>
@@ -258,11 +267,12 @@ export default function AssetsPanel() {
         ))}
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Avg Pass Rate</div>
-          <div className="mt-1 text-2xl font-semibold text-blue-700">
-            {totals ? `${totals.avg_pass_rate}%` : '—'}
+          <div className="mt-1 text-2xl font-semibold text-blue-700" data-avg-pass-rate={avgRate ?? ''}>
+            {avgRate !== null ? `${avgRate}%` : '—'}
           </div>
-          <div className="text-xs text-gray-500 mt-0.5">
-            {totals ? `of ${totals.total_rules} rules` : ''}
+          <div className="text-xs text-gray-500 mt-0.5" data-avg-basis={rated.length}>
+            {avgRate !== null ? `mean pass rate of the ${rated.length} asset${rated.length === 1 ? '' : 's'} with a pass or fail result` : 'no asset has a pass or fail result yet'}
+            <span className="block text-[10px] font-normal text-gray-500" data-cis-basis>host benchmark only; software-benchmark manual attestations are on each asset&apos;s Compliance tab</span>
           </div>
         </div>
       </div>
@@ -390,18 +400,18 @@ export default function AssetsPanel() {
                                   className={`h-full ${
                                     cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low
                                       ? 'bg-gray-400'
-                                      : a.pass_rate >= 80
+                                      : (passRate(a) ?? 0) >= 80
                                       ? 'bg-green-500'
-                                      : a.pass_rate >= 50
+                                      : (passRate(a) ?? 0) >= 50
                                       ? 'bg-yellow-500'
                                       : 'bg-red-500'
                                   }`}
-                                  style={{ width: `${a.pass_rate}%` }}
+                                  style={{ width: `${passRate(a) ?? 0}%` }}
                                 />
                               </div>
                               <span className="text-xs font-medium text-gray-700" data-cis-coverage data-cis-low={cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low ? '1' : '0'}
                                 title={`${cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).text}. ${cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).note}`}>
-                                {a.pass_rate}%
+                                {passRate(a) !== null ? `${passRate(a)}%` : 'no pass or fail'}
                                 <span className="block text-[10px] font-normal text-gray-500">{cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).text}{cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low ? ' · provisional' : ''}</span>
                               </span>
                             </div>

@@ -365,6 +365,7 @@ export default function CisDashboard() {
               <Empty icon={<ClipboardCheck size={18} />} title="No CIS scan has run yet"
                 body={<>{nfmt(roll.total)} assets in inventory{roll.withBenchmark ? <>, {nfmt(roll.withBenchmark)} already matched to a benchmark and ready to scan</> : null}. Hardening is <b className="font-semibold">unmeasured</b>, not passing — run a scan to populate this dashboard.</>}
                 href="/admin/agents" cta="Connect a scanner" />
+              <p className="m-0 mt-2 text-center text-[11px] text-[#64748B]" data-cis-basis>Host benchmark results only. Software benchmarks on the same host (for example PostgreSQL manual attestations) are counted on the asset’s Compliance tab.</p>
             </div>
           </div>
         </>
@@ -372,7 +373,7 @@ export default function CisDashboard() {
         <>
           {/* ── Answer + trust: posture · coverage honesty · estate by hardening ── */}
           <div className={grid}>
-            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed)" busy={overviewQ.isFetching} className="xl:col-span-4" menu={<TileMenu entity="cisResults" title="CIS check results" />}>
+            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed) · host benchmarks only, software-benchmark manual attestations are on each asset's Compliance tab" busy={overviewQ.isFetching} className="xl:col-span-4" menu={<TileMenu entity="cisResults" title="CIS check results" />}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <Ring pct={roll.passRate} />
                 <div style={{ flex: 1, minWidth: 128 }}>

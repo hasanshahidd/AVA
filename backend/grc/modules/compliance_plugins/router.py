@@ -234,6 +234,8 @@ def _run_to_dict(r: CompliancePluginRun, plugin: Optional[CompliancePlugin] = No
         "plugin_id": r.plugin_id,
         "plugin_key": plugin.plugin_key if plugin else None,
         "plugin_title": plugin.title if plugin else None,
+        # how the rule is evaluated ('manual' = a human attestation, else the automated runner)
+        "runner_type": plugin.runner_type if plugin else None,
         "asset_id": r.asset_id,
         "asset_name": asset.name if asset else None,
         "connection_id": r.connection_id,
@@ -285,6 +287,15 @@ def list_plugins(
     if severity:
         q = q.filter(CompliancePlugin.severity == severity)
     total = q.count()
+    # Rules that can actually be run: the same filter, switched on. This is the denominator the Assets
+    # tab, the rule search and the per-user panel use ("approved, enabled rules").
+    enabled_total = q.filter(CompliancePlugin.enabled.is_(True)).count()
+    # Severity counts over the WHOLE filtered library (not the capped page of rows sent back), on the
+    # page's one basis: approved AND enabled, the same rules the rule search lists.
+    severity_counts = {str(sev or "").lower(): int(n) for sev, n in
+                       q.filter(CompliancePlugin.enabled.is_(True))
+                        .with_entities(CompliancePlugin.severity, func.count(CompliancePlugin.id))
+                        .group_by(CompliancePlugin.severity).all()}
     plugins = q.order_by(CompliancePlugin.benchmark.asc(), CompliancePlugin.rule_id.asc()).limit(limit).all()
     # Aggregate per-plugin pass/fail/error counts for the library table.
     from sqlalchemy import func as _f
@@ -350,6 +361,8 @@ def list_plugins(
         "returned": len(plugins),   # how many actually shipped in this response
         "limit": limit,
         "pending_total": pending_total,
+        "enabled_total": enabled_total,
+        "severity_counts": severity_counts,
         "available_runner_types": sorted(RUNNERS.keys()),
     }
 
@@ -2178,8 +2191,18 @@ def list_benchmarks(
     )
     counts: dict[str, dict[str, Any]] = {}
     for b, rt in rows:
-        c = counts.setdefault(b, {"benchmark": b, "runner_type": rt, "rule_count": 0})
+        c = counts.setdefault(b, {"benchmark": b, "runner_type": rt, "rule_count": 0, "approved_count": 0})
         c["rule_count"] += 1
+    # rule_count is every rule ever ingested (pending, rejected and approved); the library lists only
+    # approved rules, so the picker needs that count to match the rows it opens.
+    for b, n in (
+        db.query(CompliancePlugin.benchmark, func.count(CompliancePlugin.id))
+        .filter((CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
+                CompliancePlugin.review_status.in_(["approved", "auto_approved"]))
+        .group_by(CompliancePlugin.benchmark).all()
+    ):
+        if b in counts:
+            counts[b]["approved_count"] = int(n)
     return {"benchmarks": list(counts.values())}
 
 

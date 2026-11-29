@@ -600,8 +600,9 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
   }
   return (
     <Box title="Asset compliance scores" icon={<ShieldCheck size={15} />} accent={T.base} busy={busy(inv)} className={className}
-      sub="Each asset's CIS benchmark score, rolled up across the fleet — average, distribution, and the assets that need work first">
+      sub="Each asset's host CIS benchmark score, rolled up across the fleet — average, distribution, and the assets that need work first.">
       {inner}
+      <p className="m-0 mt-2 text-[11px] text-[#64748B]" data-cis-basis>Host benchmark results only. Software benchmarks on the same host (for example PostgreSQL manual attestations) are counted on the asset’s Compliance tab.</p>
     </Box>
   );
 }
