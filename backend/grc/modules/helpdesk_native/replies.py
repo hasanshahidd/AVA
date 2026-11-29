@@ -666,6 +666,11 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
             continue
         seen.add(key)
         if action_type == "Assign Agent":
+            from .workable import can_work  # r5-ops: never hand a ticket to a role that can't work it
+            if not can_work(db, value):
+                skipped.append({"action_type": action_type, "value": value,
+                                "reason": "that agent's role has no Help Desk ticket access"})
+                continue
             assign_to = value
         elif action_type == "Assign to Me":
             if not me or not db.query(HDAgent).filter_by(tenant_id=tid, user=me, is_active=True).first():

@@ -116,6 +116,7 @@ export default function ReportsPage() {
           onLoad={openInBuilder}
           onSchedule={(r) => setScheduleEditor({ mode: 'new', source: { kind: 'saved', slug: r.slug, name: r.name } })}
           onGoBuilder={() => setTab('builder')}
+          onScheduleDataset={(snap) => setScheduleEditor({ mode: 'new', source: { kind: 'inline', snapshot: snap } })}
           onDeleted={(r) =>
             setLoadedFrom((cur) => (cur && cur.slug === r.slug && cur.is_mine === r.is_mine ? null : cur))
           }

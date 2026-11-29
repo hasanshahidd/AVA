@@ -120,6 +120,65 @@ _ASSET_HW_KEYS = ("cpu_cores", "memory_gb", "storage_gb", "os_edition", "primary
                   "serial_number", "manufacturer", "model", "host_name", "fqdn")
 
 
+# Help Desk standard reports (RFP row 32; builders in helpdesk_native/std_reports.py, which a
+# test keeps in step with these columns). Ticket rows arrive tenant- and team-scoped.
+_HD_PERMS = ["helpdesk:tickets:*", "helpdesk:reports:view"]
+_HD_STD: Dict[str, tuple] = {   # key -> (label, [(column, header), ...])
+    "hd_std_open_by_team": ("Help Desk: Open tickets by team and priority", [
+        ("team", "Team"), ("priority", "Priority"), ("open", "Open"), ("unassigned", "Unassigned"),
+        ("breached", "SLA breached"), ("oldest_opened", "Oldest opened"), ("avg_age_days", "Avg age (days)")]),
+    "hd_std_sla_breaches": ("Help Desk: SLA breaches this month", [
+        ("ticket", "Ticket"), ("subject", "Subject"), ("process", "Process"), ("team", "Team"),
+        ("priority", "Priority"), ("assigned_to", "Assigned to"), ("missed", "Missed"), ("due", "Due"),
+        ("done", "Done"), ("hours_late", "Hours late")]),
+    "hd_std_daily_flow": ("Help Desk: Tickets created vs resolved per day (last 30 days)", [
+        ("day", "Day"), ("created", "Created"), ("resolved", "Resolved"), ("net_change", "Net change")]),
+    "hd_std_agent_performance": ("Help Desk: Agent performance (last 30 days)", [
+        ("agent", "Agent"), ("assigned", "Assigned"), ("resolved", "Resolved"), ("open_now", "Open now"),
+        ("avg_first_response_hours", "Avg first response (h)"), ("avg_resolution_hours", "Avg resolution (h)"),
+        ("resolution_sla_pct", "Resolution within SLA %"), ("fcr_pct", "First-contact resolution %"),
+        ("utilisation_pct", "Utilisation %"), ("logged_hours", "Logged hours")]),
+    "hd_std_change_success": ("Help Desk: Change success rate", [
+        ("month", "Month"), ("reviewed", "Reviewed"), ("successful", "Successful"),
+        ("successful_with_issues", "Successful with issues"), ("failed", "Failed"), ("rolled_back", "Rolled back"),
+        ("closed_without_review", "Closed without review"), ("success_rate_pct", "Success rate %")]),
+    "hd_std_problem_register": ("Help Desk: Problem and known-error register", [
+        ("problem", "Problem"), ("subject", "Subject"), ("status", "Status"), ("priority", "Priority"),
+        ("team", "Team"), ("known_error", "Known error"), ("root_cause", "Root cause"), ("workaround", "Workaround"),
+        ("linked_incidents", "Linked incidents"), ("opened", "Opened"), ("resolved", "Resolved")]),
+    "hd_std_contract_expiry": ("Help Desk: Contracts expiring in the next 90 days", [
+        ("reference", "Reference"), ("title", "Title"), ("kind", "Kind"), ("party", "Customer / supplier"),
+        ("end_date", "Ends"), ("days_left", "Days left"), ("auto_renew", "Auto-renew"),
+        ("notice_days", "Notice (days)"), ("value", "Value"), ("currency", "Currency"), ("owner", "Owner")]),
+    "hd_std_csat": ("Help Desk: CSAT summary", [
+        ("breakdown", "Breakdown"), ("group", "Group"), ("responses", "Responses"), ("avg_rating", "Avg rating (/5)"),
+        ("satisfied_pct", "Satisfied % (4-5 stars)"), ("dissatisfied", "Dissatisfied (1-2 stars)")]),
+}
+
+
+def _hd_std_builder(key: str):
+    def build(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
+        from ..modules.helpdesk_native import std_reports  # lazy: the HD package is heavy to import
+        return std_reports.build(key, db, rows)
+    return build
+
+
+def _hd_std_spec(key: str) -> DatasetSpec:
+    from ..modules.contracts.models import Contract  # lazy, like the builders
+    cols = _HD_STD[key][1]
+    contract = key == "hd_std_contract_expiry"
+    return DatasetSpec(
+        Contract if contract else HDTicket, permissions=_HD_PERMS,
+        fields=[c for c, _ in cols], labels=dict(cols),
+        search=["title", "reference"] if contract else ["subject"],
+        sortable=["end_date"] if contract else ["created_at"],
+        filterable=({"kind": "badge", "status": "badge", "end_date": "date"} if contract else
+                    {"created_at": "date", "resolution_date": "date", "assigned_agent": "text", "process": "text"}),
+        default_order=("end_date", "asc") if contract else ("created_at", "desc"),
+        summary_builder=_hd_std_builder(key),
+    )
+
+
 def _hd_tat_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
     from ..modules.helpdesk_native import tat  # lazy: the HD package is heavy to import
     return tat.report_rows(db, rows)
@@ -712,6 +771,9 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
 }
 
 
+SERVER_DATASETS.update({k: _hd_std_spec(k) for k in _HD_STD})  # r5-ops Help Desk standard reports
+
+
 # Human labels for the dataset keys — used for the PDF report header and as a
 # fallback label. (The FE keeps its own copy for the dropdown.)
 DATASET_LABELS: Dict[str, str] = {
@@ -729,6 +791,7 @@ DATASET_LABELS: Dict[str, str] = {
     "risk_posture": "Assets Risk Posture",
     "licenses": "Licenses",
 }
+DATASET_LABELS.update({k: v[0] for k, v in _HD_STD.items()})  # r5-ops
 
 
 def _dataset_label(key: str) -> str:
@@ -1175,7 +1238,7 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 AVA_DATASET_ALLOWLIST = [
     "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
-    "risk_posture", "licenses",
+    "risk_posture", "licenses", *_HD_STD,
 ]
 
 

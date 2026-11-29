@@ -10,8 +10,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import (AuditLog, GRCUser, HDAgent, HDSettings, HDTicket, HDTicketActivity, Team,
-                        TeamMember)
+from grc.models import (AuditLog, GRCUser, HDAgent, HDSettings, HDTicket, HDTicketActivity, Permission, Role,
+                        RolePermission, Team, TeamMember, Tenant, UserRole)
+from hd_roles import grant_ticket_role
 from grc.modules.helpdesk_native import csat_followup, tickets
 
 TID = 1
@@ -20,7 +21,8 @@ TID = 1
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (GRCUser, Team, TeamMember, HDAgent, HDSettings, HDTicket, HDTicketActivity, AuditLog):
+    for m in (GRCUser, Team, TeamMember, HDAgent, HDSettings, HDTicket, HDTicketActivity, AuditLog,
+              Tenant, Role, Permission, RolePermission, UserRole):  # r5-ops: agents need a ticket-capable role
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([
@@ -28,6 +30,8 @@ def db(monkeypatch):
         HDAgent(tenant_id=TID, user="off@x.com", agent_name="Off", is_active=False),
         HDAgent(tenant_id=2, user="other@x.com", agent_name="Other", is_active=True),
     ])
+    for e in ("on@x.com", "off@x.com", "other@x.com"):
+        grant_ticket_role(s, e)
     s.commit()
     # heavy collaborators of create_ticket that these tests don't exercise
     monkeypatch.setattr(tickets, "_default_open_status", lambda *a, **k: None)
@@ -90,7 +94,8 @@ def test_no_pick_uses_auto_assignment_silently(db):
 
 # ─── the low-CSAT follow-up (a real internal creator) ───────────────────────
 def _csat_original(db, lead_email):
-    lead = GRCUser(username=lead_email.split("@")[0], email=lead_email)
+    lead = (db.query(GRCUser).filter(GRCUser.email == lead_email).first()  # agents' users exist (fixture)
+            or GRCUser(username=lead_email.split("@")[0], email=lead_email))
     db.add(lead)
     db.flush()
     team = Team(tenant_id=TID, name="Network", lead_user_id=lead.id, is_active=True)

@@ -13,8 +13,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import (AuditLog, HDAgent, HDArticle, HDArticleCategory, HDTicket,
-                        HDTicketActivity, HDTicketStatus, Tenant)
+from grc.models import (AuditLog, GRCUser, HDAgent, HDArticle, HDArticleCategory, HDTicket,
+                        HDTicketActivity, HDTicketStatus, Permission, Role, RolePermission, Tenant, UserRole)
+from hd_roles import grant_ticket_role
 from grc.modules.helpdesk_native import assignment, kb, replies, router as hd_router, tickets
 
 TID = 1
@@ -24,7 +25,8 @@ TID = 1
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, HDAgent, HDTicket, HDTicketStatus, HDTicketActivity,
-              HDArticle, HDArticleCategory, AuditLog):
+              HDArticle, HDArticleCategory, AuditLog,
+              GRCUser, Role, Permission, RolePermission, UserRole):  # r5-ops: agents need a ticket-capable role
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=TID, name="Acme", slug="acme"))
@@ -34,6 +36,8 @@ def db():
         HDAgent(tenant_id=2, user="other@x.com", agent_name="Other", is_active=True),
     ])
     s.add(HDTicket(id=1, tenant_id=TID, subject="printer", status_category="Open"))
+    for e in ("on@x.com", "off@x.com", "other@x.com"):
+        grant_ticket_role(s, e)
     s.commit()
     yield s
     s.close()

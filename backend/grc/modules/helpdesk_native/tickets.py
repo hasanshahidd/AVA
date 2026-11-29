@@ -429,16 +429,21 @@ def is_valid_status_transition(old_status, new_status) -> bool:
     return True
 
 
-def transition_allowed(db: Session, tid: int, ticket, new_status) -> tuple[bool, Optional[str]]:
+def transition_allowed(db: Session, tid: int, ticket, new_status,
+                       system: bool = False) -> tuple[bool, Optional[str]]:
     """Flow #2 — enforce the data-driven state machine (grc_hd_state_transition,
     seeded from the workbook's 'Allowed Next'). Returns (ok, reason).
 
     Only enforces when the tenant has transitions seeded for THIS ticket's process
     (so legacy / un-seeded tenants are unchanged). A no-op (same status) is always
     allowed. A matched transition carrying guard='approved' additionally requires
-    the ticket to be approved first — the bridge to the approvals engine (#3)."""
+    the ticket to be approved first — the bridge to the approvals engine (#3).
+    `system`: an integration's own recovery signal (NMS "up" alert) may resolve its
+    ticket from any status; callers audit it as a system resolution (r5-ops)."""
     cur = ticket.status_id
     if cur is None or new_status.id == cur:
+        return True, None
+    if system and new_status.category == RESOLVED:
         return True, None
     process = (ticket.process or "incident")
     defined = (db.query(HDStateTransition.id)
@@ -887,15 +892,16 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
 
 
 def set_status(db: Session, tid: int, name: str, status_label: str,
-               actor_email: Optional[str] = None) -> dict:
-    """§A12. Status by label (the UI sends the status `name` = our label)."""
+               actor_email: Optional[str] = None, system: bool = False) -> dict:
+    """§A12. Status by label (the UI sends the status `name` = our label).
+    `system` = an integration's recovery resolve (see transition_allowed); audited as such."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
     new_status = _status_by_label(db, tid, status_label)
     if not new_status:
         return {"ok": False, "error": "That status doesn't exist any more. Refresh the page and pick another."}
-    ok, reason = transition_allowed(db, tid, ticket, new_status)
+    ok, reason = transition_allowed(db, tid, ticket, new_status, system=system)
     if not ok:
         return {"ok": False, "error": reason, "code": "transition"}
     old_label = ticket.status.label_agent if ticket.status else None
@@ -904,8 +910,8 @@ def set_status(db: Session, tid: int, name: str, status_label: str,
     db.commit()
     hd_audit(
         db, tenant_id=tid, actor_email=actor_email,
-        action="ticket.status_change", entity="ticket", entity_id=ticket.id,
-        before={"status": old_label}, after={"status": new_status.label_agent},
+        action="ticket.system_resolve" if system else "ticket.status_change", entity="ticket",
+        entity_id=ticket.id, before={"status": old_label}, after={"status": new_status.label_agent},
     )
     db.commit()  # the request session rolls back after the endpoint: persist the audit row
     _emit_status(db, tid, ticket, old_category)
@@ -932,7 +938,8 @@ def _resolved_status(db: Session, tid: int, process: Optional[str]) -> Optional[
 
 
 def resolve(db: Session, tid: int, name: str, code: str, notes: str,
-            notify_requester: bool = False, actor_email: Optional[str] = None) -> dict:
+            notify_requester: bool = False, actor_email: Optional[str] = None,
+            system: bool = False) -> dict:
     """Resolve with a required resolution code + notes. The code/notes are saved in the
     SAME commit as the status change, so a refused transition saves nothing. Optionally
     the notes go to the requester as a public reply (email via reply-via-agent)."""
@@ -950,7 +957,7 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
     if not target:
         return {"ok": False, "error": "no Resolved status is configured for this process"}
     ticket.resolution_code, ticket.resolution_details = code, notes
-    res = set_status(db, tid, name, target.label_agent, actor_email=actor_email)
+    res = set_status(db, tid, name, target.label_agent, actor_email=actor_email, system=system)
     if not res.get("ok"):
         db.rollback()  # set_status refused before committing: drop the code/notes too
         return res
@@ -1197,6 +1204,10 @@ def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
     if row.is_active is False:
         return (f"{agent} is an inactive agent and can't be assigned tickets. "
                 "Reactivate them on the Agents page or pick someone else.")
+    from .workable import can_work  # r5-ops: the role must be able to open and edit tickets
+    if not can_work(db, agent):
+        return (f"{row.agent_name or agent} can't work tickets: their role has no Help Desk ticket access. "
+                "Give them the Help Desk Agent role (Agents → Access) or pick someone else.")
     return None
 
 
@@ -1206,13 +1217,16 @@ def resolve_assignee(db: Session, tid: int, ticket: HDTicket, agent: str) -> Opt
     activity line saying why. Returns the assignee now on the ticket (None = unassigned).
     For internal creators; caller commits."""
     row = db.query(HDAgent.is_active).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
-    if row and row[0] is not False:
+    from .workable import can_work  # r5-ops
+    able = bool(row) and row[0] is not False and can_work(db, agent)
+    if able:
         ticket.assigned_agent = agent
         return agent
     before = ticket.assigned_agent
     assignment.auto_assign(db, ticket)
     got = ticket.assigned_agent
-    why = "is inactive" if row else "is not an agent of this workspace"
+    why = ("is not an agent of this workspace" if not row else "is inactive" if row[0] is False
+           else "has no Help Desk ticket access")
     outcome = (f"auto-assigned to {got}" if got and got != before
                else f"kept with {got}" if got else "left unassigned (auto-assignment found nobody)")
     _activity(db, tid, ticket, f"{agent} {why}; {outcome}"[:500])

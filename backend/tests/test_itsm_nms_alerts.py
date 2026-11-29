@@ -82,8 +82,9 @@ def hd(db, monkeypatch):
         calls["created"].append(payload)
         return {"ok": True, "name": str(t.id)}
 
-    def resolve(db_, tid, name, code, notes, notify_requester=False, actor_email=None):
+    def resolve(db_, tid, name, code, notes, notify_requester=False, actor_email=None, system=False):
         calls["resolved"].append((name, code, actor_email))
+        calls.setdefault("system", []).append(system)
         return {"ok": True, "status": "Resolved", "notified": None}
 
     monkeypatch.setattr(T, "create_ticket", create_ticket)
@@ -124,6 +125,7 @@ def test_up_auto_resolves_when_key_allows(db, hd, tool, down, up, source, fp):
     r = S.ingest_alert(db, TID, row, up)
     assert r["action"] == "resolved" and r["ticket_id"] == created["ticket_id"]
     assert hd["resolved"] == [(str(created["ticket_id"]), "Solved (permanently)", f"alert:{source}")]
+    assert hd["system"] == [True] and "Recovery received" in hd["notes"][-1][1]  # r5-ops: system resolve + timeline
 
 
 def test_refused_auto_resolve_falls_back_to_a_note(db, hd, monkeypatch):
@@ -132,7 +134,7 @@ def test_refused_auto_resolve_falls_back_to_a_note(db, hd, monkeypatch):
     _, down, up, _, _ = SHAPES[2]
     S.ingest_alert(db, TID, row, down)
     assert S.ingest_alert(db, TID, row, up)["action"] == "updated"
-    assert "auto-resolve was refused (illegal transition)" in hd["notes"][-1][1]
+    assert "could not be resolved automatically (illegal transition)" in hd["notes"][-1][1]
 
 
 def test_up_with_no_open_ticket_is_ignored(db, hd):

@@ -69,7 +69,9 @@ def _members(db: Session, tid: int, team) -> list:
                 HDAgent.is_active.isnot(False))  # inactive agents are never auto-assigned
         .all()
     }
-    return [e for e in emails if e in agents]
+    from .workable import workable  # r5-ops: an agent whose role can't view/edit tickets never gets one
+    able = workable(db, [e for e in emails if e in agents])
+    return [e for e in emails if e in able]
 
 
 def _next_in_cycle(members: list, last):

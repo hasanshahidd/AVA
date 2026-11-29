@@ -12,6 +12,7 @@ import { PowerBiFeed } from "./_powerbi";
 import { HowThisWorks } from "../_how";
 import { ItsmSyncSection } from "./_itsmsync";
 import { fmtDateTime } from "../_dates";
+import { KeyRoutingDialog, KeyRoutingFields, routingLabel, type Routing } from "./_key_routing";
 
 type Meta = { scopes: string[]; events: string[]; kinds: string[] };
 const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery", "reporting:read": "Power BI / OData (read-only)", "reporting:free_text": "incl. free text" };
@@ -52,12 +53,15 @@ function Checks({ options, labels, value, onChange }: { options: string[]; label
 function KeyDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["tickets:create"]);
+  const [routing, setRouting] = useState<Routing>({ default_department_id: null, default_team_id: null });
   const [raw, setRaw] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const save = async () => {
+    if (!name.trim()) return setErr("Give the key a name, for example the tool that will use it.");
+    if (!scopes.length) return setErr("Tick at least one thing this key is allowed to do.");
     setBusy(true); setErr(null);
-    const r = await hdCall("post", "/itsm-integrations/api-keys", { name, scopes });
+    const r = await hdCall("post", "/itsm-integrations/api-keys", { name: name.trim(), scopes, ...routing });
     setBusy(false);
     if (r.ok) { setRaw(r.data.key); onDone(); } else setErr(r.error || "Could not create the key.");
   };
@@ -70,6 +74,7 @@ function KeyDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void;
         <div className="space-y-4">
           <Field label="Name" required hint="Who uses it, e.g. “Wazuh manager” or “PRTG”."><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
           <Field label="Allowed to"><Checks options={meta.scopes.filter((s) => !s.startsWith("reporting:"))} labels={SCOPE_LABEL} value={scopes} onChange={setScopes} /></Field>
+          <KeyRoutingFields value={routing} onChange={setRouting} />
           <p className="m-0 text-[12px] text-slate-500">For Power BI or Excel reporting, use “Create read-only key” in the Power BI / OData section below instead.</p>
           <FormError msg={err} />
         </div>
@@ -318,6 +323,7 @@ export default function IntegrationsPage() {
   const hooks = useHd<any[]>("/itsm-integrations/webhooks");
   const del = useConfirmDelete();
   const [dialog, setDialog] = useState<"key" | "hook" | null>(null);
+  const [routeKey, setRouteKey] = useState<any | null>(null);
   const [testing, setTesting] = useState<number | null>(null);
   const [testMsg, setTestMsg] = useState<Record<number, string>>({});
 
@@ -339,7 +345,9 @@ export default function IntegrationsPage() {
       <PageHeader icon={Plug} title="Integrations" subtitle="API keys for tools that raise tickets or alerts, and webhooks that send Help Desk events out" />
       <HowThisWorks>
         This screen connects the Help Desk to other systems. <b>API keys</b> let a monitoring tool, SIEM or script raise
-        tickets or alerts (a repeat of the same alert adds a note to its open ticket). <b>Webhooks</b> post an event to
+        tickets or alerts (a repeat of the same alert adds a note to its open ticket). Give each key a <b>Routing</b> (a
+        department or a team) so its tickets reach a team and are auto-assigned; with “Resolve on recovery”, the tool&apos;s
+        up/recovery alert resolves the ticket and says so on its timeline. <b>Webhooks</b> post an event to
         another system or a Teams channel each time it happens; use <b>Test</b> to check delivery. <b>Two-way ITSM sync</b> keeps
         tickets in step with ServiceNow, Jira and other ticketing tools in both directions. Below are the Power BI
         feed, network monitoring templates and directory sync. Keys and signing secrets are shown once, so copy them when
@@ -350,16 +358,18 @@ export default function IntegrationsPage() {
       <Section title="API keys" description="A monitoring tool, SIEM or script sends its key in the X-API-Key header."
         action={meta.data && <NewBtn label="New API key" onClick={() => setDialog("key")} />}>
         {keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? <Empty icon={KeyRound} title="No API keys yet" hint="Create one with New API key, then give it to the tool that will raise tickets." /> : (
-          <Table head={["Name", "Key", "Allowed to", "Last used", ""]}>
+          <Table head={["Name", "Key", "Allowed to", "Routes to", "Last used", ""]}>
             {keyRows.map((k) => (
               <tr key={k.id} className={k.revoked ? "opacity-50" : "hover:bg-slate-50"}>
                 <td className="px-4 py-2.5 font-medium">{k.name}{k.revoked && <span className="ml-2 text-xs text-rose-600">revoked</span>}</td>
                 <td className="px-4 py-2.5"><code className="text-[12px]">{k.key_prefix}…</code></td>
                 <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).map((s: string) => SCOPE_LABEL[s] || s).join(", ")}</td>
+                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).includes("reporting:read") ? "—" : routingLabel(k)}</td>
                 <td className="px-4 py-2.5 text-slate-600">{when(k.last_used_at)}</td>
-                <td className="px-4 py-2.5 text-right">{!k.revoked && (
+                <td className="px-4 py-2.5 text-right">{!k.revoked && (<div className="flex justify-end gap-1.5">
+                  {!(k.scopes || []).includes("reporting:read") && <Btn onClick={() => setRouteKey(k)}>Routing</Btn>}
                   <Btn variant="danger" icon={<Trash2 size={14} />} busy={del.pending === `k${k.id}`}
-                    onClick={() => del.run(`k${k.id}`, k.name, () => hdCall("delete", `/itsm-integrations/api-keys/${k.id}`), keys.reload)}>Revoke</Btn>)}</td>
+                    onClick={() => del.run(`k${k.id}`, k.name, () => hdCall("delete", `/itsm-integrations/api-keys/${k.id}`), keys.reload)}>Revoke</Btn></div>)}</td>
               </tr>
             ))}
           </Table>
@@ -407,6 +417,7 @@ export default function IntegrationsPage() {
       <DirectorySync />
 
       {dialog === "key" && meta.data && <KeyDialog meta={meta.data} onClose={() => setDialog(null)} onDone={keys.reload} />}
+      {routeKey && <KeyRoutingDialog apiKey={routeKey} onClose={() => setRouteKey(null)} onSaved={() => { setRouteKey(null); keys.reload(); }} />}
       {dialog === "hook" && meta.data && <HookDialog meta={meta.data} onClose={() => setDialog(null)} onDone={hooks.reload} />}
     </div>
   );

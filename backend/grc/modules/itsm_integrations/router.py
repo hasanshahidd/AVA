@@ -81,6 +81,14 @@ class KeyBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: Optional[str] = None
     scopes: Optional[List[str]] = None
+    default_department_id: Optional[int] = Field(None, ge=1)  # r5-ops: where its tickets route
+    default_team_id: Optional[int] = Field(None, ge=1)
+
+
+class KeyRoutingBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    default_department_id: Optional[int] = Field(None, ge=1)
+    default_team_id: Optional[int] = Field(None, ge=1)
 
 
 class HookBody(BaseModel):
@@ -107,11 +115,27 @@ def list_keys(db: Session = Depends(get_db), current_user: GRCUser = Depends(req
 @router.post("/api-keys", dependencies=[Depends(_can_manage)])
 def create_key(body: KeyBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
-    row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user)))
+    row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user),
+                                                body.default_department_id, body.default_team_id))
     hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_create",
-             entity="itsm_api_key", entity_id=row.id, after={"scopes": row.scopes})
+             entity="itsm_api_key", entity_id=row.id,
+             after={"scopes": row.scopes, "default_department_id": row.default_department_id,
+                    "default_team_id": row.default_team_id})
     db.commit()
     return {"id": row.id, "key": raw, "note": "Copy this key now. It is not shown again."}
+
+
+@router.put("/api-keys/{key_id}/routing", dependencies=[Depends(_can_manage)])
+def set_key_routing(key_id: int, body: KeyRoutingBody, db: Session = Depends(get_db),
+                    current_user: GRCUser = Depends(require_auth)):
+    """Change where an existing key's tickets route (r5-ops); the key itself is unchanged."""
+    tid = _tenant(current_user, db)
+    row = _call(lambda: service.set_key_routing(db, tid, key_id, body.default_department_id, body.default_team_id))
+    hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_routing",
+             entity="itsm_api_key", entity_id=key_id,
+             after={"default_department_id": row.default_department_id, "default_team_id": row.default_team_id})
+    db.commit()
+    return {"ok": True}
 
 
 @router.delete("/api-keys/{key_id}", dependencies=[Depends(_can_manage)])
