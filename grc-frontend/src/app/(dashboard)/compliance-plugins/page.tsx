@@ -582,14 +582,14 @@ export default function CompliancePluginsPage() {
         <div className="inline-flex items-center bg-white border border-gray-300 rounded-lg p-0.5"
              title="This toggle filters the Teammates panel below. The KPI cards always show your own data.">
           <button
-            onClick={() => setRunScope('all')}
+            onClick={() => setRunScope('all')} aria-pressed={runScope === 'all'}
             className={`px-3 py-1 text-xs font-medium rounded ${runScope === 'all' ? 'bg-blue-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`}
             title="Show every teammate except you in the panel below"
           >
             👥 All team
           </button>
           <button
-            onClick={() => setRunScope('mine')}
+            onClick={() => setRunScope('mine')} aria-pressed={runScope === 'mine'}
             className={`px-3 py-1 text-xs font-medium rounded ${runScope === 'mine' ? 'bg-blue-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`}
             title="Show only yourself in the panel below"
           >

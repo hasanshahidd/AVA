@@ -142,9 +142,9 @@ function install() {
 
   // A link that is about to open in a new tab (Ctrl / Shift / middle / right press) gets the origin in its href.
   document.addEventListener('mousedown', (e) => {
-    if (!(e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey)) return;
     const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-    if (!a || a.target === '_blank' && a.origin !== window.location.origin || a.closest('.cw-dashboard > aside')) return;
+    if (!a || a.closest('.cw-dashboard > aside')) return;
+    if (!(e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey || a.target === '_blank')) return;   // _blank: always a new tab
     if (a.origin !== window.location.origin || a.pathname === window.location.pathname || a.hasAttribute('download')) return;
     const href = `${a.pathname}${a.search}${a.hash}`, withOrigin = withFrom(href, here());
     if (withOrigin !== href) a.setAttribute('href', withOrigin);
