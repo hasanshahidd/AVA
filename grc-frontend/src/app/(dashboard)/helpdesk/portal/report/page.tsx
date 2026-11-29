@@ -22,6 +22,7 @@ import { AiSuggest } from "../../_ai_assist";
 import { useAiKbSuggestions } from "../_kb_suggest";
 import { SimilarResolved } from "../_ai_search";
 import { PriorityHint } from "../../_priority_hint";
+import { matchArticles } from "../../_kb_match";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 const URGENCY = [
@@ -30,23 +31,6 @@ const URGENCY = [
   { value: "high", label: "Right away — I can't work until it's fixed" },
 ];
 
-const hiddenRe = /draft|archiv/i;
-// Deflection: suggest published articles whose title shares a 4+ char word with
-// the subject, best overlap first. Mirrors the request wizard's ranking.
-function suggestArticles(subject: string, articles: any[]): any[] {
-  const words = subject.toLowerCase().match(/[a-z0-9]{4,}/g) || [];
-  if (!words.length) return [];
-  return articles
-    .filter((a) => !hiddenRe.test(a.status || ""))
-    .map((a) => {
-      const title = (a.title || "").toLowerCase();
-      return { a, score: words.filter((w) => title.includes(w)).length };
-    })
-    .filter((x) => x.score > 0)
-    .sort((x, y) => y.score - x.score)
-    .slice(0, 3)
-    .map((x) => x.a);
-}
 
 export default function ReportIssue() {
   const router = useRouter();
@@ -70,7 +54,7 @@ export default function ReportIssue() {
   const otherId = other ? String(other.id) : "";
   const pickedCategory = categoryId || otherId;
   const keywordSuggestions = useMemo(
-    () => suggestArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
+    () => matchArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
     [subject, kb.data],
   );
   const suggestions = useAiKbSuggestions(`${subject} ${description}`, keywordSuggestions); // ai-kb: AI-ranked, keyword fallback

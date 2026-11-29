@@ -35,6 +35,7 @@ import { PriorityHint } from "../../_priority_hint";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { htmlToText, isEmptyHtml, isHtml, textToHtml, toEditorHtml } from "@/components/editor/content";
+import { matchArticles } from "../../_kb_match";
 
 // Catalogue / template descriptions may be editor HTML (or older plain text): cards and search use the text.
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -224,17 +225,11 @@ export default function RequestSomething() {
     );
   }, [items, categoryKey, serviceKey, search]);
 
-  // KB suggestions: published articles whose title shares a word with the chosen request.
-  const suggestions = useMemo(() => {
-    if (!item) return [];
-    const words = item.name.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
-    if (words.length === 0) return [];
-    const arts: any[] = Array.isArray(kb.data?.articles) ? kb.data!.articles : [];
-    return arts
-      .filter((a) => !/draft|archiv/i.test(a.status || ""))
-      .filter((a) => words.some((w) => (a.title || "").toLowerCase().includes(w)))
-      .slice(0, 3);
-  }, [item, kb.data]);
+  // KB suggestions: published articles whose title fits the chosen request (two words when it has two)
+  const suggestions = useMemo(
+    () => (item ? matchArticles(item.name, Array.isArray(kb.data?.articles) ? kb.data!.articles : []) : []),
+    [item, kb.data],
+  );
 
   const pickCategory = (c: Group) => {
     setCategoryKey(c.key); setCategoryName(c.name);
