@@ -13,6 +13,7 @@ const DATASET_ICONS: Record<string, LucideIcon> = {
   assets: Server,
   cis_results: ClipboardCheck,
   helpdesk_tickets: LifeBuoy,
+  helpdesk_tat: LifeBuoy,
   sbp_inventory: Landmark,
   discovery: Radar,
   pentest_findings: Crosshair,

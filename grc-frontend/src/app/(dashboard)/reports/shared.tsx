@@ -39,6 +39,7 @@ export const DATASET_LABELS: Record<string, string> = {
   ctem_scopes: 'CTEM Scopes',
   sbp_inventory: 'SBP Offsite IT Asset Inventory',
   helpdesk_tickets: 'Help Desk Tickets',
+  helpdesk_tat: 'Help Desk TAT (MIS)',
   licenses: 'Licenses',
 };
 /** Display label for a dataset key (saved/scheduled report cards). */
@@ -59,12 +60,12 @@ export const btnRow =
 
 export const fieldLabel = 'mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]';
 
-/** Date + time in the viewer's locale. API timestamps are UTC ISO strings. */
-export function fmtWhen(iso: string | null | undefined): string {
+/** Date + time in the viewer's locale (or in `timeZone`, e.g. the workspace zone). API timestamps are UTC ISO strings. */
+export function fmtWhen(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? { timeZone } : {}) });
 }
 
 // Date helpers live in ./dates (pure, unit-checked). Re-exported so existing

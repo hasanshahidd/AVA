@@ -202,7 +202,7 @@ const navigation: NavEntry[] = [
     ],
   },
   // Reports — its own top-level module.
-  { name: 'Reports', href: '/reports', icon: FileText, requiredPermissions: ['assets:asset_inventory:*'] },
+  { name: 'Reports', href: '/reports', icon: FileText, requiredPermissions: ['assets:asset_inventory:*', 'helpdesk:reports:view'] },
   // Workflows — CAIVA automation (modules/workflows).
   { name: 'Workflows', href: '/workflows', icon: Workflow, activeMatch: '/workflows', requiredPermissions: ['workflows:definitions:view'] },
 ];

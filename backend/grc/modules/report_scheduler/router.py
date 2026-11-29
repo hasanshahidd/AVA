@@ -21,13 +21,15 @@ from datetime import datetime
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from grc.models import GRCUser, get_db
 from grc.routers.auth_router import get_user_primary_tenant, require_auth
 
-from . import mailer, service
+from grc.modules.helpdesk_native.audit import hd_audit
+
+from . import mailer, service, tenant_tz
 
 router = APIRouter(prefix="/report-schedules", tags=["Report Schedules"])
 
@@ -82,7 +84,12 @@ class ScheduleBody(BaseModel):
     format: Optional[str] = None             # csv | xlsx | pdf
     message: Optional[str] = None
     start_at: Optional[datetime] = None      # first run / anchor (ISO-8601; naive = UTC)
+    start_local: Optional[str] = Field(None, max_length=32)  # 'YYYY-MM-DDTHH:MM' in the workspace time zone
     active: Optional[bool] = None
+
+
+class TimeZoneBody(BaseModel):
+    time_zone: str = Field(..., min_length=1, max_length=64)
 
 
 @router.get("")
@@ -95,7 +102,36 @@ def list_schedules(db: Session = Depends(get_db), current_user: GRCUser = Depend
         "frequencies": list(service.FREQUENCIES),
         "formats": list(service.FORMATS),
         "max_recipients": service.MAX_RECIPIENTS,
+        "time_zone": tenant_tz.tenant_tz_name(db, tid),
     }
+
+
+@router.get("/time-zone")
+def get_time_zone(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """The workspace time zone schedules run in (default Asia/Karachi) + who may change it."""
+    tid = _tenant(current_user, db)
+    return {"time_zone": tenant_tz.tenant_tz_name(db, tid), "default": tenant_tz.DEFAULT_TZ,
+            "can_edit": service.is_admin(db, current_user)}
+
+
+@router.put("/time-zone")
+def set_time_zone(body: TimeZoneBody, db: Session = Depends(get_db),
+                  current_user: GRCUser = Depends(require_auth)):
+    """Administrators only. Existing schedules keep their UTC anchor; their next run is
+    re-derived in the new zone from that anchor on the next claim."""
+    if not service.is_admin(db, current_user):
+        raise HTTPException(status_code=403, detail="Only an administrator can change the workspace time zone.")
+    tid = _tenant(current_user, db)
+    try:
+        before = tenant_tz.set_tenant_tz(db, tid, body.time_zone.strip())
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="settings.time_zone",
+             entity="settings", entity_id=tid, before={"time_zone": before},
+             after={"time_zone": body.time_zone.strip()})
+    db.commit()
+    return {"time_zone": body.time_zone.strip()}
 
 
 @router.post("")

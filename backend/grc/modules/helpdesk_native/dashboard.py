@@ -97,7 +97,8 @@ def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
     resolved = their tickets with resolution_date in the window; open_now = their
     tickets not in a Resolved status, any age. SLA / response / resolution / CSAT
     come from _window_metrics over the assigned rows — identical to the KPIs.
-    No reopen count: the native model has no reliable reopen signal."""
+    utilisation_pct / fcr_pct (+ logged/working hours, fcr_count) come from
+    agent_metrics.for_agents; FCR reads reopens from the status activity log."""
     now = datetime.utcnow()
     to_d = _to_date(to_date, now.date())
     from_d = _to_date(from_date, to_d - timedelta(days=29))
@@ -118,6 +119,11 @@ def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
     def _in(dt) -> bool:
         return bool(dt) and lo <= dt < hi
 
+    # utilisation + first-contact resolution (round-3 reports; definitions in agent_metrics)
+    from . import agent_metrics  # lazy: keeps dashboard import-light
+    extra = agent_metrics.for_agents(db, tid, from_d, to_d, {
+        e: [t for t in ts if _in(t.resolution_date)] for e, ts in by_agent.items()})
+
     out = []
     for email, tickets in by_agent.items():
         assigned = [t for t in tickets if _in(t.created_at)]
@@ -127,7 +133,7 @@ def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
             continue
         out.append({"agent": email, "agent_name": names.get(email) or email,
                     "assigned": len(assigned), "resolved": resolved, "open_now": open_now,
-                    **_window_metrics(assigned, resolved_ids, now)})
+                    **_window_metrics(assigned, resolved_ids, now), **extra.get(email, {})})
     out.sort(key=lambda r: (-r["assigned"], r["agent"]))
     return {"from_date": from_d.isoformat(), "to_date": to_d.isoformat(), "agents": out}
 

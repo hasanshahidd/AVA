@@ -83,6 +83,10 @@ class Contract(Base):
     hours_rollover = Column(Boolean, nullable=False, default=False)  # unused hours carry into the next period
     hours_alerts_sent = Column(JSON, nullable=True)            # ["<period start>:<80|100>", ...] fire-once ledger
 
+    # r3-reports (RFP row 29): the purchase order behind the contract. itsm_seed ALTERs them in.
+    po_number = Column(String(120), nullable=True)
+    po_date = Column(DateTime, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by = Column(String(255), nullable=True)

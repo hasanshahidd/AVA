@@ -85,6 +85,7 @@ class DatasetSpec:
         row_builder: Optional[Any] = None,
         labels: Optional[Dict[str, str]] = None,
         export_labels: Optional[Dict[str, str]] = None,
+        summary_builder: Optional[Any] = None,
     ) -> None:
         self.model = model
         self.permissions = permissions    # any-of module perms that grant this dataset (same as the frontend)
@@ -109,11 +110,34 @@ class DatasetSpec:
         # column key -> UI header / file header (default: the key, title-cased).
         self.labels: Dict[str, str] = labels or {}
         self.export_labels: Dict[str, str] = export_labels or self.labels
+        # callable(db, orm_rows) -> GROUPED rows built over EVERY filtered row (the
+        # Help Desk TAT summary): /query pages the groups, /timeline has no axis.
+        self.summary_builder = summary_builder
 
 
 # Registry — key MUST match the frontend dataset key so the grid can address it.
 _ASSET_HW_KEYS = ("cpu_cores", "memory_gb", "storage_gb", "os_edition", "primary_mac",
                   "serial_number", "manufacturer", "model", "host_name", "fqdn")
+
+
+def _hd_tat_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
+    from ..modules.helpdesk_native import tat  # lazy: the HD package is heavy to import
+    return tat.report_rows(db, rows)
+
+
+# Same order/labels as helpdesk_native/tat.py FIELDS/LABELS (a test keeps them in step;
+# importing tat here would load the whole Help Desk package at reporting import time).
+_HD_TAT_FIELDS = [
+    "dimension", "group", "tickets",
+    "responded", "avg_first_response_hours", "median_first_response_hours", "first_response_sla_pct",
+    "resolved", "avg_resolution_hours", "median_resolution_hours", "resolution_sla_pct",
+]
+_HD_TAT_LABELS = {
+    "dimension": "Breakdown", "group": "Group", "avg_first_response_hours": "Avg first response (h)",
+    "median_first_response_hours": "Median first response (h)",
+    "first_response_sla_pct": "First response within SLA %", "avg_resolution_hours": "Avg resolution (h)",
+    "median_resolution_hours": "Median resolution (h)", "resolution_sla_pct": "Resolution within SLA %",
+}
 
 
 def _asset_hw(o: Any) -> Dict[str, Any]:
@@ -439,32 +463,40 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
     ),
     "helpdesk_tickets": DatasetSpec(
         HDTicket,
-        permissions=["helpdesk:tickets:*"],
+        permissions=["helpdesk:tickets:*", "helpdesk:reports:view"],
         # status_name / priority / ticket_type / department / agent_group are
         # resolved from the HD lookup tables + the owning Team (ref_fields);
         # status_category / agreement_status / assigned_agent are real columns.
         fields=[
             "id", "subject", "status_category", "status_name", "priority",
             "ticket_type", "department", "agent_group", "assigned_agent",
-            "agreement_status", "opening_date", "response_by", "resolution_by",
+            "agreement_status", "opening_date", "response_by", "first_responded_on",
+            "first_response_time", "first_response_sla", "resolution_by",
             "resolution_date", "resolution_time", "feedback_rating",
         ],
         search=["subject"],
         sortable=[
             "id", "subject", "status_category", "agreement_status", "assigned_agent",
-            "opening_date", "response_by", "resolution_by", "resolution_date",
-            "resolution_time", "feedback_rating",
+            "opening_date", "response_by", "first_responded_on", "first_response_time",
+            "resolution_by", "resolution_date", "resolution_time", "feedback_rating",
         ],
         filterable={
             "status_category": "badge", "agreement_status": "badge",
             "assigned_agent": "text", "subject": "text", "opening_date": "date",
-            "response_by": "date", "resolution_by": "date", "resolution_date": "date",
+            "response_by": "date", "first_responded_on": "date", "first_response_time": "number",
+            "resolution_by": "date", "resolution_date": "date",
             "resolution_time": "number", "feedback_rating": "number",
         },
         default_order=("opening_date", "desc"),
         # opening_date is only set on some write paths; fall back to the ticket's creation day.
+        # first_response_sla: Met / Breached against response_by (blank = no reply or no target).
         computed={"opening_date": lambda t: (t.opening_date or t.created_at.date()).isoformat()
-                  if (t.opening_date or t.created_at) else None},
+                  if (t.opening_date or t.created_at) else None,
+                  "first_response_sla": lambda t: (None if not (t.first_responded_on and t.response_by)
+                                                   else "Met" if t.first_responded_on <= t.response_by
+                                                   else "Breached")},
+        labels={"first_response_time": "First response time (working)",
+                "first_response_sla": "First response SLA"},
         ref_fields={
             "status_name": ("status_id", HDTicketStatus, "label_agent"),
             "priority": ("priority_id", HDTicketPriority, "level"),
@@ -472,6 +504,21 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
             "department": ("department_id", HDDepartment, "name"),
             "agent_group": ("agent_group_id", Team, "name"),
         },
+    ),
+    # MIS / TAT (RFP row 35): first-response + resolution time per team / priority / agent
+    # over the tickets the filters match (helpdesk_native/tat.py, same maths as the dashboard).
+    # A created_at "after -30d" filter is a rolling window for scheduled emails.
+    "helpdesk_tat": DatasetSpec(
+        HDTicket,
+        permissions=["helpdesk:tickets:*", "helpdesk:reports:view"],
+        fields=_HD_TAT_FIELDS,
+        labels=_HD_TAT_LABELS,
+        search=["subject"],
+        sortable=["created_at"],
+        filterable={"created_at": "date", "resolution_date": "date", "assigned_agent": "text",
+                    "process": "text", "subject": "text"},
+        default_order=("created_at", "desc"),
+        summary_builder=lambda db, rows: _hd_tat_rows(db, rows),
     ),
     "sbp_inventory": DatasetSpec(
         ITAsset,
@@ -672,6 +719,7 @@ DATASET_LABELS: Dict[str, str] = {
     "vulnerabilities": "Vulnerabilities",
     "cis_results": "CIS Benchmark Results",
     "helpdesk_tickets": "Help Desk Tickets",
+    "helpdesk_tat": "Help Desk TAT (MIS)",
     "sbp_inventory": "SBP Offsite IT Asset Inventory",
     "discovery": "IT Asset Discovery",
     "pentest_findings": "AI Pentest Findings",
@@ -849,6 +897,9 @@ def _parse_dt(value: Any) -> Optional[datetime]:
     s = str(value).strip()
     if not s:
         return None
+    rel = re.fullmatch(r"-(\d{1,4})d", s)
+    if rel:  # "-30d" = 30 days before today (UTC): a rolling window a schedule re-reads on every run
+        return datetime.combine(datetime.utcnow().date() - timedelta(days=int(rel.group(1))), datetime.min.time())
     try:
         # Accept 'yyyy-mm-dd' and full ISO timestamps.
         return datetime.fromisoformat(s[:19]) if len(s) > 10 else datetime.fromisoformat(s)
@@ -1122,7 +1173,7 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 # callers rely on them — but are filtered out of /reporting/datasets. Edit this
 # allowlist to expose more.
 AVA_DATASET_ALLOWLIST = [
-    "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "sbp_inventory",
+    "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
     "risk_posture", "licenses",
 ]
@@ -1130,11 +1181,13 @@ AVA_DATASET_ALLOWLIST = [
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
 @router.get("/datasets")
-def list_server_datasets(user=Depends(require_auth)) -> Dict[str, Any]:
+def list_server_datasets(db: Session = Depends(get_db), user=Depends(require_auth)) -> Dict[str, Any]:
     """Capability discovery — which datasets support server mode and how.
 
-    Filtered to AVA_DATASET_ALLOWLIST so GRC-only datasets never reach the UI.
+    Filtered to AVA_DATASET_ALLOWLIST so GRC-only datasets never reach the UI, and to the
+    datasets the caller may report on (a Help Desk-only user sees only Help Desk datasets).
     """
+    granted = _user_perm_names(user, db)
     return {
         "datasets": [
             {
@@ -1148,7 +1201,7 @@ def list_server_datasets(user=Depends(require_auth)) -> Dict[str, Any]:
                 "asset_scoped": _asset_key_col(spec.model) is not None,
             }
             for key, spec in SERVER_DATASETS.items()
-            if key in AVA_DATASET_ALLOWLIST
+            if key in AVA_DATASET_ALLOWLIST and any(_satisfies(granted, r) for r in spec.permissions)
         ]
     }
 
@@ -1331,6 +1384,8 @@ def _serialize_rows(spec: DatasetSpec, rows: List[Any], db: Session) -> List[Dic
     """ORM rows -> report rows (FK names resolved). Shared by /query and /export."""
     if spec.row_builder is not None:
         return spec.row_builder(db, rows)
+    if spec.summary_builder is not None:
+        return spec.summary_builder(db, rows)
     serialized = [_serialize(spec, r) for r in rows]
     _resolve_user_fields(spec, serialized, db)
     _resolve_ref_fields(spec, rows, serialized, db)
@@ -1372,16 +1427,18 @@ def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(r
         q, model, spec, body.filters, body.logic, body.search,
     )
 
-    total = q.count()
-
-    # Sorting — whitelisted columns, dataset default, PK tiebreaker (see _apply_sort).
-    q = _apply_sort(q, model, spec, body.sorts)
-
     skip = max(0, body.skip)
     limit = max(1, min(body.limit, MAX_LIMIT))
-    rows = q.offset(skip).limit(limit).all()
-
-    serialized = _serialize_rows(spec, rows, db)
+    if spec.summary_builder is not None:
+        # grouped dataset: build over every match (same cap as export), then page the groups
+        groups = spec.summary_builder(db, q.limit(MAX_EXPORT_ROWS).all())
+        total, serialized = len(groups), groups[skip:skip + limit]
+    else:
+        total = q.count()
+        # Sorting — whitelisted columns, dataset default, PK tiebreaker (see _apply_sort).
+        q = _apply_sort(q, model, spec, body.sorts)
+        rows = q.offset(skip).limit(limit).all()
+        serialized = _serialize_rows(spec, rows, db)
 
     result: Dict[str, Any] = {
         "rows": serialized,
@@ -1739,7 +1796,7 @@ def timeline_dataset(body: TimelineBody, db: Session = Depends(get_db), user=Dep
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dataset '{body.dataset}' is not available.")
     if not _user_can(user, db, spec.permissions):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"You do not have permission to report on '{body.dataset}'.")
-    col = _timeline_column(spec)
+    col = None if spec.summary_builder is not None else _timeline_column(spec)  # groups: no time axis
     if col is None:
         return {"column": None, "points": []}
     months = max(1, min(int(body.months or TIMELINE_MONTHS), 36))

@@ -19,6 +19,9 @@ import {
   type ScheduleFrequency,
 } from '@/lib/reportingExtrasApi';
 import { ACCENT, btnGhost, btnPrimary, fieldLabel, datasetLabel, inputCls } from './shared';
+import { toZoneInput, tomorrowAt } from './dates';
+
+const DEFAULT_TZ = 'Asia/Karachi';
 
 export type ScheduleEditor =
   | {
@@ -39,15 +42,6 @@ const FORMATS: { value: MailFormat; label: string }[] = [
   { value: 'pdf', label: 'PDF' },
 ];
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const toLocalInput = (d: Date) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const defaultFirstSend = () => {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(8, 0, 0, 0);
-  return toLocalInput(d);
-};
 const parseRecipients = (text: string) => text.split(/[,\s;]+/).map((s) => s.trim()).filter(Boolean);
 
 export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEditor | null; onClose: () => void }) {
@@ -93,7 +87,10 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
   const available = new Set((datasets ?? []).map((d) => d.key));
   const savedOptions = (saved ?? []).filter((r) => !datasets || available.has(r.dataset));
 
-  // Fresh form each time the dialog opens.
+  // Every time on this form is wall-clock in the WORKSPACE time zone, not the browser's.
+  const tz = scheduleMeta?.time_zone || DEFAULT_TZ;
+
+  // Fresh form each time the dialog opens (and once the workspace zone is known).
   useEffect(() => {
     if (!editor) return;
     setError(null);
@@ -103,7 +100,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       setUseSaved(!!s.saved_report_slug);
       setSlug(s.saved_report_slug ?? '');
       setFrequency(s.frequency);
-      setStartLocal(toLocalInput(new Date(s.next_run ?? s.start_at)));
+      setStartLocal(toZoneInput(new Date(s.next_run ?? s.start_at), tz));
       setStartTouched(false);
       setFormat(s.format === 'csv' ? 'xlsx' : s.format);
       setRecipientsText(s.recipients.join(', '));
@@ -115,14 +112,14 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       setUseSaved(src?.kind !== 'inline');
       setSlug(src?.kind === 'saved' ? src.slug : '');
       setFrequency('weekly');
-      setStartLocal(defaultFirstSend());
+      setStartLocal(tomorrowAt(8, tz));
       setStartTouched(true);
       setFormat(src?.kind === 'inline' && src.snapshot.format === 'pdf' ? 'pdf' : 'xlsx');
       setRecipientsText('');
       setMessage('');
       setActive(true);
     }
-  }, [editor]);
+  }, [editor, tz]);
 
   // An inline definition exists when the dialog was opened from the builder, or edits an inline schedule.
   const hasInline =
@@ -167,7 +164,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
         body.asset_ids = s.assetIds ?? [];
         body.asset_categories = s.assetCategories ?? [];
       } // editing an inline schedule without switching source: leave its definition untouched
-      if (startTouched && startLocal) body.start_at = new Date(startLocal).toISOString();
+      if (startTouched && startLocal) body.start_local = startLocal; // read in the workspace zone server-side
       if (shown.mode === 'edit') {
         body.active = active;
         return (await reportSchedulesApi.update(shown.schedule.id, body)).data;
@@ -179,7 +176,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
       toast({
         title: shown?.mode === 'edit' ? 'Schedule updated' : 'Schedule created',
         message: s.next_run
-          ? `"${s.name}" next sends ${new Date(s.next_run).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
+          ? `"${s.name}" next sends ${new Date(s.next_run).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: tz })} (${tz}).`
           : `"${s.name}" is paused.`,
         type: 'success',
       });
@@ -187,14 +184,6 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
     },
     onError: (e) => setError(apiErrorMessage(e, 'Could not save the schedule.')),
   });
-
-  const tz = (() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone;
-    } catch {
-      return 'your local time';
-    }
-  })();
 
   return (
     <AnimatedModal
@@ -339,7 +328,7 @@ export default function ScheduleModal({ editor, onClose }: { editor: ScheduleEdi
               className={inputCls}
             />
             <span className="mt-1 block text-[12px] text-[var(--color-muted)]">
-              {tz}. Later sends keep this time of day{frequency === 'weekly' ? ' and weekday' : frequency === 'monthly' ? ' and day of the month' : ''}.
+              Workspace time zone: {tz}. Later sends keep this time of day{frequency === 'weekly' ? ' and weekday' : frequency === 'monthly' ? ' and day of the month' : ''}.
             </span>
           </label>
         </div>

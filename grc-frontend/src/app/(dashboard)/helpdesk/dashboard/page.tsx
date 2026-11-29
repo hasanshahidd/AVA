@@ -31,6 +31,7 @@ import {
 import { HowThisWorks } from "../_how";
 import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
+import { TatCard } from "../_tat";
 
 const VIEWS = [{ id: "desk", label: "Service desk" }, { id: "mine", label: "My performance" }] as const;
 type View = (typeof VIEWS)[number]["id"];
@@ -190,7 +191,17 @@ export default function HelpDeskDashboard() {
           </div>
 
           {/* Agent performance (windowed, server-computed) */}
+          <HowThisWorks id="hd-agent-metrics">
+            <b>Utilisation</b> is the worklog time an agent logged on tickets (work date inside the window) divided by the
+            working hours in the window on the Help Desk SLA calendar: the default SLA&apos;s working days and hours, minus
+            its holidays. It shows — until an SLA has working hours. <b>FCR</b> (first-contact resolution) is the share of the
+            agent&apos;s tickets resolved in the window with exactly one agent reply and never reopened. Agents log time with
+            <b>Log time</b> in a ticket&apos;s Time card; an admin sets working hours in Settings → SLA &amp; business hours.
+          </HowThisWorks>
           <AgentPerformance rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} />
+
+          {/* MIS / TAT per team, priority, agent + export + scheduled email */}
+          <TatCard key={`tat-${refreshNonce}`} q={q} periodDays={period} periodLabel={periodLabel} />
 
           {/* SLA health · SLA-breach trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">

@@ -23,3 +23,20 @@ export function downloadCsv(filename: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
+
+/** Same rows as an .xlsx workbook (one sheet). SheetJS is already a dependency; it is loaded
+ *  only when someone exports. Cells are written as values, never formulas, and text that
+ *  starts with = + - @ gets the same apostrophe guard as the CSV. */
+export async function downloadXlsx(filename: string, head: string[], rows: unknown[][], sheet = "Export") {
+  const XLSX = await import("xlsx");
+  const safe = (v: unknown) => {
+    if (v === null || v === undefined) return "";
+    if (typeof v === "number" || typeof v === "boolean") return v;
+    const s = String(v);
+    return /^\s*[=+\-@]|^[\t\r]/.test(s) ? `'${s}` : s;
+  };
+  const ws = XLSX.utils.aoa_to_sheet([head, ...rows.map((r) => r.map(safe))]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheet.slice(0, 31));
+  XLSX.writeFile(wb, filename);
+}

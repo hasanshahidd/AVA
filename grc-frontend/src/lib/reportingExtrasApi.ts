@@ -236,6 +236,8 @@ export interface ReportScheduleList {
   frequencies: ScheduleFrequency[];
   formats: MailFormat[];
   max_recipients: number;
+  /** IANA zone schedules run in (workspace setting; default Asia/Karachi) */
+  time_zone: string;
 }
 
 /** Create/update body. Send EITHER saved_report_slug OR dataset (+ columns/filters/logic). On update only sent keys change. */
@@ -254,6 +256,8 @@ export interface ReportScheduleIn {
   message?: string | null;
   /** first run / anchor, ISO-8601 (UTC) */
   start_at?: string;
+  /** first run as 'YYYY-MM-DDTHH:MM' wall-clock in the workspace time zone (preferred over start_at) */
+  start_local?: string;
   active?: boolean;
 }
 
@@ -275,6 +279,9 @@ export const reportSchedulesApi = {
   create: (body: ReportScheduleIn) => apiClient.post<ReportSchedule>('/report-schedules', body),
   update: (id: number, body: ReportScheduleIn) => apiClient.put<ReportSchedule>(`/report-schedules/${id}`, body),
   remove: (id: number) => apiClient.delete<{ id: number; deleted: boolean }>(`/report-schedules/${id}`),
+  /** The workspace time zone every schedule runs in; can_edit = administrator. */
+  timeZone: () => apiClient.get<{ time_zone: string; default: string; can_edit: boolean }>('/report-schedules/time-zone'),
+  setTimeZone: (time_zone: string) => apiClient.put<{ time_zone: string }>('/report-schedules/time-zone', { time_zone }),
   /** Build the report and email it now. Expected failures come back as a 200 with ok:false + message. */
   runNow: (id: number) => apiClient.post<ScheduleRunResult>(`/report-schedules/${id}/run`),
 };

@@ -12,6 +12,7 @@ import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge,
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
 import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
 
 export default function HelpDeskServiceRequests() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/service-requests");
@@ -33,13 +34,13 @@ export default function HelpDeskServiceRequests() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={ClipboardList} title="Service Requests" subtitle="Catalog requests — hardware, access, onboarding & more"
-        actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New request</Btn>} />
+        actions={<><ExportButtons name="service-requests" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Category", (t) => t.request_category], ["Subcategory", (t) => t.request_subcategory], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={() => setShowNew(true)}>New request</Btn></>} />
 
       <HowThisWorks>
         A service request is a standard ask, such as new hardware, access or onboarding, rather than something broken. Requesters
         pick an item from the service catalogue in the portal, or an agent uses <b>New request</b>; the category and subcategory
         come from that catalogue item. Items that need sign-off wait for approval before work starts. Open a row to fulfil the
-        request and resolve it.
+        request and resolve it. <b>CSV</b> and <b>Excel</b> download the rows shown, with your search applied.
       </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}

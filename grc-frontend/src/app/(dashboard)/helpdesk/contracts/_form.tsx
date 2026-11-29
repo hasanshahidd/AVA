@@ -38,7 +38,7 @@ const EMPTY = {
   reference: "", title: "", kind: "supplier", contract_type: "support", status: "active",
   customer_id: "", department_id: "", sla_id: "",
   supplier_name: "", supplier_contact: "", supplier_email: "", supplier_phone: "",
-  support_reference: "", supplier_terms: "",
+  support_reference: "", supplier_terms: "", po_number: "", po_date: "",
   start_date: "", end_date: "", auto_renew: false, notice_days: "30",
   value: "", currency: "USD", notes: "", asset_ids: [] as number[],
   parent_id: "", relation: "addendum", alert_days: "90,60,30",
@@ -60,7 +60,7 @@ function fromRow(c: any): Form {
     relation: c.relation || "addendum",
     primary_contact: { ...CONTACT, ...(c.primary_contact || {}) },
     secondary_contact: { ...CONTACT, ...(c.secondary_contact || {}) },
-    start_date: day(c.start_date), end_date: day(c.end_date),
+    start_date: day(c.start_date), end_date: day(c.end_date), po_date: day(c.po_date),
     asset_ids: (c.assets || []).map((a: any) => a.id),
   } as Form;
 }
@@ -194,6 +194,8 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
         <Field label="Expiry email alerts (days before end)" hint="Each window emails the accountable and responsible owners once, e.g. 90,60,30.">
           <Input value={f.alert_days} maxLength={40} onChange={(e) => set("alert_days", e.target.value)} placeholder="90,60,30" />
         </Field>
+        <Field label="PO number" hint="The purchase order this contract was bought under."><Input value={f.po_number} maxLength={120} onChange={(e) => set("po_number", e.target.value)} placeholder="e.g. PO-2026-0417" /></Field>
+        <Field label="PO date"><Input type="date" value={f.po_date} onChange={(e) => set("po_date", e.target.value)} /></Field>
         <Field label="Value"><Input type="number" min={0} step="0.01" value={f.value} onChange={(e) => set("value", e.target.value)} /></Field>
         <Field label="Currency"><Input value={f.currency} maxLength={8} onChange={(e) => set("currency", e.target.value.toUpperCase())} /></Field>
         <Field label="Status" hint="Expired and expiring are worked out from the dates.">

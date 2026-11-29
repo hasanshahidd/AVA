@@ -120,7 +120,7 @@ function genericKpis(total: number, b: Breakdowns, cols: string[], noun: string)
 const DATASET_NOUN: Record<string, string> = {
   vulnerabilities: 'findings', assets: 'assets', cis_results: 'checks', discovery: 'devices',
   software_inventory: 'software', pentest_findings: 'findings', pentest_scans: 'scans',
-  ctem_scopes: 'scopes', sbp_inventory: 'assets', helpdesk_tickets: 'tickets',
+  ctem_scopes: 'scopes', sbp_inventory: 'assets', helpdesk_tickets: 'tickets', helpdesk_tat: 'groups',
   licenses: 'licenses', risk_posture: 'assets',
 };
 export const datasetNoun = (dataset: string): string => DATASET_NOUN[dataset] ?? 'rows';

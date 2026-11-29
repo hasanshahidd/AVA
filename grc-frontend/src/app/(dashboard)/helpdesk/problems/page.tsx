@@ -14,6 +14,7 @@ import { Btn } from "../_admin";
 import { ProblemPanel, linkedIds } from "./_panel";
 import { NewTicketDialog } from "../_newticket";
 import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
 
 export default function HelpDeskProblems() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/problems");
@@ -33,13 +34,13 @@ export default function HelpDeskProblems() {
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Bug} title="Problems" subtitle="Root-cause investigations behind recurring incidents"
-        actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New problem</Btn>} />
+        actions={<><ExportButtons name="problems" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Known error", (t) => (t.known_error ? "Yes" : "No")], ["Linked incidents", (t) => linkedIds(t.linked_incident_ids).length], ["Root cause", (t) => (t.root_cause ? "Recorded" : "Pending")], ["SLA status", (t) => t.agreement_status], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={() => setShowNew(true)}>New problem</Btn></>} />
 
       <HowThisWorks>
         A problem is the investigation into why incidents keep happening. Raise one with <b>New problem</b>, then use <b>Manage</b>
         on its row to record the symptom, root cause, workaround and fix, and to link the incidents it explains. Marking it a
         <b> known error</b> tells agents a documented workaround exists. The conversation and status changes live on the ticket page
-        (click the subject).
+        (click the subject). <b>CSV</b> and <b>Excel</b> download the rows shown, with your search applied.
       </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}

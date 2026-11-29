@@ -33,8 +33,8 @@ LIVE = ("active", "expiring_soon")
 COVER_ORDER = {"asset": 0, "customer": 1, "department": 2}
 
 _TEXT = ("reference", "title", "supplier_name", "supplier_contact", "supplier_email",
-         "supplier_phone", "support_reference", "supplier_terms", "currency", "notes")
-_DATES = ("start_date", "end_date")
+         "supplier_phone", "support_reference", "supplier_terms", "currency", "notes", "po_number")
+_DATES = ("start_date", "end_date", "po_date")
 _INTS = ("customer_id", "department_id", "sla_id", "owner_user_id", "notice_days")
 RELATIONS = ("addendum", "renewal")
 OWNER_TYPES = ("user", "team", "department")
@@ -222,6 +222,8 @@ def _validate(db: Session, tid: int, row: Contract) -> None:
         raise ValueError(f"status must be one of {', '.join(STORED_STATUSES)}.")
     if row.start_date and row.end_date and row.end_date < row.start_date:
         raise ValueError("end_date is before start_date.")
+    if row.po_number and len(row.po_number) > 120:
+        raise ValueError("po_number can be at most 120 characters.")
     if row.notice_days is None or row.notice_days < 0:
         row.notice_days = 30
     if row.kind == "supplier":
@@ -340,10 +342,10 @@ def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None)
                                       "auto_renew", "notice_days", "value", "currency", "owner_user_id",
                                       "status", "notes", "parent_id", "relation", "primary_contact",
                                       "secondary_contact", "responsible_type", "responsible_id",
-                                      "hours_total", "hours_period", "hours_rollover")}
+                                      "hours_total", "hours_period", "hours_rollover", "po_number")}
     out["accountable_type"], out["accountable_id"] = _accountable(c)
     out["alert_days"] = ",".join(str(d) for d in _windows(c))
-    for k in ("start_date", "end_date", "created_at", "updated_at"):
+    for k in ("start_date", "end_date", "po_date", "created_at", "updated_at"):
         v = getattr(c, k)
         out[k] = v.isoformat() if v else None
     out["next_end_date"] = nxt.isoformat() if nxt else None

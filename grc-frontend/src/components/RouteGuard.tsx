@@ -16,7 +16,7 @@ const ROUTE_PERMS: { prefix: string; perms: string[] }[] = [
   { prefix: '/vulnerabilities', perms: ['vulnerabilities:vulnerability_register:*'] },
   { prefix: '/advisories', perms: ['vulnerabilities:vulnerability_register:*'] },
   { prefix: '/pentest', perms: ['vulnerabilities:vulnerability_register:*'] },
-  { prefix: '/reports', perms: ['assets:asset_inventory:*'] },
+  { prefix: '/reports', perms: ['assets:asset_inventory:*', 'helpdesk:reports:view'] }, // HD reporting: the API lists HD datasets only
   // Help Desk — three areas (coordinated with the Help Desk session's nav perms). Longest-prefix
   // wins, so /helpdesk/admin and /helpdesk/portal override the /helpdesk agent-console catch-all:
   // requesters are walled from the agent console, agents from the admin area.
