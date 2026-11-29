@@ -116,7 +116,7 @@ def _with_runner(tenant_id: str, step: dict) -> dict:
         return step
     blocked = fix_runner.blocked_reason(step["command"])
     if blocked:
-        step["manual_reason"] = f"Avacom does not run this itself: {blocked} A person can run it."
+        step["manual_reason"] = f"CAIVA does not run this itself: {blocked} A person can run it."
     elif not step["host"]:
         step["manual_reason"] = "No host is named for this command."
     else:

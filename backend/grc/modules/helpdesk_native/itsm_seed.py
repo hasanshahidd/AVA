@@ -1371,8 +1371,9 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     # create) never skips the others.
     gov_healed = False
     from . import approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
+    from . import change  # r7-flow: a submitted change still showing Draft
     for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
-                  category_dedupe.heal, approver_resolve.heal_pending):
+                  category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status):
         try:
             db.rollback()
             result = _heal(db, tid)

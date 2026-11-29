@@ -93,10 +93,12 @@ def _require_ready(change) -> None:
 # approval_state → status labels (lower-case) a tenant's change workflow may use.
 # Closed/Cancelled are handled by _sync_terminal_status; draft is the entry status.
 LIFECYCLE_LABELS = {
-    "pending_approval": ("pending approval", "awaiting approval", "cab review", "awaiting cab"),
+    # ITIL "Authorise" is the CAB step in the seeded change workflow (Draft → Assess → Authorise → …)
+    "pending_approval": ("pending approval", "awaiting approval", "cab review", "awaiting cab",
+                         "authorise", "authorize", "authorisation", "authorization"),
     "approved": ("approved",),
     "scheduled": ("scheduled",),
-    "in_progress": ("in progress", "implementing", "implementation"),
+    "in_progress": ("in progress", "implementing", "implementation", "implement"),
     "review": ("review", "in review", "post implementation review", "pir"),
     "rejected": ("rejected",),
 }
@@ -131,6 +133,21 @@ def _sync_lifecycle_status(db: Session, tid: int, change: HDTicket) -> None:
     if target is not None and change.status_id != target.id:
         tickets._apply_status_change(db, tid, change, target)
         db.commit()
+
+
+def heal_lifecycle_status(db: Session, tid: int) -> int:
+    """Boot heal: a change submitted before its workflow's status names were known still
+    sits in Draft while its lifecycle moved on (QA r7 #277). Re-sync each one. Returns moves."""
+    moved = 0
+    rows = (db.query(HDTicket)
+            .filter(HDTicket.tenant_id == tid, HDTicket.process == "change",
+                    HDTicket.approval_state.in_(tuple(LIFECYCLE_LABELS)))
+            .all())
+    for change in rows:
+        before = change.status_id
+        _sync_lifecycle_status(db, tid, change)
+        moved += change.status_id != before
+    return moved
 
 
 def _get_change(db: Session, tid: int, cid: int) -> Optional[HDTicket]:

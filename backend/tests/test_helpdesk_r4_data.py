@@ -16,8 +16,9 @@ from sqlalchemy.pool import StaticPool
 from grc.models import (
     GRCUser, HDApproval, HDApprovalChain, HDApprovalToken, HDApprovalVote, HDEmailAccount,
     HDEscalationFiring, HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDRoleMap, HDSettings,
-    HDTicket, Role, Team, UserRole, WorkflowNotification,
+    HDTicket, Permission, Role, RolePermission, Team, Tenant, UserRole, WorkflowNotification,
 )
+from hd_roles import ticket_role
 from grc.modules.itsm_integrations.models import ItsmDirectoryPerson
 from grc.modules.helpdesk_native import (
     approval_chain_rules as rules, approval_chains, approvals, approver_resolve, category_dedupe, dashboard,
@@ -32,14 +33,17 @@ def env(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (GRCUser, Team, Role, UserRole, HDRoleMap, HDTicket, HDApproval, HDApprovalVote, HDApprovalChain,
               HDApprovalToken, WorkflowNotification, HDSettings, HDEmailAccount, ItsmDirectoryPerson,
-              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDEscalationFiring):
+              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDEscalationFiring,
+              Tenant, Permission, RolePermission):
         m.__table__.create(engine)
     db = sessionmaker(bind=engine)()
     users = {e: GRCUser(username=e.split("@")[0], email=e, display_name=e.split("@")[0].title())
              for e in ("req@x", "mgr@x", "hd@x", "admin@x", "cm@x", "gone@x")}
     users["gone@x"].is_active = False
     db.add_all(users.values())
-    roles = {n: Role(name=n) for n in ("Help Desk Admin", "Administrator", "Change Manager")}
+    # r7: a fallback approver must be able to work tickets (workable.py), as these roles can
+    roles = {n: ticket_role(db, name=n) for n in ("Help Desk Admin", "Change Manager")}
+    roles["Administrator"] = Role(name="Administrator")
     db.add_all(roles.values())
     db.flush()
     db.add_all([UserRole(tenant_id=1, user_id=users["hd@x"].id, role_id=roles["Help Desk Admin"].id),

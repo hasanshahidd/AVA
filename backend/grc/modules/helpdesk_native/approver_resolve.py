@@ -5,7 +5,9 @@ Manager", "Line Manager + Security", "ROLE-DPO") into named approval stages.
 * a part naming a line manager -> the requester's manager from directory sync
   (grc_itsm_directory_people.manager_email), when that manager is an active user;
 * anything left with nobody to act -> the ticket team's lead, else the Help Desk
-  Admins, else the workspace Administrators, and the stage says so.
+  Admins, else the workspace Administrators, and the stage says so. A fallback
+  approver must be able to open the ticket (workable.py: tickets view + edit), so a
+  settings-only admin is skipped; when nobody qualifies the stage says who to set up.
 
 The requester is never an approver (segregation of duties), and a stage whose
 only possible approvers already sign an earlier stage is folded into that stage,
@@ -22,11 +24,14 @@ from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDApproval, HDRoleMap, HDTicket, Role, Team, UserRole
 from .approval_chain_rules import can_staff, role_holders
+from .workable import workable
 
 logger = logging.getLogger(__name__)
 _SPLIT = re.compile(r"\s*(?:\+|,|&|/|\band\b)\s*", re.I)
 _FALLBACK_ROLES = (("Help Desk Admin", "the Help Desk admins approve"),
                    ("Administrator", "the workspace administrators approve"))
+NOBODY = ("nobody who can open tickets is available to approve it yet. Make a team lead, a Help Desk "
+          "Admin or an Administrator able to work tickets, or name an approver role in Governance > Roles")
 
 
 def _norm(s: Optional[str]) -> str:
@@ -65,17 +70,18 @@ def _role_for(db: Session, tid: int, part: str) -> Optional[str]:
 
 
 def fallback(db: Session, tid: int, ticket: HDTicket, exclude: Set[str]) -> tuple:
-    """(emails, who) — the first non-empty of: team lead, Help Desk Admins, Administrators."""
+    """(emails, who) — the first non-empty of: team lead, Help Desk Admins, Administrators,
+    counting only people who can work tickets (so the approver can open what they approve)."""
     if ticket.agent_group_id:
         lead = (db.query(GRCUser.email).join(Team, Team.lead_user_id == GRCUser.id)
                 .filter(Team.id == ticket.agent_group_id, GRCUser.is_active.is_(True)).scalar())
-        if lead and _norm(lead) not in exclude:
+        if lead and _norm(lead) not in exclude and workable(db, [_norm(lead)]):
             return [_norm(lead)], "the team lead approves"
     for role, who in _FALLBACK_ROLES:
         emails = {_norm(e) for (e,) in db.query(GRCUser.email)
                   .join(UserRole, UserRole.user_id == GRCUser.id).join(Role, Role.id == UserRole.role_id)
                   .filter(UserRole.tenant_id == tid, Role.name == role, GRCUser.is_active.is_(True)).all()}
-        emails -= exclude
+        emails = workable(db, emails - exclude)
         if emails:
             return sorted(emails), who
     return [], None
@@ -112,8 +118,8 @@ def request_stages(db: Session, tid: int, ticket: HDTicket, approver_text: Optio
             st["role_codes"] = []  # nobody holds it: the fallback approver acts instead
             users, who = fallback(db, tid, ticket, {requester})
             st["users"] = users
-            if who:
-                st["note"] = (st.get("note", f"Nobody is mapped to “{st['label']}”") + f", so {who} instead")
+            st["note"] = (st.get("note", f"Nobody is mapped to “{st['label']}”")
+                          + (f", so {who} instead" if who else f", and {NOBODY}"))
             pool = set(users)
         if pools and not can_staff(pools + [pool], [1] * (len(pools) + 1)):
             # only people who already sign an earlier stage could sign this one: fold it in

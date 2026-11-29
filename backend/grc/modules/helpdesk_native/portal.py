@@ -38,6 +38,7 @@ from ...models import (
     HDTicketFeedbackOption,
 )
 from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe
+from .approver_access import is_named, permission_or_named
 from .audit import hd_audit
 from .common import (
     current_user_email,
@@ -486,10 +487,11 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
 
 @router.get("/my-approvals")
 def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(current_user_email),
-                        _: bool = Depends(require_requester)):
+                        _: bool = Depends(permission_or_named("helpdesk:requests:view_own"))):
     """Pending approvals the signed-in user can still act on (hasn't voted yet).
     Interim scope: tenant-wide pending approvals minus ones this user already
-    voted on — a precise user→ROLE eligibility filter waits on the user-role map."""
+    voted on — a precise user→ROLE eligibility filter waits on the user-role map.
+    Without the portal permission (`_` False) only approvals naming the caller show."""
     tid = tenant_id(db)
     voted = [v[0] for v in db.query(HDApprovalVote.approval_id)
              .join(HDApproval, HDApproval.id == HDApprovalVote.approval_id)
@@ -504,7 +506,7 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
         if t is not None and (t.raised_by or "").strip().lower() == (email or "").strip().lower():
             continue
         # named approvers (chain / resolved stage): only the people it waits on see it
-        if ap.stages and (email or "").strip().lower() not in approvals.stage_approver_emails(db, tid, ap):
+        if (ap.stages or not _) and not is_named(db, tid, ap, email):
             continue
         approve_count = (db.query(HDApprovalVote)
                          .filter_by(approval_id=ap.id, decision="approve").count())
@@ -536,17 +538,18 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
 @router.post("/approvals/{aid}/vote")
 def portal_vote(aid: int, body: PortalVote, db: Session = Depends(get_db),
                 email: str = Depends(current_user_email),
-                _: bool = Depends(require_request_create)):
+                _: bool = Depends(permission_or_named("helpdesk:requests:create"))):
     """Cast a vote on a pending approval from the portal, resuming the ticket's SLA
     once the approval is decided. Segregation of duties: you cannot vote on a
-    request you raised."""
+    request you raised. A caller without the portal permission may vote only where
+    the active stage names them."""
     tid = tenant_id(db)
     decision = (body.decision or "").strip().lower()
     if decision not in ("approve", "reject", "abstain"):
         raise HTTPException(status_code=400, detail="decision must be approve, reject or abstain")
     ap = db.query(HDApproval).filter_by(id=aid, tenant_id=tid).first()
-    if ap is None:
-        raise HTTPException(status_code=404, detail="not found")
+    if ap is None or (not _ and not is_named(db, tid, ap, email)):
+        raise HTTPException(status_code=404, detail="This approval isn't waiting on you. Refresh My Approvals.")
     t = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
     if t and (t.raised_by or "").lower() == (email or "").lower():
         raise HTTPException(status_code=400,

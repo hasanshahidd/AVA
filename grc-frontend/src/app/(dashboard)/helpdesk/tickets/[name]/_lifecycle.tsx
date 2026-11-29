@@ -31,6 +31,7 @@ type Stage = {
   label: string;
   done: boolean;
   warn?: boolean;            // on hold / rejected — amber instead of blue
+  active?: boolean;          // the step the ticket is in right now (its status says so)
   detail?: string | null;    // who / when
   dueLabel?: string | null;  // SLA target still pending on this step
   dueIso?: string | null;
@@ -49,8 +50,8 @@ export function ticketStages(t: LifecycleTicket): Stage[] {
   const isChange = t.process === "change";
   const approval = (t.approval_state || "").toLowerCase();
   // Work has started once a reply is recorded or the status moved past a not-yet-worked state;
-  // a Change only starts once it is approved.
-  const NOT_STARTED = ["", "new", "open", "draft", "pending approval"];
+  // a Change only starts once it is approved. "Assigned" only says who owns it.
+  const NOT_STARTED = ["", "new", "open", "draft", "submitted", "assigned", "pending approval"];
   const started = resolved || paused
     || ((!!t.first_responded_on || !NOT_STARTED.includes(label)) && (!isChange || approval === "approved"));
 
@@ -84,7 +85,9 @@ export function ticketStages(t: LifecycleTicket): Stage[] {
     {
       key: "progress",
       label: paused ? "On hold" : "In progress",
-      done: started,
+      // a working / on-hold ticket IS in this step (current), not past it
+      done: resolved,
+      active: started && !resolved,
       warn: paused,
       detail: t.first_responded_on ? `First reply ${when(t.first_responded_on)}` : null,
       ...(slaRunning && !t.first_responded_on && !resolved && t.response_by
@@ -102,18 +105,30 @@ export function ticketStages(t: LifecycleTicket): Stage[] {
   ];
 }
 
+/** Response SLA of a finished ticket nobody replied to (cancelled / closed unanswered): not met
+ *  when the reply deadline passed before it finished (sla.py: response_by < resolution time),
+ *  otherwise not applicable. Never "Met" — no response was given. */
+export function NoResponseBadge({ t, sla }: { t: { response_by?: string | null }; sla: { resolution_date?: string | null } }) {
+  const missed = !!t.response_by && !!sla.resolution_date && utcDate(sla.resolution_date) > utcDate(t.response_by);
+  return missed
+    ? <span className="text-xs font-medium text-red-600">Not met</span>
+    : <span className="text-xs font-medium text-slate-400">Not applicable</span>;
+}
+
 export function TicketLifecycle({ t }: { t: LifecycleTicket }) {
   const stages = ticketStages(t);
-  // Current = the step after the furthest one reached; earlier undone steps were skipped
-  // (e.g. a ticket resolved without ever being assigned), not "current".
+  // Current = the step the status puts the ticket in, else the step after the furthest one
+  // reached; earlier undone steps were skipped (e.g. worked without an assignee), not "current".
   const lastDone = stages.reduce((m, s, i) => (s.done ? i : m), -1);
-  const current = lastDone + 1 < stages.length ? lastDone + 1 : -1;
+  const active = stages.findIndex((s) => s.active);
+  const current = active >= 0 ? active : lastDone + 1 < stages.length ? lastDone + 1 : -1;
+  const reach = Math.max(lastDone, current);
   const now = Date.now();
   return (
     <ol aria-label="Ticket lifecycle" className="m-0 grid list-none grid-cols-5 rounded-xl border border-slate-200 bg-white px-2 py-3">
       {stages.map((s, i) => {
         const isCurrent = i === current;
-        const skipped = !s.done && i < lastDone;
+        const skipped = !s.done && i < reach && !isCurrent;
         const reached = s.done || isCurrent;
         const circle = s.warn && reached
           ? "bg-amber-500 text-white"
@@ -125,7 +140,7 @@ export function TicketLifecycle({ t }: { t: LifecycleTicket }) {
         return (
           <li key={s.key} aria-current={isCurrent ? "step" : undefined} className="relative flex min-w-0 flex-col items-center px-1.5 text-center">
             {i > 0 && (
-              <span aria-hidden className={`absolute -left-1/2 top-3 h-0.5 w-full -translate-y-1/2 ${i <= lastDone || isCurrent ? "bg-[#005B96]" : "bg-slate-200"}`} />
+              <span aria-hidden className={`absolute -left-1/2 top-3 h-0.5 w-full -translate-y-1/2 ${i <= reach ? "bg-[#005B96]" : "bg-slate-200"}`} />
             )}
             <span className={`relative z-10 grid h-6 w-6 place-items-center rounded-full text-[11px] font-semibold ${circle}`}>
               {s.done ? <Check size={13} strokeWidth={3} /> : skipped ? "–" : i + 1}

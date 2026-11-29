@@ -12,7 +12,7 @@ import { RichComposer, isEmptyHtml } from "../../RichText";
 import { RichView } from "@/components/editor/RichView";
 import { toEditorHtml } from "@/components/editor/content";
 import { KbFileChips } from "../../_kbfiles";
-import { TicketLifecycle } from "./_lifecycle";
+import { TicketLifecycle, NoResponseBadge } from "./_lifecycle";
 import TicketContractsCard from "@/components/contracts/TicketContractsCard";
 import { RelatedTickets } from "./_related";
 import { ImpactedCis } from "./_impacted";
@@ -472,7 +472,7 @@ export default function TicketDetail() {
               <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
             )}
           </div>
-          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span><SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} /></PropRow>
+          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span>{t.status_category === "Resolved" && !sla.first_responded_on ? <NoResponseBadge t={t} sla={sla} /> : <SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} />}</PropRow>
           <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} /></PropRow>
           {/* covering contract(s) — renders nothing when none applies */}
           {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}

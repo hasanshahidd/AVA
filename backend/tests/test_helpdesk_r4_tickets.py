@@ -73,6 +73,8 @@ def _names(rows):
 # --- #1 status picker + refusal ------------------------------------------------------------------------------
 def test_picker_offers_current_status_then_only_this_process_moves_allowed_now(db):
     t = _incident(db)
+    assert _names(status_flow.next_statuses(db, T, t)) == ["New", "Cancelled"]  # r7: Assigned needs an assignee
+    t.assigned_agent = "agent@x"
     rows = status_flow.next_statuses(db, T, t)
     assert _names(rows) == ["New", "Assigned", "Cancelled"] and rows[0]["current"] is True
     assert "In Progress" not in _names(rows) and "Submitted" not in _names(rows)  # skip-ahead / other process
