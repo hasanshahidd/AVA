@@ -58,7 +58,9 @@ def test_one_row_per_person_with_teams_and_reasons(db):
     out = pd.list_people(db, T)
     assert sorted(r["email"] for r in out["people"]) == ["ana@acme.test", "ben@acme.test", "bob@example.com"]
     ana = _row(out, "ana@acme.test")
-    assert ana["teams"] == [{"id": db.desk, "name": "Service Desk"}] and ana["blockers"] == [] and ana["can_work"]
+    assert [{k: t[k] for k in ("id", "name")} for t in ana["teams"]] == [{"id": db.desk, "name": "Service Desk"}]
+    assert ana["teams"][0]["member_id"]  # the grc_team_members row Administration -> Teams removes
+    assert ana["blockers"] == [] and ana["can_work"]
     assert ana["roles"] == ["agent"]
     # a requester-only user: no agent record, no ticket access, no team
     assert _row(out, "ben@acme.test")["blockers"] == ["no_agent", "no_ticket_access", "no_team"]

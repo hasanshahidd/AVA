@@ -23,7 +23,7 @@ type TeamRef = { id: number; name: string };
 type Person = {
   email: string; user_id: number | null; name: string; roles: string[]; platform_admin: boolean; is_user: boolean;
   agent: { name: string; is_active: boolean; availability: string } | null;
-  teams: TeamRef[]; can_work: boolean; blockers: string[];
+  teams: (TeamRef & { member_id?: number })[]; can_work: boolean; blockers: string[];
 };
 type PeopleRes = { people: Person[]; teams: (TeamRef & { active: boolean })[] };
 
@@ -85,6 +85,13 @@ function AgentsAndAccess() {
     run(`${p.email}:${role}`, () => hdCall("post", `/helpdesk/hd-roles/${on ? "grant" : "revoke"}`, { user_id: p.user_id, role }), "Could not change access");
   const setActive = (p: Person, on: boolean) =>
     run(`${p.email}:active`, () => hdCall("post", `/helpdesk/agents/${encodeURIComponent(p.agent!.name)}/active`, { is_active: on }), "Could not update");
+  // r13 #29: the same membership row Administration -> Teams removes (DELETE /admin/teams/{id}/members/{member})
+  const leaveTeam = async (p: Person, t: TeamRef & { member_id?: number }) => {
+    if (t.member_id == null) return;
+    if (!(await confirmDialog({ title: `Remove ${p.name} from ${t.name}?`, danger: true, confirmLabel: "Remove from team",
+      message: `${p.name} stops getting ${t.name}'s tickets. Tickets already assigned to them stay with them.` }))) return;
+    void run(`${p.email}:team${t.id}`, () => hdCall("delete", `/admin/teams/${t.id}/members/${t.member_id}`), "Could not remove from the team");
+  };
   const removeOrphan = async (p: Person) => {
     if (!(await confirmDialog({ title: "Remove this agent?", danger: true, confirmLabel: "Remove",
       message: `${p.name} (${p.email}) is not a user in this workspace, so they can never sign in or take tickets. Remove them from the agent list? Tickets they were on keep their history.` }))) return;
@@ -166,8 +173,14 @@ function AgentsAndAccess() {
                       <td className="px-3 py-2">
                         <div className="flex flex-wrap items-center gap-1">
                           {p.teams.map((t) => (
-                            <button key={t.id} type="button" onClick={() => setTeam(String(t.id))} title={`Show everyone in ${t.name}`}
-                              className="rounded-full bg-[#EEF1F5] px-2 py-0.5 text-[11.5px] font-medium text-[#334155] hover:bg-[#E2E5EC]">{t.name}</button>
+                            <span key={t.id} className="inline-flex items-center rounded-full bg-[#EEF1F5] text-[11.5px] font-medium text-[#334155]">
+                              <button type="button" onClick={() => setTeam(String(t.id))} title={`Show everyone in ${t.name}`}
+                                className="rounded-full px-2 py-0.5 hover:bg-[#E2E5EC]">{t.name}</button>
+                              {canManage && t.member_id != null && (
+                                <button type="button" onClick={() => leaveTeam(p, t)} aria-label={`Remove ${p.name} from ${t.name}`} title={`Remove from ${t.name}`}
+                                  className="-ml-1 mr-0.5 rounded-full p-0.5 text-[#94A3B8] hover:bg-rose-50 hover:text-rose-600"><X size={11} /></button>
+                              )}
+                            </span>
                           ))}
                           {canManage && p.user_id != null && (
                             <button type="button" onClick={() => setAdding({ person: p })} aria-label={`Add ${p.name} to a team`}

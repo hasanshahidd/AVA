@@ -61,7 +61,8 @@ def list_people(db: Session, tid: int) -> dict:
         for m in t.members:
             e = (m.user.email or "").lower() if m.user else ""
             if e:
-                teams_by_email.setdefault(e, []).append({"id": t.id, "name": t.name})
+                # member_id: the Administration -> Teams membership row, so Agents & access removes the same one
+                teams_by_email.setdefault(e, []).append({"id": t.id, "name": t.name, "member_id": m.id})
     emails = sorted(set(access) | set(agents))
     able = {e.lower() for e in workable(db, emails)}
     rows = []
