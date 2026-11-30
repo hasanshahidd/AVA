@@ -19,6 +19,7 @@ import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../..
 import { LocationSelect } from "../../_location";
 import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
+import { AiFillScope } from "../../_ai_scope";
 import { useAiKbSuggestions } from "../_kb_suggest";
 import { SimilarResolved } from "../_ai_search";
 import { PriorityHint } from "../../_priority_hint";
@@ -126,6 +127,7 @@ export default function ReportIssue() {
         My Requests.
       </HowThisWorks>
 
+      <AiFillScope>
       <div className="rounded-2xl border border-[#EEF1F5] bg-white p-5">
         <FormError msg={err} />
         <div className="flex flex-col gap-4">
@@ -184,6 +186,7 @@ export default function ReportIssue() {
           </div>
         </div>
       </div>
+      </AiFillScope>
     </div>
   );
 }

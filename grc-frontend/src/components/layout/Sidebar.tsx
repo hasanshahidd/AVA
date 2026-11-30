@@ -160,7 +160,7 @@ const navigation: NavEntry[] = [
           { name: 'Teams',            href: '/helpdesk/teams',      icon: UsersRound,      requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Knowledge Base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'KB drafts to review', href: '/helpdesk/kb/captured', icon: Bot,           requiredPermissions: ['helpdesk:kb:author'] },
+          { name: 'Captured from resolved tickets', href: '/helpdesk/kb/captured', icon: Bot,           requiredPermissions: ['helpdesk:kb:author'] },
           { name: 'Canned Responses & Macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'My notifications', href: '/helpdesk/my-notifications', icon: Rss,         requiredPermissions: ['helpdesk:tickets:view'] },
         ],

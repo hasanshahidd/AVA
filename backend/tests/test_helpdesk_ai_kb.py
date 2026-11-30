@@ -335,3 +335,12 @@ def test_every_route_is_gated():
     assert common.require_view in _deps("/helpdesk/tickets/{name}/ai/summary", "POST")
     assert common.require_edit in _deps("/helpdesk/tickets/{name}/ai/reply-draft", "POST")
     assert common.require_edit in _deps("/helpdesk/tickets/{name}/ai/reply-draft/used", "POST")
+
+
+def test_review_card_shows_a_plain_text_excerpt_of_the_draft():
+    assert kb_capture._excerpt("<h2>Fix</h2><p>Restart the <b>VPN</b> client &amp; sign in.</p>") \
+        .startswith("Fix") and "&amp;" not in kb_capture._excerpt("<p>a &amp; b</p>")
+    assert kb_capture._excerpt("## Steps\n1. **Open** settings") == "Steps 1. Open settings"
+    long = kb_capture._excerpt("word " * 200)
+    assert len(long) <= kb_capture.EXCERPT_CHARS + 1 and long.endswith("…")
+    assert kb_capture._excerpt(None) == ""

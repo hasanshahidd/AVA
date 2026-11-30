@@ -15,6 +15,7 @@ import { ArrowLeft, Send, MessageSquareText, Paperclip, Download, Server, Users,
 import { apiClient } from "@/lib/api";
 import { Chip, ErrorBanner, Loading, TimelineItem, slaState, useHd, utcDate } from "../../../_ui";
 import { RequestActions } from "./_actions";
+import { RateCard, canRate } from "../_rate";
 import { HowThisWorks } from "../../../_how";
 import { BackLink } from "../../../_back";
 import { RichComposer } from "../../../RichText";
@@ -142,6 +143,7 @@ export default function MyRequestDetail() {
 
       {note && <div className="rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
       <RequestActions id={id} done={done} reopenUntil={data?.reopen_until} onDone={(m) => { setNote(m); reload(); }} />
+      {canRate(t) && <RateCard id={id} rating={t.feedback_rating ?? null} comment={t.feedback_comment} onDone={reload} />}
 
       <div className="space-y-4 rounded-2xl border border-[#EEF1F5] bg-white p-5">
         {replies.length === 0 ? (
@@ -167,7 +169,6 @@ export default function MyRequestDetail() {
 
       {done ? (
         <div className="flex flex-col gap-3">
-          {t.resolution_code !== "Cancelled by requester" && <FeedbackCard id={id} rating={t.feedback_rating ?? null} onDone={reload} />}
           <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-4 text-center text-sm text-slate-500">
             This request is {friendly(t.status).toLowerCase()}. Need more help?{" "}
             <Link href="/helpdesk/portal/report" className="font-medium text-[#005B96] hover:underline">Report a new issue</Link>.
@@ -221,58 +222,6 @@ function ApprovalBanner({ ap }: { ap: any }) {
       {state === "pending" && Array.isArray(ap?.waiting_on) && ap.waiting_on.length > 0 && (
         <span className="text-[12px] opacity-90">· with {ap.waiting_on.slice(0, 3).join(", ")}{ap.waiting_on.length > 3 ? ` and ${ap.waiting_on.length - 3} more` : ""}</span>
       )}
-    </div>
-  );
-}
-
-/** Post-resolution CSAT — lets the requester rate their own resolved request. */
-function FeedbackCard({ id, rating, onDone }: { id: string; rating: number | null; onDone: () => void }) {
-  const base = `/helpdesk/portal/requests/${encodeURIComponent(id)}`;
-  const { data } = useHd<{ options: { rating: number; label: string }[] }>("/helpdesk/portal/feedback-options");
-  const opts = data?.options || [];
-  const [picked, setPicked] = useState<number | null>(null);
-  const [comment, setComment] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
-
-  if (rating != null || sent) {
-    const label = opts.find((o) => Math.abs(o.rating - (rating ?? 0)) < 0.01)?.label;
-    return (
-      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-700">
-        Thanks for your feedback{label ? ` — you rated this “${label}”` : ""}.
-      </div>
-    );
-  }
-
-  const submit = async () => {
-    if (picked == null) return;
-    setBusy(true);
-    try {
-      await apiClient.post(`${base}/feedback`, { rating: picked, comment: comment.trim() || undefined });
-      setSent(true); onDone();
-    } catch { /* keep the form up on error */ } finally { setBusy(false); }
-  };
-
-  return (
-    <div className="rounded-xl border border-[#EEF1F5] bg-white px-4 py-4">
-      <div className="mb-2 text-sm font-medium text-[#0F172A]">How did we do?</div>
-      <div className="flex flex-wrap gap-2">
-        {opts.map((o) => (
-          <button key={o.rating} type="button" onClick={() => setPicked(o.rating)}
-            className={`rounded-full border px-3 py-1 text-xs transition ${picked === o.rating ? "border-[#005B96] bg-[#005B96]/10 text-[#005B96]" : "border-slate-200 text-slate-600 hover:border-[#005B96]/50"}`}>
-            {o.label}
-          </button>
-        ))}
-      </div>
-      <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2}
-        placeholder="Any comments? (optional)"
-        className="mt-3 w-full resize-y rounded-[9px] border border-[#E2E5EC] p-2.5 text-[13px] outline-none focus:border-[#005B96]" />
-      <div className="mt-2 flex justify-end">
-        <button onClick={submit} disabled={busy || picked == null}
-          className="rounded-[9px] bg-[#005B96] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-40">
-          Submit feedback
-        </button>
-      </div>
     </div>
   );
 }
