@@ -2,11 +2,13 @@
  *  Performance page's Help Desk card, so an average time or a change chip reads the same
  *  everywhere. Pure (no imports): scripts/hdFormat.selfcheck.mjs runs it under plain Node. */
 
-/** Hours → one adaptive unit: "35m" under an hour, "4.6h" under two days, else "2.3d". */
+/** Hours → one adaptive unit: "<1m" under a minute, "35m" under an hour, "4.6h" under two
+ *  days, else "2.3d" (backend twin: report_scheduler/house_dates.fmt_hours). */
 export function fmtDuration(hours: number | null | undefined, empty = "—"): string {
   if (hours == null || !Number.isFinite(hours)) return empty;
   const h = Math.max(0, hours);
   const m = Math.round(h * 60);
+  if (h > 0 && m < 1) return "<1m";
   if (m < 60) return `${m}m`;
   if (h < 48) return `${h.toFixed(1)}h`;
   return `${(h / 24).toFixed(1)}d`;
@@ -93,4 +95,28 @@ export function baselineText(prev: number | null | undefined, suffix = "%"): str
 /** "Medium impact · High urgency" (blank parts dropped). */
 export function impactUrgency(impact?: string | null, urgency?: string | null): string {
   return [impact && `${humanize(impact)} impact`, urgency && `${humanize(urgency)} urgency`].filter(Boolean).join(" · ");
+}
+
+/* ---------- dashboard drill rules (helpdesk/_drill.ts re-exports these) ---------- */
+/** An average opens the tickets it is taken over, longest time first (server drill.py `sort`). */
+export const averageOf = (what: "response" | "resolution"): Record<string, string> =>
+  ({ has: what, sort: what === "response" ? "first_response" : "resolution" });
+
+/** A percentage opens its NUMERATOR; `of` (the denominator count) + `of_what` let the list say
+ *  "12 met of 15 with an SLA verdict". Each kind names the filter it is the numerator of. */
+const OF_WHAT: Record<string, { key: string; value: string; noun: string; of: string }> = {
+  verdict: { key: "sla", value: "met", noun: "met", of: "with an SLA verdict" },
+  fr_target: { key: "fr_sla", value: "within", noun: "answered within SLA", of: "with a response target" },
+  res_target: { key: "res_sla", value: "within", noun: "resolved within SLA", of: "with a resolution target" },
+};
+export const percentOf = (kind: keyof typeof OF_WHAT, denominator?: number | null): Record<string, string | number> => {
+  const w = OF_WHAT[kind];
+  return { [w.key]: w.value, ...(denominator != null ? { of: denominator, of_what: kind } : {}) };
+};
+/** The list header for a percentage drill, or null when the URL isn't one (or was changed since). */
+export function ofText(n: number, get: (k: string) => string | null): string | null {
+  const w = OF_WHAT[get("of_what") || ""];
+  const m = Number(get("of"));
+  if (!w || get(w.key) !== w.value || !Number.isInteger(m) || m < n) return null;
+  return `${n.toLocaleString()} ${w.noun} of ${m.toLocaleString()} ${w.of}`;
 }

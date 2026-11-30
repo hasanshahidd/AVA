@@ -1,10 +1,11 @@
 // Self-check for the Help Desk display helpers. Run: node scripts/hdFormat.selfcheck.mjs (Node 22.18+).
 import assert from 'node:assert/strict';
-import { baselineText, deltaText, fmtDuration, fmtDurationDays, fmtSeconds, humanValue, humanize, impactUrgency, matchVerb, splitByActivity } from '../src/lib/hdFormat.ts';
+import { averageOf, baselineText, deltaText, fmtDuration, fmtDurationDays, fmtSeconds, humanValue, humanize, impactUrgency, matchVerb, ofText, percentOf, splitByActivity } from '../src/lib/hdFormat.ts';
 
 // Adaptive duration: minutes, hours, days — never "0.0d" for a short average.
 assert.equal(fmtDuration(35 / 60), '35m');
 assert.equal(fmtDuration(0), '0m');
+assert.equal(fmtDuration(10 / 3600), '<1m', 'a 10-second reply is not "0m"');
 assert.equal(fmtDuration(0.999), '1.0h', '59.94 minutes rounds to an hour, not "60m"');
 assert.equal(fmtDuration(4.6), '4.6h');
 assert.equal(fmtDuration(47.9), '47.9h');
@@ -76,5 +77,18 @@ assert.equal(baselineText(0, ' pts'), '0%');
 assert.equal(baselineText(0.0833, ' days'), '2.0h');
 assert.equal(baselineText(4.25, ' stars'), '4.3/5');
 assert.equal(baselineText(null, ' pts'), null);
+
+
+// r11 (a): a percentage opens its numerator, and the list names the denominator
+assert.deepEqual(percentOf('verdict', 15), { sla: 'met', of: 15, of_what: 'verdict' });
+assert.deepEqual(percentOf('fr_target'), { fr_sla: 'within' });
+const url = (q) => { const p = new URLSearchParams(q); return (k) => p.get(k); };
+assert.equal(ofText(12, url('sla=met&of=15&of_what=verdict')), '12 met of 15 with an SLA verdict');
+assert.equal(ofText(12, url('sla=met,breached&of=15&of_what=verdict')), null, 'filter changed since: no claim');
+assert.equal(ofText(20, url('sla=met&of=15&of_what=verdict')), null, 'never more met than judged');
+assert.equal(ofText(3, url('res_sla=within&of=4&of_what=res_target')), '3 resolved within SLA of 4 with a resolution target');
+// r11 (b): an average opens its tickets sorted by that time, longest first
+assert.deepEqual(averageOf('response'), { has: 'response', sort: 'first_response' });
+assert.deepEqual(averageOf('resolution'), { has: 'resolution', sort: 'resolution' });
 
 console.log('hdFormat.selfcheck OK');

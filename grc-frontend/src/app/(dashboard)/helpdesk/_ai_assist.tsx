@@ -78,10 +78,13 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   const cleanText = Object.fromEntries(Object.entries(text).filter(([, v]) => typeof v === "string" && v.trim())) as Record<string, string>;
   const key = JSON.stringify([cleanText, deps ?? null, ticket ?? null]);
   const on = !!status?.configured && !!status.form_suggestions;
+  // r11: an existing record opens with its text already filled; ask only once the user types
+  // (a ticket form still reads its ticket straight away)
+  const openedWith = useRef(key);
   useEffect(() => {
     if (!on) return;
     const typed = Object.values(cleanText).join(" ").trim().length;
-    if (typed < MIN_CHARS && !ticket) { setResult(null); return; }
+    if ((typed < MIN_CHARS || key === openedWith.current) && !ticket) { setResult(null); return; }
     const ctl = new AbortController();
     const timer = setTimeout(async () => {
       setBusy(true);

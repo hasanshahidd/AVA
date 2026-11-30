@@ -25,7 +25,7 @@ import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
 import { fmtCell, fmtDateTimeIn } from './dates';
-import { fmtSeconds, humanize } from '@/lib/hdFormat';
+import { fmtDuration, fmtSeconds, humanize } from '@/lib/hdFormat';
 import { useWorkspaceTimeZone } from './TimeZoneSetting';
 import {
   breakdownColumns, buildKpis, columnBlurb, coverageScore, datasetNoun, sliceName, topSlices,
@@ -100,6 +100,9 @@ const sumOf = (slices: Slice[]) => slices.reduce((s, d) => s + d.value, 0);
 
 // Seconds columns the files write as "1s" / "12m" (reporting_router._DURATION_COLUMNS).
 const DURATION_COLUMNS = new Set(['resolution_time', 'first_response_time', 'user_resolution_time']);
+// Help Desk average / median times stored as hours: "2m" / "3.7h", the dashboard's unit and the file's
+// (backend reporting_router._HOUR_COLUMNS).
+const HOUR_COLUMNS = new Set(['avg_first_response_hours', 'median_first_response_hours', 'avg_resolution_hours', 'median_resolution_hours']);
 
 // Help Desk datasets store code words ("incident", "supplier", "service_request"); the preview shows
 // them as the files do (backend reporting_router._hd_code_cell).
@@ -109,6 +112,7 @@ const CODE_WORD = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 function cellText(v: unknown, timeZone?: string, col?: string, codes?: boolean): string {
   if (v === null || v === undefined || v === '') return '—';
   if (col && DURATION_COLUMNS.has(col)) return fmtSeconds(v) ?? String(v);
+  if (col && HOUR_COLUMNS.has(col) && typeof v === 'number') return fmtDuration(v);
   if (codes && typeof v === 'string' && CODE_WORD.test(v)) return humanize(v);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   if (typeof v === 'string') return fmtCell(v, timeZone);

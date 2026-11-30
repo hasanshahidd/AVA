@@ -19,6 +19,8 @@ status category) in the browser over row fields this module also computes.
                                its due time, over tickets that have both (tat.figures)
   fcr                          1 = resolved with one agent reply, never reopened
                                (agent_metrics.first_contact)
+  sort                         first_response | resolution: an average's tickets, longest
+                               first (created -> first reply / resolution), unmeasured last
 
 sla_state() is the per-ticket SLA bucket every SLA card counts and the list filters by:
   met / breached  dashboard.sla_verdict (sla_state.live_status, the single breach rule)
@@ -43,7 +45,8 @@ SLA_STATES = ("met", "breached", "at_risk", "on_track", "waiting")
 HAS = ("response", "resolution", "rating")
 WITHIN_LATE = ("within", "late")
 KEYS = ("created_from", "created_to", "resolved_from", "resolved_to", "category", "department",
-        "channel", "has", "csat", "fr_sla", "res_sla", "fcr")
+        "channel", "has", "csat", "fr_sla", "res_sla", "fcr", "sort")
+SORTS = ("first_response", "resolution")
 _MAX_LEN = 120
 
 
@@ -142,6 +145,10 @@ def parse(params: Mapping) -> dict:
             out[key] = _choices(key, v, WITHIN_LATE)
         elif key == "csat":
             out[key] = {int(x) for x in _choices(key, v, ("1", "2", "3", "4", "5"))}
+        elif key == "sort":
+            if v not in SORTS:
+                raise DrillError(f"The sort filter accepts: {', '.join(SORTS)}.")
+            out[key] = v
         elif key == "fcr":
             if v != "1":
                 raise DrillError("The first-contact filter accepts only 1.")
@@ -172,6 +179,13 @@ def _name_match(value: Optional[str], wanted: str) -> bool:
     return (value is None) if wanted == NONE else value == wanted
 
 
+def duration_s(t, what: str) -> Optional[float]:
+    """Seconds from creation to the first reply / the resolution (None = not measured)."""
+    end = t.first_responded_on if what == "first_response" else t.resolution_date
+    c = t.created_at
+    return (end - c).total_seconds() if c and end and end >= c else None
+
+
 def apply(db: Session, tid: int, rows: List, f: dict) -> List:
     """The tickets in `rows` matching every drill filter in `f` (as parsed by parse())."""
     if not f:
@@ -199,6 +213,8 @@ def apply(db: Session, tid: int, rows: List, f: dict) -> List:
         from . import agent_metrics
         fcr_ids = agent_metrics.first_contact(db, tid, out)
         out = [t for t in out if t.id in fcr_ids]
+    if f.get("sort"):  # stable: equal times keep the list's own order
+        out = sorted(out, key=lambda t: -(duration_s(t, f["sort"]) if duration_s(t, f["sort"]) is not None else -1))
     return out
 
 

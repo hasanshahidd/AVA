@@ -50,6 +50,13 @@ def _hours(a, b) -> Optional[float]:
     return None if not a or not b or b < a else round((b - a).total_seconds() / 3600, 1)
 
 
+def _avg_hours(pairs) -> Optional[float]:
+    """Mean of exact durations (start, end) in hours, to 2 places like the TAT card: a 2-minute
+    first response is 0.03 h (shown "2m"), not 0.0 from rounding each ticket first."""
+    vals = [(b - a).total_seconds() / 3600 for a, b in pairs if a and b and b >= a]
+    return round(statistics.fmean(vals), 2) if vals else None
+
+
 def _human(code: Optional[str]) -> Optional[str]:
     """A stored code word as a person reads it ("service_request" -> "Service request"),
     the backend twin of the frontend's lib/hdFormat humanize."""
@@ -165,8 +172,8 @@ def agent_performance(db: Session, rows: list, now: Optional[datetime] = None) -
         x = extra.get(agent, {})
         out.append({"agent": names.get(agent, agent), "assigned": len(new), "resolved": len(done),
                     "open_now": sum(1 for t in ts if (t.status_category or "") != RESOLVED),
-                    "avg_first_response_hours": _mean([h for h in (_hours(t.created_at, t.first_responded_on) for t in new) if h is not None]),
-                    "avg_resolution_hours": _mean([h for h in (_hours(t.created_at, t.resolution_date) for t in done) if h is not None]),
+                    "avg_first_response_hours": _avg_hours((t.created_at, t.first_responded_on) for t in new),
+                    "avg_resolution_hours": _avg_hours((t.created_at, t.resolution_date) for t in done),
                     "resolution_sla_pct": _pct(sum(1 for t in judged if t.resolution_date <= t.resolution_by), len(judged)),
                     "fcr_pct": x.get("fcr_pct"), "utilisation_pct": x.get("utilisation_pct"),
                     "logged_hours": x.get("logged_hours")})

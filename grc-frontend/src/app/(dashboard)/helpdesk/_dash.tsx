@@ -15,7 +15,7 @@ import {
   Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { fmtDate, fmtDay } from "./_dates";
-import { NONE, displayLabel, type Drill, type DrillFn } from "./_drill";
+import { NONE, averageOf, displayLabel, percentOf, type Drill, type DrillFn } from "./_drill";
 import { baselineText, deltaText, fmtDuration, fmtDurationDays, splitByActivity } from "@/lib/hdFormat";
 import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, plural, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
@@ -74,7 +74,7 @@ export function Kpi({ icon, label, value, sub, href, delta }: {
   );
   const cls = `group relative flex min-w-0 flex-col rounded-[12px] border border-[#E2E5EC] bg-white px-3 py-2.5 ${CARD_SHADOW}`;
   return href
-    ? <Link href={href} className={`${cls} transition hover:-translate-y-px hover:border-[#C7D2E4] hover:shadow-[0_8px_22px_rgba(16,24,40,.12)]`}>{body}</Link>
+    ? <Link href={href} title={`${label}: open the tickets this figure is counted over`} className={`${cls} cursor-pointer transition hover:-translate-y-px hover:border-[#C7D2E4] hover:shadow-[0_8px_22px_rgba(16,24,40,.12)]`}>{body}</Link>
     : <div className={cls}>{body}</div>;
 }
 
@@ -118,7 +118,7 @@ export function Breakdown({ title, sub, data, loading, kind, drill, param, noneL
   if (loading) return <Card title={title} sub={sub}><Loading rows={3} /></Card>;
   return (
     <Card title={title} sub={<>{sub} · <b className="font-semibold text-[#334155]">{nfmt(total)}</b> tickets</>}
-      href={drill?.({})} cta={`Open all ${nfmt(total)} tickets`} ctaIcon>
+      href={drill?.({})} cta={`Open all ${plural(total, "ticket")}`} ctaIcon>
       {parts.length === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-8 text-center text-[11.5px] text-[#94A3B8]">No tickets in this window</div>
       ) : (
@@ -230,7 +230,7 @@ export function SlaPanel({ tickets, drill }: { tickets: any[]; drill?: DrillFn }
   ];
   return (
     <Card title="SLA health" sub={<>Every ticket with an SLA clock, any age · <b className="font-semibold text-[#334155]">{nfmt(total)}</b> tickets</>}
-      href={to("met,breached,at_risk,on_track,waiting")} cta={`Open all ${nfmt(total)} tickets with an SLA`} ctaIcon>
+      href={to("met,breached,at_risk,on_track,waiting")} cta={`Open all ${plural(total, "ticket")} with an SLA`} ctaIcon>
       <div className="mb-3 flex items-end gap-3">
         <div>
           <p className="m-0 text-[28px] font-semibold leading-none text-[#0F172A]">{pct == null ? "—" : `${Math.round(pct)}%`}</p>
@@ -380,13 +380,14 @@ export function agingRows(tickets: any[], now = Date.now(), drill?: DrillFn): { 
     counts[k] = (counts[k] || 0) + 1;
   }
   const rows: BarRow[] = AGE_BUCKETS.map((b) => ({ key: b.key, label: b.label, n: counts[b.key] || 0, c: b.c,
+    title: `${b.label}: open the ${plural(counts[b.key] || 0, "open ticket")}`,
     href: drill?.({ status: "__open", age: b.key }) }));
   return { rows, open, oldest: Math.floor(oldest) };
 }
 export function BacklogAging({ tickets, drill }: { tickets: any[]; drill?: DrillFn }) {
   const { rows, open, oldest } = useMemo(() => agingRows(tickets, Date.now(), drill), [tickets, drill]);
   return (
-    <Card title="Backlog aging" sub="Open tickets by time since created, any age" href={drill?.({ status: "__open" })} cta={`Open all ${nfmt(open)} open tickets`} ctaIcon>
+    <Card title="Backlog aging" sub="Open tickets by time since created, any age" href={drill?.({ status: "__open" })} cta={`Open all ${plural(open, "open ticket")}`} ctaIcon>
       {open === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-8 text-center text-[11.5px] text-[#94A3B8]">No open tickets</div>
       ) : (
@@ -436,11 +437,11 @@ export function AgentLeaderboard({ rows: all, periodLabel, loading, error, drill
               const judged = r.sla_met + r.sla_breached;
               return (
                 <tr key={r.agent} className="border-t border-[#F1F3F7]">
-                  <td className="py-1.5 pr-2"><Link href={d(r) || "/helpdesk/agents"} className="flex min-w-0 items-center gap-2 hover:underline" title={`Open ${r.agent_name}'s ${nfmt(r.assigned)} tickets`}><Avatar name={r.agent_name} size={22} /><span className="min-w-0 break-words leading-[1.25] text-[#0F172A] line-clamp-2">{r.agent_name}</span></Link></td>
+                  <td className="py-1.5 pr-2"><Link href={d(r) || "/helpdesk/agents"} className="flex min-w-0 items-center gap-2 hover:underline" title={`Open ${r.agent_name}'s ${plural(r.assigned, "ticket")}`}><Avatar name={r.agent_name} size={22} /><span className="min-w-0 break-words leading-[1.25] text-[#0F172A] line-clamp-2">{r.agent_name}</span></Link></td>
                   <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]"><Cell href={d(r)}>{nfmt(r.assigned)}</Cell></td>
                   <td className="py-1.5 text-right tabular-nums text-[#334155]"><Cell href={d(r, { status: "__open", created_from: null, created_to: null })}>{nfmt(r.open_now)}</Cell></td>
                   <td className="py-1.5 text-right tabular-nums" style={{ color: r.sla_fulfilled_pct == null ? T.faint : r.sla_fulfilled_pct >= 90 ? T.success : r.sla_fulfilled_pct >= 60 ? T.warning : T.danger }}>
-                    <Cell href={judged ? d(r, { sla: "met,breached" }) : undefined} title={`${r.sla_met} met of ${judged} with an SLA verdict`}>{r.sla_fulfilled_pct == null ? <Nil tip="No SLA verdict yet on their tickets">none</Nil> : `${Math.round(r.sla_fulfilled_pct)}%`}</Cell>
+                    <Cell href={judged ? d(r, percentOf("verdict", judged)) : undefined} title={`${r.sla_met} met of ${judged} with an SLA verdict`}>{r.sla_fulfilled_pct == null ? <Nil tip="No SLA verdict yet on their tickets">none</Nil> : `${Math.round(r.sla_fulfilled_pct)}%`}</Cell>
                   </td>
                   <td className="py-1.5 pr-1 text-right tabular-nums text-[#334155]">
                     <Cell href={r.feedback_count ? d(r, { has: "rating" }) : undefined} title={`${r.feedback_count} rated`}>{r.avg_feedback_rating == null ? <Nil tip="No ratings yet">none</Nil> : r.avg_feedback_rating.toFixed(1)}</Cell>
@@ -474,17 +475,17 @@ const PERF_DRILL: Partial<Record<PerfKey, (r: AgentPerfRow, w: Win) => Drill | n
   assigned: () => ({}),
   resolved: (r, w) => (r.resolved ? resolvedWin(w) : null),
   open_now: (r) => (r.open_now ? { created_from: null, created_to: null, status: "__open" } : null),
-  avg_first_response_hours: (r) => (r.first_response_count ? { has: "response" } : null),
-  avg_resolution_days: (r) => (r.resolution_count ? { has: "resolution" } : null),
-  sla_fulfilled_pct: (r) => (r.sla_met + r.sla_breached ? { sla: "met,breached" } : null),
+  avg_first_response_hours: (r) => (r.first_response_count ? averageOf("response") : null),
+  avg_resolution_days: (r) => (r.resolution_count ? averageOf("resolution") : null),
+  sla_fulfilled_pct: (r) => (r.sla_met + r.sla_breached ? percentOf("verdict", r.sla_met + r.sla_breached) : null),
   avg_feedback_rating: (r) => (r.feedback_count ? { has: "rating" } : null),
   fcr_pct: (r, w) => (r.fcr_count ? { ...resolvedWin(w), fcr: 1 } : null),
 };
 const PERF_TIP: Partial<Record<PerfKey, (r: AgentPerfRow) => string>> = {
-  avg_first_response_hours: (r) => `Average over ${r.first_response_count ?? 0} tickets with a first response`,
-  avg_resolution_days: (r) => `Average over ${r.resolution_count ?? 0} resolved tickets`,
+  avg_first_response_hours: (r) => `Average over ${plural(r.first_response_count ?? 0, "ticket")} with a first response`,
+  avg_resolution_days: (r) => `Average over ${plural(r.resolution_count ?? 0, "resolved ticket")}`,
   sla_fulfilled_pct: (r) => `${r.sla_met} met of ${r.sla_met + r.sla_breached} with an SLA verdict`,
-  fcr_pct: (r) => `${r.fcr_count ?? 0} first-contact resolutions`,
+  fcr_pct: (r) => plural(r.fcr_count ?? 0, "first-contact resolution"),
 };
 const PERF_COLS: { key: PerfKey; label: string; title: string; fmt: (r: AgentPerfRow) => ReactNode }[] = [
   { key: "assigned", label: "Assigned", title: "Assigned tickets created in the window", fmt: (r) => nfmt(r.assigned) },
@@ -543,7 +544,7 @@ export function AgentPerformance({ rows, periodLabel, loading, error, drill, win
               {sorted.map((r) => (
                 <tr key={r.agent} className="border-t border-[#F1F3F7]">
                   <td className="py-1.5 pr-2">
-                    <Cell href={drill?.({ agent: r.agent })} title={`Open ${r.agent_name}'s ${nfmt(r.assigned)} tickets`}>
+                    <Cell href={drill?.({ agent: r.agent })} title={`Open ${r.agent_name}'s ${plural(r.assigned, "ticket")}`}>
                       <span className="inline-flex min-w-0 max-w-full items-center gap-2 align-middle"><Avatar name={r.agent_name} size={22} /><span className="min-w-0 truncate text-[#0F172A]">{r.agent_name}</span></span>
                     </Cell>
                   </td>
@@ -574,7 +575,7 @@ export function AgentPerformance({ rows, periodLabel, loading, error, drill, win
 /* ---------- CSAT distribution: 1–5 star histogram (tenant-wide) ---------- */
 const STAR_C: Record<number, string> = { 5: T.success, 4: "#10B981", 3: SEV.medium.c, 2: SEV.high.c, 1: SEV.critical.c };
 export type FeedbackDist = { data: Record<string, number>; average: number; total: number };
-export function CsatDistribution({ fb, drill, periodLabel }: { fb: FeedbackDist | null; drill?: DrillFn; periodLabel: string }) {
+export function CsatDistribution({ fb, drill, periodLabel, loading }: { fb: FeedbackDist | null; drill?: DrillFn; periodLabel: string; loading?: boolean }) {
   const dist = fb?.data || {};
   const total = fb?.total ?? 0;
   const rows: BarRow[] = [5, 4, 3, 2, 1].map((star) => {
@@ -584,7 +585,7 @@ export function CsatDistribution({ fb, drill, periodLabel }: { fb: FeedbackDist 
   });
   return (
     <Card title="Customer satisfaction" sub={`CSAT ratings · tickets created in the last ${periodLabel}`} href={total ? drill?.({ has: "rating" }) : undefined} cta={`Open the ${plural(total, "rated ticket")}`} ctaIcon>
-      {total === 0 ? (
+      {loading ? <Loading rows={5} /> : total === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[12px] bg-[#F6F7FB] py-8 text-center">
           <Star size={18} className="text-[#CBD5E1]" />
           <p className="m-0 text-[12.5px] font-semibold text-[#0F172A]">No feedback yet</p>
@@ -606,7 +607,7 @@ export function CsatDistribution({ fb, drill, periodLabel }: { fb: FeedbackDist 
 }
 
 /* ---------- SLA-breach trend (tenant-wide Failed-SLA over time) ---------- */
-export type ViolationSeries = { data: { date: string; count: number; from?: string; to?: string }[]; total: number; percentage_change: number | null };
+export type ViolationSeries = { data: { date: string; count: number; from?: string; to?: string }[]; total: number; previous_total?: number | null; percentage_change: number | null };
 const bucketLabel = (d: { date: string; from?: string; to?: string }) =>
   d.from && d.to ? (d.from === d.to ? fmtDay(d.from) : `${fmtDay(d.from)} – ${fmtDay(d.to)}`) : d.date;
 export function BreachTrend({ series, periodLabel, drill }: { series: ViolationSeries | null; periodLabel: string; drill?: DrillFn }) {
@@ -620,9 +621,9 @@ export function BreachTrend({ series, periodLabel, drill }: { series: ViolationS
         {all ? <Link href={all} className="m-0 text-[28px] font-semibold leading-none hover:underline" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</Link>
           : <p className="m-0 text-[28px] font-semibold leading-none" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</p>}
         <p className="m-0 text-[11px] text-[#64748B]">breached</p>
-        {series?.percentage_change != null && <span className="ml-auto"><DeltaBadge delta={series.percentage_change} suffix="%" negativeIsBetter caption={`vs prior ${periodLabel}`} /></span>}
+        {series?.percentage_change != null && <span className="ml-auto"><DeltaBadge delta={series.percentage_change} previous={series.previous_total} suffix="%" negativeIsBetter caption={`vs prior ${periodLabel}`} /></span>}
       </div>
-      {data.length === 0 || total === 0 ? (
+      {!series ? <Loading rows={4} /> : data.length === 0 || total === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[12px] bg-[#F6F7FB] py-6 text-center text-[11.5px] text-[#94A3B8]">No SLA breaches in this window</div>
       ) : (
         <div className="flex flex-1 items-end gap-[3px] pt-2" aria-label={`SLA breaches per bucket, ${data.map((d) => `${bucketLabel(d)}: ${d.count}`).join(", ")}`} style={{ minHeight: 96 }}>

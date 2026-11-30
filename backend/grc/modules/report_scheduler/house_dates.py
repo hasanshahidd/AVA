@@ -20,6 +20,20 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 _ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$")
 
 
+def fmt_hours(hours: Any) -> Any:
+    """Hours -> the dashboard's one adaptive unit (frontend lib/hdFormat fmtDuration): '<1m',
+    '35m', '3.7h', '2.3d'. Non-numbers (blank cells) pass through."""
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+        return hours
+    h = max(0.0, float(hours))
+    m = int(h * 60 + 0.5)  # half-up, like Math.round
+    if h > 0 and m < 1:
+        return "<1m"
+    if m < 60:
+        return f"{m}m"
+    return f"{h:.1f}h" if h < 48 else f"{h / 24:.1f}d"
+
+
 def fmt_date(d: date) -> str:
     return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
 
