@@ -27,7 +27,7 @@ import { Btn, FormError, Input, Select, Textarea, hdCall } from "../../_admin";
 import { EmptyCta } from "../../_kit";
 import { HowThisWorks } from "../../_how";
 import { EvidencePicker, evidenceFailureText, uploadTicketEvidence } from "../../_evidence";
-import { LocationSelect } from "../../_location";
+import { LocationSelect, useLocations } from "../../_location";
 import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { FillSummary, FillTagChip, FillWithAiButton, aiTextToHtml, useAutoFill } from "../_ai_fill";
@@ -50,6 +50,7 @@ const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} minutes` : h === 1 
 type Draft = { answers: Record<string, string>; notes: string; affected: string; urgency: string; asset: PickedAsset | null; locationId: string };
 
 export default function RequestSomething() {
+  const hasLocations = useLocations().locations.length > 0;
   const cat = useHd<any>("/helpdesk/portal/catalogue");
   const tpl = useHd<any>("/helpdesk/portal/templates");
   const popular = useHd<{ items: { id: number; requests: number }[] }>("/helpdesk/portal/popular");
@@ -391,9 +392,11 @@ export default function RequestSomething() {
                     <Question label="Is it about a device or system?" hint="Optional: link it so the team has its details.">
                       <AssetPicker value={asset} onChange={setAsset} />
                     </Question>
-                    <Question label="Where are you?" hint="Optional: site, building and floor.">
-                      <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
-                    </Question>
+                    {hasLocations && (  /* deploy 4: no locations set up = no question */
+                      <Question label="Where are you?" hint="Optional: site, building and floor.">
+                        <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
+                      </Question>
+                    )}
                   </div>
                   <Question label="Attachments" hint="Optional: a quote, a form or a screenshot (paste with Ctrl+V).">
                     <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
