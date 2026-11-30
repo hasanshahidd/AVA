@@ -49,7 +49,9 @@ export function placeName(url: string): string | null {
   const path = url.split(/[?#]/)[0];
   const ticket = /^\/helpdesk\/tickets\/([^/]+)$/.exec(path);
   if (ticket) return `Ticket #${decodeURIComponent(ticket[1])}`;
+  if (path === "/helpdesk/kb" && /[?&]tab=review/.test(url)) return "Drafts to review";  // qa7 #12
   const hit = PLACES.find(([p]) => path === p);
+  if (!hit && /^\/helpdesk\/kb\/[^/]+$/.test(path)) return "Knowledge article";
   return hit ? hit[1] : null;
 }
 

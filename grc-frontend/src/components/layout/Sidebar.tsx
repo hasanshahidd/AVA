@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import Link from "next/link";
+import { CapturedReviewCount } from "@/app/(dashboard)/helpdesk/_navcount";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
@@ -159,8 +160,7 @@ const navigation: NavEntry[] = [
           { name: 'Agents',           href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Teams',            href: '/helpdesk/teams',      icon: UsersRound,      requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Knowledge Base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Captured from resolved tickets', href: '/helpdesk/kb/captured', icon: Bot,           requiredPermissions: ['helpdesk:kb:author'] },
+          { name: 'Knowledge base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Canned Responses & Macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'My notifications', href: '/helpdesk/my-notifications', icon: Rss,         requiredPermissions: ['helpdesk:tickets:view'] },
         ],
@@ -276,6 +276,7 @@ function NavSubGroup({ group, activeHref }: { group: NavGroup; activeHref?: stri
                 >
                   <item.icon size={15} strokeWidth={1.75} className={clsx('flex-shrink-0', childActive ? 'text-[var(--color-base)]' : 'text-[var(--sidebar-icon)]')} />
                   <span className="min-w-0 flex-1 break-words leading-snug">{item.name}</span>
+                  {item.href === '/helpdesk/kb' && <CapturedReviewCount />}
                 </Link>
               );
             })}
@@ -429,6 +430,7 @@ function NavGroupSection({ group, collapsed }: { group: NavGroup; collapsed: boo
                       childActive ? 'text-[var(--color-base)]' : 'text-[var(--sidebar-icon)] group-hover:text-[var(--color-text)]')}
                   />
                   <span className="min-w-0 flex-1 break-words leading-snug">{item.name}</span>
+                  {item.href === '/helpdesk/kb' && <CapturedReviewCount />}
                 </Link>
               );
             })}

@@ -18,14 +18,14 @@ import remarkGfm from "remark-gfm";
 import { BookOpen, CheckCircle2, Loader2, Pencil, Settings2, Sparkles, Tag, Ticket, Trash2, RotateCcw } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { apiClient } from "@/lib/api";
-import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
-import { Btn, Field, FormError, Input, Modal, Select, hdCall } from "../../_admin";
+import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../_ui";
+import { Btn, Field, FormError, Input, Modal, Select, hdCall } from "../_admin";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { isEmptyHtml } from "@/components/editor/content";
-import { HowThisWorks } from "../../_how";
-import { KbTabs } from "../_tabs";
-import { confirmDialog } from "../../_confirm";
+import { HowThisWorks } from "../_how";
+import { KbTabs } from "./_tabs";
+import { confirmDialog } from "../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
 
 type View = "review" | "published" | "skipped";
@@ -177,7 +177,7 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
             </div>
             {preview ? (
               <div className="prose prose-sm min-h-[220px] max-w-none rounded-lg border border-slate-200 bg-white p-4">
-                <RichView value={content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Empty._"}</ReactMarkdown></RichView>
+                <RichView value={content} className="rte-sm"><div className="rte-content rte-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Empty._"}</ReactMarkdown></div></RichView>
               </div>
             ) : <RichEditor value={content} onChange={setContent} legacy="markdown" minHeight={300} />}
           </Field>
@@ -187,7 +187,8 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
   );
 }
 
-export default function CapturedKnowledgePage() {
+/** The KB page's "To review" tab (owner #22: one Knowledge base entry; /helpdesk/kb?tab=review). */
+export function ReviewQueue() {
   const [view, setView] = useQueryParam<View>("view", "review", ["review", "published", "skipped"]); // ?view=: Back/reload keep it
   const { data, loading, error, reload } = useHd<{ items: Item[]; counts: Record<View, number>; settings: Settings }>(
     `/helpdesk/kb/captured?view=${view}`);
@@ -228,7 +229,7 @@ export default function CapturedKnowledgePage() {
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={BookOpen} title="Captured from resolved tickets" subtitle="Knowledge Base · AI drafts written when an agent resolves a ticket"
+      <PageHeader icon={BookOpen} title="Knowledge base" subtitle="To review: AI drafts written when an agent resolves a ticket"
         actions={<>
           <RefreshBtn onClick={reload} loading={loading} />
           {canManage && s && <Btn icon={<Settings2 size={14} />} onClick={() => setSettingsOpen(true)}>Settings</Btn>}
