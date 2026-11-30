@@ -6,6 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from .services.log_redact import install as _install_log_redaction
+_install_log_redaction()  # first thing: no agent token (enr_/aak_) reaches any log line, access log included
 import email_validator
 # Banks often use internal mail domains (corp.local); EmailStr rejects '.local' as special-use.
 if "local" in email_validator.SPECIAL_USE_DOMAIN_NAMES:
