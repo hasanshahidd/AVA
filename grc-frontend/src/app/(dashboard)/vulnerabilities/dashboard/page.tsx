@@ -41,7 +41,7 @@ import {
   CartesianGrid,
   Treemap,
 } from 'recharts';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Drill, FilterChips, useRechartsDrill } from '@/components/interactive';
@@ -54,7 +54,7 @@ import type { Filters } from '@/lib/interactive/filters';
    The dashboard endpoints count distinct findings in every state (ALL); the threat-intel and heat-map cards
    count open findings (no state filter). Chart marks carry their filters in `f` and open the same drawer. */
 const ALL: Filters = { state: 'all' };
-const N = ({ n, f, label }: { n: number; f: Filters; label: string }) => <FindingsNum n={n} filters={f} label={label} />;
+const N = ({ n, f, label, children }: { n: number; f: Filters; label: string; children?: ReactNode }) => <FindingsNum n={n} filters={f} label={label}>{children}</FindingsNum>;
 const markF = (d: any): Filters | null => d?.f ?? null;
 /** Cards the Vulnerabilities overview also shows: a link to that card (it cross-filters; this page does not). */
 const SameOnOverview = ({ what }: { what: string }) => (
@@ -428,7 +428,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
           Threat Intelligence &amp; Real-World Risk
         </h3>
         <div className="text-xs text-gray-500">
-          Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings ({enrichedPct}%) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
+          Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings (<N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (the coverage numerator)">{`${enrichedPct}%`}</N>) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
           {data.enrichment_coverage.kev_count > 0 && (
             <> · <span className="font-semibold text-red-700"><N n={data.enrichment_coverage.kev_count} f={{ kev: '1' }} label="Open findings in CISA KEV" /></span> actively exploited</>
           )}
@@ -673,7 +673,7 @@ function HeatmapNode(props: TreemapContentProps & { maxValue: number }) {
   // (not a value ratio, which white-washed light/medium pink tiles).
   const dark = _isDarkFill(fill);
   return (
-    <g>
+    <g style={{ cursor: 'pointer' }} role="button" aria-label={`Open ${payload.asset_name ?? 'this asset'}`}>
       <rect
         x={x} y={y} width={width} height={height}
         style={{ fill, stroke: isKev ? '#dc2626' : '#ffffff', strokeWidth: isKev ? 2 : 1 }}
@@ -1322,6 +1322,16 @@ export default function VulnerabilityDashboardPage() {
             total: (openBy[sev] ?? 0) + (closedBy[sev] ?? 0),
           }))
           .filter((d) => d.total > 0);
+        // each point opens that severity's open / closed findings; each polygon opens its whole side
+        const radarDot = (closed: boolean, fill: string) => (p: any) => {
+          const sev = String(p?.payload?.subject ?? '').toLowerCase();
+          return <circle key={`${closed}-${sev}`} cx={p.cx} cy={p.cy} r={4} fill={fill} style={{ cursor: 'pointer' }}
+            onClick={(e) => rd.act({ f: closed ? { state: 'closed', severity: sev } : { severity: sev } }, e)}><title>{`${closed ? 'Closed' : 'Open'} ${sev} findings`}</title></circle>;
+        };
+        const radarShape = (closed: boolean) => (p: any) => (
+          <polygon points={(p.points ?? []).map((q: any) => `${q.x},${q.y}`).join(' ')} fill={p.fill} fillOpacity={p.fillOpacity} stroke={p.stroke} strokeWidth={p.strokeWidth}
+            style={{ cursor: 'pointer' }} onClick={(e) => rd.act({ f: closed ? { state: 'closed' } : {} }, e)}><title>{closed ? 'Every closed finding' : 'Every open finding'}</title></polygon>
+        );
         return (
           <div className="bg-white border border-gray-200 rounded-xl p-4">
             <div className="flex items-start justify-between mb-1">
@@ -1344,9 +1354,9 @@ export default function VulnerabilityDashboardPage() {
                     <PolarAngleAxis dataKey="subject" tick={false} />
                     <PolarRadiusAxis tick={false} axisLine={false} />
                     <Radar name="Active" dataKey="active"
-                      stroke="#ef4444" fill="#ef4444" fillOpacity={0.65} strokeWidth={2.5} dot={{ r: 3, fill: '#ef4444' }} />
+                      stroke="#ef4444" fill="#ef4444" fillOpacity={0.65} strokeWidth={2.5} shape={radarShape(false)} dot={radarDot(false, '#ef4444')} />
                     <Radar name="Resolved" dataKey="resolved"
-                      stroke="#22c55e" fill="#22c55e" fillOpacity={0.45} strokeWidth={2.5} dot={{ r: 3, fill: '#22c55e' }} />
+                      stroke="#22c55e" fill="#22c55e" fillOpacity={0.45} strokeWidth={2.5} shape={radarShape(true)} dot={radarDot(true, '#22c55e')} />
                     <Tooltip formatter={(v: number, name: string) => [v, name]} />
                   </RadarChart>
                 </ResponsiveContainer>

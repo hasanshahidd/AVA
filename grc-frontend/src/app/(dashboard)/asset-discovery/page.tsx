@@ -388,7 +388,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
       {/* attention queue + cadence */}
       <section className="command-bottom">
         <article className="panel attention-panel">
-          <div className="panel-head"><div><h3>Attention queue</h3><span>Findings that block clean inventory onboarding.</span></div><a onClick={() => go('inbox')}>View all {inboxCount} →</a></div>
+          <div className="panel-head"><div><h3>Attention queue</h3><span>Findings that block clean inventory onboarding.</span></div><a role="button" tabIndex={0} title={`The ${inboxCount} hosts in the review queue`} onClick={() => go('inbox')} onKeyDown={(e) => { if (e.key === 'Enter') go('inbox'); }}>View all {inboxCount} →</a></div>
           {inboxCount === 0 ? <div style={{ padding: '18px' }}><Empty text="Nothing waiting." hint="Devices needing a decision show up here." /></div> : (
             <div className="attention-list">
               {attnGroups.map(([k, n]) => (

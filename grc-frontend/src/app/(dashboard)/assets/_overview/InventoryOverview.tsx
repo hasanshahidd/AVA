@@ -552,7 +552,8 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
       <div className="grid flex-1 grid-cols-1 gap-x-7 gap-y-6 lg:grid-cols-12">
         {/* Fleet average — one confident score */}
         <div className="flex items-center gap-5 lg:col-span-4">
-          <ScoreRing score={f.avg} grade={f.grade} />
+          {/* the fleet average opens the scored assets it averages */}
+          <Ids ids={allScored} n={f.scanned} label="Scored assets behind the fleet average" title="Assets with a CIS benchmark score"><ScoreRing score={f.avg} grade={f.grade} /></Ids>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13.5px] font-semibold text-[#0F172A]">Fleet average</span>
@@ -563,7 +564,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
               {f.unscanned > 0 ? <> · {allScored.length === f.scanned
                 ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={f.unscanned} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="font-semibold text-[#0F172A]" />
                 : <span className="font-semibold text-[#0F172A]">{nfmt(f.unscanned)}</span>} not yet scanned</> : null}.
-              {(f.low_coverage ?? 0) > 0 && <span className="block text-[#64748B]" data-cis-low-count={f.low_coverage}> {nfmt(f.low_coverage!)} of them {f.low_coverage === 1 ? 'has' : 'have'} fewer than 10% of {f.low_coverage === 1 ? 'its' : 'their'} rules assessed: a provisional score.</span>}
+              {(f.low_coverage ?? 0) > 0 && <span className="block text-[#64748B]" data-cis-low-count={f.low_coverage}> <Ids ids={f.worst.filter((w) => cisCoverage(w.assessed ?? 0, w.rules ?? 0).low).map((w) => w.id)} n={f.low_coverage!} label="Scored assets with under 10% of their rules assessed" title="Low-coverage scored assets" /> of them {f.low_coverage === 1 ? 'has' : 'have'} fewer than 10% of {f.low_coverage === 1 ? 'its' : 'their'} rules assessed: a provisional score.</span>}
             </p>
           </div>
         </div>
@@ -571,7 +572,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
         <div className="flex flex-col justify-center lg:col-span-4 lg:border-l lg:border-[#EEF1F5] lg:pl-7">
           <div className="mb-2 flex items-baseline justify-between gap-2">
             <ModalEyebrow>Score distribution</ModalEyebrow>
-            <span className="text-[11px] tabular-nums text-[#64748B]"><span className="font-semibold text-[#0F172A]">{nfmt(total)}</span> assets</span>
+            <span className="text-[11px] tabular-nums text-[#64748B]"><D f={{}} n={total} label="Every asset in the CIS view" className="font-semibold text-[#0F172A]" /> assets</span>
           </div>
           <StackBar parts={parts} label="Assets by score band" height={14} />
           <ul className="m-0 mt-3 grid list-none grid-cols-1 gap-x-6 gap-y-[7px] p-0 sm:grid-cols-2">
@@ -582,7 +583,10 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
                 {p.key === 'unscanned' && allScored.length === f.scanned && p.n > 0
                   ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />
                   : <Ids ids={idsOf(p.key)} n={p.n} label={`${p.label} CIS score`} title={`Assets with a CIS score: ${p.label} (${p.range})`} className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />}
-                <span className="w-[34px] shrink-0 text-right text-[11px] tabular-nums text-[#64748B]">{share(p.n, total) || '0%'}</span>
+                {/* the share opens the same assets as the count beside it (its numerator) */}
+                <span className="w-[34px] shrink-0 text-right text-[11px] tabular-nums text-[#64748B]">{p.key === 'unscanned' && allScored.length === f.scanned && p.n > 0
+                  ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score">{share(p.n, total) || '0%'}</D>
+                  : <Ids ids={idsOf(p.key)} n={p.n} label={`${p.label} CIS score`} title={`Assets with a CIS score: ${p.label} (${p.range})`}>{share(p.n, total) || '0%'}</Ids>}</span>
               </li>
             ))}
           </ul>

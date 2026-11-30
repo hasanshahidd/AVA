@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import { Mark } from '@/lib/interactive/mark';
+import { Drill } from '@/components/interactive/Drill';
 import { compliancePluginsApi } from '@/lib/api';
 import { cisCoverage } from '@/lib/cisCoverage';
 import ScanProgressModal from './_scan-progress-modal';
@@ -271,7 +272,7 @@ export default function AssetsPanel() {
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Avg Pass Rate</div>
           <div className="mt-1 text-2xl font-semibold text-blue-700" data-avg-pass-rate={avgRate ?? ''}>
-            {avgRate !== null ? `${avgRate}%` : '—'}
+            {avgRate !== null ? <Drill entity="cisAssets" scope="none" filters={{ coverage: 'scanned' }} count={rated.length} label="Scanned assets behind the average pass rate" variant="text" as="span">{`${avgRate}%`}</Drill> : '—'}
           </div>
           <div className="text-xs text-gray-500 mt-0.5" data-avg-basis={rated.length}>
             {avgRate !== null ? `mean pass rate of the ${rated.length} asset${rated.length === 1 ? '' : 's'} with a pass or fail result` : 'no asset has a pass or fail result yet'}

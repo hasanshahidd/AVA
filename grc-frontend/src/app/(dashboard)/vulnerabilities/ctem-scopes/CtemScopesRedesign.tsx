@@ -492,6 +492,10 @@ export default function CtemScopesRedesign() {
   // list it opens, so a finding that sits in two scopes is not counted twice.
   const allScopes = SCOPES.map((x) => x.id).join(',');
   const unionIds = (pick: (x: Scope) => number[] | undefined) => idsOf(Array.from(new Set(SCOPES.flatMap((x) => pick(x) ?? []))));
+  // coverage % opens its numerator: the findings with a control linked, every scope (0 -> an empty drawer)
+  const linkedAll = Array.from(new Set(SCOPES.flatMap((x) => x.pipeline?.linked_ids ?? [])));
+  const covN = (txt: string) => <Drill as="span" variant="text" scope="none" entity="findings" filters={{ scope: allScopes, raw: '1', ids: idsOf(linkedAll) }}
+    count={linkedAll.length} label="Findings with an addressing control linked, across all scopes (the coverage numerator)">{txt}</Drill>;
   const unionN = (extra: Filters, what: string) => <FindingsTotal filters={{ scope: allScopes, raw: '1', ...extra }} label={`${what} across all ${SCOPES.length} scopes (each finding once)`} />;
   // Scopes / Open cycles / Overdue filter the Sessions column (the list those three numbers count).
   const sessBtn = (id: typeof sessFilter, n: number, what: string) => (
@@ -595,8 +599,8 @@ export default function CtemScopesRedesign() {
           </>)}
         {chartCard('Control coverage', 'share of real vulns with an addressing control',
           <>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: VIOLET }}>{portfolio.coverage}%</b><span style={{ fontSize: 11, color: MUTED }}>of real vulns · Cycle {w?.cycleNo ?? 1} live</span></div>
-            <div style={{ marginTop: 7 }}>{hbar('Coverage', 'across all scopes', `${portfolio.coverage}%`, portfolio.coverage, VIOLET)}</div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: VIOLET }}>{covN(`${portfolio.coverage}%`)}</b><span style={{ fontSize: 11, color: MUTED }}>of real vulns · Cycle {w?.cycleNo ?? 1} live</span></div>
+            <div style={{ marginTop: 7 }}>{hbar('Coverage', 'across all scopes', covN(`${portfolio.coverage}%`), portfolio.coverage, VIOLET)}</div>
             <div style={{ fontSize: 10.5, color: MUTED, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>Coverage is <b>claimed</b> until a re-scan proves the control effective — per-cycle history isn&apos;t frozen yet.</div>
           </>)}
         {chartCard('Discovery mix', w ? 'worst scope · real vs informational' : 'real vs informational',

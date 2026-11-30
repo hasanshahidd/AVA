@@ -144,7 +144,7 @@ function Ring({ pct, size = 86 }: { pct: number | null; size?: number }) {
       </svg>
       <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', lineHeight: 1 }}>
         <div style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: Math.round(size * 0.27), fontWeight: 700, color: pct == null ? T.faint : T.text }}>{pct == null ? 'N/S' : `${pct}%`}</div>
+          <div style={{ fontSize: Math.round(size * 0.27), fontWeight: 700, color: pct == null ? T.faint : T.text }}>{pct == null ? 'N/S' : <Drill entity="cisResults" scope="none" filters={{ status: 'passed' }} label="Passed CIS checks (the numerator of this pass rate)" variant="text" as="span">{`${pct}%`}</Drill>}</div>
           <div style={{ fontSize: 10.5, color: T.muted, marginTop: 2 }}>{pct == null ? 'not scanned' : 'checks passing'}</div>
         </div>
       </div>
@@ -205,7 +205,7 @@ function WorstList({ rows }: { rows: { a: FlatAsset; r: number | null }[] }) {
             <span className="block text-[10px] text-[#94A3B8]">failing</span>
           </span>
           {(() => { const cov = cisScoreCoverage((a.passed || 0) + (a.failed || 0), a.applicable_rules || 0);   // a provisional score is never a green badge
-            return <span className="w-[52px] shrink-0 text-right" data-cis-low={cov.low ? '1' : '0'} title={`${cov.text}. ${cov.note}`}><Pill tone={cov.low && r != null ? { ...SEV.info, label: `${r}%` } : rateTone(r)} /></span>; })()}
+            return <span className="w-[52px] shrink-0 text-right" data-cis-low={cov.low ? '1' : '0'} title={`${cov.text}. ${cov.note}`}><D entity="cisResults" f={{ asset: String(a.id), status: 'passed' }} n={a.passed || 0} label={`Passed checks on ${a.name} (the pass rate's numerator)`}><Pill tone={cov.low && r != null ? { ...SEV.info, label: `${r}%` } : rateTone(r)} /></D></span>; })()}
         </li>
       ))}
     </ul>
@@ -400,7 +400,7 @@ export default function CisDashboard() {
               {unmeasured > 0 && (
                 <p className="m-0 mt-3 flex items-start gap-1.5 rounded-[10px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#475569]">
                   <AlertTriangle size={13} aria-hidden className="mt-[1px] shrink-0" style={{ color: T.warning }} />
-                  <span><b className="font-semibold">{nfmt(unmeasured)}</b> {unmeasured === 1 ? 'asset is' : 'assets are'} unmeasured — not compliant, just unseen.</span>
+                  <span><b className="font-semibold"><D entity="cisAssets" f={{ coverage: 'awaiting,unmapped' }} n={unmeasured} label="Unmeasured assets" /></b> {unmeasured === 1 ? 'asset is' : 'assets are'} unmeasured — not compliant, just unseen.</span>
                 </p>
               )}
             </Card>
