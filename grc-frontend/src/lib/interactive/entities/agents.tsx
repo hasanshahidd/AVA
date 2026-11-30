@@ -26,6 +26,8 @@ export const AGENT_FACETS: Facet[] = [
   { key: 'never_reported', label: 'Never reported', type: 'bool', trueLabel: 'Never reported results', falseLabel: 'Has reported results' },
   { key: 'outdated', label: 'Outdated version', type: 'bool', trueLabel: 'Outdated version', falseLabel: 'On the newest version' },
   { key: 'linked', label: 'Linked to an asset', type: 'bool', trueLabel: 'Linked to an inventory asset', falseLabel: 'Not linked to an asset' },
+  { key: 'library', label: 'Agent type', type: 'enum' },
+  { key: 'installed', label: 'Installed', type: 'bool', trueLabel: 'Installed (enrolled, not revoked)', falseLabel: 'Not installed' },
   { key: 'id', label: 'Agent', type: 'enum' },
 ];
 export const AGENT_GET = {
@@ -50,13 +52,14 @@ export default localEntity<AgentRow>({
     state: (a, b) => a.state.localeCompare(b.state), os: (a, b) => (a.os_family ?? '').localeCompare(b.os_family ?? ''),
     version: (a, b) => (a.agent_version ?? '').localeCompare(b.agent_version ?? '', undefined, { numeric: true }),
   },
-  groupBys: [{ key: 'state', label: 'State' }, { key: 'os_family', label: 'Operating system' }, { key: 'agent_version', label: 'Version' }, { key: 'mode', label: 'Mode' }],
+  groupBys: [{ key: 'library', label: 'Agent type' }, { key: 'state', label: 'State' }, { key: 'os_family', label: 'Operating system' }, { key: 'agent_version', label: 'Version' }, { key: 'mode', label: 'Mode' }],
   groupLabel: (key, by) => (by === 'state' ? agentStateLabel(key) : key === 'none' ? 'Not reported' : by === 'agent_version' ? key : cap(key)),
   searchFields: [{ key: 'agent_name', label: 'Agent name' }, { key: 'hostname', label: 'Host name' }, { key: 'ip_address', label: 'IP address' }, { key: 'os_family', label: 'Operating system' }, { key: 'agent_version', label: 'Version' }],
   title: (f) => ['Agents', f.state && `State: ${words(f.state, agentStateLabel)}`, f.os_family && `OS: ${words(f.os_family)}`, f.agent_version && `Version: ${f.agent_version}`,
     f.mode && `Mode: ${words(f.mode)}`, f.heartbeat && (AGENT_FACETS[4].options?.find((o) => o.value === f.heartbeat)?.label ?? `Last seen: ${f.heartbeat} days ago`),
     f.enrolled && (f.enrolled === '1' ? 'Enrolled' : 'Not enrolled yet'), f.never_reported && (f.never_reported === '1' ? 'Never reported results' : 'Has reported results'),
-    f.outdated && (f.outdated === '1' ? 'Outdated version' : 'On the newest version'), f.linked && (f.linked === '1' ? 'Linked to an asset' : 'Not linked to an asset'), f.id && `#${f.id}`].filter(Boolean).join(' · '),
+    f.outdated && (f.outdated === '1' ? 'Outdated version' : 'On the newest version'), f.linked && (f.linked === '1' ? 'Linked to an asset' : 'Not linked to an asset'),
+    f.library && `Agent: ${words(f.library)}`, f.installed && (f.installed === '1' ? 'Installed' : 'Not installed'), f.id && `#${f.id}`].filter(Boolean).join(' · '),
   columns: [
     { key: 'name', label: 'Agent', sort: 'name', text: (r) => r.agent_name, render: (r, { q }) => <Two a={r.agent_name} b={[r.hostname, r.ip_address].filter(Boolean).join(' · ') || 'no host reported yet'} q={q} /> },
     { key: 'os', label: 'OS', width: 76, sort: 'os', text: (r) => r.os_family ?? '', render: (r) => <Muted>{cap(r.os_family)}</Muted> },

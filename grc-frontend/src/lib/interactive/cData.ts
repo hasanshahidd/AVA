@@ -131,7 +131,16 @@ export type AgentRow = {
   status: string; state: string; agent_version: string | null; asset_id: number | null; kind: string | null;
   last_heartbeat_at: string | null; last_result_at: string | null; enrolled_at: string | null; created_at: string | null;
   heartbeat_days: number | null; never_reported: boolean; outdated: boolean; enrolled: boolean; spawned_from_agent_id: number | null;
+  /** agent-library card this agent belongs to: the software key ("postgresql", "chrome") or the OS ("windows", "linux", "macos") */
+  library: string; installed: boolean;
 };
+/** Library card of an agent row: `sw:<key>` software agents by key, OS agents by OS family (darwin = macos). */
+export function agentLibraryKey(a: { mode?: string | null; os_family?: string | null }): string {
+  const m = a.mode ?? '';
+  if (m.startsWith('sw:')) return m.slice(3);
+  const os = (a.os_family ?? '').toLowerCase();
+  return os === 'darwin' ? 'macos' : os || 'none';
+}
 const STALE_MS = 5 * 60 * 1000;   // same threshold as the agents page
 /** Effective state: an `active` agent with no heartbeat for 5 minutes shows as stale (the page's rule). */
 export function agentState(a: { status: string; last_heartbeat_at?: string | null }): string {
@@ -151,6 +160,7 @@ export function toAgentRows(items: any[]): AgentRow[] {
     last_heartbeat_at: a.last_heartbeat_at ?? null, last_result_at: a.last_result_at ?? null, enrolled_at: a.enrolled_at ?? null, created_at: a.created_at ?? null,
     heartbeat_days: days(a.last_heartbeat_at), never_reported: !a.last_result_at, outdated: !!a.agent_version && verLt(verKey(a.agent_version), newest),
     enrolled: !!a.enrolled_at, spawned_from_agent_id: a.spawned_from_agent_id ?? null,
+    library: agentLibraryKey(a), installed: !!a.enrolled_at && a.status !== 'revoked' && a.kind !== 'fleet',
   }));
 }
 export const loadAgents = cached(async (): Promise<AgentRow[]> => toAgentRows((await apiClient.get('/agents')).data?.items ?? []));
