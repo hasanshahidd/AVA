@@ -761,7 +761,7 @@ export function AssetModal({
             {isSoftwareAsset && (
             <FormSection id="software" title="This software" hint="What CAIVA collects (its agent, its login, the host's list) is shown first; these fill the gaps. The host's hardware is edited on the host." flash={flash}>
               <div className="grid grid-cols-2 gap-x-4 gap-y-3" data-software-facts>
-                {([['version', 'Version', 'e.g. 18.0'], ['publisher', 'Publisher', 'e.g. PostgreSQL Global Development Group'], ['install_path', 'Install path', 'e.g. C:\Program Files\PostgreSQL\18']] as const).map(([k, l, ph]) => (
+                {([['version', 'Version', 'e.g. 18.0'], ['publisher', 'Publisher', 'e.g. PostgreSQL Global Development Group'], ['install_path', 'Install path', 'e.g. the program folder']] as const).map(([k, l, ph]) => (
                   <div key={k} className={k === 'install_path' ? 'col-span-2' : ''}>
                     <label className="block text-xs font-medium text-slate-600 mb-0.5">{l}</label>
                     <input type="text" value={swFacts[k]} placeholder={ph} data-software-fact={k}

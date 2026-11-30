@@ -121,6 +121,9 @@ export default function AssetSearch({ A, asset, advisories, software }: { A: any
     // History shows one change category at a time, so its matches are grouped the same way (same applyFilters as the tab)
     const items = history.data ?? [];
     for (const c of CATEGORY_ORDER) {
+      // a software asset's own search skips host-hardware changes (an earlier release copied, then removed, them);
+      // they stay listed on its History tab
+      if (software && c === 'hardware') continue;
       if (!items.some((e) => categoriesOf(e).includes(c))) continue;
       const hit = applyFilters(items, { ...NO_FILTERS, query: q, category: c });
       if (!hit.length) continue;
@@ -129,7 +132,7 @@ export default function AssetSearch({ A, asset, advisories, software }: { A: any
         items: hit.slice(0, SHOW).map((e) => ({ label: e.detail || e.action, sub: [e.actor_name, String(e.created_at ?? '').slice(0, 10)].filter(Boolean).join(' · '), go })) });
     }
     return out;
-  }, [q, T, specs, findings, advisories, history.data]);
+  }, [q, T, specs, findings, advisories, history.data, software]);
   const total = groups.reduce((n, g) => n + g.count, 0);
 
   useEffect(() => {

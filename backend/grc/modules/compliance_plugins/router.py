@@ -3683,23 +3683,18 @@ def scan_all(
                 _has_own_connection = bool(candidates_for_asset(_preflight_asset, build_index(_pf_active)))
             _has_ip_group_connection = False
             if not _has_own_connection and _preflight_asset.ip_address:
-                _peer_with_conn = db.execute(text("""
-                    SELECT 1 FROM grc_it_assets a
-                    JOIN grc_integration_connections c
-                      ON lower(c.console_url) = lower(a.host_name)
-                     AND c.tenant_id = a.tenant_id
-                     AND c.is_active = true
-                    WHERE a.tenant_id = :tid
-                      AND a.ip_address = :ip
-                      AND a.id <> :aid
-                      AND a.host_name IS NOT NULL
-                    LIMIT 1
-                """), {
-                    "tid": tenant_id,
-                    "ip": _preflight_asset.ip_address,
-                    "aid": _preflight_asset.id,
-                }).first()
-                _has_ip_group_connection = _peer_with_conn is not None
+                # same rule as the room fallback in _do_scan_all: a peer's connection counts only if it may serve
+                # THIS asset (a login bound to another software asset never does; a software asset takes only its
+                # host's OS login), so the preflight never says "queued" for a scan that cannot bind
+                from .services.connection_matcher import may_serve
+                _peer_hosts = {(h or "").strip().lower() for (h,) in db.query(ITAsset.host_name).filter(
+                    ITAsset.tenant_id == tenant_id, ITAsset.ip_address == _preflight_asset.ip_address,
+                    ITAsset.id != _preflight_asset.id, ITAsset.host_name.isnot(None)).all()}
+                _has_ip_group_connection = any(
+                    (c.console_url or "").strip().lower() in _peer_hosts and may_serve(_preflight_asset, c)
+                    for c in (_pf_active if _preflight_asset.host_name or _preflight_asset.ip_address else
+                              db.query(IntegrationConnection).filter(IntegrationConnection.tenant_id == tenant_id,
+                                                                     IntegrationConnection.is_active.is_(True)).all()))
             if (
                 not _has_own_connection
                 and not _has_ip_group_connection
