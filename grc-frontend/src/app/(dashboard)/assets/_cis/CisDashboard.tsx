@@ -35,8 +35,9 @@
  * A panel with no backing data shows an empty state, never a zero dressed up as a score.
  */
 
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
+import { cisCoverage as cisScoreCoverage } from '@/lib/cisCoverage';   // the name cisCoverage here is the entity helper (entities/cis)
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { AlertTriangle, ClipboardCheck, ServerCog, ShieldCheck } from 'lucide-react';
 import { compliancePluginsApi } from '@/lib/api';
@@ -45,13 +46,41 @@ import {
   Card, Empty, Loading, Unavailable, Figure, Pill, Eyebrow,
   nfmt, pctOf, plural,
 } from '../../dashboard/_components/kit';
-import { StackBar, PartLegend, BarList, type Part, type BarRow } from '../../dashboard/_components/charts';
+import { Drill, LegendRows, StackBar, TileMenu, type Datum, type EntityKey, type Filters } from '@/components/interactive';
+import { cisBand, cisCoverage } from '@/lib/interactive/entities/cis';
+
+/* ---------- drills ----------
+   Assets numbers open the assets (entity cisAssets); check numbers open the check results (entity
+   cisResults). Tile numbers and drawers count with the same rules (lib/interactive/entities/cis.tsx).
+   scope="none": the numbers are sums over this page's own payload, there is no cross-filter to merge. */
+function D({ entity, f, n, label, className, children }: { entity: EntityKey; f: Filters; n: number; label: string; className?: string; children?: ReactNode }) {
+  return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" className={className}>{children ?? nfmt(n)}</Drill>;
+}
+/** Pass-rate bars: the bar is the rate, the click opens the assets it is measured over. */
+type RateRow = { key: string; label: string; rate: number | null; assets: number; c: string; title: string; filters: Filters };
+function RateList({ rows, labelWidth }: { rows: RateRow[]; labelWidth: number }) {
+  return (
+    <ul className="m-0 flex flex-1 list-none flex-col justify-between gap-[3px] p-0">
+      {rows.map((x) => (
+        <Drill key={x.key} as="li" variant="row" scope="none" entity="cisAssets" filters={x.filters} count={x.assets} label={`${x.label}: assets measured`} className="flex items-center gap-2.5 py-[4px] text-[12px]">
+          <span className="min-w-0 truncate text-[#334155]" style={{ flex: `0 1 ${labelWidth}px` }} title={x.title}>{x.label}</span>
+          <span className="relative block h-[8px] min-w-[40px] flex-1 shrink-0 rounded-[4px] bg-[#EEF1F5]">
+            {x.rate != null && <i className="absolute inset-y-0 left-0 block rounded-[4px]" style={{ width: `${x.rate}%`, minWidth: 3, background: x.c }} />}
+          </span>
+          <b className="w-[74px] shrink-0 text-right font-semibold tabular-nums text-[#0F172A]">{x.rate == null ? <span className="font-normal text-[#94A3B8]">Not scanned</span> : `${x.rate}%`}</b>
+          <span className="w-[58px] shrink-0 text-right text-[10.5px] tabular-nums text-[#94A3B8]">{plural(x.assets, 'asset')}</span>
+        </Drill>
+      ))}
+    </ul>
+  );
+}
 
 /* ---------- API shapes (only the fields this page reads) ---------- */
 type AssetRow = {
   id: number; name: string; host_name?: string | null; ip_address?: string | null;
   os_family?: string | null; matched_benchmark?: string | null; last_scan_at?: string | null;
   scanned_rules?: number; passed?: number; failed?: number; errored?: number; criticality?: string | null;
+  applicable_rules?: number;
 };
 type Group = { os_family: string; label: string; count: number; assets: AssetRow[] };
 type Overview = {
@@ -124,7 +153,7 @@ function Ring({ pct, size = 86 }: { pct: number | null; size?: number }) {
 }
 
 /* ---------- remediation: most-failed controls (biggest-win fixes first) ---------- */
-type FailRule = { rule_id: string; title: string; severity: Sev; benchmark: string; assets: number };
+type FailRule = { plugin_id: number; rule_id: string; title: string; severity: Sev; benchmark: string; assets: number };
 
 function TopFailList({ rows }: { rows: FailRule[] }) {
   const max = Math.max(1, ...rows.map((r) => r.assets));
@@ -149,7 +178,7 @@ function TopFailList({ rows }: { rows: FailRule[] }) {
           </div>
           <Pill tone={SEV[r.severity]} />
           <span className="w-[58px] shrink-0 text-right leading-[1.1]">
-            <b className="text-[13px] font-semibold tabular-nums text-[#0F172A]">{nfmt(r.assets)}</b>
+            <D entity="cisResults" f={{ rule: String(r.plugin_id), status: 'failed' }} n={r.assets} label={`Failing results of ${r.rule_id}`} className="text-[13px] font-semibold tabular-nums text-[#0F172A]" />
             <span className="block text-[10px] text-[#94A3B8]">{r.assets === 1 ? 'asset' : 'assets'}</span>
           </span>
         </li>
@@ -163,19 +192,20 @@ function WorstList({ rows }: { rows: { a: FlatAsset; r: number | null }[] }) {
   return (
     <ul className="-mx-1.5 m-0 flex list-none flex-col p-0">
       {rows.map(({ a, r }) => (
-        <li key={a.id}>
-          <Link href={`/assets/${a.id}`}
-            className="flex items-center gap-3 rounded-[9px] border-b border-[#F1F3F7] px-1.5 py-[9px] last:border-0 hover:bg-[#F6F7FB]">
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12px] font-semibold text-[#0F172A]" title={a.name}>{a.name}</span>
-              <span className="block truncate text-[10.5px] text-[#94A3B8]">{a._groupLabel || a.os_family || '—'}{a.host_name ? ` · ${a.host_name}` : ''}</span>
-            </span>
-            <span className="shrink-0 text-right leading-[1.1]">
-              <b className="text-[12.5px] font-semibold tabular-nums" style={{ color: (a.failed || 0) > 0 ? SEV.critical.ink : T.muted }}>{nfmt(a.failed || 0)}</b>
-              <span className="block text-[10px] text-[#94A3B8]">failing</span>
-            </span>
-            <span className="w-[52px] shrink-0 text-right"><Pill tone={rateTone(r)} /></span>
+        <li key={a.id} className="flex items-center gap-3 rounded-[9px] border-b border-[#F1F3F7] px-1.5 py-[9px] last:border-0 hover:bg-[#F6F7FB]">
+          {/* the name opens the asset; the failing number opens that asset's failing checks */}
+          <Link href={`/assets/${a.id}`} className="min-w-0 flex-1">
+            <span className="block truncate text-[12px] font-semibold text-[#0F172A]" title={a.name}>{a.name}</span>
+            <span className="block truncate text-[10.5px] text-[#94A3B8]">{a._groupLabel || a.os_family || '—'}{a.host_name ? ` · ${a.host_name}` : ''}</span>
           </Link>
+          <span className="shrink-0 text-right leading-[1.1]">
+            <b className="text-[12.5px] font-semibold tabular-nums" style={{ color: (a.failed || 0) > 0 ? SEV.critical.ink : T.muted }}>
+              <D entity="cisResults" f={{ asset: String(a.id), status: 'failed' }} n={a.failed || 0} label={`Failing checks on ${a.name}`} />
+            </b>
+            <span className="block text-[10px] text-[#94A3B8]">failing</span>
+          </span>
+          {(() => { const cov = cisScoreCoverage((a.passed || 0) + (a.failed || 0), a.applicable_rules || 0);   // a provisional score is never a green badge
+            return <span className="w-[52px] shrink-0 text-right" data-cis-low={cov.low ? '1' : '0'} title={`${cov.text}. ${cov.note}`}><Pill tone={cov.low && r != null ? { ...SEV.info, label: `${r}%` } : rateTone(r)} /></span>; })()}
         </li>
       ))}
     </ul>
@@ -199,21 +229,22 @@ export default function CisDashboard() {
   // Estate roll-up (checks = rule instances summed across assets).
   const roll = useMemo(() => {
     let passed = 0, failed = 0, errored = 0, scannedAssets = 0, withBenchmark = 0, lastScan = 0;
-    let strong = 0, moderate = 0, weak = 0;
+    let strong = 0, moderate = 0, weak = 0, awaiting = 0, unmapped = 0;
     for (const a of allAssets) {
       passed += a.passed || 0; failed += a.failed || 0; errored += a.errored || 0;
-      if ((a.scanned_rules || 0) > 0) scannedAssets += 1;
+      // one class per asset (scanned · awaiting · unmapped), so the three always add up to the estate
+      const cov = cisCoverage(a);
+      if (cov === 'scanned') scannedAssets += 1; else if (cov === 'awaiting') awaiting += 1; else unmapped += 1;
       if (a.matched_benchmark) withBenchmark += 1;
       lastScan = Math.max(lastScan, toMs(a.last_scan_at));
-      const r = rate(a.passed || 0, a.failed || 0);
-      if (r != null) { if (r >= 85) strong += 1; else if (r >= 55) moderate += 1; else weak += 1; }
+      const b = cisBand(a);
+      if (b === 'strong') strong += 1; else if (b === 'moderate') moderate += 1; else if (b === 'weak') weak += 1;
     }
     const total = allAssets.length;
     return {
       passed, failed, errored, scannedAssets, withBenchmark, total, lastScan,
       checks: passed + failed + errored,
-      awaiting: Math.max(0, withBenchmark - scannedAssets),
-      unmapped: Math.max(0, total - withBenchmark),
+      awaiting, unmapped,
       passRate: rate(passed, failed),
       strong, moderate, weak, scored: strong + moderate + weak,
     };
@@ -247,7 +278,7 @@ export default function CisDashboard() {
         total += 1;
         const sv = normSev(r.severity);
         bySev[sv] = (bySev[sv] || 0) + 1;
-        const cur = byRule.get(r.plugin_id) || { rule_id: r.rule_id, title: r.title, severity: sv, benchmark: r.benchmark, assets: 0 };
+        const cur = byRule.get(r.plugin_id) || { plugin_id: r.plugin_id, rule_id: r.rule_id, title: r.title, severity: sv, benchmark: r.benchmark, assets: 0 };
         cur.assets += 1;
         byRule.set(r.plugin_id, cur);
       }
@@ -259,15 +290,15 @@ export default function CisDashboard() {
   }, [covFp]);
 
   // Pass rate by OS family (weakest first; unscanned families sort last).
-  const familyRows: BarRow[] = useMemo(() => groups.map((g) => {
+  const familyRows: RateRow[] = useMemo(() => groups.map((g) => {
     let p = 0, f = 0, sc = 0;
     for (const a of g.assets ?? []) { p += a.passed || 0; f += a.failed || 0; if ((a.scanned_rules || 0) > 0) sc += 1; }
     const r = rate(p, f);
-    return { key: g.os_family, label: g.label, n: r, c: rateHex(r), value: r == null ? undefined : `${r}%`, title: `${g.label}: ${sc} of ${g.count} scanned · ${nfmt(p)} pass · ${nfmt(f)} fail` };
-  }).sort((a, b) => (a.n ?? 101) - (b.n ?? 101)), [groups]);
+    return { key: g.os_family, label: g.label, rate: r, assets: (g.assets ?? []).length, c: rateHex(r), filters: { family: g.os_family.toLowerCase() }, title: `${g.label}: ${sc} of ${g.count} scanned · ${nfmt(p)} pass · ${nfmt(f)} fail` };
+  }).sort((a, b) => (a.rate ?? 101) - (b.rate ?? 101)), [groups]);
 
   // Pass rate by matched benchmark (assets without a benchmark are excluded).
-  const benchRows: BarRow[] = useMemo(() => {
+  const benchRows: RateRow[] = useMemo(() => {
     const m = new Map<string, { p: number; f: number; n: number }>();
     for (const a of allAssets) {
       if (!a.matched_benchmark) continue;
@@ -277,8 +308,8 @@ export default function CisDashboard() {
     }
     return Array.from(m.entries()).map(([b, v]) => {
       const r = rate(v.p, v.f);
-      return { key: b, label: prettyBenchmark(b), n: r, c: rateHex(r), value: r == null ? undefined : `${r}%`, title: `${prettyBenchmark(b)}: ${plural(v.n, 'asset')} · ${nfmt(v.p)} pass · ${nfmt(v.f)} fail` };
-    }).sort((a, b) => (a.n ?? 101) - (b.n ?? 101));
+      return { key: b, label: prettyBenchmark(b), rate: r, assets: v.n, c: rateHex(r), filters: { benchmark: b.toLowerCase() }, title: `${prettyBenchmark(b)}: ${plural(v.n, 'asset')} · ${nfmt(v.p)} pass · ${nfmt(v.f)} fail` };
+    }).sort((a, b) => (a.rate ?? 101) - (b.rate ?? 101));
   }, [allAssets]);
 
   // Worst assets (lowest pass rate first) — only assets with evaluated checks.
@@ -288,22 +319,22 @@ export default function CisDashboard() {
     .sort((x, y) => (x.r as number) - (y.r as number))
     .slice(0, 8), [allAssets]);
 
-  const checkParts: Part[] = [
-    { key: 'passed', label: 'Passed', n: roll.passed, c: T.success },
-    { key: 'failed', label: 'Failed', n: roll.failed, c: SEV.critical.c },
-    { key: 'errored', label: 'Errored', n: roll.errored, c: SEV.info.c },
+  const checkParts: Datum[] = [
+    { key: 'passed', label: 'Passed', n: roll.passed, c: T.success, filters: { status: 'passed' } },
+    { key: 'failed', label: 'Failed', n: roll.failed, c: SEV.critical.c, filters: { status: 'failed' } },
+    { key: 'errored', label: 'Errored', n: roll.errored, c: SEV.info.c, filters: { status: 'error' } },
   ];
-  const covParts: Part[] = [
-    { key: 'scanned', label: 'Scanned', n: roll.scannedAssets, c: T.base },
-    { key: 'awaiting', label: 'Awaiting scan', n: roll.awaiting, c: SEV.medium.c },
-    { key: 'unmapped', label: 'No benchmark mapped', n: roll.unmapped, c: '#CBD5E1' },
+  const covParts: Datum[] = [
+    { key: 'scanned', label: 'Scanned', n: roll.scannedAssets, c: T.base, filters: { coverage: 'scanned' } },
+    { key: 'awaiting', label: 'Awaiting scan', n: roll.awaiting, c: SEV.medium.c, filters: { coverage: 'awaiting' } },
+    { key: 'unmapped', label: 'No benchmark mapped', n: roll.unmapped, c: '#CBD5E1', filters: { coverage: 'unmapped' } },
   ];
-  const hardeningParts: Part[] = [
-    { key: 'strong', label: 'Strong · ≥85%', n: roll.strong, c: T.success },
-    { key: 'moderate', label: 'Moderate · 55–84%', n: roll.moderate, c: SEV.medium.c },
-    { key: 'weak', label: 'Weak · <55%', n: roll.weak, c: SEV.critical.c },
+  const hardeningParts: Datum[] = [
+    { key: 'strong', label: 'Strong · ≥85%', n: roll.strong, c: T.success, filters: { band: 'strong' } },
+    { key: 'moderate', label: 'Moderate · 55–84%', n: roll.moderate, c: SEV.medium.c, filters: { band: 'moderate' } },
+    { key: 'weak', label: 'Weak · <55%', n: roll.weak, c: SEV.critical.c, filters: { band: 'weak' } },
   ];
-  const sevParts: Part[] = SEV_ORDER.map((s) => ({ key: s, label: SEV[s].label, n: fail.bySev[s] || 0, c: SEV[s].c })).filter((p) => p.n > 0);
+  const sevParts: Datum[] = SEV_ORDER.map((s) => ({ key: s, label: SEV[s].label, n: fail.bySev[s] || 0, c: SEV[s].c, filters: { status: 'failed', severity: s } })).filter((p) => p.n > 0);
 
   const scanned = roll.scannedAssets > 0;
   const band = bandTone(roll.passRate);
@@ -311,7 +342,7 @@ export default function CisDashboard() {
   const grid = 'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12';
 
   return (
-    <div className="flex flex-col gap-2.5" style={{ zoom: 0.8, background: '#EDF0F5', padding: '12px 16px', minHeight: 'calc((100vh - 46px) / 0.8)', fontFamily: FONT, color: T.text }}>
+    <div className="flex flex-col gap-2.5" style={{ zoom: 0.8, background: '#EDF0F5', padding: '12px 16px', minHeight: '100%', fontFamily: FONT, color: T.text }}>
       {overviewQ.isLoading ? (
         <Loading rows={6} note="Loading CIS scan results across the estate…" />
       ) : overviewQ.isError ? (
@@ -322,18 +353,19 @@ export default function CisDashboard() {
         // Mapped-but-unscanned: the coverage breakdown + one honest CTA.
         <>
           <div className={grid}>
-            <Card title="Scan coverage" sub="Assets ready vs scanned" className="xl:col-span-5">
+            <Card title="Scan coverage" sub="Assets ready vs scanned" className="xl:col-span-5" menu={<TileMenu entity="cisAssets" title="Assets by CIS scan coverage" />}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 22px', marginBottom: 6 }}>
-                <Figure dense label="Matched & ready" value={nfmt(roll.withBenchmark)} sub={`of ${nfmt(roll.total)} assets`} />
-                <Figure dense label="No benchmark yet" value={nfmt(roll.unmapped)} sub="need an OS profile" />
+                <Figure dense label="Matched & ready" value={<D entity="cisAssets" f={{ coverage: 'awaiting' }} n={roll.awaiting} label="Matched to a benchmark, awaiting a scan" />} sub={`of ${nfmt(roll.total)} assets`} />
+                <Figure dense label="No benchmark yet" value={<D entity="cisAssets" f={{ coverage: 'unmapped' }} n={roll.unmapped} label="No benchmark mapped" />} sub="need an OS profile" />
               </div>
-              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar parts={covParts} label="Scan coverage" /></div>
-              <div style={{ marginTop: 10 }}><PartLegend parts={covParts} total={roll.total} /></div>
+              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" scope="none" parts={covParts} label="Scan coverage" /></div>
+              <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" scope="none" parts={covParts} total={roll.total} /></div>
             </Card>
             <div className="xl:col-span-7">
               <Empty icon={<ClipboardCheck size={18} />} title="No CIS scan has run yet"
-                body={<>{nfmt(roll.total)} assets in inventory{roll.withBenchmark ? <>, {nfmt(roll.withBenchmark)} already matched to a benchmark and ready to scan</> : null}. Hardening is <b className="font-semibold">unmeasured</b>, not passing — run a scan to populate this dashboard.</>}
+                body={<><D entity="cisAssets" f={{}} n={roll.total} label="Assets in inventory (CIS view)" /> assets in inventory{roll.withBenchmark ? <>, <D entity="cisAssets" f={{ id: allAssets.filter((a) => a.matched_benchmark).map((a) => a.id).join(',') }} n={roll.withBenchmark} label="Assets matched to a benchmark" /> already matched to a benchmark and ready to scan</> : null}. Hardening is <b className="font-semibold">unmeasured</b>, not passing — run a scan to populate this dashboard.</>}
                 href="/admin/agents" cta="Connect a scanner" />
+              <p className="m-0 mt-2 text-center text-[11px] text-[#64748B]" data-cis-basis>Host benchmark results only. Software benchmarks on the same host (for example PostgreSQL manual attestations) are counted on the asset’s Compliance tab.</p>
             </div>
           </div>
         </>
@@ -341,30 +373,30 @@ export default function CisDashboard() {
         <>
           {/* ── Answer + trust: posture · coverage honesty · estate by hardening ── */}
           <div className={grid}>
-            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed)" busy={overviewQ.isFetching} className="xl:col-span-4">
+            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed) · host benchmarks only, software-benchmark manual attestations are on each asset's Compliance tab" busy={overviewQ.isFetching} className="xl:col-span-4" menu={<TileMenu entity="cisResults" title="CIS check results" />}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <Ring pct={roll.passRate} />
                 <div style={{ flex: 1, minWidth: 128 }}>
                   <Pill tone={band}>{band.label} hardening</Pill>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 20px', marginTop: 8 }}>
-                    <Figure dense label="Failing checks" value={nfmt(roll.failed)} sub={roll.failed > 0 ? 'need remediation' : 'all passing'} />
+                    <Figure dense label="Failing checks" value={<D entity="cisResults" f={{ status: 'failed' }} n={roll.failed} label="Failing checks" />} sub={roll.failed > 0 ? 'need remediation' : 'all passing'} />
                     <Figure dense label="Critical & high"
-                      value={fail.haveData ? nfmt(fail.critHigh) : (fail.loading ? '…' : '—')}
+                      value={fail.haveData ? <D entity="cisResults" f={{ status: 'failed', severity: 'critical,high' }} n={fail.critHigh} label="Failing checks, critical and high" /> : (fail.loading ? '…' : '—')}
                       sub="highest severity" />
                   </div>
                 </div>
               </div>
-              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar parts={checkParts} label="Checks passed, failed, errored" /></div>
-              <div style={{ marginTop: 10 }}><PartLegend parts={checkParts} total={roll.checks} cols={3} /></div>
+              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisResults" scope="none" parts={checkParts} label="Checks passed, failed, errored" /></div>
+              <div style={{ marginTop: 10 }}><LegendRows entity="cisResults" scope="none" parts={checkParts} total={roll.checks} /></div>
             </Card>
 
-            <Card title="Scan coverage" sub="You can't claim compliance on unscanned assets" className="xl:col-span-4">
+            <Card title="Scan coverage" sub="You can't claim compliance on unscanned assets" className="xl:col-span-4" menu={<TileMenu entity="cisAssets" title="Assets by CIS scan coverage" />}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 22px', marginBottom: 6 }}>
-                <Figure dense label="Scanned" value={`${nfmt(roll.scannedAssets)} / ${nfmt(roll.total)}`} sub={`${pctOf(roll.scannedAssets, roll.total)}% of the estate`} />
-                <Figure dense label="Unmeasured" value={nfmt(unmeasured)} sub="awaiting scan or unmapped" />
+                <Figure dense label="Scanned" value={<><D entity="cisAssets" f={{ coverage: 'scanned' }} n={roll.scannedAssets} label="Scanned assets" /> / <D entity="cisAssets" f={{}} n={roll.total} label="All assets" /></>} sub={`${pctOf(roll.scannedAssets, roll.total)}% of the estate`} />
+                <Figure dense label="Unmeasured" value={<D entity="cisAssets" f={{ coverage: 'awaiting,unmapped' }} n={unmeasured} label="Unmeasured assets" />} sub="awaiting scan or unmapped" />
               </div>
-              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar parts={covParts} label="Scan coverage" /></div>
-              <div style={{ marginTop: 10 }}><PartLegend parts={covParts} total={roll.total} /></div>
+              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" scope="none" parts={covParts} label="Scan coverage" /></div>
+              <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" scope="none" parts={covParts} total={roll.total} /></div>
               {unmeasured > 0 && (
                 <p className="m-0 mt-3 flex items-start gap-1.5 rounded-[10px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#475569]">
                   <AlertTriangle size={13} aria-hidden className="mt-[1px] shrink-0" style={{ color: T.warning }} />
@@ -373,17 +405,17 @@ export default function CisDashboard() {
               )}
             </Card>
 
-            <Card title="Estate by hardening" sub="Scanned assets grouped by pass rate" className="md:col-span-2 xl:col-span-4">
+            <Card title="Estate by hardening" sub="Scanned assets grouped by pass rate" className="md:col-span-2 xl:col-span-4" menu={<TileMenu entity="cisAssets" filters={{ band: 'strong,moderate,weak' }} title="Scored assets by hardening" />}>
               {roll.scored === 0 ? (
                 <Empty compact title="No asset scored yet" body="An asset is scored once it has evaluated (passed or failed) checks." />
               ) : (
                 <>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 22px', marginBottom: 6 }}>
-                    <Figure dense label="Well hardened" value={nfmt(roll.strong)} sub={`${pctOf(roll.strong, roll.scored)}% of ${plural(roll.scored, 'scored asset')}`} />
-                    <Figure dense label="Weak (<55%)" value={nfmt(roll.weak)} sub={roll.weak > 0 ? 'act first' : 'none'} />
+                    <Figure dense label="Well hardened" value={<D entity="cisAssets" f={{ band: 'strong' }} n={roll.strong} label="Well hardened assets" />} sub={`${pctOf(roll.strong, roll.scored)}% of ${plural(roll.scored, 'scored asset')}`} />
+                    <Figure dense label="Weak (<55%)" value={<D entity="cisAssets" f={{ band: 'weak' }} n={roll.weak} label="Weakly hardened assets" />} sub={roll.weak > 0 ? 'act first' : 'none'} />
                   </div>
-                  <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar parts={hardeningParts} label="Scanned assets by hardening band" /></div>
-                  <div style={{ marginTop: 10 }}><PartLegend parts={hardeningParts} total={roll.scored} /></div>
+                  <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" scope="none" parts={hardeningParts} label="Scanned assets by hardening band" /></div>
+                  <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" scope="none" parts={hardeningParts} total={roll.scored} /></div>
                 </>
               )}
             </Card>
@@ -392,13 +424,13 @@ export default function CisDashboard() {
           {/* ── Where it concentrates: pass rate by OS family · by benchmark ── */}
           <div className={grid}>
             <Card title="Pass rate by OS family" sub="Weakest hardening first" className="xl:col-span-6">
-              {familyRows.some((r) => r.n != null)
-                ? <BarList rows={familyRows} max={100} labelWidth={150} missing="Not scanned" fill />
+              {familyRows.some((r) => r.rate != null)
+                ? <RateList rows={familyRows} labelWidth={150} />
                 : <Empty compact title="Nothing measured yet" body="Scan an asset in any category to compare families." />}
             </Card>
             <Card title="Pass rate by benchmark" sub="Matched CIS benchmarks" className="xl:col-span-6">
-              {benchRows.some((r) => r.n != null)
-                ? <BarList rows={benchRows} max={100} labelWidth={210} missing="Not scanned" fill />
+              {benchRows.some((r) => r.rate != null)
+                ? <RateList rows={benchRows} labelWidth={210} />
                 : <Empty compact title="No benchmark measured yet" body="Assets need an OS profile before a CIS benchmark is matched and scanned." />}
             </Card>
           </div>
@@ -413,10 +445,10 @@ export default function CisDashboard() {
                       {/* severity split of all failing checks — the shape of the backlog */}
                       <div className="mb-1 flex items-baseline justify-between gap-2">
                         <Eyebrow>Failing checks by severity</Eyebrow>
-                        <span className="text-[11.5px] text-[#64748B]">{plural(fail.total, 'failing check')} · {plural(failingIds.length, 'asset')}</span>
+                        <span className="text-[11.5px] text-[#64748B]"><D entity="cisResults" f={{ status: 'failed' }} n={fail.total} label="Failing checks" /> failing {fail.total === 1 ? 'check' : 'checks'} · <D entity="cisAssets" f={{ has_failures: '1' }} n={failingIds.length} label="Assets with failing checks" /> {failingIds.length === 1 ? 'asset' : 'assets'}</span>
                       </div>
-                      <StackBar parts={sevParts} label="Failing checks by severity" />
-                      <div className="mt-2.5"><PartLegend parts={sevParts} total={fail.total} cols={3} /></div>
+                      <StackBar entity="cisResults" scope="none" parts={sevParts} label="Failing checks by severity" />
+                      <div className="mt-2.5"><LegendRows entity="cisResults" scope="none" parts={sevParts} total={fail.total} /></div>
                       <div className="mt-3 border-t border-[#F1F3F7] pt-2">
                         <Eyebrow className="mb-0.5">Fix these first — ranked by assets affected</Eyebrow>
                         <TopFailList rows={fail.top} />

@@ -8,12 +8,10 @@ the Frappe JSON defaults). Converted:
   * validate()            -> _validate(): auto_close_after_days > 0 (when auto-close
                              is on), feedback status must be Resolved-category,
                              default agent status must be enabled.
-  * get_config()          -> get_config(): the guest-safe public subset, with the
-                             favicon fallback to the bundled default.
 
 SKIPPED (noted, not converted):
-  * email-template CRUD / validate_email_contents — the outbound-mail workflow is
-    not wired in the native engine; the template columns persist for parity.
+  * validate_email_contents — templates are plain text with {{ placeholders }}
+    rendered by mail.py; there is no Jinja to validate.
   * get_base_support_rotation / create_base_support_rotation — depends on Frappe
     `Assignment Rule`, which is NOT a converted doctype (base_support_rotation
     stays a plain String column).
@@ -21,46 +19,45 @@ SKIPPED (noted, not converted):
     realtime bus natively.
   * update_ticket_permissions (guest ticket-creation permission) — Frappe desk
     permission plumbing, out of scope.
+  * get_config() (the public branding subset): no screen read it, and its flags
+    (prefer KB, comment reactions, setup complete...) drive nothing natively. Removed.
 
 Tenant scope: HDSettings.tenant_id (unique per tenant). Mutations return
-{"ok": true}; reads never 4xx (get_config returns static defaults if the tenant
-can't be resolved).
+{"ok": true}.
 """
 from __future__ import annotations
 
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ...models import HDAgentStatus, HDSettings, HDTicketStatus, get_db
+from ...models import GRCUser, HDAgentStatus, HDSettings, HDTicketStatus, get_db
+from ...routers.auth_router import require_auth
+from .audit import hd_audit
+from .html_sanitize import sanitize_html  # rte
 from .common import require_settings_manage, require_settings_view, tenant_id
 
 router = APIRouter()
 
-_DEFAULT_FAVICON = "/assets/helpdesk/desk/favicon.svg"
-
-# Columns the settings page may write (links by id to converted doctypes; the
-# layout/section-break fields of the doctype are not columns and are excluded).
+# Columns the settings page may write: only settings the engine actually reads.
+# The Frappe-era columns nothing reads (default ticket type, update-status-to, support
+# rotation, comment reactions, outside-hours banner, brand logo/favicon, setup/persona
+# flags, KB search weights...) stay in the table but can no longer be saved to no effect.
 _WRITABLE = {
-    "default_priority_id", "default_agent_status_id", "default_ticket_type_id",
-    "default_ticket_status_id", "ticket_reopen_status_id", "update_status_to_id",
-    "auto_close_status_id", "send_email_feedback_on_status_id", "base_support_rotation",
-    "restrict_tickets_by_agent_group", "do_not_restrict_tickets_without_an_agent_group",
-    "assign_within_team", "disable_saved_replies_global_scope", "prefer_knowledge_base",
-    "allow_anyone_to_create_tickets", "is_feedback_mandatory", "enable_comment_reactions",
-    "auto_set_customer_from_contact", "auto_update_status", "auto_close_tickets",
-    "auto_close_after_days", "enable_outside_hours_banner", "outside_working_hours_message",
-    "brand_name", "brand_logo", "favicon", "setup_complete",
-    "initial_helpdesk_name_setup_skipped", "show_customer_portal_permission_notice",
-    "show_ticket_field_permission_notice", "persona_captured",
-    "name_weight", "subject_weight", "description_weight", "headings_weight",
-    "skip_email_workflow", "instantly_send_email", "enable_email_ticket_feedback",
+    "default_priority_id", "default_agent_status_id",
+    "default_ticket_status_id", "ticket_reopen_status_id",
+    "auto_close_status_id", "send_email_feedback_on_status_id",
+    "restrict_tickets_by_agent_group", "disable_saved_replies_global_scope",
+    "auto_close_tickets", "auto_close_after_days",
+    "skip_email_workflow", "enable_email_ticket_feedback",
     "feedback_email_content", "send_acknowledgement_email", "acknowledgement_email_content",
     "enable_reply_email_to_agent", "reply_email_to_agent_content",
     "enable_reply_email_via_agent", "reply_via_agent_email_content",
+    "sla_warn1_pct", "sla_warn2_pct", "assignment_strategy",
+    "csat_followup_threshold",  # night-a: low-CSAT follow-up (0 = off)
 }
+ASSIGNMENT_STRATEGIES = ("round_robin", "load_balanced", "skills", "weighted")
 
 
 class SettingsBody(BaseModel):
@@ -73,7 +70,7 @@ class SettingsBody(BaseModel):
 # Each template column maps to the mail module's DEFAULT_TEMPLATES key, so the editor
 # can show the baked-in default when the override is blank (Frappe parity).
 _EMAIL_FLAGS = (
-    "skip_email_workflow", "instantly_send_email", "enable_email_ticket_feedback",
+    "skip_email_workflow", "enable_email_ticket_feedback",
     "send_acknowledgement_email", "enable_reply_email_to_agent",
     "enable_reply_email_via_agent", "send_email_feedback_on_status_id",
 )
@@ -104,9 +101,33 @@ def _get_or_create(db: Session, tid: int) -> HDSettings:
 
 
 def _validate(db: Session, tid: int, s: HDSettings) -> None:
+    # SLA pre-breach warning thresholds (% of the window elapsed): 1 <= 1st < 2nd <= 99
+    try:
+        s.sla_warn1_pct = int(s.sla_warn1_pct if s.sla_warn1_pct is not None else 75)
+        s.sla_warn2_pct = int(s.sla_warn2_pct if s.sla_warn2_pct is not None else 90)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="SLA warning thresholds must be whole numbers")
+    if not 1 <= s.sla_warn1_pct < s.sla_warn2_pct <= 99:
+        raise HTTPException(status_code=400, detail="SLA warnings: 1st must be below 2nd, both between 1 and 99 %")
+    try:  # night-a: a rating of this many stars (of 5) or fewer opens a follow-up; 0 = off
+        raw = getattr(s, "csat_followup_threshold", None)
+        s.csat_followup_threshold = int(raw if raw is not None else 2)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Low-CSAT threshold must be a whole number")
+    if not 0 <= s.csat_followup_threshold <= 4:
+        raise HTTPException(status_code=400, detail="Low-CSAT threshold must be between 0 (off) and 4 stars")
+    if (s.assignment_strategy or "round_robin") not in ASSIGNMENT_STRATEGIES:
+        raise HTTPException(status_code=400, detail="assignment_strategy must be round_robin, load_balanced, skills or weighted")
     # validate_auto_close_days
     if s.auto_close_tickets and (s.auto_close_after_days or 0) <= 0:
         raise HTTPException(status_code=400, detail="Day count for auto closing tickets cannot be negative or zero")
+    if s.auto_close_tickets and not s.auto_close_status_id:
+        raise HTTPException(status_code=400, detail="Pick the status auto-close looks at (usually Resolved).")
+    for col in ("auto_close_status_id", "ticket_reopen_status_id"):
+        sid = getattr(s, col)
+        if sid and not (db.query(HDTicketStatus.id)
+                        .filter(HDTicketStatus.id == sid, HDTicketStatus.tenant_id == tid).first()):
+            raise HTTPException(status_code=400, detail="Pick one of this workspace's ticket statuses.")
     # validate_send_feedback_when_ticket_closed
     if s.enable_email_ticket_feedback:
         status = (
@@ -134,25 +155,6 @@ def settings_row(s: HDSettings) -> dict:
     return out
 
 
-def _public_subset(s: Optional[HDSettings]) -> dict:
-    """config.py get_config() fields — the guest-safe subset."""
-    def g(attr, default=None):
-        return getattr(s, attr, default) if s is not None else default
-    return {
-        "brand_name": g("brand_name"),
-        "brand_logo": g("brand_logo"),
-        "favicon": g("favicon") or _DEFAULT_FAVICON,
-        "prefer_knowledge_base": bool(g("prefer_knowledge_base", False)),
-        "setup_complete": bool(g("setup_complete", False)),
-        "skip_email_workflow": bool(g("skip_email_workflow", False)),
-        "is_feedback_mandatory": bool(g("is_feedback_mandatory", True)),
-        "restrict_tickets_by_agent_group": bool(g("restrict_tickets_by_agent_group", False)),
-        "assign_within_team": bool(g("assign_within_team", False)),
-        "disable_saved_replies_global_scope": bool(g("disable_saved_replies_global_scope", False)),
-        "enable_comment_reactions": bool(g("enable_comment_reactions", False)),
-    }
-
-
 # ─── endpoints ─────────────────────────────────────────────────────────────
 @router.get("/helpdesk/settings")
 def get_settings(db: Session = Depends(get_db), _: bool = Depends(require_settings_view)):
@@ -160,14 +162,17 @@ def get_settings(db: Session = Depends(get_db), _: bool = Depends(require_settin
 
 
 @router.post("/helpdesk/settings")
-def update_settings(body: SettingsBody, db: Session = Depends(get_db), _: bool = Depends(require_settings_manage)):
+def update_settings(body: SettingsBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                    _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     s = _get_or_create(db, tid)
-    data = body.model_dump()
+    data = {k: v for k, v in body.model_dump().items() if k in _WRITABLE}
+    before = {k: getattr(s, k) for k in data}
     for k, val in data.items():
-        if k in _WRITABLE:
-            setattr(s, k, val)
+        setattr(s, k, val)
     _validate(db, tid, s)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="settings.update", entity="settings",
+             entity_id=s.id, before=before, after={k: getattr(s, k) for k in data})
     db.commit()
     return {"ok": True}
 
@@ -189,28 +194,20 @@ def get_email_settings(db: Session = Depends(get_db), _: bool = Depends(require_
 
 @router.post("/helpdesk/settings/email")
 def update_email_settings(body: EmailSettingsBody, db: Session = Depends(get_db),
-                          _: bool = Depends(require_settings_manage)):
+                          user: GRCUser = Depends(require_auth), _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     s = _get_or_create(db, tid)
     allowed = set(_EMAIL_FLAGS) | set(_EMAIL_TEMPLATES)
-    for k, val in body.model_dump().items():
-        if k in allowed:
-            setattr(s, k, val)
+    data = {k: v for k, v in body.model_dump().items() if k in allowed}
+    changed = sorted(k for k, v in data.items() if getattr(s, k) != v)
+    for k, val in data.items():
+        if k in _EMAIL_TEMPLATES and isinstance(val, str) and val:
+            val = sanitize_html(val, allow_placeholders=True)  # rte: templates are editor HTML
+        setattr(s, k, val)
     _validate(db, tid, s)
+    # field names only: template bodies are free text
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="settings.email_update", entity="settings",
+             entity_id=s.id, after={"changed": ", ".join(changed)})
     db.commit()
     return {"ok": True}
 
-
-@router.get("/helpdesk/config")
-def get_config(db: Session = Depends(get_db), _: bool = Depends(require_settings_view)):
-    """Public branding subset. HARDENED (audit M4): now requires auth + settings:view
-    (was guest-accessible) and is READ-ONLY — it no longer creates/commits an
-    HDSettings row on a GET (the write-on-read is gone). An unconfigured tenant
-    returns static defaults from `_public_subset(None)` without persisting anything;
-    the settings row is created lazily on the first authenticated write."""
-    tid = tenant_id(db)
-    s = (
-        db.query(HDSettings).filter(HDSettings.tenant_id == tid).first()
-        if tid is not None else None
-    )
-    return _public_subset(s)

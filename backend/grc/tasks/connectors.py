@@ -73,8 +73,13 @@ def sync_all_active(self) -> dict:
                     db.query(IntegrationConnection.id)
                     .filter(
                         IntegrationConnection.is_active.is_(True),
+                        # the native help desk anchor is in-process, not a pollable provider
+                        IntegrationConnection.integration_type.is_distinct_from("native_helpdesk"),  # keeps NULL types
                         IntegrationConnection.category.in_([
                             "ticketing", "siem", "pentest", "collab", "transcribe",
+                            "cmdb",  # CI import was manual-only; schedule it like the rest
+                            # identity/edr are SIEM-shaped feeds; directory is the cloud-IdP user import
+                            "edr", "identity", "directory",
                         ]),
                     )
                     .all()

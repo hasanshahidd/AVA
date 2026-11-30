@@ -9,9 +9,9 @@
  * and the live assets array. No new libraries (per CLAUDE.md).
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { registrableDomain, rollupCounts, rollupAssets, isExternalAsset } from '@/lib/domains';
+import { registrableDomain } from '@/lib/domains';
 import { useQuery } from '@tanstack/react-query';
 import apiClient, { entityExtrasApi } from '@/lib/api';
 import { SCORECARD_QUERY_KEYS } from '@/components/dashboard/scorecard-query-keys';
@@ -21,6 +21,11 @@ import { FilterSelect } from './FilterSelect';
 import type { ITAsset } from '@/types';
 import { Search, Download, Plus, AlertTriangle, Eye, Pencil, Trash2, Plug, X } from 'lucide-react';
 import '../inventory-redesign.css';
+import { Drill, FilterChips, LegendRows, SavedViews, SmartSearch, StackBar, TileMenu, merge, updateUrl, usePageFilters, useUrlFilters, useUrlSmartSearch, type Filters } from '@/components/interactive';
+import { LANE_LABEL, agentManaged, applyAssetFilters, critOf, fetchEstateTags, fetchRiskBands, hasCia, laneOf, modeOf, withTags } from '@/lib/interactive/assetBasis';
+import { writeNs } from '@/lib/interactive/filters';
+import { NotApplied, notAppliedKeys } from '@/components/interactive/NotApplied';
+import AssetCompare, { COMPARE_MAX } from '@/components/assets/AssetCompare';
 
 interface Props {
   assets: ITAsset[];
@@ -42,49 +47,42 @@ interface Props {
   hideHead?: boolean;
 }
 
-const isExt = (a: ITAsset) => isExternalAsset(a);  // single source of truth (@/lib/domains)
-const hasCia = (a: ITAsset) => !!(a.confidentiality_rating && a.integrity_rating && a.availability_rating);
-const isStale = (a: ITAsset) => (a.last_seen_at ? (Date.now() - new Date(a.last_seen_at).getTime()) / 864e5 > 30 : false);
-const critOf = (a: ITAsset) => (a.criticality || '').toLowerCase();
 const typeKey = (a: ITAsset) => (a.asset_type || '').toLowerCase().replace(/[ _-]/g, '');
-// Lane-aware type — the stored asset_type is unreliable (web domains saved as
-// "infrastructure"), so derive the scan-lane from real signals instead. Lanes
-// mirror the New-scan modal: External/Web · Host · Database · Active Directory ·
-// Cloud · Code/Repo · Container.
-const REPO_RE = /(github\.com|gitlab\.com|bitbucket\.org)|\.git(\/|$)/i;
-const IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
-const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
-const laneOf = (a: ITAsset): string => {
-  const t = (a.asset_type || '').toLowerCase();
-  const name = a.name || ''; const host = a.host_name || '';
-  const ports = a.open_ports || [];
-  if (t === 'repository' || REPO_RE.test(name) || REPO_RE.test(host)) return 'repo';
-  if (t === 'container' || t === 'kubernetes' || t === 'k8s') return 'container';
-  if (t === 'cloud') return 'cloud';
-  if (t === 'database' || ports.some((p) => [1433, 1521, 3306, 5432, 6379, 27017].includes(p))) return 'database';
-  if (ports.some((p) => [88, 389, 636].includes(p))) return 'ad';
-  if (t === 'web' || a.scan_mode === 'easm' || (!!a.internet_facing && DOMAIN_RE.test(name) && !IP_RE.test(name))) return 'web';
-  return 'host';
-};
-const LANE_LABEL: Record<string, string> = { web: 'External / Web', host: 'Host', database: 'Database', ad: 'Active Directory', cloud: 'Cloud', repo: 'Code / Repo', container: 'Container / K8s' };
 const laneLabel = (a: ITAsset): string => {
   const l = laneOf(a);
   if (l !== 'host') return LANE_LABEL[l];
-  if (a.origin_source === 'agent') return 'Host · Windows';
+  // agents run on Windows, Linux and macOS — label from the reported OS, not the agent
+  const os = String((a as any).os_family || '').toLowerCase();
+  if (os.includes('win')) return 'Host · Windows';
+  if (os.includes('linux') || os.includes('ubuntu') || os.includes('rhel')) return 'Host · Linux';
+  if (os.includes('mac') || os.includes('darwin')) return 'Host · macOS';
   if (a.platform_kind === 'server') return 'Host · Server';
   return 'Host';
 };
 const canConnect = (a: ITAsset) => !!a.host_name && a.discovery_state !== 'unmanaged';
-// 3-mode inventory bucket (pentest discovery contract): EASM (domain/website from
-// EASM), Uncredential (credential-free network sweep), Credential (full depth —
-// credentialed scan OR manual/import; scan_mode null folds into Credential).
-const modeOf = (a: ITAsset): 'easm' | 'credential' | 'uncredential' =>
-  a.scan_mode === 'easm' ? 'easm' : a.scan_mode === 'uncredential' ? 'uncredential' : 'credential';
-// Agent-managed = born from an installed Ava agent. origin_source is provenance
-// (a host discovered first and given an agent later keeps its origin), which is
-// accurate for how agents are deployed here; upgrade to a server agent_managed
-// flag if a mid-life agent install must reclassify the row.
-const agentManaged = (a: ITAsset) => (a as any).origin_source === 'agent';
+// Scan lane, discovery mode (easm / credential / uncredential) and agent-managed come from
+// @/lib/interactive/assetBasis — the ONE rule set the register, its tiles and the drill drawer share.
+/** Headline numbers count on the rolled-up basis: one registrable domain = one asset. */
+const R: Filters = { rollup: '1' };
+const MIX = [['Critical', 'critical', '#C2453F'], ['High', 'high', '#DB7B45'], ['Medium', 'medium', '#E0AF33'], ['Low', 'low', '#005B96']] as const;
+/** A headline number: click = the assets behind it, Ctrl+click = filter the page, right-click = menu, hover = peek. */
+function Num({ f, n, label, color, small }: { f: Filters; n: number; label: string; color?: string; small?: boolean }) {
+  return (
+    <Drill entity="assets" filters={f} count={n} label={label} variant="text" className="border-0 bg-transparent p-0"
+      style={small ? { font: 'inherit', color: 'inherit' } : { fontSize: 17, fontWeight: 600, color: color ?? 'var(--ink)' }}>
+      <span className="num">{n}</span>
+    </Drill>
+  );
+}
+/** A "needs attention" chip — same control, styled as the ribbon's amber pill. */
+function Att({ f, n, label, hot, children }: { f: Filters; n: number; label: string; hot?: boolean; children: React.ReactNode }) {
+  return (
+    <Drill entity="assets" filters={f} count={n} label={label} variant="none" className="att"
+      style={hot ? { background: '#FBD5D5', borderColor: '#E7A3A3', color: '#B42318' } : undefined}>
+      {n} {children}
+    </Drill>
+  );
+}
 const MODE_LABEL: Record<'all' | 'easm' | 'credential' | 'uncredential' | 'agent' | 'pci', string> = { all: 'All', easm: 'EASM', credential: 'Credential', uncredential: 'Uncredential', agent: 'Agent', pci: 'PCI' };
 
 const TILE: Record<string, { bg: string; fg: string }> = {
@@ -142,28 +140,42 @@ const isExternalRow = (a: any) => !!(a.internet_facing || a.origin_source === 'e
 
 export default function InventoryRedesign(p: Props) {
   const assets = p.assets || [];
-  // ?view=external|internal|unowned|stale… and ?scan_depth=surface|credentialed — deep links land pre-filtered.
+  // Everything that filters or sorts the register lives in the URL (shareable, Back/Forward work):
+  //   ?f.<facet>=  the assets entity's filters — what "Open in register" and other pages send
+  //   ?f.q= ?f.match=  search text + "Match on" fields      ?r.sort= ?r.view=  this page's own controls
+  // The page cross-filter (?pf.*, Ctrl+click on a tile) applies on top.
   const sp = useSearchParams();
-  const initialView = sp?.get('view') || '';
-  const initialMode = sp?.get('scan_mode') || '';
-  const [tab, setTab] = useState<'reg' | 'ins'>('reg');
-  const [q, setQ] = useState('');
-  const [sort, setSort] = useState('crit');
-  const [dir, setDir] = useState<1 | -1>(-1); // -1 = desc (critical / newest / highest first)
-  // Independent filter axes, AND-combined — each its own clearly-labeled top-bar
-  // control (was one lumped "Views" select). fFlag is single-select across the
-  // non-column flags. shortcut: one flag at a time; add per-flag toggles if a
-  // user needs e.g. Internet AND PCI together.
-  const [fType, setFType] = useState(['web', 'host', 'database', 'ad', 'cloud', 'repo', 'container'].includes(initialView) ? initialView : '');
-  const [fCrit, setFCrit] = useState(['critical', 'high', 'medium', 'low'].includes(initialView) ? initialView : '');
-  const [fStatus, setFStatus] = useState('');
-  const [fFlag, setFFlag] = useState(['internet', 'cde', 'unowned', 'needcia', 'stale', 'vulns'].includes(initialView) ? initialView : '');
-  // Scan-posture axis — EASM / Credentialed / Agentless (login, no agent) / Agent /
-  // Uncredentialed (scan_mode from the discovery backend; null folds into Credential via modeOf).
-  // Owner rule: uncredentialed (sweep-only) hosts are NOT part of the managed inventory view —
-  // 'all' and every headline count exclude them; they show only under the Uncredentialed filter.
-  const [mode, setMode] = useState<'all' | 'easm' | 'credential' | 'agentless' | 'uncredential' | 'agent'>(
-    ['easm', 'credential', 'agentless', 'uncredential', 'agent'].includes(initialMode) ? (initialMode as any) : 'all');
+  const f = useUrlFilters('f');
+  const r = useUrlFilters('r');
+  const pf = usePageFilters();
+  const [search, setSearch] = useUrlSmartSearch('f');
+  const tab: 'reg' | 'ins' = r.text('view') === 'ins' ? 'ins' : 'reg';
+  const setTab = (v: 'reg' | 'ins') => r.set('view', v === 'ins' ? 'ins' : null);
+  const sortRaw = r.text('sort') || '-crit';
+  const sort = sortRaw.replace(/^-/, ''), dir: 1 | -1 = sortRaw.startsWith('-') ? -1 : 1;
+  // Legacy deep links (?view=stale, ?scan_mode=easm, ?scan_depth=surface) -> the f.* filter they meant.
+  useEffect(() => {
+    const view = sp?.get('view') || '', sm = sp?.get('scan_mode') || '', depth = sp?.get('scan_depth') || '';
+    if (!view && !sm && !depth) return;
+    const legacy: Filters = {
+      ...(LANE_LABEL[view] ? { lane: view } : {}),
+      ...(['critical', 'high', 'medium', 'low'].includes(view) ? { criticality: view } : {}),
+      ...(view === 'external' || view === 'internal' ? { side: view } : {}),
+      ...({ internet: { internet_facing: '1' }, cde: { pci: '1' }, unowned: { owned: '0' }, needcia: { assessed: '0' }, stale: { stale: '1' }, vulns: { has_findings: '1' } } as Record<string, Filters>)[view],
+      ...(['easm', 'credential', 'uncredential'].includes(sm) ? { scan_mode: sm } : sm === 'agent' ? { agent: '1' } : sm === 'agentless' ? { scan_mode: 'credential', agent: '0' } : {}),
+      ...(depth === 'surface' ? { scan_mode: 'uncredential' } : {}),
+    };
+    updateUrl((p) => { ['view', 'scan_mode', 'scan_depth'].forEach((k) => p.delete(k)); writeNs(p, 'f', { ...legacy, ...f.filters }); }, 'replace');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The toolbar selects are views of f.* (one value each); `mode` folds scan_mode + agent into the old five options.
+  const one = (k: string) => (f.list(k).length === 1 && !f.list(k)[0].startsWith('!') ? f.list(k)[0] : '');
+  const fType = one('lane'), fCrit = one('criticality'), fStatus = one('status');
+  const mode = f.bool('agent') === true ? 'agent' : one('scan_mode') === 'credential' && f.bool('agent') === false ? 'agentless' : one('scan_mode') || 'all';
+  const setMode = (v: string) => f.patch({
+    scan_mode: v === 'agentless' ? 'credential' : ['easm', 'credential', 'uncredential'].includes(v) ? v : null,
+    agent: v === 'agent' ? '1' : v === 'agentless' ? '0' : null,
+  });
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [openApex, setOpenApex] = useState<Set<string>>(new Set());
 
@@ -194,71 +206,37 @@ export default function InventoryRedesign(p: Props) {
     for (const g of (adv.data?.assets || [])) m.set(g.asset_id, (g.items || []).length);
     return m;
   }, [adv.data]);
-  const advAssetCount: number = adv.data?.total ?? 0;
 
+  // Rows = the page's own asset list (so optimistic edits show at once) joined with the estate tags.
+  const tagsQ = useQuery({ queryKey: ['assets', 'estate-tags'], queryFn: fetchEstateTags, staleTime: 30_000 });
+  const all = useMemo(() => withTags(assets, tagsQ.data, affected), [assets, tagsQ.data, affected]);
+  // The count rule: a number = the rows the shared basis returns for (page cross-filter, overridden by
+  // that number's own datum) — exactly what its drill opens. Headline numbers are on the rolled-up
+  // basis (one registrable domain = one asset), so their datum carries rollup=1.
   const c = useMemo(() => {
-    // Canonical roll-up: one registrable (apex) domain = ONE external asset
-    // (subdomains folded in), internal assets flat — the shared rule every
-    // dashboard uses, so these headline counts reconcile with them. `total` is
-    // the rolled-up estate size; the flat per-row count still drives the table.
-    const managed = assets.filter((a) => modeOf(a) !== 'uncredential');
-    const roll = rollupCounts(managed, isExt, dnsName);
-    const total = roll.total;
-    const external = roll.external;
-    // Count every chip over the SAME rolled-up logical set as `total`, not the
-    // raw array — otherwise a chip ("Infrastructure 12") exceeds the folded
-    // total ("6") because subdomains are counted per-row while total folds them.
-    // `logical` = one row per logical asset, so each facet <= total and the chip
-    // count matches the rows the table shows when that filter is applied.
-    const logical = rollupAssets(managed, isExt, dnsName);
+    const n = (datum: Filters) => applyAssetFilters(all, merge(pf.filters, { ...R, ...datum })).length;
     return {
-      total, external, internal: roll.internal,
-      critical: logical.filter((a) => critOf(a) === 'critical').length,
-      cde: logical.filter((a) => a.cde_environment).length,
-      internet: logical.filter((a) => a.internet_facing).length,
-      unowned: logical.filter((a) => !a.owner_name).length,
-      needcia: logical.filter((a) => !hasCia(a)).length,
-      stale: logical.filter(isStale).length,
-      scanned: logical.filter((a) => a.last_seen_at).length,
-      easmN: logical.filter((a) => modeOf(a) === 'easm').length,
-      credN: logical.filter((a) => modeOf(a) === 'credential').length,
-      agentlessN: logical.filter((a) => modeOf(a) === 'credential' && !agentManaged(a)).length,
-      uncredN: rollupAssets(assets.filter((a) => modeOf(a) === 'uncredential'), isExt, dnsName).length,
-      agentN: logical.filter(agentManaged).length,
-      byType: (k: string) => logical.filter((a) => typeKey(a) === k).length,
-      byLane: (k: string) => logical.filter((a) => laneOf(a) === k).length,
-      withVulns: logical.filter((a) => (a.open_findings || 0) > 0).length,
-      mix: { critical: logical.filter((a) => critOf(a) === 'critical').length, high: logical.filter((a) => critOf(a) === 'high').length, medium: logical.filter((a) => critOf(a) === 'medium').length, low: logical.filter((a) => critOf(a) === 'low').length },
+      total: n({}), external: n({ side: 'external' }), internal: n({ side: 'internal' }),
+      critical: n({ criticality: 'critical' }), cde: n({ pci: '1' }), internet: n({ internet_facing: '1' }),
+      unowned: n({ owned: '0' }), needcia: n({ assessed: '0' }), stale: n({ stale: '1' }),
+      easmN: n({ scan_mode: 'easm' }), credN: n({ scan_mode: 'credential' }), agentlessN: n({ scan_mode: 'credential', agent: '0' }),
+      uncredN: n({ scan_mode: 'uncredential' }), agentN: n({ agent: '1' }),
+      byLane: (k: string) => n({ lane: k }), withVulns: n({ has_findings: '1' }), advisory: n({ advisory: '1' }),
+      mix: { critical: n({ criticality: 'critical' }), high: n({ criticality: 'high' }), medium: n({ criticality: 'medium' }), low: n({ criticality: 'low' }) },
     };
-  }, [assets]);
+  }, [all, pf.filters]);
 
-  const flagOk = (a: ITAsset) =>
-    !fFlag
-    || (fFlag === 'internet' ? !!a.internet_facing
-      : fFlag === 'cde' ? !!a.cde_environment
-      : fFlag === 'unowned' ? !a.owner_name
-      : fFlag === 'needcia' ? !hasCia(a)
-      : fFlag === 'stale' ? isStale(a)
-      : fFlag === 'vulns' ? (a.open_findings ?? 0) > 0
-      : fFlag === 'advisory' ? affected.has(a.id)
-      : true);
+  const eff = useMemo(() => merge(pf.filters, f.filters), [pf.filters, f.filters]);
+  // a risk-band filter (it travels here from Risk Posture) needs the risk engine's bands: loaded only then
+  const bandsQ = useQuery({ queryKey: ['assets', 'risk-bands'], queryFn: fetchRiskBands, enabled: !!eff.band, staleTime: 60_000 });
   const rows = useMemo(() => {
-    const r = assets.filter((a) =>
-      (!q || (a.name || '').toLowerCase().includes(q.toLowerCase())) &&
-      (!fType || laneOf(a) === fType) &&
-      (!fCrit || critOf(a) === fCrit) &&
-      (!fStatus || (a.status || '').toLowerCase() === fStatus) &&
-      (mode === 'all' ? modeOf(a) !== 'uncredential'
-        : mode === 'agent' ? agentManaged(a)
-        : mode === 'agentless' ? modeOf(a) === 'credential' && !agentManaged(a)
-        : modeOf(a) === mode) &&
-      flagOk(a));
     const cmp = SORTERS[sort] || SORTERS.crit;
-    return [...r].sort((a, b) => cmp(a, b) * dir);
-  }, [assets, q, sort, dir, fType, fCrit, fStatus, mode, fFlag]);
+    return [...applyAssetFilters(all, eff)].sort((a, b) => cmp(a, b) * dir);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- bandsQ.data: re-filter when the bands arrive
+  }, [all, eff, sort, dir, bandsQ.data]);
   // Click a header: same column flips direction, a new column sorts text A→Z and
   // metrics high→low by default.
-  const sortBy = (k: string) => { if (sort === k) setDir((d) => (d === 1 ? -1 : 1)); else { setSort(k); setDir(TEXT_SORTS.has(k) ? 1 : -1); } };
+  const sortBy = (k: string) => r.set('sort', sort === k ? (dir === 1 ? `-${k}` : k) : TEXT_SORTS.has(k) ? k : `-${k}`);
   const headCell = (h: { key: string; label: string; sortable: boolean }, divider = false) => (
     <th key={h.key} style={{ ...th, cursor: h.sortable ? 'pointer' : 'default', userSelect: 'none', ...(divider ? { borderLeft: '1px solid rgba(255,255,255,.22)' } : null) }}
       onClick={h.sortable ? () => sortBy(h.key) : undefined}
@@ -342,23 +320,24 @@ export default function InventoryRedesign(p: Props) {
       {/* INSIGHT RIBBON — 3-column grid */}
       <section className="card ribbon">
         <div className="rib-score">
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 5 }}><span style={{ fontSize: 12, color: 'var(--muted)', fontWeight: 500 }}>Inventory score</span><b className="num" style={{ fontSize: 15, fontWeight: 600 }}>{score == null ? '—' : scorePct}</b><span style={{ fontSize: 10.5, color: '#8A95A1' }}>/ 100</span><span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.09em', padding: '2px 9px', borderRadius: 999, background: sBg, color: sColor }}>{gradeLbl}</span></div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 5 }}><span style={{ fontSize: 12, color: 'var(--muted)', fontWeight: 500 }}>Inventory score</span><b className="num" style={{ fontSize: 15, fontWeight: 600 }}>{score == null ? '—' : <Drill entity="scoreGaps" scope="none" filters={{ section: 'all' }} label="Inventory score: the assets pulling it down, with the reason per asset" variant="text" as="span">{scorePct}</Drill>}</b><span style={{ fontSize: 10.5, color: '#8A95A1' }}>/ 100</span><span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.09em', padding: '2px 9px', borderRadius: 999, background: sBg, color: sColor }}>{gradeLbl}</span></div>
           <div style={{ position: 'relative', height: 9, borderRadius: 999, background: '#EAEEF1' }}><i className="grow" style={{ display: 'block', height: '100%', width: scorePct + '%', borderRadius: 999, background: sGrad }} /><span style={{ position: 'absolute', top: -4, left: '85%', width: 2, height: 17, background: '#0F1F2B', borderRadius: 2 }} /></div>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--faint)', marginTop: 6 }}><span>Weighted across 7 dimensions</span><span>target 85</span></div>
         </div>
         <div className="rib-tot">
-          <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>Total assets</div><div style={{ margin: '3px 0' }}><b className="num" style={{ fontSize: 17, fontWeight: 600 }}>{c.total}</b></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>{c.internal} internal · {c.external} external</div></div>
-          <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>Critical</div><div style={{ margin: '3px 0' }}><b className="num" style={{ fontSize: 17, fontWeight: 600, color: '#A32B2B' }}>{c.critical}</b></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>highest tier</div></div>
-          <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>PCI scope</div><div style={{ margin: '3px 0' }}><b className="num" style={{ fontSize: 17, fontWeight: 600, color: '#28578F' }}>{c.cde}</b></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>marked PCI</div></div>
+          <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>Total assets</div><div style={{ margin: '3px 0' }}><Num f={R} n={c.total} label="All assets" /></div>
+            <div style={{ fontSize: 10.5, color: 'var(--faint)' }}><Num small f={{ ...R, side: 'internal' }} n={c.internal} label="Internal assets" /> internal · <Num small f={{ ...R, side: 'external' }} n={c.external} label="External assets" /> external</div></div>
+          <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>Critical</div><div style={{ margin: '3px 0' }}><Num f={{ ...R, criticality: 'critical' }} n={c.critical} label="Critical assets" color="#A32B2B" /></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>highest tier</div></div>
+          <div><div style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 500 }}>PCI scope</div><div style={{ margin: '3px 0' }}><Num f={{ ...R, pci: '1' }} n={c.cde} label="Assets in PCI scope" color="#28578F" /></div><div style={{ fontSize: 10.5, color: 'var(--faint)' }}>marked PCI</div></div>
         </div>
         <div className="rib-att">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><AlertTriangle size={16} style={{ color: '#8A5A0C' }} /><span style={{ fontSize: 12, color: '#7A4E0A', fontWeight: 500 }}>Needs attention</span></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><AlertTriangle size={16} style={{ color: '#8A5A0C' }} /><span style={{ fontSize: 12, color: '#7A4E0A', fontWeight: 500 }}>Needs attention</span><span style={{ marginLeft: 'auto' }}><TileMenu entity="assets" filters={R} title="Assets needing attention" /></span></div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-            <button className="att" title="Assets with at least one open linked vulnerability" onClick={() => { setFFlag('vulns'); setTab('reg'); }}>{c.withVulns} with vulns</button>
-            <button className="att" onClick={() => { setFFlag('unowned'); setTab('reg'); }}>{c.unowned} unowned</button>
-            <button className="att" onClick={() => { setFFlag('needcia'); setTab('reg'); }}>{c.needcia} unassessed</button>
-            <button className="att" onClick={() => { setFFlag('stale'); setTab('reg'); }}>{c.stale} stale</button>
-            <button className="att" title="Assets matched to a published security advisory CVE" style={advAssetCount > 0 ? { background: '#FBD5D5', borderColor: '#E7A3A3', color: '#B42318' } : undefined} onClick={() => { setFFlag('advisory'); setTab('reg'); }}>{advAssetCount} advisory-affected</button>
+            <Att f={{ ...R, has_findings: '1' }} n={c.withVulns} label="Domains with open findings (one row per domain, like every count in this ribbon)">domains with vulns</Att>
+            <Att f={{ ...R, owned: '0' }} n={c.unowned} label="Assets without an owner">unowned</Att>
+            <Att f={{ ...R, assessed: '0' }} n={c.needcia} label="Assets without a CIA assessment">unassessed</Att>
+            <Att f={{ ...R, stale: '1' }} n={c.stale} label="Assets not seen for 30+ days">stale</Att>
+            <Att f={{ ...R, advisory: '1' }} n={c.advisory} label="Assets affected by a published advisory" hot={c.advisory > 0}>advisory-affected</Att>
           </div>
         </div>
       </section>
@@ -373,14 +352,11 @@ export default function InventoryRedesign(p: Props) {
               <button className={'seg' + (tab === 'reg' ? ' on' : '')} onClick={() => setTab('reg')}>Register</button>
               <button className={'seg' + (tab === 'ins' ? ' on' : '')} onClick={() => setTab('ins')}>Insights</button>
             </div>
-            <div style={{ position: 'relative', flex: 1, minWidth: 170 }}>
-              <Search size={16} style={{ position: 'absolute', left: 11, top: 11, color: '#78838F' }} />
-              <input className="search" placeholder="Search assets…" value={q} onChange={(e) => setQ(e.target.value)} />
-            </div>
+            <SmartSearch entity="assets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" chips={false} className="min-w-[260px] flex-1" />
             {/* One named control per filter dimension — no lumped "Views" grab-bag.
                 Column-backed filters (Type/Criticality/Status) sit beside the
                 non-column ones (Scan posture, and the Internet/PCI flag chips). */}
-            <FilterSelect title="Filter by type (scan lane)" value={fType} onChange={(v) => { setFType(v); setTab('reg'); }}
+            <FilterSelect title="Filter by type (scan lane)" value={fType} onChange={(v) => f.set('lane', v || null)}
               options={[
                 { value: '', label: `All types (${c.total})` },
                 { value: 'web', label: `External / Web (${c.byLane('web')})` },
@@ -391,7 +367,7 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'repo', label: `Code / Repo (${c.byLane('repo')})` },
                 { value: 'container', label: `Container / K8s (${c.byLane('container')})` },
               ]} />
-            <FilterSelect title="Filter by criticality" value={fCrit} onChange={(v) => { setFCrit(v); setTab('reg'); }}
+            <FilterSelect title="Filter by criticality" value={fCrit} onChange={(v) => f.set('criticality', v || null)}
               options={[
                 { value: '', label: 'All criticality' },
                 { value: 'critical', label: `Critical (${c.mix.critical})` },
@@ -399,14 +375,14 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'medium', label: `Medium (${c.mix.medium})` },
                 { value: 'low', label: `Low (${c.mix.low})` },
               ]} />
-            <FilterSelect title="Filter by status" value={fStatus} onChange={(v) => { setFStatus(v); setTab('reg'); }}
+            <FilterSelect title="Filter by status" value={fStatus} onChange={(v) => f.set('status', v || null)}
               options={[
                 { value: '', label: 'All status' },
                 { value: 'active', label: 'Active' },
                 { value: 'inactive', label: 'Inactive' },
                 { value: 'decommissioned', label: 'Decommissioned' },
               ]} />
-            <FilterSelect title="Filter by scan posture" value={mode} onChange={(v) => { setMode(v as any); setSel(new Set()); setTab('reg'); }}
+            <FilterSelect title="Filter by scan posture" value={mode} onChange={(v) => { setMode(v); setSel(new Set()); }}
               options={[
                 { value: 'all', label: `All scans (${c.total})` },
                 { value: 'easm', label: `EASM · external (${c.easmN})` },
@@ -415,18 +391,29 @@ export default function InventoryRedesign(p: Props) {
                 { value: 'agent', label: `Agent (${c.agentN})` },
                 { value: 'uncredential', label: `Uncredentialed (${c.uncredN})` },
               ]} />
-            <button type="button" className={'fchip' + (fFlag === 'internet' ? ' on' : '')} onClick={() => { setFFlag(fFlag === 'internet' ? '' : 'internet'); setTab('reg'); }} title="Internet-facing only">Internet-facing ({c.internet})</button>
-            <button type="button" className={'fchip' + (fFlag === 'cde' ? ' on' : '')} onClick={() => { setFFlag(fFlag === 'cde' ? '' : 'cde'); setTab('reg'); }} title="PCI scope only">PCI scope ({c.cde})</button>
-            {(fType || fCrit || fStatus || mode !== 'all' || fFlag) && (
-              <button type="button" className="fchip" onClick={() => { setFType(''); setFCrit(''); setFStatus(''); setMode('all'); setFFlag(''); }} title="Clear all filters">Clear</button>
-            )}
+            <button type="button" className={'fchip' + (f.bool('internet_facing') ? ' on' : '')} onClick={() => f.set('internet_facing', f.bool('internet_facing') ? null : '1')} title="Internet-facing only">Internet-facing ({c.internet})</button>
+            <button type="button" className={'fchip' + (f.bool('pci') ? ' on' : '')} onClick={() => f.set('pci', f.bool('pci') ? null : '1')} title="PCI scope only">PCI scope ({c.cde})</button>
+            <SavedViews scope="assets.register" current={{ f: f.filters, r: r.filters }}
+              onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
           </div>
 
+          {/* compare mode lives in the URL (?r.compare=<ids>), so a copied link reopens the same comparison */}
+          {r.list('compare').length >= 2 && <AssetCompare assets={r.list('compare').map((id) => all.find((a) => String(a.id) === id)).filter((a): a is typeof all[number] => !!a)} onClose={() => r.set('compare', null)} />}
+          <FilterChips entity="assets" label="Page filtered by" floating />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '-6px 0 8px', minHeight: 22, fontSize: 12, color: 'var(--muted)' }}>
+            <FilterChips entity="assets" filters={Object.fromEntries(Object.entries(f.filters).filter(([k]) => !notAppliedKeys('assets', f.filters).includes(k)))} onRemove={(k) => f.set(k, null)} onClear={() => f.clear()} />
+            <NotApplied entity="assets" filters={f.filters} onRemove={(k) => f.set(k, null)} />
+            <span style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}>
+              <b className="num" data-register-total={rows.length} style={{ color: 'var(--ink)' }}><Drill entity="assets" scope="none" filters={eff} count={rows.length} label="Rows of this register" variant="text" as="span">{rows.length.toLocaleString()}</Drill></b> {f.bool('rollup') ? (rows.length === 1 ? 'asset' : 'assets') : (rows.length === 1 ? 'host' : 'hosts')}
+              {!f.bool('rollup') && orderedRows.length !== rows.length ? <> in <Drill entity="assets" scope="none" filters={{ ...eff, rollup: '1' }} count={orderedRows.length} label="Register rows, subdomains folded under their domain" variant="text" as="span">{orderedRows.length.toLocaleString()}</Drill> rows (subdomains folded under their domain)</> : null}
+            </span>
+          </div>
           {tab === 'reg' ? (
             <div className="card fade" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               {selIds.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', background: '#22303B', color: '#fff', fontSize: 12 }}>
                   <b style={{ marginRight: 6 }}>{selIds.length} selected</b>
+                  {selIds.length >= 2 && <button className="bulkb" data-compare-open title={`Key figures side by side (up to ${COMPARE_MAX})`} onClick={() => r.set('compare', selIds.slice(0, COMPARE_MAX).join(','))}>Compare</button>}
                   {p.onBulkConnect && <button className="bulkb" onClick={() => p.onBulkConnect!(rows.filter((r) => sel.has(r.id) && canConnect(r)).map((r) => r.id))}>Connect</button>}
                   {p.onBulkUpdate && p.canEdit && (['critical', 'high', 'medium', 'low'] as const).map((k) => <button key={k} className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { criticality: k })}>Set {k[0].toUpperCase() + k.slice(1)}</button>)}
                   {p.onBulkUpdate && p.canEdit && <button className="bulkb" onClick={() => p.onBulkUpdate!(selIds, { cde_environment: true })}>Mark PCI</button>}
@@ -485,7 +472,11 @@ export default function InventoryRedesign(p: Props) {
                                   {nSubs > 0 ? <span style={chip('#E4EDF6', '#3A5A80')}>{nSubs} sub{nSubs > 1 ? 's' : ''}</span> : null}
                                   {a.internet_facing ? <span title="Internet-facing" style={chip('#DBE8FA', '#28578F')}>Internet</span> : null}
                                   {a.cde_environment ? <span title="In PCI scope" style={chip('#F7D8D8', '#A32B2B')}>PCI</span> : null}
-                                  {(a.open_findings ?? 0) > 0 ? <span style={chip('#F2D3C6', '#6B2412')}>{a.open_findings} vuln{(a.open_findings ?? 0) > 1 ? 's' : ''}</span> : null}
+                                  {(a.open_findings ?? 0) > 0 ? (
+                                    <Drill as="span" variant="none" scope="none" entity="assetFindings" filters={{ asset: String(a.id) }} count={a.open_findings} label={`Open findings on ${a.name}`} title={`Open findings on ${a.name}`} style={chip('#F2D3C6', '#6B2412')}>
+                                      {a.open_findings} vuln{(a.open_findings ?? 0) > 1 ? 's' : ''}
+                                    </Drill>
+                                  ) : null}
                                   {affected.has(a.id) ? <span title="Affected by a published security advisory (advisory CVE matches this asset)" style={chip('#FBD5D5', '#B42318')}>{affected.get(a.id)} advisor{(affected.get(a.id) || 0) > 1 ? 'ies' : 'y'}</span> : null}
                                 </span>
                                 {a.environment ? <span style={{ display: 'block', fontSize: 10.5, color: '#78838F', textTransform: 'capitalize' }}>{a.environment}</span> : null}
@@ -560,15 +551,11 @@ export default function InventoryRedesign(p: Props) {
             </div>
           ) : (
             <div className="fade" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <article className="card">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '15px 18px', borderBottom: '1px solid var(--bd2)' }}><div><h3 style={{ fontSize: 14 }}>Criticality mix</h3><span style={{ display: 'block', fontSize: 11, color: 'var(--muted2)', marginTop: 2 }}>assets by criticality · {c.total} total</span></div></div>
+              <article className="card" data-tile>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '15px 18px', borderBottom: '1px solid var(--bd2)' }}><div><h3 style={{ fontSize: 14 }}>Criticality mix</h3><span style={{ display: 'block', fontSize: 11, color: 'var(--muted2)', marginTop: 2 }}>assets by criticality · {c.total} total</span></div><TileMenu entity="assets" filters={R} title="Assets by criticality" /></div>
                 <div style={{ padding: '20px 18px' }}>
-                  <div style={{ height: 12, borderRadius: 999, overflow: 'hidden', display: 'flex', background: '#EAEEF1' }}>
-                    {([['critical', '#C2453F'], ['high', '#DB7B45'], ['medium', '#E0AF33'], ['low', '#005B96']] as const).map(([k, col]) => <i key={k} className="grow" style={{ height: '100%', width: (c.total ? (c.mix[k] / c.total) * 100 : 0) + '%', background: col }} />)}
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px', marginTop: 20, fontSize: 12, color: 'var(--muted)' }}>
-                    {([['Critical', 'critical', '#C2453F'], ['High', 'high', '#DB7B45'], ['Medium', 'medium', '#E0AF33'], ['Low', 'low', '#005B96']] as const).map(([lbl, k, col]) => <span key={k} style={{ display: 'flex', alignItems: 'center', gap: 8 }}><i style={{ width: 9, height: 9, borderRadius: 3, background: col }} />{lbl}<b className="num" style={{ marginLeft: 'auto', color: 'var(--ink)' }}>{c.mix[k]}</b></span>)}
-                  </div>
+                  <StackBar entity="assets" label="Assets by criticality" parts={MIX.map(([lbl, k, col]) => ({ key: k, label: lbl, n: c.mix[k], c: col, filters: { ...R, criticality: k } }))} />
+                  <div style={{ marginTop: 14 }}><LegendRows entity="assets" total={c.total} parts={MIX.map(([lbl, k, col]) => ({ key: k, label: lbl, n: c.mix[k], c: col, filters: { ...R, criticality: k } }))} /></div>
                 </div>
               </article>
               <InventoryScorecard />

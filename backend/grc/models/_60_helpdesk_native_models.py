@@ -141,6 +141,7 @@ class HDTicketTemplate(Base):
     default_impact = Column(String(10), nullable=True)     # low | medium | high
     default_urgency = Column(String(10), nullable=True)    # low | medium | high
     icon = Column(String(40), nullable=True)               # lucide icon name for the card
+    default_team_id = Column(Integer, nullable=True)       # gaps: grc_teams.id the New-ticket Team picker pre-fills
     enabled = Column(Boolean, server_default=text("true"))
 
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -185,6 +186,7 @@ class HDTicket(Base):
     description = Column(Text, nullable=True)
     summary = Column(Text, nullable=True)
     resolution_details = Column(Text, nullable=True)
+    resolution_code = Column(String(60), nullable=True)    # set by the Resolve dialog
 
     # --- SLA ---
     sla_id = Column(Integer, ForeignKey("grc_hd_service_level_agreement.id"), nullable=True, index=True)
@@ -211,6 +213,7 @@ class HDTicket(Base):
     resolution_time = Column(Float, nullable=True)         # Duration
     user_resolution_time = Column(Float, nullable=True)
     resolution_failed_by = Column(Float, nullable=True)
+    cancelled_on = Column(DateTime, nullable=True)         # r10: ended Cancelled/Rejected (no resolution_date)
 
     # --- reference (framework links kept as String) ---
     contact = Column(String(255), nullable=True)           # -> Frappe Contact
@@ -222,6 +225,18 @@ class HDTicket(Base):
     is_merged = Column(Boolean, default=False)
     merged_with_id = Column(Integer, ForeignKey("grc_hd_ticket.id"), nullable=True)
     ticket_split_from_id = Column(Integer, ForeignKey("grc_hd_ticket.id"), nullable=True)
+    # major incident (wave-b): a declared major + its linked child incidents.
+    # merged_with_id is NOT reused — a merge redirects replies, a child keeps its own.
+    is_major = Column(Boolean, server_default=text("false"))
+    major_declared_by = Column(String(255), nullable=True)
+    major_declared_at = Column(DateTime, nullable=True)
+    major_comms_owner = Column(String(255), nullable=True)
+    major_bridge_url = Column(String(500), nullable=True)
+    major_parent_id = Column(Integer, nullable=True, index=True)
+    # wave-e: site/building/floor (grc_hd_location, soft link) + typed custom-field
+    # values as a JSON object {"<HDCustomField.id>": value}. itsm_seed ALTERs them in.
+    location_id = Column(Integer, nullable=True)
+    custom_fields = Column(Text, nullable=True)
 
     # --- feedback / CSAT ---
     feedback_rating = Column(Float, nullable=True)         # Rating (0..1)
@@ -251,11 +266,16 @@ class HDTicket(Base):
     # approval_state/approved_by above) so change list/detail rows expose it with no
     # join; create_all can't add it to existing tenant DBs, so itsm_seed ALTERs it in.
     escalation_reason = Column(Text, nullable=True)
+    # B25 Post-Implementation Review recorded in the Review stage — JSON object
+    # {outcome, objectives_met, incidents_caused, lessons_learned, reviewed_by,
+    # reviewed_at} (change.save_pir); itsm_seed ALTERs it in.
+    pir = Column(Text, nullable=True)
     # problem
     root_cause = Column(Text, nullable=True)
     workaround = Column(Text, nullable=True)
     known_error = Column(Boolean, server_default=text("false"))
     problem_resolution = Column(Text, nullable=True)
+    symptom = Column(Text, nullable=True)                  # what users observe (B15); itsm_seed ALTERs it in
     # ponytail: JSON list of incident ids; add a link table only if reverse-lookup/perf ever matters.
     linked_incident_ids = Column(Text, nullable=True)      # JSON array of HDTicket ids, e.g. "[12,15]"
     # ITIL cross-process origin (Batch 4 linkage A): a change's originating
@@ -456,6 +476,7 @@ class HDCustomer(Base):
     primary_contact = Column(String(255), nullable=True)   # -> Frappe Contact
     email_id = Column(String(255), nullable=True)
     mobile_no = Column(String(60), nullable=True)
+    is_vip = Column(Boolean, default=False, nullable=False)  # r3-assign: "Requester is VIP" escalation condition
     # `contacts` (Table HD Customer Member) deferred — child doctype not in scope.
 
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -630,6 +651,9 @@ class HDArticle(Base):
     views = Column(Integer, nullable=True, default=0)
     content = Column(Text, nullable=True)
     code = Column(String(40), nullable=True)                # ITSM workbook KB-* code (itsm_seed ALTER on existing tenants)
+    # rd-rca-kb: who may read it once Published: public (requesters on the portal too) | internal (agents only).
+    # NULL reads as public; itsm_seed ALTERs it in with DEFAULT 'public' so no existing article disappears.
+    visibility = Column(String(10), nullable=True, default="public", server_default="public")
     # title_slug is a Frappe virtual (computed) field -> not stored.
 
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -736,6 +760,7 @@ class HDContact(Base):
     company_name = Column(String(255), nullable=True)
     image = Column(String(255), nullable=True)
     user = Column(String(255), nullable=True)              # -> AVA/Frappe User login (invited contacts)
+    is_vip = Column(Boolean, default=False, nullable=False)  # r3-assign: "Requester is VIP" escalation condition
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -956,6 +981,13 @@ class HDSettings(Base):
     enable_reply_email_via_agent = Column(Boolean, default=True)
     reply_via_agent_email_content = Column(Text, nullable=True)
 
+    # --- SLA watch + assignment (wave A; itsm_seed ALTERs these onto old tenants) ---
+    sla_warn1_pct = Column(Integer, default=75)            # 1st pre-breach warning, % of the SLA window elapsed
+    sla_warn2_pct = Column(Integer, default=90)            # 2nd pre-breach warning
+    assignment_strategy = Column(String(20), default="round_robin")  # round_robin | load_balanced | skills
+    csat_followup_threshold = Column(Integer, default=2)   # night-a: <= this many stars (of 5) opens a follow-up; 0 = off
+    time_zone = Column(String(64), nullable=True)          # round-3 reports: IANA zone scheduled reports run in; NULL = Asia/Karachi
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -1009,8 +1041,12 @@ class HDAttachment(Base):
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
 
+    # Exactly one owner: a ticket OR a KB article (article_id added for KB
+    # attachments; itsm_seed ALTERs both changes onto existing tenant DBs).
     ticket_id = Column(Integer, ForeignKey("grc_hd_ticket.id", ondelete="CASCADE"),
-                       nullable=False, index=True)
+                       nullable=True, index=True)
+    article_id = Column(Integer, ForeignKey("grc_hd_article.id", ondelete="CASCADE"),
+                        nullable=True, index=True)
     # Optional link to the specific reply (HDCommunication) the file rode in on.
     reply_id = Column(Integer, ForeignKey("grc_hd_communication.id", ondelete="SET NULL"),
                       nullable=True, index=True)

@@ -44,6 +44,10 @@ _AUDIT_DROPPED_POLLING = (
     # "viewing" the policy. Logging it produced false "Viewed password policy"
     # rows in the security log (24 in one session the user never opened it).
     ("GET", "/admin/password-policy"),
+    # Report previews/charts are read-only POSTs, not "Created new reporting".
+    ("POST", "/reporting/query"),
+    ("POST", "/reporting/aggregate"),
+    ("POST", "/reporting/timeline"),
 )
 
 SENSITIVE_KEYS = {

@@ -22,6 +22,7 @@ import logging
 import secrets
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
@@ -36,10 +37,15 @@ from ...services.connector_credentials import (
     has_master_key,
 )
 from .registry import PROVIDER_REGISTRY, ProviderMeta, build_adapter, list_providers
+from .url_guard import UnsafeURL, check_url
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/connectors", tags=["External Connectors"])
+
+# Every category this router serves (vuln scanners stay on /integrations).
+_CATEGORIES = ["ticketing", "siem", "edr", "identity", "pentest", "collab",
+               "transcribe", "easm_source", "cmdb"]
 
 
 # ─── Request / response schemas ─────────────────────────────────────
@@ -143,7 +149,31 @@ def _split_fields(meta: ProviderMeta, fields: Dict[str, Any]) -> tuple[Dict[str,
     return creds, cfg, console_url
 
 
+def _check_urls(meta: ProviderMeta, fields: Dict[str, Any], console_url: Optional[str]) -> None:
+    """Reject non-http(s) URLs (file:, gopher:, javascript: …) before they are stored
+    or fetched by an adapter."""
+    url_keys = {f.key for f in meta.fields if f.kind == "url"} | {"console_url"}
+    values = [v for k, v in (fields or {}).items() if k in url_keys and v]
+    if console_url:
+        values.append(console_url)
+    for value in values:
+        scheme = urlparse(str(value).strip()).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise HTTPException(status_code=400, detail=f"URL must start with http:// or https:// (got {str(value)[:80]!r})")
+        try:
+            check_url(str(value).strip(), meta.label)
+        except UnsafeURL as exc:  # internal / metadata host (SSRF) — on-prem hosts need the allow-list
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 # ─── Provider catalogue ─────────────────────────────────────────────
+
+def _connector_categories() -> List[str]:
+    """Every category a registered provider declares. Derived from the registry
+    so a new category (identity, edr, directory…) can't be saved yet silently
+    missing from the tenant's connector list, as identity/edr were."""
+    return sorted({p.category for p in PROVIDER_REGISTRY.values()})
+
 
 @router.get("/providers")
 def get_providers(
@@ -152,7 +182,7 @@ def get_providers(
 ):
     return {
         "encryption_enabled": has_master_key(),
-        "categories": ["ticketing", "siem", "pentest", "collab", "transcribe", "easm_source", "cmdb"],
+        "categories": _connector_categories(),
         # `internal` providers are AVA's own infrastructure (e.g. the Help Desk
         # engine), configured platform-side. They are deliberately NOT offered to
         # customers — the client must never be asked to wire up, or even see, an
@@ -178,9 +208,7 @@ def list_connectors(
         db.query(IntegrationConnection)
         .filter(
             IntegrationConnection.tenant_id == tenant_id,
-            IntegrationConnection.category.in_(
-                ["ticketing", "siem", "pentest", "collab", "transcribe", "easm_source", "cmdb"]
-            ),
+            IntegrationConnection.category.in_(_connector_categories()),
         )
         .order_by(IntegrationConnection.created_at.desc())
         .all()
@@ -207,6 +235,7 @@ def create_connector(
 
     creds, cfg, console_url = _split_fields(meta, body.fields)
     console_url = body.console_url or console_url
+    _check_urls(meta, body.fields, console_url)
 
     # Validate required fields
     missing = [
@@ -265,6 +294,8 @@ def update_connector(
 
     if body.connection_name is not None:
         conn.connection_name = body.connection_name
+    if meta:
+        _check_urls(meta, body.fields or {}, body.console_url)
     if body.console_url is not None:
         conn.console_url = body.console_url
     if body.sync_schedule is not None:
@@ -489,7 +520,7 @@ def _base_url(provider: str) -> str:
 
 def _exchange_oauth_code(provider: str, code: str, creds: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
     import os
-    import requests as _requests
+    from . import guarded_http as _requests
     redirect_uri = f"{_base_url(provider)}/connectors/oauth/callback"
     client_id = creds.get("client_id")
     client_secret = creds.get("client_secret")

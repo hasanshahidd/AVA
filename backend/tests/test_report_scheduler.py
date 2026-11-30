@@ -35,7 +35,7 @@ def env(monkeypatch):
     permissions); `viewer` has no roles (no dataset permission)."""
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     for cls in (m.Tenant, m.GRCUser, m.Role, m.UserRole, m.Permission, m.RolePermission,
-                m.ReportDefinition, ScheduledReport, LicenseEntitlement):
+                m.ReportDefinition, ScheduledReport, m.WorkflowEmailConfiguration, LicenseEntitlement):
         cls.__table__.create(bind=engine, checkfirst=True)
     for k in SMTP_ENV:
         monkeypatch.delenv(k, raising=False)
@@ -242,7 +242,7 @@ def _spec(**over):
 def test_generate_csv_xlsx_pdf(env):
     csv = S.generate_report_file(env.db, env.admin, _spec(), "csv", name="From saved", now=NOW)
     lines = csv.data.decode("utf-8").strip().splitlines()
-    assert lines[0].strip() == "Publisher,Product" and len(lines) == 4          # 3 active rows + header
+    assert lines[0].strip().lstrip("﻿") == "Publisher,Product" and len(lines) == 4          # 3 active rows + header
     assert csv.filename == "from-saved-2026-10-15.csv" and csv.mimetype == "text/csv"
     assert (csv.rows_total, csv.rows_exported) == (3, 3)
 
@@ -275,8 +275,19 @@ def test_smtp_resolution_order(env, monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "envpw")
     monkeypatch.setenv("SMTP_PORT", "465")
     sm = mailer.resolve_smtp(env.db, env.tid)
-    assert sm.source == "env" and sm.use_tls is False            # 465 -> implicit SSL
+    assert sm.source == "env" and sm.use_tls is False            # 465 -> implicit SSL, like workflow's send_email
 
+    env.db.add(m.WorkflowEmailConfiguration(tenant_id=env.tid, config_name="primary", smtp_host="smtp.tenant.test",
+                                            smtp_port=2525, smtp_username="t", smtp_password="tpw",
+                                            from_email="noreply@tenant.test", from_name="Tenant", use_tls=True,
+                                            is_active=True))
+    env.db.commit()
+    sm = mailer.resolve_smtp(env.db, env.tid)
+    assert (sm.source, sm.host, sm.port, sm.from_name) == ("tenant", "smtp.tenant.test", 2525, "Tenant")
+
+    env.db.query(m.WorkflowEmailConfiguration).update({"is_active": False})
+    env.db.commit()
+    assert mailer.resolve_smtp(env.db, env.tid).source == "env"  # inactive tenant config is ignored
 
 
 # ── running: the email, and every way it can fail ───────────────────────────
@@ -303,7 +314,7 @@ def test_run_emails_the_report_as_an_attachment(env, smtp):
     parts = list(msg.walk())
     attachments = [p for p in parts if p.get_filename()]
     assert len(attachments) == 1 and attachments[0].get_filename().endswith(".csv")
-    assert attachments[0].get_payload(decode=True).decode("utf-8").splitlines()[0].strip() == "Publisher,Product,Status"
+    assert attachments[0].get_payload(decode=True).decode("utf-8").splitlines()[0].strip().lstrip("﻿") == "Publisher,Product,Status"
     html = [p for p in parts if p.get_content_type() == "text/html"][0].get_payload(decode=True).decode("utf-8")
     assert "&lt;weekly&gt;" in html and "<weekly>" not in html                   # user text is escaped
     assert "&lt;b&gt;licence&lt;/b&gt;" in html and "<b>licence" not in html
@@ -489,6 +500,8 @@ def test_celery_fan_out_claims_and_dispatches_once(env, smtp, monkeypatch):
     due_id, later_id = due.id, later.id
     env.db.execute(ScheduledReport.__table__.update().where(ScheduledReport.id == due_id)
                    .values(next_run=datetime.utcnow() - timedelta(minutes=3)))
+    env.db.execute(ScheduledReport.__table__.update().where(ScheduledReport.id == later_id)  # NOW is a fixed date, now past
+                   .values(next_run=datetime.utcnow() + timedelta(days=3)))
     env.db.commit()
     monkeypatch.setattr(S, "_utcnow", datetime.utcnow)                 # the task path uses the real clock
 

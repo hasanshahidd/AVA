@@ -3,13 +3,20 @@
 // Scheduled & emailed reports: list, run now, pause/resume, edit, delete.
 // Backend: /report-schedules (grc/modules/report_scheduler). Each send is built with the
 // permissions of the person who created the schedule and emailed as a file attachment.
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, AlertTriangle, CalendarClock, Loader2, Pause, Pencil, Play, Plus, Send, Trash2 } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { apiErrorMessage, reportSchedulesApi, type ReportSchedule } from '@/lib/reportingExtrasApi';
 import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from './shared';
+import TimeZoneSetting from './TimeZoneSetting';
 
+import { Drill, SmartSearch, useUrlSmartSearch } from '@/components/interactive';
+import { applyLocal, localCounterOf } from '@/lib/interactive/localEntity';
+import { toReportRows } from '@/lib/interactive/cData';
+import { REPORT_FACETS, REPORT_GET } from '@/lib/interactive/entities/reports';
+
+const SCHED_FACETS = REPORT_FACETS.filter((f) => ['frequency', 'format', 'last_status', 'active', 'dataset', 'mine'].includes(f.key));
 const FREQ_LABEL = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' } as const;
 
 function sourceLabel(s: ReportSchedule): React.ReactNode {
@@ -88,19 +95,26 @@ export default function ScheduledReportsPanel({
     }
   };
 
-  const schedules = data?.schedules ?? [];
+  // Search + facets in the URL (?f.*); the counters and the list use the reports entity's matcher.
+  const [s, setS] = useUrlSmartSearch('f');
+  const all = data?.schedules ?? [];
+  const rows = useMemo(() => toReportRows([], all), [all]);
+  const n = (d: Record<string, string>) => applyLocal(rows, d, REPORT_FACETS, REPORT_GET).length;
+  const keep = new Set(applyLocal(rows, s.filters, REPORT_FACETS, REPORT_GET, s.q, s.matchOn).map((r) => r.key));
+  const schedules = all.filter((x) => keep.has(`scheduled:${x.id}`));
 
   return (
     <PanelShell
       icon={CalendarClock}
       title="Scheduled reports"
-      description="Email a report as a file attachment every day, week or month. Each send uses the same data and permissions as downloading it yourself."
+      description="Email a report as a file attachment every day, week or month. Each send uses the same data and permissions as downloading it yourself. Send times follow the workspace time zone below."
       actions={
         <button onClick={onNew} className={btnPrimary} style={{ background: ACCENT }}>
           <Plus size={15} /> New schedule
         </button>
       }
     >
+      <TimeZoneSetting />
       {data && !data.email.configured && (
         <div
           className="mt-4 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[13px]"
@@ -123,7 +137,7 @@ export default function ScheduledReportsPanel({
         <div className="mt-5 flex items-center gap-2 text-sm text-[var(--color-danger)]">
           <AlertCircle size={15} /> {apiErrorMessage(error, 'Could not load the schedules.')}
         </div>
-      ) : schedules.length === 0 ? (
+      ) : all.length === 0 ? (
         <EmptyBlock icon={CalendarClock} title="Nothing scheduled yet">
           Pick a saved report, or press Schedule in the Report builder, to have it emailed on a schedule.
           <div className="mt-3">
@@ -133,6 +147,22 @@ export default function ScheduledReportsPanel({
           </div>
         </EmptyBlock>
       ) : (
+        <>
+        <div className="mt-4 space-y-2" data-tile>
+          <div className="flex flex-wrap gap-2 text-[12px]">
+            {([['Schedules', { kind: 'scheduled' }], ['Active', { kind: 'scheduled', active: '1' }], ['Paused', { kind: 'scheduled', active: '0' }], ['Last run failed', { kind: 'scheduled', last_status: 'error' }], ['Never run', { kind: 'scheduled', last_status: 'never' }]] as const).map(([l, f]) => (
+              <Drill key={l} entity="reports" scope="none" filters={f} count={n(f)} label={`Scheduled reports · ${l}`} variant="cell" className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-transparent px-2.5 py-1">
+                <b className="tabular-nums">{n(f)}</b> <span className="text-[var(--color-muted)]">{l}</span>
+              </Drill>
+            ))}
+          </div>
+          <SmartSearch facets={SCHED_FACETS} counter={localCounterOf("reports", rows, s, REPORT_FACETS, REPORT_GET)} searchFields={[{ key: 'name', label: 'Name' }, { key: 'dataset', label: 'Dataset' }]} value={s} onChange={setS} placeholder="Search schedules: name, dataset…">
+            <span className="whitespace-nowrap text-xs text-[var(--color-muted)]"><b data-register-total={schedules.length}>{schedules.length}</b> of {all.length}</span>
+          </SmartSearch>
+        </div>
+        {schedules.length === 0 && (
+          <p className="mt-4 text-sm text-[var(--color-muted)]" data-register-state="empty">No schedules match. <button className="font-semibold underline" style={{ color: ACCENT }} onClick={() => setS({ q: '', matchOn: [], filters: {} })}>Clear filters</button></p>
+        )}
         <ul className="mt-4 divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
           {schedules.map((s) => {
             const rowBusy = busy === s.id;
@@ -161,7 +191,7 @@ export default function ScheduledReportsPanel({
                 {/* when */}
                 <div className="text-[13px]">
                   <div className="font-medium text-[var(--color-text)]">{FREQ_LABEL[s.frequency]}</div>
-                  <div className="text-[var(--color-muted)]">{s.active ? `Next ${fmtWhen(s.next_run)}` : 'Not scheduled'}</div>
+                  <div className="text-[var(--color-muted)]">{s.active ? `Next ${fmtWhen(s.next_run, data?.time_zone)}` : 'Not scheduled'}</div>
                 </div>
 
                 {/* last outcome */}
@@ -216,6 +246,7 @@ export default function ScheduledReportsPanel({
             );
           })}
         </ul>
+        </>
       )}
     </PanelShell>
   );

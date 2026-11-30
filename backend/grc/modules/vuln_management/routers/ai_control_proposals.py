@@ -75,13 +75,15 @@ def generate(
     if active is not None:
         # Auto-expire a stale/abandoned run. A hard-killed or hung worker never
         # reaches generate_proposals' crash handler, so its "running" row would
-        # otherwise block every future validate run forever. After 15 min with no
-        # completion, treat it as dead, close it, and let this run proceed.
+        # otherwise block every future validate run forever. A server restart closes
+        # interrupted runs at startup (close_interrupted_runs); this age check only catches a
+        # HUNG worker, so it must outlast a real run (a large estate takes well over an hour —
+        # expiring at 15 min started a second, colliding run).
         started = getattr(active, "started_at", None)
         if started is not None and started.tzinfo is not None:
             started = started.replace(tzinfo=None)
-        if started is not None and (datetime.utcnow() - started) > timedelta(minutes=15):
-            active.error = "auto-expired: no completion after 15 min (worker likely died)"
+        if started is not None and (datetime.utcnow() - started) > timedelta(hours=6):
+            active.error = "auto-expired: no completion after 6 hours (worker likely hung)"
             active.finished_at = datetime.utcnow()
             db.commit()
         else:

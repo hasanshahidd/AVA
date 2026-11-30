@@ -1,8 +1,11 @@
 'use client';
 
 import { PageLoader } from '@/components/ui';
+import { Drill } from '@/components/interactive';
+import { ExploreLink } from '@/lib/interactive/cRelations';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { BackLink } from '@/components/interactive/BackLink';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { advisoriesApi } from '@/lib/api';
 import {
@@ -48,6 +51,10 @@ function fmtDate(at?: string | null): string {
 
 // Uploads are labelled by their parsed issuer (external_id prefix), not a generic
 // "Uploaded document"; synced advisories keep their source name.
+/** Distinct assets with an `affected` verdict on any of the advisory's CVEs (the rows asset_affected_count counts). */
+const affectedIdsOf = (a: AdvisoryView): number[] =>
+  Array.from(new Set((a.cves ?? []).flatMap((c) => (c.applicability?.affected_assets ?? []).map((x) => x.id))));
+
 function sourceLabel(a: AdvisoryView): string {
   if (a.origin === 'upload') {
     const ext = (a.external_id || '').trim();
@@ -160,12 +167,7 @@ export default function AdvisoryDetailPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-3">
-      <button
-        onClick={() => router.push('/advisories')}
-        className="flex items-center gap-1.5 text-sm cw-text-muted hover:cw-text-default"
-      >
-        <ArrowLeft size={16} /> Advisories
-      </button>
+      <BackLink fallback="/advisories" fallbackLabel="Advisories" icon={<ArrowLeft size={16} />} prefix="" className="text-sm cw-text-muted hover:cw-text-default" style={{ gap: 6 }} />
 
       <div className="cw-card p-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -195,6 +197,13 @@ export default function AdvisoryDetailPage() {
 
         {advisory.summary && <div className="mt-3"><RichText text={advisory.summary} /></div>}
 
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs cw-text-muted" data-relations>
+          <span className="font-semibold">Related:</span>
+          <ExploreLink q={`type:cve has:advisories(id=${advisory.id})`} words="The CVEs this advisory names">its CVEs</ExploreLink>
+          <ExploreLink q={`type:asset has:advisories(id=${advisory.id})`} words="Assets this advisory affects">assets it affects</ExploreLink>
+          <ExploreLink q={`type:finding has:advisories(id=${advisory.id})`} words="Open findings for the CVEs this advisory names">open findings for its CVEs</ExploreLink>
+        </div>
+
         {advisory.flow && (
           <div className="mt-3">
             <h3 className="mb-2 text-sm font-semibold cw-text-default">Lifecycle</h3>
@@ -218,7 +227,14 @@ export default function AdvisoryDetailPage() {
               ] as [string, string][]).map(([label, value]) => (
                 <div key={label} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] px-3 py-2">
                   <p className="text-[10px] uppercase tracking-wide cw-text-muted">{label}</p>
-                  <p className="mt-0.5 truncate text-sm font-semibold cw-text-default" title={value}>{value}</p>
+                  <p className="mt-0.5 truncate text-sm font-semibold cw-text-default" title={value}>
+                    {label === 'Assets affected' && affectedIdsOf(advisory).length > 0 && affectedIdsOf(advisory).length === advisory.asset_affected_count ? (
+                      <Drill as="span" entity="assets" scope="none" filters={{ id: affectedIdsOf(advisory).join(',') }} count={advisory.asset_affected_count}
+                        label={`Assets affected by ${advisory.title}`} title={`Assets affected by ${advisory.title}`} variant="text" className="cursor-pointer underline decoration-dotted">{value}</Drill>
+                    ) : label === 'Source' ? (
+                      <Drill as="span" entity="advisories" scope="none" filters={{ source: value }} label={`Advisories from ${value}`} variant="text" className="cursor-pointer underline decoration-dotted">{value}</Drill>
+                    ) : value}
+                  </p>
                 </div>
               ))}
             </div>

@@ -17,10 +17,16 @@
  *   POST /helpdesk/portal/approvals/{id}/vote   body { decision: "approve"|"reject", comment? }
  *        -> updated approval (wraps approvals.cast_vote with approver = current user)
  */
-import { useState } from "react";
-import { ShieldCheck, ThumbsUp, ThumbsDown, Clock, User, CheckCircle2, X, Server } from "lucide-react";
-import { Avatar, Chip, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
+import { Suspense, useState } from "react";
+import { ShieldCheck, ThumbsUp, ThumbsDown, Clock, User, CheckCircle2, X, Server, History, Coins } from "lucide-react";
+import { Avatar, Chip, ErrorBanner, Loading, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn, Modal, Field, Textarea, FormError, hdCall } from "../../_admin";
+import { HowThisWorks } from "../../_how";
+import { EmptyCta, KpiStrip, KpiTile } from "../../_kit";
+import { fmtDateTime } from "../../_dates";
+import { useQueryParam } from "@/lib/useQueryParam";
+import { htmlToText, isHtml } from "@/components/editor/content";
+import { PortalPage } from "../_portal_ui";
 
 const KIND_LABEL: Record<string, string> = {
   request: "Service request",
@@ -45,10 +51,18 @@ const RISK_CHIP: Record<string, string> = {
 };
 
 type Pending = { approval: any; decision: "approve" | "reject" };
+const TABS = ["waiting", "decided"] as const;
 
-export default function MyApprovals() {
+export default function MyApprovalsPage() {
+  return <Suspense fallback={<Loading what="your approvals" />}><MyApprovals /></Suspense>;
+}
+
+function MyApprovals() {
   const { data, loading, error, reload } = useHd<{ approvals: any[] }>("/helpdesk/portal/my-approvals");
   const rows: any[] = Array.isArray(data?.approvals) ? data!.approvals : [];
+  const history = useHd<{ decisions: any[] }>("/helpdesk/portal/my-approvals/history");
+  const decided: any[] = history.data?.decisions || [];
+  const [tab, setTab] = useQueryParam<(typeof TABS)[number]>("tab", "waiting", TABS);
 
   const [pending, setPending] = useState<Pending | null>(null);
   const [comment, setComment] = useState("");
@@ -74,7 +88,7 @@ export default function MyApprovals() {
       `${pending.decision === "approve" ? "Approved" : "Rejected"} “${pending.approval.subject || `#${pending.approval.ticket_name}`}”.`,
     );
     setPending(null);
-    reload();
+    reload(); history.reload();
   };
 
   const isApprove = pending?.decision === "approve";
@@ -82,21 +96,32 @@ export default function MyApprovals() {
   const pa = pending?.approval;
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4 text-[#0F172A]">
-      <PageHeader
-        icon={ShieldCheck}
-        title="My Approvals"
-        subtitle={
-          loading
-            ? "Requests and changes waiting for your decision."
-            : rows.length > 0
-              ? `${rows.length} item${rows.length === 1 ? "" : "s"} waiting for your decision.`
-              : "Requests and changes waiting for your decision."
-        }
-        actions={<RefreshBtn onClick={reload} loading={loading} />}
-      />
+    <PortalPage icon={ShieldCheck} title="My Approvals"
+      subtitle={loading ? "Requests and changes waiting for your decision." : rows.length ? `${rows.length} ${rows.length === 1 ? "item is" : "items are"} waiting for your decision.` : "Nothing is waiting for your decision."}
+      actions={<RefreshBtn onClick={() => { reload(); history.reload(); }} loading={loading} />}>
 
-      {error && <ErrorBanner msg={error} />}
+      <HowThisWorks>
+        Requests and changes that need your sign-off show up here, and you get a notification when a new one arrives.
+        Read the summary on the card, then press Approve or Reject; you can add a comment for the requester. One
+        rejection stops the request. When it needs more than one approver, the bar shows how many have approved so far,
+        and it goes ahead once enough people approve. You can't approve a request you raised yourself.
+      </HowThisWorks>
+
+      {error && <ErrorBanner msg="We couldn't load your approvals. Press Refresh to try again." />}
+      <KpiStrip>
+        <KpiTile label="Waiting on you" value={loading ? "…" : rows.length} tone={rows.length ? "warn" : "default"} sub="need your decision" hint="Show what is waiting for your decision" onClick={() => setTab("waiting")} />
+        <KpiTile label="Decided by you" value={history.loading ? "…" : decided.length} sub="most recent first" hint="Show the decisions you made" onClick={() => setTab("decided")} />
+        <KpiTile label="Approved" value={history.loading ? "…" : decided.filter((d) => d.decision === "Approved").length} tone="good" sub="by you" hint="Show the decisions you made" onClick={() => setTab("decided")} />
+        <KpiTile label="Not approved" value={history.loading ? "…" : decided.filter((d) => d.decision === "Rejected").length} tone="bad" sub="by you" hint="Show the decisions you made" onClick={() => setTab("decided")} />
+      </KpiStrip>
+      <div role="tablist" aria-label="Approvals" className="flex gap-1 border-b border-[#E2E5EC]">
+        {TABS.map((k) => (
+          <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)}
+            className={`-mb-px border-b-2 px-3 py-2 text-[13px] font-semibold ${tab === k ? "border-[#005B96] text-[#005B96]" : "border-transparent text-[#64748B] hover:text-[#0F172A]"}`}>
+            {k === "waiting" ? `Waiting on you (${rows.length})` : `Decided (${decided.length})`}
+          </button>
+        ))}
+      </div>
       {notice && (
         <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[12.5px] text-emerald-700">
           <CheckCircle2 size={16} className="shrink-0" />
@@ -112,7 +137,7 @@ export default function MyApprovals() {
         </div>
       )}
 
-      {loading ? (
+      {tab === "decided" ? <Decided rows={decided} loading={history.loading} /> : loading ? (
         <Loading what="your approvals" />
       ) : rows.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white py-16 text-center">
@@ -143,7 +168,7 @@ export default function MyApprovals() {
                       <Chip value={kindLabel} map={KIND_CHIP} />
                       {a.risk && <Chip value={`${a.risk} risk`} map={RISK_CHIP} />}
                       {a.cost != null && a.cost !== "" && (
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">Cost: {String(a.cost)}</span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600"><Coins size={11} /> Amount: {Number(a.cost).toLocaleString()}</span>
                       )}
                     </div>
                     {/* Not a link: the request detail is owner-gated and an approver
@@ -152,7 +177,7 @@ export default function MyApprovals() {
                       {a.subject || "(no subject)"}
                     </div>
                     {a.description && (
-                      <p className="mt-1 line-clamp-3 text-[13px] text-slate-500">{a.description}</p>
+                      <p className="mt-1 line-clamp-3 text-[13px] text-slate-500">{isHtml(a.description) ? htmlToText(a.description) : a.description}</p>
                     )}
                     {a.ci?.name && (
                       <p className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-[#64748B]">
@@ -167,7 +192,7 @@ export default function MyApprovals() {
                         </span>
                       )}
                       {a.opened_at && (
-                        <span className="inline-flex items-center gap-1"><Clock size={12} className="text-[#94A3B8]" /> {timeAgo(a.opened_at)}</span>
+                        <span className="inline-flex items-center gap-1" title={fmtDateTime(a.opened_at)}><Clock size={12} className="text-[#94A3B8]" /> opened {timeAgo(a.opened_at)}</span>
                       )}
                     </div>
                     {quorum > 0 && (
@@ -258,6 +283,36 @@ export default function MyApprovals() {
           </Field>
         </div>
       </Modal>
+    </PortalPage>
+  );
+}
+
+/** The decisions this person made, newest first (GET /helpdesk/portal/my-approvals/history). */
+function Decided({ rows, loading }: { rows: any[]; loading: boolean }) {
+  if (loading) return <Loading what="your decisions" />;
+  if (!rows.length) return <EmptyCta icon={History} title="No decisions yet" hint="When you approve or reject something, it is listed here with your comment and what happened next." />;
+  return (
+    <div className="overflow-hidden rounded-xl border border-[#E2E5EC] bg-white">
+      <table className="w-full table-fixed text-[13px]">
+        <thead className="bg-[#EEF3F8] text-left text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+          <tr><th className="w-[70px] px-4 py-2">No.</th><th className="px-3 py-2">Request</th><th className="w-[150px] px-3 py-2">Requested by</th>
+            <th className="w-[130px] px-3 py-2">Your decision</th><th className="w-[150px] px-3 py-2">Outcome</th><th className="w-[100px] px-3 py-2">When</th></tr>
+        </thead>
+        <tbody className="divide-y divide-[#EEF1F5]">
+          {rows.map((d, i) => (
+            <tr key={`${d.approval_id}-${i}`}>
+              <td className="px-4 py-2.5 align-top font-mono text-[11.5px] text-[#94A3B8]">#{d.ticket_name}</td>
+              <td className="px-3 py-2.5 align-top"><span className="line-clamp-2 font-medium" title={d.subject || undefined}>{d.subject || "Untitled request"}</span>
+                {d.comment && <span className="mt-0.5 block truncate text-[11.5px] text-[#64748B]" title={d.comment}>“{d.comment}”</span>}</td>
+              <td className="px-3 py-2.5 align-top text-[#475569]">{d.requested_by || "Not recorded"}</td>
+              <td className="px-3 py-2.5 align-top"><span className={`inline-flex items-center gap-1 font-semibold ${d.decision === "Rejected" ? "text-rose-600" : d.decision === "Approved" ? "text-emerald-700" : "text-[#475569]"}`}>
+                {d.decision === "Rejected" ? <ThumbsDown size={13} /> : <ThumbsUp size={13} />} {d.decision === "Rejected" ? "Not approved" : d.decision}</span></td>
+              <td className="px-3 py-2.5 align-top text-[#475569]">{d.outcome === "Rejected" ? "Not approved" : d.outcome}</td>
+              <td className="px-3 py-2.5 align-top text-[11.5px] text-[#94A3B8]" title={fmtDateTime(d.decided_at)}>{timeAgo(d.decided_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

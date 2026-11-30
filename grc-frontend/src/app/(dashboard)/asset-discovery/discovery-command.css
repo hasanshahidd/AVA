@@ -8,7 +8,7 @@
   --ink:#0F172A;--ink2:#334155;--muted:#64748B;--faint:#94A3B8;
   --line:#E2E5EC;--line2:#EEF1F6;
   --mint:#005B96;--mint2:#014A81;--mint-soft:#EFF5FA;
-  --dark:#1E1B4B;
+  --dark:#005B96;/* product accent (was indigo #1E1B4B, V4 F46) */
   --slate:#3C5F86;--slate-soft:#EAF0F5;
   --amber:#9A6A16;--amber-soft:#F6EFDD;
   --red:#AE3B47;--red-soft:#F7E9EA;
@@ -58,7 +58,7 @@
 .disc-cc .estate-track{height:8px;border-radius:999px;background:var(--line2);overflow:hidden}
 .disc-cc .estate-track i{display:block;height:100%;border-radius:999px;transition:width .4s ease}
 .disc-cc .estate-track .bar-net{background:var(--slate)}
-.disc-cc .estate-track .bar-easm{background:#8b5cf6}
+.disc-cc .estate-track .bar-easm{background:#6A54C9}
 .disc-cc .estate-track .bar-linked{background:var(--mint)}
 .disc-cc .estate-track .bar-conn{background:var(--mint2)}
 .disc-cc .estate-track .bar-wait{background:var(--amber)}
@@ -155,6 +155,8 @@
 .disc-cc .data-table tbody tr.clickable{cursor:pointer;transition:background .12s}.disc-cc .data-table tbody tr.clickable:hover{background:var(--panel2)}
 .disc-cc .data-table b{color:var(--ink);font-size:12px}.disc-cc .sub{display:block;color:var(--faint);font-size:9.5px;margin-top:2px}
 .disc-cc .data-table.compact{min-width:620px}
+/* 1366: tighter cells so the device tables fit without a sideways scroll */
+@media(max-width:1400px){.disc-cc .data-table th,.disc-cc .data-table td{padding-left:9px;padding-right:9px}.disc-cc .data-table th{white-space:normal}}
 .disc-cc .row-detail td{background:var(--panel2);padding:14px 16px}
 .disc-cc .device-cell{display:flex;align-items:center;gap:10px}
 .disc-cc .device-icon{width:32px;height:32px;border-radius:10px;background:var(--panel2);display:grid;place-items:center;flex:none}
@@ -259,3 +261,10 @@
 /* Narrow screens: rail stacks above the table full-width (never hidden — it
    holds the connect method + logins, which the flow needs). */
 @media(max-width:1050px){.disc-cc .cq-workspace{grid-template-columns:1fr}}
+/* structure (29 Nov): card header bands in the product's own tint, bold headings */
+.disc-cc .panel-head{background:#F3F7FA;border-bottom:1px solid #DCE5EE;border-radius:15px 15px 0 0;padding:11px 18px}
+.disc-cc .panel-head h3,.disc-cc .surface-card h3{font-weight:700}
+.disc-cc .surface-card>header{margin:-20px -20px 0;padding:18px 20px 12px;background:#F3F7FA;border-bottom:1px solid #DCE5EE}
+.disc-cc .command-kpis article>span{font-weight:700;color:#334155}
+.disc-cc .rc-head{margin:-16px -16px 10px;padding:10px 16px;background:#F3F7FA;border-bottom:1px solid #DCE5EE;border-radius:15px 15px 0 0}
+.disc-cc .mini-chart>div:hover i,.disc-cc .mini-chart>div:hover em{filter:brightness(1.12)}

@@ -79,8 +79,11 @@ master_engine: Engine = create_engine(MASTER_DATABASE_URL, pool_pre_ping=True, f
 MasterSession = sessionmaker(autocommit=False, autoflush=False, bind=master_engine, future=True)
 
 
-def get_master_db():
+async def get_master_db():
     """FastAPI dependency: yields a session bound to the master catalog DB."""
+    # ASYNC on purpose: a sync yield-dependency never closes its session when the client abandons the
+    # request (CancelledError skips FastAPI's threadpool __exit__) -> leaked 'idle in transaction'
+    # connections exhaust the pool. An async generator's finally always runs.
     db = MasterSession()
     try:
         yield db
@@ -658,7 +661,7 @@ def get_tenant_engine(slug: str) -> Engine:
                 future=True,
                 pool_size=20,
                 max_overflow=20,
-                pool_timeout=10,       # fail-fast: 30 s timeout was hiding the real problem
+                pool_timeout=30,       # queue a load peak instead of failing it (the leak this once hid is fixed)
                 pool_recycle=3600,     # recycle every hour to avoid stale-connection edge cases
             )
             _tenant_engines[slug] = engine
@@ -697,7 +700,26 @@ def open_tenant_session(slug: str) -> Session:
     return db
 
 
-def get_tenant_db(request: Request):
+def release_after_endpoint(request, db) -> None:
+    """End the session's transaction as soon as the endpoint has BUILT its response (FastAPI's function
+    exit stack), not after the response is SENT: when the client has gone, sending through the
+    BaseHTTPMiddleware chain can block forever, so request-scoped cleanup never runs and the pooled
+    connection stays 'idle in transaction' until the pool is exhausted. Rollback (not close) returns the
+    connection yet keeps the session usable for a StreamingResponse that queries later."""
+    stack = request.scope.get("fastapi_function_astack") if request is not None else None
+    if stack is None:
+        return
+
+    def _release():
+        try:
+            db.rollback()
+        except Exception as e:  # noqa: BLE001 — never turn a built response into an error
+            logger.warning("session release after endpoint failed: %s", e)
+
+    stack.callback(_release)
+
+
+async def get_tenant_db(request: Request):
     """FastAPI dependency: yields a session bound to the request's tenant DB.
 
     Resolution order:
@@ -716,6 +738,7 @@ def get_tenant_db(request: Request):
         bind_tenant(slug)  # ensure AI-usage capture can attribute this request's tenant
     except Exception:
         pass
+    release_after_endpoint(request, db)
     try:
         yield db
     finally:

@@ -23,6 +23,9 @@
  * mint-teal language) rather than dropped.
  */
 
+import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
+import { MAPPED_CONTROLS } from '@/lib/interactive/pageLists';
+import { Mark } from '@/lib/interactive/mark';
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -31,6 +34,7 @@ import {
   Shield, X, AlertTriangle, Plus, Filter, Layers, ChevronDown, ChevronRight,
 } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
+import { cisCoverage } from '@/lib/cisCoverage';
 import { GuideMarker } from '@/components/guide';
 import { InlineLinkPicker, PageLoader } from '@/components/ui';
 
@@ -114,9 +118,12 @@ function BigCard({
 
 /* ─── residual-risk dimension bar ──────────────────────────────────────── */
 
-function DimBar({ label, sub, pct, known, tone, guideId, guideN, weightPct }: { label: string; sub: string; pct: number; known: boolean; tone: string; guideId?: string; guideN?: number; weightPct?: number }) {
+function DimBar({ label, sub, pct, known, tone, guideId, guideN, weightPct, href }: { label: string; sub: string; pct: number; known: boolean; tone: string; guideId?: string; guideN?: number; weightPct?: number; /** the score breakdown with its contributing records */ href?: string }) {
+  const Row = ({ children }: { children: React.ReactNode }) => (href
+    ? <Link href={href} title={`${label}: open the score breakdown and the records behind it`} className="idr grid grid-cols-[160px_minmax(0,1fr)_38px] gap-3 items-center rounded-[6px] no-underline text-inherit" data-variant="row">{children}</Link>
+    : <div className="grid grid-cols-[160px_minmax(0,1fr)_38px] gap-3 items-center">{children}</div>);
   return (
-    <div className="grid grid-cols-[160px_minmax(0,1fr)_38px] gap-3 items-center">
+    <Row>
       <div className="min-w-0">
         <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F1F2B]">
           {label}
@@ -133,7 +140,7 @@ function DimBar({ label, sub, pct, known, tone, guideId, guideN, weightPct }: { 
       <div className="text-right text-[12px] font-semibold tabular-nums text-[#0F1F2B]">
         {known ? Math.round(pct) : <span className="text-[#AEB8C2] font-medium">—</span>}
       </div>
-    </div>
+    </Row>
   );
 }
 
@@ -229,6 +236,7 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
                   guideId={r.guideId}
                   guideN={r.guideN}
                   weightPct={r.weightPct}
+                  href={`/risk-posture/asset/${assetId}`}
                 />
               ))}
             </div>
@@ -361,13 +369,15 @@ function CISCard({ assetId, onOpenCompliance }: { assetId: number; onOpenComplia
       {!cis || !cis.known ? (
         <div className="flex items-start gap-2 rounded-lg border border-dashed border-[#E8ECEE] bg-[#F4F6F7] px-4 py-3 text-[12.5px] text-[#8A95A1]">
           <AlertCircle size={14} className="mt-0.5 flex-none" />
-          No CIS benchmark has been scanned against this asset yet. Run a scan from the Compliance tab to populate this.
+          No host CIS benchmark has been scanned against this asset yet. Run a scan from the Compliance tab to populate this. Manual attestations of software benchmarks are counted on the Compliance tab, not here.
         </div>
       ) : (
         <>
           <div className="flex items-baseline gap-2">
-            <span className="text-[22px] font-semibold text-[#0F1F2B] tabular-nums">{hardening ?? '—'}</span>
-            <span className="text-[12px] text-[#8A95A1]">/ 100 hardening</span>
+            <span className={'text-[22px] font-semibold tabular-nums ' + (cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).low ? 'text-[#8A95A1]' : 'text-[#0F1F2B]')}>{hardening ?? '—'}</span>
+            <span className="text-[12px] text-[#8A95A1]" data-cis-coverage title={cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).note || undefined}>
+              / 100 hardening · {cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).text}{cisCoverage((cis.passed ?? 0) + (cis.failed ?? 0), cis.total ?? 0).low ? ' · provisional' : ''}
+            </span>
           </div>
           <div className="mt-3 flex flex-wrap gap-4 text-[12.5px]">
             <span className="text-[#1F7A54]"><b>{cis.passed ?? 0}</b> pass</span>
@@ -389,6 +399,7 @@ const KIND_LABEL: Record<'internal' | 'framework' | 'legacy', string> = {
   internal: 'Internal Control', framework: 'Framework Control', legacy: 'Legacy Control',
 };
 
+/** What the "mapped controls" search on the Risk & Controls tab looks through. */
 function MappedControlsCard({
   asset, allControls, controlsLoading, coveragePctFromApi,
   onLinkControl, isLinkingControl,
@@ -421,17 +432,19 @@ function MappedControlsCard({
     ...(asset.linked_controls || []).map((c) => ({ ...c, kind: 'legacy' as const })),
   ];
   const totalControls = rows.length;
+  // Search + filters over the controls mapped to this asset, in the URL (?c.controls.*).
+  const L = useListSearch(MAPPED_CONTROLS, rows as any[]);
   const pct = coveragePctFromApi ?? null;
   const ringColor = pct == null ? '#AEB8C2' : pct < 40 ? '#B23A3A' : pct < 70 ? '#9A6410' : '#1F7A54';
 
   return (
-    <div className={CARD}>
+    <div id="asset-controls-list" className={CARD}>
       <div className="flex flex-wrap items-start justify-between gap-3.5 px-4 py-[14px] border-b border-[#F0F3F5]">
         <div className="min-w-0">
           <h3 className="flex items-center gap-2 text-[14px] font-semibold text-[#0F1F2B]">
             <Shield size={15} className="text-[#8A95A1]" />
             Mapped Controls
-            <span className="rounded-full bg-[#F1F4F6] text-[#6B7787] px-2 py-0.5 text-[11px] font-bold">{totalControls}</span>
+            <span className="rounded-full bg-[#F1F4F6] text-[#6B7787] px-2 py-0.5 text-[11px] font-bold"><a href="#asset-controls-list" title={`The ${totalControls} controls mapped to this asset, listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{totalControls}</a></span>
           </h3>
           <p className="text-[11px] text-[#8A95A1] mt-[3px] max-w-[420px]">
             Controls applied to this asset across Internal Controls, Framework Controls, and the Normalized Control Library. Mapping more reduces this asset’s contribution to the tenant’s risk score.
@@ -442,7 +455,7 @@ function MappedControlsCard({
             <div className="relative w-14 h-14">
               <Ring pct={pct ?? 0} size={56} stroke={9} color={ringColor} />
               <div className="absolute inset-0 grid place-items-center text-[13px] font-bold tabular-nums" style={{ color: ringColor }}>
-                {pct != null ? `${Math.round(pct)}%` : '—'}
+                {pct != null ? <a href="#asset-controls-list" title="Coverage = the mapped controls listed below" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{`${Math.round(pct)}%`}</a> : '—'}
               </div>
             </div>
             <div className="text-[9.5px] text-[#8A95A1] text-center mt-[3px]">coverage</div>
@@ -459,12 +472,14 @@ function MappedControlsCard({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      {totalControls > 0 && <ListBar def={MAPPED_CONTROLS} list={L} className="px-4 pt-2.5" />}
+      <ListEmpty def={MAPPED_CONTROLS} list={L} />
+      <div className="overflow-x-auto" ref={L.box}>
         <table className="w-full border-collapse">
           <thead>
             <tr>
-              {['Control', 'Framework', 'Status', 'Coverage'].map((h) => (
-                <th key={h} className="text-[9.5px] uppercase tracking-[0.04em] text-[#8A95A1] text-left font-semibold px-4 py-[9px] border-b border-[#F0F3F5] whitespace-nowrap">{h}</th>
+              {([['Control', 'name'], ['Framework', 'category'], ['Status', 'status'], ['Coverage', 'coverage_status']] as const).map(([h, k]) => (
+                <th key={h} className="text-[9.5px] uppercase tracking-[0.04em] text-[#8A95A1] text-left font-semibold px-4 py-[9px] border-b border-[#F0F3F5] whitespace-nowrap"><SortBtn list={L} k={k}>{h}</SortBtn></th>
               ))}
             </tr>
           </thead>
@@ -491,7 +506,7 @@ function MappedControlsCard({
                 </div>
               </td></tr>
             ) : (
-              rows.map((c, idx) => {
+              (L.rows as Row[]).map((c, idx) => {
                 const status = covBadge(c.coverage_status);
                 const onUnlink = c.kind === 'internal' ? () => onUnlinkInternalControl(c.id)
                   : c.kind === 'framework' ? () => onUnlinkFrameworkControl(c.id)
@@ -503,7 +518,7 @@ function MappedControlsCard({
                       <div className="flex items-center gap-2 justify-between">
                         <div className="min-w-0">
                           {c.code && <span className={'block text-[10.5px] font-bold text-[#014A81] ' + MONO}>{c.code}</span>}
-                          <p className="text-[12px] font-semibold text-[#0F1F2B] truncate">{c.name}</p>
+                          <p className="text-[12px] font-semibold text-[#0F1F2B] truncate"><Mark text={c.name} q={L.q} /></p>
                         </div>
                         {onUnlink && (
                           <button onClick={onUnlink} disabled={unlinking} className="rounded p-1 text-[#AEB8C2] hover:text-[#B23A3A] disabled:opacity-50 flex-none" title="Unlink Control">
@@ -536,8 +551,9 @@ function RisksSection({ asset }: { asset: RisksPanelAsset }) {
       <h3 className="flex items-center gap-2 text-[13px] font-semibold text-[#0F1F2B]">
         <AlertTriangle size={16} className="text-[#014A81]" />
         Associated Risks
-        <span className="rounded-full bg-[#F1F4F6] px-2 py-0.5 text-[11px] font-bold text-[#6B7787]">{asset.linked_risks?.length || 0}</span>
+        <span className="rounded-full bg-[#F1F4F6] px-2 py-0.5 text-[11px] font-bold text-[#6B7787]"><a href="#asset-risks-list" title="The risks associated with this asset, listed below" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{asset.linked_risks?.length || 0}</a></span>
       </h3>
+      <div id="asset-risks-list" />
 
       {asset.linked_risks && asset.linked_risks.length > 0 ? (
         <div className="space-y-2">

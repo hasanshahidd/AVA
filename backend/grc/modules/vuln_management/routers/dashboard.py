@@ -16,11 +16,31 @@ from ....schemas import (
     VulnerabilityDashboard, OverdueVulnerabilityResponse, AssetExposureResponse
 )
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant
-from .._adhoc_filter import exclude_adhoc, inventory_assets_only
+from .._adhoc_filter import exclude_adhoc as _exclude_adhoc, inventory_assets_only
 # Single source of truth: RESOLVED_STATUSES + the shared deduped-distinct count helper.
-from ..dedup_count import RESOLVED_STATUSES, distinct_vuln_count  # noqa: F401 (re-exported for callers)
+from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, distinct_vuln_count, real_findings_only  # noqa: F401 (re-exported for callers)
 
 router = APIRouter(prefix="/dashboard", tags=["Vulnerability Dashboard"])
+
+
+def exclude_adhoc(db: Session):
+    """Every dashboard query in this file counts FINDINGS: inventory / manual rows (the shared ad-hoc rule)
+    with template_type NULL - the rows the Standard register lists. A bridged advisory CVE ("Advisory") or an
+    NCA-template row is an advisory with no asset behind it; counted here, a click on "Critical" listed advisories."""
+    from sqlalchemy import and_
+    return and_(_exclude_adhoc(db), Vulnerability.template_type.is_(None))
+
+
+def _register_open_counts(db: Session, tenant_ids: list, asset_ids: Optional[list] = None) -> Dict[int, int]:
+    """{asset_id: DISTINCT open findings} on the asset register's exact basis, so a per-host
+    tile always equals the register's open_findings (resolved/false-positive rows excluded)."""
+    from sqlalchemy.orm import load_only
+    from ....routers.assets_router import _open_findings_by_asset  # lazy: avoid router import cycle
+    q = db.query(ITAsset).options(load_only(ITAsset.id, ITAsset.asset_type)).filter(
+        ITAsset.tenant_id.in_(tenant_ids), *inventory_assets_only(ITAsset),
+        ITAsset.id.in_(asset_ids if asset_ids is not None else db.query(VulnerabilityAssetLink.asset_id)),
+    )
+    return _open_findings_by_asset(db, q.all(), tenant_ids)
 
 
 def validate_tenant_access(user: GRCUser, tenant_id: int, db: Session) -> None:
@@ -65,8 +85,9 @@ def get_dashboard(
             contextual_priority={"urgent": 0, "moderate": 0, "low": 0},
         )
     
+    # False positives are not findings: out of every total / status bar (open count unaffected).
     query = db.query(Vulnerability).filter(
-        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db))
+        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), real_findings_only())
 
     if tenant_id:
         validate_tenant_access(current_user, tenant_id, db)
@@ -91,6 +112,17 @@ def get_dashboard(
     # inventory asset (computed here from the groups, replacing the old raw-link SQL).
     internet_exposed_count = sum(
         1 for g in _groups.values() if any(i in _exposed_ids for i in g["ids"]))
+    # Open-only severity mix (the "Severity composition" widget): one bucket per distinct finding with
+    # an open member, keyed by its most severe OPEN member, so the buckets sum to the open headline.
+    from grc.modules.pentest.service import _SEV_RANK_DISTINCT
+    _by_id = {v.id: v for v in vulns}
+    open_by_severity: Dict[str, int] = {}
+    for g in _groups.values():
+        _open = [_by_id[i] for i in g["ids"] if (_by_id[i].status or "") not in RESOLVED_STATUSES]
+        if _open:
+            _r = min(_open, key=lambda v: _SEV_RANK_DISTINCT.get((v.severity or "info").strip().lower(), 5))
+            _k = _r.severity or "unknown"
+            open_by_severity[_k] = open_by_severity.get(_k, 0) + 1
     vulns = [g["rep"] for g in _groups.values()]
     vuln_ids = [v.id for v in vulns]
 
@@ -109,6 +141,9 @@ def get_dashboard(
     contextual_priority = {"urgent": 0, "moderate": 0, "low": 0}
     resolved_times = []
     now = datetime.utcnow()
+    from ..sla_due import effective_due, sla_days
+    _days = sla_days(db, user_tenants)
+    _due = lambda v: effective_due(v.due_date, v.discovered_at, v.severity, _days)  # noqa: E731 - stored, else detection + SLA
 
     # Lazy import — the ATT&CK selection path is pure/in-memory and cheap enough
     # to run once per dashboard load over the register (hundreds of rows).
@@ -131,7 +166,7 @@ def get_dashboard(
         assignee_name = v.assignee.display_name if v.assignee else "Unassigned"
         by_assignee[assignee_name] = by_assignee.get(assignee_name, 0) + 1
         
-        if v.due_date and v.due_date < now and v.status not in RESOLVED_STATUSES:
+        if (_d := _due(v)) and _d < now and v.status not in RESOLVED_STATUSES:
             overdue_count += 1
         
         if v.resolved_at and v.discovered_at:
@@ -217,31 +252,28 @@ def get_dashboard(
     for severity in ["critical", "high", "medium", "low", "info"]:
         sev_vulns = [v for v in vulns if v.severity == severity]
         if sev_vulns:
-            on_time = sum(1 for v in sev_vulns 
-                         if v.status in RESOLVED_STATUSES 
-                         and v.resolved_at and v.due_date 
-                         and v.resolved_at <= v.due_date)
-            total_resolved = sum(1 for v in sev_vulns 
+            # met / (met + breached), as the Help Desk counts SLA: met = resolved by the effective due date;
+            # breached = resolved late OR still open past it. Nothing met or breached yet -> None ("—"), not 0%.
+            on_time = sum(1 for v in sev_vulns
+                         if v.status in RESOLVED_STATUSES
+                         and v.resolved_at and _due(v)
+                         and v.resolved_at <= _due(v))
+            total_resolved = sum(1 for v in sev_vulns
                                 if v.status in RESOLVED_STATUSES)
+            open_breached = sum(1 for v in sev_vulns if v.status not in RESOLVED_STATUSES and (_d := _due(v)) and _d < now)
+            judged = total_resolved + open_breached
             sla_compliance[severity] = {
                 "total": len(sev_vulns),
                 "resolved": total_resolved,
                 "on_time": on_time,
-                "compliance_rate": round((on_time / total_resolved * 100) if total_resolved > 0 else 0, 1)
+                "overdue": open_breached,
+                "compliance_rate": round(on_time / judged * 100, 1) if judged else None,
             }
     
-    asset_vuln_counts = db.query(
-        VulnerabilityAssetLink.asset_id,
-        func.count(VulnerabilityAssetLink.vulnerability_id).label("vuln_count")
-    ).join(Vulnerability).join(
-        ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id
-    ).filter(
-        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db),
-        *inventory_assets_only(ITAsset),  # rank inventory assets only, never an ad-hoc pentest target
-    ).group_by(VulnerabilityAssetLink.asset_id).order_by(
-        func.count(VulnerabilityAssetLink.vulnerability_id).desc()
-    ).limit(5).all()
-    
+    # OPEN distinct findings per inventory asset — same basis as the register's open_findings
+    # (was a raw count of every linked row incl. closed / false-positive).
+    asset_vuln_counts = sorted(_register_open_counts(db, user_tenants).items(), key=lambda kv: -kv[1])[:5]
+
     top_assets = []
     for asset_id, count in asset_vuln_counts:
         asset = db.query(ITAsset).filter(ITAsset.id == asset_id).first()
@@ -292,7 +324,11 @@ def get_dashboard(
         contextual_priority=contextual_priority,
         # The ONE deduped-open metric, identical to the IT Asset + AI Pentest surfaces, so the
         # register Overview "Open" tile reconciles instead of counting the raw list.
-        open_vulnerabilities=distinct_vuln_count(db, user_tenants, open_only=True, inventory_only=True),
+        # == distinct_vuln_count(open_only=True): the same fold over the same rows (false positives
+        # are never open, so dropping them cannot change which groups hold an open member) — reused
+        # instead of loading + folding the whole register a second time.
+        open_vulnerabilities=sum(open_by_severity.values()),
+        open_by_severity=open_by_severity,
     )
 
 
@@ -1303,29 +1339,37 @@ def get_dashboard_trends(
     if bucket not in ("day", "week", "month"):
         bucket = default_bucket
 
-    # Discovered (created_at within window). Custom end_date bounds the upper
-    # side so a report for "Jan 1–Mar 31" doesn't pick up April activity.
-    discovered_rows = db.query(Vulnerability.created_at, Vulnerability.discovered_at).filter(
+    # Discovered = DISTINCT findings (the register's dedup fold) whose FIRST detection falls in the
+    # window — so "New" ties to the register's open count instead of counting one row per host.
+    # Retired findings (asset deleted) and false positives were never new risk: excluded.
+    from sqlalchemy.orm import load_only as _lo
+    from ..dedup_count import fold_distinct_vulns as _fold
+    _all = db.query(Vulnerability).options(_lo(
+        Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.affected_url,
+        Vulnerability.affected_component, Vulnerability.severity, Vulnerability.status,
+        Vulnerability.discovered_at, Vulnerability.created_at,
+    )).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
-        or_(
-            and_(
-                Vulnerability.discovered_at != None,
-                Vulnerability.discovered_at >= start,
-                Vulnerability.discovered_at <= end_dt,
-            ),
-            and_(
-                Vulnerability.discovered_at == None,
-                Vulnerability.created_at >= start,
-                Vulnerability.created_at <= end_dt,
-            ),
-        ),
+        real_findings_only(),
+        or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
     ).all()
-
-    # Resolved (resolved_at within window).
+    _by_id = {v.id: v for v in _all}
+    _groups, _ = _fold(db, _all)
+    discovered_rows = []
+    for _g in _groups.values():
+        _firsts = [(_by_id[i].discovered_at or _by_id[i].created_at) for i in _g["ids"]
+                   if (_by_id[i].discovered_at or _by_id[i].created_at)]
+        if not _firsts:
+            continue
+        _first = min(_firsts)
+        if start <= _first <= end_dt:
+            discovered_rows.append((_first, _first))
     resolved_rows = db.query(Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
+        real_findings_only(),  # FP / retired closures are not remediations
+        or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
         Vulnerability.resolved_at != None,
         Vulnerability.resolved_at >= start,
         Vulnerability.resolved_at <= end_dt,
@@ -1372,6 +1416,8 @@ def get_dashboard_trends(
     mttr_rows = db.query(Vulnerability.discovered_at, Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
         exclude_adhoc(db),
+        real_findings_only(),
+        or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
         Vulnerability.resolved_at != None,
         Vulnerability.resolved_at >= start,
         Vulnerability.resolved_at <= end_dt,
@@ -1460,7 +1506,7 @@ def _build_executive_narrative(payload: dict) -> str:
     sla_map = posture.get("sla_compliance") or {}
     sla_pct = None
     if sla_map:
-        rates = [float(v.get("compliance_rate") or 0) for v in sla_map.values() if isinstance(v, dict)]
+        rates = [float(v["compliance_rate"]) for v in sla_map.values() if isinstance(v, dict) and v.get("compliance_rate") is not None]
         if rates:
             sla_pct = round(sum(rates) / len(rates))
     overdue = int(posture.get("overdue_count", 0) or 0)
@@ -1649,7 +1695,7 @@ def _render_pdf_report(payload: dict) -> bytes:
     mttr = posture.get("mttr_days")
     sla_pct = None
     if sla_map:
-        rates = [float(v.get("compliance_rate") or 0) for v in sla_map.values() if isinstance(v, dict)]
+        rates = [float(v["compliance_rate"]) for v in sla_map.values() if isinstance(v, dict) and v.get("compliance_rate") is not None]
         if rates:
             sla_pct = round(sum(rates) / len(rates))
 
@@ -2308,12 +2354,13 @@ def get_threat_intel_dashboard(
     for v in top_rows:
         # Use the existing linked_assets relationship to count without
         # blowing out the query — we just need a small preview here.
-        linked_count = (
-            db.query(func.count(VulnerabilityAssetLink.id))
+        linked_asset_ids = [r[0] for r in (
+            db.query(VulnerabilityAssetLink.asset_id)
             .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
             .filter(VulnerabilityAssetLink.vulnerability_id == v.id, *inventory_assets_only(ITAsset))
-            .scalar() or 0
-        )
+            .all()
+        )]
+        linked_count = len(linked_asset_ids)
         top_priority_vulns.append({
             "id": v.id,
             "vuln_id": v.vuln_id,
@@ -2326,11 +2373,15 @@ def get_threat_intel_dashboard(
             "kev_flag": bool(v.kev_flag),
             "composite_priority": v.composite_priority,
             "linked_asset_count": linked_count,
+            "linked_asset_ids": sorted(set(linked_asset_ids)),   # the assets behind the count (drill)
             "status": v.status,
         })
 
     # ── Enrichment coverage (small stat) ────────────────────────────────
-    enriched_count = sum(1 for v in open_vulns if v.nvd_last_synced_at is not None)
+    # Enriched = any threat-intel signal landed (NVD sync, EPSS, KEV or the exploit feeds). Counting only
+    # nvd_last_synced_at read 0 while the same card showed KEV 51 / EPSS-scored 209.
+    enriched_count = sum(1 for v in open_vulns if v.nvd_last_synced_at is not None or v.epss_score is not None
+                         or bool(v.kev_flag) or getattr(v, 'public_exploit_synced_at', None) is not None)
     epss_count = sum(1 for v in open_vulns if v.epss_score is not None)
 
     return {
@@ -2387,7 +2438,7 @@ def get_asset_risk_heatmap(
         .filter(
             Vulnerability.tenant_id.in_(filter_tenants),
             exclude_adhoc(db),
-            ~Vulnerability.status.in_(RESOLVED_STATUSES),
+            or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)),
         )
     )
     open_vulns = open_vulns_q.all()
@@ -2418,6 +2469,9 @@ def get_asset_risk_heatmap(
         .filter(ITAsset.id.in_(asset_ids))
         .all()
     )
+
+    # Tile count = the register's per-asset DISTINCT open findings (tile == register).
+    open_counts = _register_open_counts(db, filter_tenants, asset_ids)
 
     # Index vulns by id, build asset→vuln mapping.
     vulns_by_id = {v.id: v for v in open_vulns}
@@ -2497,7 +2551,7 @@ def get_asset_risk_heatmap(
             "internet_facing": bool(inet) if inet is not None else None,
             "data_classification": dclass,
             "business_function": bfunc,
-            "open_vuln_count": len(asset_vulns),
+            "open_vuln_count": open_counts.get(asset_id, 0),
             "kev_count": kev_count,
             "total_priority_sum": round(total_priority_sum, 2),
             "max_priority": round(max_priority, 2),
@@ -2518,7 +2572,8 @@ def get_asset_risk_heatmap(
         "assets": out_rows,
         "summary": {
             "total_assets": len(out_rows),
-            "total_open_vulns": len(open_vuln_ids),
+            # Sum of per-host distinct open findings (pre-limit) — the base for "top N hosts carry X%".
+            "total_open_vulns": sum(open_counts.values()),
             "assets_with_kev": sum(1 for r in out_rows if r["kev_count"] > 0),
         },
     }

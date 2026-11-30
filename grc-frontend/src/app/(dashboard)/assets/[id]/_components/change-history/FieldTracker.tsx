@@ -234,8 +234,10 @@ function FieldTrackerView({ rows, entries, estate, period, assetCount, capped, i
 
   const cats = useMemo(() => CATEGORY_ORDER.map((c) => {
     const vs = views.filter((v) => catOf(v.track) === c);
-    return { c, total: vs.length, changed: vs.filter((v) => v.changes.length).length };
-  }).filter((x) => x.total > 0), [views]);
+    // tracked fields only (live readings are listed but never change), so the chips add up to the "Fields" KPI
+    const tr = vs.filter((v) => v.track.kind !== 'live');
+    return { c, listed: vs.length, total: tr.length, changed: tr.filter((v) => v.changes.length).length };
+  }).filter((x) => x.listed > 0), [views]);
   const active = cats.some((x) => x.c === category) ? category : (cats.find((x) => x.changed)?.c ?? cats[0]?.c ?? '');
 
   const needle = query.trim().toLowerCase();
@@ -263,9 +265,10 @@ function FieldTrackerView({ rows, entries, estate, period, assetCount, capped, i
   return (
     <div className="space-y-2.5">
       <KpiStrip items={[
-        { label: 'Fields', value: tracked.length, sub: estate && assetCount !== undefined ? `Across ${assetCount} assets` : `${cats.length} categories` },
-        { label: 'Changed', value: changed.length, sub: per.value === 'all' ? 'All time' : `Last ${perLabel}` },
-        estate ? { label: 'Assets changed', value: assetsChanged } : { label: 'No change', value: tracked.length - changed.length },
+        // each count shows its fields in the list below (all / changed only)
+        { label: 'Fields', value: tracked.length, sub: estate && assetCount !== undefined ? `Across ${assetCount} assets` : `${cats.length} categories`, open: { title: 'Show every tracked field below', run: () => setChangedOnly(false) } },
+        { label: 'Changed', value: changed.length, sub: per.value === 'all' ? 'All time' : `Last ${perLabel}`, open: { title: 'Show only the changed fields below', run: () => setChangedOnly(true) } },
+        estate ? { label: 'Assets changed', value: assetsChanged, open: { title: 'Show the changed fields below', run: () => setChangedOnly(true) } } : { label: 'No change', value: tracked.length - changed.length, open: { title: 'Show every field below (the unchanged ones read "No change")', run: () => setChangedOnly(false) } },
         { label: 'Last change', value: relTime(lastAt), sub: lastAt ? fmtDate(lastAt) : undefined },
       ]} />
       <div role="tablist" aria-label="Field categories" className="flex flex-wrap gap-x-4 gap-y-1 border-b border-[#e8ecee] px-0.5">
@@ -287,7 +290,7 @@ function FieldTrackerView({ rows, entries, estate, period, assetCount, capped, i
           <span className="sr-only">Search fields</span>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" style={{ color: MUTED }} aria-hidden />
           <input className="search" value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder={estate ? 'Search field, value or asset' : 'Search field or value'} style={{ fontFamily: 'inherit', color: INK }} />
+            placeholder={estate ? 'Search asset changes: field, value or asset…' : 'Search the change history of this asset: field or value…'} style={{ fontFamily: 'inherit', color: INK }} />
         </label>
         <div className="segwrap" role="group" aria-label="Which fields">
           <button type="button" aria-pressed={!changedOnly} onClick={() => setChangedOnly(false)} className={segBtn(!changedOnly)} style={SEG_STYLE}>All fields</button>

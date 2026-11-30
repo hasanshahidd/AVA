@@ -23,12 +23,16 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._adapter_kit import aware, ok, probe, same_origin
 
 logger = logging.getLogger(__name__)
+
+VENDOR = "Microsoft Entra ID"
+_MAX_PAGES = 50
 
 _GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 _LOGIN_BASE = "https://login.microsoftonline.com"
@@ -78,13 +82,7 @@ class EntraAdapter(SiemAdapter):
             verify=self.verify_ssl,
             timeout=20,
         )
-        if resp.status_code != 200:
-            # Never echo the request body — it carries the client secret.
-            raise RuntimeError(
-                f"Entra OAuth token request failed ({resp.status_code}): "
-                f"{resp.text[:200]}"
-            )
-        body = resp.json()
+        body = ok(VENDOR, resp, "token request").json()  # never echoes the request (it carries the secret)
         token = body.get("access_token")
         if not token:
             raise RuntimeError("Entra OAuth response had no access_token")
@@ -111,36 +109,16 @@ class EntraAdapter(SiemAdapter):
     # ─── test_connection ────────────────────────────────────────────
 
     def test_connection(self) -> ConnectionTestResult:
-        try:
+        def check():
             self._get_token(force=True)  # proves the OAuth creds work
-        except Exception as exc:
-            logger.exception("Entra token request failed")
-            return ConnectionTestResult(success=False, message=str(exc))
-
-        try:
             resp = self._get("/auditLogs/signIns", params={"$top": 1})
-            if resp.status_code == 200:
-                return ConnectionTestResult(
-                    success=True,
-                    message="Connected to Microsoft Entra ID (Graph sign-in logs).",
-                )
             if resp.status_code == 403:
-                return ConnectionTestResult(
-                    success=False,
-                    message=("Authenticated, but the app registration is missing the "
-                             "AuditLog.Read.All application permission (403). Grant and "
-                             "admin-consent it in Entra admin center → App registrations → "
-                             "API permissions. Sign-in logs also require an Entra ID "
-                             "P1/P2 licence."),
-                )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Graph /auditLogs/signIns returned "
-                        f"{resp.status_code}: {resp.text[:200]}",
-            )
-        except Exception as exc:
-            logger.exception("Entra test_connection failed")
-            return ConnectionTestResult(success=False, message=str(exc))
+                raise RuntimeError(
+                    "Authenticated, but the app registration is missing the AuditLog.Read.All application "
+                    "permission (403). Grant and admin-consent it in Entra admin center → App registrations → "
+                    "API permissions. Sign-in logs also require an Entra ID P1/P2 licence.")
+            ok(VENDOR, resp, "sign-in log read")
+        return probe(VENDOR, check)
 
     # ─── fetch_events ───────────────────────────────────────────────
 
@@ -155,22 +133,18 @@ class EntraAdapter(SiemAdapter):
             "$orderby": "createdDateTime desc",
         }
         if since:
-            ts = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ts = aware(since).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             params["$filter"] = f"createdDateTime ge {ts}"
 
-        resp = self._get("/auditLogs/signIns", params=params)
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Entra sign-in fetch failed ({resp.status_code}): {resp.text[:300]}"
-            )
-        rows = (resp.json().get("value") or [])[:limit]  # one page is enough
-
         events: List[SecurityEvent] = []
-        for row in rows:
-            event = _signin_to_event(row)
-            if event:
-                events.append(event)
-        return events
+        url: Optional[str] = "/auditLogs/signIns"
+        for _ in range(_MAX_PAGES):
+            body = ok(VENDOR, self._get(url, params=params), "sign-in log read").json()
+            events.extend(_signin_to_event(r) for r in body.get("value") or [] if isinstance(r, dict))
+            url, params = body.get("@odata.nextLink"), None  # nextLink already carries the query
+            if not url or len(events) >= limit or not same_origin(url, _GRAPH_BASE):
+                break
+        return events[:limit]
 
 
 def _parse_ts(value: Any) -> datetime:
@@ -198,7 +172,18 @@ def _severity(row: Dict[str, Any]) -> str:
     return "low"
 
 
-def _signin_to_event(row: Dict[str, Any]) -> Optional[SecurityEvent]:
+def _mfa(row: Dict[str, Any]) -> Optional[bool]:
+    """Was MFA satisfied? authenticationRequirement says which factor level the sign-in needed;
+    a multi-factor requirement counts only when the sign-in succeeded."""
+    req = row.get("authenticationRequirement")
+    if req == "singleFactorAuthentication":
+        return False
+    if req == "multiFactorAuthentication":
+        return str((row.get("status") or {}).get("errorCode")) == "0"
+    return None
+
+
+def _signin_to_event(row: Dict[str, Any]) -> SecurityEvent:
     status = row.get("status") or {}
     upn = row.get("userPrincipalName") or row.get("userDisplayName") or "unknown"
     reason = status.get("failureReason")
@@ -210,10 +195,13 @@ def _signin_to_event(row: Dict[str, Any]) -> Optional[SecurityEvent]:
         severity=_severity(row),
         rule_name=app or "Entra sign-in",
         cve_ids=[],  # identity telemetry — no CVE
-        affected_host=None,
+        affected_host=(row.get("deviceDetail") or {}).get("displayName") or None,
         affected_ip=row.get("ipAddress"),
         message=f"{upn} — {reason or 'success'}",
         raw=row,
+        user=row.get("userPrincipalName"),
+        mfa=_mfa(row),
+        privileged=None,  # signIn records carry no role; directory roles need a separate Graph call
     )
 
 
@@ -224,7 +212,7 @@ META = ProviderMeta(
     description="Pull Entra ID (Azure AD) sign-in and risk telemetry from Microsoft Graph. "
                 "Risky and failed sign-ins surface as identity-risk evidence. Requires the "
                 "AuditLog.Read.All application permission and an Entra ID P1/P2 licence.",
-    auth_method="oauth2",
+    auth_method="client_credentials",
     fields=[
         ProviderField(key="tenant_id", label="Azure AD tenant id",
                       kind="text", required=True, is_credential=False,

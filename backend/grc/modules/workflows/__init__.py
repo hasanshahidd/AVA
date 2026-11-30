@@ -6,7 +6,9 @@ from .hooks import emit, install_hooks
 from .router import router as workflows_router
 from .runtime import start_runtime, stop_runtime
 from . import templates_library  # noqa: F401  registers the template library
+from . import helpdesk, templates_helpdesk  # noqa: F401  Help Desk triggers/actions + ITIL templates
 
 install_hooks()
+helpdesk.install_hooks()
 
 __all__ = ["workflows_router", "start_runtime", "stop_runtime", "emit"]

@@ -1,21 +1,8 @@
-"""Celery beat fan-out that fires due scheduled reports - NOT WIRED YET.
+"""Celery beat fan-out that fires due scheduled reports.
 
-Nothing imports this module until grc/celery_app.py lists it in `include=[...]`, so
-shipping the file changes no behaviour. To switch timed delivery on, add to
-grc/celery_app.py:
-
-    include=[ ..., "grc.modules.report_scheduler.tasks" ],
-
-    beat_schedule={ ...,
-        "scheduled-reports-fan-out": {
-            "task": "grc.modules.report_scheduler.tasks.scheduled_reports_fan_out",
-            "schedule": 5 * 60,                      # a due schedule goes out within ~5 min
-            "options": {"queue": "parsing"},
-        },
-    },
-
-and make sure a worker consuming the `parsing` queue plus the beat container are running
-(same as discovery's scheduled fan-out, whose shape this mirrors).
+Wired in grc/celery_app.py (`include=[...]` + beat entry "scheduled-reports-fan-out",
+every 5 minutes, `parsing` queue), so it runs inside the ava-scheduler service
+(run-scheduler.sh: worker with embedded beat, -Q parsing,celery).
 
 Layers:
   * scheduled_reports_fan_out  - beat tick: walks every active tenant, CLAIMS due schedules

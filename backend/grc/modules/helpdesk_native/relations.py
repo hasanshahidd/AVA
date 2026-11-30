@@ -7,7 +7,8 @@ resolved so every process sees its counterparts without the caller joining:
     problem.linked_incident_ids) + any change raised from it
   * problem  → its linked incidents (its own linked_incident_ids) + the
     change(s) raised to resolve it
-  * change   → its originating incident/problem (origin_ticket_id/origin_process)
+  * change   → its originating incident/problem (origin_ticket_id/origin_process) + the problem a failed
+    change was linked to by "Find root cause" (root_cause.py)
 
 Pure read, tenant-scoped (the tenant filter is the isolation guard; a value that
 points at another tenant's ticket resolves to nothing). No write path here, so it
@@ -114,6 +115,7 @@ def related_block(db: Session, tid: int, ticket: HDTicket) -> dict:
         problems = _problems_referencing(db, tid, ticket.id)
         changes = _changes_from(db, tid, ticket)
     elif proc == "change":
+        problems = _problems_referencing(db, tid, ticket.id)  # rd-rca-kb: a failed change's root-cause problem
         if ticket.origin_ticket_id:
             row = (
                 db.query(HDTicket)

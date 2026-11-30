@@ -9,11 +9,14 @@ Recommended SPL (configurable per tenant via `provider_config['spl_query']`):
     index=main sourcetype=stash | search "CVE-*"
     | stats latest(_time) as ts, values(cve) as cves, count by host
 
-When the canonical SPL is not configured, defaults to a vulnerability-
-ish dashboard query that requires the user has Splunk ES installed:
+When the canonical SPL is not configured, defaults to the Enterprise Security
+notable events (needs Splunk ES):
 
-    `notable` | search severity!=informational
-    | head 500
+    search `notable` | search severity!=informational
+
+Flow: POST /services/search/jobs (exec_mode=blocking, earliest_time=<last sync>)
+-> sid; GET /services/search/jobs/{sid}/results?offset=&count= pages the rows;
+DELETE the job afterwards.
 
 Auth: API token (Splunk recommends `Authorization: Bearer <token>`)
 or username/password. Token preferred.
@@ -21,147 +24,101 @@ or username/password. Token preferred.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._common import epoch, find_cves, first, http_error, parse_ts, sev_word, since_or_default
 
 logger = logging.getLogger(__name__)
 
-
-_SEV_MAP = {
-    "critical": "critical",
-    "high": "high",
-    "medium": "medium",
-    "low": "low",
-    "informational": "info",
-    "info": "info",
-}
+_DEFAULT_SPL = "search `notable` | search severity!=informational"
+_PAGE = 1000
 
 
 class SplunkAdapter(SiemAdapter):
     provider = "splunk"
 
-    def _auth_headers(self) -> Dict[str, str]:
+    def _auth_kw(self) -> Dict[str, Any]:
         token = self.credentials.get("api_token")
         if token:
-            return {"Authorization": f"Bearer {token}"}
-        return {}
+            return {"headers": {"Authorization": f"Bearer {token}"}}
+        user, pwd = self.credentials.get("username"), self.credentials.get("password")
+        if not (user and pwd):
+            raise RuntimeError("Splunk needs an API token or a username and password")
+        return {"auth": (user, pwd)}
 
-    def _auth(self):
-        token = self.credentials.get("api_token")
-        if token:
-            return None
-        return (self.credentials.get("username"), self.credentials.get("password"))
+    def _spl(self, limit: int) -> str:
+        spl = (self.config.get("spl_query") or _DEFAULT_SPL).strip()
+        if not spl.startswith(("search ", "|")):
+            spl = f"search {spl}"  # the jobs API needs an explicit generating command
+        return f"{spl} | head {limit}"
 
-    def _spl(self) -> str:
-        return (
-            self.config.get("spl_query")
-            or "search index=main `notable` | search severity!=informational | head 500"
-        )
+    def _call(self, method: str, path: str, *, timeout: int = 60, **kw) -> requests.Response:
+        return requests.request(method, f"{self.console_url}{path}", verify=self.verify_ssl,
+                                timeout=timeout, **self._auth_kw(), **kw)
 
     def test_connection(self) -> ConnectionTestResult:
         try:
-            url = f"{self.console_url}/services/server/info"
-            resp = requests.get(
-                url,
-                params={"output_mode": "json"},
-                auth=self._auth(),
-                headers=self._auth_headers(),
-                verify=self.verify_ssl,
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                body = resp.json()
-                entry = (body.get("entry") or [{}])[0]
-                content = entry.get("content") or {}
-                return ConnectionTestResult(
-                    success=True,
-                    message="Connected to Splunk.",
-                    server_version=content.get("version"),
-                    details={"build": content.get("build")},
-                )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Splunk returned {resp.status_code}: {resp.text[:200]}",
-            )
+            resp = self._call("GET", "/services/server/info", params={"output_mode": "json"}, timeout=20)
+            if resp.status_code != 200:
+                return ConnectionTestResult(success=False, message=str(http_error("Splunk", resp)))
+            content = ((resp.json() or {}).get("entry") or [{}])[0].get("content") or {}
+            return ConnectionTestResult(success=True, message="Connected to Splunk.",
+                                        server_version=content.get("version"),
+                                        details={"build": content.get("build")})
         except Exception as exc:
-            logger.exception("Splunk test_connection failed")
+            logger.warning("Splunk test_connection failed: %s", exc)
             return ConnectionTestResult(success=False, message=str(exc))
 
-    def fetch_events(
-        self,
-        *,
-        since: Optional[datetime] = None,
-        limit: int = 500,
-    ) -> List[SecurityEvent]:
-        spl = self._spl()
-        if since:
-            # Splunk earliest=epoch
-            spl = f"{spl} | where _time>={int(since.timestamp())}"
-        spl = f"{spl} | head {limit}"
-
-        resp = requests.post(
-            f"{self.console_url}/services/search/jobs/export",
-            data={"search": spl, "output_mode": "json", "earliest_time": "-7d"},
-            auth=self._auth(),
-            headers=self._auth_headers(),
-            verify=self.verify_ssl,
-            timeout=60,
-            stream=False,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Splunk search failed ({resp.status_code}): {resp.text[:300]}"
-            )
-
-        events: List[SecurityEvent] = []
-        for line in resp.text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
+    def fetch_events(self, *, since: Optional[datetime] = None, limit: int = 500) -> List[SecurityEvent]:
+        # exec_mode=blocking returns the sid once the job is done; results are then paged
+        # with offset/count (GET /services/search/jobs/{sid}/results).
+        limit = max(1, limit)
+        resp = self._call("POST", "/services/search/jobs", timeout=300,
+                          data={"search": self._spl(limit), "exec_mode": "blocking", "output_mode": "json",
+                                "earliest_time": int(epoch(since_or_default(since))), "latest_time": "now"})
+        if resp.status_code not in (200, 201):
+            raise http_error("Splunk search job", resp)
+        sid = (resp.json() or {}).get("sid")
+        if not sid:
+            raise RuntimeError("Splunk search job response had no sid")
+        rows: List[Dict[str, Any]] = []
+        try:
+            while len(rows) < limit:
+                count = min(_PAGE, limit - len(rows))
+                page = self._call("GET", f"/services/search/jobs/{quote(sid, safe='')}/results",
+                                  params={"output_mode": "json", "offset": len(rows), "count": count})
+                if page.status_code != 200:
+                    raise http_error("Splunk search results", page)
+                batch = [r for r in (page.json() or {}).get("results") or [] if isinstance(r, dict)]
+                rows.extend(batch)
+                if len(batch) < count:
+                    break
+        finally:
             try:
-                import json
-                row = json.loads(line)
-            except Exception:
-                continue
-            result = row.get("result") or row
-            if not isinstance(result, dict):
-                continue
-            event = _row_to_event(result)
-            if event:
-                events.append(event)
-        return events
+                self._call("DELETE", f"/services/search/jobs/{quote(sid, safe='')}", timeout=15)
+            except Exception:  # noqa: BLE001 — finished jobs expire on their own (ttl)
+                logger.debug("Splunk job delete failed")
+        return [_row_to_event(r) for r in rows[:limit]]
 
 
-def _row_to_event(row: Dict[str, Any]) -> Optional[SecurityEvent]:
-    sev = (row.get("severity") or "info").lower()
-    ts = row.get("_time") or row.get("time")
-    try:
-        ts_dt = (
-            datetime.fromtimestamp(float(ts), tz=timezone.utc)
-            if ts is not None else datetime.now(timezone.utc)
-        )
-    except Exception:
-        ts_dt = datetime.now(timezone.utc)
-
-    cves = row.get("cve") or row.get("cves") or row.get("CVE") or []
-    if isinstance(cves, str):
-        cves = [cves]
-    cves = [c for c in cves if isinstance(c, str)]
-
+def _row_to_event(row: Dict[str, Any]) -> SecurityEvent:
+    ts = parse_ts(row.get("_time"))  # REST results carry _time as ISO-8601 (epoch for some exports)
     return SecurityEvent(
-        source_event_id=str(row.get("_cd") or row.get("event_id") or row.get("source") or ts_dt.isoformat()),
-        timestamp=ts_dt,
-        severity=_SEV_MAP.get(sev, "info"),
+        source_event_id=str(row.get("event_id") or row.get("_cd") or ts.isoformat()),
+        timestamp=ts,
+        severity=sev_word(row.get("severity") or row.get("urgency")),
         rule_name=row.get("rule_name") or row.get("search_name") or row.get("source") or "splunk_event",
-        cve_ids=cves,
-        affected_host=row.get("host") or row.get("dest"),
-        affected_ip=row.get("src") or row.get("src_ip") or row.get("dest_ip"),
+        cve_ids=find_cves(row.get("cve"), row.get("cves"), row.get("CVE"), row.get("rule_name")),
+        affected_host=first(row.get("dest") or row.get("host")),
+        affected_ip=first(row.get("src_ip") or row.get("src")),  # CIM source address
         message=row.get("_raw") or row.get("message"),
+        user=first(row.get("user")),
         raw=row,
     )
 
@@ -186,7 +143,7 @@ META = ProviderMeta(
                       kind="password", required=False),
         ProviderField(key="spl_query", label="SPL query",
                       kind="textarea", required=False,
-                      placeholder="search index=main `notable` | head 500",
+                      placeholder="search `notable` | search severity!=informational",
                       help_text="SPL that returns the events to ingest. Each row is one event.",
                       is_credential=False),
     ],

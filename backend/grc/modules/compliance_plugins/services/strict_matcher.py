@@ -359,3 +359,15 @@ def applicable_manual_plugins_for_asset(
     for b in benchmarks:
         b["manual_count"] = counts.get(b["benchmark"], 0)
     return (plugins, benchmarks)
+
+
+def manual_plugin_ids_for_asset(db: Session, tenant_id: int, asset) -> set:
+    """Ids of the manual (attested) rules that apply to an asset. Owner's call: a human pass/fail is a CIS
+    verdict like an automated one (one combined score, as the asset card and _asset_own_compliance count),
+    so every "current results only" filter must keep these ids beside the automated ones."""
+    try:
+        return {p.id for p in applicable_manual_plugins_for_asset(db, tenant_id, asset)[0]}
+    except Exception:  # noqa: BLE001 - a failed lookup must not break the caller's CIS numbers
+        logger.warning("manual rule lookup failed for asset %s", getattr(asset, "id", None), exc_info=True)
+        db.rollback()
+        return set()

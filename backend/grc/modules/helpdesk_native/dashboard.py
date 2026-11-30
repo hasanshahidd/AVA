@@ -8,7 +8,6 @@ no string parsing is needed. Empty tenant → zeros/None/empty, never 4xx (§E).
 """
 from __future__ import annotations
 
-import math
 from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import List, Optional
@@ -18,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ...models import (
     GRCUser,
+    HDAgent,
     HDTicket,
     HDTicketStatus,
     Team,
@@ -29,11 +29,17 @@ from ...models import (
     get_db,
 )
 from ...routers.auth_router import require_auth
+from . import drill, sla_state, team_scope  # r3-assign: restrict tickets to own team
+from .tat import NO_PRIORITY, NO_TEAM
+
+NO_CATEGORY, NO_DEPARTMENT = "No category", "No department"
 from .common import iso, require_view, tenant_id
+from .sla import CHANGE_PRE_IMPLEMENTATION
 
 
 def _mean(xs: List[float]) -> Optional[float]:
-    return round(sum(xs) / len(xs), 2) if xs else None
+    # 4 places, not 2: a 3-minute resolution is 0.0021 days and must not read as "0m" (QA r10 #3)
+    return round(sum(xs) / len(xs), 4) if xs else None
 
 
 def recent(db: Session, tid: int) -> dict:
@@ -41,7 +47,7 @@ def recent(db: Session, tid: int) -> dict:
     modified tickets (proxy's rows[:8], ordered by modified desc)."""
     rows = (
         db.query(HDTicket)
-        .filter(HDTicket.tenant_id == tid)
+        .filter(HDTicket.tenant_id == tid, *team_scope.where(db))
         .order_by(HDTicket.updated_at.desc())
         .limit(8)
         .all()
@@ -55,15 +61,99 @@ def recent(db: Session, tid: int) -> dict:
     } for t in rows]}
 
 
+def _window_metrics(rows, resolved_ids, now: datetime) -> dict:
+    """SLA / response / resolution / CSAT figures over `rows` — the one
+    definition analytics() and agent_performance() share."""
+    # SLA compliance = met / (met + breached) over the window (sla_verdict).
+    verdicts = Counter(sla_verdict(t, resolved_ids, now) for t in rows)
+    sla_met, sla_breached = verdicts["met"], verdicts["breached"]
+    sla_pct = round(sla_met / (sla_met + sla_breached) * 100, 1) if sla_met + sla_breached else None
+
+    # Avg first response (hours) and resolution (days), from timestamp deltas.
+    resp_hrs, res_days = [], []
+    for t in rows:
+        c = t.created_at
+        if c and t.first_responded_on and t.first_responded_on >= c:
+            resp_hrs.append((t.first_responded_on - c).total_seconds() / 3600)
+        if c and t.resolution_date and t.resolution_date >= c:
+            res_days.append((t.resolution_date - c).total_seconds() / 86400)
+
+    # Avg feedback on a 0–5 scale (stored 0–1); 0/blank ratings excluded.
+    ratings = [float(t.feedback_rating) for t in rows
+               if t.feedback_rating not in (None, 0, "0", "")]
+    return {
+        "sla_fulfilled_pct": sla_pct,
+        "sla_met": sla_met,
+        "sla_breached": sla_breached,
+        "avg_first_response_hours": _mean(resp_hrs),
+        "avg_resolution_days": _mean(res_days),
+        # how many tickets each average is taken over (the drill-down list: has=response / resolution)
+        "first_response_count": len(resp_hrs),
+        "resolution_count": len(res_days),
+        "avg_feedback_rating": round(_mean(ratings) * 5, 2) if ratings else None,
+        "feedback_count": len(ratings),
+    }
+
+
+def agent_performance(db: Session, tid: int, from_date=None, to_date=None,
+                      agent: Optional[str] = None) -> dict:
+    """One row per assignee over the dashboard window (default: last 30 days).
+
+    assigned = tickets assigned to the agent and CREATED in the window (there is
+    no assignment timestamp; same created-window as /dashboard-overview);
+    resolved = their tickets with resolution_date in the window; open_now = their
+    tickets not in a Resolved status, any age. SLA / response / resolution / CSAT
+    come from _window_metrics over the assigned rows — identical to the KPIs.
+    utilisation_pct / fcr_pct (+ logged/working hours, fcr_count) come from
+    agent_metrics.for_agents; FCR reads reopens from the status activity log."""
+    now = datetime.utcnow()
+    to_d = _to_date(to_date, now.date())
+    from_d = _to_date(from_date, to_d - timedelta(days=29))
+    lo = datetime.combine(from_d, datetime.min.time())
+    hi = datetime.combine(to_d + timedelta(days=1), datetime.min.time())
+    resolved_ids = _status_ids_by_category(db, tid).get(RESOLVED, set())
+    q = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.assigned_agent.isnot(None),
+                                  *team_scope.where(db))
+    if agent:
+        q = q.filter(HDTicket.assigned_agent == agent)
+
+    by_agent: dict = {}
+    for t in q.all():
+        by_agent.setdefault(t.assigned_agent, []).append(t)
+    names = {a.user: a.agent_name for a in
+             db.query(HDAgent).filter(HDAgent.tenant_id == tid).all()}
+
+    def _in(dt) -> bool:
+        return bool(dt) and lo <= dt < hi
+
+    # utilisation + first-contact resolution (round-3 reports; definitions in agent_metrics)
+    from . import agent_metrics  # lazy: keeps dashboard import-light
+    extra = agent_metrics.for_agents(db, tid, from_d, to_d, {
+        e: [t for t in ts if _in(t.resolution_date)] for e, ts in by_agent.items()})
+
+    out = []
+    for email, tickets in by_agent.items():
+        assigned = [t for t in tickets if _in(t.created_at)]
+        resolved = sum(1 for t in tickets if _in(t.resolution_date))
+        open_now = sum(1 for t in tickets if drill.status_category(t) != RESOLVED)
+        if not (assigned or resolved or open_now):
+            continue
+        out.append({"agent": email, "agent_name": names.get(email) or email,
+                    "assigned": len(assigned), "resolved": resolved, "open_now": open_now,
+                    **_window_metrics(assigned, resolved_ids, now), **extra.get(email, {})})
+    out.sort(key=lambda r: (-r["assigned"], r["agent"]))
+    return {"from_date": from_d.isoformat(), "to_date": to_d.isoformat(), "agents": out}
+
+
 def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     """§A2. KPIs + trend + 4 donuts, matching compute_analytics().
 
     With no dates: KPIs/breakdowns over ALL tickets + a 30-day trailing trend
-    (unchanged — this is what /dashboard-analytics serves). When from_date and/or
+    (what /dashboard-overview serves without dates). When from_date and/or
     to_date are given (the 7/30/90-day selector, via /dashboard-overview), the
     KPIs + breakdowns are scoped to tickets CREATED in [from, to] and the trend
     spans those days. Empty → zeros/None/empty, never 4xx (§E)."""
-    all_rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid).all()
+    all_rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all()
     # Native timestamps are UTC (datetime.utcnow); the proxy used datetime.now().
     # Using utcnow keeps the window aligned with how rows are stamped.
     now = datetime.utcnow()
@@ -81,25 +171,8 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
         start = (now - timedelta(days=29)).date()
         span = 30
     total = len(rows)
-
-    # SLA: % Fulfilled among tickets that actually carry an SLA verdict.
-    with_sla = [t for t in rows if t.agreement_status]
-    fulfilled = sum(1 for t in with_sla if t.agreement_status == "Fulfilled")
-    sla_pct = round(fulfilled / len(with_sla) * 100, 1) if with_sla else None
-
-    # Avg first response (hours) and resolution (days), from timestamp deltas.
-    resp_hrs, res_days = [], []
-    for t in rows:
-        c = t.created_at
-        if c and t.first_responded_on and t.first_responded_on >= c:
-            resp_hrs.append((t.first_responded_on - c).total_seconds() / 3600)
-        if c and t.resolution_date and t.resolution_date >= c:
-            res_days.append((t.resolution_date - c).total_seconds() / 86400)
-
-    # Avg feedback on a 0–5 scale (stored 0–1); 0/blank ratings excluded.
-    ratings = [float(t.feedback_rating) for t in rows
-               if t.feedback_rating not in (None, 0, "0", "")]
-    avg_feedback = round(_mean(ratings) * 5, 2) if ratings else None
+    resolved_ids = _status_ids_by_category(db, tid).get(RESOLVED, set())
+    m = _window_metrics(rows, resolved_ids, now)
 
     # Daily trend: created-per-day vs resolved-per-day across the window. Counted
     # over ALL tickets (membership in the day set) so a ticket resolved in the
@@ -118,19 +191,17 @@ def analytics(db: Session, tid: int, from_date=None, to_date=None) -> dict:
     def _by(key, default: str) -> dict:
         return dict(Counter(key(t) or default for t in rows))
 
+    # the "not set" labels below are what the dashboard maps to the list's "__none" filter
     return {
         "total": total,
-        "sla_fulfilled_pct": sla_pct,
-        "avg_first_response_hours": _mean(resp_hrs),
-        "avg_resolution_days": _mean(res_days),
-        "avg_feedback_rating": avg_feedback,
-        "feedback_count": len(ratings),
+        **m,
         "trend": trend,
-        "by_team": _by(lambda t: t.team.name if t.team else None, "Unassigned"),
+        "by_team": _by(lambda t: t.team.name if t.team else None, NO_TEAM),
         "by_priority": _by(
-            lambda t: (t.priority.name or t.priority.level) if t.priority else None, "—"),
-        "by_type": _by(lambda t: t.ticket_type.name if t.ticket_type else None, "Unset"),
-        "by_status_category": _by(lambda t: t.status_category, "Open"),
+            lambda t: (t.priority.name or t.priority.level) if t.priority else None, NO_PRIORITY),
+        "by_type": _by(lambda t: t.ticket_type.name if t.ticket_type else None, NO_CATEGORY),
+        "by_department": _by(lambda t: t.department.name if t.department else None, NO_DEPARTMENT),
+        "by_status_category": _by(drill.status_category, "Open"),
     }
 
 
@@ -197,6 +268,18 @@ def _status_ids_by_category(db: Session, tid: int) -> dict:
     return out
 
 
+def sla_verdict(t, resolved_ids, now: datetime) -> Optional[str]:
+    """The ONE SLA definition every dashboard figure uses, and the Help Desk reports
+    too (sla_state.live_status, sla.py's rule evaluated now — never the possibly
+    stale stored column): 'met' = Fulfilled; 'breached' = Failed; None = no verdict
+    yet (in progress / paused / change clock not started). `resolved_ids` is kept
+    for the callers' signature."""
+    if (t.process or "") == "change" and (t.approval_state or "draft") in CHANGE_PRE_IMPLEMENTATION:
+        return None
+    live = sla_state.live_status(t, now)
+    return "met" if live == "Fulfilled" else "breached" if live == "Failed" else None
+
+
 def _to_date(value, default: date) -> date:
     """Parse a 'YYYY-MM-DD' filter value; fall back to `default` when blank."""
     if not value:
@@ -261,7 +344,7 @@ class NativeDashboard:
                    .filter(Team.tenant_id == tid, Team.name == team).first())
             self.team_id = row.id if row else -1
 
-        self.rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid).all()
+        self.rows = db.query(HDTicket).filter(HDTicket.tenant_id == tid, *team_scope.where(db)).all()
 
     # ─── scope / window predicates ──────────────────────────────────────────
     def _scope(self, t) -> bool:
@@ -312,75 +395,76 @@ class NativeDashboard:
     def _round(value, digits=1):
         return None if value is None else round(value, digits)
 
+    def _metric_card(self, title: str, cur, prev, unit: str, **extra) -> dict:
+        """A KPI card for an average or a rate. Durations keep 4 places so the tile, Agent
+        performance and TAT agree to the minute (one wall-clock definition, _window_metrics);
+        `previous` is the baseline the change is measured from (None = no data: no chip)."""
+        digits = 1 if unit == " pts" or unit == " stars" else 4
+        return {"title": title, "value": self._round(cur, digits), "delta": self._change(cur, prev, digits),
+                "previous": self._round(prev, digits), "deltaSuffix": unit, **extra}
+
     def _card_tickets(self) -> dict:
         current = sum(1 for _ in self._scoped(self._cur))
         prev = sum(1 for _ in self._scoped(self._prev))
         # no previous period to compare against: no delta, not a 0% change
         delta = round((current - prev) / prev * 100) if prev else None
-        return {"title": "Tickets", "value": current, "delta": delta,
+        return {"title": "Tickets", "value": current, "delta": delta, "previous": prev if prev else None,
                 "deltaSuffix": "%", "negativeIsBetter": True,
                 "tooltip": "Total number of tickets created"}
 
     def _sla_pct(self, window):
-        """(% fulfilled, total) over resolved-status tickets carrying an SLA."""
-        total = fulfilled = 0
-        for t in self._scoped(window):
-            if t.sla_id is None or t.status_id not in self.resolved_ids:
-                continue
-            total += 1
-            if t.agreement_status == "Fulfilled":
-                fulfilled += 1
-        return (fulfilled / total * 100 if total else None), total
+        """(% met, met+breached) — same sla_verdict definition as analytics()."""
+        now = datetime.utcnow()
+        v = Counter(sla_verdict(t, self.resolved_ids, now) for t in self._scoped(window))
+        total = v["met"] + v["breached"]
+        return (v["met"] / total * 100 if total else None), total
 
     def _card_sla_fulfilled(self) -> dict:
         cur_pct, _ = self._sla_pct(self._cur)
         prev_pct, _ = self._sla_pct(self._prev)
-        return {"title": "% SLA Fulfilled", "value": self._round(cur_pct, 0),
-                "suffix": "%", "delta": self._change(cur_pct, prev_pct, 0),
-                "deltaSuffix": "%",
-                "tooltip": "% of tickets created that were resolved within SLA"}
+        # a rate's change is in percentage points (27.3% vs 25.0% -> +2.3 pts), not a relative %;
+        # value to 1 place, the same 46.7% the dashboard KPI strip shows
+        return self._metric_card("% SLA Fulfilled", cur_pct, prev_pct, " pts", suffix="%",
+                                 tooltip="% of tickets created that were resolved within SLA")
 
     def _avg_first_response(self, window):
-        vals = [t.first_response_time / 3600 for t in self._scoped(window)
-                if t.sla_id is not None and t.first_responded_on is not None
-                and t.first_response_time is not None]
+        # Same definition as analytics() (the KPI value the delta sits next to):
+        # wall-clock hours created→first response, every ticket in the window.
+        vals = [(t.first_responded_on - t.created_at).total_seconds() / 3600
+                for t in self._scoped(window)
+                if t.first_responded_on and t.first_responded_on >= t.created_at]
         return sum(vals) / len(vals) if vals else None
 
     def _card_avg_first_response(self) -> dict:
         cur = self._avg_first_response(self._cur)
         prev = self._avg_first_response(self._prev)
-        return {"title": "Avg. First Response", "value": self._round(cur),
-                "suffix": " hrs", "delta": self._change(cur, prev),
-                "deltaSuffix": " hrs", "negativeIsBetter": True,
-                "tooltip": "Avg. time taken to first respond to a ticket"}
+        return self._metric_card("Avg. First Response", cur, prev, " hrs", suffix=" hrs", negativeIsBetter=True,
+                                 tooltip="Avg. time taken to first respond to a ticket")
 
     def _avg_resolution(self, window):
-        vals = [math.ceil(t.resolution_time / 86400) for t in self._scoped(window)
-                if t.sla_id is not None and t.status_id in self.resolved_ids
-                and t.resolution_time is not None]
+        # Same definition as analytics(): wall-clock days created→resolved.
+        vals = [(t.resolution_date - t.created_at).total_seconds() / 86400
+                for t in self._scoped(window)
+                if t.resolution_date and t.resolution_date >= t.created_at]
         return sum(vals) / len(vals) if vals else None
 
     def _card_avg_resolution(self) -> dict:
         cur = self._avg_resolution(self._cur)
         prev = self._avg_resolution(self._prev)
-        return {"title": "Avg. Resolution", "value": self._round(cur),
-                "suffix": " days", "delta": self._change(cur, prev),
-                "deltaSuffix": " days", "negativeIsBetter": True,
-                "tooltip": "Avg. time taken to resolve a ticket"}
+        return self._metric_card("Avg. Resolution", cur, prev, " days", suffix=" days", negativeIsBetter=True,
+                                 tooltip="Avg. time taken to resolve a ticket")
 
     def _avg_feedback(self, window):
-        # keyed off resolution_date (feedback belongs to the resolution period)
-        vals = [t.feedback_rating * 5 for t in self._scoped(window, "resolution_date")
+        # tickets CREATED in the window, like the Avg feedback value analytics() shows beside it
+        vals = [t.feedback_rating * 5 for t in self._scoped(window)
                 if t.feedback_rating and t.feedback_rating > 0]
         return sum(vals) / len(vals) if vals else None
 
     def _card_avg_feedback(self) -> dict:
         cur = self._avg_feedback(self._cur)
         prev = self._avg_feedback(self._prev)
-        return {"title": "Avg. Feedback Rating", "value": self._round(cur),
-                "suffix": "/5", "delta": self._change(cur, prev),
-                "deltaSuffix": " stars",
-                "tooltip": "Avg. feedback rating for tickets resolved in this period"}
+        return self._metric_card("Avg. Feedback Rating", cur, prev, " stars", suffix="/5",
+                                 tooltip="Avg. feedback rating for tickets created in this period")
 
     # ─── trend (get_trend_data) ──────────────────────────────────────────────
     def trend(self) -> list:
@@ -389,6 +473,7 @@ class NativeDashboard:
     def _ticket_trend(self) -> dict:
         by_day: dict = {}
         total = 0
+        now = datetime.utcnow()
         for t in self._scoped(self._cur):
             d = t.created_at.date().isoformat()
             row = by_day.setdefault(d, {"date": d, OPEN: 0, "Closed": 0,
@@ -398,10 +483,11 @@ class NativeDashboard:
                 row[OPEN] += 1
             if t.status_id in self.resolved_ids:
                 row["Closed"] += 1
-            if t.sla_id is not None and t.status_id in self.resolved_ids:
+            # SLA % per day = met / (met + breached), the same verdict as the SLA card
+            verdict = sla_verdict(t, self.resolved_ids, now)
+            if verdict:
                 row["_sla"] += 1
-                if t.agreement_status == "Fulfilled":
-                    row["_f"] += 1
+                row["_f"] += verdict == "met"
         data = []
         for d in sorted(by_day):
             row = by_day[d]
@@ -470,7 +556,17 @@ class NativeDashboard:
         return self._pie_or_bar(rows, None, "priority", "priority", "Priority")
 
     def _by_channel(self) -> dict:
-        rows = self._counts(lambda t: "Portal" if t.via_customer_portal else "Email")
+        from . import tickets as hd_tickets  # lazy: dashboard stays import-light
+        scoped = list(self._scoped(self._cur))
+        try:
+            from grc.services import itsm_service
+            findings = itsm_service.native_ticket_origins(
+                self.db, self.tid, [str(t.id) for t in scoped])
+        except Exception:  # noqa: BLE001 — a failed lookup only loses the finding bucket
+            findings = {}
+        agents = hd_tickets.agent_emails(self.db, self.tid)
+        c = Counter(hd_tickets.ticket_channel(t, str(t.id) in findings, agents) for t in scoped)
+        rows = [{"_k": k, "count": n} for k, n in c.most_common()]
         data = [{"channel": r["_k"], "count": r["count"]} for r in rows]
         return _pie(data, "tickets_by_channel", "Tickets by Channel",
                     "Percentage of total tickets by channel", "channel", "count")
@@ -497,7 +593,7 @@ def dashboard_data(
 ):
     """§ get_dashboard_data. Agent/team scoped. A non-manager may read the
     tenant-wide aggregate (no agent, no team — read-only, same rollup the ungated
-    /dashboard-analytics already exposes) and their OWN agent data, but not
+    /dashboard-overview already exposes) and their OWN agent data, but not
     another agent's or a team's (403). Resolve @me FIRST so an agent reading
     their own stats passes the gate."""
     if agent == "@me":
@@ -527,10 +623,24 @@ def dashboard_overview(
     db: Session = Depends(get_db),
     _: bool = Depends(require_view),
 ):
-    """Tenant-wide analytics() with an optional window — the range-aware twin of
-    /dashboard-analytics that backs the UI's 7/30/90-day selector. Same shape;
+    """Tenant-wide analytics() with an optional window — backs the UI's
+    7/30/90-day selector (no dates = all tickets + 30-day trend). Same shape;
     KPIs + breakdowns scoped to the window, trend spans it. Ungated read-only."""
     return analytics(db, tenant_id(db), from_date, to_date)
+
+
+@dashboard_router.get("/dashboard-agent-performance")
+def dashboard_agent_performance(
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _: bool = Depends(require_view),
+):
+    """Per-agent performance over the dashboard window. Same gate as
+    /dashboard-data: a manager sees every agent; anyone else only their own row."""
+    agent = None if _is_manager(db, current_user) else current_user.email
+    return agent_performance(db, tenant_id(db), from_date, to_date, agent)
 
 
 if __name__ == "__main__":

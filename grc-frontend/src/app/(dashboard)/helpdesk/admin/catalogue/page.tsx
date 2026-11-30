@@ -4,14 +4,24 @@
 // (with the business <-> technical dependency links) and request items.
 // Backend: /helpdesk/admin/catalogue/* (catalogue_admin.py). Retiring is
 // reversible (enabled=false) so a retired row can be restored.
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   FolderTree, Layers, Server, ClipboardList, Pencil, Archive, RotateCcw,
-  ChevronRight, ChevronDown, Link2, Plus, X, Search, BookMarked,
+  ChevronRight, ChevronDown, Link2, Plus, X, Search, BookMarked, Sparkles,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Textarea, Toggle } from "../../_admin";
+import { SkillRequirementsTab } from "../../_skills";
+import { HowThisWorks } from "../../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { htmlToText, isHtml } from "@/components/editor/content";
+
+// a request item's description is editor HTML (older rows plain text): one-line cells and search use its text
+const plain = (v: any) => (isHtml(String(v || "")) ? htmlToText(String(v)) : v);
+import { AiSuggest } from "../../_ai_assist";
+import { confirmDialog } from "../../_confirm";
+import { useOpenRecord, useQueryParam } from "@/lib/useQueryParam";
 
 const BASE = "/helpdesk/admin/catalogue";
 
@@ -55,7 +65,7 @@ type Opt = { value: string; label: string };
 type FieldDef = {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "number" | "select" | "ref" | "bool";
+  kind: "text" | "textarea" | "rich" | "number" | "select" | "ref" | "bool";
   required?: boolean;
   createOnly?: boolean;
   options?: Opt[];
@@ -118,8 +128,9 @@ function EmptyAction({ icon: Icon, title, hint, action }: {
 
 // ── one CRUD tab (table + create/edit modal + retire/restore) ───────────────
 function EntityTab({
-  noun, icon, rows, loading, path, fields, columns, reloadAll, renderExpanded,
+  noun, icon, rows, loading, path, fields, columns, reloadAll, renderExpanded, ai,
 }: {
+  ai?: string; // AI-suggest form key
   noun: string;
   icon: typeof FolderTree;
   rows: any[];
@@ -130,6 +141,7 @@ function EntityTab({
   reloadAll: () => void;
   renderExpanded?: (row: any) => ReactNode;
 }) {
+  const nouns = noun.endsWith("y") ? `${noun.slice(0, -1)}ies` : `${noun}s`; // Category -> Categories
   const [q, setQ] = useState("");
   const [showRetired, setShowRetired] = useState(true);
   const [editing, setEditing] = useState<{ row: any | null } | null>(null);
@@ -145,12 +157,20 @@ function EntityTab({
     return rows.filter((r) => {
       if (!showRetired && r.enabled === false) return false;
       if (!s) return true;
-      return [r.code, r.name, r.description].some((v) => String(v || "").toLowerCase().includes(s));
+      return [r.code, r.name, plain(r.description)].some((v) => String(v || "").toLowerCase().includes(s));
     });
   }, [rows, q, showRetired]);
 
-  const openCreate = () => { setForm(initForm(fields)); setErr(null); setEditing({ row: null }); };
-  const openEdit = (row: any) => { setForm(initForm(fields, row)); setErr(null); setEditing({ row }); };
+  // the record being edited is in the URL (?tab=…&open=<id> / open=new): Back closes the dialog and stays on this tab
+  const openP = useOpenRecord(loading ? undefined : rows);
+  useEffect(() => {
+    setErr(null);
+    if (openP.isNew) { setForm(initForm(fields)); setEditing({ row: null }); }
+    else if (openP.row) { setForm(initForm(fields, openP.row)); setEditing({ row: openP.row }); }
+    else setEditing(null);
+  }, [openP.id, !!openP.row]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openCreate = () => openP.open("new");
+  const openEdit = (row: any) => openP.open(row.id);
 
   const save = async () => {
     if (!editing) return;
@@ -170,12 +190,12 @@ function EntityTab({
       ? await write("patch", `${BASE}${path}/${editing.row.id}`, payload)
       : await write("post", `${BASE}${path}`, payload);
     setBusy(false);
-    if (r.ok) { setEditing(null); reloadAll(); }
+    if (r.ok) { openP.close(); reloadAll(); }
     else setErr(r.error || "Save failed.");
   };
 
   const retire = async (row: any) => {
-    if (!window.confirm(`Retire “${row.name || row.code}”? It stays in the catalogue but is hidden from new requests, and can be restored.`)) return;
+    if (!(await confirmDialog({ message: `Retire “${row.name || row.code}”? It stays in the catalogue but is hidden from new requests, and can be restored.`, confirmLabel: "Retire", danger: true }))) return;
     setPending(row.id); setRowErr(null);
     const r = await write("post", `${BASE}${path}/${row.id}/retire`);
     setPending(null);
@@ -198,8 +218,8 @@ function EntityTab({
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${noun.toLowerCase()}s…`}
-              aria-label={`Search ${noun.toLowerCase()}s`}
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${nouns.toLowerCase()}…`}
+              aria-label={`Search ${nouns.toLowerCase()}`}
               className="w-72 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)] focus:ring-2 focus:ring-[var(--color-base)]/15" />
           </div>
           {rows.length > 0 && (
@@ -221,14 +241,14 @@ function EntityTab({
         </div>
       )}
 
-      {loading && rows.length === 0 ? <Loading what={`${noun.toLowerCase()}s`} />
+      {loading && rows.length === 0 ? <Loading what={nouns.toLowerCase()} />
         : rows.length === 0 ? (
-          <EmptyAction icon={icon} title={`No ${noun.toLowerCase()}s yet — add your first`}
-            hint={`${noun}s you create here appear in the catalogue and can be retired or restored at any time.`}
+          <EmptyAction icon={icon} title={`No ${nouns.toLowerCase()} yet — add your first`}
+            hint={`${nouns} you create here appear in the catalogue and can be retired or restored at any time.`}
             action={<NewBtn onClick={openCreate} label={`New ${noun.toLowerCase()}`} />} />
         )
         : visible.length === 0 ? (
-          <Empty icon={icon} title={`No ${noun.toLowerCase()}s found`}
+          <Empty icon={icon} title={`No ${nouns.toLowerCase()} found`}
             hint={q ? "Try a different search, or show retired rows." : "Everything here is retired — turn on “Show retired” to see it."} />
         ) : (
           <Table head={head}>
@@ -279,16 +299,17 @@ function EntityTab({
 
       <Modal
         open={!!editing}
-        onClose={() => setEditing(null)}
-        title={`${editing && editing.row ? "Edit" : "New"} ${noun.toLowerCase()}`}
+        onClose={openP.close}
+        title={editing && editing.row ? `${noun} — ${editing.row.name || editing.row.code}` : `New ${noun.toLowerCase()}`}
         subtitle={editing && editing.row ? `Code ${editing.row.code}` : undefined}
         footer={<>
-          <Btn variant="ghost" onClick={() => setEditing(null)}>Cancel</Btn>
+          <Btn variant="ghost" onClick={openP.close}>Cancel</Btn>
           <Btn variant="primary" busy={busy} onClick={save}>{editing && editing.row ? "Save changes" : "Create"}</Btn>
         </>}
       >
         <FormError msg={err} />
         <div className="space-y-3.5">
+          {ai && editing && <AiSuggest form={ai} text={{ name: String(form.name ?? ""), description: String(form.description ?? "") }} obj={form} keys={fields.filter((d) => d.key !== "code" && d.key !== "name").map((d) => d.key)} patch={(p) => setForm((f) => ({ ...f, ...p }))} />}
           {fields.map((d) => {
             if (d.createOnly && editing && editing.row) return null;
             const set = (v: string | boolean) => setForm((f) => ({ ...f, [d.key]: v }));
@@ -299,6 +320,8 @@ function EntityTab({
             let control: ReactNode;
             if (d.kind === "textarea") {
               control = <Textarea value={val} onChange={(e) => set(e.target.value)} />;
+            } else if (d.kind === "rich") {
+              control = <RichEditor value={val} onChange={set} minHeight={110} />;
             } else if (d.kind === "number") {
               control = <Input type="number" step="any" value={val} onChange={(e) => set(e.target.value)} />;
             } else if (d.kind === "select" || d.kind === "ref") {
@@ -397,7 +420,8 @@ function Dependencies({ service, technical, reloadAll }: { service: any; technic
 }
 
 // ── page ────────────────────────────────────────────────────────────────────
-type TabKey = "categories" | "services" | "technical" | "requests";
+type TabKey = "categories" | "services" | "technical" | "requests" | "skills";
+const TAB_KEYS: readonly TabKey[] = ["categories", "services", "technical", "requests", "skills"];
 
 export default function CatalogueAdminPage() {
   const cats = useHd<any>(`${BASE}/categories`);
@@ -406,7 +430,13 @@ export default function CatalogueAdminPage() {
   const reqs = useHd<any>(`${BASE}/requests`);
   // CI types come from the CMDB admin (reused by the request-item form picker).
   const ciTypesRes = useHd<any>(`/helpdesk/admin/cmdb/types`);
-  const [tab, setTab] = useState<TabKey>("categories");
+  const teamsRes = useHd<any>("/helpdesk/teams");
+  const teamName = useMemo(() => {
+    const d = teamsRes.data;
+    const list: any[] = Array.isArray(d) ? d : Array.isArray(d?.teams) ? d.teams : [];
+    return new Map(list.map((t) => [t.id, t.team_name || t.name]));
+  }, [teamsRes.data]);
+  const [tab, setTab] = useQueryParam<TabKey>("tab", "categories", TAB_KEYS); // ?tab=: Back/reload keep it
 
   const categories: any[] = Array.isArray(cats.data?.categories) ? cats.data.categories : [];
   const services: any[] = Array.isArray(svcs.data?.services) ? svcs.data.services : [];
@@ -453,7 +483,7 @@ export default function CatalogueAdminPage() {
     { key: "business_service_id", label: "Business service", kind: "ref", options: svcOpts },
     { key: "category_id", label: "Category", kind: "ref", options: catOpts },
     { key: "ci_type_id", label: "Asset type (CI type)", kind: "ref", options: ciTypeOpts },
-    { key: "description", label: "Description", kind: "textarea" },
+    { key: "description", label: "Description", kind: "rich", hint: "Shown to requesters when they pick this item in the portal." },
     { key: "approval_required", label: "Approval required", kind: "bool" },
     { key: "approver_role", label: "Approver role", kind: "text" },
     { key: "fulfilment_team_id", label: "Fulfilment team ID", kind: "number" },
@@ -465,7 +495,7 @@ export default function CatalogueAdminPage() {
   const nameCell = (r: any) => (
     <div>
       <div className="font-medium text-[var(--color-text)]">{r.name}</div>
-      {r.description && <Sub>{r.description}</Sub>}
+      {r.description && <Sub>{plain(r.description)}</Sub>}
     </div>
   );
   const codeCell = (r: any) => <span className="font-mono text-xs text-slate-500">{r.code}</span>;
@@ -486,7 +516,7 @@ export default function CatalogueAdminPage() {
   const technicalCols: ColDef[] = [
     { head: "Name", cell: nameCell },
     { head: "Code", cell: codeCell },
-    { head: "Owner team", cell: (r) => (r.owner_team_id == null ? <Dash /> : `#${r.owner_team_id}`) },
+    { head: "Owner team", cell: (r) => (r.owner_team_id == null ? <Dash /> : teamName.get(r.owner_team_id) || `#${r.owner_team_id}`) },
     { head: "Status", cell: (r) => <Chip value={r.status} /> },
   ];
   const requestCols: ColDef[] = [
@@ -499,11 +529,12 @@ export default function CatalogueAdminPage() {
     { head: "Cost", cell: (r) => (r.cost == null ? <Dash /> : r.cost) },
   ];
 
-  const tabs: { key: TabKey; label: string; icon: typeof FolderTree; count: number; hint: string }[] = [
+  const tabs: { key: TabKey; label: string; icon: typeof FolderTree; count?: number; hint: string }[] = [
     { key: "categories", label: "Categories", icon: FolderTree, count: categories.length, hint: "Group services and request items so users can find them." },
     { key: "services", label: "Business Services", icon: Layers, count: services.length, hint: "What the business consumes. Expand a row to link the technical services behind it." },
     { key: "technical", label: "Technical Services", icon: Server, count: technical.length, hint: "The underlying systems that deliver business services." },
     { key: "requests", label: "Request Items", icon: ClipboardList, count: requests.length, hint: "The things users can ask for from the portal, with their approval and SLA rules." },
+    { key: "skills", label: "Skill requirements", icon: Sparkles, hint: "The skills a ticket needs, by incident category, ticket type, business service or request item. Used by skills-based routing." },
   ];
   const activeTab = tabs.find((t) => t.key === tab) || tabs[0];
 
@@ -512,6 +543,13 @@ export default function CatalogueAdminPage() {
       <PageHeader icon={BookMarked} title="Service Catalogue"
         subtitle="Manage categories, business and technical services, and the request items users can raise"
         actions={<RefreshBtn onClick={reloadAll} loading={loading} />} />
+      <HowThisWorks>
+        The catalogue is what requesters can ask for. Build it left to right: <b>Categories</b> first, then the{" "}
+        <b>Business services</b> in them, then the <b>Request items</b> people pick on the portal Request page. When a
+        requester submits a request item, its fulfilment team gets the ticket (unless a team was already chosen) and, if
+        Approval required is on, the request waits for approval before work starts. Retire hides a row without deleting
+        it, and Restore brings it back.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
 
       <div role="tablist" aria-label="Catalogue sections" className="flex flex-wrap gap-1 border-b border-slate-200">
@@ -525,7 +563,7 @@ export default function CatalogueAdminPage() {
                   ? "border-[var(--color-base)] bg-[var(--color-base)]/5 text-[var(--color-base)]"
                   : "border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-700"}`}>
               <Icon size={15} /> {t.label}
-              <span className={`rounded-full px-2 py-0.5 text-xs ${active ? "bg-[var(--color-base)]/10 text-[var(--color-base)]" : "bg-slate-100 text-slate-500"}`}>{t.count}</span>
+              {t.count !== undefined && <span className={`rounded-full px-2 py-0.5 text-xs ${active ? "bg-[var(--color-base)]/10 text-[var(--color-base)]" : "bg-slate-100 text-slate-500"}`}>{t.count}</span>}
             </button>
           );
         })}
@@ -534,11 +572,11 @@ export default function CatalogueAdminPage() {
 
       {tab === "categories" && (
         <EntityTab noun="Category" icon={FolderTree} rows={categories} loading={cats.loading} path="/categories"
-          fields={categoryFields} columns={categoryCols} reloadAll={reloadAll} />
+          fields={categoryFields} columns={categoryCols} reloadAll={reloadAll} ai="catalogue_category" />
       )}
       {tab === "services" && (
         <EntityTab noun="Business service" icon={Layers} rows={services} loading={svcs.loading} path="/services"
-          fields={serviceFields} columns={serviceCols} reloadAll={reloadAll}
+          fields={serviceFields} columns={serviceCols} reloadAll={reloadAll} ai="catalogue_service"
           renderExpanded={(row) => <Dependencies service={row} technical={technical} reloadAll={reloadAll} />} />
       )}
       {tab === "technical" && (
@@ -547,8 +585,9 @@ export default function CatalogueAdminPage() {
       )}
       {tab === "requests" && (
         <EntityTab noun="Request item" icon={ClipboardList} rows={requests} loading={reqs.loading} path="/requests"
-          fields={requestFields} columns={requestCols} reloadAll={reloadAll} />
+          fields={requestFields} columns={requestCols} reloadAll={reloadAll} ai="catalogue_item" />
       )}
+      {tab === "skills" && <SkillRequirementsTab />}
     </div>
   );
 }

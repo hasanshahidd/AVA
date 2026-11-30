@@ -145,6 +145,9 @@ def _advisory_to_dict(a: Advisory, *, with_cves: bool = False,
         "status": a.status,
         "source_id": a.source_id,
         "cve_count": len(a.cves),
+        # for the list's search ("Match on" CVE / product); the same rows cve_count counts
+        "cve_ids": [c.cve_id for c in a.cves if c.cve_id],
+        "products": sorted({c.affected_product for c in a.cves if c.affected_product}),
         "asset_affected_count": a.asset_affected_count or 0,
         "asset_total_count": a.asset_total_count or 0,
         "published_at": a.published_at.isoformat() if a.published_at else None,
@@ -256,7 +259,16 @@ def list_advisories(
     )
     dicts = [_advisory_to_dict(a) for a in advisories]
     _annotate_sources(dicts, advisories, db, tenant_id)
-    return {"advisories": dicts, "summary": _summary(advisories)}
+    summary = _summary(advisories)
+    # Distinct assets — summing per-advisory asset_affected_count double-counts
+    # an asset hit by several advisories.
+    summary["assets_affected"] = (
+        db.query(func.count(func.distinct(AdvisoryAssetApplicability.asset_id)))
+        .filter(AdvisoryAssetApplicability.tenant_id == tenant_id,
+                AdvisoryAssetApplicability.verdict == "affected")
+        .scalar() or 0
+    )
+    return {"advisories": dicts, "summary": summary}
 
 
 @router.post("")

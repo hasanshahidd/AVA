@@ -14,6 +14,15 @@ import {
   SeverityBadge, StatusBadge, RichText, VulnCard, RegionPicker,
   MatchPanel, MatchReport, HistoryTimeline, FlowStrip,
 } from './_components/ui';
+import {
+  Drill, FilterChips, LegendRows, StackBar, BarList, SmartSearch, TileMenu, usePageFilters, useUrlSmartSearch, merge, type Datum,
+} from '@/components/interactive';
+import { applyLocal } from '@/lib/interactive/localEntity';
+import { toAdvisoryRows, type AdvisoryRow } from '@/lib/interactive/cData';
+import { ADV_FACETS, ADV_GET, ADV_STATUS, advisoryAssetsTarget } from '@/lib/interactive/entities/advisories';
+import { idList, useInventoryIds } from '@/lib/interactive/cHooks';
+import { SEV } from '@/lib/interactive/tokens';
+import { useUrlState } from '@/lib/interactive/nav';
 
 interface AdvisorySource {
   key: string;
@@ -34,24 +43,8 @@ interface AffectedAsset {
   items: { advisory_id: number; advisory_title: string; cve_id: string }[];
 }
 
-const ALL = 'all';
 // Multinational buckets sort first, then countries alphabetically, Unclassified last.
 const REGION_ORDER = ['US', 'EU', 'UK', 'Global'];
-
-function FilterSelect({ label, value, options, onChange }: {
-  label: string; value: string; options: string[]; onChange: (v: string) => void;
-}) {
-  return (
-    <label className="flex shrink-0 flex-col gap-0.5">
-      <span className="text-[10px] font-semibold uppercase tracking-wide cw-text-muted">{label}</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)}
-        className="w-[5.5rem] shrink-0 truncate rounded-md border border-[var(--color-border)] bg-transparent px-2 py-1 text-xs cw-text-default">
-        <option value={ALL}>All</option>
-        {options.map((o) => <option key={o} value={o}>{o}</option>)}
-      </select>
-    </label>
-  );
-}
 
 function regionRank(region: string): number {
   if (region === 'Unclassified') return REGION_ORDER.length + 1;  // always last
@@ -108,7 +101,10 @@ export default function AdvisoriesPage() {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [affectedOpen, setAffectedOpen] = useState(false);
   const [syncMsg, setSyncMsg] = useState<Flash | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // the advisory open in the right panel is URL state (r.sel): Back from its page or from an asset reopens it
+  const [selRaw, setSelRaw] = useUrlState<string>('r.sel', '');
+  const selectedId = selRaw && Number.isFinite(Number(selRaw)) ? Number(selRaw) : null;
+  const setSelectedId = (id: number | null) => setSelRaw(id == null ? null : String(id), 'replace');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [feedKeys, setFeedKeys] = useState<Set<string>>(new Set());
   // Match selection + right-panel mode (detail | match | report | history).
@@ -119,12 +115,10 @@ export default function AdvisoriesPage() {
   const [reportTitle, setReportTitle] = useState<string>('Match report');
   const [reportSessionId, setReportSessionId] = useState<number | null>(null);
 
-  const [fRegion, setFRegion] = useState(ALL);
-  const [fOrigin, setFOrigin] = useState(ALL);
-  const [fSource, setFSource] = useState(ALL);
-  const [fSeverity, setFSeverity] = useState(ALL);
-  const [fStatus, setFStatus] = useState(ALL);
-  const [fYear, setFYear] = useState(ALL);
+  // Filters live in the URL: ?f.* (this list: search, "Match on", facets) and ?pf.* (page cross-filter set by
+  // Ctrl+click on a tile). Both narrow the list; tiles follow the page cross-filter only (KIT count rule).
+  const [s, setS] = useUrlSmartSearch('f');
+  const pf = usePageFilters();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['advisories'],
@@ -147,7 +141,6 @@ export default function AdvisoriesPage() {
   const { data: affectedData } = useQuery({
     queryKey: ['advisory-affected-assets'],
     queryFn: async () => (await advisoriesApi.affectedAssets()).data as { assets: AffectedAsset[]; total: number },
-    enabled: affectedOpen,
   });
 
   const uploadMutation = useMutation({
@@ -208,25 +201,18 @@ export default function AdvisoriesPage() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const regionOptions = useMemo(
-    () => Array.from(new Set(advisories.map((a) => a.region).filter(Boolean) as string[])).sort(),
-    [advisories]);
-  const sourceOptions = useMemo(
-    () => Array.from(new Set(advisories.map((a) => sourceLabel(a)).filter(Boolean) as string[])).sort(),
-    [advisories]);
-  const yearOptions = useMemo(
-    () => Array.from(new Set(advisories.map((a) => advYear(a)))).sort((a, b) =>
-      (a === 'Undated' ? 1 : b === 'Undated' ? -1 : b.localeCompare(a))),
-    [advisories]);
-
-  const filtered = useMemo(() => advisories.filter((a) =>
-    (fRegion === ALL || a.region === fRegion) &&
-    (fOrigin === ALL || (fOrigin === 'synced' ? a.origin === 'sync' : a.origin !== 'sync')) &&
-    (fSource === ALL || sourceLabel(a) === fSource) &&
-    (fYear === ALL || advYear(a) === fYear) &&
-    (fSeverity === ALL || (a.severity || '').toLowerCase() === fSeverity) &&
-    (fStatus === ALL || a.status === fStatus)
-  ), [advisories, fRegion, fOrigin, fSource, fYear, fSeverity, fStatus]);
+  // One row model for tiles, list and drawer (lib/interactive/cData): the same matcher counts all three.
+  const rows = useMemo(() => toAdvisoryRows(advisories, affectedData?.assets ?? []), [advisories, affectedData]);
+  const rowById = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
+  const listFilters = useMemo(() => merge(pf.filters, s.filters), [pf.filters, s.filters]);
+  const searching = !!s.q || Object.keys(listFilters).length > 0;
+  const filtered = useMemo(() => {
+    const keep = new Set(applyLocal(rows, listFilters, ADV_FACETS, ADV_GET, s.q, s.matchOn).map((r) => r.id));
+    return advisories.filter((a) => keep.has(a.id));
+  }, [advisories, rows, listFilters, s.q, s.matchOn]);
+  /** rows under the page cross-filter with this datum on top (its own dimension lifted) */
+  const under = (d: Record<string, string> = {}): AdvisoryRow[] => applyLocal(rows, merge(pf.filters, d), ADV_FACETS, ADV_GET);
+  const affectedIds = useInventoryIds(Array.from(new Set(under().flatMap((r) => r.affected_asset_ids))));
 
   // Group the filtered list hierarchically: region → source → advisories.
   // Region order = REGION_ORDER then name; sources A–Z within a region.
@@ -340,8 +326,18 @@ export default function AdvisoriesPage() {
     );
   }
 
-  const summary = data?.summary ?? {};
-  const affectedTotal = advisories.reduce((n, a) => n + (a.asset_affected_count || 0), 0);
+  // While a search or filter is active every level is open, so matches are never hidden inside a collapsed group.
+  const isCollapsed = (k: string) => !searching && collapsed.has(k);
+  const sevParts: Datum[] = (['critical', 'high', 'medium', 'low', 'none'] as const).map((k) => ({
+    key: k, label: k === 'none' ? 'Not rated' : SEV[k].label, n: under({ severity: k }).length, c: k === 'none' ? '#94A3B8' : SEV[k].c, filters: { severity: k },
+  }));
+  const statusParts: Datum[] = ADV_STATUS.map((o, i) => ({ key: o.value, label: o.label, n: under({ status: o.value }).length, c: ['#DC2626', '#D97706', '#16A34A', '#64748B'][i], filters: { status: o.value } }));
+  const sourceParts: Datum[] = Array.from(new Set(rows.map((r) => r.source))).map((src) => ({ key: src, label: src, n: under({ source: src }).length, filters: { source: src } }))
+    .sort((a, b) => b.n - a.n).slice(0, 6);
+  const groupDrill = (d: Record<string, string>, n: number, label: string) => (
+    <Drill entity="advisories" scope="none" filters={merge(listFilters, d)} count={n} label={label} variant="text" disabled={!!s.q}
+      className="border-0 bg-transparent p-0 font-semibold">{n}</Drill>
+  );
   const apiSources = sourcesData?.sources ?? [];
   const sourceCount = apiSources.length;
   const uploadedDocs = advisories.filter((a) => a.origin === 'upload');
@@ -360,23 +356,48 @@ export default function AdvisoriesPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[
-          { l: 'Advisories', v: summary.total ?? advisories.length, hint: 'Show all',
-            onClick: () => { setFStatus(ALL); setFRegion(ALL); setFSource(ALL); setFSeverity(ALL); setFOrigin(ALL); setFYear(ALL); } },
-          { l: 'Open', v: summary.open ?? 0, hint: 'Filter open', onClick: () => setFStatus('open') },
-          { l: 'Assets affected', v: affectedTotal, hint: 'See which', onClick: () => setAffectedOpen(true) },
-          { l: 'Sources', v: sourceCount, hint: 'Manage', onClick: () => setSourcesOpen(true) },
-        ].map((k) => (
-          <button key={k.l} onClick={k.onClick}
-            className="cw-card group flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:border-[var(--color-primary)]">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        {([
+          { l: 'Advisories', hint: 'Open the list', entity: 'advisories', f: {}, n: under().length, title: undefined },
+          { l: 'Not resolved (status open)', hint: `${under({ status: 'open', checked: '0' }).length} not yet matched against assets`, entity: 'advisories', f: { status: 'open' }, n: under({ status: 'open' }).length, title: undefined },
+          { l: 'Affecting our assets', hint: 'Advisories with an affected asset', entity: 'advisories', f: { has_exposure: '1' }, n: under({ has_exposure: '1' }).length, title: undefined },
+          { l: 'Assets affected', hint: 'See which assets', entity: 'assets', f: { id: idList(affectedIds) }, n: affectedIds.length, title: 'Assets affected by advisories' },
+        ] as const).map((k) => (
+          <Drill as="div" key={k.l} entity={k.entity} filters={k.f} count={k.n} label={k.l} title={k.title} variant="none" scope={k.entity === 'assets' ? 'none' : 'page'}
+            className="cw-card group flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:border-[var(--color-primary)]">
             <div className="min-w-0">
               <p className="text-[11px] font-medium cw-text-muted">{k.l}</p>
               <p className="mt-0.5 text-[10px] font-medium text-[var(--color-primary)]">{k.hint} →</p>
             </div>
-            <p className="text-xl font-semibold leading-none cw-text-default">{k.v}</p>
-          </button>
+            <p className="text-xl font-semibold leading-none cw-text-default">{k.n}</p>
+          </Drill>
         ))}
+        <button onClick={() => setSourcesOpen(true)}
+          className="cw-card group flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:border-[var(--color-primary)]">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium cw-text-muted">Sources</p>
+            <p className="mt-0.5 text-[10px] font-medium text-[var(--color-primary)]">Manage →</p>
+          </div>
+          <p className="text-xl font-semibold leading-none cw-text-default">{sourceCount}</p>
+        </button>
+      </div>
+
+      <div><FilterChips entity="advisories" label="Page filtered by" floating /></div>
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <div className="cw-card flex flex-col gap-2 p-3" data-tile>
+          <div className="flex items-center justify-between"><h3 className="text-xs font-semibold cw-text-default">Advisories by severity</h3><TileMenu entity="advisories" title="Advisories by severity" /></div>
+          <StackBar entity="advisories" parts={sevParts} label="Advisories by severity" />
+          <LegendRows entity="advisories" parts={sevParts} total={sevParts.reduce((n, p) => n + p.n, 0)} />
+        </div>
+        <div className="cw-card flex flex-col gap-2 p-3" data-tile>
+          <div className="flex items-center justify-between"><h3 className="text-xs font-semibold cw-text-default">Advisories by status</h3><TileMenu entity="advisories" title="Advisories by status" /></div>
+          <StackBar entity="advisories" parts={statusParts} label="Advisories by status" />
+          <LegendRows entity="advisories" parts={statusParts} total={statusParts.reduce((n, p) => n + p.n, 0)} />
+        </div>
+        <div className="cw-card flex flex-col gap-2 p-3" data-tile>
+          <div className="flex items-center justify-between"><h3 className="text-xs font-semibold cw-text-default">Advisories by source (top 6)</h3><TileMenu entity="advisories" title="Advisories by source" /></div>
+          <BarList entity="advisories" rows={sourceParts} labelWidth={150} />
+        </div>
       </div>
 
       <div className="cw-card p-3">
@@ -392,13 +413,10 @@ export default function AdvisoriesPage() {
               <button onClick={clearSel} className="font-medium text-[var(--color-primary)] hover:underline">Clear</button>
             </span>
           )}
-          <div className="flex flex-1 flex-wrap items-end gap-x-3 gap-y-2">
-            <FilterSelect label="Origin" value={fOrigin} options={['uploaded', 'synced']} onChange={setFOrigin} />
-            <FilterSelect label="Region" value={fRegion} options={regionOptions} onChange={setFRegion} />
-            <FilterSelect label="Year" value={fYear} options={yearOptions} onChange={setFYear} />
-            <FilterSelect label="Source" value={fSource} options={sourceOptions} onChange={setFSource} />
-            <FilterSelect label="Severity" value={fSeverity} options={['critical', 'high', 'medium', 'low']} onChange={setFSeverity} />
-            <FilterSelect label="Status" value={fStatus} options={['pending', 'open', 'resolved', 'not_applicable']} onChange={setFStatus} />
+          <div className="min-w-[280px] flex-1">
+            <SmartSearch entity="advisories" value={s} onChange={setS} placeholder="Search advisories: title, CVE, source, product…">
+              <span className="whitespace-nowrap text-xs cw-text-muted"><b className="cw-text-default" data-register-total={filtered.length}>{filtered.length}</b> of {advisories.length}</span>
+            </SmartSearch>
           </div>
           <button onClick={() => router.push('/advisories/history')}
             className="btn-primary mb-0.5 flex shrink-0 items-center gap-1.5 text-sm">
@@ -411,7 +429,9 @@ export default function AdvisoriesPage() {
         {filtered.length === 0 ? (
           <div className="px-4 py-10 text-center cw-text-muted">
             <ShieldAlert className="mx-auto mb-2 h-8 w-8" />
-            <p className="text-xs">No advisories match these filters.</p>
+            <p className="text-xs">No advisories match these filters.{' '}
+              {searching && <button className="font-semibold text-[var(--color-primary)] underline" onClick={() => { setS({ q: '', matchOn: [], filters: {} }); pf.clear(); }}>Clear filters</button>}
+            </p>
           </div>
         ) : (
           <table className="w-full text-xs">
@@ -429,7 +449,7 @@ export default function AdvisoriesPage() {
             </thead>
             <tbody>
               {grouped.map(({ region, sources, items }) => {
-                const regionCollapsed = collapsed.has(region);
+                const regionCollapsed = isCollapsed(region);
                 return (
                   <Fragment key={region}>
                     <tr className="border-t border-[var(--color-border)] bg-[var(--color-subtle)]">
@@ -445,11 +465,11 @@ export default function AdvisoriesPage() {
                           <span className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-medium cw-text-muted">{sources.length} source{sources.length === 1 ? '' : 's'}</span>
                         </button>
                       </td>
-                      <td className="px-3 py-2 text-right text-xs font-semibold cw-text-muted">{items.length}</td>
+                      <td className="px-3 py-2 text-right text-xs font-semibold cw-text-muted">{groupDrill({ region }, items.length, `Advisories · Region: ${region}`)}</td>
                     </tr>
                     {!regionCollapsed && sources.map(({ source, items: sItems, years }) => {
                       const key = srcKey(region, source);
-                      const srcCollapsed = collapsed.has(key);
+                      const srcCollapsed = isCollapsed(key);
                       return (
                         <Fragment key={key}>
                           <tr className="border-t border-[var(--color-border)]">
@@ -464,11 +484,11 @@ export default function AdvisoriesPage() {
                                 <span className="truncate text-xs font-semibold cw-text-default">{source}</span>
                               </button>
                             </td>
-                            <td className="px-3 py-1.5 text-right text-[11px] cw-text-muted">{sItems.length}</td>
+                            <td className="px-3 py-1.5 text-right text-[11px] cw-text-muted">{groupDrill({ region, source }, sItems.length, `Advisories · ${region} · ${source}`)}</td>
                           </tr>
                           {!srcCollapsed && years.map(({ year, months, items: yItems }) => {
                             const ykey = yrKey(region, source, year);
-                            const yrCollapsed = collapsed.has(ykey);
+                            const yrCollapsed = isCollapsed(ykey);
                             return (
                               <Fragment key={ykey}>
                                 <tr className="border-t border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -483,11 +503,11 @@ export default function AdvisoriesPage() {
                                       <span className="text-[11px] font-semibold text-[var(--color-primary)]">{year}</span>
                                     </button>
                                   </td>
-                                  <td className="px-3 py-1 text-right text-[11px] cw-text-muted">{yItems.length}</td>
+                                  <td className="px-3 py-1 text-right text-[11px] cw-text-muted">{groupDrill({ region, source, year }, yItems.length, `Advisories · ${region} · ${source} · ${year}`)}</td>
                                 </tr>
                                 {!yrCollapsed && months.map(({ month, items: mItems }) => {
                                   const mkey = mKey(region, source, year, month);
-                                  const mCollapsed = collapsed.has(mkey);
+                                  const mCollapsed = isCollapsed(mkey);
                                   return (
                                     <Fragment key={mkey}>
                                       <tr className="border-t border-[var(--color-border)]">
@@ -519,12 +539,19 @@ export default function AdvisoriesPage() {
                                           <td className="whitespace-nowrap px-3 py-2 cw-text-muted">{fmtDate(a.created_at)}</td>
                                           <td className="px-3 py-2 text-right cw-text-default">{a.cve_count}</td>
                                           <td className="px-3 py-2 text-right">
-                                            {a.asset_affected_count > 0
-                                              ? <span className="font-semibold text-red-600">{a.asset_affected_count}</span>
-                                              : <span className="cw-text-muted">0</span>}
+                                            {(() => {
+                                              // drills into the affected ASSETS; only wired where the applicability rows explain the stored count
+                                              const t = rowById.get(a.id) ? advisoryAssetsTarget(rowById.get(a.id)!) : null;
+                                              if (a.asset_affected_count > 0 && t) return <Drill entity="assets" scope="none" filters={t.filters} title={t.title} count={a.asset_affected_count} label={`Assets affected by ${a.title}`} variant="cell" className="border-0 bg-transparent p-0 font-semibold text-red-600">{a.asset_affected_count}</Drill>;
+                                              return a.asset_affected_count > 0 ? <span className="font-semibold text-red-600">{a.asset_affected_count}</span> : <span className="cw-text-muted">0</span>;
+                                            })()}
                                           </td>
-                                          <td className="px-3 py-2"><SeverityBadge severity={a.severity} /></td>
-                                          <td className="px-3 py-2"><StatusBadge status={a.status} /></td>
+                                          <td className="px-3 py-2">
+                                            <Drill entity="advisories" filters={{ severity: (a.severity || 'none').toLowerCase() }} count={under({ severity: (a.severity || 'none').toLowerCase() }).length} label={`Advisories · Severity: ${a.severity || 'not rated'}`} variant="none" className="border-0 bg-transparent p-0"><SeverityBadge severity={a.severity} /></Drill>
+                                          </td>
+                                          <td className="px-3 py-2">
+                                            <Drill entity="advisories" filters={{ status: a.status }} count={under({ status: a.status }).length} label={`Advisories · Status: ${a.status}`} variant="none" className="border-0 bg-transparent p-0"><StatusBadge status={a.status} /></Drill>
+                                          </td>
                                         </tr>
                                       ))}
                                     </Fragment>

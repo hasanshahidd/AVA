@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import Link from "next/link";
+import { CapturedReviewCount } from "@/app/(dashboard)/helpdesk/_navcount";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
@@ -24,6 +25,7 @@ import {
   AlertCircle,
   Bug,
   GitPullRequest,
+  Rocket,
   Clock,
   Workflow,
   Calendar,
@@ -49,6 +51,9 @@ import {
   Home,
   KeyRound,
   type LucideIcon,
+  FileSignature,
+  Search,
+  MapPin,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { clsx } from "clsx";
@@ -105,6 +110,8 @@ const extractModuleFromPerm = (perm: string): string => {
 const navigation: NavEntry[] = [
   // Cross-product home — no perm gate: always visible.
   { name: 'Performance', href: '/dashboard', icon: LayoutDashboard },
+  // Explore: cross-module search (the page checks each module's own view permission).
+  { name: 'Explore', href: '/search', icon: Search },
   {
     name: 'IT Asset',
     icon: Server,
@@ -147,15 +154,18 @@ const navigation: NavEntry[] = [
         items: [
           { name: 'Dashboard',        href: '/helpdesk/dashboard',  icon: LayoutDashboard, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Tickets',          href: '/helpdesk/tickets',    icon: Ticket,          requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Incidents',        href: '/helpdesk/incidents',  icon: AlertCircle,     requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Problems',         href: '/helpdesk/problems',   icon: Bug,             requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Incidents',        href: '/helpdesk/incidents',  icon: AlertCircle,     requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Problems',         href: '/helpdesk/problems',   icon: Bug,             requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Change calendar',  href: '/helpdesk/changes/calendar', icon: CalendarClock, requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Releases',         href: '/helpdesk/releases',   icon: Rocket,          requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:processes:view'] },
           { name: 'Agents',           href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Customers',        href: '/helpdesk/customers',  icon: Building2,       requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Contacts',         href: '/helpdesk/contacts',   icon: Contact,         requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Knowledge Base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Canned Responses', href: '/helpdesk/canned',     icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Teams',            href: '/helpdesk/teams',      icon: UsersRound,      requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Knowledge base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Canned Responses & Macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'My notifications', href: '/helpdesk/my-notifications', icon: Rss,         requiredPermissions: ['helpdesk:tickets:view'] },
         ],
       },
       {
@@ -165,9 +175,19 @@ const navigation: NavEntry[] = [
         name: 'Service Desk Admin',
         icon: Settings,
         items: [
+          { name: 'Customers',         href: '/helpdesk/customers',         icon: Building2, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Contacts',          href: '/helpdesk/contacts',          icon: Contact,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Service Catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'CMDB',              href: '/helpdesk/admin/cmdb',        icon: Server,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Governance',        href: '/helpdesk/admin/governance',  icon: Shield,   requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Escalations',       href: '/helpdesk/admin/escalations', icon: AlertTriangle, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Approval chains',   href: '/helpdesk/admin/approvals',   icon: ShieldCheck, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Workflows',         href: '/workflows?tab=templates&q=Help%20Desk', icon: Workflow, requiredPermissions: ['workflows:definitions:view'] },
+          { name: 'Locations',         href: '/helpdesk/admin/locations',   icon: MapPin, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Maintenance',       href: '/helpdesk/admin/maintenance', icon: CalendarClock, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Incident memory',   href: '/helpdesk/admin/memory',      icon: Bot,      requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Integrations',      href: '/helpdesk/integrations',      icon: Plug,     requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Channels',          href: '/helpdesk/admin/channels',    icon: MessageSquareText, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'] },
         ],
       },
@@ -175,6 +195,7 @@ const navigation: NavEntry[] = [
         name: 'End-user Portal',
         icon: ClipboardCheck,
         items: [
+          { name: 'Self-service home', href: '/helpdesk/portal',           icon: Home,              requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
           { name: 'Request something', href: '/helpdesk/portal/request',     icon: ClipboardCheck,    requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'] },
           { name: 'My Requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
           { name: 'My Approvals',      href: '/helpdesk/portal/my-approvals', icon: ShieldCheck,      requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
@@ -185,7 +206,7 @@ const navigation: NavEntry[] = [
     ],
   },
   // Reports — its own top-level module.
-  { name: 'Reports', href: '/reports', icon: FileText, requiredPermissions: ['assets:asset_inventory:*'] },
+  { name: 'Reports', href: '/reports', icon: FileText, requiredPermissions: ['assets:asset_inventory:*', 'helpdesk:reports:view'] },
   // Workflows — CAIVA automation (modules/workflows).
   { name: 'Workflows', href: '/workflows', icon: Workflow, activeMatch: '/workflows', requiredPermissions: ['workflows:definitions:view'] },
 ];
@@ -214,6 +235,11 @@ function flattenLeaves(entries: NavEntry[]): NavItem[] {
   return out;
 }
 
+/** r12: the Help Desk items in sidebar order with their gates (each = its page's API gate). The /helpdesk
+ *  landing and the Help Desk route guard read these, so a page opens for exactly who sees it here. */
+export const helpdeskNavItems = (): { name: string; href: string; requiredPermissions?: string[] }[] =>
+  flattenLeaves(navigation.filter((e) => e.name === 'Help Desk'));
+
 // A nested collapsible (Assessments ΓåÆ Cyber Security ΓåÆ templates). Indented one
 // level under its parent group; auto-opens when a descendant route is active.
 function NavSubGroup({ group, activeHref }: { group: NavGroup; activeHref?: string }) {
@@ -231,7 +257,7 @@ function NavSubGroup({ group, activeHref }: { group: NavGroup; activeHref?: stri
         )}
       >
         {Icon && <Icon size={16} strokeWidth={1.75} className={clsx('flex-shrink-0', hasActive ? 'text-[var(--color-base)]' : 'text-[var(--sidebar-icon)]')} />}
-        <span className="flex-1 min-w-0 truncate text-left">{group.name}</span>
+        <span className="flex-1 min-w-0 break-words text-left leading-snug">{group.name}</span>
         <ChevronDown size={13} className={clsx('flex-shrink-0 text-[var(--sidebar-icon)] transition-transform duration-200', !open && '-rotate-90')} />
       </button>
       <div className={clsx('grid transition-[grid-template-rows] duration-300 ease-out', open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')}>
@@ -253,7 +279,8 @@ function NavSubGroup({ group, activeHref }: { group: NavGroup; activeHref?: stri
                   )}
                 >
                   <item.icon size={15} strokeWidth={1.75} className={clsx('flex-shrink-0', childActive ? 'text-[var(--color-base)]' : 'text-[var(--sidebar-icon)]')} />
-                  <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                  <span className="min-w-0 flex-1 break-words leading-snug">{item.name}</span>
+                  {item.href === '/helpdesk/kb' && <CapturedReviewCount />}
                 </Link>
               );
             })}
@@ -406,7 +433,8 @@ function NavGroupSection({ group, collapsed }: { group: NavGroup; collapsed: boo
                     className={clsx('flex-shrink-0',
                       childActive ? 'text-[var(--color-base)]' : 'text-[var(--sidebar-icon)] group-hover:text-[var(--color-text)]')}
                   />
-                  <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                  <span className="min-w-0 flex-1 break-words leading-snug">{item.name}</span>
+                  {item.href === '/helpdesk/kb' && <CapturedReviewCount />}
                 </Link>
               );
             })}
@@ -666,7 +694,7 @@ export default function Sidebar() {
     }, []);
   // CAIVA is a cybersecurity-assurance product only. Show just that section; the
   // rest of the cloned GRC nav (Governance, Compliance, ERM, …) is hidden.
-  const CYBER_SECTIONS = new Set(['Performance', 'IT Asset', 'Cybersecurity', 'Help Desk', 'Reports', 'Workflows']);
+  const CYBER_SECTIONS = new Set(['Performance', 'Explore', 'IT Asset', 'Cybersecurity', 'Help Desk', 'Reports', 'Workflows']);
   const filteredNavigation: NavEntry[] = loaded
     ? filterEntries(navigation).filter((e) => CYBER_SECTIONS.has(e.name))
     : [];

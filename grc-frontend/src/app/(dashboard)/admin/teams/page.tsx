@@ -7,6 +7,9 @@ import {
 } from 'lucide-react';
 import { teamsApi, assetsApi, type Team, type TeamMember } from '@/lib/api';
 import { PageLoader } from '@/components/ui';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { ADMIN_TEAMS } from '@/lib/interactive/adminLists';
 
 const TEAM_ROLES = [
   { value: 'lead', label: 'Lead' },
@@ -48,10 +51,12 @@ export default function TeamsAdminPage() {
     onError: (e: unknown) => setError(extractError(e) || 'Delete failed.'),
   });
 
+  const list = useListSearch(ADMIN_TEAMS, teams ?? []);
+
   if (isLoading) return <PageLoader className="h-64" />;
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       {error && (
         <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-rose-700 text-sm flex items-center justify-between">
           <span><AlertCircle size={14} className="inline mr-2" />{error}</span>
@@ -65,7 +70,7 @@ export default function TeamsAdminPage() {
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl shadow-card">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-card flex min-h-0 flex-1 flex-col">
         <div className="p-6 border-b border-slate-200 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
             <Users size={16} className="text-slate-600" />
@@ -80,7 +85,7 @@ export default function TeamsAdminPage() {
           </button>
         </div>
 
-        <div className="p-6">
+        <div className="p-6 min-h-0 flex-1 overflow-auto">
           {(!teams || teams.length === 0) ? (
             <div className="text-center py-12">
               <Users className="mx-auto h-12 w-12 text-slate-300 mb-3" />
@@ -91,7 +96,9 @@ export default function TeamsAdminPage() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" ref={list.box}>
+              <ListBar def={ADMIN_TEAMS} list={list} slash className="mb-3" />
+              <ListEmpty def={ADMIN_TEAMS} list={list} />
               <table className="w-full text-sm">
                 <thead className="text-xs text-slate-500 border-b border-slate-200">
                   <tr>
@@ -103,16 +110,16 @@ export default function TeamsAdminPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {teams.map((t) => (
+                  {list.rows.map((t: Team) => (
                     <tr key={t.id} className="border-b border-slate-100 hover:bg-slate-50">
                       <td className="py-2">
-                        <p className="font-medium text-slate-900">{t.name}</p>
+                        <p className="font-medium text-slate-900"><Mark text={t.name} q={list.q} /></p>
                         {t.description && (
-                          <p className="text-xs text-slate-500 truncate max-w-md">{t.description}</p>
+                          <p className="text-xs text-slate-500 truncate max-w-md"><Mark text={t.description} q={list.q} /></p>
                         )}
                       </td>
-                      <td className="text-slate-700">{t.lead_user_name || '—'}</td>
-                      <td className="text-slate-700">{t.member_count}</td>
+                      <td className="text-slate-700">{t.lead_user_name ? <Mark text={t.lead_user_name} q={list.q} /> : '—'}</td>
+                      <td className="text-slate-700"><button type="button" onClick={() => setManaging(t)} title="Open this team's members" className="cursor-pointer font-semibold hover:text-primary-700 hover:underline">{t.member_count}</button></td>
                       <td>
                         <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${t.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-slate-100 text-slate-600'}`}>
                           {t.is_active ? 'Active' : 'Inactive'}

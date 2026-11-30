@@ -3078,9 +3078,11 @@ export interface ConnectorProviderField {
 export interface ConnectorProviderMeta {
   provider: string;
   label: string;
-  category: 'ticketing' | 'siem' | 'pentest' | 'collab' | 'transcribe';
+  category: 'ticketing' | 'siem' | 'edr' | 'identity' | 'pentest' | 'collab' | 'transcribe'
+    | 'easm_source' | 'cmdb' | 'directory';
   description: string;
-  auth_method: 'api_key' | 'basic' | 'oauth2' | 'token';
+  // oauth2 = user-consent popup after save; client_credentials = app-only OAuth2 (no popup).
+  auth_method: 'api_key' | 'basic' | 'oauth2' | 'client_credentials' | 'token';
   beta: boolean;
   docs_url?: string;
   oauth_scopes?: string[];
@@ -4049,6 +4051,8 @@ export const ssoApi = {
     apiClient.post<{ ok: boolean; sample_count: number; message: string }>('/sso/ldap/test', { bind_password }),
   syncLdap: (bind_password: string) =>
     apiClient.post<{ created: number; updated: number; skipped: number; total_imported: number }>('/sso/ldap/sync', { bind_password }),
+  testLdapSignin: (username: string, password: string) =>
+    apiClient.post<{ ok: boolean; reason: string; login_enabled?: boolean }>('/sso/ldap/test-signin', { username, password }),
 };
 
 export interface LdapConfig {
@@ -4058,6 +4062,10 @@ export interface LdapConfig {
   ldap_base_dn?: string | null;
   ldap_bind_dn?: string | null;
   ldap_user_filter?: string | null;
+  ldap_login_enabled?: boolean;
+  ldap_jit_enabled?: boolean;
+  ldap_jit_role_id?: number | null;
+  ldap_jit_group_dn?: string | null;
   allowed_email_domains?: string[];
   last_tested_at?: string | null;
   last_test_status?: string | null;

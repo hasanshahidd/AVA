@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from grc.modules.sbp_inventory import service as sbp
+from grc.modules.asset_discovery.services.external_probe import fresh_tls
 from grc.modules.sbp_inventory.vendor_feeds import db_label
 
 EXTERNAL = ("Web application", "API", "Remote / admin service", "Domain / subdomain", "Unidentified")
@@ -430,11 +431,16 @@ def _subs(c: Counter) -> List[Dict[str, Any]]:
 
 
 def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int]],
-              dtypes: Dict[int, Optional[str]], now: datetime) -> Dict[str, Any]:
+              dtypes: Dict[int, Optional[str]], now: datetime,
+              tags_out: Optional[Dict[int, Dict[str, Any]]] = None,
+              members_out: Optional[Dict[str, Dict[str, List[int]]]] = None) -> Dict[str, Any]:
     """assets: objects with the ITAsset attributes this module reads (platform_properties
     limited to fingerprint / discovery_classification / external_probe / engine, plus
     detected_software_json + services for server-class hosts) · cis_ids: assets with a CIS
-    run · ports / dtypes: latest discovery open ports + device type per asset id."""
+    run · ports / dtypes: latest discovery open ports + device type per asset id.
+    tags_out (optional): filled with {asset id: the bucket this asset was counted under on every
+    dimension} from the SAME variables the counters use, so a tile number and the assets a drill
+    lists for it cannot drift (GET /estate-overview/tags; checked in the self-check below)."""
     sides = {"external": {c: _bucket() for c in EXTERNAL}, "internal": {c: _bucket() for c in INTERNAL}}
     os_fam = {f: Counter() for f in OS_FAMILIES}
     os_samples: Dict[str, List[Dict[str, Any]]] = {f: [] for f in OS_FAMILIES}  # named hosts per OS family
@@ -461,28 +467,36 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
     tech_names: Dict[str, Counter] = {}
     tech_vers: Dict[str, Counter] = {}
     sw_hosts = tech_sites = 0
+    sw_ids: Dict[str, List[int]] = {}       # software_key -> the hosts counted in sw_count (drill membership)
+    tech_ids: Dict[str, List[int]] = {}     # external product -> the sites counted in tech_count
     for a in assets:
         total += 1
         fp = fingerprint(a)
         dt = (fp.get("device_type") or dtypes.get(a.id) or "").lower() or None
         eol = sbp._eol(a)
+        tg: Dict[str, Any] = {}
         if is_external(a):
             side = "external"
             cls, sub = classify_external(a, ports.get(a.id, set()))
             nm = _dns_name(a)
             if _is_fqdn(nm):                         # surface concentration: names per registrable domain
                 roots[_registrable(nm)] += 1
+                tg["root"] = _registrable(nm)
             else:
                 ext["nonfqdn_units"] += 1            # a bare IP / single-label external host = its own unit
-            ep = sbp._ep(a)
+            ep = fresh_tls(sbp._ep(a))
             h = hosting(ep) if ep else "Not yet probed"
             ext_host[h] += 1
-            ext_ver[probe_status(a, ports.get(a.id, set()))] += 1
+            ver = probe_status(a, ports.get(a.id, set()))
+            ext_ver[ver] += 1
+            tg.update(hosting=h, verification=ver)
             if ep:
                 ext["probed"] += 1
                 days = ep.get("tls_days_to_expiry")
                 ext["tls_expired"] += bool(ep.get("tls_expired"))
                 ext["tls_expiring_30d"] += bool(not ep.get("tls_expired") and isinstance(days, (int, float)) and 0 <= days <= 30)
+                tg.update(probed=True, tls_expired=bool(ep.get("tls_expired")),
+                          tls_expiring=bool(not ep.get("tls_expired") and isinstance(days, (int, float)) and 0 <= days <= 30))
                 ext["cdn_waf"] += h == "CDN / WAF-fronted"
                 ext["cloud"] += h == "Cloud-hosted"
                 tech = _server_tech(ep.get("server"))   # web/app tech stack, outside-in
@@ -490,6 +504,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                     tlbl, tver = tech
                     tk = tlbl.lower()
                     tech_count[tk] += 1
+                    tech_ids.setdefault(tk, []).append(a.id)
                     tech_names.setdefault(tk, Counter())[tlbl] += 1
                     if tver:
                         tech_vers.setdefault(tk, Counter())[tver] += 1
@@ -503,6 +518,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
             fam, line = os_of(a, fp)
             fb = os_bucket(fam, line)
             os_fam[fb][line] += 1
+            tg.update(os=fb, os_line=line)
             if len(os_samples[fb]) < SAMPLE_CAP:     # named hosts for the OS-family drill-down modal
                 cr = (getattr(a, "criticality", None) or "").lower()
                 os_samples[fb].append({"id": getattr(a, "id", None), "name": _disp(a), "sub": line,
@@ -526,6 +542,12 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
             b["eol_past"] += eol <= now
             b["eol_soon"] += now < eol <= soon
         life[(getattr(a, "lifecycle_state", None) or getattr(a, "status", None) or "unset").lower()] += 1
+        tg.update(side=side, cls=cls, sub=sub, crit=c if c in CRITS else "unrated",
+                  owner=bool(getattr(a, "owner_id", None) or getattr(a, "primary_owner_id", None)),
+                  cis=a.id in cis_ids, seen30=bool(seen and seen >= stale_before),
+                  eol=("past" if eol <= now else "soon" if eol <= soon else "known") if eol and side == "internal" else "",
+                  life=(getattr(a, "lifecycle_state", None) or getattr(a, "status", None) or "unset").lower(),
+                  life_set=bool(getattr(a, "lifecycle_state", None)))
 
         # ── governance ──
         e = (getattr(a, "environment", None) or "").strip().lower()
@@ -537,6 +559,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
             env_c["unset"] += 1
         dc = (getattr(a, "data_classification", None) or "").strip().lower()
         dclass_c[dc if dc in DATA_CLASSES else "unset"] += 1
+        tg.update(env=e if e in ENVIRONMENTS else "other" if e else "unset", dclass=dc if dc in DATA_CLASSES else "unset")
         if getattr(a, "lifecycle_state", None):
             lifecycle_set += 1
         # ── provenance ──
@@ -544,10 +567,13 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         origin_c[o if any(o == k for k, _ in ORIGIN_LABELS) else "unknown"] += 1
         dstate = (getattr(a, "discovery_state", None) or "").strip().lower()
         disc["managed" if dstate == "managed" else "discovered" if dstate == "discovered" else "baseline"] += 1
+        tg.update(origin=o if any(o == k for k, _ in ORIGIN_LABELS) else "unknown",
+                  mgmt="managed" if dstate == "managed" else "discovered" if dstate == "discovered" else "baseline")
         # ── ownership (team / department) ──
         team = getattr(a, "owning_team", None) or getattr(a, "department", None)
         if team:
             team_c[str(team).strip()] += 1; team_n += 1
+            tg["team"] = str(team).strip()
         # ── compliance / regulated data ──
         cde = bool(getattr(a, "cde_environment", None))
         ephi = bool(getattr(a, "ephi_environment", None))
@@ -563,20 +589,31 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         ephi_n += ephi
         if cde or ephi or rd != "none" or (isinstance(sc, (list, tuple)) and len(sc) > 0):
             in_scope_n += 1
+            tg["in_scope"] = True
+        tg.update(cde=cde, ephi=ephi, regulated=rd if rd in REGULATED else "none")
         # ── freshness (last seen) ──
         if not seen:
             fresh["never"] += 1
+            tg["seen"] = "never"
         else:
             dd = (now - seen).days
-            fresh["d7" if dd <= 7 else "d30" if dd <= 30 else "d90" if dd <= 90 else "old"] += 1
+            tg["seen"] = "d7" if dd <= 7 else "d30" if dd <= 30 else "d90" if dd <= 90 else "old"
+            fresh[tg["seen"]] += 1
         # ── capacity (hardware telemetry, where it was collected) ──
         cc, mg, sg = getattr(a, "cpu_cores", None), getattr(a, "memory_gb", None), getattr(a, "storage_gb", None)
         if cc or mg or sg:
             cap["hosts"] += 1
+            tg["cap"] = True
             cap["vcpu"] += int(cc or 0); cap["ram"] += int(mg or 0); cap["disk"] += int(sg or 0)
+            # which figure this host carries: the hosts behind each SUM on the Estate scale card
+            for _k, _v in (("cpu", cc), ("ram", mg), ("disk", sg)):
+                if int(_v or 0):
+                    tg["cap_" + _k] = True
+                    cap[_k + "_n"] = cap.get(_k + "_n", 0) + 1
         val = getattr(a, "valuation", None)
         if isinstance(val, (int, float)) and val:
             cap["val_sum"] += float(val); cap["val_n"] += 1
+            tg["val"] = True
         pcost = getattr(a, "purchase_cost", None)
         if isinstance(pcost, (int, float)) and pcost:
             cap["cost_sum"] += float(pcost); cap["cost_n"] += 1
@@ -587,6 +624,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
             sec["scope"] += 1
             if cc or mg:
                 int_hw += 1
+                tg["hw"] = True
             # installed software → estate-wide product+version rollup (deduped per host
             # by canonical software_key so patch builds / name variants collapse to one row)
             sw_list = getattr(a, "detected_software_json", None)
@@ -603,15 +641,18 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                         continue
                     here.add(k)
                     sw_count[k] += 1
+                    sw_ids.setdefault(k, []).append(a.id)
                     sw_names.setdefault(k, Counter())[nm] += 1
                     sv = _sw_short_version(ent.get("version"))
                     if sv:
                         sw_vers.setdefault(k, Counter())[sv] += 1
                 if here:
                     sw_hosts += 1
+                    tg["sw"] = True
             sp = getattr(a, "security_posture", None)
             if isinstance(sp, dict) and sp:
                 sec["posture"] += 1
+                tg["posture"] = True
                 sec["av"] += bool(sp.get("has_antivirus"))
                 sec["edr"] += bool(sp.get("has_edr"))
                 sec["edr_stopped"] += bool(sp.get("edr_stopped"))
@@ -624,6 +665,9 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
                     for fam, _lbl in SEC_FAMILIES:
                         if cats.get(fam):
                             sec_fam[fam] += 1
+
+        if tags_out is not None:
+            tags_out[a.id] = {k: v for k, v in tg.items() if v not in (None, "", False)}
 
     def side_out(name: str, order) -> Dict[str, Any]:
         classes = []
@@ -743,6 +787,7 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
     }
     capacity = {
         "hosts": cap["hosts"], "vcpu": cap["vcpu"], "ram_gb": cap["ram"], "disk_gb": cap["disk"],
+        "vcpu_n": cap.get("cpu_n", 0), "ram_n": cap.get("ram_n", 0), "disk_n": cap.get("disk_n", 0),
         "valuation_sum": round(cap["val_sum"], 2), "valuation_n": cap["val_n"],
         "purchase_sum": round(cap["cost_sum"], 2), "purchase_n": cap["cost_n"],
     }
@@ -754,6 +799,9 @@ def summarize(assets: Iterable[Any], cis_ids: Set[int], ports: Dict[int, Set[int
         "external": {"sites": tech_sites, "products": len(tech_count),
                      **_top_products(tech_count, tech_names, tech_vers, TOP_SOFTWARE)},
     }
+    if members_out is not None:   # the hosts / sites behind each TOP product row (same keys as software.top[].key)
+        members_out["software"] = {r["key"]: sw_ids.get(r["key"], []) for r in software.get("top", [])}
+        members_out["tech"] = {r["key"]: tech_ids.get(r["key"], []) for r in software["external"].get("top", [])}
     return {
         "as_of": datetime.now(timezone.utc).isoformat(),
         "total": total,
@@ -915,6 +963,36 @@ if __name__ == "__main__":  # self-check on synthetic assets — no DB needed
     # Named assets per OS FAMILY too (finer than class → the OS drill-down modal groups them by version).
     assert os_rows["Windows client"]["samples"][0] == {"id": 1, "name": "a1", "sub": "Windows 11", "crit": ""}
     assert os_rows["Windows Server"]["samples"][0]["name"] == "a2" and os_rows["Windows Server"]["samples"][0]["sub"] == "Windows Server 2012 R2"
+
+    # ── per-asset tags (drill-down membership) reproduce every tile number they stand for ──
+    tags: Dict[int, Dict[str, Any]] = {}
+    out2 = summarize([laptop, winsrv, dbsrv, fw, esx, nas, blank, portdb, web, api, rdp, unprobed, dangling, bareip],
+                     cis_ids={2}, ports={11: {443, 3389}}, dtypes={1: "host", 8: "database"}, now=now, tags_out=tags)
+    assert out2["total"] == len(tags) == out["total"]
+    n_of = lambda **kv: sum(all(t.get(k, "") == v for k, v in kv.items()) for t in tags.values())  # noqa: E731
+    for side_name in ("external", "internal"):
+        assert n_of(side=side_name) == out2[side_name]["total"]
+        for c in out2[side_name]["classes"]:
+            assert n_of(side=side_name, cls=c["label"]) == c["n"], c["label"]
+    for o in out2["internal"]["os"]:
+        assert n_of(os=o["label"]) == o["n"], o["label"]
+    for v in out2["external"]["verification"]:
+        assert n_of(verification=v["label"]) == v["n"], v["label"]
+    for h in out2["external"]["hosting"]:
+        assert n_of(hosting=h["label"]) == h["n"], h["label"]
+    assert n_of(owner=True) == out2["coverage"]["owner"] and n_of(seen30=True) == out2["coverage"]["seen_30d"]
+    assert n_of(cis=True, side="internal") == out2["coverage"]["cis"]
+    assert n_of(eol="past") == out2["eol"]["past"] and n_of(eol="soon") == out2["eol"]["soon"]
+    assert n_of(probed=True) == out2["external"]["facets"]["probed"] and n_of(tls_expired=True) == out2["external"]["facets"]["tls_expired"]
+    for k, lbl in (("d7", "Seen ≤7 days"), ("d30", "8–30 days"), ("d90", "31–90 days"), ("old", "Over 90 days"), ("never", "Never seen")):
+        assert n_of(seen=k) == next(b["n"] for b in out2["freshness"]["buckets"] if b["label"] == lbl), k
+    for k in CRITS:
+        assert n_of(crit=k) == out2["governance"]["criticality"][k], k
+    assert n_of(cde=True) == out2["compliance"]["cde"] and n_of(in_scope=True) == out2["compliance"]["in_scope"]
+    assert n_of(cap=True) == out2["capacity"]["hosts"] and n_of(sw=True) == out2["software"]["hosts_reporting"]
+    for k, n in (("cap_cpu", "vcpu_n"), ("cap_ram", "ram_n"), ("cap_disk", "disk_n"), ("val", "valuation_n")):
+        assert n_of(**{k: True}) == out2["capacity"][n], k
+    assert n_of(mgmt="managed") == out2["provenance"]["managed"] and n_of(hw=True) == next(d["n"] for d in out2["completeness"]["dims"] if d["key"] == "hardware")
 
     empty = summarize([], set(), {}, {}, now)
     assert empty["total"] == 0 and len(empty["completeness"]["dims"]) == 10 and empty["ownership"]["teams"] == []

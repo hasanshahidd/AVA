@@ -754,8 +754,8 @@ L = [
         nodes=[T("Change webhook"), approval("ap", "Approve emergency change", "Emergency change on {{payload.host}}",
                                            "{{payload.reason}}", 4),
                act("chg", "Raise emergency change", "helpdesk.create_change", subject="Emergency: {{payload.host}}",
-                   description="{{payload.reason}}", change_type="emergency", change_risk="high",
-                   submit_for_approval=True),
+                   description="{{payload.reason}}", change_type="emergency", change_risk="high"),
+               # raised as a draft: the team adds the window + plans, then submits it to the ECAB
                bell("no", "Emergency change on {{payload.host}} rejected", "", "warning")],
         edges=[E("trigger", "ap"), E("ap", "chg", "approved"), E("ap", "no", "rejected")],
         setup=["Create the webhook secret", APPROVERS, PEOPLE]),

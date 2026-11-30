@@ -138,7 +138,7 @@ export default function AssetChangesOverview({ items, initialCategory, periodLab
   if (q.isLoading) return <StateMessage>Loading assets…</StateMessage>;
   if (q.isError) return <StateMessage tone="error">Could not load the asset list. Refresh the page to try again.</StateMessage>;
 
-  const changedAssets = stats.size;
+  const changedAssets = assets.filter((a) => stats.has(a.id)).length; // journal keeps deleted assets
   const cats = CATEGORY_ORDER.filter((c) => catCount.get(c));
   return (
     <div className="space-y-2.5">

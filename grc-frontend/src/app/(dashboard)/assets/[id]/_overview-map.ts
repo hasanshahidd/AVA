@@ -468,7 +468,7 @@ function readPlannedValue(asset: any, pp: any, key: string): any {
   const dot = key.indexOf('.');
   if (dot < 0) return pp?.[key];
   const head = key.slice(0, dot), tail = key.slice(dot + 1);
-  if (head === 'external_probe') return pp?.external_probe?.[tail];
+  if (head === 'external_probe') return freshTls(pp?.external_probe)?.[tail];
   if (head === 'app') return asset?.app_attributes_json?.[tail];
   const s = pp?.[head];
   return sec(s) ? s.data?.[tail] : undefined;
@@ -504,6 +504,11 @@ const _MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oc
 function fmtDay(iso: any): string {
   const p = String(iso ?? '').slice(0, 10).split('-');
   return p.length === 3 && _MON[+p[1] - 1] ? `${+p[2]} ${_MON[+p[1] - 1]}` : String(iso ?? '').slice(0, 10);
+}
+// Stored tls_days_to_expiry is frozen at probe time; recompute it (and tls_expired) from tls_not_after now.
+function freshTls(pr: any): any {
+  const t = pr?.tls_not_after ? Date.parse(pr.tls_not_after) : NaN;
+  return Number.isNaN(t) ? pr : { ...pr, tls_expired: t < Date.now(), tls_days_to_expiry: Math.floor((t - Date.now()) / 86400000) };
 }
 // Services an outside-in probe can actually attest to: HTTPS if 443 answered TLS,
 // plain HTTP only when the host is live over http with no HTTPS, SMTP if it has MX.
@@ -718,7 +723,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
   const date = (s: any) => (s ? String(s).slice(0, 10) : '—');
   const K = o.kpis || {};
 
-  const probe = pp?.external_probe;
+  const probe = freshTls(pp?.external_probe);
   const outside = isOutsideOnly(asset);
   const subCount = Array.isArray(asset?.dns_aliases) ? asset.dns_aliases.filter(Boolean).length : 0;
   const _vulns = Array.isArray(asset?.linked_vulnerabilities) ? asset.linked_vulnerabilities : [];
@@ -861,7 +866,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     const out: any[] = [];
     const of = K.openFindings ?? 0;
     if (K.riskScore != null && K.riskScore !== '') {
-      out.push({ label: 'Risk Score', value: String(Math.round(K.riskScore)), sub: K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture', tone: K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' });
+      out.push({ label: 'Risk Score', href: `/risk-posture/asset/${asset?.id}`, value: String(Math.round(K.riskScore)), sub: K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture', tone: K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' });
     } else if (probe?.health?.grade) {
       out.push({ label: 'Risk Score', value: `${probe.health.grade} · ${probe.health.score}`,
         sub: hygieneBreakdown ? 'Outside-in health · click for breakdown' : 'Outside-in health (not risk)',
@@ -871,10 +876,10 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     } else {
       out.push({ label: 'Risk Score', value: '—', sub: 'Not assessed', tone: 'muted' });
     }
-    out.push({ label: 'Open Findings', value: String(of), sub: of ? (highCount ? `${highCount} high` : 'Needs attention') : 'None open', tone: of ? 'bad' : 'ok' });
+    out.push({ label: 'Open Findings', href: '?tab=vulnerabilities', value: String(of), sub: of ? (highCount ? `${highCount} high` : 'Needs attention') : 'None open', tone: of ? 'bad' : 'ok' });
     if (subCount > 0) out.push({ label: 'Subdomains', value: String(subCount), sub: 'discovered' });
     const svc = extExposedServices(probe);
-    if (svc.length) out.push({ label: 'Exposed Services', value: String(svc.length), sub: svc.map((s) => s.toLowerCase()).join(' · ') });
+    if (svc.length) out.push({ label: 'Exposed Services', href: '?a.ov=g:web', value: String(svc.length), sub: svc.map((s) => s.toLowerCase()).join(' · ') });
     if (probe?.tls_not_after) {
       const d = probe.tls_days_to_expiry;
       out.push({ label: 'Cert Expiry', value: probe.tls_expired ? 'expired' : (typeof d === 'number' ? `${d}d` : '—'), sub: fmtDay(probe.tls_not_after),
@@ -897,7 +902,8 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     }
     if (probe && Array.isArray(probe.dns_mx) && probe.dns_mx.length) out.push({ label: 'Email security', value: `${probe.spf ? 'SPF ✓' : 'SPF ✗'} · ${probe.dmarc ? 'DMARC ✓' : 'DMARC ✗'}`, tone: probe.spf && probe.dmarc ? 'ok' : 'warn' });
     const svc = extExposedServices(probe);
-    if (svc.length) out.push({ label: 'Exposed services', value: String(svc.length) });
+    // opens the overview's "Exposed services" table (Web, TLS & Exposure pane), which lists exactly these
+    if (svc.length) out.push({ label: 'Exposed services', value: String(svc.length), href: '?a.ov=g:web' });
     const of = K.openFindings ?? 0;
     out.push({ label: 'Open findings', value: highCount ? `${of} · ${highCount} high` : String(of), tone: of ? (highCount ? 'bad' : 'warn') : 'ok' });
     return out;
@@ -933,8 +939,8 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       // score — surface the health grade here so the tile isn't "Not assessed".
       probe?.health?.grade
         ? { label: 'Attack-surface hygiene', value: `${probe.health.grade} · ${probe.health.score}`, sub: hygieneBreakdown ? 'Outside-in health — click for breakdown' : 'Outside-in health (not risk)', tone: ['A', 'B'].includes(probe.health.grade) ? 'ok' : probe.health.grade === 'C' ? 'warn' : 'bad', breakdown: hygieneBreakdown, breakdownTitle: `Attack-surface hygiene — ${probe.health.grade} · ${probe.health.score}/100`, breakdownNote: 'Formula: score = ( Σ parameter × weight ) ÷ ( Σ weights of the applicable parameters ) × 100. Each row shows its % weight. Higher is healthier. Parameters that don’t apply to this host (no mail, no cookies, no CDN) are marked N/A and left out of the maths — never scored 0.' }
-        : { label: 'Risk Score', value: K.riskScore != null ? String(Math.round(K.riskScore)) : '—', sub: K.riskScore != null ? (K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture') : 'Not scored', tone: K.riskScore == null ? 'muted' : K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' },
-      { label: 'Open Findings', value: String(K.openFindings ?? 0), sub: (K.openFindings ?? 0) ? 'Needs attention' : 'None open', tone: (K.openFindings ?? 0) ? 'bad' : 'ok' },
+        : { label: 'Risk Score', href: `/risk-posture/asset/${asset?.id}`, value: K.riskScore != null ? String(Math.round(K.riskScore)) : '—', sub: K.riskScore != null ? (K.riskBand ? `${K.riskBand} · Risk Posture` : 'Risk Posture') : 'Not scored', tone: K.riskScore == null ? 'muted' : K.riskScore >= 75 ? 'bad' : K.riskScore >= 50 ? 'warn' : 'ok' },
+      { label: 'Open Findings', href: '?tab=vulnerabilities', value: String(K.openFindings ?? 0), sub: (K.openFindings ?? 0) ? 'Needs attention' : 'None open', tone: (K.openFindings ?? 0) ? 'bad' : 'ok' },
     ],
     machine,
     manual: [
@@ -990,7 +996,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
         { label: 'Antivirus', value: posture?.has_antivirus ? (posture.antivirus_products?.join(', ') || 'Present') : 'None detected', tone: posture?.has_antivirus ? 'ok' : 'bad' },
         { label: 'EDR', value: posture?.has_edr ? (posture.edr_products?.join(', ') || 'Present') : (posture?.edr_stopped?.length ? `${posture.edr_stopped.join(', ')} (stopped)` : 'None detected'), tone: posture?.has_edr ? 'ok' : 'bad' },
         { label: 'Endpoint Protected', value: posture?.endpoint_protected ? 'Yes' : 'No', tone: posture?.endpoint_protected ? 'ok' : 'bad' },
-        { label: 'Packages Found', value: String(posture?.software_total ?? software.length), tone: 'muted' },
+        { label: 'Packages Found', href: '?a.ov=software', value: String(posture?.software_total ?? software.length), tone: 'muted' },
       ],
       softwareHeaders: ['Name', 'Version', 'Tracked as asset'],
       software: (software || []).map((s: any) => ({

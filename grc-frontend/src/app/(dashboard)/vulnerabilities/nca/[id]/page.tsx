@@ -2,6 +2,7 @@
 
 import { useState, useMemo } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { useBackTarget } from '@/lib/interactive/nav';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient, { assetsApi, controlsApi } from '@/lib/api';
 import {
@@ -302,6 +303,7 @@ function LinkPicker<T extends { id: number }>({
 export default function NcaVulnDetailPage() {
   const params = useParams();
   const router = useRouter();
+  const back = useBackTarget('/vulnerabilities?view=nca', 'NCA Vulnerability Register');
   const queryClient = useQueryClient();
   const id = Number(params?.id);
 
@@ -387,10 +389,10 @@ export default function NcaVulnDetailPage() {
   return (
     <div className="space-y-4 px-3 sm:px-6 max-w-7xl mx-auto pb-12">
       <button
-        onClick={() => router.push('/vulnerabilities?view=nca')}
+        onClick={back.go} data-back-link
         className="text-sm text-gray-600 hover:text-blue-600 flex items-center gap-1"
       >
-        <ArrowLeft className="h-4 w-4" /> Back to NCA Vulnerability Register
+        <ArrowLeft className="h-4 w-4" /> Back to {back.label}
       </button>
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">

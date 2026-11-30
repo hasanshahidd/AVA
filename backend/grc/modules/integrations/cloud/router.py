@@ -642,6 +642,25 @@ def get_setup_info(
             "copy_blocks": [],
         }
 
+    # Generic guide for connectors that ship their own template (Wiz, Prisma, …).
+    cls = get_connector_class(provider)
+    if cls is not None and cls.credentials_template:
+        template = dict(cls.credentials_template)
+        if "external_id" in template:  # assume-role connectors get the tenant's stable External ID
+            template["external_id"] = _stable_external_id(tenant_id, provider)
+        return {
+            "provider": provider,
+            "label": cls.display_label or provider,
+            "security_summary": cls.setup_summary,
+            "steps": [],
+            "copy_blocks": ([{"label": "External ID (per-tenant)", "value": template["external_id"],
+                              "language": "text"},
+                             {"label": "Trust policy", "value": _aws_trust_policy_json(template["external_id"]),
+                              "language": "json"}]
+                            if "external_id" in template else []),
+            "credentials_template": template,
+        }
+
     raise HTTPException(status_code=404, detail=f"Unknown provider: {provider!r}")
 
 

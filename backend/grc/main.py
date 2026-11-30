@@ -130,7 +130,7 @@ async def audit_log_middleware(request: Request, call_next):
 
     import time
     import json as _json
-    from starlette.concurrency import iterate_in_threadpool
+    from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
     started_at = time.time()
 
     # Start ORM-level before/after field-diff capture for this request. The
@@ -184,10 +184,11 @@ async def audit_log_middleware(request: Request, call_next):
         except Exception:
             response_error = None
 
-        write_audit_log(request, response, started_at, request_payload, response_error)
+        # in a worker thread: a pool checkout on the event loop deadlocks the API under load
+        await run_in_threadpool(write_audit_log, request, response, started_at, request_payload, response_error)
         return response
     except Exception:
-        write_audit_log(request, Response(status_code=500), started_at, request_payload)
+        await run_in_threadpool(write_audit_log, request, Response(status_code=500), started_at, request_payload)
         raise
 
 # NCA routers MUST register BEFORE risks_router and vuln_management_router
@@ -212,6 +213,9 @@ app.include_router(risks_router)
 app.include_router(governance_router)
 app.include_router(documents_router)
 app.include_router(assets_router)
+# Records behind dashboard figures without a list endpoint (interactive dashboards)
+from grc.routers.idash_drills_router import router as idash_drills_router
+app.include_router(idash_drills_router)
 
 # Smart asset import (Excel/CSV mapping wizard) — isolated module: grc/modules/asset_import
 from grc.modules.asset_import.router import router as asset_import_router
@@ -222,12 +226,20 @@ app.include_router(sbp_inventory_router)
 # Software license management (entitlements vs installed software -> effective license position) — isolated module: grc/modules/license_management
 from grc.modules.license_management.router import router as license_management_router
 app.include_router(license_management_router)
-# Scheduled & emailed reports — isolated module: grc/modules/report_scheduler (timed send is Celery, dormant until celery_app includes it; CRUD + run-now work now)
+# Contract management (customer SLAs, internal OLAs, supplier contracts) — isolated module: grc/modules/contracts
+from grc.modules.contracts.router import router as contracts_router
+app.include_router(contracts_router)
+# Help Desk integrations: machine API keys, ticket/alert intake, outbound webhooks (P5) — grc/modules/itsm_integrations
+from grc.modules.itsm_integrations.router import router as itsm_integrations_router
+app.include_router(itsm_integrations_router)
+# Scheduled & emailed reports — isolated module: grc/modules/report_scheduler (timed send = Celery beat "scheduled-reports-fan-out" in celery_app.py)
 from grc.modules.report_scheduler.router import router as report_scheduler_router
 app.include_router(report_scheduler_router)
 # Performance (exec) dashboard read-only aggregates — isolated module: grc/modules/exec_dashboard
 from grc.modules.exec_dashboard.router import router as exec_dashboard_router
 app.include_router(exec_dashboard_router)
+# Interactive dashboards kit: saved views (grc_ui_saved_views) - isolated module: grc/modules/interactive
+from grc.modules.interactive.router import router as interactive_ui_router; app.include_router(interactive_ui_router)
 # IT Asset Inventory Overview estate composition (read-only) — isolated module: grc/modules/estate_overview
 from grc.modules.estate_overview.router import router as estate_overview_router; app.include_router(estate_overview_router)
 # AI Pentest assessments (isolated module: grc/modules/pentest)
@@ -267,6 +279,8 @@ from .modules.connectors.router import router as connectors_router  # noqa: E402
 app.include_router(connectors_router)
 # Phase 9 — cross-domain power search + exception-aging analytics.
 app.include_router(search_router)
+from .modules.global_search.router import router as global_search_router  # noqa: E402
+app.include_router(global_search_router)
 # Teams — admin CRUD for org teams + asset owning-team dropdown.
 app.include_router(teams_router)
 # Notes, History, derived Alerts for assets + vulnerabilities.

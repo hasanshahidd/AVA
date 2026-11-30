@@ -8,7 +8,8 @@ The dispatcher decides which adapter method to call based on
   * siem       → fetch_events since last_sync_at → enrich vulns
   * pentest    → fetch_exploits since last_sync_at → boost vuln priority
   * collab     → light health probe (active sends are on-demand)
-  * transcribe → fetch_transcripts → create CommitteeMeetingMinutes rows
+  * transcribe → fetch_transcripts → committee meeting + draft minutes
+  * directory  → fetch_users → upsert GRCUser rows (same rules as the LDAP import)
 
 This module owns the dispatch + result persistence; the actual data
 fan-out (vuln/exception lookup, exploitation enrichment, meeting minute
@@ -20,7 +21,7 @@ from __future__ import annotations
 from grc.services.asset_change_log import change_source
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from sqlalchemy.orm import Session
@@ -226,18 +227,18 @@ def _dispatch_sync(adapter, conn: IntegrationConnection, db: Session) -> SyncRes
 
     if cat == "ticketing":
         return _sync_ticketing(adapter, conn, db)
-    if cat == "siem":
+    if cat in ("siem", "edr", "identity"):  # all SiemAdapter event feeds
         return adapter.run_sync(since=conn.last_sync_at)
     if cat == "pentest":
         return adapter.run_sync(since=conn.last_sync_at)
     if cat == "collab":
         return adapter.run_sync()
     if cat == "transcribe":
-        result = adapter.run_sync(since=conn.last_sync_at)
-        _persist_transcripts(result, conn, db)
-        return result
+        return _sync_transcribe(adapter, conn, db)
     if cat == "cmdb":
         return _sync_cmdb(adapter, conn, db)
+    if cat == "directory":
+        return _sync_directory(adapter, conn, db)
     # Unknown category — run the health probe equivalent.
     return adapter.run_sync() if hasattr(adapter, "run_sync") else SyncResult(success=False, errors=[f"Unknown category {cat}"])
 
@@ -372,62 +373,89 @@ def _sync_ticketing(adapter: TicketingAdapter, conn: IntegrationConnection, db: 
 
 # ─── Transcript fan-out ─────────────────────────────────────────────
 
-def _persist_transcripts(result: SyncResult, conn: IntegrationConnection, db: Session) -> None:
-    """Best-effort persistence of pulled transcripts as committee meeting
-    minutes. The transcript-to-committee mapping needs explicit pairing
-    (calendar invite → committee), which is configured via
-    `provider_config['committee_id']`. If that's not set we leave the
-    transcripts as raw artefacts on the SyncHistory row.
-    """
+def _sync_transcribe(adapter: TranscribeAdapter, conn: IntegrationConnection, db: Session) -> SyncResult:
+    """Pull transcripts since the last sync and file each one as a completed
+    committee meeting with draft minutes (see `_persist_transcripts`)."""
     try:
-        from ...models import CommitteeMeeting, GovernanceCommittee
-    except Exception:
-        return
+        transcripts = adapter.fetch_transcripts(since=conn.last_sync_at)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Transcribe fetch_transcripts failed")
+        return SyncResult(success=False, errors=[str(exc)])
+    result = SyncResult(success=True, items_pulled=len(transcripts))
+    result.details["transcripts"] = [
+        {"id": t.source_id, "title": t.title,
+         "started_at": t.started_at.isoformat() if t.started_at else None,
+         "duration": t.duration_minutes}
+        for t in transcripts
+    ]
+    try:
+        result.details["minutes_created"] = _persist_transcripts(transcripts, conn, db)
+    except Exception as exc:  # noqa: BLE001 — filing minutes must not lose the pull stats
+        db.rollback()
+        logger.exception("Failed to file transcripts as meeting minutes")
+        result.errors.append(f"minutes: {exc}")
+        result.success = False
+    return result
+
+
+def _minutes_markdown(t) -> str:
+    parts = []
+    if t.summary:
+        parts.append(f"## Summary\n\n{t.summary}")
+    if t.action_items:
+        parts.append("## Action items\n\n" + "\n".join(f"- {a}" for a in t.action_items))
+    if t.transcript_markdown:
+        parts.append(f"## Transcript\n\n{t.transcript_markdown}")
+    return "\n\n".join(parts)
+
+
+def _persist_transcripts(transcripts, conn: IntegrationConnection, db: Session) -> int:
+    """File pulled transcripts under the committee chosen in
+    `provider_config['committee_id']`: one completed CommitteeMeeting + draft
+    MeetingMinutes (summary, action items, transcript, attendees) per
+    transcript. Idempotent on the provider's transcript id (hashed into
+    `meeting_number`). No committee configured → transcripts stay as sync
+    stats only. Returns the number of meetings created."""
+    import hashlib
+    from ...models import CommitteeMeeting, GovernanceCommittee, MeetingMinutes
 
     committee_id = (conn.provider_config or {}).get("committee_id")
-    if not committee_id:
-        return
+    try:
+        committee_id = int(committee_id)
+    except (TypeError, ValueError):
+        return 0
     committee = db.query(GovernanceCommittee).filter(
         GovernanceCommittee.id == committee_id,
         GovernanceCommittee.tenant_id == conn.tenant_id,
     ).first()
     if not committee:
-        return
+        return 0
 
-    summaries = result.details.get("transcripts") or []
-    for s in summaries:
-        started_iso = s.get("started_at")
-        try:
-            started_at = datetime.fromisoformat((started_iso or "").replace("Z", "+00:00"))
-        except Exception:
-            started_at = datetime.utcnow()
-        existing = db.query(CommitteeMeeting).filter(
+    created = 0
+    for t in transcripts:
+        key = "tx-" + hashlib.sha1(f"{conn.integration_type}:{t.source_id}".encode()).hexdigest()[:20]
+        if db.query(CommitteeMeeting.id).filter(
             CommitteeMeeting.tenant_id == conn.tenant_id,
             CommitteeMeeting.committee_id == committee.id,
-            CommitteeMeeting.title == s.get("title"),
-            CommitteeMeeting.scheduled_at == started_at,
-        ).first()
-        if existing:
+            CommitteeMeeting.meeting_number == key,
+        ).first():
             continue
-        try:
-            meeting = CommitteeMeeting(
-                tenant_id=conn.tenant_id,
-                committee_id=committee.id,
-                title=s.get("title") or "(Imported meeting)",
-                scheduled_at=started_at,
-                duration_minutes=s.get("duration"),
-                status="completed",
-                source=f"transcribe:{conn.integration_type}",
-            )
-            db.add(meeting)
-        except Exception:
-            logger.exception("Failed to create CommitteeMeeting from transcript")
-
-    try:
-        db.commit()
-    except Exception:
-        logger.exception("Failed to commit transcript-derived meetings")
-        db.rollback()
+        started = t.started_at or datetime.utcnow()
+        if started.tzinfo is not None:  # columns are naive UTC
+            started = started.astimezone(timezone.utc).replace(tzinfo=None)
+        meeting = CommitteeMeeting(
+            tenant_id=conn.tenant_id, committee_id=committee.id, meeting_number=key,
+            title=(t.title or "(Imported meeting)")[:500], scheduled_date=started,
+            status="completed",
+        )
+        meeting.minutes = MeetingMinutes(
+            tenant_id=conn.tenant_id, content=_minutes_markdown(t),
+            attendees=list(t.attendees or []), status="draft",
+        )
+        db.add(meeting)
+        created += 1
+    db.commit()
+    return created
 
 
 # ─── CMDB fan-out (external CI import → assets) ──────────────────────
@@ -562,7 +590,8 @@ def _apply_ci(asset, ci, integration_type: str, source: str) -> None:
     if hasattr(asset, "platform_properties"):
         props = dict(getattr(asset, "platform_properties", None) or {})
         cmdb = dict(props.get("cmdb") or {})
-        cmdb[integration_type] = {"ci_id": ci.source_id, "ci_type": ci.ci_type}
+        cmdb[integration_type] = {"ci_id": ci.source_id, "ci_type": ci.ci_type, "status": ci.status,
+                                  "owner": ci.owner, "criticality": ci.criticality, "environment": ci.environment}
         props["cmdb"] = cmdb
         asset.platform_properties = props
 
@@ -603,3 +632,68 @@ def _push_assets_as_cis(adapter, conn: IntegrationConnection, db: Session) -> Di
             if len(errors) < 5:
                 errors.append(f"{a.name}: {exc}")
     return {"pushed": pushed, "failed": failed, "capped": pushed >= _PUSH_CAP, "errors": errors}
+
+
+# ─── Directory (cloud IdP) user import ──────────────────────────────
+
+def _sync_directory(adapter, conn: IntegrationConnection, db: Session) -> SyncResult:
+    """Upsert the directory's people into this tenant's users, with the same rules
+    as the on-prem LDAP import (sso_router.sync_ldap_users): match on
+    (external_provider, external_id) or email; fill the link + display name on a
+    match; create new people with an unloginable password; never delete or
+    deactivate. Disabled/suspended people are not created. Each insert runs in a
+    savepoint so one username/email clash skips that person, not the run."""
+    import secrets
+
+    import bcrypt
+    from sqlalchemy import or_
+    from sqlalchemy.exc import IntegrityError
+    from ...models import GRCUser
+
+    result = SyncResult(success=True)
+    try:
+        people = adapter.fetch_users()
+    except Exception as exc:
+        logger.exception("Directory fetch_users failed for connection %s", conn.id)
+        result.success = False
+        result.errors.append(str(exc))
+        return result
+
+    provider = getattr(adapter, "external_provider", "") or conn.integration_type
+    result.items_pulled = len(people)
+    created = updated = skipped = 0
+    for person in people:
+        email = (person.email or "").strip().lower()
+        if "@" not in email or not person.external_id:
+            skipped += 1
+            continue
+        existing = db.query(GRCUser).filter(or_(
+            (GRCUser.external_provider == provider) & (GRCUser.external_id == person.external_id),
+            GRCUser.email == email,
+        )).first()
+        if existing:
+            if not existing.external_id:
+                existing.external_provider, existing.external_id = provider, person.external_id
+            if person.display_name:
+                existing.display_name = person.display_name
+            updated += 1
+            continue
+        if not person.active:
+            skipped += 1
+            continue
+        try:
+            with db.begin_nested():
+                # Hash of a random secret nobody holds = unloginable. Low bcrypt cost on
+                # purpose: there is no password to protect, and 10k imports at cost 12
+                # would take most of an hour.
+                unloginable = bcrypt.hashpw(secrets.token_urlsafe(32).encode(), bcrypt.gensalt(rounds=4)).decode()
+                db.add(GRCUser(username=email[:100], email=email, password_hash=unloginable,
+                               display_name=person.display_name or email, is_active=True,
+                               external_provider=provider, external_id=person.external_id[:128]))
+            created += 1
+        except IntegrityError:
+            skipped += 1
+    db.commit()
+    result.items_updated = created + updated
+    result.details["directory"] = {"created": created, "updated": updated, "skipped": skipped}
+    return result

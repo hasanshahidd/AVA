@@ -22,7 +22,7 @@
  * state ONLY inside applyTemplate (the card onClick); changing the department
  * filter just changes which cards are visible and never mutates the form.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import {
   Monitor, KeyRound, Mail, Wifi, Laptop, Download, Package, Printer, Lock,
@@ -36,8 +36,18 @@ import {
 import { Chip, PRIORITY_CHIP, useHd } from "./_ui";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "./_admin";
 import { AffectedCiPicker, type CiLite } from "./_ci";
+import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "./_evidence";
+import { LocationSelect } from "./_location";
+import { CustomFieldInputs, cfPayload, type CfValues } from "./_customfields";
+import { AiSuggest, ciBinding } from "./_ai_assist";
+import { useRouter } from "next/navigation";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { applyTemplatePrefill } from "./_template_prefill";
+import { useSessionDraft } from "./_use_draft";
+import { confirmDialog } from "./_confirm";
+import { fromLocalInput, windowError } from "./_datetime";
 
-type Dept = { id: number; name: string; enabled: boolean };
+type Dept = { id: number; name: string; enabled: boolean; default_team?: string | null };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
 type Team = { id: number; name: string; team_name?: string | null; disabled?: boolean };
 
@@ -95,16 +105,20 @@ const PROCESS_BADGE: Record<Process, { label: string; cls: string }> = {
 
 // §4 priority matrix (impact row × urgency column). Backend is authoritative.
 const MATRIX: Record<string, Record<string, string>> = {
-  high: { high: "Urgent", medium: "High", low: "Medium" },
-  medium: { high: "High", medium: "Medium", low: "Low" },
-  low: { high: "Medium", medium: "Low", low: "Low" },
+  high: { high: "P1 – Critical", medium: "P2 – High", low: "P3 – Medium" },
+  medium: { high: "P2 – High", medium: "P3 – Medium", low: "P4 – Low" },
+  low: { high: "P3 – Medium", medium: "P4 – Low", low: "P5 – Planning" },
 };
 const derivePriority = (impact: string, urgency: string): string | null =>
   impact && urgency ? MATRIX[impact]?.[urgency] ?? null : null;
 
 const LEVELS = ["low", "medium", "high"];
+const SUBJECT_REQUIRED = "Subject is required.";
 
 type Section = { header: string; items: Tpl[] };
+
+// Fields whose value means the user has typed something worth keeping (or warning about).
+const DRAFT_CONTENT_KEYS = ["subject", "description", "contact", "rootCause", "symptom", "implPlan", "backoutPlan", "linkedIncs", "ci", "cf"] as const;
 
 export function NewTicketDialog({
   open,
@@ -162,6 +176,7 @@ export function NewTicketDialog({
   const [subcatId, setSubcatId] = useState("");
   // problem
   const [rootCause, setRootCause] = useState("");
+  const [symptom, setSymptom] = useState("");
   const [linkedIncs, setLinkedIncs] = useState<number[]>([]);
   // change
   const [changeType, setChangeType] = useState("normal");
@@ -173,12 +188,18 @@ export function NewTicketDialog({
   const [originProblem, setOriginProblem] = useState(""); // problem this change addresses (ticket name == id)
 
   const [hideTemplates, setHideTemplates] = useState(false);
+  const [locationId, setLocationId] = useState(""); // wave-e
+  const [cf, setCf] = useState<CfValues>({}); // wave-e custom field values
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const router = useRouter();
+  const [files, setFiles] = useState<File[]>([]);
+  // Set when the ticket exists but some evidence failed to upload: never offer a second Create.
+  const [createdName, setCreatedName] = useState<string | null>(null);
 
   const deptList = (depts.data?.departments || []).filter((d) => d.enabled);
-  const agentList = agentsRes.data?.agents || [];
+  const agentList = (agentsRes.data?.agents || []).filter((a: any) => a.is_active !== false && a.can_work !== false);
   const teamList = (teamsRes.data?.teams || []).filter((t) => !t.disabled);
 
   const catalog: Record<string, string[]> = useMemo(() => {
@@ -197,10 +218,12 @@ export function NewTicketDialog({
   // §A5 real SLA target for the chosen process + derived priority (fallback Medium).
   // Keyed on process/priority only — display-only, never writes form state.
   const slaPrev = useHd<{ policy?: string | null; response?: string | null; resolution?: string | null }>(
-    `/helpdesk/sla-preview?process=${encodeURIComponent(process)}&priority=${encodeURIComponent(derived || "Medium")}`,
+    `/helpdesk/sla-preview?process=${encodeURIComponent(process)}&priority=${encodeURIComponent(derived || "P3 – Medium")}`,
   );
-  const slaResp = slaPrev.data?.response;
-  const slaRes = slaPrev.data?.resolution;
+  // r11: where impact + urgency set the priority, no target is shown until they do (not a Medium guess)
+  const pickFirst = !derived && ["incident", "problem", "service_request"].includes(process);
+  const slaResp = pickFirst ? null : slaPrev.data?.response;
+  const slaRes = pickFirst ? null : slaPrev.data?.resolution;
 
   // Per-process category tree (incident/problem/change). Refetches when the process
   // changes; service_request uses the catalogue so its list comes back empty here.
@@ -211,7 +234,11 @@ export function NewTicketDialog({
   const subCats = catId
     ? (procCats.data?.categories || []).filter((c) => c.level === "subcategory" && c.parent_id === Number(catId))
     : [];
-  useEffect(() => { setCatId(""); setSubcatId(""); }, [process]);
+  const keepCats = useRef(false); // a restored draft sets process and category together
+  useEffect(() => {
+    if (keepCats.current) { keepCats.current = false; return; }
+    setCatId(""); setSubcatId("");
+  }, [process]);
 
   // Open incidents to link into a Problem (ITIL: a problem groups recurring incidents).
   const probIncidents = useHd<{ tickets: { name: string; subject?: string }[] }>("/helpdesk/incidents");
@@ -241,35 +268,65 @@ export function NewTicketDialog({
   const templateCount = sections.reduce((n, s) => n + s.items.length, 0);
 
   // §2c atomic full autofill — the ONLY place template values touch form state.
-  const applyTemplate = (t: Tpl) => {
-    if (t.process && t.process !== process) setProcess(t.process);
-    setSubject(t.default_subject || t.template_name || "");
-    setDescription(t.default_description || "");
-    setCategory(t.default_category || "");
-    setSubcategory(t.default_subcategory || "");
-    setImpact(t.default_impact || "");
-    setUrgency(t.default_urgency || "");
-  };
+  const applyTemplate = (t: Tpl) => applyTemplatePrefill(t, { process, setProcess, setDepartmentId, setSubject, setDescription, setCategory, setSubcategory, setImpact, setUrgency, setTeam, setCatId, setSubcatId });
 
   const reset = () => {
     setProcess("incident");
     setDepartmentId(""); setSubject(""); setDescription(""); setContact(""); setCustomerId("");
-    setAssignee(""); setTeam(""); setSupportGroup(""); setCi(null);
+    setAssignee(""); setTeam(""); setSupportGroup(""); setCi(null); setLocationId(""); setCf({});
     setImpact(""); setUrgency("");
     setCategory(""); setSubcategory("");
     setCatId(""); setSubcatId("");
-    setRootCause(""); setLinkedIncs([]);
+    setRootCause(""); setSymptom(""); setLinkedIncs([]);
     setChangeType("normal"); setChangeRisk("medium");
     setPlannedStart(""); setPlannedEnd(""); setImplPlan(""); setBackoutPlan("");
     setOriginProblem("");
     setHideTemplates(false);
     setErr(null);
+    setFiles([]); setCreatedName(null);
   };
 
-  const close = () => { if (!busy) { reset(); onClose(); } };
+  // Draft in sessionStorage: browser Back / reload / an accidental close keep what was typed.
+  // Attachments (File objects) cannot be stored, so they are not part of the draft.
+  const draftValues = {
+    process, departmentId, subject, description, contact, customerId, assignee, team, supportGroup, ci,
+    impact, urgency, category, subcategory, catId, subcatId, rootCause, symptom, linkedIncs,
+    changeType, changeRisk, plannedStart, plannedEnd, implPlan, backoutPlan, originProblem, locationId, cf,
+  };
+  const draft = useSessionDraft(`new-ticket:${lockProcess || "any"}`, open, draftValues, DRAFT_CONTENT_KEYS, (d) => {
+    const p = lockProcess ?? d.process ?? "incident";
+    if (p !== process) keepCats.current = true;
+    setProcess(p); setDepartmentId(d.departmentId || ""); setSubject(d.subject || ""); setDescription(d.description || "");
+    setContact(d.contact || ""); setCustomerId(d.customerId || ""); setAssignee(d.assignee || ""); setTeam(d.team || "");
+    setSupportGroup(d.supportGroup || ""); setCi(d.ci || null); setImpact(d.impact || ""); setUrgency(d.urgency || "");
+    setCategory(d.category || ""); setSubcategory(d.subcategory || ""); setCatId(d.catId || ""); setSubcatId(d.subcatId || "");
+    setRootCause(d.rootCause || ""); setSymptom(d.symptom || ""); setLinkedIncs(Array.isArray(d.linkedIncs) ? d.linkedIncs : []);
+    setChangeType(d.changeType || "normal"); setChangeRisk(d.changeRisk || "medium");
+    setPlannedStart(d.plannedStart || ""); setPlannedEnd(d.plannedEnd || ""); setImplPlan(d.implPlan || "");
+    setBackoutPlan(d.backoutPlan || ""); setOriginProblem(d.originProblem || ""); setLocationId(d.locationId || ""); setCf(d.cf || {});
+  });
+
+  const close = async () => {
+    if (busy) return;
+    const created = createdName;
+    if (!created && draft.hasContent) {
+      const discard = await confirmDialog({
+        title: "Discard this ticket?",
+        message: "What you have typed so far will be lost.",
+        confirmLabel: "Discard", cancelLabel: "Keep editing", danger: true,
+      });
+      if (!discard) return;
+    }
+    draft.clear();
+    reset();
+    if (created) onCreated(); // a created ticket must refresh the list
+    onClose();
+  };
 
   const submit = async () => {
-    if (!subject.trim()) { setErr("Subject is required."); return; }
+    if (!subject.trim()) { setErr(SUBJECT_REQUIRED); return; }
+    const badWindow = process === "change" ? windowError(plannedStart, plannedEnd) : null;
+    if (badWindow) { setErr(badWindow); return; }
     setBusy(true); setErr(null);
 
     const payload: Record<string, unknown> = {
@@ -284,8 +341,10 @@ export function NewTicketDialog({
     if (team) payload.team = team;
     if (supportGroup) payload.support_group_code = supportGroup; // routes to the group's mapped team
     if (ci) payload.ci_id = ci.id; // affected configuration item
+    if (locationId) payload.location_id = Number(locationId);
+    payload.custom_fields = cfPayload(cf); // required ones are enforced server-side
 
-    if (process === "incident" || process === "service_request") {
+    if (process === "incident" || process === "service_request" || process === "problem") {
       if (impact) payload.impact = impact;
       if (urgency) payload.urgency = urgency;
     }
@@ -295,13 +354,14 @@ export function NewTicketDialog({
     }
     if (process === "problem") {
       if (rootCause.trim()) payload.root_cause = rootCause.trim();
+      if (symptom.trim()) payload.symptom = symptom.trim();
       if (linkedIncs.length) payload.linked_incident_ids = linkedIncs;
     }
     if (process === "change") {
       payload.change_type = changeType;
       payload.change_risk = changeRisk;
-      if (plannedStart) payload.planned_start = plannedStart;
-      if (plannedEnd) payload.planned_end = plannedEnd;
+      if (plannedStart) payload.planned_start = fromLocalInput(plannedStart); // local wall clock -> UTC
+      if (plannedEnd) payload.planned_end = fromLocalInput(plannedEnd);
       if (implPlan.trim()) payload.implementation_plan = implPlan.trim();
       if (backoutPlan.trim()) payload.backout_plan = backoutPlan.trim();
       if (originProblem) { payload.origin_ticket_id = Number(originProblem); payload.origin_process = "problem"; }
@@ -316,13 +376,24 @@ export function NewTicketDialog({
     }
 
     const create = await hdCall("post", "/helpdesk/tickets", payload);
-    setBusy(false);
     if (!create.ok || !create.data?.name) {
+      setBusy(false);
       setErr(create.error || "Could not create the ticket.");
+      return;
+    }
+    const name = String(create.data.name);
+    draft.clear(); // the ticket exists now; nothing left to restore
+    const failed = files.length ? await uploadTicketEvidence(name, files) : [];
+    setBusy(false);
+    if (failed.length) {
+      setCreatedName(name);
+      setErr(evidenceFailureText(name, failed));
       return;
     }
     reset();
     onCreated();
+    // replace, not push: the new ticket takes the form's place, so Back returns to the list
+    router.replace(`/helpdesk/tickets/${encodeURIComponent(name)}`);
   };
 
   const activeBadge = PROCESS_BADGE[process];
@@ -334,18 +405,38 @@ export function NewTicketDialog({
       title={lockProcess ? `New ${PROCESS_BADGE[lockProcess].label.toLowerCase()}` : "New ticket"}
       subtitle={lockProcess ? "Fill in what it needs" : "Pick a process, then fill in what it needs"}
       wide
-      side
+      fullscreen
       footer={
-        <>
-          <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
-          <Btn variant="primary" onClick={submit} busy={busy}>
-            {process === "change" ? "Create draft change" : "Create ticket"}
-          </Btn>
-        </>
+        createdName ? (
+          <>
+            <Btn variant="ghost" onClick={close}>Close</Btn>
+            <Btn variant="primary" onClick={() => router.replace(`/helpdesk/tickets/${encodeURIComponent(createdName)}`)}>
+              Open ticket #{createdName}
+            </Btn>
+          </>
+        ) : (
+          <>
+            <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
+            <Btn variant="primary" onClick={submit} busy={busy}>
+              {process === "change" ? "Create draft change" : "Create ticket"}
+            </Btn>
+          </>
+        )
       }
     >
-      <FormError msg={err} />
-      <div className="flex flex-col gap-3.5">
+      {/* r4: the "subject is required" note goes as soon as a subject is typed or applied */}
+      <FormError msg={err === SUBJECT_REQUIRED && subject.trim() ? null : err} />
+      {draft.restored && !createdName && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#005B96]/20 bg-[#005B96]/5 px-3 py-2 text-[12.5px] text-[#334155]">
+          <span>We restored the ticket you had not finished. Attachments are not kept in a draft, so add them again.</span>
+          <button type="button" className="font-semibold text-[#005B96] hover:underline" onClick={() => { draft.clear(); reset(); if (lockProcess) setProcess(lockProcess); }}>
+            Start over
+          </button>
+        </div>
+      )}
+      {/* Locked once the ticket exists: edits could no longer be saved. */}
+      <fieldset disabled={!!createdName}
+        className={`m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0 ${createdName ? "pointer-events-none opacity-60" : ""}`}>
         {/* Step 1 — process (hidden when the dialog is locked to one process,
             e.g. opened from a dedicated Incidents/Problems/Changes page) */}
         {!lockProcess && (
@@ -390,11 +481,11 @@ export function NewTicketDialog({
             </>
           ) : (
             <span className="text-[12.5px] text-[#64748B]">
-              {slaPrev.loading ? "Loading target…" : "No SLA policy configured for this process."}
+              {pickFirst ? "Pick impact and urgency to see the SLA targets." : slaPrev.loading ? "Loading target…" : "No SLA policy configured for this process."}
             </span>
           )}
           <span className="ml-auto text-[11px] text-[#94A3B8]">
-            {activeBadge.label} · {derived || "Medium"} priority
+            {activeBadge.label} · {derived || (pickFirst ? "Priority not set yet" : "P3 – Medium")}
           </span>
         </div>
 
@@ -409,6 +500,12 @@ export function NewTicketDialog({
               allowCustom={false}
               displayLabelInsteadOfValue
             />
+            {departmentId && !team && !supportGroup && !deptList.find((d) => String(d.id) === departmentId)?.default_team && (
+              <span className="mt-1.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11.5px] font-medium text-amber-800"
+                title="An admin can set it in Settings → Departments. Until then, pick a Team below.">
+                No team for this department yet: the ticket will wait unassigned unless you pick a Team below
+              </span>
+            )}
           </Field>
           <Field label="Subject" required>
             <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Short summary of the request" autoFocus />
@@ -514,8 +611,8 @@ export function NewTicketDialog({
           </div>
         )}
 
-        {/* Incident */}
-        {process === "incident" && (
+        {/* Incident / Problem — impact × urgency drive the priority matrix */}
+        {(process === "incident" || process === "problem") && (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
             <Field label="Impact">
               <ComboBoxInput ariaLabel="Impact" value={impact} onChange={setImpact}
@@ -574,8 +671,11 @@ export function NewTicketDialog({
         {/* Problem */}
         {process === "problem" && (
           <>
+            <Field label="Symptom" hint="Optional — what users observe when this problem occurs.">
+              <RichEditor value={symptom} onChange={setSymptom} placeholder="Observed symptoms / error messages…" minHeight={110} />
+            </Field>
             <Field label="Root cause" hint="Optional — the suspected or confirmed cause behind these incidents.">
-              <Textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} placeholder="Suspected or confirmed root cause…" />
+              <RichEditor value={rootCause} onChange={setRootCause} placeholder="Suspected or confirmed root cause…" minHeight={110} />
             </Field>
             <div>
               <p className="mb-1 text-[11.5px] font-semibold text-[#475569]">Link related incidents</p>
@@ -629,11 +729,12 @@ export function NewTicketDialog({
                 <Input type="datetime-local" value={plannedEnd} onChange={(e) => setPlannedEnd(e.target.value)} />
               </Field>
             </div>
+            <p className="text-[11.5px] text-slate-500">A Normal or Emergency change needs a planned window, an implementation plan and a backout plan before it can be submitted for approval. You can save the draft without them.</p>
             <Field label="Implementation plan">
-              <Textarea value={implPlan} onChange={(e) => setImplPlan(e.target.value)} placeholder="Steps to implement the change…" />
+              <RichEditor value={implPlan} onChange={setImplPlan} placeholder="Steps to implement the change…" minHeight={110} />
             </Field>
             <Field label="Backout plan">
-              <Textarea value={backoutPlan} onChange={(e) => setBackoutPlan(e.target.value)} placeholder="How to roll back if it goes wrong…" />
+              <RichEditor value={backoutPlan} onChange={setBackoutPlan} placeholder="How to roll back if it goes wrong…" minHeight={110} />
             </Field>
             <Field label="Addresses problem" hint="Optional — the problem this change was raised to fix. Leave blank for a standalone change.">
               <ComboBoxInput ariaLabel="Addresses problem" value={originProblem} onChange={setOriginProblem}
@@ -644,13 +745,20 @@ export function NewTicketDialog({
         )}
 
         <Field label="Description">
-          <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What's going on? Steps, context, impact…" />
+          <RichEditor value={description} onChange={setDescription} placeholder="What's going on? Steps, context, impact…" />
+        </Field>
+        <AiSuggest form="ticket" restored={draft.restored} text={{ subject, description }} deps={[process]} context={{ process }} fields={{ subject: [subject, setSubject], ...(lockProcess ? {} : { process: [process, setProcess] }), department: [departmentId, setDepartmentId], category: [catId, setCatId], subcategory: [subcatId, setSubcatId], request_category: [category, setCategory], request_subcategory: [subcategory, setSubcategory], impact: [impact, setImpact], urgency: [urgency, setUrgency], change_type: [changeType, setChangeType], change_risk: [changeRisk, setChangeRisk], implementation_plan: [implPlan, setImplPlan], backout_plan: [backoutPlan, setBackoutPlan], symptom: [symptom, setSymptom], team: [team, setTeam], assignee: [assignee, setAssignee], support_group: [supportGroup, setSupportGroup], ci: ciBinding(ci, setCi) }} />
+
+        <Field label="Screenshots & evidence" hint="Optional — attached to the ticket as soon as it's created.">
+          <EvidencePicker files={files} onChange={setFiles} disabled={busy || !!createdName} />
         </Field>
 
         {/* Affected CI — optional; agents link the configuration item this ticket is about. */}
         <Field label="Affected CI" hint="Optional — the configuration item this ticket is about. Drives exposure-aware change governance.">
-          <AffectedCiPicker value={ci} onChange={setCi} />
+          <AffectedCiPicker value={ci} onChange={(c) => { setCi(c); if (c?.location_id && !locationId) setLocationId(String(c.location_id)); }} />
         </Field>
+        <Field label="Location" hint="Optional — site › building › floor."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
+        <CustomFieldInputs process={process} values={cf} onChange={setCf} />
 
         {/* §2e assignment — optional; unassigned routes by department. */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -681,7 +789,7 @@ export function NewTicketDialog({
             <Input type="email" value={contact} onChange={(e) => setContact(e.target.value)} placeholder="person@company.com" />
           </Field>
         </div>
-      </div>
+      </fieldset>
     </Modal>
   );
 }

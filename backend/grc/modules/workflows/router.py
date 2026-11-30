@@ -24,12 +24,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
-from grc.models import GRCUser, get_db
+from grc.models import GRCUser, WorkflowNotification as Bell, get_db
 from grc.routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
 
 from . import actions as A
 from . import engine, runtime
-from .models import WfApproval, WfNotification, WfRun, WfStep, WfWorkflow
+from .models import WfApproval, WfRun, WfStep, WfWorkflow
 from .triggers import TRIGGERS
 
 router = APIRouter(prefix="/workflows", tags=["Workflows"])
@@ -250,29 +250,30 @@ def decide(approval_id: int, body: DecideBody, db: Session = Depends(get_db), us
 
 @router.get("/notifications")
 def notifications(limit: int = 20, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
-    q = db.query(WfNotification).filter(WfNotification.user_id == user.id)
-    rows = q.order_by(WfNotification.id.desc()).limit(min(max(limit, 1), 100)).all()
-    unread = q.filter(WfNotification.read_at.is_(None)).count()
+    q = db.query(Bell).filter(Bell.user_id == user.id, Bell.tenant_id == _tenant(user, db))
+    rows = q.order_by(Bell.id.desc()).limit(min(max(limit, 1), 100)).all()
+    unread = q.filter(Bell.is_read.isnot(True)).count()
     return {"unread": unread, "items": [
-        {"id": n.id, "title": n.title, "message": n.message, "level": n.level, "link": n.link,
-         "read": n.read_at is not None, "created_at": n.created_at.isoformat() if n.created_at else None}
+        {"id": n.id, "title": n.subject, "message": n.message, "level": n.notification_type or "info",
+         "read": bool(n.is_read), "created_at": n.created_at.isoformat() if n.created_at else None}
         for n in rows]}
 
 
 @router.post("/notifications/read-all")
 def read_all(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
-    db.query(WfNotification).filter(WfNotification.user_id == user.id, WfNotification.read_at.is_(None)).update(
-        {"read_at": datetime.utcnow()}, synchronize_session=False)
+    db.query(Bell).filter(Bell.user_id == user.id, Bell.tenant_id == _tenant(user, db), Bell.is_read.isnot(True)).update(
+        {"is_read": True, "read_at": datetime.utcnow()}, synchronize_session=False)
     db.commit()
     return {"ok": True}
 
 
 @router.post("/notifications/{notification_id}/read")
 def read_one(notification_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
-    n = db.query(WfNotification).filter(WfNotification.id == notification_id, WfNotification.user_id == user.id).first()
+    n = db.query(Bell).filter(Bell.id == notification_id, Bell.user_id == user.id,
+                              Bell.tenant_id == _tenant(user, db)).first()
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
-    n.read_at = n.read_at or datetime.utcnow()
+    n.is_read, n.read_at = True, n.read_at or datetime.utcnow()
     db.commit()
     return {"ok": True}
 

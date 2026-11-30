@@ -8,8 +8,9 @@ Source logic recovered from the fork (see git `2493ab1^`):
                 send_reply_email_to_agent / handle_email_feedback, each rendering a
                 template from HD Settings (falling back to the baked-in defaults in
                 `hd_settings/helpers.py`) and calling `frappe.sendmail`. Gated by
-                HD Settings skip_email_workflow / instantly_send_email / the per-
-                template enable_* flags.  ->  here: `send()` + the `notify_*` hooks.
+                HD Settings skip_email_workflow / the per-template enable_* flags
+                (sent at once: there is no outbox queue).  ->  here: `send()` + the
+                `notify_*` hooks.
   * inbound   — `overrides/email_account.py`: poll the IMAP mailbox whose IMAP
                 folder `append_to = HD Ticket`, skip machine mail that would start a
                 loop (`auto_generated_reason`), and turn each message into a ticket
@@ -23,13 +24,12 @@ first resolve a configured account; with none, or one missing its host, they ret
 a no-op result and never open a socket. The `notify_*` hooks call `send()`, so a
 help desk with no mailbox configured runs exactly as before.
 
-Thread stitching: Frappe matched inbound replies to a ticket via the core
-Communication's Message-ID (In-Reply-To / References headers). The native
-Communication store (_60, not editable here) has no message_id column, so outbound
-subjects carry a `[#<id>]` reference token and inbound reads it back — the standard
-help-desk subject-token convention.
-# ponytail: subject-token threading, not Message-ID. Upgrade path: add a
-# message_id column to HDCommunication and match headers, when _60 is editable.
+Thread stitching (Frappe matched replies by the Communication's Message-ID): every
+outbound mail that names a ticket carries a Message-ID recorded in grc_hd_mail_message
+(mail_thread), and so does every inbound mail that became a ticket or a reply. An
+inbound reply is matched by In-Reply-To, then References, then the `[#<id>]` subject
+token outbound subjects still carry. Whatever matched, the mail joins the ticket only
+when its sender is on that ticket (_sender_role).
 """
 from __future__ import annotations
 
@@ -46,15 +46,16 @@ from email.message import Message
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import parseaddr
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...crypto import decrypt_secret, encrypt_secret
+from .html_sanitize import html_to_text, message_html  # rte
 from ...models import HDEmailAccount, HDSettings, HDTicket, get_db
-from . import tickets
+from . import mail_thread, tickets
 from .audit import hd_audit
 from .common import current_user_email, require_settings_manage, require_settings_view, tenant_id
 
@@ -154,7 +155,7 @@ def _doc(ticket: HDTicket) -> dict:
 
 
 # ─── account store ───────────────────────────────────────────────────────────
-_SECRET_FIELDS = ("smtp_password", "imap_password")
+_SECRET_FIELDS = ("smtp_password", "imap_password", "graph_client_secret")
 
 
 def account_dict(acc: HDEmailAccount) -> dict:
@@ -179,6 +180,10 @@ def account_dict(acc: HDEmailAccount) -> dict:
         "imap_use_ssl": bool(acc.imap_use_ssl),
         "imap_folder": acc.imap_folder,
         "has_imap_password": bool(acc.imap_password),
+        "account_type": acc.account_type or "smtp_imap",
+        "graph_tenant_id": acc.graph_tenant_id,
+        "graph_client_id": acc.graph_client_id,
+        "has_graph_client_secret": bool(acc.graph_client_secret),
         "last_polled_at": acc.last_polled_at.isoformat() if acc.last_polled_at else None,
     }
 
@@ -187,6 +192,7 @@ _WRITABLE = {
     "name", "email_id", "from_name", "enable_incoming", "enable_outgoing",
     "default_outgoing", "smtp_host", "smtp_port", "smtp_user", "smtp_use_tls",
     "imap_host", "imap_port", "imap_user", "imap_use_ssl", "imap_folder",
+    "account_type", "graph_tenant_id", "graph_client_id",
 }
 
 
@@ -231,12 +237,14 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
     send failure is caught and returned, never raised, so a notification can never
     break the ticket operation that triggered it.
     """
-    recipients = [r for r in (recipients or []) if r]
+    # machine callers (integration intake) may set raised_by to a non-address label
+    recipients = [r for r in (recipients or []) if r and "@" in r]
     if not recipients:
         return {"sent": False, "reason": "no_recipients"}
 
     acc = _default_outgoing(db, tid)
-    if not acc or not acc.smtp_host:
+    is_graph = acc is not None and acc.account_type == "graph"
+    if not acc or not (acc.smtp_host or is_graph):
         return {"sent": False, "reason": "no_account"}
 
     if ticket_id is not None:
@@ -249,12 +257,19 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
     msg["To"] = ", ".join(recipients)
     for k, v in (headers or {}).items():
         msg[k] = v
-    msg.attach(MIMEText(html, "html", "utf-8"))
+    if not msg["Message-ID"]:
+        msg["Message-ID"] = mail_thread.new_message_id(from_addr)
+    msg.attach(MIMEText(html_to_text(html, force=True), "plain", "utf-8"))  # rte: text alternative first
+    msg.attach(MIMEText(html, "html", "utf-8"))  # ...the HTML part last = preferred
 
     password = decrypt_secret(acc.smtp_password) or ""
     port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
     try:
-        if acc.smtp_use_tls:
+        message_id = msg["Message-ID"]
+        if is_graph:  # Microsoft 365: same tagged subject + X- headers, sent via Graph
+            from . import graph_mail
+            message_id = graph_mail.send(acc, recipients, subject, html, headers)  # Exchange assigns the id
+        elif acc.smtp_use_tls:
             with smtplib.SMTP(acc.smtp_host, port, timeout=15) as s:
                 s.ehlo()
                 s.starttls(context=ssl.create_default_context())
@@ -268,7 +283,8 @@ def send(db: Session, tid: int, recipients: List[str], subject: str, html: str,
                 if acc.smtp_user:
                     s.login(acc.smtp_user, password)
                 s.sendmail(from_addr, recipients, msg.as_string())
-        return {"sent": True, "recipients": recipients}
+        mail_thread.remember(db, tid, ticket_id, message_id, "out")
+        return {"sent": True, "recipients": recipients, "message_id": message_id}
     except Exception as e:  # noqa: BLE001 — never let a mail failure escape
         logger.warning("helpdesk.mail.send_failed tenant=%s err=%s", tid, e)
         return {"sent": False, "error": str(e)}
@@ -303,7 +319,7 @@ def notify_reply_via_agent(db: Session, tid: int, ticket: HDTicket, message: str
     st = _settings(db, tid)
     if not st or st.skip_email_workflow or not st.enable_reply_email_via_agent:
         return {"sent": False, "reason": "disabled"}
-    ctx = {"doc": _doc(ticket), "message": message or "",
+    ctx = {"doc": _doc(ticket), "message": message_html(message),  # rte: sanitized HTML / escaped text
            "ticket_url": _portal_url(f"/helpdesk/tickets/{ticket.id}")}
     html = render(st.reply_via_agent_email_content, "reply_via_agent", ctx)
     return send(db, tid, [ticket.raised_by], f"Re: {ticket.subject}", html, ticket_id=ticket.id)
@@ -317,7 +333,10 @@ def notify_reply_to_agents(db: Session, tid: int, ticket: HDTicket, message: str
         return {"sent": False, "reason": "disabled"}
     if not ticket.assigned_agent:
         return {"sent": False, "reason": "no_agent"}
-    ctx = {"doc": _doc(ticket), "message": message or "",
+    from . import notify  # lazy: notify imports this module lazily too
+    if not notify.wants_email(db, tid, ticket.assigned_agent, "reply"):  # the agent's preference
+        return {"sent": False, "reason": "agent_preference"}
+    ctx = {"doc": _doc(ticket), "message": message_html(message),  # rte: sanitized HTML / escaped text
            "ticket_url": _portal_url(f"/helpdesk/tickets/{ticket.id}")}
     html = render(st.reply_email_to_agent_content, "reply_to_agents", ctx)
     return send(db, tid, [ticket.assigned_agent],
@@ -333,10 +352,25 @@ def notify_feedback(db: Session, tid: int, ticket: HDTicket) -> dict:
         return {"sent": False, "reason": "disabled"}
     if ticket.feedback_rating:  # already rated — Frappe skips
         return {"sent": False, "reason": "already_rated"}
+    if (ticket.resolution_code or "") == "Cancelled by requester":  # portal.cancel_request: nothing to rate
+        return {"sent": False, "reason": "cancelled"}
     if not ticket.key:
         ticket.key = uuid.uuid4().hex
         db.flush()
-    url = _portal_url(f"/ticket-feedback/new?key={ticket.key}")
+    # The guest page has no login/subdomain to resolve the workspace from, so the link
+    # carries the tenant slug; the uuid key stays the only credential.
+    slug = None
+    try:  # separate master session: a failed lookup can't poison the ticket's transaction
+        from ...db import MasterSession
+        from ...models import Tenant
+        master = MasterSession()
+        try:
+            slug = master.query(Tenant.slug).filter(Tenant.id == tid).scalar()
+        finally:
+            master.close()
+    except Exception:  # noqa: BLE001
+        logger.warning("helpdesk.mail feedback link: tenant slug lookup failed", exc_info=True)
+    url = _portal_url(f"/ticket-feedback/new?key={ticket.key}" + (f"&t={slug}" if slug else ""))
     html = render(st.feedback_email_content, "share_feedback", {"doc": _doc(ticket), "url": url})
     return send(db, tid, [ticket.raised_by], f"Re: {ticket.subject}", html,
                 ticket_id=ticket.id, headers={"X-Auto-Generated": "hd-email-feedback"})
@@ -354,8 +388,9 @@ def feedback_status_matches(db: Session, tid: int, new_status) -> bool:
 
 
 # ─── inbound (imaplib) ───────────────────────────────────────────────────────
-_REF_TOKEN = re.compile(r"\[#(\d+)\]")
-_LOOSE_TOKEN = re.compile(r"#(\d+)")
+# Only the exact "[#123]" tag our outbound mail stamps (see _tag_subject) threads a reply.
+# A loose "#123" (e.g. "Invoice #5") must not attach a stranger's mail to ticket 5.
+_REF_TOKEN = re.compile(r"\[#(\d{1,9})\]")  # capped: a 20-digit id would overflow the integer column
 
 
 def auto_generated_reason(msg: Message) -> Optional[str]:
@@ -412,89 +447,184 @@ def _body(msg: Message) -> str:
 
 
 def _ticket_id_from_subject(subject: str) -> Optional[int]:
-    m = _REF_TOKEN.search(subject) or _LOOSE_TOKEN.search(subject)
+    m = _REF_TOKEN.search(subject)
     return int(m.group(1)) if m else None
 
 
-def _ingest_message(db: Session, tid: int, raw: bytes) -> Optional[str]:
-    """Turn one raw RFC822 message into a ticket or a reply (Frappe InboundMail →
-    append_to HD Ticket). Returns the ticket name, or None if skipped."""
+def _thread_candidates(db: Session, tid: int, headers: Message, subject: str):
+    """(ticket id, how it matched) in trust order: In-Reply-To/References, then the
+    subject token. The caller takes the first one the sender is on."""
+    seen = []
+    for ticket_id in mail_thread.ticket_ids_for(db, tid, headers):
+        seen.append(ticket_id)
+        yield ticket_id, "matched by Message-ID"
+    ref_id = _ticket_id_from_subject(subject)
+    if ref_id is not None and ref_id not in seen:
+        yield ref_id, "matched by subject [#id]"
+
+
+def _sender_role(ticket: HDTicket, sender: Optional[str]) -> Optional[str]:
+    """Security: a mail threads onto a ticket only when it comes from someone on that
+    ticket — 'customer' (requester / contact) or 'agent' (assigned agent). Anyone else
+    gets a new ticket, so guessing an id can't inject messages into another ticket."""
+    s = (sender or "").strip().lower()
+    if not s:
+        return None
+    norm = lambda x: (x or "").strip().lower()  # noqa: E731
+    if s in {norm(ticket.raised_by), norm(ticket.contact)} - {""}:
+        return "customer"
+    if s == norm(ticket.assigned_agent):
+        return "agent"
+    return None
+
+
+def _may_reply_to(ticket: HDTicket, sender: Optional[str]) -> bool:
+    return _sender_role(ticket, sender) is not None
+
+
+def _ingest_message(db: Session, tid: int, raw: bytes, account: Optional[str] = None) -> Optional[str]:
+    """Turn one raw RFC822 (IMAP) message into a ticket or a reply."""
     msg = _email.message_from_bytes(raw)
-    reason = auto_generated_reason(msg)
+    return ingest(db, tid, msg, _decode(msg.get("Subject")),
+                  parseaddr(msg.get("From") or "")[1] or None, _body(msg), account)
+
+
+def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Optional[str],
+           body: str, account: Optional[str] = None) -> Optional[str]:
+    """The ONE inbound path for IMAP and Graph (Frappe InboundMail → append_to HD Ticket):
+    loop guard on `headers`, then thread by [#id] + sender role, else a new ticket.
+    Mailbox rules (mail_rules) run after the loop guard and may drop the mail or route
+    the new ticket; every outcome leaves one intake-log row.
+    Returns the ticket name, or None if skipped."""
+    from . import mail_rules  # lazy: mail_rules imports this module lazily too
+
+    subject = subject or "(no subject)"
+    sample = mail_rules.sample(headers, subject, sender, account)
+    reason = auto_generated_reason(headers)
     if reason:
         logger.info("helpdesk.mail.skip reason=%s", reason)
+        mail_rules.record(db, tid, sample, "loop_guard", detail=reason)
+        db.commit()
         return None
 
-    subject = _decode(msg.get("Subject")) or "(no subject)"
-    sender = parseaddr(msg.get("From") or "")[1] or None
-    body = _body(msg)
+    try:
+        verdict = mail_rules.evaluate(db, tid, sample)
+    except Exception:  # noqa: BLE001 — a broken rule must not lose the mail
+        db.rollback()
+        logger.warning("helpdesk.mail_rules evaluate failed", exc_info=True)
+        verdict = mail_rules.Verdict()
+    if verdict.outcome:
+        mail_rules.record(db, tid, sample, verdict.outcome, rule=verdict.rule, detail=verdict.detail)
+        db.commit()
+        return None
 
-    ref_id = _ticket_id_from_subject(subject)
-    if ref_id is not None:
+    inbound_id, in_reply_to = headers.get("Message-ID"), headers.get("In-Reply-To")
+    for ref_id, how in _thread_candidates(db, tid, headers, subject):
         existing = db.query(HDTicket).filter(
             HDTicket.id == ref_id, HDTicket.tenant_id == tid
         ).first()
-        if existing:
+        role = _sender_role(existing, sender) if existing else None
+        if role == "customer":
             # reply to an existing ticket (reopen + Received Communication + notify agents)
             res = tickets.receive_customer_reply(db, tid, str(ref_id), body, sender=sender)
+            mail_rules.record(db, tid, sample, "threaded", ticket_id=res.get("name"), detail=how)
+            db.commit()
+            mail_thread.remember(db, tid, res.get("name"), inbound_id, "in", in_reply_to)
             return res.get("name")
+        if role == "agent":
+            # the agent answered a notification email: keep it as an internal note — it must
+            # not count as a customer reply (that would reopen / flip the ticket's status)
+            from . import replies
+            replies._add_comment(db, tid, existing, f"(by email) {body}", sender)
+            mail_rules.record(db, tid, sample, "threaded", ticket_id=existing.id, detail=f"agent note, {how}")
+            db.commit()
+            mail_thread.remember(db, tid, existing.id, inbound_id, "in", in_reply_to)
+            return str(existing.id)
 
     # no match → a brand-new ticket (its acknowledgement hook fires on create)
-    res = tickets.create_ticket(db, tid, {"subject": subject, "description": body},
+    res = tickets.create_ticket(db, tid, {"subject": subject, "description": body, **verdict.fields},
                                 raised_by=sender)
+    t = tickets._get_ticket(db, tid, res["name"]) if res.get("name") else None
+    if t is not None:  # intake channel = Email (dashboard "By channel", list Source)
+        t.email_account = account or "inbound"
+        if verdict.tags:
+            from .tags import apply_tag
+            for label in verdict.tags:
+                apply_tag(db, tid, t.id, label)
+        mail_rules.record(db, tid, sample, "created", rule=verdict.rule, ticket_id=t.id,
+                          detail=f"rule: {verdict.rule.name}" if verdict.rule else None)
+        db.commit()
+        mail_thread.remember(db, tid, t.id, inbound_id, "in", in_reply_to)
+        from .ai_assist import suggest_for_email_ticket  # ai-fill: AI category for the agent to apply (never raises)
+        suggest_for_email_ticket(db, tid, t)
     return res.get("name")
 
 
-def poll(db: Session, tid: int) -> dict:
-    """Fetch UNSEEN mail from every inbound-enabled account and ingest it.
+def _poll_imap(db: Session, tid: int, acc: HDEmailAccount) -> int:
+    """Ingest UNSEEN mail from one IMAP account; raises on a connection/login failure."""
+    created = 0
+    password = decrypt_secret(acc.imap_password) or ""
+    port = acc.imap_port or 993
+    # timeout: a stalled mail server must not hang the shared beat worker
+    if acc.imap_use_ssl:
+        conn = imaplib.IMAP4_SSL(acc.imap_host, port,
+                                 ssl_context=ssl.create_default_context(), timeout=30)
+    else:
+        conn = imaplib.IMAP4(acc.imap_host, port, timeout=30)
+    try:
+        conn.login(acc.imap_user or "", password)
+        conn.select(acc.imap_folder or "INBOX")
+        typ, data = conn.search(None, "UNSEEN")
+        if typ != "OK":
+            return 0
+        for num in (data[0].split() if data and data[0] else []):
+            # PEEK: don't mark \Seen on fetch — only after a successful ingest, so a
+            # mail that fails is retried next poll instead of being silently lost.
+            typ, msg_data = conn.fetch(num, "(BODY.PEEK[])")
+            if typ != "OK" or not msg_data or not msg_data[0]:
+                continue
+            raw = msg_data[0][1]
+            try:
+                if _ingest_message(db, tid, raw, acc.imap_user):
+                    created += 1
+                conn.store(num, "+FLAGS", "\\Seen")  # handled (ticket, reply or skipped loop mail)
+            except Exception as e:  # noqa: BLE001 — skip one bad mail, keep going
+                db.rollback()
+                logger.warning("helpdesk.mail.ingest_failed tenant=%s err=%s", tid, e)
+    finally:
+        try:
+            conn.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    return created
 
-    GUARDED NO-OP: no inbound account (or one missing its IMAP host) ⇒ nothing is
+
+def poll(db: Session, tid: int) -> dict:
+    """Fetch new mail from every inbound-enabled account (IMAP or Microsoft Graph) and
+    ingest it.
+
+    GUARDED NO-OP: no inbound account (or an IMAP one missing its host) ⇒ nothing is
     fetched and no socket opens. Per-message failures are logged and skipped so one
     malformed mail can't abort the batch (Frappe's try/except + log_error)."""
     accounts = db.query(HDEmailAccount).filter(
         HDEmailAccount.tenant_id == tid, HDEmailAccount.enable_incoming == True  # noqa: E712
     ).all()
-    accounts = [a for a in accounts if a.imap_host]
+    accounts = [a for a in accounts if a.imap_host or a.account_type == "graph"]
     if not accounts:
         return {"polled": 0, "created": 0, "reason": "no_account"}
 
+    from datetime import datetime
+    from . import graph_mail
     created = 0
     for acc in accounts:
-        password = decrypt_secret(acc.imap_password) or ""
-        port = acc.imap_port or 993
         try:
-            if acc.imap_use_ssl:
-                conn = imaplib.IMAP4_SSL(acc.imap_host, port,
-                                         ssl_context=ssl.create_default_context())
-            else:
-                conn = imaplib.IMAP4(acc.imap_host, port)
-            try:
-                conn.login(acc.imap_user or "", password)
-                conn.select(acc.imap_folder or "INBOX")
-                typ, data = conn.search(None, "UNSEEN")
-                if typ != "OK":
-                    continue
-                for num in (data[0].split() if data and data[0] else []):
-                    typ, msg_data = conn.fetch(num, "(RFC822)")
-                    if typ != "OK" or not msg_data or not msg_data[0]:
-                        continue
-                    raw = msg_data[0][1]
-                    try:
-                        if _ingest_message(db, tid, raw):
-                            created += 1
-                    except Exception as e:  # noqa: BLE001 — skip one bad mail, keep going
-                        db.rollback()
-                        logger.warning("helpdesk.mail.ingest_failed tenant=%s err=%s", tid, e)
-            finally:
-                try:
-                    conn.logout()
-                except Exception:  # noqa: BLE001
-                    pass
+            created += (graph_mail.poll_account if acc.account_type == "graph" else _poll_imap)(db, tid, acc)
         except Exception as e:  # noqa: BLE001 — connection/login failure for this account
             logger.warning("helpdesk.mail.poll_failed tenant=%s acc=%s err=%s", tid, acc.id, e)
             continue
-        from datetime import datetime
         acc.last_polled_at = datetime.utcnow()
+    from . import mail_rules
+    mail_rules.prune(db, tid)  # intake log keeps 30 days
     db.commit()
     return {"polled": len(accounts), "created": created}
 
@@ -520,12 +650,16 @@ class EmailAccountBody(BaseModel):
     imap_password: Optional[str] = None   # blank = keep existing
     imap_use_ssl: bool = True
     imap_folder: Optional[str] = "INBOX"
+    account_type: Literal["smtp_imap", "graph"] = "smtp_imap"
+    graph_tenant_id: Optional[str] = Field(None, max_length=64, pattern=r"^[A-Za-z0-9.-]*$")
+    graph_client_id: Optional[str] = Field(None, max_length=64, pattern=r"^[A-Za-z0-9-]*$")
+    graph_client_secret: Optional[str] = Field(None, max_length=512)  # blank = keep existing
 
 
 class FeedbackBody(BaseModel):
-    key: str
+    key: str = Field(..., max_length=64)
     rating: float
-    extra: Optional[str] = None
+    extra: Optional[str] = Field(None, max_length=2000)  # guest input: bounded server-side
 
 
 @router.get("/email-accounts")
@@ -541,7 +675,7 @@ def create_account(body: EmailAccountBody, request: Request, db: Session = Depen
                    _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     data = body.model_dump()
-    acc = HDEmailAccount(tenant_id=tid)
+    acc = HDEmailAccount(tenant_id=tid, name=body.name)  # name is NOT NULL: set before the flush
     db.add(acc)
     db.flush()
     _apply(db, tid, acc, data)
@@ -554,14 +688,17 @@ def create_account(body: EmailAccountBody, request: Request, db: Session = Depen
         entity_id=acc.id,
         after={
             "email_id": acc.email_id, "smtp_host": acc.smtp_host, "imap_host": acc.imap_host,
+            "account_type": acc.account_type, "graph_tenant_id": acc.graph_tenant_id,
             "smtp_password_set": bool(data.get("smtp_password")),
             "imap_password_set": bool(data.get("imap_password")),
+            "graph_client_secret_set": bool(data.get("graph_client_secret")),
             "enable_incoming": bool(acc.enable_incoming),
             "enable_outgoing": bool(acc.enable_outgoing),
             "default_outgoing": bool(acc.default_outgoing),
         },
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return account_dict(acc)
 
 
@@ -577,6 +714,7 @@ def update_account(account_id: int, body: EmailAccountBody, request: Request,
         return {"ok": False, "error": "not found"}
     before = {
         "email_id": acc.email_id, "smtp_host": acc.smtp_host, "imap_host": acc.imap_host,
+        "account_type": acc.account_type, "graph_tenant_id": acc.graph_tenant_id,
         "enable_incoming": bool(acc.enable_incoming),
         "enable_outgoing": bool(acc.enable_outgoing),
         "default_outgoing": bool(acc.default_outgoing),
@@ -597,9 +735,12 @@ def update_account(account_id: int, body: EmailAccountBody, request: Request,
             "default_outgoing": bool(acc.default_outgoing),
             "smtp_password_changed": bool(data.get("smtp_password")),
             "imap_password_changed": bool(data.get("imap_password")),
+            "account_type": acc.account_type, "graph_tenant_id": acc.graph_tenant_id,
+            "graph_client_secret_changed": bool(data.get("graph_client_secret")),
         },
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return account_dict(acc)
 
 
@@ -618,6 +759,7 @@ def delete_account(account_id: int, request: Request, db: Session = Depends(get_
         action="helpdesk.email_account.delete", entity="hd_email_account",
         entity_id=account_id, request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 
@@ -632,7 +774,11 @@ def test_connection(account_id: int, db: Session = Depends(get_db),
     if not acc:
         return {"ok": False, "error": "not found"}
 
-    out: dict = {"smtp": None, "imap": None}
+    out: dict = {"smtp": None, "imap": None, "graph": None}
+    if acc.account_type == "graph":  # Microsoft 365: token → permissions → inbox read
+        from . import graph_mail
+        out["graph"] = graph_mail.test(acc)
+        return {"ok": True, **out}
     if acc.smtp_host:
         try:
             port = acc.smtp_port or (587 if acc.smtp_use_tls else 465)
@@ -697,17 +843,30 @@ def submit_feedback(body: FeedbackBody, db: Session = Depends(get_db)):
     """hd_email_feedback: validate the key → ticket, reject a second submission,
     write the rating/free-text and close the ticket. Guest-safe (key-authenticated)."""
     tid = tenant_id(db)
+    # row lock: two concurrent submissions can't both pass the "already submitted" check
     ticket = db.query(HDTicket).filter(
-        HDTicket.tenant_id == tid, HDTicket.key == body.key).first() if (tid and body.key) else None
+        HDTicket.tenant_id == tid, HDTicket.key == body.key
+    ).with_for_update().first() if (tid and body.key) else None
     if not ticket:
         return {"ok": False, "error": "invalid key"}
     if ticket.feedback_rating:
         return {"ok": False, "error": "already submitted"}
+    if not (0 < body.rating <= 1):  # guest input: 1–5 stars arrive as 0.2–1.0
+        return {"ok": False, "error": "rating must be between 0 and 1"}
     ticket.feedback_rating = body.rating
     ticket.feedback_extra = body.extra
-    db.flush()
-    tickets.set_status(db, tid, str(ticket.id), "Closed")  # commits
-    return {"ok": True, "name": str(ticket.id)}
+    # Commit the rating on its own first: set_status only commits when the transition is
+    # legal (e.g. an already-Closed ticket can't move to Closed again), and before this the
+    # rating was silently lost whenever closing was refused.
+    db.commit()
+    closed = tickets.set_status(db, tid, str(ticket.id), "Closed")
+    if not closed.get("ok"):
+        db.rollback()
+        logger.info("helpdesk feedback: rating saved, close skipped ticket=%s (%s)",
+                    ticket.id, closed.get("error"))
+    from .csat_followup import maybe_open_followup  # night-a: low rating -> follow-up ticket
+    maybe_open_followup(db, tid, ticket)
+    return {"ok": True, "name": str(ticket.id), "closed": bool(closed.get("ok"))}
 
 
 # ─── self-check (ponytail: one runnable check for the non-trivial logic) ─────
@@ -720,8 +879,14 @@ def _selfcheck() -> None:
     # subject token round-trips
     assert _tag_subject("Re: Hello", 42) == "Re: Hello [#42]"
     assert _ticket_id_from_subject("Re: Hello [#42]") == 42
-    assert _ticket_id_from_subject("Ticket #13: got it") == 13
+    assert _ticket_id_from_subject("Invoice #13: due") is None  # loose "#n" never threads
     assert _ticket_id_from_subject("no number here") is None
+    # only people on the ticket may thread onto it
+    from types import SimpleNamespace
+    tk = SimpleNamespace(raised_by="Req@Corp.com", contact=None, assigned_agent="agent@corp.com")
+    assert _sender_role(tk, "req@corp.com") == "customer" and _sender_role(tk, "agent@corp.com") == "agent"
+    assert not _may_reply_to(tk, "stranger@evil.com") and not _may_reply_to(tk, None)
+    assert _ticket_id_from_subject("x [#99999999999999999999]") is None  # no integer overflow
     # loop guard
     ack = _email.message_from_string("X-Auto-Generated: hd-acknowledgement\n\nhi")
     assert auto_generated_reason(ack) == "X-Auto-Generated"

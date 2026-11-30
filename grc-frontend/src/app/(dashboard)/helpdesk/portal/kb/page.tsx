@@ -8,17 +8,27 @@
  * /helpdesk/articles endpoint, which needs helpdesk:tickets:view.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { Suspense, useMemo } from "react";
+import { useQueryParam } from "@/lib/useQueryParam";
+import { PortalPage } from "../_portal_ui";
 import { BookOpen, FileText, Search, MessageSquareText } from "lucide-react";
-import { ErrorBanner, Empty, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
+import { ErrorBanner, Empty, Loading, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
+import { HowThisWorks } from "../../_how";
+import { AiKbResults } from "../_ai_search";
 
 // Requesters only see finished articles — hide drafts / archived ones.
 const hiddenRe = /draft|archiv/i;
 
-export default function PortalKnowledgeBase() {
+export default function PortalKnowledgeBasePage() {
+  return <Suspense fallback={<Loading what="help articles" />}><PortalKnowledgeBase /></Suspense>;
+}
+
+function PortalKnowledgeBase() {
   const { data, loading, error, reload } = useHd<{ articles: any[] }>("/helpdesk/portal/kb");
-  const [q, setQ] = useState("");
+  // the search is in the URL (?q=): Back from an article returns to the same results
+  const [q, setQRaw] = useQueryParam<string>("q", "", (v) => v.length <= 200);
+  const setQ = (v: string) => setQRaw(v || null, { replace: true });
 
   const articles: any[] = useMemo(
     () => (Array.isArray(data?.articles) ? data!.articles : []).filter((a) => !hiddenRe.test(a.status || "")),
@@ -38,11 +48,7 @@ export default function PortalKnowledgeBase() {
   }, [articles, q]);
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4 text-[#0F172A]">
-      <PageHeader
-        icon={BookOpen}
-        title="Help / Knowledge Base"
-        subtitle="Find answers yourself, or raise a request if you can't."
+    <PortalPage icon={BookOpen} title="Help / Knowledge Base" subtitle="Find answers yourself, or raise a request if you can't."
         actions={
           <>
             <div className="relative">
@@ -56,10 +62,19 @@ export default function PortalKnowledgeBase() {
             </div>
             <RefreshBtn onClick={reload} loading={loading} />
           </>
-        }
-      />
+        }>
 
-      {error && <ErrorBanner msg={error} />}
+      <HowThisWorks>
+        These are step-by-step help articles written by the support team, grouped by topic. Type a few words in the
+        search box: the best matches appear first, ranked by meaning when your organisation has AI connected (otherwise by the
+        words in each article), and the topic list below narrows to matching titles. Open one to read it. Many common problems can be fixed this
+        way without waiting for anyone. If an article doesn't help, use Report an issue at the bottom and the team will
+        take it from there.
+      </HowThisWorks>
+
+      <AiKbResults q={q} />
+
+      {error && <ErrorBanner msg="We couldn't load the help articles. Press Refresh to try again." />}
 
       {loading ? (
         <Loading what="help articles" />
@@ -67,14 +82,14 @@ export default function PortalKnowledgeBase() {
         <Empty
           icon={BookOpen}
           title={q ? "No matching articles" : "No help articles yet"}
-          hint={q ? "Try a different search, or raise a request." : "Nothing published yet — use “Report an issue” and we'll help."}
+          hint={q ? "Try fewer or different words, or use “Report an issue” below and we'll help." : "The team hasn't published any articles yet. Use “Report an issue” below and we'll help you directly."}
         />
       ) : (
         <div className="space-y-6">
           {groups.map(([cat, list]) => (
             <section key={cat}>
               <div className="mb-2 flex items-center gap-2">
-                <h2 className="text-base font-semibold text-[#0F172A]">{cat}</h2>
+                <h2 className="m-0 text-base font-semibold text-[#0F172A]">{cat}</h2>
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500">{list.length}</span>
               </div>
               <div className="grid gap-3 md:grid-cols-2">
@@ -105,6 +120,6 @@ export default function PortalKnowledgeBase() {
           <Btn variant="primary" icon={<MessageSquareText size={14} />}>Report an issue</Btn>
         </Link>
       </div>
-    </div>
+    </PortalPage>
   );
 }

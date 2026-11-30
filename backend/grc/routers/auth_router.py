@@ -1,4 +1,5 @@
 
+import logging
 import os
 import re
 from datetime import datetime, timedelta
@@ -408,10 +409,9 @@ def login(
     """
     is_email_login = bool(request.username and "@" in request.username)
 
-    # ---- TEMP DIAG (login 401 on docker) — remove once root-caused ----
-    import sys as _diag_sys
+    # Login diagnostics at DEBUG only — at INFO they wrote every user's email into the API log.
     def _dlog(msg):
-        print(f"[LOGIN-DIAG] {msg}", flush=True, file=_diag_sys.stderr)
+        logging.getLogger(__name__).debug("[LOGIN-DIAG] %s", msg)
     _dlog(f"username={request.username!r} is_email_login={is_email_login} x_tenant_slug={x_tenant_slug!r}")
     _dlog(f"middleware-resolved tenant_slug on request.state = {getattr(http_request.state, 'tenant_slug', None)!r}")
     # -------------------------------------------------------------------
@@ -540,8 +540,22 @@ def login(
                 ),
             )
 
-        if not user or not verify_password(request.password, user.password_hash):
-            _dlog("RAISING 401 — user missing OR verify_password False")
+        password_ok = bool(user) and verify_password(request.password, user.password_hash)
+        if user is not None and not password_ok:
+            # Directory-imported users may use their AD password (opt-in per tenant).
+            # The local password is always tried first, so a broken LDAP config can
+            # never lock out a local account (incl. the tenant admin).
+            from ..services.ldap_login import directory_password_ok
+            password_ok = directory_password_ok(tdb, tenant.id, user, request.password)
+        elif user is None:
+            # No account yet: a directory user may get one on first sign-in (opt-in per
+            # tenant; rate-limited per name; raises 423 while that name is locked).
+            from ..services.ldap_jit import first_sign_in
+            user = first_sign_in(tdb, tenant.id, request.username, request.password)
+            password_ok = user is not None
+
+        if not password_ok:
+            _dlog("RAISING 401 — user missing OR password rejected")
             # Only meaningful when the user actually exists — we don't want
             # to lock out a guessed-at email. The counter is per-user.
             if user is not None:
@@ -647,6 +661,16 @@ def refresh_token(
     return response
 
 
+def _idle_minutes(db: Session) -> Optional[int]:
+    """The tenant's idle sign-out window, or None when the policy can't be read (the UI keeps its default)."""
+    try:
+        from ..services.password_policy import get_active_password_policy
+        return get_active_password_policy(db).session_idle_timeout_minutes
+    except Exception:  # noqa: BLE001 — /auth/me must never fail over the policy
+        db.rollback()
+        return None
+
+
 @router.get("/me")
 def get_me(
     request: Request,
@@ -728,6 +752,8 @@ def get_me(
             "slug": tenant.slug if tenant else None,
             "subdomain": tenant.subdomain if tenant else None,
         },
+        # the dashboard's idle sign-out reads it here: /admin/password-policy 401s for some sessions (QA r10 #10)
+        "session_idle_timeout_minutes": _idle_minutes(db),
     }
 
     if should_refresh_token(payload):

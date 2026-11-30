@@ -24,6 +24,7 @@ import {
 import { ACCENT, btnGhost, btnPrimary, btnRow, fieldLabel, inputCls } from '../../reports/shared';
 import RunDetail from '../_components/RunDetail';
 import { RunsTable } from '../_components/RunsTable';
+import { BuilderGuide } from '../_components/HowItWorks';
 
 // ── node look & outputs ────────────────────────────────────────────────────
 
@@ -432,6 +433,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
           </button>
         )}
       </div>
+      <BuilderGuide />
       {readOnly && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] p-3 text-sm text-[var(--color-muted)]">
           Built-in workflow used by CAIVA (CTEM &ldquo;Assign fix&rdquo;). You can view it and turn it off, but not edit it.

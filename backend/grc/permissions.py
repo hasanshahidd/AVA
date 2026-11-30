@@ -179,7 +179,7 @@ PERMISSION_MATRIX = [
         # gate:approve / view are declared here for finer-grained role design and
         # appear in the Admin > Roles matrix.
         "module": "pentest",
-        "display_name": "AI Pentest (AVA)",
+        "display_name": "AI Pentest",
         "submodules": [
             {"name": "scan", "display_name": "Run Scans", "actions": ["execute"]},
             {"name": "exploit", "display_name": "Run Exploits", "actions": ["execute"]},
@@ -339,6 +339,8 @@ PERMISSION_MATRIX = [
              "actions": ["view", "author"]},
             {"name": "settings", "display_name": "Help Desk Settings & SLA",
              "actions": ["view", "manage"]},
+            {"name": "reports", "display_name": "Help Desk Reports (Reports > Help Desk datasets only)",
+             "actions": ["view", "script"]},  # script: write/run read-only SQL script reports (admins)
         ]
     }
 ]

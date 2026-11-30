@@ -26,6 +26,7 @@
 
 import { useMemo } from 'react';
 import Link from 'next/link';
+import { Drill } from '@/components/interactive/Drill';
 import { useQuery } from '@tanstack/react-query';
 import { criticalityApi, type IscaItem, type IacaItem } from '@/lib/api';
 import { GuideMarker } from '@/components/guide';
@@ -252,7 +253,7 @@ export default function CriticalityPanel({ assetId }: { assetId: number }) {
               <div>
                 <h3 className="text-[14px] font-semibold text-[#0F1F2B]">Overall Criticality</h3>
                 <span className="block text-[11px] text-[#8A95A1] mt-0.5">
-                  {overall.count} linked assessment{overall.count === 1 ? '' : 's'}
+                  <Drill entity="critAssessments" scope="none" filters={{ asset: String(assetId) }} count={overall.count} label="Criticality assessments linked to this asset" variant="text" as="span">{overall.count}</Drill> linked assessment{overall.count === 1 ? '' : 's'}
                   {overall.lastDate ? ` · last assessed ${overall.lastDate}` : ''}
                 </span>
               </div>
@@ -279,7 +280,7 @@ export default function CriticalityPanel({ assetId }: { assetId: number }) {
                         className="[font-variant-numeric:tabular-nums] text-[22px] font-semibold block text-center"
                         style={{ color: overall.topLevel ? BAND_TONE[overall.topLevel].fg : NEUTRAL_TONE.fg }}
                       >
-                        {overall.count}
+                        <Drill entity="critAssessments" scope="none" filters={{ asset: String(assetId) }} count={overall.count} label="Criticality assessments linked to this asset" variant="text" as="span">{overall.count}</Drill>
                       </b>
                       <small className="block text-[9px] text-[#AEB8C2]">assessment{overall.count === 1 ? '' : 's'}</small>
                     </div>
@@ -300,13 +301,14 @@ export default function CriticalityPanel({ assetId }: { assetId: number }) {
                   const tone = kindTop ? BAND_TONE[kindTop] : NEUTRAL_TONE;
                   const tier = bandTier(kindTop);
                   return (
-                    <div key={label} className="grid items-center gap-3 text-[12px]" style={{ gridTemplateColumns: '140px minmax(0,1fr) 24px' }}>
+                    <Drill key={label} as="div" variant="row" entity="critAssessments" scope="none" filters={{ asset: String(assetId), kind: label === 'Information System' ? 'isca' : 'iaca' }} count={items.length} label={`${label} assessments of this asset`}
+                      className="grid items-center gap-3 text-[12px]" style={{ gridTemplateColumns: '140px minmax(0,1fr) 24px' }}>
                       <span className="text-[#3A4653]">{label}</span>
                       <span className="h-[9px] rounded-full bg-[#EEF1F4] overflow-hidden block">
                         <i className="block h-full rounded-full" style={{ width: `${(tier / 4) * 100}%`, background: tone.fg }} />
                       </span>
                       <b className="[font-variant-numeric:tabular-nums] text-right">{items.length}</b>
-                    </div>
+                    </Drill>
                   );
                 })}
                 <div className="text-[10.5px] text-[#AEB8C2] mt-0.5">

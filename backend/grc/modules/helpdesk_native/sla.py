@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import ast
 import json
-from datetime import date, datetime, time as dtime, timedelta
+import logging
+import os
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -36,7 +39,10 @@ from ...models import (
     HDTicketPriority,
     get_db,
 )
+from ...routers.auth_router import require_auth
+from .audit import hd_audit
 from .common import iso, require_view, require_masterdata_view, tenant_id
+from . import sla_unify
 try:  # Agent-1 adds this to common.py; resolves at runtime, fallback pre-merge
     from .common import require_settings_manage
 except ImportError:  # pragma: no cover
@@ -83,7 +89,43 @@ def _priority_row(sla, priority_id):
     return None
 
 
-def _calc_time(start_at, target_seconds, holidays, workdays, hold_time=0):
+# Business hours / holidays are local wall-clock (e.g. 09:00-17:30 PKT) while every
+# stored timestamp is naive UTC. Convert into the SLA timezone for the calendar
+# walk and back to UTC for the deadline. No schema change: HD_SLA_TIMEZONE env,
+# default Asia/Karachi.
+SLA_TIMEZONE_DEFAULT = "Asia/Karachi"
+
+
+def _sla_tz():
+    name = os.environ.get("HD_SLA_TIMEZONE") or SLA_TIMEZONE_DEFAULT
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 — bad name: fall back to PKT (UTC+5, no DST)
+        return timezone(timedelta(hours=5))
+
+
+def _to_local(dt, tz):
+    """naive UTC -> naive local wall-clock in `tz` (None tz = unchanged)."""
+    if dt is None or tz is None:
+        return dt
+    return dt.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
+
+
+def _to_utc(dt, tz):
+    """naive local wall-clock in `tz` -> naive UTC (None tz = unchanged)."""
+    if dt is None or tz is None:
+        return dt
+    return dt.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _calc_time(start_at, target_seconds, holidays, workdays, hold_time=0, tz=None):
+    """Timezone-aware wrapper: `start_at` is naive UTC when `tz` is given; the
+    calendar walk runs in local time and the deadline comes back as naive UTC."""
+    return _to_utc(_calc_time_local(_to_local(start_at, tz), target_seconds,
+                                    holidays, workdays, hold_time), tz)
+
+
+def _calc_time_local(start_at, target_seconds, holidays, workdays, hold_time=0):
     """hd_service_level_agreement.py:calc_time — walk business time forward from
     `start_at` by `target_seconds` (+`hold_time` for resolution), skipping
     holidays and non-working days and clamping each day to its workday window.
@@ -123,10 +165,12 @@ def _calc_time(start_at, target_seconds, holidays, workdays, hold_time=0):
     return result
 
 
-def _calc_elapsed_time(start_time, end_time, holidays, workdays):
+def _calc_elapsed_time(start_time, end_time, holidays, workdays, tz=None):
     """hd_service_level_agreement.py:calc_elapsed_time — working seconds between
     two datetimes, skipping holidays/non-work-days and clamping the first day's
-    lower bound and the last day's upper bound to the workday window."""
+    lower bound and the last day's upper bound to the workday window. With `tz`,
+    inputs are naive UTC and are read as local wall-clock first."""
+    start_time, end_time = _to_local(start_time, tz), _to_local(end_time, tz)
     if not start_time or not end_time or start_time >= end_time:
         return 0
     total = 0
@@ -296,6 +340,9 @@ def safe_condition_eval(condition: str, context: dict) -> bool:
     return bool(_eval_node(tree.body, doc))
 
 
+logger = logging.getLogger(__name__)
+
+
 def _get_sla(db: Session, ticket):
     """utils.py:get_sla — the SLA that applies to `ticket`, or None.
 
@@ -304,6 +351,20 @@ def _get_sla(db: Session, ticket):
     last), ranked-before-unranked, rank ASC, creation ASC; a default_sla row
     wins immediately, a blank condition is skipped, otherwise first truthy
     condition wins."""
+    # P4: a covering customer/internal contract's SLA wins (asset > customer > department).
+    # Savepoint: on Postgres a failed query (e.g. no contracts table on an old tenant DB)
+    # aborts the whole transaction even if caught — this runs inside ticket create/update.
+    try:
+        from grc.modules.contracts.service import contract_sla_for_ticket
+        with db.begin_nested():
+            cs = contract_sla_for_ticket(db, ticket)
+    except Exception:  # noqa: BLE001 — contracts must never break SLA selection
+        logger.warning("helpdesk sla: contract SLA lookup failed ticket=%s", getattr(ticket, "id", None),
+                       exc_info=True)
+        cs = None
+    if cs is not None:
+        return cs
+
     today = datetime.utcnow().date()
     cands = (
         db.query(HDServiceLevelAgreement)
@@ -347,18 +408,18 @@ def _get_sla(db: Session, ticket):
 
 
 # ─── apply() sub-steps (hd_service_level_agreement.py) ────────────────────────
-def _set_first_response_time(ticket, start, holidays, workdays):
+def _set_first_response_time(ticket, start, holidays, workdays, tz=None):
     """set_first_response_time (:212)."""
     if not start or not ticket.first_responded_on:
         return
     ticket.first_response_time = _calc_elapsed_time(
-        start, ticket.first_responded_on, holidays, workdays)
+        start, ticket.first_responded_on, holidays, workdays, tz)
     if ticket.response_by and ticket.first_responded_on > ticket.response_by:
         ticket.first_response_failed_by = _calc_elapsed_time(
-            ticket.response_by, ticket.first_responded_on, holidays, workdays)
+            ticket.response_by, ticket.first_responded_on, holidays, workdays, tz)
 
 
-def _set_hold_time(ticket, prev_status_category, now, holidays, workdays):
+def _set_hold_time(ticket, prev_status_category, now, holidays, workdays, tz=None):
     """set_hold_time (:242). "Paused" is driven by status CATEGORY. Entering
     pause parks the deadlines + stamps on_hold_since; resuming nulls it and
     accrues the business-seconds held into total_hold_time."""
@@ -382,19 +443,19 @@ def _set_hold_time(ticket, prev_status_category, now, holidays, workdays):
         return
     ticket.on_hold_since = None
     ticket.total_hold_time = (ticket.total_hold_time or 0) + max(
-        _calc_elapsed_time(paused_since, now, holidays, workdays), 0)
+        _calc_elapsed_time(paused_since, now, holidays, workdays, tz), 0)
 
 
-def _set_resolution_time(ticket, start, holidays, workdays):
+def _set_resolution_time(ticket, start, holidays, workdays, tz=None):
     """set_resolution_time (:225) — effective business-seconds to resolve
     (hold time subtracted); resolution_failed_by if past the deadline."""
     if not ticket.resolution_date:
         return
-    time_took = _calc_elapsed_time(start, ticket.resolution_date, holidays, workdays)
+    time_took = _calc_elapsed_time(start, ticket.resolution_date, holidays, workdays, tz)
     ticket.resolution_time = max(time_took - (ticket.total_hold_time or 0), 0)
     if ticket.resolution_by and ticket.resolution_date > ticket.resolution_by:
         ticket.resolution_failed_by = _calc_elapsed_time(
-            ticket.resolution_by, ticket.resolution_date, holidays, workdays)
+            ticket.resolution_by, ticket.resolution_date, holidays, workdays, tz)
 
 
 def _handle_agreement_status(ticket, sla, now):
@@ -419,17 +480,30 @@ def _handle_agreement_status(ticket, sla, now):
 
 
 # ─── public entry points ─────────────────────────────────────────────────────
+def refresh_agreement_status(ticket, now: datetime) -> None:
+    """Re-derive ONLY agreement_status from the stored deadlines (no deadline
+    recompute): the beat sweep's breach write. A policy ticket uses the Frappe
+    rule, an ITSM-target ticket the ITSM one; a ticket with no clock is untouched."""
+    if ticket.sla is not None:
+        _handle_agreement_status(ticket, ticket.sla, now)
+    elif ticket.response_by or ticket.resolution_by:
+        _itsm_agreement_status(ticket, now)
+
+
 def compute_sla_block(db: Session, ticket) -> dict:
     """§A4 nested `sla` block from the ticket's persisted SLA fields + policy.
     FE derives badge state from the timestamps, breach colour from `breached`
     (= status Failed). Safe when no SLA attaches (all null)."""
-    status = ticket.agreement_status
+    from . import sla_state  # lazy: sla_state imports this module
+    status = sla_state.live_status(ticket)  # the list/dashboard rule: finished = verdict, cancelled = N/A
     return {
         "policy": ticket.sla.service_level if ticket.sla else None,
         "agreement_status": status,
+        "cancelled": sla_state.is_cancelled(ticket),
         "breached": status == "Failed",
         "first_responded_on": iso(ticket.first_responded_on),
         "resolution_date": iso(ticket.resolution_date),
+        "cancelled_on": iso(getattr(ticket, "cancelled_on", None)),  # r10: when a cancelled ticket ended
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "on_hold_since": iso(ticket.on_hold_since),
@@ -491,6 +565,18 @@ def _itsm_target(db: Session, ticket):
     return rows[0]
 
 
+# A change's SLA clock only runs once implementation starts: draft / CAB /
+# approved / scheduled changes are paused (not overdue) until `start`.
+CHANGE_PRE_IMPLEMENTATION = frozenset({"draft", "pending_approval", "approved", "scheduled"})
+
+
+def _approval_paused(ticket) -> bool:
+    state = ticket.approval_state or ""
+    if state == "pending_approval":
+        return True
+    return (ticket.process or "") == "change" and state in CHANGE_PRE_IMPLEMENTATION
+
+
 def _itsm_agreement_status(ticket, now: datetime) -> None:
     if ticket.status_category == RESOLVED:
         ticket.agreement_status = (
@@ -498,7 +584,7 @@ def _itsm_agreement_status(ticket, now: datetime) -> None:
                          and ticket.resolution_date > ticket.resolution_by)
             else "Fulfilled")
         return
-    if ticket.status_category == PAUSED or (ticket.approval_state or "") == "pending_approval":
+    if ticket.status_category == PAUSED or _approval_paused(ticket):
         ticket.agreement_status = "Paused"
         return
     breached = ((ticket.response_by and not ticket.first_responded_on and now > ticket.response_by)
@@ -522,7 +608,7 @@ def _apply_itsm_target(ticket, tgt, now: datetime,
     # by on_hold_since being set while no longer paused — robust whether the pause
     # came from a status change or an approval, and independent of prev category.
     cat = ticket.status_category
-    paused = (cat == PAUSED) or ((ticket.approval_state or "") == "pending_approval")
+    paused = (cat == PAUSED) or _approval_paused(ticket)
     if paused and ticket.on_hold_since is None:
         ticket.on_hold_since = now
     held = float(ticket.total_hold_time or 0)
@@ -533,7 +619,9 @@ def _apply_itsm_target(ticket, tgt, now: datetime,
 
     resp = int(tgt.response_minutes or 0)
     reso = int(tgt.resolution_minutes or 0)
-    ticket.response_by = (anchor + timedelta(minutes=resp)) if resp else None
+    # a change's response clock also waits for implementation (held covers it)
+    resp_held = held if (ticket.process or "") == "change" else 0.0
+    ticket.response_by = (anchor + timedelta(minutes=resp, seconds=resp_held)) if resp else None
     ticket.resolution_by = (anchor + timedelta(minutes=reso) + timedelta(seconds=held)) if reso else None
     _itsm_agreement_status(ticket, now)
 
@@ -569,6 +657,9 @@ def recompute(db: Session, ticket, *, prev_status_category: Optional[str] = None
     ticket.sla_id = sla.id
     holidays = _holidays(sla)
     workdays = _workdays(sla)
+    if sla_unify.round_the_clock(db, ticket, sla):  # the priority target says 24x7
+        holidays, workdays = set(), sla_unify._ALL_DAY
+    tz = _sla_tz()
 
     # 1. set_default_priority
     if not ticket.priority_id and sla.default_priority_id:
@@ -578,16 +669,16 @@ def recompute(db: Session, ticket, *, prev_status_category: Optional[str] = None
         ticket.service_level_agreement_creation = now
     start = ticket.service_level_agreement_creation
     # 3. handle_doc_status (order matters: reads the previous deadlines)
-    _set_first_response_time(ticket, start, holidays, workdays)
-    _set_hold_time(ticket, prev_status_category, now, holidays, workdays)
-    _set_resolution_time(ticket, start, holidays, workdays)
+    _set_first_response_time(ticket, start, holidays, workdays, tz)
+    _set_hold_time(ticket, prev_status_category, now, holidays, workdays, tz)
+    _set_resolution_time(ticket, start, holidays, workdays, tz)
     # 4. handle_targets — (re)compute response_by / resolution_by
     prow = _priority_row(sla, ticket.priority_id)
     resp_secs = (prow.response_time if prow else 0) or 0
     reso_secs = (prow.resolution_time if prow else 0) or 0
-    ticket.response_by = _calc_time(start, resp_secs, holidays, workdays)
+    ticket.response_by = _calc_time(start, resp_secs, holidays, workdays, tz=tz)
     ticket.resolution_by = _calc_time(
-        start, reso_secs, holidays, workdays, hold_time=ticket.total_hold_time or 0)
+        start, reso_secs, holidays, workdays, hold_time=ticket.total_hold_time or 0, tz=tz)
     # 5. handle_agreement_status
     _handle_agreement_status(ticket, sla, now)
 
@@ -676,13 +767,15 @@ def config(db: Session, tid: int) -> dict:
 
 
 def sla_preview(db: Session, tid: int, process: Optional[str] = None,
-                priority: str = "Medium") -> dict:
+                priority: str = "P3 – Medium") -> dict:
     """§A5 — the SLA that WOULD apply to a new ticket of this `process`, for the
     given `priority` (default Medium). Matches the per-process SLA by evaluating
     each enabled SLA's `condition` against a doc carrying only `process` (so the
     seeded `doc.process == '<x>'` policies match), falling back to the default
     SLA. 200-safe: nulls when nothing matches or the priority has no target row."""
-    priority = priority or "Medium"
+    priority = priority or "P3 – Medium"
+    # accept the canonical name, the code or a legacy name ('Medium' -> 'P3 – Medium')
+    want = {priority, sla_unify.canonical_name(priority)}
     slas = (
         db.query(HDServiceLevelAgreement)
         .filter(HDServiceLevelAgreement.tenant_id == tid,
@@ -706,7 +799,7 @@ def sla_preview(db: Session, tid: int, process: Optional[str] = None,
     if not chosen:
         return {"policy": None, "response": None, "resolution": None}
     prow = next((p for p in chosen.priorities
-                 if ((p.priority.name or p.priority.level) if p.priority else None) == priority),
+                 if ((p.priority.name or p.priority.level) if p.priority else None) in want),
                 None)
     if not prow:
         prow = next((p for p in chosen.priorities if p.default_priority), None)
@@ -951,7 +1044,7 @@ def _build_service_day_rows(payload_list) -> list:
 _SLA_SCALARS = (
     "service_level", "description", "enabled", "default_sla", "rank",
     "condition", "condition_json", "apply_sla_for_resolution",
-    "holiday_list_id", "default_priority_id",
+    "default_priority_id",
     "default_ticket_status_id", "ticket_reopen_status_id",
 )
 
@@ -960,6 +1053,9 @@ def _apply_sla_scalars(sla, payload: dict) -> None:
     for f in _SLA_SCALARS:
         if f in payload and payload[f] is not None:
             setattr(sla, f, payload[f])
+    # null is a real choice here ("no holiday list"), so a sent None clears it
+    if "holiday_list_id" in payload:
+        sla.holiday_list_id = payload["holiday_list_id"]
     if "start_date" in payload:
         sla.start_date = _parse_date(payload.get("start_date"))
     if "end_date" in payload:
@@ -1028,7 +1124,19 @@ def list_sla(db: Session, tid: int) -> dict:
                   HDServiceLevelAgreement.service_level.asc())
         .all()
     )
-    return {"slas": [_sla_detail(s) for s in rows]}
+    # Each row says which calendar the engine really uses (recompute: a 24x7 target on a
+    # process policy runs round the clock; everything else uses the policy's working days).
+    always = sla_unify.round_the_clock_codes(db, tid)
+    out = []
+    for s in rows:
+        d, proc = _sla_detail(s), sla_unify.policy_process(s)
+        d["process"] = proc
+        codes = {p.id: (p.priority.code if p.priority else None) for p in s.priorities}
+        for p in d["priorities"]:
+            p["code"] = codes.get(p["id"])
+            p["round_the_clock"] = bool(proc) and (proc, p["code"]) in always
+        out.append(d)
+    return {"slas": out}
 
 
 def get_sla_config(db: Session, tid: int, name: str) -> dict:
@@ -1036,6 +1144,16 @@ def get_sla_config(db: Session, tid: int, name: str) -> dict:
     if not sla:
         raise HTTPException(status_code=404, detail="not found")
     return _sla_detail(sla)
+
+
+def _check_holiday_list(db: Session, tid: int, payload: dict) -> None:
+    """A holiday list picked on a policy must be one of this tenant's lists (checked only when sent)."""
+    hid = payload.get("holiday_list_id")
+    if hid is not None and not (
+            db.query(HDServiceHolidayList.id)
+            .filter(HDServiceHolidayList.id == hid, HDServiceHolidayList.tenant_id == tid).first()):
+        raise HTTPException(status_code=400,
+                            detail="That holiday list no longer exists. Pick another one.")
 
 
 def _validate_and_finalize_sla(db, tid, sla, apply_resolution, before) -> List[str]:
@@ -1052,6 +1170,7 @@ def _validate_and_finalize_sla(db, tid, sla, apply_resolution, before) -> List[s
 
 
 def create_sla(db: Session, tid: int, payload: dict) -> dict:
+    _check_holiday_list(db, tid, payload)
     sla = HDServiceLevelAgreement(tenant_id=tid, service_level=payload.get("service_level"))
     _apply_sla_scalars(sla, payload)
     sla.priorities = _build_priority_rows(payload.get("priorities"))
@@ -1074,6 +1193,7 @@ def update_sla(db: Session, tid: int, name: str, payload: dict) -> dict:
         "default_sla": bool(sla.default_sla),
         "enabled": bool(sla.enabled),
     }
+    _check_holiday_list(db, tid, payload)
     _apply_sla_scalars(sla, payload)
     if payload.get("priorities") is not None:
         sla.priorities = _build_priority_rows(payload["priorities"])
@@ -1081,6 +1201,7 @@ def update_sla(db: Session, tid: int, name: str, payload: dict) -> dict:
         sla.service_days = _build_service_day_rows(payload["service_days"])
     warns = _validate_and_finalize_sla(
         db, tid, sla, bool(sla.apply_sla_for_resolution), before=before)
+    sla_unify.sync_targets_from_policy(db, tid, sla)  # keep Priority targets identical
     db.commit()
     return {"ok": True, "name": str(sla.id), "warnings": warns}
 
@@ -1302,6 +1423,26 @@ def clear_holidays(db: Session, tid: int, name: str) -> dict:
     return {"ok": True, "name": str(hl.id)}
 
 
+def delete_sla(db: Session, tid: int, name: str, actor_email: Optional[str] = None) -> dict:
+    """Delete a policy. Refused while open tickets run on it (disable it instead);
+    resolved tickets keep their SLA timestamps and metrics, only the link is dropped."""
+    sla = _get_sla_row(db, tid, name)
+    if not sla:
+        raise HTTPException(status_code=404, detail="not found")
+    n = _open_ticket_count(db, tid, sla.id)
+    if n:
+        raise HTTPException(status_code=409, detail=f"{n} open ticket(s) use this SLA policy. "
+                            "Disable it instead, or resolve/move those tickets first.")
+    (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.sla_id == sla.id)
+     .update({HDTicket.sla_id: None}, synchronize_session=False))
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="sla_policy.delete",
+             entity="sla_policy", entity_id=sla.id,
+             before={"service_level": sla.service_level, "default_sla": bool(sla.default_sla)}, after={})
+    db.delete(sla)
+    db.commit()
+    return {"ok": True}
+
+
 # ─── request bodies + router (main session mounts config_router) ──────────────
 class SLAPriorityIn(BaseModel):
     priority_id: int
@@ -1373,7 +1514,14 @@ def create_sla_ep(body: SLAConfigIn, db: Session = Depends(get_db),
 @config_router.put("/sla/{name}")
 def update_sla_ep(name: str, body: SLAConfigIn, db: Session = Depends(get_db),
                   _: bool = Depends(require_settings_manage)):
-    return update_sla(db, tenant_id(db), name, body.model_dump())
+    # only the fields sent: a partial edit (the list's holiday-list picker) keeps the rest
+    return update_sla(db, tenant_id(db), name, body.model_dump(exclude_unset=True))
+
+
+@config_router.delete("/sla/{name}")
+def delete_sla_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
+                  _: bool = Depends(require_settings_manage)):
+    return delete_sla(db, tenant_id(db), name, actor_email=current_user.email)
 
 
 @config_router.get("/holiday-lists")
@@ -1406,15 +1554,25 @@ def delete_holiday_list_ep(name: str, db: Session = Depends(get_db),
 
 
 @config_router.post("/holiday-lists/{name}/weekly-off")
-def generate_weekly_off_ep(name: str, db: Session = Depends(get_db),
+def generate_weekly_off_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
-    return generate_weekly_off(db, tenant_id(db), name)
+    tid = tenant_id(db)
+    res = generate_weekly_off(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="holiday_list.weekly_off",
+             entity="holiday_list", entity_id=name, after={"total_holidays": res["total_holidays"]})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @config_router.post("/holiday-lists/{name}/clear")
-def clear_holidays_ep(name: str, db: Session = Depends(get_db),
+def clear_holidays_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
                       _: bool = Depends(require_settings_manage)):
-    return clear_holidays(db, tenant_id(db), name)
+    tid = tenant_id(db)
+    res = clear_holidays(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="holiday_list.clear",
+             entity="holiday_list", entity_id=name, after={"total_holidays": 0})
+    db.commit()
+    return res
 
 
 if __name__ == "__main__":

@@ -2,9 +2,9 @@ from typing import List, Optional
 import io
 import csv
 from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import func
 
 from ....models import (
@@ -12,13 +12,54 @@ from ....models import (
     VulnerabilityAssetLink, VulnerabilityControlLink, VulnerabilityDependency, GRCUser,
     GRCVulnerabilityDepartmentAssignment, get_db
 )
+from ....models import ITAsset as _ITAsset
 from ....schemas import (
     VulnerabilityCreate, VulnerabilityUpdate, VulnerabilityResponse,
     VulnerabilityAssign, VulnerabilityStatusChange, MessageResponse
 )
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant, require_tenant_permission
 from .._adhoc_filter import exclude_adhoc
-from ...pentest.verdict import exploit_verdict
+from ...pentest.verdict import exploit_assessment
+
+
+def _pub_exploits(v) -> int:
+    return int(getattr(v, "public_exploit_count", 0) or 0) + int(getattr(v, "exploitdb_count", 0) or 0)
+
+
+def _exploit_ctx(db, ids) -> dict:
+    """{vuln_id: (reachability verdict, its reason, proven-by-pentest)} in two batched queries — the
+    per-asset facts the exploitability tag needs beyond the finding row (see pentest.verdict)."""
+    from sqlalchemy import text as _t
+    ids = [int(i) for i in ids if i is not None]
+    if not ids:
+        return {}
+    out = {i: (None, None, False) for i in ids}
+    try:
+        for vid, verdict, reason in db.execute(_t(
+                "select distinct on (vulnerability_id) vulnerability_id, verdict, verdict_reason "
+                "from grc_reachability_snapshots where vulnerability_id = any(:ids) "
+                "order by vulnerability_id, assessed_at desc"), {"ids": ids}):
+            out[vid] = (verdict, str(reason) if reason else None, False)
+        for (fid,) in db.execute(_t(
+                "select distinct finding_id from grc_pentest_exploit_results "
+                "where finding_id = any(:sids) and (confirmed or access_proven)"), {"sids": [str(i) for i in ids]}):
+            try:
+                k = int(fid)
+            except (TypeError, ValueError):
+                continue
+            if k in out:
+                out[k] = (out[k][0], out[k][1], True)
+    except Exception:  # noqa: BLE001 — the tag degrades to row-only evidence, never breaks the page
+        import logging
+        logging.getLogger(__name__).exception("exploit context lookup failed")
+        db.rollback()
+    return out
+
+
+def _vector_letter(v):
+    import re
+    m = re.search(r"(?:^|/)AV:([NALP])", str(getattr(v, "cvss_vector", None) or getattr(v, "nvd_cvss_vector", None) or ""))
+    return m.group(1) if m else None
 
 router = APIRouter(tags=["Vulnerabilities"])
 
@@ -62,7 +103,26 @@ def generate_vuln_id(tenant_id: int, db: Session) -> str:
     return f"VULN-{count + 1:05d}"
 
 
-def _build_vulnerability_response(v: Vulnerability, solution_count=None) -> VulnerabilityResponse:
+def _due_of(v: Vulnerability):
+    """The effective due date (sla_due): the stored one, else first detection + the tenant's SLA days."""
+    if v.due_date:
+        return v.due_date
+    from sqlalchemy.orm import object_session
+    from ..sla_due import effective_due, sla_days
+    _s = object_session(v)
+    return effective_due(None, v.discovered_at, v.severity, sla_days(_s, [v.tenant_id])) if _s is not None else None
+
+
+def _build_vulnerability_response(v: Vulnerability, solution_count=None, ctx=None) -> VulnerabilityResponse:
+    if ctx is None:  # single-row callers: look the per-asset facts up for this one finding
+        from sqlalchemy.orm import object_session
+        _s = object_session(v)
+        ctx = _exploit_ctx(_s, [v.id]).get(v.id) if _s is not None else None
+    _reach, _reach_reason, _proven = ctx or (None, None, False)
+    _xa = exploit_assessment(getattr(v, "exploit_status", None), getattr(v, "exploit_class", None),
+                             kev=bool(getattr(v, "kev_flag", False)), public_exploits=_pub_exploits(v),
+                             attack_vector=_vector_letter(v), reach=_reach, reach_reason=_reach_reason,
+                             proven=_proven)
     linked_assets = []
     # True iff any linked asset is internet-facing — mirrors the dashboard's
     # internet_exposed_count (same two exposure columns), so the register's
@@ -131,7 +191,7 @@ def _build_vulnerability_response(v: Vulnerability, solution_count=None) -> Vuln
         status=v.status,
         resolution_notes=v.resolution_notes,
         discovered_at=v.discovered_at,
-        due_date=v.due_date,
+        due_date=_due_of(v),
         resolved_at=v.resolved_at,
         assigned_to=v.assigned_to,
         verified_by=v.verified_by,
@@ -179,7 +239,10 @@ def _build_vulnerability_response(v: Vulnerability, solution_count=None) -> Vuln
         # "Attack path" modal so the two surfaces can never disagree.
         exploit_status=getattr(v, "exploit_status", None),
         exploit_class=getattr(v, "exploit_class", None),
-        exploit_verdict=exploit_verdict(getattr(v, "exploit_status", None)),
+        # Evidence first: KEV / public exploit => exploitable (see pentest.verdict).
+        exploit_verdict=_xa["verdict"],
+        exploit_verdict_label=_xa["label"],
+        exploit_verdict_reason=_xa["reason"],
         # Populated only by the detail endpoint (a query); None on list rows.
         solution_count=solution_count,
         # Phase 6 — vendor patch intelligence.
@@ -236,8 +299,263 @@ _LIST_CLOSED_STATUSES = [
 ]
 
 
+def _when(value: Optional[str], end: bool = False) -> Optional[datetime]:
+    """ISO date or datetime query value -> naive UTC datetime (a bare date = start / end of that day). Bad input -> 400."""
+    if not value:
+        return None
+    try:
+        if len(value) == 10:
+            d = datetime.strptime(value, "%Y-%m-%d")
+            return d.replace(hour=23, minute=59, second=59, microsecond=999999) if end else d
+        return datetime.fromisoformat(value.replace("Z", "")).replace(tzinfo=None)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="dates must be YYYY-MM-DD or ISO datetimes")
+
+
+IDS_PATTERN = r"^\d+(,\d+)*$"   # csv of vulnerability ids; anything else is a 422
+
+
+class FindingFacets:
+    """Facet filters shared by the findings list and /vulnerabilities/summary (interactive drill-down).
+
+    `distinct=true` puts the request on the DASHBOARD basis — one row per distinct finding, real
+    findings only, inventory only — so a Performance tile number equals the list total behind it
+    (finding_basis.py). The facets also work on the raw basis. csv params take several values and a
+    leading '!' excludes ("critical,high" / "!info"). Every value is matched against whitelists or
+    compared in Python; nothing here reaches SQL as text.
+    """
+
+    def __init__(
+        self,
+        distinct: bool = False,
+        severity: Optional[str] = Query(None, max_length=200),
+        status_filter: Optional[str] = Query(None, max_length=60),
+        include_closed: bool = False,
+        closed_only: bool = False,
+        search: Optional[str] = Query(None, max_length=200),
+        search_in: Optional[str] = Query(None, max_length=120, description="csv of title,cve_id,vuln_id,affected_host,asset"),
+        has_exploit: Optional[bool] = None,
+        asset_id: Optional[int] = None,
+        # --- added for the interactive dashboards ---
+        age_min: Optional[int] = Query(None, ge=-36500, le=36500, description="days since first detected, inclusive"),
+        age_max: Optional[int] = Query(None, ge=-36500, le=36500),
+        kev: Optional[bool] = None,
+        epss_min: Optional[float] = Query(None, ge=0, le=1),
+        has_cve: Optional[bool] = None,
+        internet_facing: Optional[bool] = None,
+        source: Optional[str] = Query(None, max_length=400, description="csv of scan sources; 'manual' = none"),
+        assessment: Optional[str] = Query(None, max_length=120, description="csv of vulnerability_scan,web_application_scan,penetration_test"),
+        asset: Optional[str] = Query(None, max_length=400, description="csv of asset ids; 'none' = no linked asset"),
+        department_id: Optional[int] = None,
+        # --- added for the Performance / Vulnerabilities drill-downs ---
+        first_from: Optional[str] = Query(None, max_length=40, description="first detected on/after (ISO date or datetime)"),
+        first_to: Optional[str] = Query(None, max_length=40),
+        resolved_from: Optional[str] = Query(None, max_length=40, description="resolved on/after; real findings only"),
+        resolved_to: Optional[str] = Query(None, max_length=40),
+        department: Optional[str] = Query(None, max_length=200, description="csv of department ids; 'none' = unrouted"),
+        cve: Optional[str] = Query(None, max_length=400, description="csv of exact CVE ids; 'none' = no CVE"),
+        overdue: Optional[bool] = None,
+        exception: Optional[bool] = None,
+        ai_pentest: Optional[bool] = None,
+        family: Optional[str] = Query(None, max_length=600, description="';'-separated plugin families; 'uncategorized' = none"),
+        priority: Optional[str] = Query(None, max_length=60, description="csv of contextual-priority tiers critical,high,medium,low,unscored"),
+        analysable: Optional[bool] = Query(None, description="carries a CVE, CWE or CVSS vector (CTEM real vs informational)"),
+        scope: Optional[str] = Query(None, max_length=400, pattern=IDS_PATTERN, description="CTEM scope id, or a csv of ids (findings on ANY of those scopes' assets, each counted once)"),
+        ids: Optional[str] = Query(None, max_length=20000, pattern=IDS_PATTERN, description="csv of vulnerability ids (a counter that names its findings)"),
+        # --- scan run / reachability / report / owner drill-downs ---
+        first_scan: Optional[int] = Query(None, ge=1, description="scan job id: findings FIRST seen by that scan run"),
+        last_scan: Optional[int] = Query(None, ge=1, description="scan job id: findings LAST seen by that scan run"),
+        reach: Optional[str] = Query(None, max_length=80, description="csv of reachable,undeterminable,severed,not_calculated (within `scope` when given)"),
+        report: Optional[int] = Query(None, ge=1, description="uploaded vulnerability report id: findings imported from it"),
+        assignee: Optional[str] = Query(None, max_length=200, pattern=r"^!?(none|\d+)(,!?(none|\d+))*$", description="csv of assigned user ids; 'none' = unassigned"),
+        mitigated: Optional[bool] = Query(None, description="has at least one mitigation recorded"),
+        epss_band: Optional[str] = Query(None, max_length=80, description="csv of very_high,high,moderate,low,negligible,unscored"),
+        enriched: Optional[bool] = Query(None, description="any threat-intel signal landed (NVD sync, EPSS, KEV or exploit feeds)"),
+        changed_from: Optional[str] = Query(None, max_length=40, description="had a workflow status change on/after (ISO date or datetime)"),
+        changed_to: Optional[str] = Query(None, max_length=40),
+    ):
+        self.changed = (_when(changed_from), _when(changed_to, end=True))
+        self.scope, self.ids = scope, ids
+        self.first_scan, self.last_scan, self.reach, self.report = first_scan, last_scan, reach, report
+        extra = dict(first_from=_when(first_from), first_to=_when(first_to, end=True),
+                     resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
+                     department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest,
+                     family=family, priority=priority, analysable=analysable,
+                     assignee=assignee, mitigated=mitigated, epss_band=epss_band, enriched=enriched)
+        self.distinct = distinct
+        self.department_id = department_id
+        self.state = (f"={status_filter}" if status_filter else "closed" if closed_only
+                      else "all" if include_closed else "open")
+        assets = ",".join(x for x in (asset, str(asset_id) if asset_id else None) if x) or None
+        self.match = dict(
+            severity=severity, age_min=age_min, age_max=age_max, kev=kev, epss_min=epss_min,
+            has_exploit=has_exploit, has_cve=has_cve, internet_facing=internet_facing, source=source,
+            assessment=assessment, asset=assets, search=search, search_in=search_in, **extra)
+        # The basis path is taken only when asked for (distinct) or when a facet the plain SQL list
+        # does not know is present — every existing caller keeps its old query untouched.
+        self.use_basis = bool(
+            distinct or department_id or asset or search_in or scope or ids or first_scan or last_scan or reach or report
+            or changed_from or changed_to
+            or any(v is not None for v in extra.values())
+            or any(v is not None for v in (age_min, age_max, kev, epss_min, has_cve, internet_facing, source, assessment))
+            or (severity and ("," in severity or "!" in severity)))
+
+    def load(self, db: Session, tenant_ids: List[int]):
+        """(basis, matcher keyword arguments) — the single place the facets are turned into filters."""
+        from ..finding_basis import load_basis
+        basis = load_basis(db, tenant_ids, distinct=self.distinct)
+        member_ids = None
+        if self.department_id:
+            member_ids = {r[0] for r in db.query(GRCVulnerabilityDepartmentAssignment.vulnerability_id)
+                          .filter(GRCVulnerabilityDepartmentAssignment.department_id == self.department_id).all()}
+        def narrow(more):   # every id filter must hold
+            return set(more) if member_ids is None else member_ids & set(more)
+        if self.ids:
+            member_ids = narrow(int(x) for x in self.ids.split(","))
+        scope_ids = [int(x) for x in str(self.scope).split(",")] if self.scope else []
+        if scope_ids:
+            from ....models import CtemScope
+            from ....services.ctem_scopes import scope_vulnerability_ids
+            in_scopes: set = set()   # several scopes = the union: a finding in two scopes is one finding
+            for sid in scope_ids:
+                sc = db.query(CtemScope).filter(CtemScope.id == sid, CtemScope.tenant_id.in_(tenant_ids)).first()
+                if not sc:   # another tenant's scope reads as missing; never fall through to unscoped findings
+                    raise HTTPException(status_code=404, detail="CTEM scope not found")
+                in_scopes |= set(scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule, include_closed=True))
+            member_ids = narrow(in_scopes)
+        from ..run_filters import reach_ids, report_ids, scan_run_ids
+        for job_id, mode in ((self.first_scan, "first"), (self.last_scan, "last")):
+            if job_id:
+                got = scan_run_ids(db, tenant_ids, job_id, mode)
+                if got is None:   # another tenant's scan job reads as missing
+                    raise HTTPException(status_code=404, detail="Scan run not found")
+                member_ids = narrow(got)
+        if self.report:
+            got = report_ids(db, tenant_ids, self.report)
+            if got is None:
+                raise HTTPException(status_code=404, detail="Report not found")
+            member_ids = narrow(got)
+        if self.reach:
+            try:   # inside a scope: the scope's own buckets (the CTEM Prioritise counters); else the tenant's
+                member_ids = narrow(reach_ids(db, tenant_ids, self.reach, scope_ids[0] if len(scope_ids) == 1 else None,
+                                              members=(basis.members or {r["id"]: [r["id"]] for r in basis.rows}) if self.distinct else None))
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+        changed = getattr(self, "changed", (None, None))
+        if changed[0] or changed[1]:
+            from ..run_filters import changed_ids
+            member_ids = narrow(changed_ids(db, tenant_ids, *changed))
+        return basis, dict(state=self.state, member_ids=member_ids, **self.match)
+
+    def rows(self, db: Session, tenant_ids: List[int], now: datetime):
+        """(basis, matching rows)."""
+        from ..dedup_count import RESOLVED_STATUSES
+        from ..finding_basis import match_findings
+        basis, kw = self.load(db, tenant_ids)
+        return basis, match_findings(basis, now, RESOLVED_STATUSES, **kw)
+
+
+# Whitelisted sort keys for the list (`sort=cvss` ascending, `sort=-cvss` descending). Never a raw column name.
+def _sort_columns():
+    from sqlalchemy import case
+    sev = func.lower(Vulnerability.severity)
+    sev_rank = case((sev == "critical", 4), (sev == "high", 3), (sev == "medium", 2), (sev == "low", 1), else_=0)
+    return {
+        "created_at": Vulnerability.created_at, "discovered_at": Vulnerability.discovered_at, "severity": sev_rank,
+        "cvss": Vulnerability.cvss_score, "epss": Vulnerability.epss_score, "priority": Vulnerability.composite_priority,
+        "title": Vulnerability.title, "status": Vulnerability.status, "due_date": Vulnerability.due_date,
+        "cve": Vulnerability.cve_id, "id": Vulnerability.id,
+    }
+
+
+def _order_by(sort: Optional[str]):
+    if not sort:
+        return [Vulnerability.created_at.desc()]
+    desc, key = sort.startswith("-"), sort.lstrip("-")
+    cols = _sort_columns()
+    if key not in cols:
+        raise HTTPException(status_code=400, detail=f"sort must be one of {', '.join(sorted(cols))} (prefix '-' for descending)")
+    col = cols[key]
+    return [(col.desc() if desc else col.asc()).nulls_last(), Vulnerability.id.desc()]
+
+
+@router.get("/vulnerabilities/summary")
+def findings_summary(
+    group_by: Optional[str] = Query(None, max_length=20),
+    facets: FindingFacets = Depends(),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """Counts for a facet-filtered finding set. Read-only. Use `distinct=true` for dashboard-basis numbers.
+
+    * `total`    — findings matching every filter (= the list's X-Total-Count for the same query).
+    * `findings` — the Performance-tile numbers (shape of /exec-dashboard/summary `findings`, plus `by_age`)
+                   for cross-filtered tiles. FACETED: each breakdown ignores the filter on its own
+                   dimension, so a tile still shows all its values while one is selected.
+    * `groups`   — with `group_by`: one strict count per group (drawer "Group by", hover peek)."""
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import GROUP_BYS, faceted_summary, group_counts
+    if group_by and group_by not in GROUP_BYS:
+        raise HTTPException(status_code=400, detail=f"group_by must be one of {', '.join(GROUP_BYS)}")
+    now = datetime.utcnow()  # discovered_at is naive UTC
+    basis, kw = facets.load(db, get_user_tenants(current_user, db))
+    rows, findings = faceted_summary(basis, now, RESOLVED_STATUSES, **kw)
+    out = {"total": len(rows), "findings": findings}
+    if group_by:
+        out["groups"] = group_counts(rows, basis, group_by, now)
+    return out
+
+
+@router.get("/vulnerabilities/scan-run-counts")
+def scan_run_counts(
+    limit: int = Query(100, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """{job id: {first, last}} for the newest scan runs: distinct findings FIRST seen / LAST seen by each run,
+    counted with the same rule and basis as the `first_scan` / `last_scan` list filters (so a number on the
+    Scan page equals the list it opens). Read-only."""
+    from ....models import PentestScanJob
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import load_basis, match_findings
+    from ..run_filters import scan_run_ids
+    tenant_ids = get_user_tenants(current_user, db)
+    if not tenant_ids:
+        return {"runs": {}}
+    basis, now = load_basis(db, tenant_ids, distinct=True), datetime.utcnow()
+    out = {}
+    for (job_id,) in db.query(PentestScanJob.id).filter(PentestScanJob.tenant_id.in_(tenant_ids)) \
+            .order_by(PentestScanJob.id.desc()).limit(limit).all():
+        out[job_id] = {mode: len(match_findings(basis, now, RESOLVED_STATUSES, state="all",
+                                                member_ids=scan_run_ids(db, tenant_ids, job_id, mode) or set()))
+                       for mode in ("first", "last")}
+    return {"runs": out}
+
+
+@router.get("/vulnerabilities/flow")
+def findings_flow(
+    days: int = Query(90, ge=7, le=365),
+    facets: FindingFacets = Depends(),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+):
+    """Opened vs resolved per day for the last `days`, under the same facets as the list. Read-only.
+    Same rules as /dashboard/trends (new = distinct findings by first detection, resolved = rows by
+    resolved_at), computed on the finding basis so each bar equals the list total it drills into."""
+    from ..dedup_count import RESOLVED_STATUSES
+    from ..finding_basis import flow, load_basis
+    basis, kw = facets.load(db, get_user_tenants(current_user, db))
+    if not facets.distinct:   # the "new" series is distinct by definition
+        basis = load_basis(db, get_user_tenants(current_user, db), distinct=True)
+    return flow(basis, datetime.utcnow(), RESOLVED_STATUSES, days, **kw)
+
+
 @router.get("/vulnerabilities", response_model=List[VulnerabilityResponse])
 def list_vulnerabilities(
+    response: Response,
     tenant_id: Optional[int] = None,
     report_id: Optional[int] = None,
     severity: Optional[str] = None,
@@ -277,12 +595,21 @@ def list_vulnerabilities(
     # Matches through grc_vulnerability_asset_links, so it honours the same
     # auto/manual links shown on the asset's own page.
     asset_id: Optional[int] = None,
+    # Interactive drill-down facets (age / KEV / EPSS / internet-facing / source / assessment /
+    # department / multi-value severity) and `distinct=true` = the dashboard counting basis.
+    facets: FindingFacets = Depends(),
+    # Whitelisted sort: created_at | discovered_at | severity | cvss | epss | priority | title | status |
+    # due_date | cve | id, '-' prefix = descending. Default newest first.
+    sort: Optional[str] = Query(None, max_length=30),
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
     _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view"))
 ):
+    """The matching total (before skip/limit) is returned in the `X-Total-Count` response header."""
+    response.headers["X-Total-Count"] = "0"
+    order_by = _order_by(sort)
     user_tenants = get_user_tenants(current_user, db)
     if not user_tenants:
         return []
@@ -319,15 +646,20 @@ def list_vulnerabilities(
         logging.getLogger(__name__).exception("composite priority backfill failed")
         db.rollback()
 
+    # Collections via selectinload (one IN query each) — joinedload of three sibling
+    # collections multiplies rows per finding, which hurts now the register loads in full.
     query = db.query(Vulnerability).options(
         joinedload(Vulnerability.assignee),
         joinedload(Vulnerability.verifier),
-        joinedload(Vulnerability.asset_links).joinedload(VulnerabilityAssetLink.asset),
-        joinedload(Vulnerability.department_assignments).joinedload(GRCVulnerabilityDepartmentAssignment.department),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.framework_control),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.normalized_control),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.internal_control),
-        joinedload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.parsed_framework_control),
+        # Asset once per distinct asset, only the columns the row uses: joinedload decoded every
+        # asset JSON column (installed-software blobs) once PER LINK — ~10 s on the full register.
+        selectinload(Vulnerability.asset_links).selectinload(VulnerabilityAssetLink.asset)
+            .load_only(_ITAsset.id, _ITAsset.name, _ITAsset.internet_facing, _ITAsset.is_internet_facing),
+        selectinload(Vulnerability.department_assignments).joinedload(GRCVulnerabilityDepartmentAssignment.department),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.framework_control),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.normalized_control),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.internal_control),
+        selectinload(Vulnerability.control_links).joinedload(VulnerabilityControlLink.parsed_framework_control),
     ).filter(Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db))
 
     if tenant_id:
@@ -335,6 +667,13 @@ def list_vulnerabilities(
         query = query.filter(Vulnerability.tenant_id == tenant_id)
     if report_id:
         query = query.filter(Vulnerability.report_id == report_id)
+    if facets.use_basis:
+        # Facet path: severity / status / age / exploit signals / asset / search are decided by the shared
+        # matcher over the finding basis (the dashboard's own rows), then pinned here by id.
+        _, _matched = facets.rows(db, user_tenants, datetime.utcnow())
+        query = query.filter(Vulnerability.id.in_([r["id"] for r in _matched]))
+        severity = status_filter = search = has_exploit = asset_id = None
+        include_closed = True
     if severity:
         query = query.filter(Vulnerability.severity == severity)
     if status_filter:
@@ -414,7 +753,7 @@ def list_vulnerabilities(
             (Vulnerability.cve_id.ilike(f"%{search}%"))
         )
     if has_exploit is not None:
-        from sqlalchemy import or_, func
+        from sqlalchemy import or_
         exploit_expr = or_(
             func.coalesce(Vulnerability.public_exploit_count, 0) > 0,
             func.coalesce(Vulnerability.exploitdb_count, 0) > 0,
@@ -426,17 +765,21 @@ def list_vulnerabilities(
     # hundreds, not tens of thousands, and select_techniques is pure/in-memory.
     if high_tactics is not None:
         from ..attack.selection import is_high_tactics
-        candidates = query.order_by(Vulnerability.created_at.desc()).all()
+        candidates = query.order_by(*order_by).all()
         matched = [
             v for v in candidates
             if is_high_tactics(v.cwe_id, v.cvss_vector) is high_tactics
         ]
+        response.headers["X-Total-Count"] = str(len(matched))
         page = matched[skip: skip + limit]
-        return [_build_vulnerability_response(v) for v in page]
+        _cx = _exploit_ctx(db, [v.id for v in page])
+        return [_build_vulnerability_response(v, ctx=_cx.get(v.id)) for v in page]
 
-    vulns = query.order_by(Vulnerability.created_at.desc()).offset(skip).limit(limit).all()
+    response.headers["X-Total-Count"] = str(query.with_entities(func.count(Vulnerability.id)).scalar() or 0)
+    vulns = query.order_by(*order_by).offset(skip).limit(limit).all()
 
-    return [_build_vulnerability_response(v) for v in vulns]
+    _cx = _exploit_ctx(db, [v.id for v in vulns])
+    return [_build_vulnerability_response(v, ctx=_cx.get(v.id)) for v in vulns]
 
 
 @router.get("/vulnerabilities/domains")
@@ -757,30 +1100,11 @@ def get_vulnerability(
     if not vuln:
         raise HTTPException(status_code=404, detail="Vulnerability not found")
 
-    # SELF-HEAL: a CVE finding whose run was never (re-)classified has CVSS/EPSS/KEV/CWE still NULL
-    # (enrich only ran inside classify_run). Run the SAME enrichment once on first open so the Analysis
-    # "Before" CVSS vector, score and CWE populate here — every existing un-enriched finding heals when
-    # viewed, no script. Gated on nvd_last_synced_at IS NULL (never re-fetched after) and best-effort
-    # (never 500s the page); the response below is built from the now-enriched row.
-    try:
-        from grc.modules.vuln_management.enrichment import ensure_cve_enriched
-        ensure_cve_enriched(db, vuln)
-    except Exception:
-        db.rollback()
-
-    # Keep the stored contextual score honest on every view: recompute it from the
-    # finding's current signals + linked asset (no external feeds) so the saved
-    # value can never drift stale from the evidence the page shows — the "stored
-    # score is stale (42 vs 37)" case. Best-effort: a scoring hiccup must never
-    # block viewing the finding.
-    try:
-        from grc.modules.vuln_management.enrichment.enrichment_service import recompute_composite_priority
-        _before = vuln.composite_priority
-        recompute_composite_priority(vuln, db)
-        if vuln.composite_priority != _before:
-            db.commit()
-    except Exception:
-        db.rollback()
+    # READ-ONLY: viewing a finding must not change it. The lazy NVD enrich and the
+    # composite_priority recompute that used to run here re-saved the score on every
+    # open, so priorities drifted depending on who clicked what. Enrichment/rescoring
+    # happens on the explicit POST /vulnerabilities/{id}/enrich, on ingest/sync, and
+    # via `python -m grc.modules.vuln_management.enrichment.sweep`.
 
     # Solution count for the Analysis "Patch" tile — so a finding with a synced
     # remediation (e.g. a Nessus solution) reads "Guidance available" instead of the
@@ -790,7 +1114,14 @@ def get_vulnerability(
         VulnerabilitySolution.vulnerability_id == vuln.id
     ).count()
 
-    return _build_vulnerability_response(vuln, solution_count=solution_count)
+    resp = _build_vulnerability_response(vuln, solution_count=solution_count)
+    try:  # the SAME formula as the stored composite_priority, itemised for the Analysis card
+        from ..enrichment.enrichment_service import composite_priority_breakdown
+        resp.priority_breakdown = composite_priority_breakdown(vuln, db)
+    except Exception:  # noqa: BLE001 — the page falls back to the stored score
+        import logging
+        logging.getLogger(__name__).exception("priority breakdown failed")
+    return resp
 
 
 @router.put("/vulnerabilities/{vuln_id:int}", response_model=VulnerabilityResponse)
@@ -1792,6 +2123,63 @@ def _exception_fsm_response(vuln, summary: dict) -> dict:
     }
 
 
+def _exception_ticket_open(db, vuln, user, body) -> None:
+    """A risk-acceptance request must reach an approver: open a Help Desk service request
+    (Security dept) that points to the finding's Exception tab. Non-fatal."""
+    import logging
+    try:
+        from ...helpdesk_native import tickets as hd_tickets
+        from ....models import HDDepartment
+        deps = db.query(HDDepartment).filter(HDDepartment.tenant_id == vuln.tenant_id,
+                                             HDDepartment.enabled.is_(True)).all()
+        dep = next((d for d in deps if any(k in (d.name or "").lower() for k in ("security", "infosec", "cyber"))), None)
+        who = getattr(user, "display_name", None) or getattr(user, "username", None) or "a user"
+        nl2 = chr(10)
+        ctrls = nl2.join(f"- {c}" for c in (body.compensating_controls or [])) or "- none stated"
+        exp = body.expires_at.date() if body.expires_at else "not set"
+        desc = nl2.join([
+            f"{who} requests a risk exception for VULN-{vuln.id} ({vuln.cve_id or vuln.title}).",
+            "",
+            "**Justification**",
+            body.justification or "",
+            "",
+            "**Compensating controls**",
+            ctrls,
+            "",
+            f"**Expires**: {exp}",
+            "",
+            f"Approve or deny on the finding's Exception tab: /vulnerabilities/{vuln.id} "
+            "(separation of duties: the requester cannot approve). This ticket closes with the decision.",
+        ])
+        payload = {"subject": f"Risk exception approval: {(vuln.title or vuln.cve_id or 'finding')}"[:255],
+                   "description": desc, "process": "service_request"}
+        if dep:
+            payload["department_id"] = dep.id
+        res = hd_tickets.create_ticket(db, vuln.tenant_id, payload, raised_by=getattr(user, "email", None))
+        name = str(res.get("name") or res.get("id") or "")
+        if name:
+            vuln.exception_metadata = {**(vuln.exception_metadata or {}), "hd_ticket": name}
+            db.commit()
+    except Exception:  # noqa: BLE001 — the exception request itself already succeeded
+        db.rollback()
+        logging.getLogger(__name__).exception("exception approval ticket not created for vuln %s", vuln.id)
+
+
+def _exception_ticket_close(db, vuln, user, decision: str) -> None:
+    """Resolve the approval ticket with the decision (approved / denied). Non-fatal."""
+    import logging
+    name = (vuln.exception_metadata or {}).get("hd_ticket") if isinstance(vuln.exception_metadata, dict) else None
+    if not name:
+        return
+    try:
+        from ...helpdesk_native import tickets as hd_tickets
+        hd_tickets.set_status(db, vuln.tenant_id, name, "Resolved", actor_email=getattr(user, "email", None))
+        logging.getLogger(__name__).info("exception ticket %s resolved: %s", name, decision)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logging.getLogger(__name__).exception("exception approval ticket %s not resolved", name)
+
+
 @router.post("/vulnerabilities/{vuln_id}/exception/request")
 def request_vuln_exception(
     vuln_id: int,
@@ -1823,6 +2211,7 @@ def request_vuln_exception(
         ) from exc
 
     db.commit()
+    _exception_ticket_open(db, vuln, current_user, body)
     db.refresh(vuln)
     return _exception_fsm_response(vuln, summary)
 
@@ -1861,6 +2250,7 @@ def approve_vuln_exception(
         ) from exc
 
     db.commit()
+    _exception_ticket_close(db, vuln, current_user, "approved")
     db.refresh(vuln)
     return _exception_fsm_response(vuln, summary)
 
@@ -1894,6 +2284,7 @@ def deny_vuln_exception(
         ) from exc
 
     db.commit()
+    _exception_ticket_close(db, vuln, current_user, "denied")
     db.refresh(vuln)
     return _exception_fsm_response(vuln, summary)
 

@@ -10,10 +10,11 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
-from grc.models import GRCUser, ITAsset, Vulnerability, VulnerabilityAssetLink, get_db
+from grc.models import GRCUser, ITAsset, get_db
 from grc.models._pentest_exploit_results import PentestExploitResult
-from grc.modules.vuln_management._adhoc_filter import exclude_adhoc, inventory_assets_only, not_uncredentialed
+from grc.modules.vuln_management._adhoc_filter import inventory_assets_only, not_uncredentialed
 from grc.modules.vuln_management.routers.dashboard import RESOLVED_STATUSES
+from grc.modules.vuln_management.finding_basis import load_basis
 from grc.routers.auth_router import get_user_tenants, require_auth, require_tenant_permission
 
 from .service import summarize
@@ -24,8 +25,6 @@ from .service import summarize
 router = APIRouter(prefix="/exec-dashboard", tags=["Executive Dashboard"],
                    dependencies=[Depends(require_tenant_permission("dashboard:overview:view"))])
 
-_V_KEYS = ("id", "severity", "status", "source", "discovered_at", "kev_flag", "public_exploit_count",
-           "exploitdb_count", "epss_score", "cve_id", "affected_host", "nvd_last_synced_at", "public_exploit_synced_at")
 _E_KEYS = ("finding_id", "status", "confirmed", "access_proven", "created_at")
 
 
@@ -36,18 +35,11 @@ def summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(requi
     if not tids:
         return summarize([], [], {}, [], now, RESOLVED_STATUSES)
 
-    V, L, A, E = Vulnerability, VulnerabilityAssetLink, ITAsset, PentestExploitResult
-    vulns = [dict(zip(_V_KEYS, r)) for r in db.query(*(getattr(V, k) for k in _V_KEYS))
-             .filter(V.tenant_id.in_(tids), exclude_adhoc(db)).all()]
-    # INVENTORY ONLY: transient AI-pentest ad-hoc targets (status='adhoc' / source 'pentest-adhoc')
-    # are not inventory. exclude_adhoc (above) keeps only vulns linked to >=1 managed asset - the rule
-    # the Vulnerability dashboard uses; links are restricted to managed assets so a vuln also linked
-    # to an ad-hoc target never attributes risk to that target.
-    links = db.query(L.vulnerability_id, L.asset_id).join(V, V.id == L.vulnerability_id) \
-        .join(A, A.id == L.asset_id).filter(V.tenant_id.in_(tids), *inventory_assets_only(A), *not_uncredentialed(A)).all()
-    ids = {a for _, a in links}
-    assets = {i: (n, bool(f1) or bool(f2)) for i, n, f1, f2 in
-              db.query(A.id, A.name, A.internet_facing, A.is_internet_facing).filter(A.id.in_(ids), *inventory_assets_only(A), *not_uncredentialed(A)).all()} if ids else {}
+    # ONE finding basis shared with the findings list (drill-down): the tile numbers below and the
+    # list's `distinct=true` total are computed from the same rows — see vuln_management/finding_basis.py.
+    basis = load_basis(db, tids)
+    vulns, links, assets = basis.raw_rows, basis.raw_links, basis.assets
+    A, E = ITAsset, PentestExploitResult
     try:
         exploits = [dict(zip(_E_KEYS, r)) for r in db.query(*(getattr(E, k) for k in _E_KEYS))
                     .filter(E.tenant_id.in_(tids),
@@ -59,4 +51,9 @@ def summary(db: Session = Depends(get_db), current_user: GRCUser = Depends(requi
     except Exception:  # noqa: BLE001 — table not provisioned on this tenant yet: report "unknown", not 0
         db.rollback()
         exploits = None
-    return summarize(vulns, links, assets, exploits, now, RESOLVED_STATUSES)
+    # Headline findings = the register's DISTINCT fold (so exec "open" == register "open"), over real
+    # findings only: false positives are not findings and retired-asset closures are not remediations,
+    # so neither may inflate total / resolved. The pentest section keeps its raw per-row view.
+    out = summarize(basis.rows, basis.links, assets, exploits, now, RESOLVED_STATUSES)
+    out["pentest"] = summarize(vulns, links, assets, exploits, now, RESOLVED_STATUSES)["pentest"]
+    return out

@@ -26,8 +26,10 @@ from sqlalchemy.orm import sessionmaker
 from grc.models import (
     Tenant, HDTicket, HDTicketStatus, HDStateTransition, HDTicketActivity,
     HDApproval, HDApprovalVote, HDCommunication, HDTicketComment,
-    HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog,
+    HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog, HDAgent,
+    GRCUser, Role, Permission, RolePermission, UserRole,
 )
+from hd_roles import grant_ticket_role
 from grc.modules.helpdesk_native import tickets, approvals, portal
 
 TENANT = 1
@@ -58,10 +60,13 @@ def db():
     engine = create_engine("sqlite://")
     for m in (Tenant, HDTicket, HDTicketStatus, HDStateTransition, HDTicketActivity,
               HDApproval, HDApprovalVote, HDCommunication, HDTicketComment,
-              HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog):
+              HDServiceLevelAgreement, HDSLATarget, HDSettings, AuditLog, HDAgent,
+              GRCUser, Role, Permission, RolePermission, UserRole):  # assignment checks the agent's role
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=TENANT, name="Acme", slug="acme"))
+    s.add(HDAgent(tenant_id=TENANT, user="agent@x.com", agent_name="Agent", is_active=True))  # assign() validates it
+    grant_ticket_role(s, "agent@x.com", TENANT)
     by_label = {}
     for label, proc, cat, order in _STATUSES:
         st = HDTicketStatus(tenant_id=TENANT, label_agent=label, category=cat,
@@ -176,7 +181,7 @@ def test_set_status_illegal_transition_returns_ok_false_dict(db):
     t = _mk(db, "incident", "New")
     r = tickets.set_status(db, TENANT, str(t.id), "Approved")
     assert r["ok"] is False
-    assert "illegal transition" in (r.get("error") or "")
+    assert "can't go from New to Approved" in (r.get("error") or "")
     assert _status_label(db, t) == "New"  # nothing changed
 
 

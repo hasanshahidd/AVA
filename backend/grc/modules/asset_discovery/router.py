@@ -277,6 +277,8 @@ _EVIDENCE_SOURCE = {
     # the host, not a fingerprint protocol, so the UI can show "found via Shodan".
     "crt.sh": "Certificate Transparency", "certspotter": "Certificate Transparency",
     "shodan": "Shodan", "censys": "Censys", "securitytrails": "SecurityTrails",
+    "virustotal": "VirusTotal", "otx": "AlienVault OTX", "binaryedge": "BinaryEdge",
+    "fullhunt": "FullHunt", "fofa": "FOFA", "netlas": "Netlas.io", "urlscan": "urlscan.io",
 }
 
 
@@ -796,7 +798,7 @@ def easm_scorecard(
     graded by the EASM probe, aggregated for a fleet dashboard plus a per-asset
     list ranked worst-first. Each asset also carries its own health on its detail
     page; this is the inventory-wide view of those scores."""
-    from grc.modules.asset_discovery.services.external_probe import _grade
+    from grc.modules.asset_discovery.services.external_probe import _grade, fresh_tls
     tid = get_user_primary_tenant(current_user, db)
     assets = db.query(ITAsset).filter(
         ITAsset.tenant_id == tid,
@@ -810,7 +812,7 @@ def easm_scorecard(
     graded = ungraded = 0
     total_score = 0
     for a in assets:
-        ep = (a.platform_properties or {}).get("external_probe") or {}
+        ep = fresh_tls((a.platform_properties or {}).get("external_probe") or {})
         h = ep.get("health") or {}
         grade, score = h.get("grade"), h.get("score")
         if grade is None or score is None:

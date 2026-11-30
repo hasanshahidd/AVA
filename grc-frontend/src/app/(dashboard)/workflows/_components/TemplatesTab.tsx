@@ -3,7 +3,7 @@
 // Template library: CAIVA-authored starting points. "Use template" creates the user's
 // own copy, switched OFF, and opens it in the builder to pick people and enable it.
 import React, { useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Clock, Copy, Globe, Hand, LayoutTemplate, Loader2, Search, Zap } from 'lucide-react';
 import { useToast } from '@/components/ui';
@@ -15,7 +15,7 @@ const TRIGGER_ICON = { event: Zap, schedule: Clock, webhook: Globe, manual: Hand
 export default function TemplatesTab() {
   const router = useRouter();
   const { toast } = useToast();
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(useSearchParams().get('q') ?? '');  // ?q= deep link (Help Desk → Workflows)
   const [busy, setBusy] = useState<string | null>(null);
   const { data, isLoading } = useQuery({ queryKey: ['wf-templates'], queryFn: workflowsApi.templates, staleTime: 300000 });
   const { data: catalog } = useQuery({ queryKey: ['wf-catalog'], queryFn: workflowsApi.catalog, staleTime: 300000 });

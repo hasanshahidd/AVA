@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from .models import WfNotification
+from grc.models import WorkflowNotification
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,17 @@ def _require(params: dict, *keys) -> None:
 
 # ── Notifications ──────────────────────────────────────────────────────────
 
+def bell(db: Session, tenant_id: int, user_id: int, title: str, message: Optional[str] = None,
+         level: str = "info", link: Optional[str] = None) -> None:
+    """One header-bell row in the shared grc_workflow_notifications table (the one Help Desk,
+    contracts and escalation already write), so every notification shows in the same bell."""
+    text = message or ""
+    if link:
+        text = f"{text}\n\nOpen: {link}".strip()
+    db.add(WorkflowNotification(tenant_id=tenant_id, user_id=user_id, notification_type=level or "info",
+                                subject=str(title)[:500], message=text))
+
+
 @action("notify.in_app", label="Send in-app notification", module="Notifications",
         description="Put a notification in the bell of one or more CAIVA users.",
         params=[P("user_ids", "Users", "users", True), P("title", "Title", required=True),
@@ -118,9 +129,7 @@ def notify_in_app(ctx: ActionContext, p: dict) -> dict:
     if link and not link.startswith("/"):
         raise ActionError("Link must be a CAIVA path starting with '/'")
     for uid in users:
-        ctx.db.add(WfNotification(tenant_id=ctx.tenant_id, user_id=uid, title=str(p["title"])[:300],
-                                  message=p.get("message"), level=p.get("level") or "info", link=link,
-                                  run_id=ctx.run_id))
+        bell(ctx.db, ctx.tenant_id, uid, str(p["title"])[:300], p.get("message"), p.get("level") or "info", link)
     ctx.db.flush()
     return {"sent": len(users)}
 
@@ -207,7 +216,8 @@ def helpdesk_find_open_ticket(ctx: ActionContext, p: dict) -> dict:
 @action("helpdesk.lookup_ticket", label="Look up ticket", module="Help Desk",
         description="Load a ticket's current state (status, assignee, SLA) for later conditions.",
         params=[P("ticket_id", "Ticket ID", "number", True)],
-        outputs=["subject", "status_category", "assigned_agent", "agreement_status", "process", "is_open"])
+        outputs=["subject", "status_category", "assigned_agent", "agreement_status", "process", "is_open",
+                 "approval_state"])
 def helpdesk_lookup_ticket(ctx: ActionContext, p: dict) -> dict:
     from grc.models import HDTicket
     t = ctx.db.query(HDTicket).filter(HDTicket.id == _int(p.get("ticket_id"), "ticket_id"),
@@ -216,7 +226,7 @@ def helpdesk_lookup_ticket(ctx: ActionContext, p: dict) -> dict:
         raise ActionError(f"Ticket {p.get('ticket_id')} not found")
     return {"subject": t.subject, "status_category": t.status_category, "assigned_agent": t.assigned_agent,
             "agreement_status": t.agreement_status, "process": t.process,
-            "is_open": t.status_category not in ("Resolved", "Closed")}
+            "is_open": t.status_category not in ("Resolved", "Closed"), "approval_state": t.approval_state}
 
 
 @action("helpdesk.set_status", label="Set ticket status", module="Help Desk",
@@ -909,7 +919,10 @@ def helpdesk_create_change(ctx: ActionContext, p: dict) -> dict:
     state = "draft"
     if p.get("submit_for_approval") in (True, "true", 1, "1"):
         from grc.modules.helpdesk_native import change
-        r = change.submit_and_route(ctx.db, ctx.tenant_id, tid, WORKFLOW_ACTOR) or {}
+        try:  # a Normal/Emergency change needs a window + plans first: fail the step, keep the draft
+            r = change.submit_and_route(ctx.db, ctx.tenant_id, tid, WORKFLOW_ACTOR) or {}
+        except Exception as e:  # noqa: BLE001
+            raise _http(e)
         state = r.get("approval_state") or r.get("state") or "pending_approval"
     return {"ticket_id": tid, "approval_state": state}
 

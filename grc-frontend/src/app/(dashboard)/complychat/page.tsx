@@ -123,23 +123,23 @@ const loadStoredConversations = (): Conversation[] => {
 const SUGGESTED_PROMPTS = [
   {
     icon: Shield,
-    title: 'Framework Progress',
-    prompt: 'Show framework progress overview and any active compliance journeys',
-  },
-  {
-    icon: FileText,
-    title: 'Evidence Gaps',
-    prompt: 'List controls with missing or weak evidence that need attention',
-  },
-  {
-    icon: BarChart3,
-    title: 'Risk Summary',
-    prompt: 'Show the highest priority risks and their current treatment status',
+    title: 'Asset Inventory',
+    prompt: 'Summarise my IT asset inventory: critical assets, their owners and anything not yet assessed',
   },
   {
     icon: AlertTriangle,
     title: 'Open Vulnerabilities',
     prompt: 'What critical vulnerabilities or remediation actions are still open?',
+  },
+  {
+    icon: FileText,
+    title: 'Help Desk Tickets',
+    prompt: 'Which help desk tickets are open or overdue, and who are they assigned to?',
+  },
+  {
+    icon: BarChart3,
+    title: 'SLA Performance',
+    prompt: 'How is the help desk performing against SLA? Show breached and at-risk tickets',
   },
 ];
 
@@ -291,7 +291,7 @@ export default function ComplyChatPage() {
 
     let questionText = baseQuestion.trim();
     if (!questionText && !isLoadMoreRequest && selectedFiles.length > 0) {
-      questionText = 'Please analyze the uploaded files and summarize the key GRC-relevant information.';
+      questionText = 'Please analyze the uploaded files and summarize the key security and compliance information.';
     }
 
     if ((!questionText && selectedFiles.length === 0) || !currentConversationId || isLoading) return;
@@ -557,7 +557,7 @@ export default function ComplyChatPage() {
             </div>
             <div>
               <h1 className="text-base font-semibold text-slate-900">CAIVA Assist</h1>
-              <p className="text-xs text-slate-600">Your GRC Compliance Assistant</p>
+              <p className="text-xs text-slate-600">Your cyber assurance assistant</p>
             </div>
           </div>
           <button
@@ -580,8 +580,8 @@ export default function ComplyChatPage() {
                 Welcome to CAIVA Assist
               </h2>
               <p className="mb-6 max-w-md text-sm text-slate-600">
-                Your AI-powered GRC compliance assistant. Ask me anything about controls,
-                evidence, frameworks, or compliance requirements.
+                Your AI assistant for CAIVA. Ask about your assets, vulnerabilities,
+                help desk tickets and SLAs.
               </p>
 
               <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">

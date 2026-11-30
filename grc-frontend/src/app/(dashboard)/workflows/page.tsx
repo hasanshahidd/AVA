@@ -10,12 +10,13 @@ import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, History, Inbox, Loader2, Play, Plus, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
-import { useTabParam } from '@/lib/useTabParam';
+import { useQueryParam } from '@/lib/useQueryParam';
 import { workflowsApi, wfError, type Catalog, type Workflow } from '@/lib/workflowsApi';
 import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from '../reports/shared';
 import RunDetail, { StatusChip } from './_components/RunDetail';
 import { RunsTable, triggerSummary } from './_components/RunsTable';
 import TemplatesTab from './_components/TemplatesTab';
+import { ListGuide, RunsGuide } from './_components/HowItWorks';
 
 const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals'] as const;
 type TabId = (typeof TAB_IDS)[number];
@@ -95,7 +96,7 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
       {isLoading ? (
         <div className="mt-5 flex items-center gap-2 text-sm text-[var(--color-muted)]"><Loader2 size={16} className="animate-spin" /> Loading…</div>
       ) : !data?.length ? (
-        <EmptyBlock icon={WorkflowIcon} title="No workflows yet">Create one to react to CAIVA events automatically.</EmptyBlock>
+        <EmptyBlock icon={WorkflowIcon} title="Add your first workflow">Start from a ready flow in the Templates tab, or click New workflow to build your own.</EmptyBlock>
       ) : (
         <div className="mt-5 overflow-x-auto">
           <table className="w-full text-sm">
@@ -194,7 +195,8 @@ function ApprovalsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
 }
 
 export default function WorkflowsPage() {
-  const [tab, setTab] = useTabParam<TabId>('workflows', TAB_IDS);
+  // push, not replace: each tab is its own Back step (Runs -> Back -> Templates)
+  const [tab, setTab] = useQueryParam<TabId>('tab', 'workflows', TAB_IDS);
   const [runId, setRunId] = useState<number | null>(null);
   return (
     <div className="space-y-4">
@@ -210,6 +212,8 @@ export default function WorkflowsPage() {
           );
         })}
       </div>
+      {(tab === 'workflows' || tab === 'templates') && <ListGuide />}
+      {tab === 'runs' && <RunsGuide />}
       {tab === 'workflows' && <WorkflowsTab onOpenRun={setRunId} />}
       {tab === 'templates' && <TemplatesTab />}
       {tab === 'runs' && (

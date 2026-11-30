@@ -8,7 +8,8 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.modules.workflows import actions as A
 from grc.modules.workflows import engine
-from grc.modules.workflows.models import WfApproval, WfEvent, WfNotification, WfRun, WfStep, WfWorkflow
+from grc.models import WorkflowNotification as WfNotification
+from grc.modules.workflows.models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 
 
 @pytest.fixture

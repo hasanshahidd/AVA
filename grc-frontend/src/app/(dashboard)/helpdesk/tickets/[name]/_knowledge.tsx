@@ -18,7 +18,7 @@ import { useHd } from "../../_ui";
 import { hdCall } from "../../_admin";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 
-type Article = { name: string; title?: string | null; category?: string | null; status?: string | null; url?: string | null };
+type Article = { name: string; title?: string | null; category?: string | null; status?: string | null; url?: string | null; reason?: string | null };
 
 function ArticleLine({ a, onAttach, onRemove, busy }: {
   a: Article; onAttach?: () => void; onRemove?: () => void; busy?: boolean;
@@ -30,6 +30,7 @@ function ArticleLine({ a, onAttach, onRemove, busy }: {
           {a.title || `Article #${a.name}`}
         </Link>
         {a.category && <span className="text-[10.5px] text-slate-400">{a.category}</span>}
+        {a.reason && <span className="block text-[10.5px] text-slate-400">{a.reason}</span>}
       </span>
       {onAttach && (
         <button onClick={onAttach} disabled={busy} title="Attach article"
@@ -54,7 +55,7 @@ export function Knowledge({ name, kbLinks, onChanged }: {
 }) {
   const id = encodeURIComponent(name);
   const links = kbLinks || [];
-  const suggestions = useHd<{ suggestions: Article[] }>(`/helpdesk/tickets/${id}/kb-suggestions`);
+  const suggestions = useHd<{ suggestions: Article[]; ai?: boolean }>(`/helpdesk/tickets/${id}/kb-suggestions`);
   const all = useHd<{ articles: Article[] }>("/helpdesk/articles");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -105,7 +106,7 @@ export function Knowledge({ name, kbLinks, onChanged }: {
       {suggs.length > 0 && (
         <div className="mb-2 space-y-1">
           <div className="inline-flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wide text-slate-400">
-            <Sparkles size={11} /> Suggested
+            <Sparkles size={11} /> {suggestions.data?.ai ? "Suggested by AI" : "Suggested"}
           </div>
           {suggs.map((a) => <ArticleLine key={a.name} a={a} onAttach={() => attach(a.name)} busy={busy} />)}
         </div>
@@ -123,6 +124,9 @@ export function Knowledge({ name, kbLinks, onChanged }: {
         disabled={busy || options.length === 0}
       />
       {err && <p className="mt-1 text-[11px] text-rose-600">{err}</p>}
+      {suggestions.data?.ai === false && (
+        <p className="mt-1 text-[10.5px] text-slate-400">AI suggestions are off: an admin can connect an AI provider in Settings → AI</p>
+      )}
     </div>
   );
 }

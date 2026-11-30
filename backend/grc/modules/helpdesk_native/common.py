@@ -11,7 +11,7 @@ app uses via `get_user_tenants`).
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
@@ -83,6 +83,9 @@ def _require_any(*perms: str):
 
 
 require_masterdata_view = _require_any("helpdesk:tickets:view", "helpdesk:settings:view")
+# r12: Customers, Contacts and Incident memory sit under Service Desk Admin (sidebar gate
+# settings:manage) and agents read them from tickets, so their reads accept either permission.
+require_view_or_admin = _require_any("helpdesk:tickets:view", "helpdesk:settings:manage")
 
 
 def current_user_email(user: GRCUser = Depends(require_auth)) -> str:
@@ -98,7 +101,17 @@ def tenant_id(db: Session) -> Optional[int]:
 
 
 def iso(dt: Optional[datetime]) -> Optional[str]:
-    return dt.isoformat() if dt else None
+    """API timestamp as ISO-8601 UTC with a "Z", so a browser shows it in local time.
+    Help Desk stores naive UTC (datetime.utcnow / tickets._as_dt); every naive value,
+    including rows written before this rule, is read as UTC. An aware value is
+    converted to UTC; a plain date stays a date."""
+    if not dt:
+        return None
+    if not isinstance(dt, datetime):
+        return dt.isoformat()
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt.isoformat() + "Z"
 
 
 # ─── serialization (native row → contract shape) ──────────────────────────
@@ -113,6 +126,11 @@ def _priority_label(ticket) -> Optional[str]:
     return p.name or p.level
 
 
+def _live_sla(ticket):
+    from .sla_state import live_status  # lazy: sla imports a lot
+    return live_status(ticket)
+
+
 def ticket_row(ticket) -> dict:
     """§A3 list row. Vuln-link fields (severity/cve_id/finding_id) have no native
     store yet — they arrive only via the out-of-scope vuln→ticket push — so they
@@ -125,15 +143,18 @@ def ticket_row(ticket) -> dict:
         "type": ticket.ticket_type.name if ticket.ticket_type else None,
         "team": ticket.team.name if ticket.team else None,
         "agent": ticket.assigned_agent,
-        "agreement_status": ticket.agreement_status,
+        "agreement_status": _live_sla(ticket),  # live from the deadlines, same as the dashboard + reports
         "customer": ticket.customer.customer_name if ticket.customer else None,
         "contact": ticket.contact or ticket.raised_by,
+        "raised_by": ticket.raised_by,  # the change list hides Approve from the raiser (SoD)
         "created": iso(ticket.created_at),
         "modified": iso(ticket.updated_at),
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "feedback_rating": ticket.feedback_rating,
         "cve_id": None,
+        "is_major": bool(getattr(ticket, "is_major", False)),  # wave-b major incident
+        "major_parent_id": getattr(ticket, "major_parent_id", None),
     }
 
 
@@ -154,9 +175,17 @@ def ticket_detail(ticket, sla_block: dict) -> dict:
         "customer_id": ticket.customer_id,
         "contact": ticket.contact or ticket.raised_by,
         "raised_by": ticket.raised_by,
+        # Lifecycle stepper inputs (read-only): category is authoritative over status label text.
+        "status_category": (getattr(ticket.status, "category", None) if ticket.status else None) or ticket.status_category,
+        "first_responded_on": iso(ticket.first_responded_on),
+        "resolution_date": iso(ticket.resolution_date),
+        "cancelled_on": iso(getattr(ticket, "cancelled_on", None)),  # r10: ended Cancelled/Rejected
+        "resolution_code": ticket.resolution_code,
+        "resolution_details": ticket.resolution_details,
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "feedback_rating": ticket.feedback_rating,
+        "feedback_comment": ticket.feedback_extra,  # qa7 #7: the requester's rating comment reaches the agent
         "created": iso(ticket.created_at),
         "creation": iso(ticket.created_at),
         "severity": None,

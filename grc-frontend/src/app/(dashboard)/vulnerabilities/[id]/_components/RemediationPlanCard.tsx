@@ -201,10 +201,6 @@ export default function RemediationPlanCard({ vulnId, hasOwner = true }: { vulnI
           </div>
         )}
 
-        <div className="relative">
-          <Stepper status={p.status} />
-          <GuideMarker id="vuln.lifecycle" n={7} className="absolute -top-2 right-0" />
-        </div>
 
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -277,96 +273,25 @@ export default function RemediationPlanCard({ vulnId, hasOwner = true }: { vulnI
           </details>
         )}
 
-        {/* actions */}
+        {/* actions — the fix is carried out through the Help Desk ticket below (no separate
+            approve/apply here: apply was a simulated executor and approval happens on the ticket). */}
         <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-          {p.status === 'preview' && (
+          {p.status === 'preview' ? (
             <>
               <button onClick={() => generate.mutate()} disabled={busy}
                 className="flex items-center gap-2 rounded-lg bg-teal-500 px-4 py-2 text-[13px] font-semibold text-white hover:bg-teal-600 disabled:opacity-50">
                 {generate.isPending ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                {generate.isPending ? 'Adopting…' : 'Adopt this plan'}
+                {generate.isPending ? 'Saving…' : 'Save this plan'}
               </button>
-              <span className="text-[12.5px] text-slate-500">
-                Saves the plan and opens it for approval.
-              </span>
+              <span className="text-[12.5px] text-slate-500">Then send it to the Help Desk below to get it done.</span>
             </>
+          ) : (
+            <span className="text-[12.5px] text-slate-500">
+              Send this plan to the Help Desk below to get it done. The finding closes when a re-scan no longer detects it.
+            </span>
           )}
-          {p.status === 'recommended' && (
-            <>
-              {/* The server refuses to approve an unowned plan. Say so here so the
-                  button explains itself rather than failing on click. */}
-              <button onClick={() => approve.mutate(p.id)} disabled={busy || !hasOwner}
-                title={hasOwner ? undefined : 'Assign this finding to someone first'}
-                className="flex items-center gap-2 rounded-lg bg-teal-500 px-4 py-2 text-[13px] font-semibold text-white hover:bg-teal-600 disabled:opacity-50">
-                <ThumbsUp size={14} />{autoApply ? 'Approve & apply' : 'Approve'}
-              </button>
-              {!hasOwner && (
-                <span className="text-[12.5px] text-amber-700">
-                  Assign an owner first — an approved plan with nobody on it is work
-                  nobody has been asked to do.
-                </span>
-              )}
-              <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-slate-600">
-                <input type="checkbox" checked={autoApply} onChange={(e) => setAutoApply(e.target.checked)} />
-                Auto-apply the fix on approval
-              </label>
-            </>
-          )}
-          {p.status === 'approved' && (
-            <button onClick={() => applyFix.mutate(p.id)} disabled={busy}
-              className="flex items-center gap-2 rounded-lg bg-teal-500 px-4 py-2 text-[13px] font-semibold text-white hover:bg-teal-600 disabled:opacity-50">
-              <Play size={14} />Apply fix
-            </button>
-          )}
-          {p.status === 'applied' && (
-            <div className="w-full space-y-2">
-              <label className="block text-[12.5px] font-semibold text-slate-700">
-                What did you check?
-              </label>
-              <p className="text-[12px] text-slate-500">
-                Nothing here re-scans the host — this records <em>your</em> confirmation.
-                Paste the re-scan output, a ticket reference, or what you saw.
-              </p>
-              <textarea
-                value={evidence}
-                onChange={(e) => setEvidence(e.target.value)}
-                rows={3}
-                placeholder="e.g. Nessus re-scan 21 Jul, plugin 91234 no longer fires on this host — see CHG-4471"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-[13px] text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
-              />
-              <div className="flex items-center gap-3">
-                <button onClick={() => verify.mutate(p.id)} disabled={busy || evidence.trim().length < 10}
-                  className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
-                  <ShieldCheck size={14} />Attest fixed &amp; close
-                </button>
-                {/* The hint used to require length > 0, so an EMPTY box gave a
-                    disabled button and no explanation — click, nothing happens,
-                    no idea why — while two characters correctly said "a little
-                    more detail". Silence for the commonest case, feedback only
-                    for the rarer one. Now the requirement is always visible
-                    until it is met. */}
-                {evidence.trim().length < 10 && (
-                  <span className="text-[12px] text-slate-500">
-                    {evidence.trim().length === 0
-                      ? 'Describe what you checked before closing this — at least a sentence.'
-                      : 'A little more detail than that.'}
-                  </span>
-                )}
-              </div>
-              {verify.isError && (
-                <p className="text-[12.5px] text-rose-600">Could not record the attestation.</p>
-              )}
-            </div>
-          )}
-          {p.status === 'failed' && (
-            <button onClick={() => applyFix.mutate(p.id)} disabled={busy}
-              className="flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-[13px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-              <RefreshCw size={14} />Retry apply
-            </button>
-          )}
-          <button onClick={() => generate.mutate()} disabled={busy || p.status !== 'recommended'}
+          <button onClick={() => generate.mutate()} disabled={busy}
             hidden={p.status === 'preview'}
-            title={p.status !== 'recommended' ? 'Regenerating would discard the existing approval' : undefined}
             className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-medium text-slate-500 hover:bg-slate-100 disabled:opacity-40">
             <RefreshCw size={13} />Regenerate
           </button>

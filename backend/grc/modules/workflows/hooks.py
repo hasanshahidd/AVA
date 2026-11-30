@@ -124,7 +124,8 @@ def _asset_update(a):
 def _ticket_payload(t) -> dict:
     return {"ticket_id": t.id, "subject": t.subject, "process": t.process, "status_category": t.status_category,
             "priority_id": t.priority_id, "assigned_agent": t.assigned_agent, "raised_by": t.raised_by,
-            "impact": t.impact, "urgency": t.urgency, "agreement_status": t.agreement_status}
+            "impact": t.impact, "urgency": t.urgency, "agreement_status": t.agreement_status,
+            "request_category": t.request_category}
 
 
 def _ticket_insert(t):

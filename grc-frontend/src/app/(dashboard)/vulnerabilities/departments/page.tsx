@@ -4,8 +4,10 @@
 import { PageLoader } from '@/components/ui';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { vulnManagementApi } from '@/lib/api';
+import apiClient, { vulnManagementApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
+import { Drill } from '@/components/interactive';
+import { findingsSummary } from '@/lib/interactive/api';
 import {
   Users,
   Plus,
@@ -89,12 +91,21 @@ export default function DepartmentsManagementPage() {
     },
   });
 
+  // Open findings routed to each department, on the finding basis (distinct findings): the number on a card
+  // is the drawer total of its drill.
+  const { data: openByDept } = useQuery({
+    queryKey: ['idash', 'departments-open'], staleTime: 60_000,
+    queryFn: async () => Object.fromEntries(((await findingsSummary({}, 'department')).groups ?? []).map((g) => [g.key, g.count])) as Record<string, number>,
+  });
+
   const { data: departmentMembers } = useQuery({
     queryKey: ['department-members', selectedDepartment?.id],
     queryFn: async () => {
       if (!selectedDepartment) return [];
-      const response = await vulnManagementApi.departments.getMembers(selectedDepartment.id);
-      return response.data as DepartmentMember[];
+      // the members ride on the department detail (the backend has no GET .../members: that call was a 405,
+      // so this list always read "No members")
+      const response = await apiClient.get(`/vuln-management/departments/${selectedDepartment.id}`);
+      return (response.data?.members ?? []) as DepartmentMember[];
     },
     enabled: !!selectedDepartment && showMemberModal,
   });
@@ -225,7 +236,7 @@ export default function DepartmentsManagementPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search departments..."
+            placeholder="Search departments in this list…"
             className="cw-field w-full py-2 pl-10 pr-4 text-sm"
           />
         </div>
@@ -249,6 +260,7 @@ export default function DepartmentsManagementPage() {
           filteredDepartments.map((dept) => (
             <div
               key={dept.id}
+              data-dept-card
               className="cw-card p-4 hover:shadow-md transition-colors"
             >
               <div className="flex items-start justify-between mb-2">
@@ -335,11 +347,15 @@ export default function DepartmentsManagementPage() {
               <div className="flex items-center gap-4 text-sm mb-4">
                 <div className="flex items-center gap-1.5 cw-text-muted">
                   <Users size={14} />
-                  <span>{dept.member_count || 0} members</span>
+                  <button type="button" data-dept-members={dept.member_count || 0} onClick={() => { setSelectedDepartment(dept); setShowMemberModal(true); }}
+                    title={`${dept.member_count || 0} members of ${dept.name}: open the member list`} className="hover:underline">{dept.member_count || 0} members</button>
                 </div>
                 <div className="flex items-center gap-1.5 cw-text-muted">
                   <Bug size={14} />
-                  <span>{dept.vulnerability_count || 0} vulnerabilities</span>
+                  {openByDept
+                    ? <Drill as="span" variant="text" scope="none" entity="findings" filters={{ department: String(dept.id) }} count={openByDept[String(dept.id)] ?? 0}
+                        label={`Open findings routed to ${dept.name}`} title={`Open findings routed to ${dept.name}`}>{openByDept[String(dept.id)] ?? 0} open findings</Drill>
+                    : <span>{dept.vulnerability_count || 0} vulnerabilities</span>}
                 </div>
               </div>
 

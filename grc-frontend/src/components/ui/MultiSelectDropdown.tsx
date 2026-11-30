@@ -115,6 +115,20 @@ export function MultiSelectDropdown({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [selectedValues]);
 
+  // Escape closes only this panel; preventDefault tells an enclosing modal not to close too.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setIsOpen(false);
+      setDraftValues(selectedValues);
+      setQuery('');
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, selectedValues]);
+
   useEffect(() => {
     if (!isOpen) return;
 

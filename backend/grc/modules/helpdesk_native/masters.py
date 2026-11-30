@@ -19,10 +19,10 @@ includes it into router.py.
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -35,12 +35,19 @@ from ...models import (
     HDTicketType,
     HDTicketPriority,
     HDTicketTemplate,
-    HDTicketTemplateField,
+    HDDepartment,
+    GRCUser,
+    Team,
     HDTicketFeedbackOption,
     HDServiceLevelAgreement,
     HDSettings,
 )
+from ...routers.auth_router import require_auth
+from . import request_templates
+from .audit import hd_audit
+from .html_sanitize import RICH_MAX, clean_rich  # ui-polish: template description is editor HTML
 from .common import tenant_id, require_view, require_masterdata_view, require_settings_manage
+from .itsm_seed import SERVICE_CATALOG
 
 router = APIRouter()
 
@@ -48,33 +55,6 @@ CLOSED = "Closed"
 
 # ─── template constants (helpdesk/consts.py) ───────────────────────────────
 DEFAULT_TICKET_TEMPLATE = "Default"
-# never display data — the key authenticates guest feedback links (consts.py)
-NEVER_CUSTOMER_VISIBLE_FIELDS = ("key",)
-# set by the server; a customer reads but never submits these (consts.py)
-SERVER_COMPUTED_FIELDS = [
-    "last_customer_response", "last_agent_response", "first_responded_on", "sla",
-    "response_by", "resolution_by", "resolution_date", "status_category",
-    "on_hold_since", "first_response_time", "resolution_time",
-    "first_response_failed_by", "resolution_failed_by",
-]
-# `validate_unallowed_fields` (hd_ticket_template.py)
-UNALLOWED_TEMPLATE_FIELDS = ("status", "agreement_status", "subject")
-# `verify_field_exists` → frappe.get_meta("HD Ticket").has_field. The native
-# equivalent of the meta fieldname set is the forked HD Ticket DocType's own
-# fieldnames (helpdesk-app/.../doctype/hd_ticket/hd_ticket.json, data fields).
-HD_TICKET_FIELDS = frozenset({
-    "subject", "raised_by", "status", "priority", "ticket_type", "agent_group",
-    "ticket_split_from", "description", "template", "sla", "response_by",
-    "agreement_status", "resolution_by", "service_level_agreement_creation",
-    "on_hold_since", "total_hold_time", "first_response_time", "first_responded_on",
-    "avg_response_time", "resolution_details", "opening_date", "opening_time",
-    "resolution_date", "resolution_time", "user_resolution_time", "contact",
-    "customer", "email_account", "via_customer_portal", "feedback_extra",
-    "feedback", "feedback_rating", "summary", "is_merged", "merged_with", "key",
-    "status_category", "last_agent_response", "last_customer_response",
-    "raised_outside_working_hours", "first_response_failed_by", "resolution_failed_by",
-})
-
 # `allowed_ratings` (hd_ticket_feedback_option.py)
 ALLOWED_RATINGS = [0.2, 0.4, 0.6, 0.8, 1.0]
 
@@ -310,9 +290,16 @@ def list_ticket_types(db: Session = Depends(get_db), _: bool = Depends(require_m
 # and type pickers need (the list previously lived only on /meta, id-less).
 class PriorityBody(BaseModel):
     name: str
-    level: Optional[str] = "Medium"       # Urgent | High | Medium | Low
+    level: Optional[str] = "Medium"       # Urgent | High | Medium | Low: the legacy word, derived from rank when given
+    rank: Optional[int] = Field(None, ge=1, le=5)  # the severity on the P1-P5 scale (sla_unify.CANON)
     description: Optional[str] = None
     disabled: bool = False
+
+
+def _scale_level(rank: Optional[int]) -> Optional[str]:
+    """The legacy level the P1-P5 scale gives a rank (P1 Urgent ... P5 Low), as the boot heal writes it."""
+    from .sla_unify import CANON
+    return next((level for code, _, level, _ in CANON if code == f"P{rank}"), None) if rank else None
 
 
 def _get_priority(db: Session, tid: int, pid: int) -> HDTicketPriority:
@@ -336,6 +323,8 @@ def list_priorities(db: Session = Depends(get_db), _: bool = Depends(require_mas
         "id": p.id,
         "name": p.name,
         "level": p.level,
+        "code": p.code,
+        "rank": p.rank,
         "description": p.description,
         "disabled": bool(p.disabled),
     } for p in rows]}
@@ -383,9 +372,11 @@ def list_process_categories(process: str, db: Session = Depends(get_db),
     rows = (
         db.query(model)
         .filter(model.tenant_id == tid)
-        .order_by(model.sort_order.asc().nullslast(), model.name.asc())
+        .order_by(model.sort_order.asc().nullslast(), model.id.asc())
         .all()
     )
+    from .category_dedupe import picker_rows  # disabled / merged duplicates never reach a picker
+    rows = sorted(picker_rows(rows), key=lambda c: (c.sort_order is None, c.sort_order or 0, c.name.lower()))
     return {"categories": [{
         "id": c.id,
         "name": c.name,
@@ -404,8 +395,8 @@ def create_priority(body: PriorityBody, db: Session = Depends(get_db),
     if db.query(HDTicketPriority).filter(HDTicketPriority.tenant_id == tid,
                                          HDTicketPriority.name == name).first():
         raise HTTPException(status_code=400, detail="A priority with this name already exists")
-    db.add(HDTicketPriority(tenant_id=tid, name=name, level=body.level or "Medium",
-                            description=body.description, disabled=bool(body.disabled)))
+    db.add(HDTicketPriority(tenant_id=tid, name=name, level=_scale_level(body.rank) or body.level or "Medium",
+                            rank=body.rank, description=body.description, disabled=bool(body.disabled)))
     db.commit()
     return {"ok": True}
 
@@ -417,6 +408,8 @@ def update_priority(pid: int, body: PriorityBody, db: Session = Depends(get_db),
     row = _get_priority(db, tid, pid)
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(row, k, v)
+    if body.rank is not None:
+        row.level = _scale_level(body.rank)
     db.commit()
     return {"ok": True}
 
@@ -474,20 +467,31 @@ def delete_ticket_type(tyid: int, db: Session = Depends(get_db),
 # ═══════════════════════════════════════════════════════════════════════════
 # HD Ticket Template (+ Template Field child)  (CRUD + validate() guards)
 # ═══════════════════════════════════════════════════════════════════════════
-class TemplateField(BaseModel):
-    fieldname: Optional[str] = None
-    required: Optional[bool] = None
-    visible_to: Optional[str] = None                # Everyone | Agents
-    editable_after_creation: Optional[bool] = None
-    url_method: Optional[str] = None
-    placeholder: Optional[str] = None
+# the processes the New ticket form can open (it has no "question" form)
+_TPL_PROCESS = Literal["incident", "problem", "change", "service_request"]
+_TPL_LEVEL = Literal["low", "medium", "high"]
 
 
 class TemplateBody(BaseModel):
-    template_name: Optional[str] = None
-    about: Optional[str] = None
-    description_template: Optional[str] = None
-    fields: Optional[List[TemplateField]] = None
+    template_name: Optional[str] = Field(None, max_length=140)
+    about: Optional[str] = Field(None, max_length=5000)
+    description_template: Optional[str] = Field(None, max_length=20000)
+    # New-ticket pre-fill values (the request library; request_templates.py serves them)
+    process: Optional[_TPL_PROCESS] = None
+    department_id: Optional[int] = None
+    default_subject: Optional[str] = Field(None, max_length=255)
+    default_description: Optional[str] = Field(None, max_length=RICH_MAX)
+    default_category: Optional[str] = Field(None, max_length=100)
+    default_subcategory: Optional[str] = Field(None, max_length=100)
+    default_impact: Optional[_TPL_LEVEL] = None
+    default_urgency: Optional[_TPL_LEVEL] = None
+    default_team_id: Optional[int] = None
+    icon: Optional[str] = Field(None, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
+    enabled: Optional[bool] = None
+
+
+_TPL_KEYS = tuple(TemplateBody.model_fields)
+_TPL_FREE_TEXT = ("about", "description_template", "default_description")
 
 
 def _get_template(db: Session, tid: int, tpid: int) -> HDTicketTemplate:
@@ -501,48 +505,51 @@ def _get_template(db: Session, tid: int, tpid: int) -> HDTicketTemplate:
     return row
 
 
-def _validate_template_fields(fields: List[TemplateField]) -> None:
-    """HD Ticket Template.validate() field guards (order preserved)."""
-    for f in fields:
-        # verify_field_exists: the fieldname must be a real HD Ticket field.
-        if f.fieldname and f.fieldname not in HD_TICKET_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` does not exist in Ticket")
-    for f in fields:
-        # validate_unallowed_fields.
-        if f.fieldname in UNALLOWED_TEMPLATE_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` is not allowed in Ticket Template")
-    for f in fields:
-        # validate_customer_visible_fields: a field a customer can see (not
-        # Agents-only) may not be a secret or a server-computed field. Frappe's
-        # permlevel-based "internal field" check maps to visible_to here — an
-        # internal field is marked `Agents`, so this gate (visible_to != Agents)
-        # already excludes it; the remaining checks are the two name sets.
-        if not f.fieldname or f.visible_to == "Agents":
-            continue
-        if f.fieldname in NEVER_CUSTOMER_VISIBLE_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` is a secret and can never be shown to customers.")
-        if f.fieldname in SERVER_COMPUTED_FIELDS:
-            raise HTTPException(status_code=400,
-                                detail=f"Field `{f.fieldname}` is set by the system and cannot be shown to customers.")
-    # warn_customer_hidden_fields: advisory msgprint only (no DB effect, depends
-    # on Frappe meta permlevels native has no store for) — not ported.
+def _template_row(t: HDTicketTemplate, teams: Optional[dict] = None) -> dict:
+    return {**request_templates._serialize(t, teams), "name": str(t.id), "about": t.about,
+            "description_template": t.description_template, "enabled": t.enabled is not False}
 
 
-def _replace_fields(db: Session, row: HDTicketTemplate, fields: List[TemplateField]) -> None:
-    row.fields.clear()  # delete-orphan cascade removes the old child rows
-    for i, f in enumerate(fields):
-        row.fields.append(HDTicketTemplateField(
-            idx=i,
-            fieldname=f.fieldname,
-            required=bool(f.required),
-            visible_to=f.visible_to,
-            editable_after_creation=True if f.editable_after_creation is None else f.editable_after_creation,
-            url_method=f.url_method,
-            placeholder=f.placeholder,
-        ))
+def _template_audit(t: HDTicketTemplate) -> dict:
+    """Ids and short values; free text recorded by length only."""
+    out = {k: getattr(t, k) for k in _TPL_KEYS if k not in _TPL_FREE_TEXT}
+    out.update({f"{k}_chars": len(getattr(t, k) or "") for k in _TPL_FREE_TEXT})
+    return out
+
+
+def _clean_template(db: Session, tid: int, vals: dict, self_id: Optional[int] = None) -> dict:
+    """Strip text ("" -> None) and check every reference resolves in THIS tenant."""
+    vals = {k: (v.strip() or None) if isinstance(v, str) else v for k, v in vals.items()}
+    vals["process"] = vals.get("process") or "incident"
+    if "default_description" in vals:
+        vals["default_description"] = clean_rich(vals["default_description"])
+    vals["enabled"] = vals.get("enabled") is not False
+    name = vals.get("template_name")
+    if not name:
+        raise HTTPException(status_code=400, detail="Template name is required")
+    dup = db.query(HDTicketTemplate.id).filter(HDTicketTemplate.tenant_id == tid,
+                                               HDTicketTemplate.template_name == name)
+    if self_id is not None:
+        dup = dup.filter(HDTicketTemplate.id != self_id)
+    if dup.first():
+        raise HTTPException(status_code=400, detail="A template with this name already exists")
+    did = vals.get("department_id")
+    if did is not None and not (db.query(HDDepartment.id)
+                                .filter(HDDepartment.id == did, HDDepartment.tenant_id == tid).first()):
+        raise HTTPException(status_code=400, detail="Department not found")
+    team_id = vals.get("default_team_id")
+    if team_id is not None:
+        team = db.query(Team).filter(Team.id == team_id, Team.tenant_id == tid).first()
+        if not team:
+            raise HTTPException(status_code=400, detail="Team not found")
+        if not team.is_active:
+            raise HTTPException(status_code=400, detail="Team is inactive")
+    cat, sub = vals.get("default_category"), vals.get("default_subcategory")
+    if cat and cat not in SERVICE_CATALOG:
+        raise HTTPException(status_code=400, detail=f"Unknown category '{cat}'")
+    if sub and (not cat or sub not in SERVICE_CATALOG[cat]):
+        raise HTTPException(status_code=400, detail=f"Subcategory '{sub}' is not under category '{cat or ''}'")
+    return vals
 
 
 @router.get("/ticket-templates")
@@ -554,64 +561,53 @@ def list_ticket_templates(db: Session = Depends(get_db), _: bool = Depends(requi
         .order_by(HDTicketTemplate.template_name.asc())
         .all()
     )
-    return {"ticket_templates": [{
-        "name": str(t.id),
-        "template_name": t.template_name,
-        "about": t.about,
-        "description_template": t.description_template,
-        "fields": [{
-            "fieldname": f.fieldname,
-            "required": bool(f.required),
-            "visible_to": f.visible_to,
-            "editable_after_creation": bool(f.editable_after_creation),
-            "url_method": f.url_method,
-            "placeholder": f.placeholder,
-        } for f in t.fields],
-    } for t in rows]}
+    teams = request_templates.team_names(db, tid)
+    return {"ticket_templates": [_template_row(t, teams) for t in rows]}
 
 
 @router.post("/ticket-templates")
 def create_ticket_template(body: TemplateBody, db: Session = Depends(get_db),
+                           user: GRCUser = Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
-    fields = body.fields or []
-    _validate_template_fields(fields)
-    row = HDTicketTemplate(
-        tenant_id=tid,
-        template_name=body.template_name or "Untitled",
-        about=body.about,
-        description_template=body.description_template,
-    )
-    _replace_fields(db, row, fields)
+    row = HDTicketTemplate(tenant_id=tid, **_clean_template(db, tid, body.model_dump()))
     db.add(row)
+    db.flush()
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="ticket_template.create",
+             entity="ticket_template", entity_id=row.id, after=_template_audit(row))
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "id": row.id}
 
 
 @router.put("/ticket-templates/{tpid}")
 def update_ticket_template(tpid: int, body: TemplateBody, db: Session = Depends(get_db),
+                           user: GRCUser = Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
+    """Partial update: omitted fields keep their value, an explicit null clears one."""
     tid = tenant_id(db)
     row = _get_template(db, tid, tpid)
-    data = body.model_dump(exclude_unset=True)
-    if body.fields is not None:
-        _validate_template_fields(body.fields)
-        _replace_fields(db, row, body.fields)
-    for k in ("template_name", "about", "description_template"):
-        if k in data:
-            setattr(row, k, data[k])
+    before = _template_audit(row)
+    merged = {k: getattr(row, k) for k in _TPL_KEYS}
+    merged.update(body.model_dump(exclude_unset=True))
+    for k, v in _clean_template(db, tid, merged, self_id=row.id).items():
+        setattr(row, k, v)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="ticket_template.update",
+             entity="ticket_template", entity_id=row.id, before=before, after=_template_audit(row))
     db.commit()
     return {"ok": True}
 
 
 @router.delete("/ticket-templates/{tpid}")
 def delete_ticket_template(tpid: int, db: Session = Depends(get_db),
+                           user: GRCUser = Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
     tid = tenant_id(db)
     row = _get_template(db, tid, tpid)
     # on_trash → prevent_default_delete: the Default template can not be deleted.
     if row.template_name == DEFAULT_TICKET_TEMPLATE:
         raise HTTPException(status_code=400, detail="Default template can not be deleted")
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="ticket_template.delete",
+             entity="ticket_template", entity_id=row.id, before=_template_audit(row), after={})
     db.delete(row)
     db.commit()
     return {"ok": True}

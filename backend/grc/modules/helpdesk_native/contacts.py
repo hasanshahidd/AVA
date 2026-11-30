@@ -30,7 +30,10 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ...models import HDContact, HDCustomer, HDCustomerMember, HDTicket, get_db
-from .common import require_view, require_settings_manage, tenant_id
+from ...models import GRCUser
+from ...routers.auth_router import require_auth
+from . import vip
+from .common import require_view_or_admin, require_settings_manage, tenant_id
 
 router = APIRouter(prefix="/helpdesk/contacts", tags=["Help Desk (native)"])
 
@@ -44,6 +47,7 @@ class ContactBody(BaseModel):
     mobile_no: str | None = None
     company_name: str | None = None
     image: str | None = None
+    is_vip: bool | None = None  # r3-assign
 
 
 class ContactEdit(BaseModel):
@@ -54,6 +58,7 @@ class ContactEdit(BaseModel):
     mobile_no: str | None = None
     company_name: str | None = None
     image: str | None = None
+    is_vip: bool | None = None  # r3-assign
 
 
 def _full_name(c: HDContact) -> str:
@@ -90,6 +95,7 @@ def list_contacts(db: Session, tid: int) -> dict:
         "email_id": c.email_id,
         "phone": c.phone or c.mobile_no,
         "company_name": c.company_name,
+        "is_vip": bool(c.is_vip),  # r3-assign
     } for c in rows]}
 
 
@@ -130,7 +136,7 @@ def get_contact_info(db: Session, tid: int, name: str) -> dict:
 
 
 # ─── mutations ───────────────────────────────────────────────────────────────
-def create_contact(db: Session, tid: int, doc: dict) -> dict:
+def create_contact(db: Session, tid: int, doc: dict, actor: str | None = None) -> dict:
     """contact.create_contact. The `invite` path (invite_by_email) is omitted — no
     native invitation store; see module docstring."""
     row = HDContact(
@@ -144,11 +150,12 @@ def create_contact(db: Session, tid: int, doc: dict) -> dict:
         image=doc.get("image"),
     )
     db.add(row)
+    vip.set_flag(db, tid, row, doc.get("is_vip"), entity="contact", actor=actor)  # r3-assign
     db.commit()
     return {"ok": True, "name": str(row.id)}
 
 
-def edit_contact(db: Session, tid: int, name: str, doc: dict) -> dict:
+def edit_contact(db: Session, tid: int, name: str, doc: dict, actor: str | None = None) -> dict:
     """contact.edit_contact. Frappe rebuilt the email_ids/phone_nos child tables;
     natively those collapse to the primary email/mobile/phone columns, so a plain
     field patch is the faithful equivalent. The User photo/timezone sync is omitted
@@ -160,6 +167,7 @@ def edit_contact(db: Session, tid: int, name: str, doc: dict) -> dict:
                   "company_name", "image"):
         if doc.get(field) is not None:
             setattr(c, field, doc[field])
+    vip.set_flag(db, tid, c, doc.get("is_vip"), entity="contact", actor=actor)  # r3-assign
     db.commit()
     return {"ok": True}
 
@@ -208,31 +216,31 @@ def delete_contact(db: Session, tid: int, name: str, delete_tickets: bool = Fals
 
 # ─── endpoints ───────────────────────────────────────────────────────────────
 @router.get("")
-def contacts_index(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def contacts_index(db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     return list_contacts(db, tenant_id(db))
 
 
 @router.get("/search")
 def contacts_search(txt: str | None = None, db: Session = Depends(get_db),
-                    _: bool = Depends(require_view)):
+                    _: bool = Depends(require_view_or_admin)):
     return {"contacts": search_contacts(db, tenant_id(db), txt)}
 
 
 @router.get("/{name}/info")
-def contact_info(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def contact_info(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     return get_contact_info(db, tenant_id(db), name)
 
 
 @router.post("")
-def contact_create(body: ContactBody, db: Session = Depends(get_db),
+def contact_create(body: ContactBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                    _: bool = Depends(require_settings_manage)):
-    return create_contact(db, tenant_id(db), body.model_dump())
+    return create_contact(db, tenant_id(db), body.model_dump(), actor=user.email)
 
 
 @router.post("/{name}")
-def contact_edit(name: str, body: ContactEdit, db: Session = Depends(get_db),
+def contact_edit(name: str, body: ContactEdit, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                  _: bool = Depends(require_settings_manage)):
-    return edit_contact(db, tenant_id(db), name, body.model_dump(exclude_unset=True))
+    return edit_contact(db, tenant_id(db), name, body.model_dump(exclude_unset=True), actor=user.email)
 
 
 @router.delete("/{name}")

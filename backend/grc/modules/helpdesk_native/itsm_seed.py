@@ -64,7 +64,7 @@ from ...models import (
     UserRole,
     get_db,
 )
-from . import agent_status, sla
+from . import agent_status, sla, sla_unify
 from .common import require_edit, tenant_id
 
 logger = logging.getLogger(__name__)
@@ -85,16 +85,28 @@ _ALTER_COLUMNS = [
     ("approved_by", "VARCHAR(255)"),
     ("approved_at", "TIMESTAMP"),
     ("escalation_reason", "TEXT"),
+    ("pir", "TEXT"),  # B25 change post-implementation review (JSON object)
     ("root_cause", "TEXT"),
     ("workaround", "TEXT"),
     ("known_error", "BOOLEAN DEFAULT false"),
     ("problem_resolution", "TEXT"),
+    ("symptom", "TEXT"),
     ("linked_incident_ids", "TEXT"),
     # Batch 4 linkage A — a change's originating incident/problem (soft self-link).
     ("origin_ticket_id", "INTEGER"),
     ("origin_process", "VARCHAR(20)"),
     ("request_category", "VARCHAR(100)"),
     ("request_subcategory", "VARCHAR(100)"),
+    ("resolution_code", "VARCHAR(60)"),  # P2 Resolve dialog
+    ("is_major", "BOOLEAN DEFAULT false"),  # wave-b major incident
+    ("major_declared_by", "VARCHAR(255)"),  # wave-b
+    ("major_declared_at", "TIMESTAMP"),  # wave-b
+    ("major_comms_owner", "VARCHAR(255)"),  # wave-b
+    ("major_bridge_url", "VARCHAR(500)"),  # wave-b
+    ("major_parent_id", "INTEGER"),  # wave-b child -> its major incident
+    ("location_id", "INTEGER"),  # wave-e site/building/floor
+    ("custom_fields", "TEXT"),  # wave-e typed custom-field values (JSON object)
+    ("cancelled_on", "TIMESTAMP"),  # r10-a ended Cancelled/Rejected: no resolution_date
 ]
 
 # §A1 — same mechanism for grc_hd_ticket_template (create_all can't add the new
@@ -113,6 +125,7 @@ _TEMPLATE_ALTER_COLUMNS = [
     ("default_urgency", "VARCHAR(10)"),
     ("icon", "VARCHAR(40)"),
     ("enabled", "BOOLEAN DEFAULT true"),
+    ("default_team_id", "INTEGER"),  # gaps: template pre-fills the Team picker
 ]
 
 # ITSM foundation linking columns (workbook ingest, models/_62). Same mechanism.
@@ -147,8 +160,65 @@ _STATUS_ALTER_COLUMNS = [
 # DEPT-*/KBC-*/KB-* codes can upsert idempotently onto the existing Frappe-
 # converted engine tables (same ALTER-add mechanism, not a model change).
 _DEPARTMENT_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
+_SETTINGS_ALTER_COLUMNS = [
+    ("sla_warn1_pct", "INTEGER DEFAULT 75"),  # wave-a
+    ("sla_warn2_pct", "INTEGER DEFAULT 90"),  # wave-a
+    ("assignment_strategy", "VARCHAR(20) DEFAULT 'round_robin'"),  # wave-a
+    ("csat_followup_threshold", "INTEGER DEFAULT 2"),  # night-a
+    ("time_zone", "VARCHAR(64)"),  # r3-reports
+]
 _ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
-_ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
+_ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)"),
+                          ("visibility", "VARCHAR(10) DEFAULT 'public'")]  # rd-rca-kb: agents-only KB articles
+_APPROVAL_ALTER_COLUMNS = [("stages", "JSON"), ("current_stage", "INTEGER")]  # wave-b approval chains
+_APPROVAL_VOTE_ALTER_COLUMNS = [("stage", "INTEGER")]  # wave-b
+_ESCALATION_RULE_ALTER_COLUMNS = [("cluster_window_minutes", "INTEGER"), ("cluster_action", "VARCHAR(10)")]  # night-e
+_R3_ASSIGN_ALTERS = [("grc_team_members", [("weight", "INTEGER DEFAULT 1")]),  # r3-assign weighted assignment
+                     ("grc_hd_customer", [("is_vip", "BOOLEAN NOT NULL DEFAULT FALSE")]),  # r3-assign VIP
+                     ("grc_hd_contact", [("is_vip", "BOOLEAN NOT NULL DEFAULT FALSE")]),  # r3-assign VIP
+                     ("grc_itsm_api_keys", [("default_department_id", "INTEGER"), ("default_team_id", "INTEGER")])]  # r5-ops key routing
+# Microsoft 365 / Graph mailbox on the existing email-account table.
+_EMAIL_ACCOUNT_ALTER_COLUMNS = [
+    ("account_type", "VARCHAR(20) NOT NULL DEFAULT 'smtp_imap'"),  # wave-d
+    ("graph_tenant_id", "VARCHAR(64)"),  # wave-d
+    ("graph_client_id", "VARCHAR(64)"),  # wave-d
+    ("graph_client_secret", "TEXT"),  # wave-d
+]
+# Contracts (grc/modules/contracts/models.py): parent/child, contacts, owners, alert windows.
+_CONTRACT_ALTER_COLUMNS = [
+    ("parent_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # rfp-b
+    ("relation", "VARCHAR(20)"),  # rfp-b
+    ("primary_contact", "JSON"),  # rfp-b
+    ("secondary_contact", "JSON"),  # rfp-b
+    ("accountable_type", "VARCHAR(20)"),  # rfp-b
+    ("accountable_id", "INTEGER"),  # rfp-b
+    ("responsible_type", "VARCHAR(20)"),  # rfp-b
+    ("responsible_id", "INTEGER"),  # rfp-b
+    ("alert_days", "VARCHAR(40)"),  # rfp-b
+    ("alerts_sent", "JSON"),  # rfp-b
+    ("hours_total", "DOUBLE PRECISION"),  # night-f
+    ("hours_period", "VARCHAR(10)"),  # night-f
+    ("hours_rollover", "BOOLEAN NOT NULL DEFAULT FALSE"),  # night-f
+    ("hours_alerts_sent", "JSON"),  # night-f
+    ("po_number", "VARCHAR(120)"),  # r3-reports
+    ("po_date", "TIMESTAMP"),  # r3-reports
+]
+# Directory sync (itsm_integrations/directory_sync.py): Entra source + schedule, department/manager.
+_DIRECTORY_SYNC_ALTER_COLUMNS = [
+    ("source", "VARCHAR(10) DEFAULT 'ldap'"),  # mail-ldap
+    ("entra_connection_id", "INTEGER"),  # mail-ldap
+    ("schedule", "VARCHAR(10) DEFAULT 'off'"),  # mail-ldap
+    ("last_status", "VARCHAR(20)"),  # mail-ldap
+    ("last_error", "TEXT"),  # mail-ldap
+    ("last_trigger", "VARCHAR(20)"),  # mail-ldap
+    ("bind_secret_enc", "TEXT"),  # r5-directory
+]
+_DIRECTORY_PERSON_ALTER_COLUMNS = [("department", "VARCHAR(255)"), ("manager_email", "VARCHAR(255)")]  # mail-ldap
+_CI_ALTER_COLUMNS = [("location_id", "INTEGER")]  # ui-polish: CMDB CI site › building › floor
+# The contract hours bank a billable worklog draws from (contracts/hours.py).
+_WORKLOG_ALTER_COLUMNS = [
+    ("contract_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # night-f
+]
 
 # Every table declared in models/_62_helpdesk_itsm_models.py. create_all (with
 # checkfirst) sorts them by FK dependency, so list order is irrelevant.
@@ -426,8 +496,10 @@ _REQUEST_TEMPLATES = {
     ],
 }
 
-# §3.2 priorities (name == level) and §3.3 statuses (label, category).
-_PRIORITIES = ["Urgent", "High", "Medium", "Low"]
+# §3.2 priorities — the workbook's P1 – Critical … P5 – Planning (sla_unify.CANON)
+# — and §3.3 statuses (label, category).
+_PRIORITIES = [c[1] for c in sla_unify.CANON]
+_P = sla_unify.NAMES
 _STATUSES = [("Open", "Open"), ("Replied", "Open"),
              ("Resolved", "Resolved"), ("Closed", "Resolved")]
 
@@ -474,19 +546,20 @@ SERVICE_CATALOG = {
 
 # §3.6 per-process SLAs: (service_level, condition, {level: (response_s, resolution_s)}).
 # Business-hours seconds; resolution ≥ response; Default priority per SLA = Medium.
+# P5 – Planning starts equal to P4 – Low (what Planning tickets were already given).
 _SLA_DEFS = [
     ("Incident SLA", "doc.process == 'incident'", {
-        "Urgent": (3600, 14400), "High": (7200, 28800),
-        "Medium": (14400, 86400), "Low": (28800, 172800)}),
+        _P["P1"]: (3600, 14400), _P["P2"]: (7200, 28800),
+        _P["P3"]: (14400, 86400), _P["P4"]: (28800, 172800), _P["P5"]: (28800, 172800)}),
     ("Service Request SLA", "doc.process == 'service_request'", {
-        "Urgent": (14400, 28800), "High": (14400, 57600),
-        "Medium": (28800, 144000), "Low": (28800, 288000)}),
+        _P["P1"]: (14400, 28800), _P["P2"]: (14400, 57600),
+        _P["P3"]: (28800, 144000), _P["P4"]: (28800, 288000), _P["P5"]: (28800, 288000)}),
     ("Change SLA", "doc.process == 'change'", {
-        "Urgent": (14400, 86400), "High": (28800, 259200),
-        "Medium": (28800, 432000), "Low": (28800, 864000)}),
+        _P["P1"]: (14400, 86400), _P["P2"]: (28800, 259200),
+        _P["P3"]: (28800, 432000), _P["P4"]: (28800, 864000), _P["P5"]: (28800, 864000)}),
     ("Problem SLA", "doc.process == 'problem'", {
-        "Urgent": (28800, 259200), "High": (28800, 432000),
-        "Medium": (28800, 864000), "Low": (28800, 1728000)}),
+        _P["P1"]: (28800, 259200), _P["P2"]: (28800, 432000),
+        _P["P3"]: (28800, 864000), _P["P4"]: (28800, 1728000), _P["P5"]: (28800, 1728000)}),
 ]
 
 _SERVICE_DAYS = [{"workday": d, "start_time": "09:00:00", "end_time": "17:00:00"}
@@ -539,6 +612,29 @@ _HD_ROLES = {
             "helpdesk:requests:create",
             "helpdesk:requests:view_own",
             "helpdesk:settings:view",
+            "helpdesk:reports:view",  # r3-reports: Reports > Help Desk datasets
+        ],
+    },
+    # night-d: the Help Desk administrator — the agent console plus Service Desk
+    # Admin (settings:manage) and ticket create/delete. Granted from Agents → Access.
+    "Help Desk Admin": {
+        "description": "Run the Help Desk: the agent console plus Service Desk Admin settings, SLAs and access.",
+        "permissions": [
+            "helpdesk:tickets:view",
+            "helpdesk:tickets:create",
+            "helpdesk:tickets:edit",
+            "helpdesk:tickets:delete",
+            "helpdesk:tickets:assign",
+            "helpdesk:processes:view",
+            "helpdesk:processes:manage",
+            "helpdesk:kb:view",
+            "helpdesk:kb:author",
+            "helpdesk:requests:create",
+            "helpdesk:requests:view_own",
+            "helpdesk:settings:view",
+            "helpdesk:settings:manage",
+            "helpdesk:reports:view",  # r3-reports
+            "helpdesk:reports:script",  # r5-insight: Reports > Script reports (read-only SQL)
         ],
     },
 }
@@ -600,7 +696,8 @@ def ensure_itsm_tables(db: Session) -> bool:
 def _ensure_itsm_indexes(db: Session) -> None:
     """Indexes `index=True` would have made on the new HDTicket link columns."""
     for col in ("business_service_id", "ci_id", "incident_category_id",
-                "problem_category_id", "change_category_id", "origin_ticket_id"):
+                "problem_category_id", "change_category_id", "origin_ticket_id",
+                "major_parent_id"):  # wave-b
         try:
             db.execute(text(
                 f"CREATE INDEX IF NOT EXISTS ix_grc_hd_ticket_{col} "
@@ -624,8 +721,20 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_hd_ticket_status", _STATUS_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_department", _DEPARTMENT_ALTER_COLUMNS)
              + _alter_add_columns(db, "grc_hd_article_category", _ARTICLE_CATEGORY_ALTER_COLUMNS)
-             + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS))
+             + _alter_add_columns(db, "grc_hd_article", _ARTICLE_ALTER_COLUMNS)
+             + _alter_add_columns(db, "grc_hd_settings", _SETTINGS_ALTER_COLUMNS)  # wave-a
+             + _alter_add_columns(db, "grc_hd_approval", _APPROVAL_ALTER_COLUMNS)  # wave-b
+             + _alter_add_columns(db, "grc_hd_approval_vote", _APPROVAL_VOTE_ALTER_COLUMNS)  # wave-b
+             + _alter_add_columns(db, "grc_hd_escalation_rule", _ESCALATION_RULE_ALTER_COLUMNS)  # night-e
+             + sum(_alter_add_columns(db, t, c) for t, c in _R3_ASSIGN_ALTERS)  # r3-assign
+             + _alter_add_columns(db, "grc_hd_email_account", _EMAIL_ACCOUNT_ALTER_COLUMNS)  # wave-d
+             + _alter_add_columns(db, "grc_hd_ticket_worklog", _WORKLOG_ALTER_COLUMNS)  # night-f
+             + _alter_add_columns(db, "grc_itsm_directory_sync", _DIRECTORY_SYNC_ALTER_COLUMNS)  # mail-ldap
+             + _alter_add_columns(db, "grc_itsm_directory_people", _DIRECTORY_PERSON_ALTER_COLUMNS)  # mail-ldap
+             + _alter_add_columns(db, "grc_hd_ci", _CI_ALTER_COLUMNS)  # ui-polish
+             + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b
     _ensure_itsm_indexes(db)
+    ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
     return added
 
 
@@ -667,6 +776,14 @@ def ensure_attachment_table(db: Session) -> bool:
         db.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_hd_attachment_storage_key "
             "ON grc_hd_attachment (storage_key)"))
+        # KB-article attachments: a row is owned by a ticket OR an article.
+        db.execute(text(
+            "ALTER TABLE grc_hd_attachment ADD COLUMN IF NOT EXISTS article_id INTEGER "
+            "REFERENCES grc_hd_article(id) ON DELETE CASCADE"))
+        db.execute(text("ALTER TABLE grc_hd_attachment ALTER COLUMN ticket_id DROP NOT NULL"))
+        db.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_grc_hd_attachment_article_id "
+            "ON grc_hd_attachment (article_id)"))
         db.commit()
         return True
     except Exception:  # noqa: BLE001 — a pre-existing/variant table is non-fatal
@@ -780,17 +897,9 @@ def seed_request_templates(db: Session, tid: int) -> int:
 
 
 def _ensure_priorities(db: Session, tid: int) -> dict:
-    """§3.2 — ensure Urgent/High/Medium/Low; return {name: id}."""
-    out: dict = {}
-    for name in _PRIORITIES:
-        p = (db.query(HDTicketPriority)
-             .filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.name == name)
-             .first())
-        if not p:
-            p = HDTicketPriority(tenant_id=tid, name=name, level=name)
-            db.add(p)
-            db.flush()
-        out[name] = p.id
+    """§3.2 — ensure P1 – Critical … P5 – Planning (legacy rows renamed, ids kept);
+    return {name: id}."""
+    out = sla_unify.ensure_canonical_priorities(db, tid)
     db.commit()
     return out
 
@@ -832,7 +941,7 @@ def _ensure_slas(db: Session, tid: int, pri_ids: dict) -> list:
         priorities = [
             {
                 "priority_id": pri_ids[level],
-                "default_priority": level == "Medium",
+                "default_priority": level == _P["P3"],
                 "response_time": resp,
                 "resolution_time": reso,
             }
@@ -910,7 +1019,7 @@ def recompute_all_slas(db: Session, tid: int) -> dict:
 
 
 def seed_hd_roles(db: Session, tid: int) -> list:
-    """§Agent1.5 — create the two per-tenant preset HD roles (idempotent).
+    """§Agent1.5 — create the per-tenant preset HD roles (idempotent).
 
     Mirrors admin_router.create_role: a tenant-scoped Role plus RolePermission
     rows. Crucially it routes every permission through
@@ -1093,7 +1202,11 @@ def _ensure_process_categories(db: Session, tid: int, model) -> int:
     created = 0
     for ci, (cat, subs) in enumerate(SERVICE_CATALOG.items()):
         ckey = _slug(cat)
-        parent = db.query(model).filter_by(tenant_id=tid, key=ckey).first()
+        # match the name too: the workbook import keys the same category differently
+        parent = (db.query(model).filter_by(tenant_id=tid, key=ckey).first()
+                  or db.query(model).filter(model.tenant_id == tid, model.level == "category",
+                                            model.parent_id.is_(None),
+                                            func.lower(model.name) == cat.lower()).first())
         if not parent:
             parent = model(tenant_id=tid, key=ckey, name=cat, level="category", sort_order=ci)
             db.add(parent)
@@ -1101,12 +1214,16 @@ def _ensure_process_categories(db: Session, tid: int, model) -> int:
             created += 1
         for si, sub in enumerate(subs):
             skey = f"{ckey}/{_slug(sub)}"
-            if not db.query(model).filter_by(tenant_id=tid, key=skey).first():
+            if not (db.query(model).filter_by(tenant_id=tid, key=skey).first()
+                    or db.query(model).filter(model.tenant_id == tid, model.parent_id == parent.id,
+                                              func.lower(model.name) == sub.lower()).first()):
                 db.add(model(tenant_id=tid, key=skey, name=sub, level="subcategory",
                              parent_id=parent.id, sort_order=si))
                 created += 1
     okey = _slug("Other")
-    if not db.query(model).filter_by(tenant_id=tid, key=okey).first():
+    if not (db.query(model).filter_by(tenant_id=tid, key=okey).first()
+            or db.query(model).filter(model.tenant_id == tid, model.parent_id.is_(None),
+                                      func.lower(model.name) == "other").first()):
         db.add(model(tenant_id=tid, key=okey, name="Other", level="category", sort_order=99))
         created += 1
     db.commit()
@@ -1141,9 +1258,6 @@ def _ensure_feedback_options(db: Session, tid: int) -> int:
 # a workbook import — so on a seed-only tenant it's empty even though tickets carry
 # live SLA clocks (those come from the SLA engine, HDServiceLevelAgreement). Seed the
 # target rows from the SAME _SLA_DEFS the engine uses so the screen is authoritative.
-_SLA_TARGET_META = {  # priority label -> (code, sort_order)
-    "Urgent": ("P1", 1), "High": ("P2", 2), "Medium": ("P3", 3), "Low": ("P5", 5),
-}
 _SLA_PROCESS_BY_NAME = {
     "Incident SLA": "incident", "Service Request SLA": "service_request",
     "Change SLA": "change", "Problem SLA": "problem",
@@ -1156,16 +1270,18 @@ def _ensure_sla_targets(db: Session, tid: int) -> int:
         process = _SLA_PROCESS_BY_NAME.get(service_level)
         if not process:
             continue
+        # one row per process x code: a workbook row for the code ('High' too) already counts
+        have = {sla_unify.target_code(t) for t in db.query(HDSLATarget)
+                .filter(HDSLATarget.tenant_id == tid, HDSLATarget.process == process).all()}
         for level, (resp, reso) in targets.items():
-            code, order = _SLA_TARGET_META.get(level, (None, None))
-            if (db.query(HDSLATarget.id)
-                    .filter(HDSLATarget.tenant_id == tid, HDSLATarget.process == process,
-                            HDSLATarget.priority_label == level).first()):
+            code = sla_unify.code_for(level)
+            if code in have:
                 continue
+            # _SLA_DEFS are business-hours seconds (the policies' calendar)
             db.add(HDSLATarget(tenant_id=tid, process=process, priority_label=level,
-                               priority_code=code, service_window="24x7",
+                               priority_code=code, service_window="business hours",
                                response_minutes=resp // 60, resolution_minutes=reso // 60,
-                               sort_order=order))
+                               sort_order=int(code[1])))
             created += 1
     db.commit()
     return created
@@ -1199,6 +1315,7 @@ def seed_itsm(db: Session, tid: int) -> dict:
     templates_created = seed_request_templates(db, tid)
     backfill = backfill_process(db, tid)
     sla_targets_filled = backfill_sla_target_resolutions(db, tid)  # §3.6b
+    sla_unify.unify(db, tid)  # targets -> policies, one row per priority code
     sla_backfill = recompute_all_slas(db, tid)
     hd_roles = seed_hd_roles(db, tid)
     agents = ensure_agents_from_roles(db, tid)  # populate the assign dropdown
@@ -1255,7 +1372,12 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     # from a clean transaction so one failing (e.g. a table the schema sync didn't
     # create) never skips the others.
     gov_healed = False
-    for _heal in (ensure_governance_baseline, _ensure_departments):
+    from . import approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
+    from . import change  # r7-flow: a submitted change still showing Draft
+    from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
+    for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
+                  category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
+                  cancelled_end.heal, seed_hd_roles):  # r12: preset roles regain missing perms on boot
         try:
             db.rollback()
             result = _heal(db, tid)
@@ -1324,6 +1446,9 @@ def run_boot_heal() -> None:
             except Exception:  # noqa: BLE001
                 sess.rollback()
                 logger.warning("helpdesk data seed failed tenant=%s", slug, exc_info=True)
+        if schema_on:
+            from .script_reports import ensure_views  # r5-insight: rpt_hd_* views + read-only role
+            ensure_views(sess, force=True)
     logger.warning("helpdesk boot heal: processed %d tenant(s) (schema_sync=%s data_seed=%s)",
                    n, schema_on, data_on)
 
@@ -1341,15 +1466,15 @@ if __name__ == "__main__":
     # Pure self-check — the matrix (§4) + the SLA target table (§3.6). No DB.
     from .tickets import priority_name_from_matrix as pm
 
-    assert pm("high", "high") == "Urgent"
-    assert pm("high", "medium") == "High"
-    assert pm("high", "low") == "Medium"
-    assert pm("medium", "high") == "High"
-    assert pm("medium", "medium") == "Medium"
-    assert pm("medium", "low") == "Low"
-    assert pm("low", "high") == "Medium"
-    assert pm("low", "medium") == "Low"
-    assert pm("low", "low") == "Low"
+    assert pm("high", "high") == "P1 – Critical"
+    assert pm("high", "medium") == "P2 – High"
+    assert pm("high", "low") == "P3 – Medium"
+    assert pm("medium", "high") == "P2 – High"
+    assert pm("medium", "medium") == "P3 – Medium"
+    assert pm("medium", "low") == "P4 – Low"
+    assert pm("low", "high") == "P3 – Medium"
+    assert pm("low", "medium") == "P4 – Low"
+    assert pm("low", "low") == "P5 – Planning"
     assert pm("bogus", "low") is None and pm(None, None) is None
 
     assert [d[0] for d in _SLA_DEFS] == [

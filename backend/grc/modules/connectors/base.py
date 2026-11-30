@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -115,9 +115,87 @@ class TicketStatus:
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class ExternalComment:
+    """One comment / work note on an external record, as plain text."""
+    id: str
+    body: str
+    public: bool = True
+    author: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+@dataclass
+class ExternalRecord:
+    """An external record's two-way-sync fields. status / priority / group are the
+    tool's own raw values (what the mapping screen's "external" column holds);
+    assignee is an email."""
+    external_id: str
+    status: Optional[str] = None
+    normalised_status: Optional[str] = None   # new | in_progress | on_hold | resolved | closed | cancelled
+    priority: Optional[str] = None
+    assignee: Optional[str] = None
+    group: Optional[str] = None
+    resolution: Optional[str] = None
+    updated_at: Optional[datetime] = None
+    comments: List[ExternalComment] = field(default_factory=list)
+
+
+_WEBHOOK_ID_KEYS = ("ticket_id", "request_id", "incident_number", "number", "key", "id")
+
+
 class TicketingAdapter(BaseConnectorAdapter):
     """Outbound ticket push + bidirectional status sync."""
     category = "ticketing"
+
+    # ── Two-way Help Desk sync (itsm_integrations.sync_engine) ──────────
+    # Fields the tool exposes (status, priority, assignee, group, resolution). A field
+    # not in `readable` is never diffed inbound; one not in `writable` is never pushed
+    # (a resolution then goes out as a public comment).
+    readable: frozenset = frozenset()
+    writable: frozenset = frozenset()
+    supports_attachments: bool = False
+    # Inbound webhook check: "token" (X-CAIVA-Token or X-CAIVA-Signature HMAC header),
+    # "hub_sha256" (X-Hub-Signature), "zendesk" (Zendesk signed webhooks), None = poll only.
+    webhook_mode: Optional[str] = "token"
+    # Suggested mapping rows: normalised status -> raw status; severity -> raw priority.
+    status_defaults: Dict[str, str] = {}
+    priority_defaults: Dict[str, str] = {}
+
+    def get_record(self, external_id: str) -> Optional[ExternalRecord]:
+        """Current two-way fields + comments of one record; None when it no longer exists."""
+        raise NotImplementedError("two-way sync is not supported by this connector")
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        """Write raw values for fields in `writable` (keys: status, priority, assignee,
+        group, resolution). Raises on failure."""
+        raise NotImplementedError("two-way sync is not supported by this connector")
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        """Add a public comment (public=True) or an internal work note."""
+        raise NotImplementedError("two-way sync is not supported by this connector")
+
+    def add_attachment(self, external_id: str, filename: str, content: bytes, content_type: str) -> None:
+        raise NotImplementedError("this connector cannot receive attachments")
+
+    def record_url(self, external_id: str) -> Optional[str]:
+        """Link to the record in the tool's own UI, when it has a stable one."""
+        return None
+
+    @staticmethod
+    def webhook_record_id(payload: Any) -> Optional[str]:
+        """The record id a webhook body names: issue.key (Jira), ticket.id / detail.id,
+        or a top-level ticket_id / request_id / incident_number / number / key / id."""
+        if not isinstance(payload, dict):
+            return None
+        for outer, inner in (("issue", "key"), ("ticket", "id"), ("detail", "id")):
+            nested = payload.get(outer)
+            if isinstance(nested, dict) and nested.get(inner) not in (None, ""):
+                return str(nested[inner])
+        for k in _WEBHOOK_ID_KEYS:
+            if payload.get(k) not in (None, "") and not isinstance(payload[k], (dict, list)):
+                return str(payload[k]).strip()
+        return None
 
     @abstractmethod
     def create_ticket(self, request: TicketRequest) -> str:
@@ -182,9 +260,46 @@ class SecurityEvent:
     rule_name: str
     cve_ids: List[str] = field(default_factory=list)
     affected_host: Optional[str] = None
-    affected_ip: Optional[str] = None
+    affected_ip: Optional[str] = None   # the event's source / client IP
     message: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
+    # Identity feeds: who signed in, whether MFA was used, whether the account is privileged.
+    # None = the vendor's event doesn't say (never guessed).
+    user: Optional[str] = None
+    mfa: Optional[bool] = None
+    privileged: Optional[bool] = None
+
+
+@dataclass
+class EndpointDevice:
+    """One endpoint as an EDR console reports it (device inventory beside detections)."""
+    device_id: str
+    host_name: Optional[str] = None
+    ip_address: Optional[str] = None
+    mac_address: Optional[str] = None
+    serial_number: Optional[str] = None
+    os_name: Optional[str] = None
+    agent_status: Optional[str] = None   # online | offline | stale | ... from the vendor's status / last-seen
+    isolated: Optional[bool] = None      # network-contained by the EDR; None = the API doesn't say
+    last_seen: Optional[datetime] = None
+
+
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+
+
+def agent_status_from_last_seen(last_seen: Optional[datetime], *, stale_after_days: int = 7) -> Optional[str]:
+    """For vendors that give only a last-seen time: seen within a day = online, within
+    `stale_after_days` = offline, older = stale. None when the vendor gives no time."""
+    if last_seen is None:
+        return None
+    seen = last_seen if last_seen.tzinfo else last_seen.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - seen
+    if age.days < 1:
+        return "online"
+    return "offline" if age.days < stale_after_days else "stale"
 
 
 class SiemAdapter(BaseConnectorAdapter):
@@ -203,6 +318,11 @@ class SiemAdapter(BaseConnectorAdapter):
         request.
         """
 
+    def fetch_devices(self, *, limit: int = 5000) -> List[EndpointDevice]:
+        """EDR device inventory (agent health + isolation). EDR adapters whose vendor API
+        lists devices override this; SIEM / identity event feeds have no devices."""
+        return []
+
     def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
         result = SyncResult(success=True)
         try:
@@ -214,7 +334,12 @@ class SiemAdapter(BaseConnectorAdapter):
                     "severity": e.severity,
                     "cves": e.cve_ids,
                     "host": e.affected_host,
+                    "ip": e.affected_ip,
+                    "timestamp": _iso_utc(e.timestamp),  # the event's own time, not the sync time
                     "rule": e.rule_name,
+                    "user": e.user,
+                    "mfa": e.mfa,
+                    "privileged": e.privileged,
                 }
                 for e in events
             ]
@@ -222,6 +347,20 @@ class SiemAdapter(BaseConnectorAdapter):
             logger.exception("SIEM fetch_events failed")
             result.success = False
             result.errors.append(str(exc))
+        try:
+            devices = self.fetch_devices()
+        except Exception as exc:  # noqa: BLE001 — inventory failing must not hide the detections
+            logger.exception("EDR fetch_devices failed")
+            result.success = False
+            result.errors.append(f"devices: {exc}")
+        else:
+            if devices:
+                result.details["devices"] = [
+                    {"id": d.device_id, "host": d.host_name, "ip": d.ip_address, "mac": d.mac_address,
+                     "serial": d.serial_number, "os": d.os_name, "agent_status": d.agent_status,
+                     "isolated": d.isolated, "last_seen": _iso_utc(d.last_seen)}
+                    for d in devices
+                ]
         return result
 
 
@@ -431,6 +570,10 @@ class ConfigurationItem:
     location: Optional[str] = None
     status: Optional[str] = None
     raw: Dict[str, Any] = field(default_factory=dict)
+    # Stored at platform_properties.cmdb.<provider>; None when the CMDB doesn't expose it.
+    owner: Optional[str] = None
+    criticality: Optional[str] = None
+    environment: Optional[str] = None
 
 
 class CmdbAdapter(BaseConnectorAdapter):
@@ -461,6 +604,45 @@ class CmdbAdapter(BaseConnectorAdapter):
             result.items_pulled = len(cis)
         except Exception as exc:
             logger.exception("CMDB fetch_cis failed")
+            result.success = False
+            result.errors.append(str(exc))
+        return result
+
+
+# ─── Directory (IdP user import → User Management) ──────────────────
+
+@dataclass
+class DirectoryUser:
+    """One person pulled from a cloud directory, normalised for the GRCUser
+    upsert the connector sync performs (sync_runner._sync_directory)."""
+    external_id: str
+    email: Optional[str]
+    display_name: Optional[str] = None
+    username: Optional[str] = None
+    active: bool = True
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+
+class DirectoryAdapter(BaseConnectorAdapter):
+    """Inbound: list directory users so they can be imported into this tenant's
+    User Management — the cloud-IdP counterpart of the on-prem LDAP import
+    (sso_router /sso/ldap/sync). The adapter never touches the DB; the sync
+    dispatcher owns the GRCUser upsert, mirroring CmdbAdapter."""
+    category = "directory"
+    # Value written to GRCUser.external_provider; defaults to the provider key.
+    external_provider: str = ""
+
+    @abstractmethod
+    def fetch_users(self, *, limit: int = 20000) -> List[DirectoryUser]:
+        """Pull up to `limit` directory users (all pages)."""
+
+    def run_sync(self, *, since: Optional[datetime] = None) -> SyncResult:
+        """Fetch+count only; the real upsert lives in the sync dispatcher."""
+        result = SyncResult(success=True)
+        try:
+            result.items_pulled = len(self.fetch_users())
+        except Exception as exc:
+            logger.exception("Directory fetch_users failed")
             result.success = False
             result.errors.append(str(exc))
         return result

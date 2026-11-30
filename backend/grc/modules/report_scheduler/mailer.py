@@ -1,13 +1,16 @@
 """SMTP transport for scheduled reports: one message WITH a file attachment.
 
 Why this exists: neither existing email service can attach a file.
-vuln_management/services/email_service.EmailService builds a
+workflow_engine/services/email_service.send_email and
+vuln_management/services/email_service.EmailService both build a
 MIMEMultipart("alternative") of text + html only. Rather than edit either, this
 module REUSES their configuration sources and adds the attachment. SMTP settings
 are resolved in this order (first usable wins):
 
-  1. SMTP_HOST / SMTP_USER / SMTP_PASSWORD / SMTP_FROM_EMAIL / SMTP_PORT env
-  2. the Help Desk's default outgoing mailbox         (helpdesk_native.mail._default_outgoing)
+  1. the tenant's active WorkflowEmailConfiguration   (what workflow send_email reads)
+  2. SMTP_HOST / SMTP_USER / SMTP_PASSWORD / SMTP_FROM_EMAIL / SMTP_PORT env
+                                                      (the same fallback workflow uses)
+  3. the Help Desk's default outgoing mailbox         (helpdesk_native.mail._default_outgoing)
 
 TLS semantics are the same as theirs: use_tls -> STARTTLS on `port`, otherwise
 implicit SSL (SMTP_SSL). When nothing is configured nothing is sent and the caller
@@ -75,7 +78,36 @@ def _plain_secret(value: Optional[str]) -> Optional[str]:
 
 def resolve_smtp(db: Session, tenant_id: int) -> Optional[SmtpSettings]:
     """The SMTP settings a scheduled report will be sent with, or None."""
-    # 1) environment (all three required)
+    # 1) tenant-configured workflow SMTP
+    cfg = None
+    try:
+        from grc.models import WorkflowEmailConfiguration
+        cfg = (
+            db.query(WorkflowEmailConfiguration)
+            .filter(
+                WorkflowEmailConfiguration.tenant_id == tenant_id,
+                WorkflowEmailConfiguration.is_active == True,  # noqa: E712
+            )
+            .order_by(WorkflowEmailConfiguration.id.asc())
+            .first()
+        )
+    except Exception:  # noqa: BLE001 - a missing table must not poison the session
+        db.rollback()
+    if cfg is not None and cfg.smtp_host:
+        pw = _plain_secret(cfg.smtp_password)
+        if pw is not None:
+            return SmtpSettings(
+                host=cfg.smtp_host,
+                port=int(cfg.smtp_port or 587),
+                username=cfg.smtp_username or "",
+                password=pw,
+                from_email=cfg.from_email or "noreply@ava.app",
+                from_name=cfg.from_name or "Ava",
+                use_tls=bool(cfg.use_tls),
+                source="tenant",
+            )
+
+    # 2) environment fallback (identical rule to workflow send_email: all three required)
     env_host = os.environ.get("SMTP_HOST", "")
     env_user = os.environ.get("SMTP_USER", "")
     env_pass = os.environ.get("SMTP_PASSWORD", "")
@@ -95,7 +127,7 @@ def resolve_smtp(db: Session, tenant_id: int) -> Optional[SmtpSettings]:
             source="env",
         )
 
-    # 2) the Help Desk's default outgoing mailbox
+    # 3) the Help Desk's default outgoing mailbox
     try:
         from grc.modules.helpdesk_native.mail import _default_outgoing
         acc = _default_outgoing(db, tenant_id)

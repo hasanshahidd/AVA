@@ -163,6 +163,48 @@ def compute_composite_priority(
     return max(0.0, min(10.0, round(priority, 2)))
 
 
+def composite_breakdown(
+    *,
+    cvss_score: Optional[float] = None,
+    epss_score: Optional[float] = None,
+    kev_flag: Optional[bool] = None,
+    asset_criticality: Optional[str] = None,
+    asset_criticality_score: Optional[float] = None,
+    exploit_maturity: Optional[str] = None,
+    attack_vector: Optional[str] = None,
+    internet_exposed: Optional[bool] = None,
+) -> dict:
+    """The SAME formula as compute_composite_priority, itemised on a 0-100 scale for the
+    finding page ("After" card), so the list score and the detail breakdown can never differ."""
+    if asset_criticality_score is not None:
+        asset_score = max(0.0, min(10.0, _safe_float(asset_criticality_score)))
+    else:
+        asset_score = _ASSET_CRITICALITY_SCORE.get((asset_criticality or "").lower().strip(), _DEFAULT_ASSET_SCORE)
+    mat = _MATURITY_WEIGHT.get(_norm(exploit_maturity), _DEFAULT_MATURITY)
+    vec = _VECTOR_WEIGHT.get(_norm(attack_vector), _DEFAULT_VECTOR)
+    rows = [
+        ("cvss", WEIGHT_CVSS * _safe_float(cvss_score) * 10, WEIGHT_CVSS * 100),
+        ("epss", WEIGHT_EPSS * _safe_float(epss_score) * 100, WEIGHT_EPSS * 100),
+        ("maturity", WEIGHT_MATURITY * mat * 100, WEIGHT_MATURITY * 100),
+        ("kev", WEIGHT_KEV * (100.0 if kev_flag else 0.0), WEIGHT_KEV * 100),
+        ("vector", WEIGHT_VECTOR * vec * 100, WEIGHT_VECTOR * 100),
+        ("exposure", WEIGHT_EXPOSURE * (100.0 if internet_exposed else 0.0), WEIGHT_EXPOSURE * 100),
+        ("asset", WEIGHT_ASSET * asset_score * 10, WEIGHT_ASSET * 100),
+    ]
+    subtotal = sum(r[1] for r in rows)
+    kev_floor = bool(kev_flag and subtotal < KEV_FLOOR * 10)
+    total = KEV_FLOOR * 10 if kev_floor else subtotal
+    return {
+        "components": [{"key": k, "pts": round(p, 1), "max": round(m)} for k, p, m in rows],
+        "subtotal": round(subtotal, 1),
+        "kev_floor_applied": kev_floor,
+        "total": max(0.0, min(100.0, round(total, 1))),
+        "inputs": {"exploit_maturity": _norm(exploit_maturity) or None, "attack_vector": _norm(attack_vector) or None,
+                   "asset_criticality": asset_criticality, "asset_score": asset_score,
+                   "internet_exposed": bool(internet_exposed)},
+    }
+
+
 def priority_bucket(priority: Optional[float]) -> Optional[str]:
     """Human label for a priority score. Used by frontend payloads."""
     if priority is None:

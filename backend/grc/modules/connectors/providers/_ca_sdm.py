@@ -23,7 +23,9 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-import requests
+from .. import guarded_http as requests
+
+from ..url_guard import check_url
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,7 @@ class CaSdmRestMixin:
             raise RuntimeError(f"{self.product_label}: credentials missing username/password")
         try:
             resp = requests.post(
-                f"{self.console_url}{REST}/rest_access", auth=(user, pwd), headers=JSON_HEADERS,
+                check_url(f"{self.console_url}{REST}/rest_access", self.product_label), auth=(user, pwd), headers=JSON_HEADERS,
                 json={"rest_access": {}}, verify=self.verify_ssl, timeout=HTTP_TIMEOUT,
             )
         except requests.RequestException as exc:
@@ -73,7 +75,7 @@ class CaSdmRestMixin:
     def _request(self, method: str, path: str, *, attrs: Optional[List[str]] = None,
                  **kwargs) -> requests.Response:
         """Access-key'd request; on 401 (expired key) re-login and retry once."""
-        url = f"{self.console_url}{REST}{path}"
+        url = check_url(f"{self.console_url}{REST}{path}", self.product_label)  # SSRF guard
         headers = dict(JSON_HEADERS)
         if attrs:
             headers["X-Obj-Attrs"] = ",".join(attrs)

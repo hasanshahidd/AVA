@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
     HDCABConfig,
+    HDTicket,
     HDChangeRiskMatrix,
     HDChangeType,
     HDDepartment,
@@ -26,6 +27,9 @@ from grc.models import (
     HDTicketPriority,
     HDTicketStatus,
     Team,
+    AuditLog,
+    HDServiceLevelAgreement,
+    HDServiceLevelPriority,
 )
 from grc.modules.helpdesk_native import governance_admin as ga
 
@@ -46,7 +50,11 @@ ALL_TABLES = (
     HDDepartment,
     HDRoleMap,
     HDSupportGroupMap,
+    HDTicket,
     HDKPI,
+    AuditLog,
+    HDServiceLevelAgreement,
+    HDServiceLevelPriority,
 )
 
 
@@ -148,6 +156,10 @@ def test_sla_target_validation_400(db):
             ga.SLATargetCreate(process="bogus", priority_label="P1"))
     _raises(400, ga.create_sla_target, db, TENANT,
             ga.SLATargetCreate(process="incident", priority_label="P1", response_minutes=-5))
+    # service_window is varchar(20): over-long must be a 400, not a DB 500
+    _raises(400, ga.create_sla_target, db, TENANT,
+            ga.SLATargetCreate(process="incident", priority_label="P1",
+                               service_window="Business hours Mon-Sat"))
 
 
 def test_sla_target_patch_and_delete(db):
@@ -159,8 +171,11 @@ def test_sla_target_patch_and_delete(db):
     # patching into another existing key collides -> 409
     ga.create_sla_target(db, TENANT, ga.SLATargetCreate(process="incident", priority_label="P3", service_window="24x7"))
     _raises(409, ga.update_sla_target, db, TENANT, sid, ga.SLATargetUpdate(priority_label="P3"))
-    ga.delete_sla_target(db, TENANT, sid)
-    _raises(404, ga.update_sla_target, db, TENANT, sid, ga.SLATargetUpdate(notes="x"))
+    # a priority row is permanent (one per P-code); a type row can be deleted
+    _raises(409, ga.delete_sla_target, db, TENANT, sid)
+    tid_ = ga.create_sla_target(db, TENANT, ga.SLATargetCreate(process="change", priority_label="Standard"))["target"]["id"]
+    ga.delete_sla_target(db, TENANT, tid_)
+    _raises(404, ga.update_sla_target, db, TENANT, tid_, ga.SLATargetUpdate(notes="x"))
 
 
 # ─── change types ──────────────────────────────────────────────────────────
@@ -382,3 +397,81 @@ def test_tenant_isolation_across_areas(db):
     ga.put_priority_cell(db, OTHER, ga.PriorityMatrixPut(impact="h", urgency="h", priority_id=p2.id))
     ga.create_department(db, OTHER, ga.DepartmentCreate(name="IT"))
     assert db.query(HDPriorityMatrix).count() == 2
+# ─── support groups: create, L1/L2/L3 ladder, delete ───────────────────────
+def _who():
+    from types import SimpleNamespace
+    return SimpleNamespace(email="admin@x")
+
+
+def test_support_group_create_validates_and_refuses_duplicates(db, monkeypatch):
+    monkeypatch.setattr(ga, "tenant_id", lambda _db: TENANT)
+    t = _team(db)
+    out = ga.r_create_support_group(ga.SupportGroupCreate(code="GRP-NET", name="Network", team_id=t.id), db, _who(), True)
+    assert out["support_group"]["code"] == "GRP-NET" and out["support_group"]["team"] == "Network"
+    _raises(409, ga.r_create_support_group, ga.SupportGroupCreate(code="GRP-NET", name="Again"), db, _who(), True)
+    _raises(400, ga.r_create_support_group, ga.SupportGroupCreate(code="GRP-X", name="X", team_id=999), db, _who(), True)
+    import pydantic
+    for bad in ("NET", "grp-net", "GRP-NET-L4", "GRP-"):
+        with pytest.raises(pydantic.ValidationError):
+            ga.SupportGroupCreate(code=bad, name="x")
+
+
+def test_support_tier_setup_creates_the_escalation_ladder_all_or_nothing(db, monkeypatch):
+    monkeypatch.setattr(ga, "tenant_id", lambda _db: TENANT)
+    l1, l2 = _team(db, "Helpdesk"), _team(db, "Rotation")
+    out = ga.r_setup_support_tiers(ga.SupportTierSetup(stem="SD", label="Service Desk", l1_team_id=l1.id,
+                                                       l2_team_id=l2.id, l3_team_id=l2.id), db, _who(), True)
+    assert [g["code"] for g in out["support_groups"]] == ["GRP-SD-L1", "GRP-SD-L2", "GRP-SD-L3"]
+    assert [g["team"] for g in out["support_groups"]] == ["Helpdesk", "Rotation", "Rotation"]
+    from grc.modules.helpdesk_native.escalation import next_tier_code  # the engine walks the ladder
+    assert next_tier_code("GRP-SD-L1", 2) == "GRP-SD-L2"
+    # a second ladder with the same stem is refused and leaves nothing half-made
+    db.rollback()
+    before = len(ga.list_support_groups(db, TENANT)["support_groups"])
+    _raises(409, ga.r_setup_support_tiers, ga.SupportTierSetup(stem="SD", label="Again", l1_team_id=l1.id,
+                                                                l2_team_id=l2.id, l3_team_id=l2.id), db, _who(), True)
+    db.rollback()
+    assert len(ga.list_support_groups(db, TENANT)["support_groups"]) == before
+
+
+def test_support_group_delete_refused_while_open_tickets_use_it(db, monkeypatch):
+    monkeypatch.setattr(ga, "tenant_id", lambda _db: TENANT)
+    t = _team(db)
+    gid = ga.r_create_support_group(ga.SupportGroupCreate(code="GRP-NET-L1", name="Net L1", team_id=t.id),
+                                    db, _who(), True)["support_group"]["id"]
+    db.add(HDTicket(tenant_id=TENANT, subject="x", support_group_code="GRP-NET-L1", status_category="Open"))
+    db.commit()
+    _raises(409, ga.r_delete_support_group, gid, db, _who(), True)
+    db.query(HDTicket).update({"status_category": "Resolved"}); db.commit()
+    assert ga.r_delete_support_group(gid, db, _who(), True) == {"ok": True}
+    assert ga.list_support_groups(db, TENANT)["support_groups"] == []
+
+
+def test_role_list_shows_what_the_mapped_caiva_role_grants(db):
+    from grc.models import GRCUser, Permission, Role, RolePermission, UserRole
+    for m in (Role, Permission, RolePermission, UserRole):
+        m.__table__.create(db.get_bind(), checkfirst=True)
+    sysr = Role(tenant_id=None, name="Change Approver")
+    mine = Role(tenant_id=TENANT, name="Change Approver")
+    other = Role(tenant_id=OTHER, name="Secret")
+    db.add_all([sysr, mine, other]); db.flush()
+    p1, p2 = Permission(name="a", resource="r", action="x"), Permission(name="b", resource="r", action="y")
+    db.add_all([p1, p2]); db.flush()
+    db.add_all([RolePermission(role_id=mine.id, permission_id=p1.id), RolePermission(role_id=mine.id, permission_id=p2.id),
+                UserRole(user_id=7, role_id=mine.id, tenant_id=TENANT), UserRole(user_id=8, role_id=mine.id, tenant_id=TENANT),
+                UserRole(user_id=9, role_id=mine.id, tenant_id=OTHER)])
+    db.add_all([HDRoleMap(tenant_id=TENANT, code="ROLE-A", name="A", rbac_preset="Change Approver"),
+                HDRoleMap(tenant_id=TENANT, code="ROLE-B", name="B", rbac_preset="Gone"),
+                HDRoleMap(tenant_id=TENANT, code="ROLE-C", name="C")])
+    db.commit()
+    out = ga.list_roles(db, TENANT)
+    by = {r["code"]: r for r in out["roles"]}
+    assert (by["ROLE-A"]["permissions"], by["ROLE-A"]["members"]) == (2, 2)   # tenant role wins; other tenant's member not counted
+    assert by["ROLE-B"]["permissions"] is None and by["ROLE-C"]["members"] is None
+    assert [r["name"] for r in out["ava_roles"]] == ["Change Approver"]       # another tenant's role is never offered
+
+
+def test_role_list_still_works_without_rbac_tables(db):
+    db.add(HDRoleMap(tenant_id=TENANT, code="ROLE-A", name="A", rbac_preset="X")); db.commit()
+    out = ga.list_roles(db, TENANT)
+    assert out["roles"][0]["permissions"] is None and out["ava_roles"] == []

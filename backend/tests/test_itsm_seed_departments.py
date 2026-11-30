@@ -14,11 +14,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
-    HDChangeRiskMatrix, HDChangeType, HDDepartment, HDIncidentCategory,
-    HDServiceCategory, HDSLATarget, HDTicketFeedbackOption, HDTicketType,
+    HDChangeCategory, HDChangeRiskMatrix, HDChangeType, HDDepartment, HDIncidentCategory,
+    HDProblemCategory, HDServiceCategory, HDSLATarget, HDTicketFeedbackOption, HDTicketType,
 )
 from grc.modules.helpdesk_native.itsm_seed import (
-    _CHANGE_TYPES, _DEPARTMENTS, _DEPT_STD, _FEEDBACK_OPTIONS, _INCIDENT_CATEGORIES,
+    _CHANGE_TYPES, _DEPARTMENTS, _DEPT_STD, _FEEDBACK_OPTIONS,
     _RISK_MATRIX, _SLA_DEFS, _SLA_PROCESS_BY_NAME, _ensure_departments,
     ensure_governance_baseline, seed_if_empty,
 )
@@ -40,7 +40,9 @@ def db():
 @pytest.fixture
 def gov_db():
     engine = create_engine("sqlite://")
-    for m in (HDChangeType, HDChangeRiskMatrix, HDIncidentCategory, HDTicketFeedbackOption, HDSLATarget):
+    # 219c1487: the baseline also seeds the per-process problem + change category tables
+    for m in (HDChangeType, HDChangeRiskMatrix, HDIncidentCategory, HDProblemCategory, HDChangeCategory,
+              HDTicketFeedbackOption, HDSLATarget):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s
@@ -49,9 +51,11 @@ def gov_db():
 
 def test_governance_baseline_seeds_everything_once(gov_db):
     created = ensure_governance_baseline(gov_db, TENANT)
-    assert created == (len(_CHANGE_TYPES) + len(_RISK_MATRIX)
-                       + len(_INCIDENT_CATEGORIES) + len(_FEEDBACK_OPTIONS)
-                       + _SLA_TARGET_COUNT)
+    cats = [gov_db.query(m).filter_by(tenant_id=TENANT).count()
+            for m in (HDIncidentCategory, HDProblemCategory, HDChangeCategory)]
+    assert all(cats)  # canonical catalogue: categories + subcategories per process
+    assert created == (len(_CHANGE_TYPES) + len(_RISK_MATRIX) + sum(cats)
+                       + len(_FEEDBACK_OPTIONS) + _SLA_TARGET_COUNT)
     # Governance SLA-targets screen reads these; empty = QA's "No SLA targets yet".
     assert gov_db.query(HDSLATarget).filter_by(tenant_id=TENANT, process="change").count() > 0
     # The approval engine keys off these: Standard auto-approves (no CAB), Emergency

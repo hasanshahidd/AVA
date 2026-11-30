@@ -35,6 +35,31 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat() + "Z" if dt.tzinfo is None else dt.isoformat()
 
 
+def distinct_rows(
+    vulns: List[Dict[str, Any]], groups: Iterable[List[int]], links: Iterable[Tuple[int, int]], resolved: Iterable[str],
+) -> Tuple[List[Dict[str, Any]], List[Tuple[int, int]]]:
+    """One row per DISTINCT finding (the register's dedup fold): `groups` are the member-id lists from
+    fold_distinct_vulns. The representative is the most severe OPEN member (else the most severe member),
+    so a group is open iff any member is open — the register's open rule. Links of every member are
+    re-pointed at the representative so exposure / per-asset counts see the whole group."""
+    closed = set(resolved)
+    rank = {s: i for i, s in enumerate(SEVS)}
+    by_id = {v["id"]: v for v in vulns}
+    reps: List[Dict[str, Any]] = []
+    rep_of: Dict[int, int] = {}
+    for ids in groups:
+        members = [by_id[i] for i in ids if i in by_id]
+        if not members:
+            continue
+        pool = [m for m in members if (m["status"] or "open") not in closed] or members
+        rep = min(pool, key=lambda m: rank[_sev(m["severity"])])
+        reps.append(rep)
+        for m in members:
+            rep_of[m["id"]] = rep["id"]
+    rep_links = sorted({(rep_of[v], a) for v, a in links if v in rep_of})
+    return reps, rep_links
+
+
 def summarize(
     vulns: List[Dict[str, Any]],
     links: Iterable[Tuple[int, int]],
@@ -118,6 +143,8 @@ def summarize(
             "by_severity": sev, "age_by_severity": age,
             "internet_exposed": exposed, "kev": kev, "public_exploit": exploit,
             "with_cve": cve, "high_epss": epss, "intel_checked": checked,
+            # the hosts that carry the critical/high findings ("9 critical or high ... on 2 assets")
+            "crit_high_asset_ids": sorted(a for a, c in per_asset.items() if c["critical"] or c["high"]),
             "by_source": [{"source": k, "open": n} for k, n in sorted(src.items(), key=lambda kv: -kv[1])],
         },
         "top_assets": top_assets,
@@ -160,6 +187,7 @@ if __name__ == "__main__":  # self-check on synthetic rows — no DB needed
     assert f["with_cve"] == 1 and f["high_epss"] == 1 and f["intel_checked"] == 1  # vuln 1 has an EPSS score
     assert f["by_source"][0]["open"] == 2 and {s["source"] for s in f["by_source"]} == {"manual", "ai-pentest:zap", "ai-pentest:pentestgpt"}
     assert [a["asset_id"] for a in out["top_assets"]] == [10, 11]  # critical outranks count
+    assert f["crit_high_asset_ids"] == [10, 11]  # the high on vuln 2 sits on both hosts
     assert out["top_assets"][0] == {"asset_id": 10, "name": "web-01", "internet_facing": True, "open": 2,
                                     "critical": 1, "high": 1, "medium": 0, "low": 0, "info": 0}
     p = out["pentest"]
@@ -168,4 +196,10 @@ if __name__ == "__main__":  # self-check on synthetic rows — no DB needed
     assert p["exploits"]["runs"] == 3 and p["exploits"]["findings_tested"] == 2
     assert p["exploits"]["confirmed"] == 1 and p["exploits"]["by_status"] == {"executed": 1, "not-exploitable": 1}
     assert summarize([], [], {}, None, now, resolved=[])["pentest"]["exploits"] is None
+    # distinct fold: a group is open iff any member is open; rep = most severe open member; links merge
+    rows = [V(1, "critical", status="resolved"), V(2, "medium"), V(3, "high"), V(4, "low", status="closed")]
+    reps, rl = distinct_rows(rows, [[1, 2], [3], [4]], [(1, 10), (3, 11)], resolved=["resolved", "closed"])
+    assert [r["id"] for r in reps] == [2, 3, 4] and rl == [(2, 10), (3, 11)], (reps, rl)
+    d = summarize(reps, rl, {10: ("a", True), 11: ("b", False)}, None, now, resolved=["resolved", "closed"])["findings"]
+    assert (d["total"], d["open"], d["resolved"], d["internet_exposed"]) == (3, 2, 1, 1), d
     print("exec_dashboard self-check OK")

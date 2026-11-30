@@ -372,7 +372,10 @@ def _fleet_lane(asset):
     asset_type here so a web asset lands on the web lane, not network. Lazy import avoids a circular
     import at module load. Never raises."""
     try:
-        from grc.modules.pentest.service import _lane_for_target
+        from grc.modules.pentest.service import _lane_for_target, _stored_brain_pick, _asset_type_to_lane
+        _ai = _asset_type_to_lane(_stored_brain_pick(asset))   # AI FIRST: brain #1's saved verdict
+        if _ai:
+            return _ai
         at = (getattr(asset, "asset_type", "") or "").lower()
         if at in ("web", "website", "url", "webapp"):
             return "web"
@@ -387,6 +390,63 @@ def _fleet_lane(asset):
         return _lane_for_target(asset)
     except Exception:
         return None
+
+
+def _fold_open_counts(pairs, type_by_asset: dict) -> dict:
+    """{asset_id: DISTINCT open findings} from (asset_id, finding-row) pairs — the same
+    _fold_distinct per asset the detail page's vuln_count_distinct uses. Pure."""
+    from grc.modules.pentest.service import _fold_distinct
+    rows_by_asset: dict = {}
+    for aid, row in pairs:
+        rows_by_asset.setdefault(aid, []).append(row)
+    return {aid: len(_fold_distinct(rows, type_by_asset.get(aid))) for aid, rows in rows_by_asset.items()}
+
+
+def _open_findings_basis(vulns, asset_type) -> list:
+    """THE open-finding basis for one asset: the Vulnerabilities badge, the tab's list and the
+    trajectory map all count this. Findings only (template_type IS NULL: an advisory/template row is
+    not a finding), not closed (RESOLVED_STATUSES), DISTINCT by dedup_key. Returns the representative
+    Vulnerability objects, so a number built on it always equals the rows drawn from it. Pure."""
+    from grc.modules.pentest.service import _fold_distinct
+    from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    live = [v for v in vulns if v is not None and not getattr(v, "template_type", None)
+            and (v.status or "open").lower() not in RESOLVED_STATUSES]
+    by_id = {v.id: v for v in live}
+    reps = _fold_distinct(
+        [{"id": v.id, "cve_id": v.cve_id, "title": v.title, "severity": v.severity,
+          "affected_url": getattr(v, "affected_url", None),
+          "affected_component": getattr(v, "affected_component", None)} for v in live],
+        asset_type)
+    return [by_id[r["id"]] for r in reps]
+
+
+_OPEN_FINDING_COLS = ("id", "cve_id", "title", "severity", "affected_url", "affected_component")
+# extra display columns for GET /assets/{id}/open-findings (the fold only reads the six above)
+_OPEN_FINDING_DETAIL = ("vuln_id", "status", "cvss_score", "epss_score", "kev_flag", "source", "discovered_at")
+
+
+def _open_finding_pairs(db: Session, asset_ids: list, user_tenants: list, extra: tuple = ()) -> list:
+    """[(asset_id, finding row)] for every OPEN finding linked to the given assets — THE rows behind an
+    asset row's `open_findings` (the count folds them, the per-asset drill lists them)."""
+    from sqlalchemy import or_
+    from grc.models import Vulnerability, VulnerabilityAssetLink
+    from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    if not asset_ids:
+        return []
+    cols = _OPEN_FINDING_COLS + tuple(extra)
+    q = (db.query(VulnerabilityAssetLink.asset_id, *(getattr(Vulnerability, c) for c in cols))
+         .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
+         .filter(VulnerabilityAssetLink.asset_id.in_(asset_ids),
+                 Vulnerability.tenant_id.in_(user_tenants),
+                 Vulnerability.template_type.is_(None),  # findings only (shared finding basis): no advisory / NCA-template rows
+                 or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES))))
+    return [(r[0], dict(zip(cols, r[1:]))) for r in q.all()]
+
+
+def _open_findings_by_asset(db: Session, assets: list, user_tenants: list) -> dict:
+    """One query over every listed asset's links → per-asset distinct open count (no N+1)."""
+    pairs = _open_finding_pairs(db, [a.id for a in assets], user_tenants)
+    return _fold_open_counts(pairs, {a.id: a.asset_type for a in assets})
 
 
 @router.get("", response_model=List[ITAssetResponse])
@@ -474,6 +534,17 @@ def list_assets(
         a.scan_depth, a.open_ports, a.device_type = _surface_fields(a)
         a.scan_mode = _scan_mode(a)
         a.fleet_lane = _fleet_lane(a)
+    try:
+        counts = _open_findings_by_asset(db, assets, user_tenants)
+        for a in assets:
+            a.open_findings = counts.get(a.id, 0)
+    except Exception as e:  # noqa: BLE001 — a count failure must never break the register
+        logger.warning("asset open_findings not computed: %s", e)
+    try:   # assets with no AI lane yet get one in the background (next load shows it); never blocks the list
+        from grc.modules.pentest.service import ai_label_unclassified
+        ai_label_unclassified(db, assets)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("asset AI labelling not started: %s", e)
     return assets
 
 
@@ -1930,6 +2001,23 @@ def delete_asset(
     return None
 
 
+@router.get("/{asset_id}/open-findings")
+def asset_open_findings(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The DISTINCT open findings on ONE asset — exactly the rows the register's `open_findings`
+    number counts (same query + same _fold_distinct), so the row number and this list always agree,
+    also for uncredentialed sweep hosts that the dashboard basis leaves out. Read-only, tenant-scoped."""
+    from grc.modules.pentest.service import _fold_distinct
+    asset = _get_asset_for_user(asset_id, current_user, db)
+    user_tenants = get_user_tenants(current_user, db)
+    pairs = _open_finding_pairs(db, [asset.id], user_tenants, _OPEN_FINDING_DETAIL)
+    rows = _fold_distinct([row for _, row in pairs], asset.asset_type)
+    return {"asset": {"id": asset.id, "name": asset.name}, "total": len(rows), "findings": rows}
+
+
 @router.get("/{asset_id}/vuln-risk-profile")
 def asset_vuln_risk_profile(
     asset_id: int,
@@ -2378,7 +2466,8 @@ def get_asset_detail(
             return f"_id:{v.id}"
     for link in vuln_links:
         vuln = link.vulnerability
-        if vuln:
+        # findings only: an advisory/template row (template_type set) belongs to the Advisories tab
+        if vuln and not getattr(vuln, "template_type", None):
             linked_vulnerabilities.append({
                 "link_id": link.id,
                 "vulnerability_id": vuln.id,
@@ -2393,20 +2482,17 @@ def get_asset_detail(
                 "link_source": getattr(link, "link_source", "manual") or "manual",
                 "auto_linked": bool(getattr(link, "auto_linked", False)),
                 "dedup_key": _dk_for(vuln),
+                # What the finding attaches to (read-only, for the tab's search / filters / spec chips).
+                "cve_id": vuln.cve_id,
+                "affected_component": vuln.affected_component,
+                "affected_port": vuln.affected_port,
+                "cvss_score": vuln.cvss_score,
+                "discovered_at": vuln.discovered_at,
             })
 
     # DISTINCT open findings — same dedup_key fold as the pentest view / register, so
     # the Vulnerabilities tab badge reads the deduped truth (788), not raw rows (864).
-    _CLOSED_V = {"remediated", "verified", "closed", "resolved", "accepted",
-                 "false_positive", "auto_closed_decommissioned", "auto_closed_fixed"}
-    from grc.modules.pentest.service import _fold_distinct
-    _open_v = [l.vulnerability for l in vuln_links
-               if l.vulnerability and (l.vulnerability.status or "open").lower() not in _CLOSED_V]
-    vuln_count_distinct = len(_fold_distinct(
-        [{"id": v.id, "cve_id": v.cve_id, "title": v.title, "severity": v.severity,
-          "affected_url": getattr(v, "affected_url", None),
-          "affected_component": getattr(v, "affected_component", None)} for v in _open_v],
-        asset.asset_type))
+    vuln_count_distinct = len(_open_findings_basis([l.vulnerability for l in vuln_links], asset.asset_type))
 
     risk_assessments = []
     for assessment in asset.risk_assessments:
@@ -2780,10 +2866,15 @@ def get_asset_trajectory(
         VulnerabilityAssetLink.asset_id == asset_id,
     ).all()
 
-    open_vals = [
-        l for l in val_rows
-        if l.vulnerability is not None and l.vulnerability.status in ("open", "in_progress")
-    ]
+    # Same basis as the Vulnerabilities tab badge (_open_findings_basis): findings only, not closed,
+    # distinct by dedup_key, so the map draws exactly the findings the badge counts.
+    _basis_ids = {v.id for v in _open_findings_basis([l.vulnerability for l in val_rows], asset.asset_type)}
+    _seen_v: set = set()
+    open_vals = []
+    for l in val_rows:
+        if l.vulnerability_id in _basis_ids and l.vulnerability_id not in _seen_v:
+            _seen_v.add(l.vulnerability_id)
+            open_vals.append(l)
     vuln_ids = [l.vulnerability_id for l in open_vals]
 
     vulnerabilities_payload = []

@@ -32,6 +32,7 @@ controls on link; standalone suggestions link alone.
 import contextvars
 import json
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,7 +40,7 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "p6-ctx-2.0"
+PROMPT_VERSION = "p7-ctx-2.1"
 
 # Chapter packing budget, in characters (~11k tokens). Big enough that the whole
 # corpus fits in ~15-20 chapters, small enough that the model actually reads
@@ -182,6 +183,8 @@ JUDGE_SYSTEM_PROMPT = """You are a security-controls analyst helping a GRC team.
 Hard rules:
 - Choose ONLY from the candidate controls given (by their numeric id). Never invent a control. If none genuinely addresses this weakness, return an empty list.
 - A control marked "wraps N original framework controls" is a GROUP: choosing it links the whole group. Judge it by its statement exactly like any other control.
+- Identify the AFFECTED PRODUCT and the bug from the CVE id (use your knowledge of it) and the finding title. A memory-safety, protocol, parsing or logic bug INSIDE third-party server/OS software (e.g. Apache httpd, OpenSSH, vsftpd, Samba, distcc, PHP, Tomcat, the kernel) is fixed by the vendor's patch: organisation-side web-application controls (input validation/sanitisation, secure coding, WAF) do NOT address a bug in the vendor's own code — choose them only when the weakness is in the organisation's OWN application. For such a third-party CVE pick a control only if it specifically limits the exposure mechanism (e.g. disabling/restricting the vulnerable service, module or protocol = least functionality; a backdoored/unauthenticated remote service = service restriction / network access control); otherwise return an empty list with no_specific_control_reason saying the remediation is patching.
+- AI & Autonomous Technology controls (AI-agent governance, prompt-injection, tool/API invocation for agents, data pipelines for models) apply ONLY when the vulnerable asset is an AI system, model or agent — never to ordinary servers, network services or web applications.
 - Generic patch-management / vulnerability-management / vulnerability-scanning controls apply to EVERY finding with a CVE — do NOT select them, including any control whose statement is essentially "install updates / keep software patched / upgrade versions". A CVE-bearing finding with no weakness-specific control must return an empty list with no_specific_control_reason saying the remediation is patching.
 - Every suggestion must have: control_id (int, from the candidates), confidence (high|medium|low), reason (ONE sentence that names the weakness and why this control addresses it), driven_by (cve_description|cwe|finding_description).
 - Confidence is CALIBRATED, not enthusiasm: "high" = the control's own statement names this exact weakness class or mechanism; "medium" = the control covers the right security domain and would materially mitigate it, but is broader or adjacent to the precise fix; "low" = plausible but indirect. Never mark a broad or adjacent control "high".
@@ -337,8 +340,20 @@ def suggest_controls(db: Session, vuln, *, asset=None, cwe_name: Optional[str] =
                      "round1": {"system": SCAN_SYSTEM_PROMPT, "chapters": len(chapters),
                                 "corpus_size": len(corpus), "flagged_local_ids": flagged_ids}}
 
+    # The final judgement is the hard reasoning step: run it on the stronger judge model (env
+    # AVA_CTEM_JUDGE_MODEL, default gpt-4o); fall back to the base model if the key can't use it.
+    judge_model = os.environ.get("AVA_CTEM_JUDGE_MODEL") or "gpt-4o"
     try:
-        raw = _chat(client, model, JUDGE_SYSTEM_PROMPT, user_prompt)
+        try:
+            raw = _chat(client, judge_model, JUDGE_SYSTEM_PROMPT, user_prompt)
+            out["judge_model"] = judge_model
+        except Exception as je:  # noqa: BLE001 — model not available on this key -> base model
+            if judge_model == model:
+                raise
+            logger.warning("ai_control_mapping: judge model %s unavailable (%s); using %s",
+                           judge_model, type(je).__name__, model)
+            raw = _chat(client, model, JUDGE_SYSTEM_PROMPT, user_prompt)
+            out["judge_model"] = model
     except Exception as e:
         logger.exception("ai_control_mapping: judge call failed for vuln %s", getattr(vuln, "id", "?"))
         out["error"] = f"model call failed: {type(e).__name__}"

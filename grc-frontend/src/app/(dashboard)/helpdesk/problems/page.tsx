@@ -7,22 +7,31 @@
  * subject links to the shared ticket detail. Read GET /helpdesk/problems.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Bug, Inbox, Search } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, slaPaused, slaStatusLabel, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { ProblemPanel, linkedIds } from "./_panel";
 import { NewTicketDialog } from "../_newticket";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
+import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
 
 export default function HelpDeskProblems() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/problems");
-  const [q, setQ] = useState("");
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading);
   const [active, setActive] = useState<any | null>(null);
-  const [showNew, setShowNew] = useState(false);
+  const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
+  const showNew = newForm.isOpen;
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
+    const needle = q.trim().toLowerCase().replace(/^#/, "");
     if (!needle) return tickets;
     return tickets.filter(
       (t) => String(t.subject || "").toLowerCase().includes(needle) || String(t.name || "").includes(needle),
@@ -30,9 +39,16 @@ export default function HelpDeskProblems() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Bug} title="Problems" subtitle="Root-cause investigations behind recurring incidents"
-        actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New problem</Btn>} />
+        actions={<><ExportButtons name="problems" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Known error", (t) => (t.known_error ? "Yes" : "No")], ["Linked incidents", (t) => linkedIds(t.linked_incident_ids).length], ["Root cause", (t) => (t.root_cause ? "Recorded" : "Pending")], ["SLA status", (t) => slaStatusLabel(t.agreement_status)], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New problem</Btn></>} />
+
+      <HowThisWorks>
+        A problem is the investigation into why incidents keep happening. Raise one with <b>New problem</b>, then use <b>Manage</b>
+        on its row to record the symptom, root cause, workaround and fix, and to link the incidents it explains. Marking it a
+        <b> known error</b> tells agents a documented workaround exists. The conversation and status changes live on the ticket page
+        (click the subject). <b>CSV</b> and <b>Excel</b> download the rows shown, with your search applied.
+      </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
 
@@ -52,7 +68,7 @@ export default function HelpDeskProblems() {
         <Empty
           icon={Inbox}
           title={q ? "No problems match your search" : "No problems yet"}
-          hint={q ? "Try a different term." : "Raise a problem to investigate recurring incidents."}
+          hint={q ? "Try a different term or clear the search box." : "When the same incident keeps coming back, use New problem to start the root-cause investigation."}
         />
       ) : (
         <Table head={["#", "Subject", "Status", "Priority", "Known error", "Incidents", "Root cause", "SLA", "Created", ""]}>
@@ -81,7 +97,7 @@ export default function HelpDeskProblems() {
                     ? <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Recorded</span>
                     : <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">Pending</span>}
                 </td>
-                <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} /></td>
+                <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} paused={slaPaused(t)} /></td>
                 <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
                 <td className="px-4 py-2.5 text-right">
                   <Btn variant="ghost" onClick={() => setActive(t)}>Manage</Btn>
@@ -103,8 +119,8 @@ export default function HelpDeskProblems() {
         <NewTicketDialog
           open
           lockProcess="problem"
-          onClose={() => setShowNew(false)}
-          onCreated={() => { setShowNew(false); reload(); }}
+          onClose={newForm.close}
+          onCreated={reload}
         />
       )}
     </div>

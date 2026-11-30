@@ -13,10 +13,16 @@ import { useToast } from '@/components/ui';
 import { reportingApi, reportsApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
-  apiErrorMessage, blobErrorMessage, reportSchedulesApi, saveBlob, savedReportsApi, type SavedReport,
+  apiErrorMessage, blobErrorMessage, reportSchedulesApi, saveBlob, savedReportsApi, type BuilderSnapshot, type SavedReport,
 } from '@/lib/reportingExtrasApi';
-import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtDate, inputCls, labelize } from './shared';
+import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, datasetLabel, fmtDate, inputCls } from './shared';
 
+import { Drill, SmartSearch, useUrlSmartSearch } from '@/components/interactive';
+import { applyLocal, localCounterOf } from '@/lib/interactive/localEntity';
+import { toReportRows } from '@/lib/interactive/cData';
+import { REPORT_FACETS, REPORT_GET } from '@/lib/interactive/entities/reports';
+
+const SAVED_FACETS = REPORT_FACETS.filter((f) => ['dataset', 'shared', 'mine'].includes(f.key));
 const today = () => new Date().toISOString().slice(0, 10);
 const fileStem = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'report';
 
@@ -29,8 +35,23 @@ interface StandardReport {
   blurb: string;
   perm: string;
   dateRange?: boolean;
+  /** Report Builder dataset behind it: offers CSV too, and a Schedule button */
+  dataset?: string;
   run: (fmt: 'csv' | 'xlsx', range: { start: string; end: string }) => Promise<{ data: unknown }>;
 }
+
+// Help Desk standard reports (RFP row 32): Report Builder datasets hd_std_* (backend
+// helpdesk_native/std_reports.py). The server applies "restrict tickets to own team".
+const HD_STANDARD: [string, string, string][] = [
+  ['hd_std_open_by_team', 'Help Desk: open tickets by team and priority', 'Every open ticket counted per team and priority, with how many are unassigned, already past their SLA, and the oldest.'],
+  ['hd_std_sla_breaches', 'Help Desk: SLA breaches this month', 'Each first-response or resolution deadline missed this calendar month: ticket, team, assignee, due time and hours late.'],
+  ['hd_std_daily_flow', 'Help Desk: tickets created vs resolved per day', 'Last 30 days, one row per day: tickets opened, tickets resolved and the net change in the backlog.'],
+  ['hd_std_agent_performance', 'Help Desk: agent performance', 'Last 30 days per agent: assigned, resolved, average first response and resolution (TAT), SLA %, first-contact resolution and utilisation.'],
+  ['hd_std_change_success', 'Help Desk: change success rate', 'Per month, the post-implementation review outcomes of changes (successful, with issues, failed, rolled back) and the success rate.'],
+  ['hd_std_problem_register', 'Help Desk: problem and known-error register', 'Every problem with its status, known-error flag, root cause, workaround and number of linked incidents.'],
+  ['hd_std_contract_expiry', 'Help Desk: contracts expiring in 90 days', 'Active contracts ending in the next 90 days: party, end date, days left, auto-renew, notice period, value and owner.'],
+  ['hd_std_csat', 'Help Desk: CSAT summary', 'Customer satisfaction overall, per team and per agent: responses, average rating out of 5, % satisfied and dissatisfied.'],
+];
 
 const STANDARD: StandardReport[] = [
   {
@@ -67,6 +88,10 @@ const STANDARD: StandardReport[] = [
     perm: 'vulnerabilities:vulnerability_register:*',
     run: (format) => reportsApi.patchEvidence({ format }),
   },
+  ...HD_STANDARD.map(([dataset, title, blurb]): StandardReport => ({
+    key: dataset, dataset, title, blurb, perm: 'helpdesk:reports:view',
+    run: (format) => reportingApi.exportReport({ dataset, columns: [], format }),
+  })),
 ];
 
 // Download label for a saved definition's format; CSV ones download as Excel.
@@ -77,7 +102,10 @@ export default function SavedReportsPanel({
   onSchedule,
   onGoBuilder,
   onDeleted,
+  onScheduleDataset,
 }: {
+  /** Schedule a standard report that is a Report Builder dataset (all columns, no filters). */
+  onScheduleDataset?: (snapshot: BuilderSnapshot) => void;
   onLoad: (report: SavedReport) => void;
   onSchedule: (report: SavedReport) => void;
   onGoBuilder: () => void;
@@ -176,8 +204,16 @@ export default function SavedReportsPanel({
     }
   };
 
-  const list = reports ?? [];
-  const visibleStandard = STANDARD.filter((s) => permsLoading || hasPermission(s.perm));
+  // Search + facets in the URL (?f.*); the counters and the list use the reports entity's matcher.
+  const [s, setS] = useUrlSmartSearch('f');
+  const all = reports ?? [];
+  const rows = useMemo(() => toReportRows(all, []), [all]);
+  const n = (d: Record<string, string>) => applyLocal(rows, d, REPORT_FACETS, REPORT_GET).length;
+  const keep = new Set(applyLocal(rows, s.filters, REPORT_FACETS, REPORT_GET, s.q, s.matchOn).map((r) => r.key));
+  const list = all.filter((r) => keep.has(`saved:${r.slug}`));
+  // a dataset-backed row also needs the server to list its dataset for this user (/reporting/datasets)
+  const visibleStandard = STANDARD.filter((s) => (permsLoading || hasPermission(s.perm))
+    && (!s.dataset || !datasets || available.has(s.dataset)));
 
   return (
     <div className="space-y-4">
@@ -199,11 +235,27 @@ export default function SavedReportsPanel({
           <div className="mt-5 flex items-center gap-2 text-sm text-[var(--color-danger)]">
             <AlertCircle size={15} /> {apiErrorMessage(error, 'Could not load saved reports.')}
           </div>
-        ) : list.length === 0 ? (
+        ) : all.length === 0 ? (
           <EmptyBlock icon={Bookmark} title="No saved reports yet">
             Set up a dataset, columns and filters in the Report builder, then press <strong>Save</strong> to keep it here.
           </EmptyBlock>
         ) : (
+          <>
+          <div className="mt-4 space-y-2" data-tile>
+            <div className="flex flex-wrap gap-2 text-[12px]">
+              {([['Saved reports', { kind: 'saved' }], ['Shared with the workspace', { kind: 'saved', shared: '1' }], ['Created by me', { kind: 'saved', mine: '1' }]] as const).map(([l, f]) => (
+                <Drill key={l} entity="reports" scope="none" filters={f} count={n(f)} label={l} variant="cell" className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-transparent px-2.5 py-1">
+                  <b className="tabular-nums">{n(f)}</b> <span className="text-[var(--color-muted)]">{l}</span>
+                </Drill>
+              ))}
+            </div>
+            <SmartSearch facets={SAVED_FACETS} counter={localCounterOf("reports", rows, s, REPORT_FACETS, REPORT_GET)} searchFields={[{ key: 'name', label: 'Name' }, { key: 'dataset', label: 'Dataset' }]} value={s} onChange={setS} placeholder="Search saved reports: name, dataset…">
+              <span className="whitespace-nowrap text-xs text-[var(--color-muted)]"><b data-register-total={list.length}>{list.length}</b> of {all.length}</span>
+            </SmartSearch>
+          </div>
+          {list.length === 0 && (
+            <p className="mt-4 text-sm text-[var(--color-muted)]" data-register-state="empty">No saved reports match. <button className="font-semibold underline" style={{ color: ACCENT }} onClick={() => setS({ q: '', matchOn: [], filters: {} })}>Clear filters</button></p>
+          )}
           <ul className="mt-4 divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
             {list.map((r) => {
               const runnable = !datasets || available.has(r.dataset);
@@ -233,7 +285,7 @@ export default function SavedReportsPanel({
                       {!runnable && <Chip tone="warn">Dataset not available</Chip>}
                     </div>
                     <div className="mt-0.5 text-[13px] text-[var(--color-muted)]">
-                      {labelize(r.dataset)} · {nCols ? `${nCols} column${nCols === 1 ? '' : 's'}` : 'all columns'} ·{' '}
+                      {datasetLabel(r.dataset)} · {nCols ? `${nCols} column${nCols === 1 ? '' : 's'}` : 'all columns'} ·{' '}
                       {nFilters} filter{nFilters === 1 ? '' : 's'}
                       {nAssets > 0 && ` · ${nAssets} asset${nAssets === 1 ? '' : 's'}`}
                     </div>
@@ -269,6 +321,7 @@ export default function SavedReportsPanel({
               );
             })}
           </ul>
+          </>
         )}
       </PanelShell>
 
@@ -276,7 +329,7 @@ export default function SavedReportsPanel({
         <PanelShell
           icon={ClipboardList}
           title="Standard exports"
-          description="Ready-made audit and compliance extracts. No setup — pick a format and download."
+          description="Ready-made audit, compliance and Help Desk extracts. No setup: pick a format and download. Help Desk reports can also be emailed on a schedule, and agents restricted to their own team only see that team's tickets."
         >
           <ul className="mt-4 divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
             {visibleStandard.map((s) => (
@@ -315,15 +368,24 @@ export default function SavedReportsPanel({
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 lg:justify-end">
-                  {(['xlsx'] as const).map((fmt) => {
+                  {(s.dataset ? (['csv', 'xlsx'] as const) : (['xlsx'] as const)).map((fmt) => {
                     const k = `${s.key}:${fmt}`;
                     return (
                       <button key={fmt} onClick={() => downloadStandard(s, fmt)} disabled={busy === k} className={btnRow}>
                         {busy === k ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}{' '}
-                        Excel
+                        {fmt === 'csv' ? 'CSV' : 'Excel'}
                       </button>
                     );
                   })}
+                  {s.dataset && onScheduleDataset && (
+                    <button
+                      onClick={() => onScheduleDataset({ dataset: s.dataset!, columns: datasets?.find((d) => d.key === s.dataset)?.fields ?? [], filters: [], logic: 'AND', format: 'xlsx' })}
+                      className={btnRow}
+                      title="Email this report on a schedule"
+                    >
+                      <CalendarClock size={13} /> Schedule
+                    </button>
+                  )}
                 </div>
               </li>
             ))}

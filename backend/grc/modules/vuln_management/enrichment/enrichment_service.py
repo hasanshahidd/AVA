@@ -182,7 +182,28 @@ def _resolve_asset_criticality_score(db: Session, vuln: Vulnerability) -> Option
     return best
 
 
-def recompute_composite_priority(vuln: Vulnerability, db: Session) -> Optional[float]:
+def _criticality_from_rows(rows) -> tuple:
+    """(criticality text, max criticality_score, internet_exposed) from linked-asset rows of
+    (criticality, criticality_score, internet_facing) — the same reductions as the three
+    per-vuln lookups above, for the batched backfill path."""
+    order = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+    best, best_rank, best_score, exposed = None, 0, None, False
+    for crit, score, inet in rows:
+        key = (crit or "").lower().strip()
+        if order.get(key, 0) > best_rank:
+            best, best_rank = key, order[key]
+        if score is not None:
+            try:
+                val = float(score)
+            except (TypeError, ValueError):
+                val = None
+            if val is not None and (best_score is None or val > best_score):
+                best_score = val
+        exposed = exposed or bool(inet)
+    return best, best_score, exposed
+
+
+def recompute_composite_priority(vuln: Vulnerability, db: Session, asset_rows=None) -> Optional[float]:
     """Compute + store the 7-signal composite priority for one vulnerability from
     its already-stored fields and linked asset — WITHOUT fetching external feeds.
 
@@ -191,18 +212,37 @@ def recompute_composite_priority(vuln: Vulnerability, db: Session) -> Optional[f
     enrichment. (A score left at 0 is what made the Remediation plan read
     "0/100" while the Analysis tab computed the real score live.)
     """
+    if asset_rows is None:
+        crit, crit_score, exposed = (_resolve_asset_criticality(db, vuln),
+                                     _resolve_asset_criticality_score(db, vuln),
+                                     _internet_exposed(db, vuln))
+    else:  # pre-fetched (criticality, criticality_score, internet_facing) rows — batched backfill
+        crit, crit_score, exposed = _criticality_from_rows(asset_rows)
     priority = compute_composite_priority(
         cvss_score=vuln.cvss_score,
         epss_score=vuln.epss_score,
         kev_flag=vuln.kev_flag,
-        asset_criticality=_resolve_asset_criticality(db, vuln),
-        asset_criticality_score=_resolve_asset_criticality_score(db, vuln),
+        asset_criticality=crit,
+        asset_criticality_score=crit_score,
         exploit_maturity=_maturity_from_exploits(vuln),
         attack_vector=_vector_from_cvss(vuln),
-        internet_exposed=_internet_exposed(db, vuln),
+        internet_exposed=exposed,
     )
     vuln.composite_priority = priority
     return priority
+
+
+def composite_priority_breakdown(vuln: Vulnerability, db: Session) -> dict:
+    """Itemised composite priority for one finding from the SAME inputs recompute_composite_priority
+    uses (no external calls, no write). The finding page renders this so it equals the register."""
+    from .priority import composite_breakdown
+    return composite_breakdown(
+        cvss_score=vuln.cvss_score, epss_score=vuln.epss_score, kev_flag=vuln.kev_flag,
+        asset_criticality=_resolve_asset_criticality(db, vuln),
+        asset_criticality_score=_resolve_asset_criticality_score(db, vuln),
+        exploit_maturity=_maturity_from_exploits(vuln), attack_vector=_vector_from_cvss(vuln),
+        internet_exposed=_internet_exposed(db, vuln),
+    )
 
 
 def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000) -> int:
@@ -235,10 +275,27 @@ def backfill_composite_priorities(db: Session, tenant_ids, *, limit: int = 1000)
         logger.exception("composite backfill: query failed")
         return 0
 
+    # One link query for the whole batch instead of three per row (was ~3,000 queries / ~11 s
+    # per register load on a tenant whose NULL rows are mostly un-scorable and so never converge).
+    asset_rows: dict = {}
+    if rows:
+        try:
+            for vid, crit, score, inet in (
+                db.query(VulnerabilityAssetLink.vulnerability_id, ITAsset.criticality,
+                         ITAsset.criticality_score, ITAsset.internet_facing)
+                .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
+                .filter(VulnerabilityAssetLink.vulnerability_id.in_([v.id for v in rows]))
+                .all()
+            ):
+                asset_rows.setdefault(vid, []).append((crit, score, inet))
+        except Exception:
+            logger.exception("composite backfill: link query failed")
+            return 0
+
     scored = 0
     for v in rows:
         try:
-            if recompute_composite_priority(v, db) is not None:
+            if recompute_composite_priority(v, db, asset_rows.get(v.id, [])) is not None:
                 scored += 1
         except Exception:
             logger.exception("composite backfill: recompute failed for vuln %s", getattr(v, "id", None))

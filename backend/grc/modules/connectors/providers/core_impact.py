@@ -16,7 +16,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
@@ -193,6 +193,11 @@ class CoreImpactAdapter(PenTestAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[ExploitConfirmation]:
+        # last_sync_at is naive UTC; record timestamps parse aware. Comparing the two
+        # raised inside _map_exploit, which swallowed it — every incremental sync
+        # silently returned nothing.
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
         workspace = self.config.get("workspace_id")
         if not workspace:
             logger.warning("Core Impact fetch_exploits: no workspace_id configured; returning []")

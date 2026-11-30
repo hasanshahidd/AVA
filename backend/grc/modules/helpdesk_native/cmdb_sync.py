@@ -24,6 +24,7 @@ Design contract (see spec §1–§7):
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -84,6 +85,8 @@ _CIT_NAMES = {
     "CIT-CLOUDSVC": "Cloud Service",
     "CIT-K8S": "Kubernetes Cluster",
     "CIT-APP": "Application",
+    "CIT-PERIPHERAL": "Peripheral / IoT Device",
+    "CIT-ATM": "ATM / Self-service Terminal",
     CIT_SOFTWARE: "Installed Software",
 }
 # Relationship types the sync creates (forward, inverse) — also auto-created, so
@@ -186,14 +189,39 @@ def _is_windows_client(asset) -> bool:
     return any(ed in blob for ed in _WIN_CLIENT_EDITIONS)
 
 
+# Device kinds (platform_kind or the discovery fingerprint's device_type) that are
+# not hosts. 'firewall_echo' is deliberately absent: it is a sweep artefact.
+_NET_DEVICE_TYPES = {"network", "network_device", "router", "switch", "firewall", "wlc",
+                     "access_point", "load_balancer"}
+_PERIPHERAL_TYPES = {"printer", "camera", "voip", "ups", "appliance", "iot"}
+_ATM_RE = re.compile(r"\batm\b|\b(ncr|diebold|wincor|hyosung)\b", re.I)
+
+
+def _device_kind(asset) -> str:
+    pp = getattr(asset, "platform_properties", None)
+    fp = (pp.get("fingerprint") or {}) if isinstance(pp, dict) else {}
+    return str(getattr(asset, "device_type", None) or fp.get("device_type") or "").strip().lower()
+
+
 def map_ci_type_code(asset, category: str) -> str:
     """CI-type CODE for an inventory asset (spec §2, first match wins).
 
+    0. device kind: ATM / peripheral-IoT / network gear (platform_kind, fingerprint
+       device_type, or an ATM make/model/name)
     1. platform_kind  2. asset_role=='application'  3. asset_type
     4. os_family set (Windows client / macOS → workstation, else server)
     5. easm with no other signal → web service   6. fallback → server
     """
     pk = (getattr(asset, "platform_kind", None) or "").strip().lower()
+    dk = _device_kind(asset)
+    # make/model only: names like "ATM-SWITCH-01" are the card switch, not an ATM
+    hw = " ".join(str(getattr(asset, f, None) or "") for f in ("manufacturer", "model"))
+    if _ATM_RE.search(hw) or dk == "atm":
+        return "CIT-ATM"
+    if pk in _PERIPHERAL_TYPES or dk in _PERIPHERAL_TYPES:
+        return "CIT-PERIPHERAL"
+    if dk in _NET_DEVICE_TYPES:
+        return "CIT-NETDEV"
     # platform_kind='server' is the inventory's generic HOST detail model (a box
     # with CPU/RAM/OS), not a server role — a Windows 11 Pro desktop carries it
     # too. So for that kind the OS decides workstation vs server.
@@ -223,6 +251,7 @@ def map_ci_type_code(asset, category: str) -> str:
         "cloud": "CIT-CLOUDSVC",
         "application": "CIT-APP",
         "data": "CIT-DBINST",
+        "database": "CIT-DBINST",
     }
     if at in at_map:
         return at_map[at]

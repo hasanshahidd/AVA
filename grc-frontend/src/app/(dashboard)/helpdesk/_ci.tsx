@@ -32,6 +32,7 @@ export const CRIT_CHIP: Record<string, string> = {
 /** A lightweight CI reference as it rides on /cis rows and the ticket `ci` object. */
 export type CiLite = {
   id: number;
+  location_id?: number | null; // Help Desk location (ui-polish): prefills a new ticket's location
   code?: string | null;
   name?: string | null;
   ci_type?: string | null;
@@ -209,7 +210,8 @@ export function AffectedCiPicker({ value, onChange, disabled }: {
 
       {/* Inline expanding panel (avoids dropdown clipping inside scrolling modals) */}
       {open && !disabled && (
-        <div className="mt-1.5 rounded-[10px] border border-[#EEF1F5] bg-[#F9FAFB] p-2">
+        <div className="mt-1.5 rounded-[10px] border border-[#EEF1F5] bg-[#F9FAFB] p-2"
+          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setOpen(false); } }}>
           <div className="relative mb-1.5">
             <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
             <input value={q} onChange={(e) => setQ(e.target.value)} autoFocus placeholder="Search by name or code…"
@@ -242,7 +244,7 @@ export function AffectedCiPicker({ value, onChange, disabled }: {
                 );
               })
             ) : (
-              <p className="px-2 py-3 text-[12px] text-slate-400">No configuration items yet. Sync the CMDB from the AVA inventory first.</p>
+              <p className="px-2 py-3 text-[12px] text-slate-400">No configuration items yet. Sync the CMDB from the CAIVA inventory first.</p>
             )}
           </div>
         </div>

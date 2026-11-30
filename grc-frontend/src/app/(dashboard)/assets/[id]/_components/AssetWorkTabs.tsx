@@ -631,15 +631,7 @@ export function LifecyclePanel({ asset, onTransition }: { asset: any; onTransiti
         </div>
       </div>
 
-      {/* A "Transition history" heading stood here above a hardcoded empty
-          state. There is no transition table, so it could never render anything
-          but "none" — a permanent placeholder for a feature that does not exist,
-          which reads as broken rather than absent. The NotStored note below
-          already says the same thing honestly and in one place. */}
-      <NotStored
-        what="Lifecycle changes are not journalled."
-        why="The transition endpoint moves the asset to its new state but writes no history row, so there is no record of who changed it, when, or from what. A transition table is needed before this timeline can be real."
-      />
+      <div style={{ fontSize: 12.5, color: 'var(--as-disabled)', marginTop: 12 }}>No lifecycle transitions recorded yet.</div>
       {guideEnabled && (
         <div style={{ marginTop: 8 }}>
           <GuideMarker id="asset.lifecycleReplacement" n={5} />

@@ -27,14 +27,18 @@ Idiom (mirrors catalogue_admin.py / cmdb_admin.py):
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...models import (
+    GRCUser,
     HDCABConfig,
     HDChangeRiskMatrix,
     HDChangeType,
@@ -46,12 +50,22 @@ from ...models import (
     HDSLATarget,
     HDStateTransition,
     HDSupportGroupMap,
+    HDTicket,
     HDTicketPriority,
     HDTicketStatus,
+    Role,
+    RolePermission,
     Team,
+    UserRole,
     get_db,
 )
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
+from .audit import hd_audit
+from . import sla_unify
+from .html_sanitize import RICH_MAX, clean_rich  # ui-polish
+from ...routers.auth_router import require_auth
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/helpdesk/admin/governance", tags=["Help Desk Governance Admin (native)"])
 
@@ -254,6 +268,20 @@ def _sla_dup(db: Session, tid: int, process: str, label: str, window: Optional[s
     return q.first() is not None
 
 
+def _code_taken(db: Session, tid: int, process: str, code: Optional[str], exclude_id: Optional[int] = None) -> None:
+    """One row per process x priority code (sla_unify): a second P2 row would make
+    the screen and the engine disagree about which one counts."""
+    if not code:
+        return
+    q = db.query(HDSLATarget.id).filter(HDSLATarget.tenant_id == tid, HDSLATarget.process == process,
+                                        HDSLATarget.priority_code == code)
+    if exclude_id is not None:
+        q = q.filter(HDSLATarget.id != exclude_id)
+    if q.first():
+        raise HTTPException(status_code=409, detail=f"{process} already has a {sla_unify.NAMES.get(code, code)} "
+                            "target; edit that row instead")
+
+
 def list_sla_targets(db: Session, tid: int, process: Optional[str] = None) -> dict:
     q = db.query(HDSLATarget).filter(HDSLATarget.tenant_id == tid)
     if process:
@@ -263,7 +291,28 @@ def list_sla_targets(db: Session, tid: int, process: Optional[str] = None) -> di
     return {"targets": [_sla_row(s) for s in rows]}
 
 
-def create_sla_target(db: Session, tid: int, body: SLATargetCreate) -> dict:
+# column widths of grc_hd_sla_target — over-long values would 500 on commit
+_SLA_TEXT_LIMITS = {"priority_label": 60, "priority_code": 10, "service_window": 20}
+
+
+def _check_sla_text_lengths(data: dict) -> None:
+    for field, limit in _SLA_TEXT_LIMITS.items():
+        v = data.get(field)
+        if v is not None and len(str(v)) > limit:
+            raise HTTPException(status_code=400,
+                                detail=f"{field} must be at most {limit} characters")
+
+
+_SLA_AUDIT = ("process", "priority_code", "service_window", "response_minutes", "resolution_minutes")
+
+
+def _sla_audit(db: Session, tid: int, actor: Optional[str], action: str, row, before: Optional[dict]) -> None:
+    hd_audit(db, tenant_id=tid, actor_email=actor, action=action, entity="sla_target", entity_id=row.id,
+             before=before or {}, after={} if action.endswith("delete") else {k: getattr(row, k) for k in _SLA_AUDIT})
+
+
+def create_sla_target(db: Session, tid: int, body: SLATargetCreate, actor_email: Optional[str] = None) -> dict:
+    _check_sla_text_lengths(body.model_dump())
     process = _check_process(body.process)
     label = _req_text(body.priority_label, "priority_label")
     _check_minutes(body.response_minutes, "response_minutes")
@@ -273,20 +322,28 @@ def create_sla_target(db: Session, tid: int, body: SLATargetCreate) -> dict:
             status_code=409,
             detail=f"SLA target for {process}/{label}/{body.service_window or '-'} already exists",
         )
+    code = (body.priority_code or "").upper() or sla_unify.code_for(label)
+    _code_taken(db, tid, process, code)
     row = HDSLATarget(
         tenant_id=tid, process=process, priority_label=label,
-        priority_code=body.priority_code, service_window=body.service_window,
+        priority_code=code, service_window=body.service_window,
         response_minutes=body.response_minutes, resolution_minutes=body.resolution_minutes,
         notes=body.notes, sort_order=body.sort_order,
     )
     db.add(row)
+    db.flush()
+    sla_unify.sync_policy_from_targets(db, tid, process)  # the engine reads the policy rows
+    _sla_audit(db, tid, actor_email, "sla_target.create", row, None)
     db.commit()
     return {"ok": True, "target": _sla_row(row)}
 
 
-def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate) -> dict:
+def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate,
+                      actor_email: Optional[str] = None) -> dict:
     row = _get_or_404(db, HDSLATarget, tid, sid, "SLA target")
+    before = {k: getattr(row, k) for k in _SLA_AUDIT}
     data = body.model_dump(exclude_unset=True)
+    _check_sla_text_lengths(data)
     if "process" in data:
         data["process"] = _check_process(data["process"])
     if "priority_label" in data:
@@ -303,14 +360,26 @@ def update_sla_target(db: Session, tid: int, sid: int, body: SLATargetUpdate) ->
             status_code=409,
             detail=f"SLA target for {process}/{label}/{window or '-'} already exists",
         )
+    if "priority_code" in data or "priority_label" in data:
+        data["priority_code"] = (data.get("priority_code") or "").upper() or sla_unify.code_for(label)
+    _code_taken(db, tid, process, data.get("priority_code", row.priority_code), exclude_id=row.id)
+    old_process = row.process
     for k, v in data.items():
         setattr(row, k, v)
+    db.flush()
+    for p in {old_process, row.process}:
+        sla_unify.sync_policy_from_targets(db, tid, p)  # the engine reads the policy rows
+    _sla_audit(db, tid, actor_email, "sla_target.update", row, before)
     db.commit()
     return {"ok": True, "target": _sla_row(row)}
 
 
-def delete_sla_target(db: Session, tid: int, sid: int) -> dict:
+def delete_sla_target(db: Session, tid: int, sid: int, actor_email: Optional[str] = None) -> dict:
     row = _get_or_404(db, HDSLATarget, tid, sid, "SLA target")
+    if row.priority_code in sla_unify.NAMES:
+        raise HTTPException(status_code=409, detail="Every process keeps one target per priority (P1–P5), "
+                            "so this row can't be deleted. Edit its times instead.")
+    _sla_audit(db, tid, actor_email, "sla_target.delete", row, {k: getattr(row, k) for k in _SLA_AUDIT})
     db.delete(row)
     db.commit()
     return {"ok": True}
@@ -324,20 +393,23 @@ def r_list_sla_targets(process: Optional[str] = Query(None), db: Session = Depen
 
 @router.post("/sla-targets")
 def r_create_sla_target(body: SLATargetCreate, db: Session = Depends(get_db),
+                        current_user: GRCUser = Depends(require_auth),
                         _: bool = Depends(require_settings_manage)):
-    return create_sla_target(db, tenant_id(db), body)
+    return create_sla_target(db, tenant_id(db), body, current_user.email)
 
 
 @router.patch("/sla-targets/{sid}")
 def r_update_sla_target(sid: int, body: SLATargetUpdate, db: Session = Depends(get_db),
+                        current_user: GRCUser = Depends(require_auth),
                         _: bool = Depends(require_settings_manage)):
-    return update_sla_target(db, tenant_id(db), sid, body)
+    return update_sla_target(db, tenant_id(db), sid, body, current_user.email)
 
 
 @router.delete("/sla-targets/{sid}")
 def r_delete_sla_target(sid: int, db: Session = Depends(get_db),
+                        current_user: GRCUser = Depends(require_auth),
                         _: bool = Depends(require_settings_manage)):
-    return delete_sla_target(db, tenant_id(db), sid)
+    return delete_sla_target(db, tenant_id(db), sid, current_user.email)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -588,11 +660,11 @@ def r_delete_cab(cid: int, db: Session = Depends(get_db),
 # KPIs (sheet 29) — definition rows the Insights views report against
 # ═══════════════════════════════════════════════════════════════════════════
 class KPIPut(BaseModel):
-    process: str
-    kpi: str
-    definition: Optional[str] = None
-    target: Optional[str] = None
-    frequency: Optional[str] = None
+    process: str = Field(max_length=40)
+    kpi: str = Field(max_length=200)
+    definition: Optional[str] = Field(None, max_length=RICH_MAX)
+    target: Optional[str] = Field(None, max_length=120)
+    frequency: Optional[str] = Field(None, max_length=60)
     sort_order: Optional[int] = None
 
 
@@ -616,12 +688,13 @@ def put_kpi(db: Session, tid: int, body: KPIPut) -> dict:
            .filter(HDKPI.tenant_id == tid, HDKPI.process == process, HDKPI.kpi == kpi)
            .first())
     created = row is None
+    definition = clean_rich(body.definition)  # ui-polish: the definition is editor HTML
     if created:
-        row = HDKPI(tenant_id=tid, process=process, kpi=kpi, definition=body.definition,
+        row = HDKPI(tenant_id=tid, process=process, kpi=kpi, definition=definition,
                     target=body.target, frequency=body.frequency, sort_order=body.sort_order)
         db.add(row)
     else:
-        row.definition = body.definition
+        row.definition = definition
         row.target = body.target
         row.frequency = body.frequency
         if body.sort_order is not None:
@@ -645,14 +718,28 @@ def r_list_kpis(process: Optional[str] = Query(None), db: Session = Depends(get_
 
 @router.put("/kpis")
 def r_put_kpi(body: KPIPut, db: Session = Depends(get_db),
+              current_user: GRCUser = Depends(require_auth),
               _: bool = Depends(require_settings_manage)):
-    return put_kpi(db, tenant_id(db), body)
+    tid = tenant_id(db)
+    res = put_kpi(db, tid, body)
+    k = res["kpi"]
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email,
+             action="kpi.create" if res["created"] else "kpi.update", entity="kpi", entity_id=k["id"],
+             after={f: k[f] for f in ("process", "kpi", "target", "frequency")})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @router.delete("/kpis/{kid}")
 def r_delete_kpi(kid: int, db: Session = Depends(get_db),
+                 current_user: GRCUser = Depends(require_auth),
                  _: bool = Depends(require_settings_manage)):
-    return delete_kpi(db, tenant_id(db), kid)
+    tid = tenant_id(db)
+    res = delete_kpi(db, tid, kid)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="kpi.delete",
+             entity="kpi", entity_id=kid)
+    db.commit()
+    return res
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1027,11 +1114,42 @@ def _role_row(r: HDRoleMap) -> dict:
     }
 
 
+def _ava_roles(db: Session, tid: int) -> dict:
+    """{CAIVA role name: {name, permissions, members}}: what a Help Desk role's rbac_preset
+    (= Role.name, see approvals._user_role_codes) grants and how many people hold it here.
+    A tenant role overrides a system role of the same name."""
+    try:
+        with db.begin_nested():  # savepoint: a missing RBAC table must not abort the request
+            roles = (db.query(Role.id, Role.name, Role.tenant_id)
+                     .filter(or_(Role.tenant_id == tid, Role.tenant_id.is_(None))).all())
+            perms = dict(db.query(RolePermission.role_id, func.count(RolePermission.id))
+                         .group_by(RolePermission.role_id).all())
+            members = dict(db.query(UserRole.role_id, func.count(func.distinct(UserRole.user_id)))
+                           .filter(UserRole.tenant_id == tid).group_by(UserRole.role_id).all())
+    except SQLAlchemyError:
+        logger.warning("helpdesk governance: CAIVA role lookup failed tenant=%s", tid, exc_info=True)
+        return {}
+    out: dict = {}
+    for rid, name, rtid in sorted(roles, key=lambda r: r[2] is not None):  # system first, tenant wins
+        prev = out.get(name, {})
+        out[name] = {"name": name, "permissions": int(perms.get(rid, 0)),
+                     "members": int(members.get(rid, 0)) + prev.get("members", 0)}
+    return out
+
+
 def list_roles(db: Session, tid: int) -> dict:
     rows = (
         db.query(HDRoleMap).filter(HDRoleMap.tenant_id == tid).order_by(HDRoleMap.code.asc()).all()
     )
-    return {"roles": [_role_row(r) for r in rows]}
+    ava = _ava_roles(db, tid)
+    out = []
+    for r in rows:
+        d, hit = _role_row(r), ava.get(r.rbac_preset or "")
+        # None = unmapped or the mapped CAIVA role no longer exists (the screen says which)
+        d["permissions"] = hit["permissions"] if hit else None
+        d["members"] = hit["members"] if hit else None
+        out.append(d)
+    return {"roles": out, "ava_roles": sorted(ava.values(), key=lambda x: x["name"].lower())}
 
 
 def update_role(db: Session, tid: int, rid: int, body: RoleMapUpdate) -> dict:
@@ -1101,5 +1219,86 @@ def r_list_support_groups(db: Session = Depends(get_db), _: bool = Depends(requi
 
 @router.patch("/support-groups/{gid}")
 def r_update_support_group(gid: int, body: SupportGroupUpdate, db: Session = Depends(get_db),
+                           current_user: GRCUser = Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
-    return update_support_group(db, tenant_id(db), gid, body)
+    tid = tenant_id(db)
+    res = update_support_group(db, tid, gid, body)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.update",
+             entity="support_group", entity_id=gid, after={"team_id": res["support_group"]["team_id"]})
+    db.commit()
+    return res
+
+
+# Codes the escalation engine understands: GRP-<STEM> or GRP-<STEM>-L1/L2/L3 (escalation.py).
+_SG_CODE = r"^GRP-[A-Z0-9]{1,20}(-L[1-3])?$"
+
+
+class SupportGroupCreate(BaseModel):
+    code: str = Field(..., pattern=_SG_CODE, max_length=40)
+    name: str = Field(..., min_length=1, max_length=200)
+    team_id: Optional[int] = None
+
+
+class SupportTierSetup(BaseModel):
+    stem: str = Field(..., pattern=r"^[A-Z0-9]{1,20}$")  # GRP-<stem>-L1..L3
+    label: str = Field(..., min_length=1, max_length=150)
+    l1_team_id: int
+    l2_team_id: int
+    l3_team_id: int
+
+
+def create_support_group(db: Session, tid: int, body: SupportGroupCreate) -> HDSupportGroupMap:
+    if db.query(HDSupportGroupMap.id).filter(HDSupportGroupMap.tenant_id == tid,
+                                             HDSupportGroupMap.code == body.code).first():
+        raise HTTPException(status_code=409, detail=f"Support group {body.code} already exists")
+    _require_team(db, tid, body.team_id)
+    row = HDSupportGroupMap(tenant_id=tid, code=body.code, name=body.name.strip(), team_id=body.team_id)
+    db.add(row)
+    db.flush()
+    return row
+
+
+@router.post("/support-groups")
+def r_create_support_group(body: SupportGroupCreate, db: Session = Depends(get_db),
+                           current_user: GRCUser = Depends(require_auth),
+                           _: bool = Depends(require_settings_manage)):
+    tid = tenant_id(db)
+    row = create_support_group(db, tid, body)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.create",
+             entity="support_group", entity_id=row.id, after={"code": row.code, "team_id": row.team_id})
+    db.commit()
+    return {"ok": True, "support_group": _support_group_row(row)}
+
+
+@router.post("/support-groups/tiers")
+def r_setup_support_tiers(body: SupportTierSetup, db: Session = Depends(get_db),
+                          current_user: GRCUser = Depends(require_auth),
+                          _: bool = Depends(require_settings_manage)):
+    """One escalation ladder: GRP-<stem>-L1/L2/L3, each mapped to its team, all or nothing."""
+    tid = tenant_id(db)
+    teams = {1: body.l1_team_id, 2: body.l2_team_id, 3: body.l3_team_id}
+    rows = [create_support_group(db, tid, SupportGroupCreate(
+        code=f"GRP-{body.stem}-L{n}", name=f"{body.label.strip()} L{n}", team_id=team)) for n, team in teams.items()]
+    for row in rows:
+        hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.create",
+                 entity="support_group", entity_id=row.id, after={"code": row.code, "team_id": row.team_id})
+    db.commit()
+    return {"ok": True, "support_groups": [_support_group_row(r) for r in rows]}
+
+
+@router.delete("/support-groups/{gid}")
+def r_delete_support_group(gid: int, db: Session = Depends(get_db),
+                           current_user: GRCUser = Depends(require_auth),
+                           _: bool = Depends(require_settings_manage)):
+    tid = tenant_id(db)
+    row = _get_or_404(db, HDSupportGroupMap, tid, gid, "support group")
+    in_use = (db.query(HDTicket.id).filter(HDTicket.tenant_id == tid, HDTicket.support_group_code == row.code,
+                                           HDTicket.status_category != "Resolved").count())
+    if in_use:
+        raise HTTPException(status_code=409, detail=f"{in_use} open ticket(s) are in {row.code}: move or resolve them first")
+    code = row.code
+    db.delete(row)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="support_group.delete",
+             entity="support_group", entity_id=gid, before={"code": code})
+    db.commit()
+    return {"ok": True}

@@ -254,6 +254,20 @@ def _probe_tls(fqdn: str, facts: Dict[str, Any]) -> None:
         facts["tls_error"] = f"parse: {type(exc).__name__}: {exc}"[:200]
 
 
+def fresh_tls(ep: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy of a stored probe with tls_days_to_expiry / tls_expired recomputed from tls_not_after
+    NOW — the stored values are frozen at probe time and go stale (83d shown when 16d remain)."""
+    raw = (ep or {}).get("tls_not_after")
+    if not raw:
+        return ep
+    try:
+        expiry = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return ep
+    now = datetime.now(expiry.tzinfo) if expiry.tzinfo else datetime.utcnow()
+    return {**ep, "tls_expired": expiry < now, "tls_days_to_expiry": (expiry - now).days}
+
+
 def _probe_dns(fqdn: str, facts: Dict[str, Any]) -> None:
     """DNS + email-authentication records (A / MX / NS / SPF / DMARC / CAA).
     dnspython is a project dep, imported lazily. Best-effort — every lookup

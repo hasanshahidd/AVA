@@ -18,6 +18,7 @@ import json
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
@@ -25,14 +26,14 @@ from urllib.parse import parse_qs, unquote, urlparse
 USER, PASSWORD = "servicedesk", "Demo-Pass-1"
 
 ATTRS = {
-    "in": {"ref_num", "summary", "description", "priority", "customer", "status", "group", "category"},
+    "in": {"ref_num", "summary", "description", "priority", "customer", "status", "group", "category", "last_mod_dt"},
     "cnt": {"userid", "last_name", "first_name"},
     "nr": {"name", "system_name", "dns_name", "alarm_id", "mac_address", "serial_number", "manufacturer",
-           "model", "location", "class", "family", "status", "delete_flag", "is_ci"},
-    "alg": {"call_req_id", "type", "description"},
+           "model", "location", "class", "family", "status", "delete_flag", "is_ci", "resp_contact"},
+    "alg": {"call_req_id", "type", "description", "internal", "analyst", "time_stamp"},
 }
 SREL = {"priority", "customer", "status", "group", "category", "manufacturer", "model", "location",
-        "class", "family", "call_req_id", "type"}
+        "class", "family", "call_req_id", "type", "resp_contact"}
 
 
 class State:
@@ -78,7 +79,8 @@ def _where(rows: List[Dict[str, Any]], wc: Optional[str]) -> List[Dict[str, Any]
         k, v = m.group(1), m.group(2)
         v = v[1:-1].replace("''", "'") if v.startswith("'") else v
         cur = row.get(k)
-        cur = cur.get("@COMMON_NAME") if isinstance(cur, dict) else cur
+        if isinstance(cur, dict):  # an SREL matches its name, id or persistent id (cr:<id>)
+            return v in (cur.get("@COMMON_NAME"), cur.get("@id"), f"cr:{cur.get('@id')}")
         return str(cur if cur is not None else "") == v
     if " OR " in wc:
         parts = wc.split(" OR ")
@@ -188,12 +190,14 @@ def make_handler(state: State):
                         return self._send(400, {"error": "AHD03053: Missing required field: Affected End User"})
                     ref = str(state.next_ref)
                     state.next_ref += 1
-                    rec = {"status": {"@COMMON_NAME": "Open"}, **rec, "ref_num": ref}
+                    rec = {"status": {"@COMMON_NAME": "Open"}, **rec, "ref_num": ref, "last_mod_dt": int(time.time())}
                     row = state.add("in", rec, cn=ref)
                 elif obj == "nr":
                     if "name" not in rec or "class" not in rec:
                         return self._send(400, {"error": "AHD03053: Missing required field: name/class"})
                     row = state.add("nr", {"delete_flag": 0, "is_ci": 1, **rec})
+                elif obj == "alg":
+                    row = state.add("alg", {"internal": 0, **rec, "time_stamp": int(time.time())})
                 else:
                     row = state.add(obj, rec)
             return self._send(201, {obj: self._view(row, attrs)})
@@ -212,6 +216,8 @@ def make_handler(state: State):
                 return self._send(400, {"error": "AHD03053: bad attributes"})
             with state.lock:
                 row.update(rec)
+                if obj == "in":
+                    row["last_mod_dt"] = int(time.time())
             return self._send(200, {obj: self._view(row, [])})
 
         def do_GET(self):  # noqa: N802

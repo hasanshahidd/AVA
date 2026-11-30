@@ -4,14 +4,16 @@
 // a modal, styled form controls, buttons, and a thin apiClient mutation helper.
 // Everything is tenant-scoped through apiClient (auth header + X-Tenant-Slug).
 // Private file: not a route.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X, Plus, Loader2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { alertDialog, confirmDialog } from "./_confirm";
+import { AiFieldChip, AiFillButton, AiFillScope } from "./_ai_scope"; // rd-forms: Fill with AI in every form
 
 // ── apiClient mutation wrapper ──────────────────────────────────────────────
 /** POST/PUT/DELETE a helpdesk endpoint; returns {ok,data} or {ok:false,error}. */
 export async function hdCall(
-  method: "post" | "put" | "delete",
+  method: "post" | "put" | "patch" | "delete",
   path: string,
   body?: unknown,
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
@@ -84,7 +86,7 @@ export function Modal({
   children,
   footer,
   wide,
-  side,
+  fullscreen,
 }: {
   open: boolean;
   onClose: () => void;
@@ -93,57 +95,84 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
-  side?: boolean;
+  fullscreen?: boolean;
 }) {
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // An inner picker that handled Escape calls preventDefault: close only that picker, not the form.
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+  // Full-screen view: move focus into it and stop the page behind from scrolling.
+  const fullRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open || !fullscreen) return;
+    fullRef.current?.focus();
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, [open, fullscreen]);
+  const titleId = useId();
   if (!open) return null;
-  if (side) {
-    // Right-side drawer (slides in from the edge) instead of a centered box.
+  if (fullscreen) {
+    // Full-screen working view (owner: no side windows); form stays at a readable width.
     return (
-      <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40" onClick={onClose}>
-        <div
-          className={`flex h-full w-full ${wide ? "max-w-xl" : "max-w-md"} flex-col bg-white shadow-2xl`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-start justify-between gap-4 border-b border-[#EEF1F5] px-5 py-3.5">
+      <AiFillScope header>
+      <div ref={fullRef} tabIndex={-1} className="fixed inset-0 z-50 flex flex-col bg-[#F6F7FB] outline-none" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="border-b border-[#EEF1F5] bg-white">
+          <div className="mx-auto flex max-w-5xl items-start justify-between gap-4 px-6 py-4">
             <div>
-              <h2 className="m-0 text-[15px] font-semibold text-[#0F172A]">{title}</h2>
-              {subtitle && <p className="m-0 mt-0.5 text-[12px] text-[#64748B]">{subtitle}</p>}
+              <h2 className="m-0 text-[17px] font-semibold text-[#0F172A]">{title}</h2>
+              {subtitle && <p className="m-0 mt-0.5 text-[12.5px] text-[#64748B]">{subtitle}</p>}
             </div>
-            <button onClick={onClose} className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
-              <X size={16} />
-            </button>
+            <div className="flex items-center gap-2">
+              <AiFillButton />
+              <button onClick={onClose} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
+                <X size={18} />
+              </button>
+            </div>
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-          {footer && <div className="flex items-center justify-end gap-2 border-t border-[#EEF1F5] px-5 py-3">{footer}</div>}
         </div>
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto max-w-5xl px-6 py-6">
+            <div className="rounded-xl border border-[#EEF1F5] bg-white p-6">{children}</div>
+          </div>
+        </div>
+        {footer && (
+          <div className="border-t border-[#EEF1F5] bg-white">
+            <div className="mx-auto flex max-w-5xl items-center justify-end gap-2 px-6 py-3">{footer}</div>
+          </div>
+        )}
       </div>
+      </AiFillScope>
     );
   }
   return (
+    <AiFillScope header>
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 sm:p-8" onClick={onClose}>
       <div
         className={`mt-4 w-full ${wide ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
+        role="dialog" aria-modal="true" aria-labelledby={titleId}
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#EEF1F5] px-5 py-3.5">
           <div>
-            <h2 className="m-0 text-[15px] font-semibold text-[#0F172A]">{title}</h2>
+            <h2 id={titleId} className="m-0 text-[15px] font-semibold text-[#0F172A]">{title}</h2>
             {subtitle && <p className="m-0 mt-0.5 text-[12px] text-[#64748B]">{subtitle}</p>}
           </div>
-          <button onClick={onClose} className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
-            <X size={16} />
-          </button>
+          <div className="flex items-center gap-2">
+            <AiFillButton />
+            <button type="button" onClick={onClose} aria-label="Close" className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
+              <X size={16} />
+            </button>
+          </div>
         </div>
         <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
         {footer && <div className="flex items-center justify-end gap-2 border-t border-[#EEF1F5] px-5 py-3">{footer}</div>}
       </div>
     </div>
+    </AiFillScope>
   );
 }
 
@@ -156,6 +185,7 @@ export function Field({ label, required, hint, children }: { label: string; requ
         {required && <span className="text-rose-500"> *</span>}
       </span>
       {children}
+      <AiFieldChip label={label} />
       {hint && <span className="mt-1 block text-[11px] text-[#94A3B8]">{hint}</span>}
     </label>
   );
@@ -178,10 +208,12 @@ export function Select({ children, ...rest }: React.SelectHTMLAttributes<HTMLSel
   );
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+export function Toggle({ checked, onChange, label, ariaLabel }: { checked: boolean; onChange: (v: boolean) => void; label?: string; ariaLabel?: string }) {
   return (
     <button
       type="button"
+      aria-pressed={checked}
+      aria-label={ariaLabel}
       onClick={() => onChange(!checked)}
       className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#334155]"
     >
@@ -235,12 +267,12 @@ export function Section({
 export function useConfirmDelete() {
   const [pending, setPending] = useState<string | null>(null);
   const run = async (key: string, label: string, fn: () => Promise<{ ok: boolean; error?: string }>, onDone: () => void) => {
-    if (!window.confirm(`Delete “${label}”? This cannot be undone.`)) return;
+    if (!(await confirmDialog({ title: "Delete?", message: `Delete “${label}”? This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     setPending(key);
     const r = await fn();
     setPending(null);
     if (r.ok) onDone();
-    else window.alert(r.error || "Delete failed.");
+    else void alertDialog(r.error || "The delete did not go through. Please try again.", "Could not delete");
   };
   return { pending, run };
 }

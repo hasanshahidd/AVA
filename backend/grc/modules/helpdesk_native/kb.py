@@ -5,7 +5,7 @@ write surface converted 1:1 from the forked Frappe app:
 
   * helpdesk/api/knowledge_base.py — get_article, delete_articles, create_category,
     move_to_category, get_categories, get_category_articles, merge_category,
-    get_general_category, get_category_title, increment_views
+    get_category_title, increment_views (get_general_category dropped: no caller)
   * helpdesk/.../hd_article/hd_article.py — set_feedback, and the save-hooks
     (published_on stamp, archive-nulls-category, content-required-on-publish,
     ">=1 article per category" invariant) folded into create/update/delete.
@@ -32,22 +32,26 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from typing import Optional
+from typing import Literal, Optional
 
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...models import (GRCUser, HDAgent, HDArticle, HDArticleCategory,
                        HDArticleFeedback, get_db)
 from ...routers.auth_router import require_auth
+from .attachments import article_attachments
+from .audit import hd_audit
+from .html_sanitize import clean_rich  # rte
+from .kb_visibility import VISIBILITIES, is_public, public_only, requester_may_read  # rd-rca-kb
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
 
 GENERAL = "General"
 
 
-def list_articles(db: Session, tid: int, published_only: bool = True) -> dict:
+def list_articles(db: Session, tid: int, published_only: bool = True, include_internal: bool = False) -> dict:
     """§A10. Per-article helpful/not_helpful have no native store yet (the model
     map defers HD Article Feedback), so they serialize as 0 — exactly what the
     proxy returns for an article with no feedback rows. `categories` is the
@@ -56,10 +60,14 @@ def list_articles(db: Session, tid: int, published_only: bool = True) -> dict:
     SECURITY (audit M1 — KB draft leak): `published_only` defaults to True so a
     requester/portal caller never sees Draft/Archived titles, authors or metadata.
     The agent-console caller that manages drafts must pass published_only=False
-    explicitly (it is tickets:view/kb:view gated, so only staff reach it)."""
+    explicitly (it is tickets:view/kb:view gated, so only staff reach it).
+    rd-rca-kb: the published view is also public-only (agents-only articles stay off the portal) unless an
+    agent-side caller passes include_internal=True."""
     q = db.query(HDArticle).filter(HDArticle.tenant_id == tid)
     if published_only:
         q = q.filter(HDArticle.status == "Published")
+        if not include_internal:
+            q = q.filter(public_only())
     rows = q.order_by(HDArticle.updated_at.desc()).all()
     cats: Counter = Counter()
     articles = []
@@ -75,6 +83,7 @@ def list_articles(db: Session, tid: int, published_only: bool = True) -> dict:
             "author": a.author,
             "modified": iso(a.updated_at),
             "views": a.views or 0,
+            "visibility": "public" if is_public(a) else "internal",  # rd-rca-kb
             "helpful": 0,
             "not_helpful": 0,
         })
@@ -166,7 +175,7 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
     a = _get_article(db, tid, name)
     if not a:
         raise HTTPException(status_code=404, detail="not found")
-    if not _is_agent(db, tid, email) and a.status != "Published":
+    if not _is_agent(db, tid, email) and not requester_may_read(a):  # rd-rca-kb: + agents-only articles
         raise HTTPException(status_code=403, detail="Access denied")
     feedback = (
         db.query(HDArticleFeedback.feedback)
@@ -180,16 +189,21 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
         "author": a.author,  # GAP: Frappe returned an avatar-info dict (see header)
         "creation": iso(a.created_at),
         "status": a.status,
+        "visibility": "public" if is_public(a) else "internal",  # rd-rca-kb
         "published_on": iso(a.published_on),
         "modified": iso(a.updated_at),
         "category_name": a.category.category_name if a.category else None,
         "category_id": str(a.category_id) if a.category_id else None,
         "feedback": int(feedback),
+        # file metadata only — bytes go through /helpdesk/attachments/{id}/download,
+        # which re-checks this same Published/agent gate.
+        "attachments": article_attachments(db, tid, a.id),
     }
 
 
-def get_categories(db: Session, tid: int) -> dict:
-    """knowledge_base.get_categories: published counts, drop empties, sort desc."""
+def get_categories(db: Session, tid: int, include_empty: bool = False, include_internal: bool = True) -> dict:
+    """knowledge_base.get_categories: published counts, drop empties, sort desc.
+    include_empty keeps categories with no published article (KB admin move target)."""
     rows = (
         db.query(HDArticleCategory)
         .filter(HDArticleCategory.tenant_id == tid)
@@ -197,14 +211,10 @@ def get_categories(db: Session, tid: int) -> dict:
     )
     out = []
     for c in rows:
-        count = (
-            db.query(HDArticle)
-            .filter(HDArticle.tenant_id == tid,
-                    HDArticle.category_id == c.id,
-                    HDArticle.status == "Published")
-            .count()
-        )
-        if count > 0:
+        q = db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.category_id == c.id,
+                                       HDArticle.status == "Published")
+        count = (q if include_internal else q.filter(public_only())).count()
+        if count > 0 or include_empty:
             out.append({
                 "name": str(c.id),
                 "category_name": c.category_name,
@@ -215,18 +225,14 @@ def get_categories(db: Session, tid: int) -> dict:
     return {"categories": out}
 
 
-def get_category_articles(db: Session, tid: int, category: str) -> dict:
+def get_category_articles(db: Session, tid: int, category: str, include_internal: bool = True) -> dict:
     """knowledge_base.get_category_articles: published articles, 100-char text preview."""
     cat = _get_category(db, tid, category)
     if not cat:
         return {"articles": []}
-    rows = (
-        db.query(HDArticle)
-        .filter(HDArticle.tenant_id == tid,
-                HDArticle.category_id == cat.id,
-                HDArticle.status == "Published")
-        .all()
-    )
+    q = db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.category_id == cat.id,
+                                   HDArticle.status == "Published")
+    rows = (q if include_internal else q.filter(public_only())).all()
     return {"articles": [{
         "name": str(a.id),
         "title": a.title,
@@ -235,12 +241,6 @@ def get_category_articles(db: Session, tid: int, category: str) -> dict:
         "author": a.author,  # GAP: raw string, not Frappe avatar-info dict
         "content": str(BeautifulSoup(a.content or "", "html.parser").text)[:100],
     } for a in rows]}
-
-
-def get_general_category(db: Session, tid: int) -> Optional[str]:
-    """knowledge_base.get_general_category: the General category's id, or None."""
-    c = _general_category(db, tid)
-    return str(c.id) if c else None
 
 
 def get_category_title(db: Session, tid: int, category: str) -> Optional[str]:
@@ -255,7 +255,7 @@ def get_article_stats(db: Session, tid: int, name: str, email: Optional[str]) ->
     a = _get_article(db, tid, name)
     if not a:
         raise HTTPException(status_code=404, detail="not found")
-    if not _is_agent(db, tid, email) and a.status != "Published":
+    if not _is_agent(db, tid, email) and not requester_may_read(a):  # rd-rca-kb: + agents-only articles
         raise HTTPException(status_code=403, detail="Access denied")
     likes = (
         db.query(HDArticleFeedback)
@@ -302,8 +302,9 @@ def create_article(db: Session, tid: int, email: Optional[str], payload: dict) -
         title=payload.get("title") or "New Article",
         category_id=payload.get("category_id"),
         status=payload.get("status") or "Draft",
-        content=payload.get("content"),
+        content=clean_rich(payload.get("content")),  # rte
         author=email,
+        visibility=payload.get("visibility") if payload.get("visibility") in VISIBILITIES else "public",  # rd-rca-kb
     )
     _apply_save_hooks(a)
     db.add(a)
@@ -328,9 +329,11 @@ def update_article(db: Session, tid: int, name: str, email: Optional[str],
     if payload.get("title") is not None:
         a.title = payload["title"]
     if "content" in payload:
-        a.content = payload["content"]
+        a.content = clean_rich(payload["content"])  # rte
     if payload.get("status") is not None:
         a.status = payload["status"]
+    if payload.get("visibility") in VISIBILITIES:  # rd-rca-kb
+        a.visibility = payload["visibility"]
 
     _apply_save_hooks(a)
     db.commit()
@@ -380,10 +383,13 @@ def move_to_category(db: Session, tid: int, category: str, articles: list[str]) 
         raise HTTPException(status_code=404, detail="category not found")
     for name in articles:
         a = _get_article(db, tid, name)
-        if not a:
+        if not a or a.category_id == target.id:
             continue
         if _category_article_count(db, tid, a.category_id) == 1:
-            raise HTTPException(status_code=400, detail="Category must have atleast one article")
+            src = a.category.category_name if a.category else "its category"
+            raise HTTPException(status_code=400, detail=(
+                f"“{a.title}” is the last article in {src}; a category must keep at least one "
+                "article, so it can't be moved out."))
         a.category_id = target.id
     db.commit()
     return {"ok": True}
@@ -409,22 +415,28 @@ def merge_category(db: Session, tid: int, source: str, target: str) -> dict:
 
 
 def delete_category(db: Session, tid: int, name: str) -> dict:
-    """hd_article_category.on_trash: General can't be deleted; orphaned articles
-    reparent to General. If no General exists, null their category (FK-safe) rather
-    than orphan them against a deleted row — Frappe relies on a seeded General."""
+    """hd_article_category.on_trash: General can't be deleted; the category's articles
+    reparent to General. Frappe relies on a seeded General and nothing seeds one here
+    (create_category refuses the name), so it is created on demand rather than leaving
+    the articles Uncategorised."""
     cat = _get_category(db, tid, name)
     if not cat:
         raise HTTPException(status_code=404, detail="not found")
     if cat.category_name == GENERAL:
         raise HTTPException(status_code=400, detail="General category can't be deleted")
-    general = _general_category(db, tid)
-    new_cat_id = general.id if general else None
-    (db.query(HDArticle)
-       .filter(HDArticle.tenant_id == tid, HDArticle.category_id == cat.id)
-       .update({HDArticle.category_id: new_cat_id}, synchronize_session=False))
+    moved = _category_article_count(db, tid, cat.id)
+    general = _general_category(db, tid) if moved else None
+    if moved and not general:
+        general = HDArticleCategory(tenant_id=tid, category_name=GENERAL)
+        db.add(general)
+        db.flush()
+    if moved:
+        (db.query(HDArticle)
+           .filter(HDArticle.tenant_id == tid, HDArticle.category_id == cat.id)
+           .update({HDArticle.category_id: general.id}, synchronize_session=False))
     db.delete(cat)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "moved": moved}
 
 
 def set_feedback(db: Session, tid: int, name: str, email: Optional[str], value: int) -> dict:
@@ -461,6 +473,7 @@ class ArticleBody(BaseModel):
     content: Optional[str] = None
     status: Optional[str] = None
     category_id: Optional[int] = None
+    visibility: Optional[Literal["public", "internal"]] = None  # rd-rca-kb: internal = agents only
 
 
 class CategoryCreate(BaseModel):
@@ -468,13 +481,13 @@ class CategoryCreate(BaseModel):
 
 
 class MoveBody(BaseModel):
-    category: str
-    articles: list[str]
+    category: str = Field(max_length=40)
+    articles: list[str] = Field(min_length=1, max_length=500)
 
 
 class MergeBody(BaseModel):
-    source: str
-    target: str
+    source: str = Field(..., max_length=32)
+    target: str = Field(..., max_length=32)
 
 
 class DeleteBody(BaseModel):
@@ -498,6 +511,19 @@ def r_portal_get_article(name: str, db: Session = Depends(get_db),
     list). Reuses get_article: its non-agent gate means a requester only ever reads
     a Published article's body — Draft/Archived → 403, cross-tenant id → 404."""
     return get_article(db, tenant_id(db), name, user.email)
+
+
+@kb_write_router.post("/portal/kb/{name}/feedback")
+def r_portal_feedback(name: str, body: FeedbackBody, db: Session = Depends(get_db),
+                      user: GRCUser = Depends(require_auth), _: bool = Depends(require_requester)):
+    """"Was this helpful?" from the requester portal (requests:view_own; the agent route
+    needs kb:view, which requesters lack). get_article first, so only an article the
+    requester may read (Published, this tenant) can be rated."""
+    tid = tenant_id(db)
+    get_article(db, tid, name, user.email)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.feedback", entity="article",
+             entity_id=name, after={"feedback": body.feedback})
+    return set_feedback(db, tid, name, user.email, body.feedback)  # commits the audit row too
 
 
 @kb_write_router.get("/articles/{name}/stats")
@@ -536,13 +562,13 @@ def r_increment_views(name: str, db: Session = Depends(get_db), _: bool = Depend
 
 
 @kb_write_router.get("/kb/categories")
-def r_get_categories(db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
-    return get_categories(db, tenant_id(db))
-
-
-@kb_write_router.get("/kb/general-category")
-def r_general_category(db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
-    return {"category": get_general_category(db, tenant_id(db))}
+def r_get_categories(all: bool = False, db: Session = Depends(get_db),
+                     user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_view)):
+    tid = tenant_id(db)
+    # empty (draft-only) categories are staff detail; requesters keep the published view
+    from .dashboard import _is_manager  # lazy: dashboard → analytics → … import order
+    agent = _is_agent(db, tid, user.email)
+    return get_categories(db, tid, include_empty=all and (agent or _is_manager(db, user)), include_internal=agent)
 
 
 @kb_write_router.get("/kb/categories/{category}/title")
@@ -551,8 +577,10 @@ def r_category_title(category: str, db: Session = Depends(get_db), _: bool = Dep
 
 
 @kb_write_router.get("/kb/categories/{category}/articles")
-def r_category_articles(category: str, db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
-    return get_category_articles(db, tenant_id(db), category)
+def r_category_articles(category: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                        _: bool = Depends(require_kb_view)):
+    tid = tenant_id(db)
+    return get_category_articles(db, tid, category, include_internal=_is_agent(db, tid, user.email))  # rd-rca-kb
 
 
 @kb_write_router.post("/kb/categories")
@@ -562,15 +590,33 @@ def r_create_category(body: CategoryCreate, db: Session = Depends(get_db),
 
 
 @kb_write_router.post("/kb/categories/move")
-def r_move_to_category(body: MoveBody, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return move_to_category(db, tenant_id(db), body.category, body.articles)
+def r_move_to_category(body: MoveBody, db: Session = Depends(get_db),
+                       user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    res = move_to_category(db, tid, body.category, body.articles)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.articles_move", entity="kb_category",
+             entity_id=body.category, after={"articles": body.articles})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @kb_write_router.post("/kb/categories/merge")
-def r_merge_category(body: MergeBody, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return merge_category(db, tenant_id(db), body.source, body.target)
+def r_merge_category(body: MergeBody, db: Session = Depends(get_db),
+                     user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    res = merge_category(db, tid, body.source, body.target)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.category_merge", entity="kb_category",
+             entity_id=body.source, after={"target": body.target})
+    db.commit()  # persist the audit row
+    return res
 
 
 @kb_write_router.delete("/kb/categories/{name}")
-def r_delete_category(name: str, db: Session = Depends(get_db), _: bool = Depends(require_kb_author)):
-    return delete_category(db, tenant_id(db), name)
+def r_delete_category(name: str, db: Session = Depends(get_db),
+                      user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    res = delete_category(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=user.email, action="kb.category_delete", entity="kb_category",
+             entity_id=name, after={"moved_to_general": res["moved"]})
+    db.commit()  # persist the audit row
+    return res
