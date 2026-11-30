@@ -21,33 +21,59 @@ export const INTEGRATIONS = "/helpdesk/integrations";
 
 const s = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${SETTINGS}/${seg}` });
 const g = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${GOVERNANCE}/${seg}` });
-const inG = (key: string, label: string, seg = key): NavItem => ({ ...g(key, label, seg), elsewhere: "Governance" });
-const inS = (key: string, label: string, seg = key): NavItem => ({ ...s(key, label, seg), elsewhere: "Settings" });
 
-// One home per concept: priorities and SLA live in Settings; the priority matrix, categories,
-// departments and support groups live in Governance. The other area lists them as links.
+// rd-flows (owner, 30 Nov): ONE Settings hub. Settings and Governance pages share this nav, grouped the way the work
+// is organised; every concept has one home. Items marked `elsewhere` open a page outside the hub (with an arrow).
+const out = (key: string, label: string, href: string, where: string): NavItem => ({ key, label, href, elsewhere: where });
 export const SETTINGS_NAV: NavGroup[] = [
-  { label: "Workspace", items: [s("general", "General"), s("email", "Email accounts"), s("email-rules", "Email rules and intake"), s("notifications", "Channel notifications")] },
-  { label: "People", items: [s("agents", "Agents"), s("agent-statuses", "Agent statuses"), inG("departments", "Departments")] },
+  { label: "Workspace", items: [s("general", "General")] },
+  {
+    label: "People",
+    items: [out("agents", "Agents & access", "/helpdesk/agents", "Agent Console"), s("agent-statuses", "Agent statuses"),
+      out("teams", "Teams", "/helpdesk/teams", "Agent Console"), g("support-groups", "Support groups"),
+      g("departments", "Service departments"), g("roles", "Roles")],
+  },
+  {
+    label: "Service levels",
+    items: [s("priorities", "Priorities"), g("priority-matrix", "Priority matrix"), s("sla-targets", "Priority targets"),
+      s("sla", "SLA policies"), s("holidays", "Holiday lists")],
+  },
+  {
+    label: "Approvals & escalations",
+    items: [s("approval-chains", "Approval chains"), g("cab", "CAB"), g("transitions", "State transitions"),
+      s("escalations", "Escalations"), g("change-types", "Change types"), g("risk-matrix", "Risk matrix")],
+  },
+  {
+    label: "Channels",
+    items: [{ key: "email", label: "Email accounts", href: `${SETTINGS}/email` }, s("email-rules", "Email rules and intake"),
+      s("notifications", "Channel notifications"), s("whatsapp", "WhatsApp")],
+  },
   {
     label: "Tickets",
-    items: [s("ticket-statuses", "Ticket statuses"), s("ticket-types", "Ticket types"), s("priorities", "Priorities"),
-      inG("priority-matrix", "Priority matrix"), inG("categories", "Incident categories"), s("tags", "Tags"),
-      s("templates", "Templates"), s("custom-fields", "Custom fields")],
+    items: [s("ticket-statuses", "Ticket statuses"), s("ticket-types", "Ticket types"), g("categories", "Incident categories"),
+      s("tags", "Tags"), s("templates", "Templates"), s("custom-fields", "Custom fields")],
   },
-  { label: "Service levels", items: [s("sla", "SLA policies"), s("sla-targets", "Priority targets"), s("holidays", "Holiday lists"), inG("support-groups", "Support groups")] },
-  { label: "Feedback and AI", items: [s("feedback", "Feedback options"), s("rca", "AI settings")] },
+  { label: "Feedback, AI and KPIs", items: [s("feedback", "Feedback options"), s("rca", "AI settings"), g("kpis", "KPI targets")] },
 ];
 
-export const GOVERNANCE_NAV: NavGroup[] = [
-  {
-    label: "ITSM rules",
-    items: [g("priority-matrix", "Priority matrix"), inS("priorities", "Priorities"), inS("sla", "SLA policies"),
-      g("change-types", "Change types"), g("risk-matrix", "Risk matrix"), g("cab", "CAB"), g("transitions", "State transitions"),
-      g("categories", "Incident categories"), g("kpis", "KPI targets")],
-  },
-  { label: "Org mapping", items: [g("departments", "Departments"), g("roles", "Roles"), g("support-groups", "Support groups")] },
-];
+/** Governance sub-pages render inside the same hub (one nav, no second settings area). */
+export const GOVERNANCE_NAV: NavGroup[] = SETTINGS_NAV;
+
+/** rd-flows: routes that moved into the Settings hub (or out of it). The old page redirects, keeping its query. */
+export const MOVED: Record<string, string> = {
+  "/helpdesk/admin/approvals": `${SETTINGS}/approval-chains`,
+  "/helpdesk/admin/escalations": `${SETTINGS}/escalations`,
+  "/helpdesk/admin/channels": `${SETTINGS}/whatsapp`,
+  [`${SETTINGS}/agents`]: "/helpdesk/agents",
+};
+
+/** Where an old URL goes now, with its query kept; null when the path did not move. */
+export function movedTarget(path: string, search: string): string | null {
+  const to = MOVED[path.replace(/\/+$/, "")];
+  if (!to) return null;
+  const q = search.startsWith("?") ? search.slice(1) : search;
+  return q ? `${to}?${q}` : to;
+}
 
 /** Integrations: the connector catalogue (one item per category, counts filled in by the page) + intake tools. */
 export const INTEGRATIONS_TOOLS: NavItem[] = [
@@ -78,8 +104,9 @@ export const categoryLabel = (c: string): string =>
 const SETTINGS_TABS: Record<string, string> = {
   email: `${SETTINGS}/email-rules`,
   departments: `${GOVERNANCE}/departments`,
+  agents: "/helpdesk/agents", // rd-flows: one Agents & access page
 };
-const SETTINGS_KEYS = new Set(["general", "notifications", "agents", "agent-statuses", "ticket-statuses", "ticket-types",
+const SETTINGS_KEYS = new Set(["general", "notifications", "agent-statuses", "ticket-statuses", "ticket-types",
   "priorities", "tags", "templates", "custom-fields", "sla", "sla-targets", "holidays", "feedback", "rca"]);
 /** Old Governance `?tab=` keys → sub-page. */
 const GOVERNANCE_TABS: Record<string, string> = {

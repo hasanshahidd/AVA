@@ -37,7 +37,7 @@ export function NavTrail() {
 
 const PLACES: [string, string][] = [
   ["/helpdesk/incidents", "Incidents"], ["/helpdesk/changes", "Changes"], ["/helpdesk/problems", "Problems"],
-  ["/helpdesk/service-requests", "Service requests"], ["/helpdesk/tickets", "Tickets"],
+  ["/helpdesk/service-requests", "Service requests"], ["/helpdesk/tickets", "All tickets"],
   ["/helpdesk/admin/memory", "Incident memory"], ["/helpdesk/dashboard", "Help Desk dashboard"],
   ["/helpdesk/my-notifications", "My notifications"], ["/helpdesk/portal/my-requests", "My Requests"],
   ["/helpdesk/portal/approve", "My approvals"], ["/helpdesk/portal/kb", "Knowledge Base"], ["/helpdesk/kb", "Knowledge Base"],
@@ -51,7 +51,7 @@ export function placeName(url: string): string | null {
   const path = url.split(/[?#]/)[0];
   const ticket = /^\/helpdesk\/tickets\/([^/]+)$/.exec(path);
   if (ticket) return `Ticket #${decodeURIComponent(ticket[1])}`;
-  if (path === "/helpdesk/kb" && /[?&]tab=review/.test(url)) return "Drafts to review";  // qa7 #12
+  if (path === "/helpdesk/kb" && /[?&]tab=review\b/.test(url)) return "Drafts to review";  // qa7 #12
   const hit = PLACES.find(([p]) => path === p);
   if (!hit && /^\/helpdesk\/kb\/[^/]+$/.test(path)) return "Knowledge article";
   return hit ? hit[1] : null;
@@ -64,7 +64,7 @@ export function processList(process?: string | null): [string, string] {
     case "change": return ["/helpdesk/changes", "Changes"];
     case "problem": return ["/helpdesk/problems", "Problems"];
     case "service_request": return ["/helpdesk/service-requests", "Service requests"];
-    default: return ["/helpdesk/tickets", "Tickets"];
+    default: return ["/helpdesk/tickets", "All tickets"];
   }
 }
 

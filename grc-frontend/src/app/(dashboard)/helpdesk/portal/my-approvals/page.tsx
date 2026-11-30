@@ -18,6 +18,8 @@
  *        -> updated approval (wraps approvals.cast_vote with approver = current user)
  */
 import { Suspense, useState } from "react";
+import Link from "next/link";
+import { usePermissions } from "@/hooks/usePermissions";
 import { ShieldCheck, ThumbsUp, ThumbsDown, Clock, User, CheckCircle2, X, Server, History, Coins } from "lucide-react";
 import { Avatar, Chip, ErrorBanner, Loading, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn, Modal, Field, Textarea, FormError, hdCall } from "../../_admin";
@@ -63,6 +65,8 @@ function MyApprovals() {
   const history = useHd<{ decisions: any[] }>("/helpdesk/portal/my-approvals/history");
   const decided: any[] = history.data?.decisions || [];
   const [tab, setTab] = useQueryParam<(typeof TABS)[number]>("tab", "waiting", TABS);
+  // rd-flows: an agent approver can open the change itself (its Authorise step shows every vote)
+  const canOpenTicket = usePermissions().hasPermission("helpdesk:tickets:view");
 
   const [pending, setPending] = useState<Pending | null>(null);
   const [comment, setComment] = useState("");
@@ -164,7 +168,10 @@ function MyApprovals() {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px] text-[#94A3B8]">#{a.ticket_name}</span>
+                      {canOpenTicket && a.process === "change"
+                        ? <Link href={`/helpdesk/tickets/${encodeURIComponent(a.ticket_name)}?tab=change&step=approve`} title="Open the change: plan, risk and every vote"
+                            className="font-mono text-[11px] font-semibold text-[#005B96] hover:underline">Change #{a.ticket_name}</Link>
+                        : <span className="font-mono text-[11px] text-[#94A3B8]">#{a.ticket_name}</span>}
                       <Chip value={kindLabel} map={KIND_CHIP} />
                       {a.risk && <Chip value={`${a.risk} risk`} map={RISK_CHIP} />}
                       {a.cost != null && a.cost !== "" && (

@@ -1,0 +1,105 @@
+// Self-check for the Help Desk guided flows (steps, who acts next, list stages) and the consolidated routes.
+// Run: node scripts/helpdesk-flows.selfcheck.mjs   (Node 22.18+ strips TypeScript types natively)
+import assert from "node:assert/strict";
+import { register } from "node:module";
+
+const SRC = new URL("../src/", import.meta.url).href;
+register("data:text/javascript," + encodeURIComponent(`
+export async function resolve(spec, ctx, next) {
+  try { return await next(spec, ctx); } catch (e) {
+    if (/^(\\.|file:)/.test(spec) && !/\\.[cm]?[jt]sx?$/.test(spec)) return next(spec + ".ts", ctx);
+    throw e;
+  }
+}`));
+const { FLOWS, PROCS, STAGES, flowPosition, needsAction, stageOf } = await import(SRC + "app/(dashboard)/helpdesk/_flows.ts");
+
+const keys = (p) => FLOWS[p].steps.map((s) => s.key);
+assert.deepEqual(keys("incident"), ["raise", "assign", "work", "resolve", "close"]);
+assert.deepEqual(keys("problem"), ["log", "investigate", "rca", "known_error", "fix", "close"]);
+assert.deepEqual(keys("change"), ["draft", "assess", "authorise", "schedule", "implement", "review", "close"]);
+assert.deepEqual(keys("service_request"), ["request", "approve", "fulfil", "confirm", "close"]);
+for (const p of PROCS) for (const st of FLOWS[p].steps) assert.ok(st.who && st.what, `${p}.${st.key} says who and what`);
+
+const pos = (t, ctx) => flowPosition(t, ctx);
+const cur = (t, ctx) => { const x = pos(t, ctx); return x.current < 0 ? null : x.steps[x.current].key; };
+const open = { status: "Open", status_category: "Open" };
+
+// incident: assign -> work -> resolve -> close, with the button for each
+assert.equal(cur({ ...open, process: "incident" }), "assign");
+assert.equal(pos({ ...open, process: "incident", team: "Network" }).next.who, "Network team");
+assert.equal(pos({ ...open, process: "incident" }).next.cta, "assign_me");
+assert.equal(cur({ ...open, process: "incident", status: "Assigned", agent: "a@x" }), "work");
+const working = pos({ process: "incident", status: "In Progress", status_category: "Open", agent: "a@x" }, { canResolve: true });
+assert.equal(working.steps[working.current].key, "resolve");
+assert.equal(working.next.cta, "resolve");
+assert.equal(working.next.who, "a@x");
+assert.deepEqual(working.steps.map((s) => s.state), ["done", "done", "done", "current", "todo"]);
+const resolved = pos({ process: "incident", status: "Resolved", status_category: "Resolved", agent: "a@x", contact: "req@x" });
+assert.equal(resolved.steps[resolved.current].key, "close");
+assert.equal(resolved.next.who, "req@x", "the requester confirms");
+assert.equal(pos({ process: "incident", status: "Closed", status_category: "Closed" }).current, -1);
+const cancelled = pos({ process: "incident", status: "Cancelled", status_category: "Resolved" });
+assert.equal(cancelled.current, -1);
+assert.ok(cancelled.steps.some((s) => s.state === "ended"), "cancelled shows where it ended");
+
+// service request: approval first when it needs one, skipped when it doesn't
+const waiting = pos({ ...open, process: "service_request", approval_state: "pending_approval" });
+assert.equal(waiting.steps[waiting.current].key, "approve");
+assert.equal(waiting.next.cta, null, "only the approver acts");
+const noAppr = pos({ ...open, process: "service_request", agent: "a@x", status: "In Progress" }, { canResolve: true });
+assert.equal(noAppr.steps[noAppr.current].key, "fulfil");
+assert.equal(noAppr.steps[1].state, "skipped");
+assert.equal(cur({ process: "service_request", status: "Resolved", status_category: "Resolved" }), "confirm");
+assert.equal(pos({ process: "service_request", status: "Rejected", status_category: "Resolved", approval_state: "rejected" }).steps[1].state, "ended");
+
+// problem: investigate -> rca -> known error -> fix -> close
+assert.equal(cur({ ...open, process: "problem" }), "investigate");
+assert.equal(cur({ ...open, process: "problem", agent: "a@x" }), "rca");
+assert.equal(pos({ ...open, process: "problem", agent: "a@x" }).next.cta, "rca");
+assert.equal(cur({ ...open, process: "problem", agent: "a@x" }, { rcaApproved: true }), "known_error");
+assert.equal(cur({ ...open, process: "problem", agent: "a@x", root_cause: "x", workaround: "w" }), "fix");
+assert.equal(pos({ ...open, process: "problem", agent: "a@x", root_cause: "x", known_error: true }).next.cta, "raise_change");
+assert.equal(cur({ ...open, process: "problem", agent: "a@x", root_cause: "x", known_error: true }, { hasChange: true }), "close");
+const closedP = pos({ process: "problem", status: "Closed", status_category: "Closed", agent: "a@x", root_cause: "x" });
+assert.equal(closedP.current, -1);
+assert.deepEqual(closedP.steps.map((s) => s.state), ["done", "done", "done", "skipped", "skipped", "done"]);
+
+// change: draft -> assess -> authorise -> schedule -> implement -> review -> close
+const ch = (approval_state, extra = {}) => ({ ...open, process: "change", approval_state, ...extra });
+assert.equal(cur(ch("draft")), "draft");
+assert.equal(pos(ch("draft")).next.cta, "edit_plan");
+assert.equal(cur(ch("draft", { implementation_plan: "steps" })), "assess");
+assert.equal(pos(ch("draft", { implementation_plan: "steps" })).next.cta, "submit");
+assert.equal(cur(ch("pending_approval")), "authorise");
+assert.equal(pos(ch("pending_approval")).next.cta, "vote");
+assert.equal(cur(ch("approved")), "schedule");
+assert.equal(pos(ch("scheduled")).next.cta, "start_impl");
+assert.equal(pos(ch("in_progress")).next.cta, "to_review");
+assert.equal(cur(ch("review")), "review");
+assert.equal(pos(ch("closed")).current, -1);
+const rej = pos(ch("rejected"));
+assert.equal(rej.steps[2].state, "ended");
+assert.equal(rej.steps[3].state, "skipped");
+
+// needs action + list stages
+assert.equal(needsAction({ ...open, process: "incident" }), true, "unassigned");
+assert.equal(needsAction({ ...open, process: "incident", agent: "a@x" }), false);
+assert.equal(needsAction({ ...open, process: "incident", agent: "a@x", sla_state: "at_risk" }), true);
+assert.equal(needsAction({ process: "incident", status: "Resolved", status_category: "Resolved" }), false);
+assert.equal(needsAction({ ...open, process: "service_request", approval_state: "pending_approval" }), false, "the approver's move");
+assert.equal(needsAction(ch("pending_approval")), true);
+assert.equal(needsAction(ch("draft")), false);
+for (const p of PROCS) assert.equal(STAGES[p][0].key, "needs_action", `${p}: Needs action first`);
+assert.equal(stageOf("change", "drafts").test(ch(null)), true);
+assert.equal(stageOf("incident", "nope"), null);
+
+// consolidation: every removed route redirects (query kept); everything else is left alone
+const { MOVED, movedTarget } = await import(SRC + "app/(dashboard)/helpdesk/_subpages.ts");
+assert.equal(movedTarget("/helpdesk/admin/approvals", "?chain=3"), "/helpdesk/settings/approval-chains?chain=3");
+assert.equal(movedTarget("/helpdesk/admin/escalations/", ""), "/helpdesk/settings/escalations");
+assert.equal(movedTarget("/helpdesk/admin/channels", ""), "/helpdesk/settings/whatsapp");
+assert.equal(movedTarget("/helpdesk/settings/agents", "?q=ann"), "/helpdesk/agents?q=ann");
+assert.equal(movedTarget("/helpdesk/tickets", ""), null);
+for (const to of Object.values(MOVED)) assert.ok(to.startsWith("/helpdesk/") && !Object.keys(MOVED).includes(to), `${to} is a final page`);
+
+console.log("helpdesk-flows self-check: ok");

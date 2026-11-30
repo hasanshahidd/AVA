@@ -40,12 +40,21 @@ function DeliveryLine({ d }: { d: Delivery }) {
   );
 }
 
-export function DeliverySection({ name, canEdit }: { name: string; canEdit: boolean }) {
+/** `part`: "send" (the form, on the Fix sub-tab) or "log" (the send log, on History); both by default. */
+export function DeliverySection({ name, canEdit, part }: { name: string; canEdit: boolean; part?: "send" | "log" }) {
   const { data, reload } = useHd<{ channels: Channel[]; deliveries: Delivery[] }>(`${rcaBase(name)}/deliveries`);
   const [chosen, setChosen] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   if (!data) return null;
+  if (part === "log") {
+    return (
+      <Block title="Where the RCA was sent" intro="Every send of the RCA to Teams, Slack, Jira or ServiceNow.">
+        {data.deliveries.length > 0 ? <Rows>{data.deliveries.map((d) => <DeliveryLine key={d.id} d={d} />)}</Rows>
+          : <p className="text-[13px] text-slate-400">Not sent yet. Send it from the Fix tab.</p>}
+      </Block>
+    );
+  }
   const channels = data.channels;
   const target = channels.find((c) => c.provider_id === chosen) ?? (channels.length === 1 ? channels[0] : undefined);
 
@@ -60,7 +69,7 @@ export function DeliverySection({ name, canEdit }: { name: string; canEdit: bool
 
   return (
     <Block title="Send the RCA"
-      intro="The latest RCA goes out as a Teams card, a Slack message, a Jira issue or a ServiceNow incident, with a link back to this ticket. Each send is logged below and on the ticket's activity.">
+      intro="The latest RCA goes out as a Teams card, a Slack message, a Jira issue or a ServiceNow incident, with a link back to this ticket. Each send is logged under History &amp; hints and on the ticket's activity.">
       <div className={`${CARD} p-4`}>
         {channels.length === 0 ? (
           <p className="text-[13px] text-slate-500">
@@ -84,7 +93,7 @@ export function DeliverySection({ name, canEdit }: { name: string; canEdit: bool
         )}
         <FormError msg={err} />
       </div>
-      {data.deliveries.length > 0 && <Rows>{data.deliveries.map((d) => <DeliveryLine key={d.id} d={d} />)}</Rows>}
+      {part !== "send" && data.deliveries.length > 0 && <Rows>{data.deliveries.map((d) => <DeliveryLine key={d.id} d={d} />)}</Rows>}
     </Block>
   );
 }

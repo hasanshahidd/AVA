@@ -515,8 +515,28 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
             raise HTTPException(status_code=404, detail="Ticket not found.")
         text["ticket"] = _thread(db, tid, t) if spec.thread else \
             f"{t.subject or ''}\n{_category_line(db, tid, t)}{(t.description or '')[:MAX_TEXT]}"
-    return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None,
-               ticket_id=int(body.ticket) if body.ticket and body.ticket.isdigit() else None)
+    out = run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None,
+              ticket_id=int(body.ticket) if body.ticket and body.ticket.isdigit() else None)
+    if "ticket" in text:
+        out["used"] = used_line(text["ticket"], out if spec.kb_first else None)
+    return out
+
+
+def used_line(thread: str, out: Optional[dict]) -> str:
+    """owner #31: what the AI read, e.g. "Used: subject, description, 2 replies, KB: no match"."""
+    lines = [l.strip().lower() for l in (thread or "").splitlines()]
+    def n(prefixes):
+        return sum(1 for l in lines if l.startswith(prefixes))
+    def count(k, word):
+        return f"{k} {word}{'' if k == 1 else 's'}" if k else None
+    parts = [p for p in (
+        "subject" if n(("subject:",)) else None, "description" if n(("description:", "symptom:")) else None,
+        count(n(("agent reply:", "requester:")), "reply"), count(n(("internal note:",)), "note"),
+    ) if p]
+    if out is not None:
+        kb = out.get("kb_match")
+        parts.append(f"KB: {kb['title']}" if kb else "KB: no match")
+    return "Used: " + (", ".join(parts) or "the ticket")
 
 
 def _thread(db: Session, tid, t: HDTicket) -> str:
@@ -524,10 +544,33 @@ def _thread(db: Session, tid, t: HDTicket) -> str:
     from . import kb_ai
     with kb_ai._bound(db):
         text = kb_ai.thread_text(db, tid, t, kb_ai.Masker(db, tid, t))
+        if (t.process or "") == "problem":
+            text += _problem_sources(db, tid, t)
     head, _, rest = text.partition("\n")
     cat = _category_line(db, tid, t)
     head = f"{head}\n{cat.rstrip()}" if cat else head  # subject + category stay when the thread is cut
     return f"{head}\n{rest[-(MAX_TEXT - len(head) - 1):]}" if len(head) + 1 + len(rest) > MAX_TEXT else f"{head}\n{rest}"
+
+
+MAX_LINKED = 5  # linked incidents a problem's form reads (the newest text is kept when it is cut)
+
+
+def _problem_sources(db: Session, tid, t: HDTicket) -> str:
+    """rd-flows G3: what a problem's "Fill with AI" reads beyond its own thread: each linked incident's masked
+    thread and the approved RCA's root cause (a draft RCA is not evidence until it is approved)."""
+    from . import kb_ai
+    from .relations import _linked_ids
+    from ...models import HDRcaAnalysis
+    out = []
+    ids = _linked_ids(t.linked_incident_ids)[:MAX_LINKED]
+    for inc in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(ids or [-1])).all():
+        out.append(f"Linked incident #{inc.id}:\n" + kb_ai.thread_text(db, tid, inc, kb_ai.Masker(db, tid, inc)))
+    rca = (db.query(HDRcaAnalysis).filter(HDRcaAnalysis.tenant_id == tid, HDRcaAnalysis.incident_id == t.id,
+                                         HDRcaAnalysis.approved_root_cause.isnot(None))
+           .order_by(HDRcaAnalysis.created_at.desc()).first())
+    if rca is not None:
+        out.append(f"Approved RCA root cause: {kb_ai.plain(rca.approved_root_cause)}")
+    return "".join(f"\n{x}" for x in out)
 
 
 def _category_line(db: Session, tid, t: HDTicket) -> str:

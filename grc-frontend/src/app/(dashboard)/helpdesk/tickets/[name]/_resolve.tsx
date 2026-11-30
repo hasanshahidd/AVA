@@ -74,7 +74,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
           </Select>
         </Field>
         <Field label="Resolution notes" required hint="What was wrong and what fixed it. Kept on the ticket.">
-          <RichEditor value={notes} onChange={setNotes} maxChars={10000} minHeight={120} placeholder="What was wrong and what fixed it…" />
+          <RichEditor value={notes} onChange={setNotes} maxChars={10000} minHeight={110} compact placeholder="What was wrong and what fixed it…" />
         </Field>
         <AiSuggest form="resolve" ticket={t.name} text={{ notes }} fields={{ code: [code, setCode], notes: [notes, (v: string) => setNotes(toEditorHtml(v))] }} />
         <label className="flex items-center gap-2 text-[12.5px] text-[#334155]">

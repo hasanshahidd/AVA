@@ -11,9 +11,14 @@ import { Chip, PRIORITY_CHIP } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { fmtDate } from "../../_dates";
 import { Knowledge } from "./_knowledge";
+import { TicketTags } from "./_tags";
+import { RailFooter } from "./_workspace";
+import { fmtDateTime } from "../../_dates";
 import { SlaCard } from "./_sla";
 import { confirmDialog } from "../../_confirm";
+import { useMyEmail } from "../../_me";
 import { RailRow } from "./_kit";
+import { ImpactedCis } from "./_impacted";
 
 const Head = ({ children }: { children: React.ReactNode }) => (
   <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">{children}</div>
@@ -22,12 +27,19 @@ const box = "rounded-xl border border-[#E2E5EC] bg-white p-3";
 
 const n = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
 
-export function TicketRail({ t, data, name, meta, agents, teams, departments, canEdit, act, assign, onResolve, goTab, reload }: {
+export function TicketRail({ t, data, name, meta, agents, teams, departments, canEdit, act, assign, onResolve, goTab, reload, propsOnly }: {
   t: any; data: any; name: string; meta: any; agents: any[]; teams: any[]; departments: any[]; canEdit: boolean;
   act: (path: string, body: any, ok: string) => Promise<boolean>;
   assign: (agent?: string | null, team?: string | null) => void;
-  onResolve: () => void; goTab: (tab: string) => void; reload: () => void;
+  onResolve: () => void; goTab: (tab: string) => void; reload: () => void; propsOnly?: boolean;
 }) {
+  const me = useMyEmail();
+  // owner #23: the team's eligible agents (detail.assign, workable.py) when the ticket has a team, else every agent
+  const eligible: { email: string; name: string }[] | null = data?.assign?.eligible ?? null;
+  const people = (eligible
+    ? eligible.map((e) => ({ value: e.email, label: e.name || e.email }))
+    : agents.map((a) => ({ value: a.email || a.name || "", label: a.agent_name || a.email || a.name || "" })))
+    .concat(t.agent && !(eligible ?? agents).some((a: any) => (a.email || a.name) === t.agent) ? [{ value: t.agent, label: t.agent }] : []);
   const priorities: string[] = meta?.priorities || [];
   const types: string[] = meta?.ticket_types || [];
   // r4: only this ticket's process statuses the workflow allows from here (the backend's own rule)
@@ -37,8 +49,7 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
   const relCount = (rel.incidents?.length || 0) + (rel.problems?.length || 0) + (rel.changes?.length || 0) + (rel.origin ? 1 : 0)
     + (fam.parent ? 1 : 0) + (fam.children?.length || 0);
 
-  return (
-    <aside className="w-[300px] shrink-0 space-y-3 overflow-y-auto border-l border-slate-200 bg-[#F9FAFC] px-3.5 py-4">
+  const properties = (
       <div className={box}>
         <Head>Properties</Head>
         <RailRow label="Status">
@@ -88,12 +99,31 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
             onChange={(v) => assign(undefined, v || null)} />
         </RailRow>
         <RailRow label="Assignee">
-          <ComboBoxInput ariaLabel="Assignee" value={t.agent || ""} allowCustom={false} displayLabelInsteadOfValue
-            disabled={!canEdit || !agents.length} placeholder="Unassigned"
-            options={agents.map((a) => ({ value: a.email || a.name || "", label: a.agent_name || a.email || a.name || "" }))}
-            onChange={(v) => assign(v || null, undefined)} />
+          {/* owner #23: clearly editable; with a team, only its members who can take tickets (workable.py);
+              nobody eligible = say why instead of a dead grey field */}
+          {canEdit && people.length === 0 && !t.agent ? (
+            <p className="m-0 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11.5px] leading-snug text-amber-800">
+              {data?.assign?.reason || "No agent can take tickets yet: give someone the Help Desk agent role."}
+            </p>
+          ) : (
+            <ComboBoxInput ariaLabel="Assignee" value={t.agent || ""} allowCustom={false} displayLabelInsteadOfValue
+              disabled={!canEdit} placeholder={canEdit ? "Choose a person…" : "Not assigned yet"}
+              options={people} onChange={(v) => assign(v || null, undefined)} />
+          )}
+          {canEdit && me && !t.agent && people.some((p) => p.value.toLowerCase() === me) && (
+            <button onClick={() => assign(me, undefined)} title="Make yourself the person working this ticket"
+              className="mt-1 text-[11.5px] font-semibold text-[var(--color-base)] hover:underline">Assign to me</button>
+          )}
         </RailRow>
       </div>
+  );
+  if (propsOnly) return properties;
+  // owner 30 Nov: a change's rail keeps only SLA, CIs, related, tags and the meta line; its properties are in Details
+  const isChange = t.process === "change";
+
+  return (
+    <aside className="w-[300px] shrink-0 space-y-3 overflow-y-auto border-l border-slate-200 bg-[#F9FAFC] px-3.5 py-4">
+      {!isChange && properties}
 
       <SlaCard t={t} priorities={priorities} canEdit={canEdit}
         onPriority={(p) => act("update", { priority: p }, `Priority set to ${p}; the SLA deadlines are re-timed.`)} />
@@ -115,6 +145,7 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
           <div className="mt-1.5 text-[11.5px] text-slate-500">Business service: <span className="font-medium text-slate-700">{t.business_service.name}</span></div>
         )}
         {t.ci?.security && <CiSecurity sec={t.ci.security} assetId={t.ci.ava_asset_id} />}
+        {isChange && <div className="mt-3 border-t border-slate-100 pt-2"><ImpactedCis name={t.name || name} impacted={data?.impacted_cis} onChanged={reload} /></div>}
       </div>
 
       <button onClick={() => goTab("related")} title="Open the Related tab"
@@ -129,10 +160,12 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
         <span className="text-[11.5px] font-semibold text-[var(--color-base)]">Open</span>
       </button>
 
-      <div className={box}><Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} /></div>
+      {!isChange && <div className={box}><Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} /></div>}
 
       {/* covering contract(s): renders nothing when none applies */}
-      {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
+      {!isChange && Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
+      <div className={box}><TicketTags name={t.name || name} tags={data?.tags} onChanged={reload} /></div>
+      <RailFooter t={t} name={t.name || name} created={fmtDateTime(t.created || t.creation)} />
     </aside>
   );
 }

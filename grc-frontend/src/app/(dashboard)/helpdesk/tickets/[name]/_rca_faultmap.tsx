@@ -7,9 +7,11 @@ import type { FaultMap } from "./_rca_types";
 import { Block, CARD, CONFIDENCE_TONE, Pill, RISK_TONE, TONE, rcaBase } from "./_rca_parts";
 import { FaultGraph } from "./_rca_faultgraph";
 
-export function FaultMapBrief({ name }: { name: string }) {
+/** `empty`: what to show when there is no map yet (the Fault map sub-tab says why; elsewhere nothing). */
+export function FaultMapBrief({ name, empty = null }: { name: string; empty?: React.ReactNode }) {
   const { data } = useHd<FaultMap>(`${rcaBase(name)}/fault-map`);
-  if (!data || data.outcome === "not_analyzed" || (!data.brief && !data.modules?.length)) return null;
+  if (!data) return null;
+  if (data.outcome === "not_analyzed" || (!data.brief && !data.modules?.length)) return <>{empty}</>;
   const b = data.brief;
   return (
     <Block title={`Fault map · ${data.system?.name || "this ticket"}`}
