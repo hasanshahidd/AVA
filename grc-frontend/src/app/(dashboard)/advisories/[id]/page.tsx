@@ -9,7 +9,7 @@ import { BackLink } from '@/components/interactive/BackLink';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { advisoriesApi } from '@/lib/api';
 import {
-  AlertCircle, ArrowLeft, ExternalLink, Loader2, Plus, Trash2, CheckCircle2, Play,
+  AlertCircle, ArrowLeft, ChevronDown, Download, ExternalLink, Loader2, Plus, Trash2, CheckCircle2, Play,
 } from 'lucide-react';
 import {
   AdvisoryView,
@@ -22,6 +22,7 @@ import {
   VulnCard,
   MatchReport,
   MatchReportData,
+  MatchDownloadFmt,
   RegionPicker,
 } from '../_components/ui';
 
@@ -115,7 +116,7 @@ export default function AdvisoryDetailPage() {
       setReportSessionId(res.data.session_id ?? null);
     },
   });
-  const downloadReport = async (fmt: 'csv' | 'json') => {
+  const downloadReport = async (fmt: MatchDownloadFmt) => {
     if (reportSessionId === null) return;
     try {
       const res = await advisoriesApi.downloadMatchSession(reportSessionId, fmt);
@@ -124,6 +125,20 @@ export default function AdvisoryDetailPage() {
       a.href = url; a.download = `match-session-${reportSessionId}.${fmt}`; a.click();
       URL.revokeObjectURL(url);
     } catch { /* ignore */ }
+  };
+  // The advisory report is built from live data on every download, so it is always current.
+  const [reportError, setReportError] = useState<string | null>(null);
+  const downloadAdvisoryReport = async (fmt: 'pdf' | 'docx' | 'csv') => {
+    setReportError(null);
+    try {
+      const res = await advisoriesApi.downloadReport(id, fmt);
+      const url = URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url; a.download = `advisory-${id}-report.${fmt}`; a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setReportError('The report could not be downloaded. Please try again.');
+    }
   };
 
   const confirmMutation = useMutation({
@@ -192,6 +207,22 @@ export default function AdvisoryDetailPage() {
                 </a>
               )}
             </div>
+          </div>
+          <div className="flex flex-col items-end gap-1">
+            <details className="relative">
+              <summary className="btn-secondary flex cursor-pointer list-none items-center gap-1.5 text-xs" title="A report of this advisory as it stands right now">
+                <Download size={13} /> Download report <ChevronDown size={12} />
+              </summary>
+              <div className="absolute right-0 z-20 mt-1 flex w-32 flex-col gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-lg">
+                {([['pdf', 'PDF'], ['docx', 'Word'], ['csv', 'CSV']] as const).map(([fmt, label]) => (
+                  <button key={fmt} type="button" className="btn-secondary w-full text-left text-xs"
+                    onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; downloadAdvisoryReport(fmt); }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </details>
+            {reportError && <p className="text-[11px] text-red-600">{reportError}</p>}
           </div>
         </div>
 

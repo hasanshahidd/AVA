@@ -1,6 +1,7 @@
 """Advisory automation: version ranges, bulk re-check (affected vs possibly affected),
 and the scheduler cycle (what is due, what runs, what the run log says), on sqlite."""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -8,12 +9,14 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import ITAsset, Vulnerability, VulnerabilityAssetLink
 from grc.modules.advisories import automation
-from grc.modules.advisories.applicability import in_range, parse_range, recheck_all
+from grc.modules.advisories.applicability import _possible_assets, in_range, parse_range, recheck_all
 from grc.modules.advisories.models import (
     Advisory, AdvisoryAssetApplicability, AdvisoryAutomation, AdvisoryCve, AdvisoryEvent, AdvisoryRun,
     AdvisorySource,
 )
 from grc.modules.advisories.sources import SOURCE_REGISTRY, AdvisoryDraft
+from grc.modules.advisories.sync import sync_source
+from grc.modules.global_search.data import product_of
 
 T = 1
 
@@ -43,9 +46,68 @@ def db():
     ("< 121.0", "120.0.6099.130", True),
     (None, "1.0", None),          # nothing stated -> can't tell
     ("< 2.0", "", None),          # version unknown -> can't tell
+    ("22.x, 24.x, 26.x", "22.19.0", True),   # release lines: on any listed line
+    ("22.x, 24.x, 26.x", "20.11.1", False),
+    ("24.x, 26.x", "22.19.0", False),
 ])
 def test_version_range(text, installed, expected):
     assert in_range(installed, parse_range(text)) is expected
+
+
+# ── product name rules (possibly affected) ─────────────────────────────────
+
+NOW = datetime(2026, 12, 1)
+
+
+def _possible(product, installed, versions=None, published=NOW):
+    """Assets the product+version basis flags; installed = [(asset_id, package name, version)]."""
+    idx = {}
+    for aid, name, ver in installed:
+        idx.setdefault(product_of(name), []).append((aid, name, ver))
+    cve = SimpleNamespace(cve_id="CVE-2026-9", affected_product=product, affected_versions=versions)
+    return _possible_assets(cve, published, NOW, idx)
+
+
+def test_vendor_product_matches_same_install():
+    assert set(_possible("Google Chrome", [(1, "Google Chrome", "150.0")])) == {1}
+
+
+def test_vendor_product_does_not_match_other_product_of_vendor():
+    assert _possible("Google Chrome", [(1, "Chrome Remote Desktop Host", "150.0")]) == {}
+
+
+def test_vendor_word_dropped_to_match_bare_install():
+    hit = _possible("RARLAB WinRAR", [(1, "WinRAR 7.01 (64-bit)", "7.01.0")])
+    assert set(hit) == {1} and "WinRAR 7.01 (64-bit) 7.01.0 is installed" in hit[1]["reason"]
+
+
+def test_vendor_word_dropped_never_lands_on_a_generic_word():
+    assert _possible("Microsoft Windows", [(1, "Windows", "10.0.19045")]) == {}
+
+
+def test_generic_one_word_needs_a_version_range():
+    assert _possible("Windows", [(1, "Windows", "10.0.19045")]) == {}  # recent, but no range
+    assert set(_possible("Windows", [(1, "Windows", "10.0.19045")], "< 10.0.19046")) == {1}
+
+
+def test_release_lines_flag_only_installs_on_a_listed_line():
+    installed = [(1, "Node.js", "22.19.0"), (2, "Node.js", "20.11.1")]
+    hit = _possible("Node.js", installed, "22.x, 24.x, 26.x", published=datetime(2026, 1, 1))  # old: range decides
+    assert set(hit) == {1} and hit[1]["basis"] == "product+version"
+
+
+def _kev(product):
+    return lambda key, limit: [AdvisoryDraft(external_id="CVE-2026-7", title="t",
+                                             cves=[{"cve_id": "CVE-2026-7", "product": product}])]
+
+
+def test_resync_refreshes_cve_product_but_never_blanks_it(db):
+    sync_source(db, tenant_id=T, key="cisa_kev", fetch=_kev("Chrome"))
+    r = sync_source(db, tenant_id=T, key="cisa_kev", fetch=_kev("Google Chrome"))
+    assert r["updated"] == 1 and db.query(AdvisoryCve).one().affected_product == "Google Chrome"
+    assert r["key"] == "cisa_kev"  # the field loop must not shadow the source key
+    r = sync_source(db, tenant_id=T, key="cisa_kev", fetch=_kev(None))
+    assert r["updated"] == 0 and db.query(AdvisoryCve).one().affected_product == "Google Chrome"
 
 
 # ── bulk re-check ──────────────────────────────────────────────────────────
@@ -103,6 +165,51 @@ def test_recheck_all_affected_possible_pending_and_idempotent(db):
 
     again = recheck_all(db, T)
     assert again["changed"] == [] and again["newly_affected"] == []
+
+
+def test_affected_is_exactly_the_registers_open_findings(db):
+    """affected == assets where the register shows an open finding row for the CVE (template_type NULL,
+    not resolved; AI-pentest ad-hoc targets included) — whatever the link_source, and tolerant of how cve_id is written."""
+    from grc.modules.advisories.applicability import _register_finding_details, recheck_advisory
+
+    def finding(asset, cve, status="open", link_source="scan", template_type=None):
+        v = Vulnerability(tenant_id=T, vuln_id=f"V{db.query(Vulnerability).count()}", title="t", severity="high",
+                          cve_id=cve, status=status, template_type=template_type)
+        db.add(v)
+        db.flush()
+        db.add(VulnerabilityAssetLink(vulnerability_id=v.id, asset_id=asset.id, link_source=link_source))
+        db.flush()
+        return v
+
+    nul, adv, fmt, multi, fixed = (_asset(db, n) for n in ("nul", "adv", "fmt", "multi", "fixed"))
+    adhoc = ITAsset(tenant_id=T, name="172.17.0.2", asset_type="server", status="adhoc",
+                    last_seen_source="pentest-adhoc")
+    db.add(adhoc)
+    db.flush()
+    v_nul = finding(nul, "CVE-2026-0101")                                   # NULL link_source still a finding
+    db.query(VulnerabilityAssetLink).filter_by(vulnerability_id=v_nul.id).update({"link_source": None})  # skip column default
+    finding(adv, "CVE-2026-0101", link_source="advisory", template_type="Advisory")  # advisory row: not a finding
+    finding(fmt, " cve-2026-0101 ")                                         # case / spaces
+    finding(multi, "CVE-2026-0102, CVE-2026-0101")                          # several CVEs in one field
+    finding(multi, "CVE-2026-01011")                                        # longer id must not match 0101
+    finding(fixed, "CVE-2026-0101", status="auto_closed_fixed")             # resolved
+    finding(adhoc, "CVE-2026-0101")                                         # ad-hoc pentest target: affected too (owner)
+    a = _advisory(db, "CVE-2026-0101")
+    b = _advisory(db, "CVE-2026-0102")
+    db.commit()
+
+    recheck_all(db, T)
+    affected = lambda x: {r.asset_id for r in db.query(AdvisoryAssetApplicability)  # noqa: E731
+                          .filter_by(verdict="affected", advisory_cve_id=x.cves[0].id)}
+    assert affected(a) == {nul.id, fmt.id, multi.id, adhoc.id}
+    assert affected(b) == {multi.id}
+    assert a.asset_total_count == 5  # scope: assets with a register finding (not the advisory-row asset)
+
+    scope = {nul.id, adv.id, fmt.id, multi.id, fixed.id, adhoc.id}
+    assert recheck_advisory(a, db, scope)["asset_affected_count"] == 4
+    details = _register_finding_details(db, T, "cve-2026-0101", scope)
+    assert {d["asset_id"] for d in details} == {nul.id, fmt.id, multi.id, adhoc.id}
+    assert v_nul.id in {d["vulnerability_id"] for d in details}
 
 
 # ── scheduler cycle ────────────────────────────────────────────────────────
@@ -190,3 +297,74 @@ def test_cycle_past_deadline_starts_no_feed_and_keeps_fetch_now(db):
     fetch.calls.clear()
     automation.run_cycle(db, T, fetch=fetch, now=datetime.utcnow() + timedelta(seconds=65))
     assert fetch.calls == []
+
+
+# ── scheduled PDF scrape ───────────────────────────────────────────────────
+
+@pytest.fixture()
+def fake_pkcert(monkeypatch):
+    from grc.modules.advisories import ingest
+    from grc.modules.advisories.scrapers import PDF_SOURCE_REGISTRY, PdfTarget
+
+    calls = {"list": 0, "download": 0, "extract": 0}
+    targets = [PdfTarget(url=f"https://pkcert.gov.pk/advisory/26/{n}.pdf", title=f"Advisory No {n}",
+                         external_id=f"pkcert/26/{n}", source_name="pk", region="Pakistan", source_hint="pk")
+               for n in (5, 4, 3, 2, 1)]
+
+    def scrape(limit):
+        calls["list"] += 1
+        return targets[:limit]
+
+    def download(url):
+        calls["download"] += 1
+        return b"%PDF " + url.encode()
+
+    def extract(content, filename="", source_hint=""):
+        calls["extract"] += 1
+        return {"title": filename, "severity": "high", "cves": [{"cve_id": "CVE-2026-0001"}],
+                "extraction": {"method": "text", "confidence": 0.9}}
+
+    monkeypatch.setitem(PDF_SOURCE_REGISTRY["pkcert"], "scrape", scrape)
+    monkeypatch.setattr(ingest, "download_pdf", download)
+    monkeypatch.setattr(ingest, "extract_from_pdf", extract)
+    monkeypatch.setattr(ingest, "store_pdf", lambda content: "/tmp/x.pdf")
+    return calls
+
+
+def test_pdf_scrape_extracts_once_and_files_pending_for_each_tenant(db, fake_pkcert):
+    from grc.modules.advisories.ingest import SharedPdfReader
+
+    reader = SharedPdfReader()
+    now = datetime.utcnow()
+    for tid in (1, 2):
+        out = automation.run_pdf_scrapes(db, tid, reader=reader, now=now)
+        assert out == {"enabled": True, "scraped": ["pkcert"], "new_items": automation.PDF_MAX_NEW}
+
+    # one listing and one download + extraction per PDF, shared by both tenants; capped per run
+    assert fake_pkcert == {"list": 1, "download": 3, "extract": 3}
+    for tid in (1, 2):
+        run = db.query(AdvisoryRun).filter_by(tenant_id=tid, kind="scrape").one()
+        assert (run.ok, run.fetched, run.created, run.source_name) == (True, 3, 3, "Pakistan NCERT (pkcert)")
+        advs = db.query(Advisory).filter_by(tenant_id=tid).all()
+        assert sorted(run.advisory_ids) == sorted(a.id for a in advs)
+        assert {a.status for a in advs} == {"pending"}  # a person still confirms them
+        assert {a.external_id for a in advs} == {"pkcert/26/5", "pkcert/26/4", "pkcert/26/3"}
+        assert db.query(AdvisoryEvent).filter_by(tenant_id=tid, event="ingested").count() == 3
+
+    # not due again within the hour; due after it, and then picks up the older PDFs
+    assert automation.run_pdf_scrapes(db, 1, reader=reader, now=now + timedelta(minutes=30))["scraped"] == []
+    later = automation.run_pdf_scrapes(db, 1, now=now + timedelta(minutes=61))
+    assert later["new_items"] == 2
+
+
+def test_pdf_scrape_skips_disabled_tenant_and_source(db, fake_pkcert):
+    off = automation.get_settings(db, 1)
+    off.enabled = False
+    src_off = automation.get_settings(db, 2)
+    src_off.disabled_sources = ["pkcert"]
+    db.commit()
+
+    assert automation.run_pdf_scrapes(db, 1) == {"enabled": False}
+    assert automation.run_pdf_scrapes(db, 2)["scraped"] == []
+    assert fake_pkcert == {"list": 0, "download": 0, "extract": 0}
+    assert db.query(AdvisoryRun).count() == 0 and db.query(Advisory).count() == 0

@@ -50,6 +50,7 @@ export const DATASET_LABELS: Record<string, string> = {
   hd_std_contract_expiry: 'Help Desk: Contracts expiring in the next 90 days',
   hd_std_csat: 'Help Desk: CSAT summary',
   licenses: 'Licenses',
+  advisories: 'Security Advisories',
 };
 /** Display label for a dataset key (saved/scheduled report cards). */
 export const datasetLabel = (k: string) => DATASET_LABELS[k] ?? labelize(k);

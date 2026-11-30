@@ -6,10 +6,10 @@ affect?* The answer comes from DETECTED FINDINGS in the vulnerability register
 software / CPE inventory.
 
 An asset is **affected** by an advisory CVE when a real register finding for
-that exact CVE exists on it: a ``Vulnerability`` row (``grc_vulnerabilities``,
-cve_id) linked to the asset via ``VulnerabilityAssetLink`` by something other
-than this advisory's own back-link — i.e. a pentest scan, a connector/Nessus
-sync, or a manual entry. The Pentest page writes into this same register, so
+that exact CVE exists on it: an open ``Vulnerability`` finding row
+(``template_type`` NULL, cve_id) linked to the asset via
+``VulnerabilityAssetLink`` — i.e. a pentest scan, a connector/Nessus sync, or a
+manual entry; the same rows the asset's open-findings drill lists. The Pentest page writes into this same register, so
 advisory → register is the one source of truth.
 
 Matching is run against a **scope** of assets the operator chooses: all assets
@@ -31,7 +31,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
 from ...models import ITAsset, Vulnerability, VulnerabilityAssetLink
@@ -45,56 +45,65 @@ def _still_open():
 
 logger = logging.getLogger(__name__)
 
+_CVE = re.compile(r"CVE-\d{4}-\d+", re.I)
+
+
+def _cves_in(text: Optional[str]) -> Set[str]:
+    """Every CVE id in a finding's cve_id field, upper-cased: tolerates case, spaces and "CVE-1, CVE-2"."""
+    return {c.upper() for c in _CVE.findall(text or "")}
+
+
+def _register_links(db: Session, tenant_id: int, *cols):
+    """(finding, asset) links on the register's own basis: a finding row (template_type IS NULL, so
+    advisory/NCA-template rows and their back-links are out) on an asset that still exists — as
+    assets_router._open_finding_pairs. AI-pentest ad-hoc targets stay IN (owner, 1 Dec 2026: their
+    open findings are real, so the advisory affects them); the UI tags them "not in inventory"."""
+    return (db.query(*cols)
+            .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+            .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
+            .filter(Vulnerability.tenant_id == tenant_id, Vulnerability.template_type.is_(None)))
+
+
+def _cve_like(cve_ids: Iterable[str]):
+    """SQL pre-filter for fields that may hold the CVE among others; exactness is checked by _cves_in."""
+    return or_(*(Vulnerability.cve_id.ilike(f"%{c}%") for c in cve_ids))
+
 
 def _default_scope_ids(db: Session, tenant_id: int) -> Set[int]:
-    """Assets that have at least one real (non-advisory) register finding — the
-    ones we actually have scan/connector data for. The default match universe."""
-    rows = (
-        db.query(VulnerabilityAssetLink.asset_id)
-        .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
-        .filter(
-            Vulnerability.tenant_id == tenant_id,
-            VulnerabilityAssetLink.link_source != "advisory",
-        )
-        .distinct()
-        .all()
-    )
-    return {r[0] for r in rows}
+    """Inventory assets with at least one register finding — the ones we actually
+    have scan/connector data for. The default match universe."""
+    return {r[0] for r in _register_links(db, tenant_id, VulnerabilityAssetLink.asset_id).distinct().all()}
 
 
 def _register_finding_details(
     db: Session, tenant_id: int, cve_id: str, scope_ids: Set[int]
 ) -> List[Dict[str, Any]]:
     """Per-asset register-finding detail for one CVE within scope: asset_id, the
-    backing Vulnerability id (for the register link) and its severity. Same real-
-    detection filter as ``_finding_assets_by_cve`` (excludes advisory back-links)."""
-    if not cve_id or not scope_ids:
+    backing Vulnerability id (for the register link) and its severity. Same basis
+    as ``_finding_assets_by_cve``."""
+    want = (cve_id or "").strip().upper()
+    if not want or not scope_ids:
         return []
     rows = (
-        db.query(
-            VulnerabilityAssetLink.asset_id,
-            Vulnerability.id,
-            Vulnerability.severity,
-        )
-        .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
-        .filter(
-            Vulnerability.tenant_id == tenant_id,
-            func.upper(Vulnerability.cve_id) == cve_id.upper(),
-            VulnerabilityAssetLink.link_source != "advisory",
-            VulnerabilityAssetLink.asset_id.in_(scope_ids),
-            _still_open(),
-        )
+        _register_links(db, tenant_id, VulnerabilityAssetLink.asset_id, Vulnerability.id,
+                        Vulnerability.severity, Vulnerability.cve_id)
+        .filter(_cve_like([want]), VulnerabilityAssetLink.asset_id.in_(scope_ids), _still_open())
         .distinct()
         .all()
     )
-    return [{"asset_id": r[0], "vulnerability_id": r[1], "severity": r[2]} for r in rows]
+    return [{"asset_id": r[0], "vulnerability_id": r[1], "severity": r[2]} for r in rows if want in _cves_in(r[3])]
 
 
 RECENT_DAYS = 30  # unversioned advisories older than this never make an asset "possibly affected"
+# One word naming a platform or family, not a product ("Windows" alone would flag every PC):
+# these match only with a version range to check.
+GENERIC_PRODUCTS = frozenset({"windows", "office", "server", "linux", "kernel", "core", "framework",
+                              "client", "agent", "firmware", "macos", "ios", "android"})
 
 _CMP = re.compile(r"(<=|>=|<|>|==|=)\s*v?(\d+(?:\.\d+)*)")
 _BEFORE = re.compile(r"(?:prior to|before|earlier than|below|older than)\s+v?(\d+(?:\.\d+)*)", re.I)
 _UPTO = re.compile(r"v?(\d+(?:\.\d+)*)\s*(?:and|or)\s*(?:earlier|older|prior|below)|(?:through|up to)\s+v?(\d+(?:\.\d+)*)", re.I)
+_LINE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)*)\.x\b", re.I)
 _NUM = re.compile(r"\d+(?:\.\d+)*")
 
 
@@ -106,11 +115,13 @@ def _vtuple(v: str) -> Optional[Tuple[int, ...]]:
 def parse_range(text: Optional[str]) -> List[Tuple[str, Tuple[int, ...]]]:
     """Free-text affected versions -> [(op, version)] all of which must hold.
     "< 4.17.21", ">= 2.0, < 2.3.1", "versions prior to 8.2.35", "7.0 and earlier".
+    Release lines "22.x, 24.x" become ("~", line) and are any-of, not all-of.
     [] when nothing usable is stated."""
     t = text or ""
     out = [(op.replace("==", "="), _vtuple(v)) for op, v in _CMP.findall(t)]
     out += [("<", _vtuple(v)) for v in _BEFORE.findall(t)]
     out += [("<=", _vtuple(a or b)) for a, b in _UPTO.findall(t)]
+    out += [("~", _vtuple(v)) for v in _LINE.findall(t)]
     return [(op, v) for op, v in out if v]
 
 
@@ -129,7 +140,9 @@ def in_range(installed: str, rng: List[Tuple[str, Tuple[int, ...]]]) -> Optional
     iv = _vtuple(installed)
     if iv is None or not rng:
         return None
-    return all(_OPS[op](_cmp(iv, v)) for op, v in rng)
+    lines = [v for op, v in rng if op == "~"]  # installed is on any one of the listed release lines
+    return (all(_OPS[op](_cmp(iv, v)) for op, v in rng if op != "~")
+            and (not lines or any(iv[:len(v)] == v for v in lines)))
 
 
 def _software_index(db: Session, tenant_id: int,
@@ -166,12 +179,18 @@ def _possible_assets(cve: AdvisoryCve, published: Optional[datetime], now: datet
     from ..global_search.data import product_of
 
     want = product_of(cve.affected_product or "")
-    if not want or want not in sw_index:
-        return {}
     rng = parse_range(cve.affected_versions)
+    # "RARLAB WinRAR" (KEV names the vendor) also matches an install called just "WinRAR"
+    bare = want.partition(" ")[2]
+    keys = [k for k in dict.fromkeys((want, bare))
+            if len(k) >= 3 and k in sw_index and (rng or k not in GENERIC_PRODUCTS)]
+    if not keys:
+        return {}
     recent = published is not None and published >= now - timedelta(days=RECENT_DAYS)
     out: Dict[int, Dict[str, Any]] = {}
-    for aid, name, ver in sw_index[want]:
+    for aid, name, ver in (row for k in keys for row in sw_index[k]):
+        if aid in out:
+            continue
         hit = in_range(ver, rng)
         if hit is False or (hit is None and not recent):
             continue
@@ -188,18 +207,19 @@ def _finding_assets_by_cve(db: Session, tenant_id: int, scope: Set[int],
                            cve_ids: Optional[Iterable[str]] = None) -> Dict[str, Set[int]]:
     """CVE (upper) -> in-scope assets with an open
     real finding for it. One query for every advisory instead of one per CVE."""
-    if not scope:
+    want = None if cve_ids is None else {c.strip().upper() for c in cve_ids if c and c.strip()}
+    if not scope or want == set():
         return {}
-    q = (db.query(func.upper(Vulnerability.cve_id), VulnerabilityAssetLink.asset_id)
-         .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
-         .filter(Vulnerability.tenant_id == tenant_id, Vulnerability.cve_id.isnot(None),
-                 VulnerabilityAssetLink.link_source != "advisory", _still_open()))
-    if cve_ids is not None:
-        q = q.filter(func.upper(Vulnerability.cve_id).in_([c.upper() for c in cve_ids]))
+    q = (_register_links(db, tenant_id, Vulnerability.cve_id, VulnerabilityAssetLink.asset_id)
+         .filter(Vulnerability.cve_id.isnot(None), _still_open()))
+    if want is not None:
+        q = q.filter(_cve_like(want))
     out: Dict[str, Set[int]] = {}
-    for cve, aid in q.distinct().all():
+    for field, aid in q.distinct().all():
         if aid in scope:
-            out.setdefault(cve, set()).add(aid)
+            for cve in _cves_in(field):
+                if want is None or cve in want:
+                    out.setdefault(cve, set()).add(aid)
     return out
 
 
@@ -211,7 +231,7 @@ def _apply(db: Session, advisory: Advisory, scope: Set[int], hits: Dict[str, Set
     possible_all: Set[int] = set()
     per_cve: List[Dict[str, Any]] = []
     for cve in advisory.cves:
-        found = hits.get((cve.cve_id or "").upper(), set())
+        found = hits.get((cve.cve_id or "").strip().upper(), set())
         maybe = {a: ev for a, ev in _possible_assets(cve, advisory.published_at, now, sw_index).items()
                  if a not in found}
         want = {(a, "affected") for a in found} | {(a, "possible") for a in maybe}

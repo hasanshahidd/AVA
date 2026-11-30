@@ -54,6 +54,7 @@ from ..models._pentest_scan_jobs import PentestScanJob
 from ..models._52_ctem_scope_models import CtemScope
 from ..models._asset_risk_snapshot import AssetRiskSnapshot
 from ..modules.license_management.models import LicenseEntitlement, LicenseAssignment
+from ..modules.advisories.models import Advisory
 from ..models import VulnerabilityAssetLink
 from ..models._pentest_runs import PentestRun
 from ..modules.sbp_inventory.registry import EXPORT_HEADERS as SBP_EXPORT_HEADERS, FIELDS as SBP_FIELDS
@@ -807,6 +808,23 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
                     "unit_cost": "number", "expiry_date": "date", "created_at": "date"},
         default_order=("publisher", "asc"),
     ),
+    "advisories": DatasetSpec(
+        Advisory,
+        permissions=["assets:asset_inventory:*"],  # same gate as the Advisories pages
+        # One row per security advisory (CERT/vendor bulletin) with its live match against
+        # the estate: assets affected (open finding for one of its CVEs), possibly affected
+        # (product installed at an affected version, no finding yet) and assets checked.
+        # Schedule it filtered to asset_affected_count > 0 for an "advisories affecting us" email.
+        fields=["id", "external_id", "title", "severity", "status", "published_at",
+                "asset_affected_count", "asset_possible_count", "asset_total_count", "url", "created_at"],
+        search=["title", "external_id"],
+        sortable=["id", "external_id", "title", "severity", "status", "published_at",
+                  "asset_affected_count", "asset_possible_count", "asset_total_count", "created_at"],
+        filterable={"severity": "badge", "status": "badge", "title": "text", "external_id": "text",
+                    "asset_affected_count": "number", "asset_possible_count": "number",
+                    "asset_total_count": "number", "published_at": "date", "created_at": "date"},
+        default_order=("published_at", "desc"),
+    ),
 }
 
 
@@ -829,6 +847,7 @@ DATASET_LABELS: Dict[str, str] = {
     "ctem_scopes": "CTEM Scopes",
     "risk_posture": "Assets Risk Posture",
     "licenses": "Licenses",
+    "advisories": "Security Advisories",
 }
 DATASET_LABELS.update({k: v[0] for k, v in _HD_STD.items()})  # r5-ops
 
@@ -1309,7 +1328,7 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 AVA_DATASET_ALLOWLIST = [
     "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
-    "risk_posture", "licenses", *_HD_STD,
+    "risk_posture", "licenses", "advisories", *_HD_STD,
 ]
 
 

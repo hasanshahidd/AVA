@@ -680,11 +680,13 @@ function fmtWhen(at?: string | null): string {
 
 // Results of one match run: summary, a card per matched CVE (each affected asset
 // links to its asset page + its register finding), and the CVEs with no finding.
+export type MatchDownloadFmt = 'csv' | 'json' | 'pdf' | 'docx';
 export function MatchReport({ report, title, onBack, onDownload }: {
   report: MatchReportData;
   title?: string;
   onBack: () => void;
-  onDownload?: (fmt: 'csv' | 'json') => void;
+  // method syntax on purpose: callers typed for 'csv' | 'json' still fit, and pass any fmt through to the API
+  onDownload?(fmt: MatchDownloadFmt): void;
 }) {
   const s = report.summary;
   const stats = [
@@ -703,6 +705,8 @@ export function MatchReport({ report, title, onBack, onDownload }: {
           <div className="flex items-center gap-2">
             <button onClick={() => onDownload('csv')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> CSV</button>
             <button onClick={() => onDownload('json')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> JSON</button>
+            <button onClick={() => onDownload('pdf')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> PDF</button>
+            <button onClick={() => onDownload('docx')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> Word</button>
           </div>
         )}
       </div>
@@ -787,12 +791,12 @@ export function MatchHistory({ onOpen, onBack }: { onOpen: (id: number) => void;
   const sessions = hs.shown;
   const tally = (key: 'period' | 'actor') => { const m = new Map<string, number>(); for (const r of all) { const k = key === 'period' ? periodOf(r) : r.actor || '—'; m.set(k, (m.get(k) ?? 0) + 1); } return Array.from(m.entries()).sort((a, b) => b[1] - a[1]); };
   const pick = (key: 'period' | 'actor', v: string) => { const cur = hs.filters[key] === v.toLowerCase(); const rest = Object.fromEntries(Object.entries(hs.filters).filter(([k]) => k !== key)); hs.set({ ...hs.state, filters: cur ? rest : { ...rest, [key]: v.toLowerCase() } }); };
-  const download = async (id: number) => {
+  const download = async (id: number, fmt: MatchDownloadFmt = 'csv') => {
     try {
-      const res = await advisoriesApi.downloadMatchSession(id, 'csv');
+      const res = await advisoriesApi.downloadMatchSession(id, fmt);
       const url = URL.createObjectURL(new Blob([res.data]));
       const a = document.createElement('a');
-      a.href = url; a.download = `match-session-${id}.csv`; a.click();
+      a.href = url; a.download = `match-session-${id}.${fmt}`; a.click();
       URL.revokeObjectURL(url);
     } catch { /* ignore */ }
   };
@@ -854,9 +858,13 @@ export function MatchHistory({ onOpen, onBack }: { onOpen: (id: number) => void;
                   ))}
                   <td className="px-3 py-1.5 text-right cw-text-muted">{row.summary?.scope_size ?? 0}</td>
                   <td className="px-3 py-1.5 text-right">
-                    <button onClick={() => download(row.id)} className="btn-secondary inline-flex items-center gap-1 text-xs">
-                      <Download size={13} /> CSV
-                    </button>
+                    <span className="inline-flex gap-1">
+                      {(['csv', 'pdf', 'docx'] as const).map((f) => (
+                        <button key={f} onClick={() => download(row.id, f)} className="btn-secondary inline-flex items-center gap-1 text-xs">
+                          <Download size={13} /> {f === 'docx' ? 'Word' : f.toUpperCase()}
+                        </button>
+                      ))}
+                    </span>
                   </td>
                 </tr>
               ))}
