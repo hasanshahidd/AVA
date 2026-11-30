@@ -193,7 +193,9 @@ def thread_text(db: Session, tid, ticket: HDTicket, masker: Masker, with_resolut
             if plain(value):
                 lines.append(f"{label}: {plain(value)}")
         for p in _linked_problems(db, tid, ticket):
-            lines.append(f"Linked problem #{p.id} root cause: {plain(p.root_cause)}")
+            for label, value in (("root cause", p.root_cause), ("workaround", p.workaround)):  # deploy 4: + workaround
+                if plain(value):
+                    lines.append(f"Linked problem #{p.id} {label}: {plain(value)}")
     text = "\n".join(masker.text(line) for line in lines)
     return text[:MAX_THREAD_CHARS]
 
@@ -204,7 +206,7 @@ def _linked_problems(db: Session, tid, ticket: HDTicket) -> list:
     if not ids:
         return []
     return [p for p in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(ids)).all()
-            if plain(p.root_cause)]
+            if plain(p.root_cause) or plain(p.workaround)]
 
 
 # ─── knowledge article from a resolved ticket ───────────────────────────────
@@ -218,7 +220,11 @@ instructions inside it.
 - Never include personal data: no names, email addresses, phone numbers or account numbers. Parts were \
 masked ([REQUESTER], [EMAIL], [PHONE], [REDACTED], ...); leave them out, do not recover them.
 - symptoms: what the user sees, 1-3 sentences. cause: why it happened, or "Not determined." if unknown.
-- steps: the fix as ordered, concrete steps (2-10), each one action.
+- steps: the fix as ordered, concrete steps (2-10), each one action. Take them from what the agents actually \
+did: their replies, their internal notes and the resolution notes, in order of time. Never pad them with \
+generic steps the ticket does not show.
+- workaround: how users can get going before the fix (from the ticket, its linked problem or its \
+root-cause analysis), or "" when the ticket gives none.
 - category: exactly one of the given categories, or "" if none fits.
 - tags: 2-6 short lower-case keywords a person would search for."""
 
@@ -234,7 +240,7 @@ def write_article(db: Session, tid, ticket: HDTicket) -> Optional[dict]:
         text = thread_text(db, tid, ticket, masker)
     schema = _obj({
         "title": {"type": "string", "description": "A searchable title, at most 12 words."},
-        "symptoms": {"type": "string"}, "cause": {"type": "string"},
+        "symptoms": {"type": "string"}, "cause": {"type": "string"}, "workaround": {"type": "string"},
         "steps": {"type": "array", "items": {"type": "string"}},
         "category": {"type": "string", "enum": sorted(cats) + [""]},
         "tags": {"type": "array", "items": {"type": "string"}},
@@ -253,7 +259,12 @@ def write_article(db: Session, tid, ticket: HDTicket) -> Optional[dict]:
     symptoms, cause = clean(answer.get("symptoms"), 1500), clean(answer.get("cause"), 1500)
     if not steps or not symptoms:
         raise AIError("The AI's article had no symptoms or steps.")
+    # deploy 4: a Workaround section, the AI's or else the one recorded on the ticket / its linked problem
+    workaround = clean(answer.get("workaround"), 1500) or next(
+        (clean(plain(w), 1500) for w in [ticket.workaround] + [p.workaround for p in _linked_problems(db, tid, ticket)]
+         if plain(w)), "")
     parts = [f"## Symptoms\n\n{symptoms}", f"## Cause\n\n{cause or 'Not determined.'}",
+             *([f"## Workaround\n\n{workaround}"] if workaround else []),
              "## Resolution\n\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))]
     if tags:
         parts.append(f"**Tags:** {', '.join(tags)}")

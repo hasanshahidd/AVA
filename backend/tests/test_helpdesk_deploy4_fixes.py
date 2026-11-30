@@ -266,3 +266,17 @@ def test_reject_archives_with_the_reason(kb_db, ai):
     assert art is not None and art.status == "Archived"          # kept, not deleted
     assert row.state == "rejected" and row.reason == "Rejected: Duplicate of the VPN article"
     assert kb_capture.list_captured(kb_db, 1, "review")["items"] == []
+
+
+# ─── V5: the captured article has a Workaround section and is written from the agents' work ──
+def test_captured_article_has_workaround_and_prompt_carries_agent_work(kb_db, ai):
+    t = kb_db.get(HDTicket, 1)
+    t.workaround = "Reconnect the VPN client when it drops."
+    kb_db.commit()
+    row = kb_capture.capture(kb_db, 1, 1)
+    body = kb_db.get(HDArticle, row.article_id).content
+    assert "## Workaround" in body and "Reconnect the VPN client when it drops." in body
+    assert body.index("## Cause") < body.index("## Workaround") < body.index("## Resolution")
+    prompt = ai.prompts[-1]
+    assert "Internal note: Lease was 1h" in prompt and "Agent reply: Checking the DHCP lease" in prompt
+    assert "Workaround: Reconnect the VPN client" in prompt
