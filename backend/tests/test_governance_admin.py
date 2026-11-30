@@ -445,3 +445,33 @@ def test_support_group_delete_refused_while_open_tickets_use_it(db, monkeypatch)
     db.query(HDTicket).update({"status_category": "Resolved"}); db.commit()
     assert ga.r_delete_support_group(gid, db, _who(), True) == {"ok": True}
     assert ga.list_support_groups(db, TENANT)["support_groups"] == []
+
+
+def test_role_list_shows_what_the_mapped_caiva_role_grants(db):
+    from grc.models import GRCUser, Permission, Role, RolePermission, UserRole
+    for m in (Role, Permission, RolePermission, UserRole):
+        m.__table__.create(db.get_bind(), checkfirst=True)
+    sysr = Role(tenant_id=None, name="Change Approver")
+    mine = Role(tenant_id=TENANT, name="Change Approver")
+    other = Role(tenant_id=OTHER, name="Secret")
+    db.add_all([sysr, mine, other]); db.flush()
+    p1, p2 = Permission(name="a", resource="r", action="x"), Permission(name="b", resource="r", action="y")
+    db.add_all([p1, p2]); db.flush()
+    db.add_all([RolePermission(role_id=mine.id, permission_id=p1.id), RolePermission(role_id=mine.id, permission_id=p2.id),
+                UserRole(user_id=7, role_id=mine.id, tenant_id=TENANT), UserRole(user_id=8, role_id=mine.id, tenant_id=TENANT),
+                UserRole(user_id=9, role_id=mine.id, tenant_id=OTHER)])
+    db.add_all([HDRoleMap(tenant_id=TENANT, code="ROLE-A", name="A", rbac_preset="Change Approver"),
+                HDRoleMap(tenant_id=TENANT, code="ROLE-B", name="B", rbac_preset="Gone"),
+                HDRoleMap(tenant_id=TENANT, code="ROLE-C", name="C")])
+    db.commit()
+    out = ga.list_roles(db, TENANT)
+    by = {r["code"]: r for r in out["roles"]}
+    assert (by["ROLE-A"]["permissions"], by["ROLE-A"]["members"]) == (2, 2)   # tenant role wins; other tenant's member not counted
+    assert by["ROLE-B"]["permissions"] is None and by["ROLE-C"]["members"] is None
+    assert [r["name"] for r in out["ava_roles"]] == ["Change Approver"]       # another tenant's role is never offered
+
+
+def test_role_list_still_works_without_rbac_tables(db):
+    db.add(HDRoleMap(tenant_id=TENANT, code="ROLE-A", name="A", rbac_preset="X")); db.commit()
+    out = ga.list_roles(db, TENANT)
+    assert out["roles"][0]["permissions"] is None and out["ava_roles"] == []
