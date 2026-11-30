@@ -67,11 +67,11 @@ function NewChildModal({ name, onClose }: { name: string; onClose: () => void })
       </>}>
       <div className="flex flex-col gap-3.5">
         <FormError msg={err} />
-        <Field label="Subject" required><Input value={subject} maxLength={300} onChange={(e) => setSubject(e.target.value)} /></Field>
-        <Field label="Process"><Select value={process} onChange={(e) => setProcess(e.target.value)}>
+        <Field label="Subject" required><Input aria-label="Child ticket subject" autoFocus value={subject} maxLength={300} onChange={(e) => setSubject(e.target.value)} /></Field>
+        <Field label="Process"><Select aria-label="Child ticket process" value={process} onChange={(e) => setProcess(e.target.value)}>
           {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </Select></Field>
-        <Field label="Description"><RichEditor value={description} onChange={setDescription} minHeight={140} placeholder="What this part of the work covers…" /></Field>
+        <Field label="Description"><RichEditor value={description} onChange={setDescription} minHeight={140} ariaLabel="Child ticket description" placeholder="What this part of the work covers…" /></Field>
       </div>
     </Modal>
   );
