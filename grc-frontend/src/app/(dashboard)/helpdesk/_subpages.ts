@@ -65,6 +65,7 @@ export const MOVED: Record<string, string> = {
   "/helpdesk/admin/escalations": `${SETTINGS}/escalations`,
   "/helpdesk/admin/channels": `${SETTINGS}/whatsapp`,
   "/helpdesk/teams": `${SETTINGS}/teams`, // r13: one menu place (Settings → People)
+  "/helpdesk/change-calendar": "/helpdesk/changes/calendar", // r13 (prod #16): was a 404
 };
 
 /** Where an old URL goes now, with its query kept; null when the path did not move. */
