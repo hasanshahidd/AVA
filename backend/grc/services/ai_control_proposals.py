@@ -43,7 +43,12 @@ _FLOOR_RANK = {"off": 99, "none": 99, "high": 2, "medium": 1, "low": 0}
 def _meets_gate(confidence: Optional[str]) -> bool:
     from ..config import get_ai_autolink_min_confidence
     floor = _FLOOR_RANK.get(get_ai_autolink_min_confidence(), 1)
-    return _CONF_RANK.get((confidence or "low").lower(), 0) >= floor
+    if _CONF_RANK.get((confidence or "low").lower(), 0) < floor:
+        return False
+    # AI guardrails "AI only suggests" / "A person approves changes" (OPA policy): when either blocks,
+    # the suggestion waits as `proposed` for a human accept instead of being auto-linked.
+    from ..ai_gateway import authorize_change
+    return authorize_change("ctem_validation")["allow"]
 
 
 def _ref_kwargs(kind: str, control_id: int) -> Dict[str, Any]:

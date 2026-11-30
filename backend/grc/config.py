@@ -118,31 +118,39 @@ def install_openai_compat_shim() -> bool:
         except Exception:
             pass
 
+    # The AI gateway (grc/ai_gateway) runs its input guardrails before the provider call and its output
+    # guardrails after it; either side may raise GuardrailBlocked, which call sites handle like any AI error.
     def _wrap(orig, is_async=False):
         if is_async:
             async def _patched_async(self, *args, **kwargs):
+                from .ai_gateway import gateway as _gw
                 model = _prepare(kwargs)
+                call, kwargs = _gw.begin(kwargs)
                 started_at = time.perf_counter()
                 try:
                     response = await orig(self, *args, **kwargs)
                 except Exception as exc:
                     _record(error=exc, model=model, started_at=started_at)
+                    _gw.fail(call, exc)
                     raise
                 _record(response=response, model=model, started_at=started_at)
-                return response
+                return _gw.finish(call, response)
             _patched_async._grc_compat = True  # type: ignore[attr-defined]
             return _patched_async
 
         def _patched(self, *args, **kwargs):
+            from .ai_gateway import gateway as _gw
             model = _prepare(kwargs)
+            call, kwargs = _gw.begin(kwargs)
             started_at = time.perf_counter()
             try:
                 response = orig(self, *args, **kwargs)
             except Exception as exc:
                 _record(error=exc, model=model, started_at=started_at)
+                _gw.fail(call, exc)
                 raise
             _record(response=response, model=model, started_at=started_at)
-            return response
+            return _gw.finish(call, response)
         _patched._grc_compat = True  # type: ignore[attr-defined]
         return _patched
 
