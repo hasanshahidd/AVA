@@ -452,7 +452,7 @@ _VERBS = {
     ("advisories", "cves"): "about", ("cves", "advisories"): "named by", ("findings", "tickets"): "with", ("tickets", "findings"): "for",
     ("cves", "tickets"): "with", ("tickets", "cves"): "for", ("assets", "pentest_runs"): "targeted by", ("pentest_runs", "assets"): "against",
     ("assets", "pentest_findings"): "with", ("pentest_findings", "assets"): "on", ("pentest_runs", "pentest_findings"): "with",
-    ("pentest_findings", "pentest_runs"): "from",
+    ("pentest_findings", "pentest_runs"): "from", ("findings", "packages"): "in", ("packages", "findings"): "with",
 }
 
 

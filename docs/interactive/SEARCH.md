@@ -58,6 +58,11 @@ has:findings(sev:critical)      has related records that match;   no:agents = ha
 plain words                     free text over the record's name and main fields (all words must appear)
 ```
 
+- **Software by plain words.** Assets and installed packages are also found by the software installed: every word
+  must be in the record's own text or in ONE package (name, publisher, or the start of its version). `chrome` finds
+  the Chrome packages and the assets that have Chrome; `vlc 3.0` finds VLC 3.0.16 (not 13.0.1, not 3.01, never an IP
+  holding "3.0"); `web-01 chrome` finds web-01 when it has Chrome. Code: `data.text_match`.
+
 - A bare **CVE id**, **IPv4 / CIDR / dotted prefix** or **MAC** is read as `cve:` / `ip:` / `mac:` on its own.
 - A qualifier that belongs to a related module attaches itself: `type:asset os:ubuntu sev:high kev:yes`
   becomes `type:asset os:ubuntu has:findings(sev:high kev:yes)`.
@@ -73,11 +78,11 @@ plain words                     free text over the record's name and main fields
 | `type:` | Fields | Relations |
 |---|---|---|
 | `asset` | name ip mac port serial owner dept team kind crit exposed scan env location status · os build osver kernel pkg service user · vendor model cpu cores ram disk bios gpu | findings cves advisories packages services agents hosts pentest_findings pentest_runs |
-| `finding` | title sev cve kev exploit epss cvss is status source age host component port vuln | assets cves advisories tickets |
+| `finding` | title sev cve kev exploit epss cvss is status source age host component port vuln | assets cves advisories tickets packages |
 | `cve` | cve sev kev epss | findings assets advisories tickets |
 | `advisory` | title sev status cve product ref | cves assets findings |
 | `host` (discovered) | name ip mac vendor os port kind inventory source | assets |
-| `package` | pkg version publisher | assets |
+| `package` | pkg version publisher | assets findings |
 | `service` | service state start account | assets |
 | `agent` | name ip status os version | assets |
 | `pentest` (run) | status phase mode by | assets pentest_findings |
@@ -136,6 +141,17 @@ Check: `node C:/Users/HP/idash-tools/flows/d-counts.mjs`.
 Findings are counted **open** by default, so headings, chips, hops and drawer titles say "open findings"; with an
 explicit `is:` the wording is plain "findings". Check: `node C:/Users/HP/idash-tools/flows/d-open.mjs`.
 
+### Vulnerabilities IN a piece of software (`has:packages(...)`)
+
+`type:finding has:packages(pkg:python)` = the open findings **in** that software, not every finding on the hosts
+that have it. A finding is in an installed package when (1) it is on an asset that has the package installed AND
+(2) it names the product: its title holds the product name as whole words (`Python DoS Vulnerability` -> Python
+3.11.9; the product is the package name without version, edition, locale and `(x64)`-style noise, at least 3
+characters), or one of its CPEs is an application CPE whose product is in the package name
+(`cpe:/a:google:chrome` -> Google Chrome). Nothing else links them. `type:finding pkg:chrome` keeps its old
+meaning (findings on assets with Chrome). Code: `data._packages_findings`; the package row's findings chip opens
+the findings drawer by id (`ids=`), so the drawer total is the chip.
+
 ## 4. API
 
 | Endpoint | Purpose |
@@ -143,6 +159,7 @@ explicit `is:` the wording is plain "findings". Check: `node C:/Users/HP/idash-t
 | `GET /search/global?q=&scope=&limit=` | palette: `{ groups: [{ key, label, total, q, hits: [{ type, id, title, subtitle, href, sev, relations }] }], detected, skipped, took_ms }` |
 | `POST /search/explore` `{ q \| query, sort, group_by, skip, limit, extras }` | `{ query, text, entity, total, rows, facets, pivots, groups, took_ms }` — `query` is the validated tree, `text` its canonical text |
 | `GET /search/schema` | entities, fields, operators, relations the caller may use |
+| `GET /search/software[?fresh=true]` | Inventory -> Software register: one row per title with its versions, asset ids, open finding ids in it (null without the vulnerability view permission), hosts with `software_key` / tracked child asset, and `vuln_basis` (the rule above in words). `fresh` drops the caller's 30 s row store (sent after "Track as asset") |
 
 Security: signed-in tenant user (`require_auth`, like `/search/power`); a module is searched only when the caller
 holds its view permission (the same names the sidebar uses: `assets:asset_inventory:*`,

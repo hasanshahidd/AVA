@@ -7,8 +7,9 @@
  *
  * PRESENTATION ONLY. Same props, same data sources (the
  * ['asset-detected-software', assetId] and ['asset-software-identifiers', assetId]
- * queries), same mutation (remove identifier), same capabilities (row click
- * opens SoftwareSetupDrawer, promoted/"own asset" badge, permission-gated
+ * queries), same mutation (remove identifier), same capabilities (a visible
+ * "Track as asset" button per row opens SoftwareSetupDrawer — components/assets/TrackSoftware;
+ * a tracked row links "Asset #N"; a row that cannot be tracked says why; permission-gated
  * identifier removal, loading/empty states, every GuideMarker) as the prior
  * panel — only the render changed.
  *
@@ -37,15 +38,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { ListBar, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  ChevronRight, X, ShieldCheck, ShieldAlert, Search,
-} from 'lucide-react';
+import { X, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { assetsApi, softwareIdentifiersApi } from '@/lib/api';
 import { GuideMarker, useGuide } from '@/components/guide';
-import {
-  SoftwareSetupDrawer,
-  type SoftwareSetupEntry,
-} from '@/components/assets/SoftwareSetupDrawer';
+import { TrackSoftware, toSetupEntry } from '@/components/assets/TrackSoftware';
+import { usePermissions } from '@/hooks/usePermissions';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -236,7 +233,8 @@ export default function SoftwarePanel({
 }) {
   const qc = useQueryClient();
   const { enabled: guideEnabled } = useGuide();
-  const [setupEntry, setSetupEntry] = useState<SoftwareSetupEntry | null>(null);
+  const { hasPermission } = usePermissions();
+  const canTrack = hasPermission('assets:asset_inventory:create');
 
   const detected = useQuery({
     queryKey: ['asset-detected-software', assetId],
@@ -276,6 +274,7 @@ export default function SoftwarePanel({
     qc.invalidateQueries({ queryKey: ['assets', assetId, 'detected-software'] });
     qc.invalidateQueries({ queryKey: ['assets', assetId, 'ip-peers'] });
     qc.invalidateQueries({ queryKey: ['asset-detail', assetId] });
+    qc.invalidateQueries({ queryKey: ['software-register'] });
   };
   const removeId = useMutation({
     mutationFn: (identifierId: number) => softwareIdentifiersApi.delete(assetId, identifierId),
@@ -289,21 +288,6 @@ export default function SoftwarePanel({
     const name = String(s.name ?? s.product ?? '').toLowerCase();
     if (!name) return false;
     return (peers ?? []).some((p: any) => String(p.name ?? '').toLowerCase().includes(name));
-  };
-
-  const openSetup = (s: any) => {
-    const key = s.software_key ?? s.key;
-    if (!key) return;
-    setSetupEntry({
-      software_key: String(key),
-      name: s.name ?? s.product ?? String(key),
-      version: s.version,
-      publisher: s.publisher ?? s.vendor,
-      benchmark_available: !!s.benchmark_available,
-      benchmark_name: s.benchmark_name,
-      rule_count: s.rule_count,
-      promoted_asset_id: s.promoted_asset_id ?? null,
-    });
   };
 
   return (
@@ -380,24 +364,23 @@ export default function SoftwarePanel({
                   <table style={{ width: '100%', borderCollapse: 'collapse', }}>
                     <thead>
                       <tr>
-                        {['Name', 'Version', 'Publisher', 'Source', 'Tracked separately', ''].map((h, i) => (
+                        {['Name', 'Version', 'Publisher', 'Source', 'Tracked as asset'].map((h, i) => (
                           <th key={h || i} style={TH}>{h}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
                       {filtered.slice(0, 200).map((s: any, i: number) => {
-                        const ok = promoted(s);
                         const key = s.software_key ?? s.key;
-                        const clickable = Boolean(key);
+                        // tracked only by a co-located peer's name (no back-link id): say so, nothing to set up
+                        const peerOnly = !s.promoted_asset_id && promoted(s);
                         const src = s.source ?? 'scan';
                         const srcStyle = sourceStyle(src);
                         return (
                           <tr
                             key={i}
-                            onClick={clickable ? () => openSetup(s) : undefined}
-                            className={clickable ? 'hover:bg-[#F7FBFA]' : undefined}
-                            style={{ borderBottom: `1px solid ${BORDER2}`, cursor: clickable ? 'pointer' : undefined }}
+                            className="hover:bg-[#F7FBFA]"
+                            style={{ borderBottom: `1px solid ${BORDER2}` }}
                           >
                             <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{s.name ?? s.product ?? '—'}</td>
                             <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, overflowWrap: 'anywhere' }}>{s.version ?? '—'}</td>
@@ -407,15 +390,17 @@ export default function SoftwarePanel({
                                 {prettySource(src)}
                               </span>
                             </td>
-                            <td style={{ padding: '8px 14px' }}>
-                              <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" style={ok
-                                ? { fontSize: 10.5, padding: '2px 8px', background: GREEN_BG, color: GREEN }
-                                : { fontSize: 10.5, padding: '2px 8px', background: '#F1F4F6', color: '#6B7787' }}>
-                                {ok ? (s.promoted_asset_id ? `Asset #${s.promoted_asset_id}` : 'Own asset') : 'Part of host'}
-                              </span>
-                            </td>
-                            <td style={{ padding: '8px 14px', textAlign: 'right', color: FAINT }}>
-                              {clickable && <ChevronRight className="h-3.5 w-3.5 inline" />}
+                            <td style={{ padding: '8px 14px', minWidth: 150 }}>
+                              {peerOnly ? (
+                                <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" title="An asset at this address carries this software's name" style={{ fontSize: 10.5, padding: '2px 8px', background: GREEN_BG, color: GREEN }}>Own asset</span>
+                              ) : (
+                                <TrackSoftware
+                                  t={{ hostId: assetId, hostName, hostIp, softwareKey: key ? String(key) : null, name: s.name ?? s.product ?? String(key ?? ''),
+                                    trackedAssetId: s.promoted_asset_id ?? null, entry: key ? toSetupEntry(s) : undefined }}
+                                  canTrack={canTrack}
+                                  onDone={refresh}
+                                />
+                              )}
                             </td>
                           </tr>
                         );
@@ -429,8 +414,8 @@ export default function SoftwarePanel({
                 </div>
                 <p style={{ margin: 0, padding: '0 16px 14px', fontSize: 11.3, color: FAINT, lineHeight: 1.55 }}>
                   {items.length > shown && <><b>Showing first {shown} of {items.length}.</b>{' '}</>}
-                  &ldquo;Part of host&rdquo; means the service is inventoried against this machine. Opening a row lets you
-                  set it up as a separate asset (with credentials when the benchmark needs them). We do not
+                  Software is inventoried against this machine until you track it: &ldquo;Track as asset&rdquo; sets it up
+                  as a separate asset (with credentials when its CIS benchmark needs them). We do not
                   track end-of-life dates per package, so no EOL flag is shown — that would be a guess.
                   <GuideMarker id="asset.swPromote" n={2} className="ml-1.5" />
                 </p>
@@ -438,18 +423,6 @@ export default function SoftwarePanel({
             )}
           </div>
         </>
-      )}
-
-      {setupEntry && (
-        <SoftwareSetupDrawer
-          open
-          onClose={() => setSetupEntry(null)}
-          hostAssetId={assetId}
-          hostName={hostName}
-          hostIp={hostIp}
-          entry={setupEntry}
-          onComplete={refresh}
-        />
       )}
 
       <SecurityPostureCard posture={posture} />

@@ -5,6 +5,8 @@ GET  /search/global?q=&scope=&limit=   the Ctrl+K palette: every module the call
 POST /search/explore                   a validated query tree (or its text form) -> rows + total +
                                        facets + pivots (+ groups). The Explore page.
 GET  /search/schema                    the whitelist the builder renders (only what the caller may view).
+GET  /search/software                  the Software register: every installed title, its versions, assets,
+                                       open findings in it and its hosts (software.py).
 
 Security: signed-in tenant user (require_auth, like /search/power); results limited per module to what
 the caller may view (permissions.py); every loader is tenant-scoped (data.py); a query can only name
@@ -28,6 +30,7 @@ from .engine import explore, filter_options, global_search
 from .permissions import load_grants
 from .qparse import MAX_TEXT_LEN, QueryError, build_tree, default_entity, parse, validate_tree
 from .schema import ENTITIES, MAX_LIMIT, PALETTE_ORDER, public_schema
+from .software import software_register
 
 router = APIRouter(prefix="/search", tags=["Global search"])
 
@@ -40,11 +43,11 @@ STORE_TTL, STORE_MAX = 30.0, 8
 _stores: Dict[Any, Any] = {}
 
 
-def _ctx(db: Session, user: GRCUser) -> Ctx:
+def _ctx(db: Session, user: GRCUser, fresh: bool = False) -> Ctx:
     tids, grants = get_user_tenants(user, db), load_grants(db, user)
     key = (str(db.get_bind().url), tuple(sorted(tids or [])), grants.everything, frozenset(grants.names))
     hit = _stores.get(key)
-    if not hit or time.monotonic() - hit[0] > STORE_TTL:
+    if fresh or not hit or time.monotonic() - hit[0] > STORE_TTL:
         hit = _stores[key] = (time.monotonic(), {})
         for old in sorted(_stores, key=lambda k: _stores[k][0])[:-STORE_MAX]:
             _stores.pop(old, None)
@@ -118,3 +121,19 @@ def search_schema(db: Session = Depends(get_db), user: GRCUser = Depends(require
     grants = load_grants(db, user)
     entities = public_schema(grants.can)
     return {"entities": entities, "palette": [k for k in PALETTE_ORDER if grants.can(ENTITIES[k].permission)]}
+
+
+@router.get("/software")
+def search_software(
+    fresh: bool = Query(False, description="Reload instead of reusing the caller's row store (sent right after a title was tracked as an asset)."),
+    db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+) -> Dict[str, Any]:
+    """Inventory -> Software: every software title across the inventory (needs the asset inventory view permission;
+    the vulnerability numbers only with the vulnerability register view permission)."""
+    t0 = time.perf_counter()
+    try:
+        out = software_register(_ctx(db, user, fresh))
+    except PermissionError as e:
+        _fail(e)
+    out["took_ms"] = round((time.perf_counter() - t0) * 1000)
+    return out
