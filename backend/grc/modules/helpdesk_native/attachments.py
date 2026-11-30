@@ -159,7 +159,7 @@ def _gate_article(db: Session, tid: int, user: GRCUser, name: str, *, write: boo
     if not (_has_perm(db, user, "helpdesk:kb:view")
             or _has_perm(db, user, "helpdesk:requests:view_own")):
         raise HTTPException(status_code=403, detail="not permitted")
-    if article.status != "Published" and not kb._is_agent(db, tid, user.email):
+    if not kb.requester_may_read(article) and not kb._is_agent(db, tid, user.email):  # rd-rca-kb: + agents-only
         raise HTTPException(status_code=403, detail="Access denied")
     return article
 

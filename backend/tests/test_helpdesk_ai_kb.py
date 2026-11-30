@@ -80,7 +80,14 @@ def ai(monkeypatch):
 
 
 # ─── capture on resolve ─────────────────────────────────────────────────────
+def _draft_mode(db):
+    """These tests cover the "Draft for review" mode (the default is publish_internal since rd-rca-kb)."""
+    db.add(HDKBCaptureSettings(tenant_id=1, mode="draft"))
+    db.commit()
+
+
 def test_resolve_event_captures_an_ai_draft_linked_to_the_ticket(db, ai, monkeypatch):
+    _draft_mode(db)
     monkeypatch.setattr(kb_capture, "_spawn", lambda fn, *a: fn(*a))  # run the background worker inline
     kb_capture.on_event(db, 1, "ticket_resolved", db.get(HDTicket, 1))
     db.expire_all()
@@ -177,6 +184,7 @@ def test_a_refused_resolve_drops_the_publish_request(db):
 
 # ─── review queue ───────────────────────────────────────────────────────────
 def test_review_queue_publish_with_edits_and_discard(db, ai):
+    _draft_mode(db)
     kb_capture.capture(db, 1, 1)
     queue = kb_capture.list_captured(db, 1, "review")
     item = queue["items"][0]
@@ -211,7 +219,7 @@ def test_queue_is_tenant_scoped(db, ai):
 
 def test_settings_validate_and_audit(db, monkeypatch):
     monkeypatch.setattr(kb_ai, "ai_on", lambda db, tid: False)
-    assert kb_capture.settings_dict(db, 1)["mode"] == "draft"  # default before anything is saved
+    assert kb_capture.settings_dict(db, 1)["mode"] == "publish_internal"  # default before anything is saved
     with pytest.raises(HTTPException):
         kb_capture.save_settings(db, 1, kb_capture.SettingsBody(mode="draft", skip_codes=["Spam!"]), "admin@x")
     out = kb_capture.save_settings(db, 1, kb_capture.SettingsBody(mode="auto_publish", min_agent_replies=2,
@@ -344,3 +352,76 @@ def test_review_card_shows_a_plain_text_excerpt_of_the_draft():
     long = kb_capture._excerpt("word " * 200)
     assert len(long) <= kb_capture.EXCERPT_CHARS + 1 and long.endswith("…")
     assert kb_capture._excerpt(None) == ""
+
+
+# ─── rd-rca-kb: agents-only knowledge until one portal approval ───────────────
+from grc.models import HDAgent, HDArticleFeedback, HDAttachment  # noqa: E402
+from grc.modules.helpdesk_native import kb  # noqa: E402
+
+
+def _agents(db):
+    for m in (HDAgent, HDArticleFeedback, HDAttachment):
+        m.__table__.create(db.get_bind(), checkfirst=True)
+    db.add(HDAgent(tenant_id=1, user="agent@x", agent_name="Agent"))
+    db.commit()
+
+
+def _portal_ids(db):
+    return {a["name"] for a in kb.list_articles(db, 1)["articles"]}
+
+
+def test_default_capture_publishes_for_agents_only(db, ai):
+    row = kb_capture.capture(db, 1, 1)
+    a = db.get(HDArticle, row.article_id)
+    assert (row.state, a.status, a.visibility) == ("published", "Published", "internal")
+    item = kb_capture.list_captured(db, 1, "review")["items"][0]
+    assert item["status"] == "portal_review"  # listed under To review, awaiting portal approval
+    assert "kb.capture.publish_internal" in {x for (x,) in db.query(AuditLog.action)}
+    assert kb_draft.create_draft(db, 1, "1", "agent@x")["existing"] is True  # no second article
+
+
+def test_internal_articles_stay_off_every_requester_read(db, ai):
+    _agents(db)
+    row = kb_capture.capture(db, 1, 1)
+    aid = str(row.article_id)
+    db.add(HDArticle(id=50, tenant_id=1, title="Old VPN article", status="Published", content="vpn dhcp lease",
+                     category_id=1, visibility=None))  # pre-column article: reads as public
+    db.commit()
+    assert aid not in _portal_ids(db) and "50" in _portal_ids(db)
+    assert aid in {a["name"] for a in kb.list_articles(db, 1, include_internal=True)["articles"]}
+    assert aid in {a["name"] for a in kb.list_articles(db, 1, published_only=False)["articles"]}  # agent console
+    with pytest.raises(HTTPException) as e:
+        kb.get_article(db, 1, aid, "requester@corp.com")
+    assert e.value.status_code == 403
+    assert kb.get_article(db, 1, aid, "agent@x")["visibility"] == "internal"
+    assert [a["name"] for a in kb_ai.keyword(db, 1, "VPN DHCP lease")] == ["50"]  # portal search / deflection
+    assert aid in {a["name"] for a in kb_ai.keyword(db, 1, "VPN DHCP lease", include_internal=True)}
+    assert [a["name"] for a in kb_suggest.for_text(db, 1, "VPN DHCP lease", "1:9")["articles"]] == ["50"]
+    cat = kb.get_categories(db, 1, include_internal=False)["categories"][0]
+    assert cat["article_count"] == 1
+    assert [a["name"] for a in kb.get_category_articles(db, 1, "1", include_internal=False)["articles"]] == ["50"]
+
+
+def test_approve_for_portal_makes_it_public_and_discard_is_allowed_before(db, ai):
+    row = kb_capture.capture(db, 1, 1)
+    kb_capture.publish(db, 1, row, "author@x", {"title": "Fix hourly VPN drops"})
+    a = db.get(HDArticle, row.article_id)
+    assert (a.status, a.visibility, a.title) == ("Published", "public", "Fix hourly VPN drops")
+    assert str(a.id) in _portal_ids(db)
+    assert kb_capture.list_captured(db, 1, "published")["items"][0]["status"] == "published"
+    assert "kb.capture.approve_portal" in {x for (x,) in db.query(AuditLog.action)}
+    with pytest.raises(HTTPException):
+        kb_capture.discard(db, 1, row, "author@x")  # public now: archive, not discard
+
+    db.add(HDTicketComment(tenant_id=1, reference_ticket_id=2, content="jam in tray 2"))
+    db.commit()
+    second = kb_capture.capture(db, 1, 2)
+    art_id = second.article_id
+    assert db.get(HDArticle, art_id).visibility == "internal"
+    kb_capture.discard(db, 1, second, "author@x")  # agents-only capture: may still be discarded
+    assert db.get(HDArticle, art_id) is None
+
+
+def test_old_modes_stay_selectable(db):
+    for mode in ("off", "draft", "auto_publish", "publish_internal"):
+        assert kb_capture.save_settings(db, 1, kb_capture.SettingsBody(mode=mode), "admin@x")["mode"] == mode

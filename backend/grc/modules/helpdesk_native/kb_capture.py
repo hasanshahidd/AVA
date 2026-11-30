@@ -9,8 +9,12 @@ Base → "From resolved tickets" lists the drafts; KB authors edit, publish or
 discard them there.
 
 Settings (Knowledge Base → From resolved tickets → Settings, helpdesk:settings:manage):
-  * mode: off | draft (default: the draft waits for review) | auto_publish (published
-    straight away when the resolving KB author ticks "Publish" in the Resolve dialog);
+  * mode: off | draft (the draft waits for review) | auto_publish (published straight away
+    when the resolving KB author ticks "Publish" in the Resolve dialog) | publish_internal (the
+    default, rd-rca-kb: published for AGENTS at once, visibility internal; it waits under To review
+    until a KB author's one "Approve for portal" (``publish``) makes it public for requesters).
+    A tenant that never saved the settings has no row and reads the default; a saved row is a
+    person's choice and is never migrated;
   * min_agent_replies: replies + internal notes a ticket needs (default 1);
   * skip_codes: resolution codes never captured (default Duplicate, Cancelled by requester:
     merged duplicates carry "Duplicate"; spam mail never becomes a ticket, see mail_rules).
@@ -32,6 +36,7 @@ from ...models import (GRCUser, HDArticle, HDCommunication, HDKBCapture, HDKBCap
                        HDTicketComment, HDTicketKBLink, get_db)
 from ...routers.auth_router import require_auth
 from . import kb, kb_ai, kb_draft, tickets
+from .kb_visibility import INTERNAL, PUBLIC, is_public
 from .audit import hd_audit
 from .html_sanitize import RICH_MAX, html_to_text  # ui-polish: the review editor stores HTML
 from .common import _require_any, iso, require_kb_author, require_kb_view, require_settings_manage, tenant_id
@@ -39,7 +44,8 @@ from .common import _require_any, iso, require_kb_author, require_kb_view, requi
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk KB capture (native)"])
 
-MODES = ("off", "draft", "auto_publish")
+MODES = ("off", "draft", "auto_publish", "publish_internal")
+DEFAULT_MODE = "publish_internal"  # rd-rca-kb: the bank's default
 DEFAULT_SKIP = ["Duplicate", "Cancelled by requester"]
 ACTOR = "system:ai-kb"
 MAX_ROWS = 200
@@ -50,19 +56,20 @@ _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hd-kb-capture")
 def settings(db: Session, tid) -> HDKBCaptureSettings:
     """The tenant's row, or an unsaved one with the defaults (reads never write)."""
     row = db.query(HDKBCaptureSettings).filter(HDKBCaptureSettings.tenant_id == tid).first()
-    return row or HDKBCaptureSettings(tenant_id=tid, mode="draft", min_agent_replies=1, skip_codes=list(DEFAULT_SKIP))
+    return row or HDKBCaptureSettings(tenant_id=tid, mode=DEFAULT_MODE, min_agent_replies=1,
+                                      skip_codes=list(DEFAULT_SKIP))
 
 
 def settings_dict(db: Session, tid) -> dict:
     s = settings(db, tid)
-    return {"mode": s.mode or "draft", "min_agent_replies": s.min_agent_replies if s.min_agent_replies is not None else 1,
+    return {"mode": s.mode or DEFAULT_MODE, "min_agent_replies": s.min_agent_replies if s.min_agent_replies is not None else 1,
             "skip_codes": list(s.skip_codes if s.skip_codes is not None else DEFAULT_SKIP),
             "codes": list(tickets.RESOLUTION_CODES), "ai": kb_ai.ai_on(db, tid), "ai_note": kb_ai.OFF_NOTE,
             "updated_by": s.updated_by, "updated_at": iso(s.updated_at)}
 
 
 class SettingsBody(BaseModel):
-    mode: Literal["off", "draft", "auto_publish"]
+    mode: Literal["off", "draft", "auto_publish", "publish_internal"]
     min_agent_replies: int = Field(1, ge=0, le=20)
     skip_codes: list[str] = Field(default_factory=list, max_length=20)
 
@@ -157,6 +164,8 @@ def capture(db: Session, tid, ticket_id: int, *, force: bool = False, actor: str
     db.refresh(row)  # the resolving agent may have asked to publish meanwhile
     if row.publish_requested and s.mode == "auto_publish":
         publish(db, tid, row, row.reviewed_by or actor)
+    elif s.mode == "publish_internal" and not force:
+        publish_internal(db, tid, row)
     return row
 
 
@@ -216,21 +225,45 @@ def drop_request(db: Session, tid, name: str) -> None:
 
 
 # ─── review ─────────────────────────────────────────────────────────────────
+def publish_internal(db: Session, tid, row: HDKBCapture) -> None:
+    """publish_internal mode: the fresh draft is published for agents only, awaiting portal approval."""
+    article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
+    if article is None:
+        return
+    try:
+        kb.update_article(db, tid, str(article.id), ACTOR, {"status": "Published", "visibility": INTERNAL})  # commits
+    except HTTPException as exc:  # e.g. an empty body can't be published: it stays a draft for review
+        db.rollback()
+        logger.info("kb capture kept as draft ticket=%s: %s", row.ticket_id, exc.detail)
+        return
+    row.state = "published"
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=ACTOR, action="kb.capture.publish_internal", entity="article",
+             entity_id=article.id, after={"ticket_id": row.ticket_id, "visibility": INTERNAL})
+    db.commit()
+
+
 def publish(db: Session, tid, row: HDKBCapture, actor: Optional[str], fields: Optional[dict] = None) -> None:
+    """A KB author's approval: published and public (requesters find it on the portal). For an agents-only
+    capture this is "Approve for portal"."""
     article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
     if article is None:
         raise HTTPException(status_code=404, detail="The draft article no longer exists.")
-    kb.update_article(db, tid, str(article.id), actor, {**(fields or {}), "status": "Published"})  # commits
+    was_internal = article.status == "Published" and not is_public(article)
+    kb.update_article(db, tid, str(article.id), actor,
+                      {**(fields or {}), "status": "Published", "visibility": PUBLIC})  # commits
     row.state, row.reviewed_by = "published", actor
     db.commit()
-    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.publish", entity="article",
+    hd_audit(db, tenant_id=tid, actor_email=actor,
+             action="kb.capture.approve_portal" if was_internal else "kb.capture.publish", entity="article",
              entity_id=article.id, after={"ticket_id": row.ticket_id, "edited": sorted(fields or {})})
     db.commit()
 
 
 def discard(db: Session, tid, row: HDKBCapture, actor: Optional[str]) -> None:
     article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
-    if article is not None and article.status != "Draft":
+    if article is not None and article.status != "Draft" and not (article.status == "Published" and not is_public(article)):
+        # rd-rca-kb: an agents-only capture awaiting portal approval may be discarded too
         raise HTTPException(status_code=400, detail="Only a draft can be discarded; archive a published article instead.")
     article_id = row.article_id
     if article is not None:
@@ -250,11 +283,13 @@ def _status(row: HDKBCapture, article: Optional[HDArticle]) -> str:
     if row.state in ("drafted", "published"):
         if article is None:
             return "discarded"
-        return "published" if article.status == "Published" else "review"
+        if article.status == "Published":
+            return "published" if is_public(article) else "portal_review"  # rd-rca-kb: agents only, awaiting portal
+        return "review"
     return row.state  # skipped | failed | discarded
 
 
-_VIEWS = {"review": ("writing", "review"), "published": ("published",),
+_VIEWS = {"review": ("writing", "review", "portal_review"), "published": ("published",),
           "skipped": ("skipped", "failed", "discarded")}
 
 

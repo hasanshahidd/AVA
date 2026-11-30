@@ -9,12 +9,13 @@ from ._62_helpdesk_itsm_models import *  # noqa: F401,F403 — Base, Column type
 class HDKBCaptureSettings(Base):
     """Per-tenant switch for "Capture resolved tickets as knowledge".
     mode: off | draft (AI draft waits for review) | auto_publish (published when the
-    resolving agent ticks "publish"). skip_codes: resolution codes never captured."""
+    resolving agent ticks "publish") | publish_internal (the default, rd-rca-kb: published for
+    agents at once, one approval puts it on the portal). skip_codes: resolution codes never captured."""
     __tablename__ = "grc_hd_kb_capture_settings"
 
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, unique=True, index=True)
-    mode = Column(String(20), nullable=False, default="draft")
+    mode = Column(String(20), nullable=False, default="publish_internal")
     min_agent_replies = Column(Integer, nullable=False, default=1)
     skip_codes = Column(JSON, nullable=True)
     updated_by = Column(String(255), nullable=True)

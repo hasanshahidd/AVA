@@ -271,8 +271,11 @@ def article_ref(a: HDArticle, reason: Optional[str] = None) -> dict:
     return out
 
 
-def _published(db: Session, tid, exclude) -> list:
-    rows = (db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.status == "Published")
+def _published(db: Session, tid, exclude, include_internal: bool = False) -> list:
+    """Published articles; agents-only ones only for an agent-side caller (rd-rca-kb)."""
+    from .kb_visibility import public_only
+    q = db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.status == "Published")
+    rows = ((q if include_internal else q.filter(public_only()))
             .order_by(HDArticle.updated_at.desc()).limit(MAX_EMBEDDED).all())
     return [a for a in rows if a.id not in exclude]
 
@@ -289,9 +292,10 @@ def _keyword_scored(text: str, articles: list) -> list:
     return scored
 
 
-def keyword(db: Session, tid, text: str, exclude=frozenset(), limit: int = 5) -> list:
+def keyword(db: Session, tid, text: str, exclude=frozenset(), limit: int = 5, include_internal: bool = False) -> list:
     """The keyword search (title + content overlap) used when AI is off."""
-    return [article_ref(a) for _, a in _keyword_scored(text, _published(db, tid, set(exclude)))[:limit]]
+    return [article_ref(a) for _, a in
+            _keyword_scored(text, _published(db, tid, set(exclude), include_internal))[:limit]]
 
 
 _CACHE: OrderedDict = OrderedDict()   # (tid, query, articles version) -> [(id, reason)]
@@ -370,18 +374,19 @@ def _llm_rank(db: Session, tid, text: str, articles: list, limit: int) -> list:
     return out[:limit]
 
 
-def rank(db: Session, tid, text: str, exclude=frozenset(), limit: int = 5) -> Optional[list]:
+def rank(db: Session, tid, text: str, exclude=frozenset(), limit: int = 5,
+         include_internal: bool = False) -> Optional[list]:
     """Published articles that answer ``text``, AI-ranked; None when AI is off or failed."""
     text = plain(text)[:2000]
     if not tokens(text):
         return []
     if not ai_on(db, tid):
         return None
-    articles = _published(db, tid, set(exclude))
+    articles = _published(db, tid, set(exclude), include_internal)
     if not articles:
         return []
     version = max(str(a.updated_at) for a in articles)
-    key = (tid, hashlib.sha256(text.lower().encode()).hexdigest(), version, len(articles), limit)
+    key = (tid, hashlib.sha256(text.lower().encode()).hexdigest(), version, len(articles), limit, include_internal)
     with _LOCK:
         hit = _CACHE.get(key)
     if hit is None:
