@@ -15,6 +15,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { ThisSoftwareCard } from './_this-software';
+import { softwarePages, SoftwarePage, HowChecked, type SoftwareProfile } from './_software-overview';
 import { useRouter } from 'next/navigation';
 import { MONO, CARD, TONE, Card, Row, Muted, Sub, SectionCards, ProvenanceCard, HardwareCards, SoftwareCards, SecurityCards, securityReview, claimedKeys } from './_telemetry-cards';
 import { isLinux } from './_overview-map';
@@ -68,7 +69,7 @@ function SurfacePage({ A, surface }: { A: any; surface: SurfaceFacts }) {
   );
 }
 
-export default function AssetOverview({ A, surface, riskProfile }: { A: any; surface?: SurfaceFacts | null; riskProfile?: any }) {
+export default function AssetOverview({ A, surface, riskProfile, software }: { A: any; surface?: SurfaceFacts | null; riskProfile?: any; software?: SoftwareProfile | null }) {
   const router = useRouter();
   const pp = A.raw?.pp || {};
   const hostCurated = !!A.server && !surface;
@@ -86,14 +87,18 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
     };
   }, [A, claimed]);
 
-  const tabs: { key: string; label: string; sub?: string }[] = surface
+  // a software asset: its own pages by kind, never the host's hardware / network / security telemetry
+  const swPages = useMemo(() => (software?.is_software ? softwarePages(software, pp) : null), [software, pp]);
+  const tabs: { key: string; label: string; sub?: string }[] = swPages
+    ? [{ key: 'this', label: 'This software' }, ...swPages.map((g) => ({ key: 'sw:' + g.key, label: g.label }))]
+    : surface
     ? [{ key: 'surface', label: 'Surface telemetry' }]
     : hostCurated
       ? [{ key: 'hardware', label: 'Hardware telemetry' }, { key: 'software', label: 'Software telemetry' }, { key: 'security', label: 'Security telemetry' }]
       : A.deep.length
         ? A.deep.map((g: any) => ({ key: 'g:' + g.key, label: g.pill || g.label, sub: g.sub }))
         : [{ key: 'telemetry', label: A.external ? 'Outside-in telemetry' : 'Telemetry' }];
-  if (A.thisSoftware) tabs.unshift({ key: 'this', label: 'This software' });
+  if (A.thisSoftware && !swPages) tabs.unshift({ key: 'this', label: 'This software' });
   if (A.manual?.length) tabs.push({ key: 'ownership', label: 'Ownership & context' });
   // the telemetry page lives in the URL (?a.ov=software), so a link, Back and the asset-wide search all land on it
   const a = useUrlFilters('a');
@@ -211,7 +216,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
       })()}
 
       {/* access / absence notes — honest, on every telemetry page */}
-      {active !== 'ownership' && (A.deepNote?.denied?.length > 0 || A.deepNote?.absent?.length > 0) && (
+      {!swPages && active !== 'ownership' && (A.deepNote?.denied?.length > 0 || A.deepNote?.absent?.length > 0) && (
         <div className="mb-2.5 flex flex-col gap-1">
           {A.deepNote.denied?.length > 0 && <div className="rounded-lg border border-[#ead9ae] bg-[#fbf7ec] px-3 py-1.5 text-[11.5px] text-[#7a6427]"><b>Needs elevated access</b> (root / sudo): {A.deepNote.denied.join(' · ')}.</div>}
           {A.deepNote.absent?.length > 0 && <div className="text-[11px] text-[#8a95a1] px-1">Not present on this host: {A.deepNote.absent.join(' · ')}.</div>}
@@ -228,7 +233,9 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
 
       {/* pages */}
       <div data-telemetry-page={active}>
+      {active === 'this' && software?.is_software && <div className="mb-2.5"><HowChecked p={software} /></div>}
       {active === 'this' && A.thisSoftware && <ThisSoftwareCard card={A.thisSoftware} assetId={A.raw?.asset?.id} />}
+      {swPages && software && active.startsWith('sw:') && <SoftwarePage page={swPages.find((g) => 'sw:' + g.key === active) ?? swPages[0]} p={software} pp={pp} />}
       {active === 'surface' && surface && <SurfacePage A={A} surface={surface} />}
       {active === 'hardware' && <><HardwareCards A={A} /><SectionCards secs={hostDoms.hardware} /></>}
       {active === 'software' && <><SoftwareCards A={A} /><SectionCards secs={hostDoms.software} /></>}

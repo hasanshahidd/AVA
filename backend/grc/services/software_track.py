@@ -1,8 +1,11 @@
 """A tracked piece of software becomes a full asset: what it inherits from its host, how it is linked, and the
 credential-free ("non-credential") scan of its network service.
 
-  inherit_from_host      hardware, ownership, business context, network identity and security telemetry from the
-                         host (editable afterwards; nothing is invented: only what the host record has)
+  inherit_from_host      ownership and business context from the host (editable afterwards). A software asset
+                         is not hardware: the host's hardware / network / security telemetry stays on the host
+                         (strip_host_hardware removes what earlier releases copied)
+  software_kind          database / web / browser / app / developer / generic: what its pages show, and whether
+                         checking it needs a login
   record_tracking        the "runs on" relationship (shown on both records) and a history entry on both records:
                          "Tracked from host X on <date>, via <way>"
   link_findings_in_software  the host's findings that are IN this software (same basis as the Software register:
@@ -28,11 +31,15 @@ logger = logging.getLogger(__name__)
 # hardware / platform telemetry sections a software asset shares with its host
 HOST_SECTIONS = ("cpu", "memory", "storage", "gpu", "firmware", "network", "os", "identity",
                  "defender", "firewall", "bitlocker", "security_products", "windows_update")
+# A software asset is not hardware: it inherits only who owns it and the business around it (editable).
+# Hardware, network and security telemetry stay on the host, reached through the "runs on" link.
 INHERITED_COLUMNS = (
-    "manufacturer", "model", "serial_number", "cpu_cores", "memory_gb", "storage_gb",
     "department", "department_id", "owning_team", "location", "environment", "assigned_user", "custodian",
-    "business_owner", "business_unit", "cost_center", "known_ips", "network_segment", "security_posture",
+    "business_owner", "business_unit", "cost_center",
 )
+# columns earlier releases copied from the host; strip_host_hardware() removes them from existing records
+HOST_HARDWARE_COLUMNS = ("manufacturer", "model", "serial_number", "cpu_cores", "memory_gb", "storage_gb",
+                         "known_ips", "network_segment", "security_posture")
 
 # (product words in the package name, as whole words) -> (CPE vendor, CPE product, ports it listens on by
 # default). Vendor:product pairs checked against NVD's CPE dictionary. More specific words first.
@@ -107,12 +114,64 @@ TRACKING_KEYS = ("inherited_from", "software_setup", "software_scan", "agent_sof
 
 def keep_tracking(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> Dict[str, Any]:
     """A collector's fresh platform_properties for a tracked software asset, keeping what tracking put there
-    (its host link and scan state, and the host sections it inherited) unless the collector sent its own."""
+    (its host link and scan state) unless the collector sent its own."""
     old = old or {}
     if not old.get("inherited_from"):
         return new
-    kept = {k: old[k] for k in TRACKING_KEYS + HOST_SECTIONS if k in old and k not in new}
+    kept = {k: old[k] for k in TRACKING_KEYS if k in old and k not in new}
     return {**new, **kept}
+
+
+def bind_login(connection, asset) -> bool:
+    """Bind a login saved for one software asset to that asset (credentials_extra_json["asset_id"]), so the CIS
+    connection matcher serves it to that asset only, never to other software on the same host. True if changed."""
+    extra = dict(connection.credentials_extra_json or {}) if isinstance(connection.credentials_extra_json, dict) else {}
+    if extra.get("asset_id") == asset.id:
+        return False
+    extra["asset_id"] = asset.id
+    connection.credentials_extra_json = extra
+    return True
+
+
+def login_owner(connection, children, agent_asset_id: Optional[int] = None):
+    """Backfill: the software asset an unbound login was created for, or None when it cannot be told for sure.
+    Evidence, strongest first: the software agent's own asset (agent collector connection), the asset whose
+    setup recorded this connection (software_setup.connection_id), else the only software asset on that host whose
+    engine is this login's runner (several: the one whose name starts the connection's name)."""
+    from grc.modules.compliance_plugins.services.connection_matcher import preferred_runner_for_asset
+    ids = {c.id: c for c in children}
+    if agent_asset_id is not None:
+        return ids.get(agent_asset_id)
+    by_setup = [c for c in children if ((c.platform_properties or {}).get("software_setup") or {}).get("connection_id") == connection.id]
+    if len(by_setup) == 1:
+        return by_setup[0]
+    url = (connection.console_url or "").strip().lower()
+    own = lambda c: ((c.platform_properties or {}).get("software_setup") or {}).get("connection_id")  # noqa: E731
+    same = [c for c in children if url and url in ((c.host_name or "").strip().lower(), (c.ip_address or "").strip().lower())
+            and preferred_runner_for_asset(c) == connection.integration_type and own(c) in (None, connection.id)]
+    if len(same) > 1:
+        same = [c for c in same if (connection.connection_name or "").lower().startswith((c.name or "").split(" @ ")[0].lower())]
+    return same[0] if len(same) == 1 else None
+
+
+def strip_host_hardware(child, host) -> List[str]:
+    """Remove the host's hardware / network / security telemetry an earlier release copied onto a software asset
+    (only values that are the host's own, so anything set on the software itself stays). Returns what went."""
+    gone = []
+    pp = dict(child.platform_properties or {})
+    hpp = (host.platform_properties if host is not None and isinstance(host.platform_properties, dict) else {}) or {}
+    for sec in HOST_SECTIONS:
+        if sec in pp and (host is None or pp[sec] == hpp.get(sec) or sec not in hpp):
+            pp.pop(sec)
+            gone.append(sec)
+    if gone:
+        child.platform_properties = pp
+    for col in HOST_HARDWARE_COLUMNS:
+        val = getattr(child, col, None)
+        if val not in (None, "", 0, [], {}) and (host is None or val == getattr(host, col, None)):
+            setattr(child, col, None)
+            gone.append(col)
+    return gone
 
 
 def inherit_from_host(child, host) -> List[str]:
@@ -124,13 +183,8 @@ def inherit_from_host(child, host) -> List[str]:
             setattr(child, col, getattr(host, col))
             filled.append(col)
     pp = dict(child.platform_properties or {})
-    hpp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
-    for sec in HOST_SECTIONS:
-        if sec in hpp and sec not in pp:
-            pp[sec] = hpp[sec]
-            filled.append(sec)
     pp["inherited_from"] = {"asset_id": host.id, "name": host.name, "at": datetime.utcnow().isoformat(),
-                            "note": "Hardware, network and security telemetry are the host's; this software runs on it."}
+                            "note": "Ownership and business context come from the host; its hardware stays on the host."}
     child.platform_properties = pp
     return filled
 
@@ -326,3 +380,46 @@ def queue_agent_scan(db, child, agent, entry: Dict[str, Any]) -> None:
     child.platform_properties = pp
     if agent is not None:              # the host's agent pulls it now; otherwise it waits for a software agent
         agent.pending_scan_at = datetime.utcnow()
+
+
+# ─────────────────────────── kind of software ───────────────────────────
+# library category -> page layout. Servers that hold data or users need a login to be checked (CIS, users, roles);
+# desktop apps are read from the machine (agent) or looked up by version (NVD) without one.
+KIND_OF_CATEGORY = {
+    "database": "database", "web": "web", "mail": "web", "directory": "web", "collaboration": "web",
+    "messaging": "web", "virtualization": "web", "browser": "browser",
+    "communication": "app", "ai": "app", "remote": "app", "vpn": "app", "office": "app", "security": "app",
+    "transfer": "app", "monitoring": "app", "developer": "developer", "utilities": "generic",
+}
+NEEDS_LOGIN_KINDS = ("database", "web")
+KIND_LABEL = {"database": "Database", "web": "Web / app server", "browser": "Browser",
+              "app": "Desktop app", "developer": "Developer tool / runtime", "generic": "Application"}
+CATEGORY_LABEL = {"mail": "Mail server", "directory": "Directory service", "collaboration": "Collaboration server",
+                  "messaging": "Message queue", "virtualization": "Container / virtualization platform",
+                  "communication": "Communication app", "ai": "AI app", "remote": "Remote-access app", "vpn": "VPN client",
+                  "office": "Office app", "security": "Security tool", "transfer": "File-transfer app",
+                  "monitoring": "Monitoring or backup agent", "utilities": "Utility"}
+
+
+def software_kind(name: Optional[str], key: Optional[str] = None) -> Dict[str, Any]:
+    """{kind, label, needs_login, library: {key, name, category, level, built} | None} for one software."""
+    lib = None
+    try:
+        from grc.routers.software_agents_router import LIB, library_key_for
+        k = library_key_for(key or "") or library_key_for(name or "")
+        e = LIB.get(k) if k else None
+        if e:
+            lib = {"key": e["key"], "name": e["name"], "category": e["category"], "level": e.get("level"),
+                   "built": bool(e.get("built"))}
+    except Exception:  # noqa: BLE001 — classification must never break a page
+        lib = None
+    if lib:
+        kind = KIND_OF_CATEGORY.get(lib["category"], "generic")
+    else:
+        p = product_info(name or "")
+        kind = ("database" if p and p[1:3] in (("postgresql", "postgresql"), ("mariadb", "mariadb"), ("oracle", "mysql"),
+                                               ("microsoft", "sql_server"), ("oracle", "database_server"),
+                                               ("redis", "redis"), ("mongodb", "mongodb"))
+                else "web" if p and p[3] else "generic")
+    label = CATEGORY_LABEL.get((lib or {}).get("category") or "", KIND_LABEL[kind])
+    return {"kind": kind, "label": label, "needs_login": kind in NEEDS_LOGIN_KINDS, "library": lib}

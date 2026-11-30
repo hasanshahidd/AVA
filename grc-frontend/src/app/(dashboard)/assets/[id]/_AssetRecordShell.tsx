@@ -82,14 +82,15 @@ function criticalityBadge(a: any): { label: string; tone: string } | null {
 export default function AssetRecordShell({
   asset, overviewData, displayName, sections, activeTab, onTab, tabCounts,
   canEdit, canDelete, getIcon, onAssessRisk, assessing, onEdit, onLifecycle,
-  onCisScans, onRiskPosture, onRunSurfacePentest, onDelete, children, search,
+  onCisScans, onRiskPosture, onRunSurfacePentest, onDelete, children, search, software,
 }: any) {
   const signals: Sig[] = Array.isArray(overviewData?.security?.signals) ? overviewData.security.signals : [];
   // External (EASM / domain) asset: warm brown/amber identity + globe, an
   // "External posture" rail, a "Rescan domain" primary. Internal assets are
   // untouched. Single source of truth = the mapper's isOutsideOnly flag.
   const external = !!overviewData?.external;
-  const typeLabel = assetTypeLabel(asset);
+  // a software asset (tracked from a host): its kind, and a "Runs on" card instead of the host's security snapshot
+  const typeLabel = software?.label || assetTypeLabel(asset);
   const live = livenessBadge(asset);
   const crit = (asset?.criticality || '').toString();
   const critBadge = criticalityBadge(asset);
@@ -139,8 +140,20 @@ export default function AssetRecordShell({
             </div>
           </div>
 
+          {software && (
+            <div style={{ ...CARD, flexShrink: 0 }} data-runs-on={software.runs_on.id}>
+              <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>Runs on</h4></div>
+              <div style={{ padding: '5px 14px 10px' }}>
+                <div style={KV}><span style={{ color: '#8A95A1' }}>Host</span><b style={{ fontWeight: 600 }}><Link href={`/assets/${software.runs_on.id}`} style={{ color: '#005B96' }}>{software.runs_on.name}</Link></b></div>
+                {software.runs_on.ip && <div style={KV}><span style={{ color: '#8A95A1' }}>Host IP</span><b style={{ fontWeight: 600, fontFamily: 'ui-monospace,Consolas,monospace' }}>{software.runs_on.ip}</b></div>}
+                {software.runs_on.os && <div style={KV}><span style={{ color: '#8A95A1' }}>Host OS</span><b style={{ fontWeight: 600, textAlign: 'right' }}>{software.runs_on.os}</b></div>}
+                <p style={{ fontSize: 11, color: '#8A95A1', margin: '6px 0 0' }}>The host’s hardware and security telemetry are on its page.</p>
+              </div>
+            </div>
+          )}
+
           {/* security snapshot / external posture (from real overview signals) */}
-          {signals.length > 0 && (
+          {!software && signals.length > 0 && (
             <div style={{ ...CARD, flexShrink: 0 }}>
               <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>{external ? 'External posture' : 'Security snapshot'}</h4></div>
               <div style={{ padding: '5px 14px 10px' }}>
@@ -156,7 +169,7 @@ export default function AssetRecordShell({
             <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>Ownership</h4></div>
             <div style={{ padding: '5px 14px 10px' }}>
               <div style={KV}><span style={{ color: '#8A95A1' }}>Owner</span><b style={{ fontWeight: 600, color: asset?.owner_name ? '#0F1F2B' : '#AEB8C2' }}>{asset?.owner_name || 'Not set'}</b></div>
-              {asset?.ip_address && <div style={KV}><span style={{ color: '#8A95A1' }}>IP address</span><b style={{ fontWeight: 600, fontFamily: 'ui-monospace,Consolas,monospace' }}>{asset.ip_address}</b></div>}
+              {asset?.ip_address && !software && <div style={KV}><span style={{ color: '#8A95A1' }}>IP address</span><b style={{ fontWeight: 600, fontFamily: 'ui-monospace,Consolas,monospace' }}>{asset.ip_address}</b></div>}
               <div style={KV}><span style={{ color: '#8A95A1' }}>Criticality</span><b style={{ fontWeight: 600 }}>{critBadge?.label || crit || '—'}</b></div>
               <div style={KV}><span style={{ color: '#8A95A1' }}>Last seen</span><b style={{ fontWeight: 600, color: live.tone === 'ok' ? '#1F7A54' : '#3A4653' }}>{asset?.last_seen_at ? `${live.label} · ${new Date(asset.last_seen_at).toLocaleDateString()}` : live.label}</b></div>
               {asset?.lifecycle_state && <div style={{ ...KV, borderBottom: 0 }}><span style={{ color: '#8A95A1' }}>Lifecycle</span><b style={{ fontWeight: 600 }}>{asset.lifecycle_state}</b></div>}

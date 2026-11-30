@@ -80,7 +80,8 @@ LIBRARY: List[Dict[str, Any]] = [
      "cis": "CIS Oracle MySQL 5.6 to 8.4",
      "login": {"linux": "No login needed when root can sign in over the local socket (auth_socket). Otherwise create {dir}/local.json "
                         "with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}. It never leaves this server.",
-               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}, "
+               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}} "
+                          "(add \"port\" if not 3306; GRANT it SELECT ON mysql.* and SHOW DATABASES, or other databases stay hidden), "
                           "then run Restart-Service {svc}. The file stays on this server; the agent never sends it."}},
     {"key": "mariadb", "name": "MariaDB", "category": "database", "built": True, "runner": "mysql_sql",
      "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
@@ -89,7 +90,8 @@ LIBRARY: List[Dict[str, Any]] = [
      "cis": "No CIS MariaDB benchmark in the library",
      "login": {"linux": "No login needed when root can sign in over the local socket (unix_socket). Otherwise create {dir}/local.json "
                         "with a read-only user. It never leaves this server.",
-               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}, "
+               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}} "
+                          "(add \"port\" if not 3306; GRANT it SELECT ON mysql.* and SHOW DATABASES, or other databases stay hidden), "
                           "then run Restart-Service {svc}. The file stays on this server."}},
     {"key": "mssql", "name": "Microsoft SQL Server", "category": "database", "built": True, "runner": "mssql_sql",
      "os": ["windows", "linux"], "arch": {"windows": ["amd64"], "linux": ["amd64", "arm64"]},
@@ -608,9 +610,12 @@ def _ensure_sw_connection(db: Session, agent: ComplianceAgent, child: ITAsset, r
             tenant_id=agent.tenant_id, integration_type=runner, category="collector",
             connection_name=f"Software agent · {LIB[agent.mode[3:]]['name']} (#{agent.id})"[:200],
             console_url=host, assigned_collector_agent_id=agent.id, is_active=True, status="connected",
+            credentials_extra_json={"asset_id": child.id},   # serves this software asset only (connection_matcher)
             created_at=now, updated_at=now))
         return
     c.console_url, c.integration_type, c.is_active, c.status, c.updated_at = host, runner, True, "connected", now
+    from grc.services.software_track import bind_login
+    bind_login(c, child)
 
 
 def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:

@@ -46,6 +46,7 @@ import AssetSearch from './_asset-search';
 import { ASSET_TAB_EVENT } from './_card-defs';
 import { PlatformDetails, PLATFORM_META } from './_platform-detail-card';
 import AssetOverviewDesign from './_overview-design';
+import type { SoftwareProfile } from './_software-overview';
 import AssetRecordShell from './_AssetRecordShell';
 import { buildOverviewData } from './_overview-map';
 import { ActivityPanel } from './_components/AssetWorkTabs';
@@ -684,6 +685,14 @@ export default function AssetDetailPage() {
     queryKey: ['asset-relationships', assetId],
     queryFn: async () => (await entityExtrasApi.listRelationships(assetId)).data,
   });
+  // A software asset tracked from a host (Track as asset): its kind and what each path collected. Its pages show the
+  // software, never the host's hardware (that stays on the host, linked from "Runs on").
+  const isSoftwareAsset = asset?.asset_type === 'application' && !!asset?.parent_asset_id;
+  const { data: softwareProfile } = useQuery<SoftwareProfile>({
+    queryKey: ['software-profile', assetId],
+    queryFn: async () => (await apiClient.get(`/assets/${assetId}/software-profile`)).data,
+    enabled: isSoftwareAsset,
+  });
 
   if (isLoading) {
     return (
@@ -764,7 +773,8 @@ export default function AssetDetailPage() {
   const outsideOnly =
     asset?.last_seen_source === 'external' ||
     (asset?.origin_source === 'easm' && (asset?.discovery_state ?? 'unmanaged') === 'unmanaged');
-  const showsSoftware = !isNetworkDevice && !isCloud && !outsideOnly;
+  // a software asset has no installed-software list or licences of its own: those are the host's
+  const showsSoftware = !isNetworkDevice && !isCloud && !outsideOnly && !isSoftwareAsset;
   const software = Array.isArray(asset?.detected_software_json) ? asset!.detected_software_json! : [];
   const posture = asset?.security_posture || null;
 
@@ -896,8 +906,8 @@ export default function AssetDetailPage() {
 
   return (
     <>
-      <AssetRecordShell asset={asset} overviewData={overviewData} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
-        search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} />}>
+      <AssetRecordShell asset={asset} overviewData={overviewData} software={softwareProfile?.is_software ? softwareProfile : null} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
+        search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} software={!!softwareProfile?.is_software} />}>
             {activeTab === 'overview' && (
               <>
                 {/* External (EASM) assets: scanning-scope authorization sits above
@@ -918,7 +928,7 @@ export default function AssetDetailPage() {
                     <span className="shrink-0 text-[12.5px] font-medium text-[#B42318]">View &rarr;</span>
                   </button>
                 )}
-                <AssetOverviewDesign A={overviewData} surface={surfaceFacts} riskProfile={riskProfile} />
+                <AssetOverviewDesign A={overviewData} surface={surfaceFacts} riskProfile={riskProfile} software={softwareProfile?.is_software ? softwareProfile : null} />
                 <AssetContractsCard assetId={assetId} />
               </>
             )}

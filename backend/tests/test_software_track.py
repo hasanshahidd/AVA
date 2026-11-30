@@ -40,24 +40,46 @@ def test_open_port_is_reported_without_a_login():
         srv.close()
 
 
-def test_inherits_what_the_host_has_and_says_so():
+def test_a_software_inherits_ownership_but_never_the_hosts_hardware():
     host = NS(id=7, name="pc-01", manufacturer="HP", model="EliteBook", cpu_cores=8, memory_gb=16.0, department="IT",
-              location=None, platform_properties={"cpu": {"data": {"model": "i7"}}, "defender": {"data": {}}, "services": {}})
+              location=None, platform_properties={"cpu": {"data": {"model": "i7"}}, "defender": {"data": {}}})
     child = NS(manufacturer=None, model=None, cpu_cores=None, memory_gb=None, department=None, location=None,
                platform_properties={})
     filled = inherit_from_host(child, host)
-    assert child.manufacturer == "HP" and child.memory_gb == 16.0 and child.department == "IT" and child.location is None
-    assert "cpu" in child.platform_properties and "defender" in child.platform_properties
-    assert "services" not in child.platform_properties                # the host's own services are not the software's
-    assert child.platform_properties["inherited_from"]["asset_id"] == 7 and "cpu" in filled
+    assert child.department == "IT" and filled == ["department"]
+    assert child.manufacturer is None and child.memory_gb is None
+    assert "cpu" not in child.platform_properties and "defender" not in child.platform_properties
+    assert child.platform_properties["inherited_from"]["asset_id"] == 7
 
 
-def test_a_collector_refresh_keeps_the_tracking_link_and_inherited_hardware():
+def test_strip_removes_only_what_came_from_the_host():
+    from grc.services.software_track import strip_host_hardware
+    host = NS(manufacturer="HP", memory_gb=16.0, model="X", platform_properties={"cpu": {"a": 1}, "os": {"b": 2}})
+    child = NS(manufacturer="HP", memory_gb=16.0, model="Own model", serial_number=None, cpu_cores=None,
+               storage_gb=None, known_ips=None, network_segment=None, security_posture=None,
+               platform_properties={"cpu": {"a": 1}, "os": {"b": 2}, "databases": {"data": []}, "inherited_from": {}})
+    gone = strip_host_hardware(child, host)
+    assert set(gone) == {"cpu", "os", "manufacturer", "memory_gb"}
+    assert child.model == "Own model" and "databases" in child.platform_properties
+
+
+def test_kind_decides_pages_and_whether_a_login_is_needed():
+    from grc.services.software_track import software_kind
+    assert software_kind("PostgreSQL 18", "postgresql-18")["kind"] == "database"
+    assert software_kind("PostgreSQL 18")["needs_login"] is True
+    assert software_kind("Google Chrome")["kind"] == "browser" and software_kind("Google Chrome")["needs_login"] is False
+    assert software_kind("Zoom Workplace")["kind"] == "app"
+    assert software_kind("Git")["kind"] == "developer"
+    assert software_kind("Some Inhouse Tool")["kind"] == "generic"
+
+
+def test_a_collector_refresh_keeps_the_tracking_link_not_the_hosts_hardware():
     from grc.services.software_track import keep_tracking
     old = {"inherited_from": {"asset_id": 7}, "cpu": {"x": 1}, "software_scan": {"status": "done"}, "version": "17"}
     new = keep_tracking(old, {"version": "18", "databases": ["postgres"]})
     assert new["version"] == "18" and new["databases"] == ["postgres"]
-    assert new["inherited_from"]["asset_id"] == 7 and new["cpu"] == {"x": 1} and new["software_scan"]["status"] == "done"
+    assert new["inherited_from"]["asset_id"] == 7 and new["software_scan"]["status"] == "done"
+    assert "cpu" not in new                                         # the host's hardware is never carried over
     assert keep_tracking({"cpu": {"x": 1}}, {"version": "18"}) == {"version": "18"}   # not a tracked software: untouched
 
 
@@ -76,3 +98,20 @@ def test_known_cves_come_with_their_source_and_say_when_nvd_is_unreachable():
     assert got["source"] == "NVD (by CPE)" and got["total"] == 3 and got["items"][0]["cve_id"] == "CVE-1"
     down = known_cves_for("cpe:x", fetch=lambda c: None)
     assert down["total"] is None and "could not be reached" in down["note"]
+
+
+def test_backfill_finds_the_software_a_login_was_made_for_or_leaves_it():
+    from grc.services.software_track import login_owner
+    pg = NS(id=347, name="PostgreSQL 18 @ PC", host_name="PC", ip_address="10.0.0.5", vendor="postgresql",
+            os_normalized="postgresql-18", asset_type="application", platform_properties={})
+    chrome = NS(id=322, name="Google Chrome @ PC", host_name="PC", ip_address="10.0.0.5", vendor=None,
+                os_normalized="google-chrome", asset_type="application", platform_properties={})
+    wiz = NS(id=331, name="PostgreSQL 18 @ PC", host_name="PC", ip_address="10.0.0.5", vendor="postgresql",
+             os_normalized="postgresql-18", asset_type="application", platform_properties={"software_setup": {"connection_id": 44}})
+    login = NS(id=31, console_url="PC", integration_type="postgres_sql", connection_name="PostgreSQL 18 @ 127.0.0.1:5433")
+    assert login_owner(login, [pg, chrome]) is pg                     # the only PostgreSQL on that host
+    assert login_owner(NS(id=44, console_url="PC", integration_type="postgres_sql", connection_name="x"), [pg, wiz, chrome]) is wiz
+    assert login_owner(login, [pg, wiz, chrome]) is pg                 # two PostgreSQL: by setup, else by name, else none
+    two = [pg, NS(**{**pg.__dict__, "id": 348})]
+    assert login_owner(login, two) is None                            # cannot tell: left unbound (and still never served to Chrome)
+    assert login_owner(NS(id=81, console_url="PC", integration_type="mysql_sql", connection_name="agent"), [pg, chrome], agent_asset_id=322) is chrome

@@ -1101,7 +1101,8 @@ def _principals_from_title(title: str) -> tuple[list[str], str | None]:
 # Capture the first AWS CLI invocation: aws <service> <operation>
 _AWS_RE = re.compile(r"\baws\s+([a-z0-9-]+)\s+([a-z0-9-]+)", re.IGNORECASE)
 # Common shell verbs followed by an argument
-_GREP_RE = re.compile(r"\bgrep\s+(?:-[A-Za-z]+\s+)*['\"]([^'\"]+)['\"]\s+(\S+)")
+# the file must be an absolute path: prose after the pattern ("Evaluation:", "(Note") made broken greps
+_GREP_RE = re.compile(r"\bgrep\s+(?:-[A-Za-z]+\s+)*['\"]([^'\"]+)['\"]\s+(/\S+)")
 _CAT_RE = re.compile(r"\bcat\s+(/\S+)")
 _STAT_RE = re.compile(r"\bstat\s+(/\S+)")
 

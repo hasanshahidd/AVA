@@ -23,6 +23,13 @@ Usage mirrors the old ``connections_by_host`` dict pattern:
     index = build_index(connections)          # once per request
     conns = candidates_for_asset(asset, index) # best-key-first, de-duped
     conn  = conns[0] if conns else None
+
+Asset binding (software tracked from a host): a login saved FOR one asset carries
+``credentials_extra_json["asset_id"]``. It serves that asset only, found first under
+the ``#asset:<id>`` key, never another asset that shares the host's name. A software
+asset (an application with a parent host) is otherwise served only by the host's OS
+login (WinRM / SSH), so PostgreSQL's login on a host can never be attached to Chrome
+on the same host.
 """
 from __future__ import annotations
 
@@ -65,21 +72,56 @@ def _conn_keys(console_url) -> set:
     return {k for k in keys if k}
 
 
+# the host's own OS logins: the only unbound connections a software asset may use (room scan through its host)
+OS_LOGIN_TYPES = ("windows_winrm", "linux_ssh", "netdev_ssh")
+
+
+def bound_asset_id(connection) -> Optional[int]:
+    """The asset a connection was saved for (credentials_extra_json["asset_id"]), else None."""
+    extra = getattr(connection, "credentials_extra_json", None)
+    if isinstance(extra, dict) and extra.get("asset_id") not in (None, ""):
+        try:
+            return int(extra["asset_id"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def is_software_asset(asset) -> bool:
+    """A software tracked as its own asset from a host (Track as asset)."""
+    return bool(getattr(asset, "parent_asset_id", None)) and (getattr(asset, "asset_type", "") or "") == "application"
+
+
+def may_serve(asset, connection) -> bool:
+    """Can this connection scan / describe this asset? A bound login serves only its asset; a software asset takes
+    an unbound connection only when it is its host's OS login."""
+    b = bound_asset_id(connection)
+    if b is not None:
+        return b == getattr(asset, "id", None)
+    if is_software_asset(asset):
+        return getattr(connection, "integration_type", None) in OS_LOGIN_TYPES
+    return True
+
+
 def build_index(connections) -> dict:
     """key -> list[connection], encounter order preserved (first-added wins
-    the ordering, matching the old dict-build behaviour)."""
+    the ordering, matching the old dict-build behaviour). A bound connection is
+    also filed under ``#asset:<id>``."""
     idx: dict = {}
     for c in connections:
+        b = bound_asset_id(c)
+        if b is not None:
+            idx.setdefault(f"#asset:{b}", []).append(c)
         for k in _conn_keys(getattr(c, "console_url", None)):
             idx.setdefault(k, []).append(c)
     return idx
 
 
 def _asset_keys(asset) -> List[str]:
-    """Ordered lookup keys for an asset: exact host, IP, then host short-name."""
+    """Ordered lookup keys for an asset: its own binding, exact host, IP, then host short-name."""
     host = _norm(getattr(asset, "host_name", ""))
     ip = _norm(getattr(asset, "ip_address", ""))
-    out: List[str] = []
+    out: List[str] = [f"#asset:{asset.id}"] if getattr(asset, "id", None) is not None else []
     for k in (host, ip, _short(host)):
         if k and k not in out:
             out.append(k)
@@ -93,7 +135,7 @@ def candidates_for_asset(asset, index: dict) -> list:
     out: list = []
     for k in _asset_keys(asset):
         for c in index.get(k, []):
-            if id(c) not in seen:
+            if id(c) not in seen and may_serve(asset, c):
                 seen.add(id(c))
                 out.append(c)
     return out

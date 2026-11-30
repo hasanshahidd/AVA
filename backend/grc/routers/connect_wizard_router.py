@@ -1128,6 +1128,11 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
     # the asset carries its real, kind-specific detail (version / databases /
     # extensions for a DB, etc.) instead of blank server fields. The credential
     # already lives on the connection; best-effort.
+    if asset is not None and asset.parent_asset_id and integration_type not in ("windows_winrm", "linux_ssh", "netdev_ssh"):
+        # a login added for a software asset (Track as asset): it serves that asset only
+        from grc.services.software_track import bind_login
+        if bind_login(conn, asset):
+            db.commit()
     deferred_collect = False
     if asset is not None and deep_transport is None and asset.parent_asset_id and db.info.get("tenant_slug"):
         # A software tracked from a host (Track as asset): the inventory runs in the background, as the

@@ -30,3 +30,38 @@ def test_without_a_login_of_its_runner_the_first_match_stays():
     pg = asset(vendor="postgresql", asset_type="application")
     assert pick_for_asset(pg, [HOST_WINRM]) is HOST_WINRM        # unchanged behaviour: the scan then skips SQL rules
     assert pick_for_asset(asset(host_name="nowhere", ip_address=""), [HOST_WINRM]) is None
+
+
+# ── a database login saved for a software asset is bound to THAT asset (credentials_extra_json.asset_id) ──
+def _child(i, **kw):
+    return asset(id=i, parent_asset_id=296, asset_type="application", **kw)
+
+
+PG_BOUND = NS(id=53, console_url="DESKTOP-CE3EFJB", integration_type="postgres_sql", credentials_extra_json={"asset_id": 347})
+MARIADB_AGENT = NS(id=81, console_url="DESKTOP-CE3EFJB", integration_type="mysql_sql", credentials_extra_json={"asset_id": 360})
+LEGACY_PG = NS(id=31, console_url="DESKTOP-CE3EFJB", integration_type="postgres_sql", credentials_extra_json={"postgres_host": "127.0.0.1"})
+
+
+def test_chrome_on_a_host_with_a_postgresql_login_gets_no_connection():
+    chrome = _child(322, os_normalized="google-chrome")
+    assert pick_for_asset(chrome, [PG_BOUND, MARIADB_AGENT]) is None
+    assert pick_for_asset(chrome, [LEGACY_PG]) is None          # an unbound database login never serves another software
+
+
+def test_postgresql_gets_its_own_login_and_the_host_keeps_its_os_login():
+    pg = _child(347, vendor="postgresql", os_normalized="postgresql-18")
+    assert pick_for_asset(pg, [HOST_WINRM, MARIADB_AGENT, PG_BOUND]) is PG_BOUND
+    host = asset(id=296, os_normalized="windows-11-25h2")
+    assert pick_for_asset(host, [PG_BOUND, MARIADB_AGENT, HOST_WINRM]) is HOST_WINRM
+    assert pick_for_asset(host, [PG_BOUND]) is None              # a software's login is not the host's
+
+
+def test_a_software_without_its_own_login_scans_through_the_hosts_os_login_only():
+    chrome = _child(322, os_normalized="google-chrome")
+    assert pick_for_asset(chrome, [PG_BOUND, HOST_WINRM]) is HOST_WINRM
+
+
+def test_a_bound_login_is_found_even_if_its_console_url_moved():
+    pg = _child(347, vendor="postgresql", os_normalized="postgresql-18")
+    moved = NS(id=54, console_url="127.0.0.1", integration_type="postgres_sql", credentials_extra_json={"asset_id": 347})
+    assert pick_for_asset(pg, [moved]) is moved
