@@ -228,8 +228,8 @@ export default function AdvisoryDetailPage() {
                 <div key={label} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] px-3 py-2">
                   <p className="text-[10px] uppercase tracking-wide cw-text-muted">{label}</p>
                   <p className="mt-0.5 truncate text-sm font-semibold cw-text-default" title={value}>
-                    {label === 'Assets affected' && affectedIdsOf(advisory).length > 0 && affectedIdsOf(advisory).length === advisory.asset_affected_count ? (
-                      <Drill as="span" entity="assets" scope="none" filters={{ id: affectedIdsOf(advisory).join(',') }} count={advisory.asset_affected_count}
+                    {label === 'Assets affected' && affectedIdsOf(advisory).length === advisory.asset_affected_count ? (
+                      <Drill as="span" entity="assets" scope="none" filters={{ id: affectedIdsOf(advisory).join(',') || '0' }} count={advisory.asset_affected_count}
                         label={`Assets affected by ${advisory.title}`} title={`Assets affected by ${advisory.title}`} variant="text" className="cursor-pointer underline decoration-dotted">{value}</Drill>
                     ) : label === 'Source' ? (
                       <Drill as="span" entity="advisories" scope="none" filters={{ source: value }} label={`Advisories from ${value}`} variant="text" className="cursor-pointer underline decoration-dotted">{value}</Drill>

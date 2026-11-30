@@ -54,7 +54,7 @@ the whole number. `context` is a regular expression searched in the text around 
 | admin-discover | `10\.0\.0\.0/24` | `e\.g\.` | identifier | an example range in help text |
 | admin-discover | `[123]` | `Discover hosts|Import as assets|Done` | identifier | wizard step numbers |
 | vuln-detail | `\d+` | `^VULN-|VULN-\d+ ·` | identifier | the finding's own id |
-| vuln-detail | `[\d.]+` | `CVSS|EPSS|/ ?100|/20|/15|/10|Severity \d|Total|Before|After` | attribute | scoring inputs and points of this one finding (CVSS, EPSS, weighted parts, before/after totals) |
+| vuln-detail | `[\d.]+( / 10)?` | `CVSS|EPSS|/ ?100|/20|/15|/10|Severity \d|Total|Before|After|est\.` | attribute | scoring inputs and points of this one finding (CVSS, EPSS, weighted parts, before/after totals; "0.0 / 10 est." = no vector stored, base estimated from the severity band) |
 | vuln-sla | `7|30|90|180|365` | `days` | target | SLA policy targets per severity (remediation windows), not counts |
 | vuln-ctem-scopes,vuln-ctem | `\d+` | `Cycle \d+ live` | identifier | the cycle number of a CTEM scope |
 | vuln-ctem-scopes | `[\d.]+%?` | `of real vulns|Coverage` | ratio | coverage percentage |
@@ -77,6 +77,8 @@ the whole number. `context` is a regular expression searched in the text around 
 | explore | `\d+` | `ms$| ms` | target | search time in milliseconds (Explore is agent S's page) |
 | explore | `\d+` | `assets ·` | pager | the result count of the search results on screen |
 | vuln-olddash | `\d+` | `open findings \(\d+%\)` | ratio | enrichment percentage; both counts beside it drill |
+| software | `v?\d+(\.[\w-]+)+[\w.+-]*` | `Track as asset|Can.t track` | identifier | a software title's version (its own release name, not a count; the asset and vulnerability counts beside it open their lists) |
+| software | `\d+` | `versions, below` | pager | the number of version rows listed directly under the title |
 
 ## Latest proof run (30 Nov 2026, build idash/ui)
 
