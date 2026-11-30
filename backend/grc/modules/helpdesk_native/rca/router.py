@@ -34,6 +34,7 @@ from ..common import (
     require_settings_manage,
     require_settings_view,
     require_view,
+    require_view_or_admin,
     tenant_id,
 )
 from . import service
@@ -840,7 +841,7 @@ def put_rca_settings(wanted: SettingsIn, db: Session = Depends(get_db), _: bool 
 def list_episodes(forgotten: bool = False, q: str | None = Query(default=None, max_length=100),
                   limit: int = Query(default=50, ge=1, le=MAX_LISTED),
                   offset: int = Query(default=0, ge=0), db: Session = Depends(get_db),
-                  _: bool = Depends(require_view)):
+                  _: bool = Depends(require_view_or_admin)):
     tid = tenant_id(db)
     with service.bound(db), existed_or_new_session() as session:
         query = select(IncidentEpisode).where(IncidentEpisode.tenant_id == tid,
@@ -878,14 +879,14 @@ def forget_episode(episode_id: UUID, db: Session = Depends(get_db), _: bool = De
 
 
 @router.get("/rca/memory/playbooks", description="Every kind of problem and cause with episodes, and its playbook")
-def list_playbooks(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def list_playbooks(db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     tid = tenant_id(db)
     with service.bound(db):
         return {"groups": playbooks.groups(tid), "min_episodes": playbooks.MIN_EPISODES}
 
 
 @router.get("/rca/memory/backfill", description="How many resolved tickets the backfill would add to the memory")
-def backfill_preview(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def backfill_preview(db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     tid = tenant_id(db)
     with service.bound(db), existed_or_new_session() as session:
         resolved = set(session.exec(select(Incident.id).where(Incident.tenant_id == tid,

@@ -9,11 +9,11 @@ import { useRouter } from "next/navigation";
 // move happens on the client with replace (Back skips this hop) and a link if it can't.
 export default function HelpDeskHomeRedirect() {
   const router = useRouter();
-  useEffect(() => { router.replace("/helpdesk/dashboard"); }, [router]);
+  useEffect(() => { router.replace("/helpdesk"); }, [router]);
   return (
     <p className="p-6 text-[13px] text-slate-500">
-      Opening the Help Desk dashboard… If nothing happens,{" "}
-      <Link href="/helpdesk/dashboard" replace className="font-medium text-[#005B96] hover:underline">open it here</Link>.
+      Opening the Help Desk… If nothing happens,{" "}
+      <Link href="/helpdesk" replace className="font-medium text-[#005B96] hover:underline">open it here</Link>.
     </p>
   );
 }

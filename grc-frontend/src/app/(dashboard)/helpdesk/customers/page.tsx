@@ -8,6 +8,7 @@ import { NewBtn, hdCall } from "../_admin";
 import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
 import { CustomerContactsModal } from "./_members";
 import { HowThisWorks } from "../_how";
+import { NoAccess } from "../_access";
 
 // Writes are gated on helpdesk:settings:manage (people.py customer endpoints).
 const FIELDS: FieldSpec[] = [
@@ -20,7 +21,7 @@ const primaryName = (c: any): string | undefined =>
   (c.contacts || []).find((m: any) => m.contact === c.primary_contact)?.full_name;
 
 export default function CustomersPage() {
-  const { data, loading, error, reload } = useHd<any>("/helpdesk/customers");
+  const { data, loading, error, reload, denied } = useHd<any>("/helpdesk/customers");
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<any | null | undefined>(undefined); // undefined = closed, null = new
   const [membersOf, setMembersOf] = useState<string | null>(null); // customer id whose contacts are open
@@ -33,7 +34,7 @@ export default function CustomersPage() {
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={Building2} title="Customers" subtitle={`${customers.length} customer${customers.length === 1 ? "" : "s"}`}
+      <PageHeader icon={Building2} title="Customers" subtitle={denied ? undefined : `${customers.length} customer${customers.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -41,7 +42,7 @@ export default function CustomersPage() {
               className="w-60 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
-          {canWrite && <NewBtn label="New customer" onClick={() => setEditing(null)} />}
+          {canWrite && !denied && <NewBtn label="New customer" onClick={() => setEditing(null)} />}
         </>} />
       <HowThisWorks id="customers-page">
         Customers are the organisations you support. A ticket can be linked to a customer from its side panel, and
@@ -50,8 +51,8 @@ export default function CustomersPage() {
         customer: every ticket linked to it shows a VIP chip, and an escalation rule with the condition Requester is VIP
         can notify, reassign or raise its priority. Deleting a customer keeps its tickets; they only lose the link.
       </HowThisWorks>
-      {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title={q ? "No customers found" : "No customers yet"} hint={q ? "Try a different search." : canWrite ? "Add your first customer, then open its contacts to set a primary contact." : undefined} /> : (
+      {denied ? <NoAccess what="customers" perm="helpdesk:settings:manage" /> : error && <ErrorBanner msg={error} />}
+      {denied ? null : loading ? <Loading what="customers" /> : rows.length === 0 ? <Empty icon={Building2} title={q ? "No customers found" : "No customers yet"} hint={q ? "Try a different search." : canWrite ? "Add your first customer, then open its contacts to set a primary contact." : undefined} /> : (
         <Table head={canWrite ? ["Customer", "Domain", "Contacts", ""] : ["Customer", "Domain", "Contacts"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">

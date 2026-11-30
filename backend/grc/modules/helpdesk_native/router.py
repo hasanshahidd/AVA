@@ -42,7 +42,7 @@ from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, 
 from . import ticket_family  # ui-polish: parent / child tickets
 from . import status_flow  # r4: allowed next statuses
 from . import script_reports, change_risk_ai  # r5-insight: SQL script reports, AI change risk
-from .common import tenant_id, require_view, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
+from .common import tenant_id, require_view, require_view_or_admin, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 
@@ -320,7 +320,7 @@ def support_groups(db: Session = Depends(get_db), _: bool = Depends(require_mast
 
 
 @router.get("/customers")
-def customers(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def customers(db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     return people.list_customers(db, tenant_id(db))
 
 

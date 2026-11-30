@@ -7,6 +7,7 @@ import { Avatar, PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, use
 import { NewBtn, hdCall } from "../_admin";
 import { ConfirmDelete, EditModal, type FieldSpec } from "../_crud";
 import { HowThisWorks } from "../_how";
+import { NoAccess } from "../_access";
 
 // Writes are gated on helpdesk:settings:manage (contacts.py).
 const FIELDS: FieldSpec[] = [
@@ -20,7 +21,7 @@ const FIELDS: FieldSpec[] = [
 const full = (c: any) => [c.first_name, c.last_name].filter(Boolean).join(" ") || c.name || "";
 
 export default function ContactsPage() {
-  const { data, loading, error, reload } = useHd<any>("/helpdesk/contacts");
+  const { data, loading, error, reload, denied } = useHd<any>("/helpdesk/contacts");
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<any | null | undefined>(undefined); // undefined = closed, null = new
   const canWrite = usePermissions().hasPermission("helpdesk:settings:manage");
@@ -32,7 +33,7 @@ export default function ContactsPage() {
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={Contact} title="Contacts" subtitle={`${contacts.length} contact${contacts.length === 1 ? "" : "s"}`}
+      <PageHeader icon={Contact} title="Contacts" subtitle={denied ? undefined : `${contacts.length} contact${contacts.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -40,7 +41,7 @@ export default function ContactsPage() {
               className="w-60 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
-          {canWrite && <NewBtn label="New contact" onClick={() => setEditing(null)} />}
+          {canWrite && !denied && <NewBtn label="New contact" onClick={() => setEditing(null)} />}
         </>} />
       <HowThisWorks>
         Contacts are the people who raise tickets, usually outside your own staff. A ticket can name a contact in its
@@ -50,8 +51,8 @@ export default function ContactsPage() {
         contact keeps their tickets; the tickets only lose the contact link. Adding and editing needs the Help Desk
         settings permission.
       </HowThisWorks>
-      {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="contacts" /> : rows.length === 0 ? <Empty icon={Contact} title={q ? "No contacts found" : "No contacts yet"} hint={q ? "Try a different search." : canWrite ? "Add your first contact with New contact." : "Ask a Help Desk admin to add contacts."} /> : (
+      {denied ? <NoAccess what="contacts" perm="helpdesk:settings:manage" /> : error && <ErrorBanner msg={error} />}
+      {denied ? null : loading ? <Loading what="contacts" /> : rows.length === 0 ? <Empty icon={Contact} title={q ? "No contacts found" : "No contacts yet"} hint={q ? "Try a different search." : canWrite ? "Add your first contact with New contact." : "Ask a Help Desk admin to add contacts."} /> : (
         <Table head={canWrite ? ["Name", "Email", "Phone", "Company", ""] : ["Name", "Email", "Phone", "Company"]}>
           {rows.map((c) => (
             <tr key={c.name} className="hover:bg-slate-50">
