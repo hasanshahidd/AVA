@@ -19,20 +19,21 @@ import { useHd } from "../../_ui";
 import { Btn, FormError, Input, Select, hdCall } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { EvidencePicker, evidenceFailureText, uploadTicketEvidence } from "../../_evidence";
-import { LocationSelect } from "../../_location";
+import { LocationSelect, useLocations } from "../../_location";
 import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { SimilarResolved } from "../_ai_search";
-import { FillSummary, FillTagChip, FillWithAiButton, useAutoFill } from "../_ai_fill";
+import { FillSummary, FillTagChip, FillWithAiButton, refineDetails, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
 import { AFFECTED, URGENCY, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
-import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, SideCard } from "../_portal_ui";
+import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, RequiredLegend, SideCard, showFirstInvalid } from "../_portal_ui";
 
 const DRAFT_KEY = "portal-report";
 const textOf = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").trim();
 type Draft = { subject: string; description: string; affected: string; urgency: string; categoryId: string; asset: PickedAsset | null; locationId: string };
 
 export default function ReportIssue() {
+  const hasLocations = useLocations().locations.length > 0;
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
   const [affected, setAffected] = useState<Answer>(""); // required: the requester answers it
@@ -64,7 +65,9 @@ export default function ReportIssue() {
     if (s && !draft.restored) setSubject((cur) => cur || s.slice(0, 140));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const text = { subject, description };
+  // qa5 B4: the AI reads the description as text and rewrites it like Request something (missing details as lines)
+  const descText = textOf(description);
+  const text = { subject, description: descText };
 
   const fill = useAutoFill({
     form: "portal_report", text, paused: draft.restored, // a restored draft is not new typing
@@ -73,6 +76,7 @@ export default function ReportIssue() {
       impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
       category: { value: categoryId, set: setCategoryId },
+      description: { value: description, set: setDescription, refine: (ai) => refineDetails(ai, description, descText) },
     },
   });
 
@@ -94,8 +98,7 @@ export default function ReportIssue() {
 
   const submit = async () => {
     setTried(true);
-    if (subjectError) { document.getElementById("q-subject")?.focus(); return; }
-    if (!affected) { document.getElementById("q-affected")?.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+    if (subjectError || !affected) { showFirstInvalid(); return; }
     setBusy(true); setErr(null);
     const picked = categoryId || (other ? String(other.id) : "");
     const r = await hdCall("post", "/helpdesk/portal/requests", {
@@ -160,6 +163,7 @@ export default function ReportIssue() {
         <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4">
           {draft.restored && <DraftBanner onDiscard={reset} />}
           <FillSummary fill={fill} />
+          <RequiredLegend />
           {err && <FormError msg={err} />}
 
           <Question n={1} label="What's wrong?" required tag={<FillTagChip fill={fill} field="subject" />}
@@ -168,7 +172,7 @@ export default function ReportIssue() {
               placeholder="Short summary" aria-invalid={tried && !!subjectError} autoFocus />
           </Question>
           <div>
-            <div className="mb-1 text-[12px] font-semibold text-[#475569]">Tell us more <span className="font-normal text-[#94A3B8]">(optional: what happened, when it started, what you tried)</span></div>
+            <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[12px] font-semibold text-[#475569]">Tell us more <span className="font-normal text-[#94A3B8]">(optional: what happened, when it started, what you tried)</span><FillTagChip fill={fill} field="description" /></div>
             <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue… You can paste a screenshot here too." compact minHeight={120} ariaLabel="Describe the issue" />
           </div>
 
@@ -194,9 +198,11 @@ export default function ReportIssue() {
                   {catList.filter((c) => c !== other).map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
                 </Select>
               </Question>
-              <Question label="Where are you?" hint="Site, building and floor, so someone can find you.">
-                <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
-              </Question>
+              {hasLocations && (  /* deploy 4: no locations set up = no question */
+                <Question label="Where are you?" hint="Site, building and floor, so someone can find you.">
+                  <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
+                </Question>
+              )}
             </div>
             <Question label="Which device or system?" hint="Link it so the team has its details.">
               <AssetPicker value={asset} onChange={setAsset} />
@@ -225,7 +231,7 @@ export default function ReportIssue() {
             <div className="mt-3 border-t border-[#EEF1F5] pt-3"><PriorityLine impact={affected} urgency={urgency} process="incident" boxed={false} /></div>
           </SideCard>
           <SideCard title="What happens next" icon={ClipboardCheck}>
-            <NextSteps items={["You get an issue number straight away.", "The right team picks it up and replies.", "Follow it and reply in My Requests."]} />
+            <NextSteps items={["You get an issue number straight away.", "The right team picks it up and replies.", "Follow it and reply in My requests."]} />
           </SideCard>
           <p className="m-0 flex items-start gap-1.5 px-1 text-[11.5px] text-[#94A3B8]"><Info size={13} className="mt-px shrink-0" /> Need something new instead of a fix? <Link href="/helpdesk/portal/request" className="font-semibold text-[#005B96] hover:underline">Request something</Link></p>
         </aside>

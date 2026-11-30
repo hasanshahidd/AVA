@@ -49,11 +49,20 @@ const STATUS_WORDS: [RegExp, string][] = [
 export const statusTone = (value: string): string =>
   STATUS_CHIP[key(value)] || STATUS_WORDS.find(([re]) => re.test(value.toLowerCase()))?.[1] || "bg-slate-100 text-slate-600";
 
+/** qa5: ONE display wording per status, wherever a status name is shown (chips, filters, pickers, portal).
+ *  The tenant's status row keeps its own name; only what people read changes. */
+export const WAITING_FOR_APPROVAL = "Waiting for approval";
+const STATUS_NAME: Record<string, string> = {
+  pending_approval: WAITING_FOR_APPROVAL, awaiting_approval: WAITING_FOR_APPROVAL, waiting_for_approval: WAITING_FOR_APPROVAL,
+};
+export const statusName = (value?: string | null): string => (value ? STATUS_NAME[key(value)] || value : "");
+
 export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?: Record<string, string> }) {
   if (!value) return <span className="text-slate-300">—</span>;
   const tone = map === STATUS_CHIP ? statusTone(value) : map[key(value)] || "bg-slate-100 text-slate-600";
+  const shown = map === STATUS_CHIP ? statusName(value) : value;
   // qa7 #14: never wraps; a long value is cut with an ellipsis and the full text as its tooltip
-  return <span title={value} className={`inline-block max-w-[16rem] truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-xs font-medium ${tone}`}>{value}</span>;
+  return <span title={shown} className={`inline-block max-w-[16rem] truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-xs font-medium ${tone}`}>{shown}</span>;
 }
 
 /** r12: the server's "Not Applicable" reads "Not applicable", as everywhere else (display only). */
@@ -227,9 +236,13 @@ export function slaState(due?: string | null, done?: boolean, waiting?: boolean,
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done, waiting, failed, doneAt, na, paused }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean; paused?: boolean }) {
+/** An open deadline worded as the ticket page shows it: "Due in 11h", "Breached 2h" (qa5 A4: list = ticket). */
+export const dueWords = (label: string) =>
+  label.startsWith("Overdue") ? label.replace("Overdue", "Breached") : label.startsWith("in ") ? `Due ${label}` : label;
+
+export function SlaBadge({ due, done, waiting, failed, doneAt, na, paused, dueWord }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean; paused?: boolean; dueWord?: boolean }) {
   const s = slaState(due, done, waiting, failed, doneAt, na, paused);
-  return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
+  return <span className={`whitespace-nowrap text-xs font-medium ${s.cls}`}>{dueWord ? dueWords(s.label) : s.label}</span>;
 }
 
 /** Properties-panel row: label above, editable-looking control below. */

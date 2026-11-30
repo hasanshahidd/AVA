@@ -99,7 +99,7 @@ export function ProblemRecord({ t, onChanged }: { t: any; onChanged: () => void 
     onChanged();
   };
   // AI text lands in the field's editor for review (nothing saved until Save); impact/urgency save on Apply.
-  const aiText = (k: Key) => (v: string) => setDrafts((d) => ({ ...d, [k]: toEditorHtml(String(v ?? "")) }));
+  const aiText = (k: Key) => (v: string) => setDrafts((d) => ({ ...d, [k]: toEditorHtml(String(v ?? ""), "markdown") }));
   const aiLevel = (k: "impact" | "urgency", label: string) => (v: string) => { put({ [k]: v || null }, k, `${label} set to ${humanize(v)}; the priority follows impact × urgency.`); };
 
   return (

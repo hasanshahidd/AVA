@@ -10,7 +10,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 // The Admin > Roles matrix's names (backend grc/permissions.py PERMISSION_MATRIX, module "helpdesk")
 const AREA: Record<string, string> = {
   tickets: "Tickets (agent queue)", processes: "Incidents / Problems / Changes / Service Requests",
-  kb: "Knowledge Base", settings: "Help Desk Settings & SLA", requests: "My Requests (end user)", reports: "Help Desk Reports",
+  kb: "Knowledge base", settings: "Help Desk Settings & SLA", requests: "My requests (end user)", reports: "Help Desk Reports",
 };
 const ACTION: Record<string, string> = {
   view: "View", view_own: "View own", create: "Create", edit: "Edit", manage: "Manage", author: "Author",
@@ -32,7 +32,7 @@ export function NoAccess({ what, perm }: { what: string; perm: string }) {
   );
 }
 
-// The portal is left out: a named approver opens My Approvals with no Help Desk role (approver_access.py).
+// The portal is left out: a named approver opens My approvals with no Help Desk role (approver_access.py).
 const guarded = () => helpdeskNavItems().filter((i) => i.href.startsWith("/helpdesk/") && !i.href.startsWith("/helpdesk/portal"));
 
 /** The gate of the longest sidebar href `path` sits under (/helpdesk/kb/captured beats /helpdesk/kb). */

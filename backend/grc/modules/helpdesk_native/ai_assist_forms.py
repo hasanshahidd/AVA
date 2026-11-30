@@ -35,6 +35,33 @@ SR_URGENCY: list[Opt] = [("low", "Whenever, it's not blocking me"), ("medium", "
                          ("high", "Urgent, I can't work until it's fixed")]
 AFFECTED: list[Opt] = [("low", "Just me"), ("medium", "My team"), ("high", "The whole branch or many people")]
 
+_LABEL_PREFIX = re.compile(r"^\s*(?:[-*•]\s*)?label\s*:\s*", re.I)
+_ASK_TAIL = re.compile(r"\s*(?::\s*_*|\?|\.)\s*$")
+_NEEDED = re.compile(r"\s+(?:needed|required)$", re.I)
+
+
+def detail_lines(text: str) -> str:
+    """qa5 B1: missing details as "Which account or system: ___" lines. The AI copied the prompt's 'Label: ___'
+    literally ("Label: Which account or system?", "Label: Username needed."): drop a leading "Label:" and give
+    that line, or any line ending in a bare ":", its blank."""
+    out = []
+    for line in text.splitlines():
+        labelled = bool(_LABEL_PREFIX.match(line))
+        s = _LABEL_PREFIX.sub("", line).rstrip()
+        if labelled or (s.endswith(":") and s.strip() != ":"):
+            name = _NEEDED.sub("", _ASK_TAIL.sub("", s)).strip()
+            if not name:
+                continue  # a bare "Label:" says nothing
+            s = f"{name}: ___"
+        out.append(s)
+    return "\n".join(out).strip()
+
+
+def _detail_hint(rewrite: str, example: str) -> str:
+    return (f"{rewrite}, one fact per line, keeping every fact they gave; then one line per detail the team will "
+            f"need that is still missing: the detail's name, a colon and three underscores (e.g. {example}). Never "
+            f"write the word 'Label'. Never invent names, dates or account details.")
+
 
 @dataclass(frozen=True)
 class Field:
@@ -52,6 +79,7 @@ class Field:
     only: tuple = ()                 # offered only while the form's process is one of these
     match: bool = False              # open-ended list: the option must share words with the text (ai_relevance)
     grounded: bool = False           # text taken FROM the typed text: its words must be in it (ai_relevance)
+    detail_lines: bool = False       # a rewrite ending in "Which account or system: ___" lines (detail_lines())
 
 
 @dataclass(frozen=True)
@@ -362,6 +390,11 @@ FORMS: dict[str, Form] = {
     "portal_report": Form(REQUEST, "An employee reporting a problem in the self-service portal.", plain=True, kb_first=True,
                           texts=("subject", "description"), fields=(
         Field("subject", "What's the problem?", "text", hint="a short title in the employee's words", max_chars=120),
+        # qa5 B4: the same rewrite + missing-detail lines as Request something (the KB never fills it: not a
+        # SOLUTION_FIELD, so the knowledge base still settles the choices first)
+        Field("description", "Tell us more", "text", max_chars=1500, detail_lines=True, hint=_detail_hint(
+            "rewrite what they typed into a clear description of the problem",
+            "for a printer: 'Printer name or location: ___', 'Error message shown: ___', 'When it started: ___'")),
         Field("category", "What's it about?", source=incident_categories),
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
         Field("impact", "Who is affected?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
@@ -370,15 +403,22 @@ FORMS: dict[str, Form] = {
                            texts=("need",), fields=(
         Field("item", "Request", source=portal_items, match=True),
     )),
-    "portal_request_details": Form(REQUEST, "An employee adding details to a request.", plain=True,
-                                   texts=("request", "notes"), fields=(
+    "portal_request_details": Form(REQUEST, "An employee adding details to a request for the catalogue item named in "
+                                            "'request' (its 'category' and 'service' say what kind of request it is).",
+                                   plain=True, texts=("request", "category", "service", "notes"), fields=(
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
         Field("impact", "Who is it for?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
+        # owner (deploy 4): refine what they typed into a clear request for THIS item; missing details as
+        # "Username: ___" lines. The portal sends the typed notes as text only, so this is a rewrite, not a rival draft.
+        Field("notes", "Anything else we should know?", "text", max_chars=1500, detail_lines=True, hint=_detail_hint(
+            "rewrite the typed notes into a clear request for this item",
+            "for a password reset: 'Which account or system: ___', 'Username: ___', 'Locked or forgotten: ___', "
+            "'Needed by: ___'")),
     )),
     "change_plan": Form(PROCESSES_MANAGE, "A change manager writing the plan of a change.",
-                        texts=("subject", "description", "implementation_plan", "backout_plan"), fields=(
-        Field("implementation_plan", "Implementation plan", "text", hint="numbered steps, including the test that proves it worked",
-              max_chars=2500),
+                        texts=("subject", "description", "implementation_plan", "test_plan", "backout_plan"), fields=(
+        Field("implementation_plan", "Implementation plan", "text", hint="numbered steps", max_chars=2500),
+        Field("test_plan", "Test plan", "text", hint="numbered steps: the checks that prove it worked", max_chars=1500),
         Field("backout_plan", "Backout plan", "text", hint="how to roll back and how to check the rollback", max_chars=1500),
     )),
     "problem": Form(PROCESSES_MANAGE, "A problem manager investigating the cause behind recurring incidents.", kb_first=True,
@@ -414,10 +454,14 @@ FORMS: dict[str, Form] = {
         Field("code", "Resolution code", source=resolution_codes,
               hint="how the ticket ended, from its replies and notes; leave out if they don't say or it is not "
                    "resolved yet"),
-        Field("notes", "Resolution notes", "text", hint="what was wrong and what fixed it, from the ticket's replies "
-                                                         "and notes; when they record no work, the most likely fix for "
-                                                         "this issue (it is shown as a draft), two or three sentences",
-              max_chars=1500),
+        # r14: structured rich notes from the WHOLE ticket (description and its remediation steps, every reply and
+        # note, the approved RCA, linked change outcome, CI), rendered as rich text in the Resolve editor
+        Field("notes", "Resolution notes", "text", hint="Markdown with exactly these four bold headings, each on its "
+              "own line: **What was wrong** (one or two sentences), **What was done** (a numbered list of the steps "
+              "actually taken, from the replies, internal notes, the description's remediation steps and the approved "
+              "root cause and fix), **How it was verified** (one sentence), **Follow-up** (one sentence, or 'None.'). "
+              "Only facts the ticket records; when it records no work, the most likely fix for this issue under What "
+              "was done (it is shown as a draft)", max_chars=3000),
     )),
     "contract": Form(SETTINGS, "A contract manager recording a supplier or customer contract.",
                      texts=("title", "reference", "notes"), fields=(

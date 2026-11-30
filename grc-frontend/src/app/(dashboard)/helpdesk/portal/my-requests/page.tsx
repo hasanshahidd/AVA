@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Requester portal — "My Requests" (rd-portal redesign).
+ * Requester portal — "My requests" (rd-portal redesign).
  *
  * Only the signed-in user's own requests (GET /helpdesk/portal/my-requests: raised_by is fixed server-side).
  * Count tiles that filter the list (every number = the rows it opens), status chips in plain words, the
@@ -18,18 +18,18 @@ import { Btn } from "../../_admin";
 import { EmptyCta, KpiStrip, KpiTile } from "../../_kit";
 import { HowThisWorks } from "../../_how";
 import { fmtDateTime } from "../../_dates";
-import { PortalPage, StatusChip, bucketOf } from "../_portal_ui";
+import { BUCKET_LABEL, PortalPage, StatusChip, bucketOf } from "../_portal_ui";
 import { Stars, canRate, starIndex, useRatingScale } from "./_rate";
 
 const FILTERS = [
-  { v: "all", l: "All" }, { v: "open", l: "Open" }, { v: "awaiting", l: "Awaiting your reply" }, { v: "approval", l: "Waiting for approval" },
+  { v: "all", l: "All" }, { v: "open", l: "Open" }, { v: "awaiting", l: BUCKET_LABEL.awaiting }, { v: "approval", l: BUCKET_LABEL.approval },
   { v: "resolved", l: "Resolved" }, { v: "torate", l: "To rate" }, { v: "closed", l: "Closed" },
 ] as const;
 type F = (typeof FILTERS)[number]["v"];
 const KEYS = FILTERS.map((f) => f.v) as readonly F[];
 
 const isOpen = (t: any) => !["resolved", "closed"].includes(bucketOf(t));
-const toRate = (t: any) => canRate(t) && t.feedback_rating == null;
+const toRate = (t: any) => !!t.to_rate; // the server's one rule, shared with the portal home
 const MATCH: Record<F, (t: any) => boolean> = {
   all: () => true, open: isOpen, awaiting: (t) => bucketOf(t) === "awaiting", approval: (t) => bucketOf(t) === "approval",
   resolved: (t) => bucketOf(t) === "resolved", torate: toRate, closed: (t) => bucketOf(t) === "closed",
@@ -59,7 +59,7 @@ function MyRequests() {
   const open = (t: any) => router.push(`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}`);
 
   return (
-    <PortalPage icon={ListTodo} title="My Requests" subtitle="Everything you've reported or asked for, and only yours."
+    <PortalPage icon={ListTodo} title="My requests" subtitle="Everything you've reported or asked for, and only yours."
       actions={<>
         <Link href="/helpdesk/portal/request"><Btn icon={<Plus size={14} />}>Request something</Btn></Link>
         <Link href="/helpdesk/portal/report"><Btn variant="primary" icon={<MessageSquareText size={14} />}>Report an issue</Btn></Link>
@@ -75,8 +75,8 @@ function MyRequests() {
 
       <KpiStrip>
         <KpiTile label="Open" value={loading ? "…" : n("open")} sub="not resolved yet" hint="Show every request that isn't resolved or closed" onClick={() => setStatus("open")} />
-        <KpiTile label="Awaiting your reply" value={loading ? "…" : n("awaiting")} tone={n("awaiting") ? "warn" : "default"} sub="the team asked you something" hint="Show the requests waiting for your answer" onClick={() => setStatus("awaiting")} />
-        <KpiTile label="Waiting for approval" value={loading ? "…" : n("approval")} sub="before work starts" hint="Show the requests waiting for an approver" onClick={() => setStatus("approval")} />
+        <KpiTile label={BUCKET_LABEL.awaiting} value={loading ? "…" : n("awaiting")} tone={n("awaiting") ? "warn" : "default"} sub="the team asked you something" hint="Show the requests waiting for your answer" onClick={() => setStatus("awaiting")} />
+        <KpiTile label={BUCKET_LABEL.approval} value={loading ? "…" : n("approval")} sub="before work starts" hint="Show the requests waiting for an approver" onClick={() => setStatus("approval")} />
         <KpiTile label="To rate" value={loading ? "…" : n("torate")} tone={n("torate") ? "good" : "default"} sub="resolved, not rated yet" hint="Show the resolved requests you haven't rated" onClick={() => setStatus("torate")} />
       </KpiStrip>
 

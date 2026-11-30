@@ -65,8 +65,18 @@ def settings_dict(db: Session, tid) -> dict:
     s = settings(db, tid)
     return {"mode": s.mode or DEFAULT_MODE, "min_agent_replies": s.min_agent_replies if s.min_agent_replies is not None else 1,
             "skip_codes": list(s.skip_codes if s.skip_codes is not None else DEFAULT_SKIP),
-            "codes": list(tickets.RESOLUTION_CODES), "ai": kb_ai.ai_on(db, tid), "ai_note": kb_ai.OFF_NOTE,
+            "codes": list(tickets.RESOLUTION_CODES), **ai_state(db, tid),
             "updated_by": s.updated_by, "updated_at": iso(s.updated_at)}
+
+
+AI_OFF_NOTE = ("No AI is connected, so resolved tickets are not written up. "
+               "An admin can connect an AI provider in Settings → AI.")
+
+
+def ai_state(db: Session, tid) -> dict:
+    """Deploy 4 (B6): one answer for the capture screen. The note is there only when AI is really off."""
+    on = kb_ai.ai_on(db, tid)
+    return {"ai": on, "ai_note": None if on else AI_OFF_NOTE}
 
 
 class SettingsBody(BaseModel):
@@ -91,7 +101,21 @@ def save_settings(db: Session, tid, body: SettingsBody, actor: Optional[str]) ->
              entity_id=row.id, before=before,
              after={"mode": row.mode, "min_agent_replies": row.min_agent_replies, "skip_codes": row.skip_codes})
     db.commit()
+    apply_mode(db, tid)
     return settings_dict(db, tid)
+
+
+def apply_mode(db: Session, tid) -> int:
+    """Deploy 4 (B6): in "Publish for agents now" mode, AI drafts captured earlier (under another mode) and not
+    yet touched by a person follow the mode too. Idempotent (boot heal + every settings save). Returns n."""
+    if (settings(db, tid).mode or DEFAULT_MODE) != "publish_internal":
+        return 0
+    rows = (db.query(HDKBCapture).join(HDArticle, HDArticle.id == HDKBCapture.article_id)
+            .filter(HDKBCapture.tenant_id == tid, HDKBCapture.state == "drafted",
+                    HDKBCapture.reviewed_by.is_(None), HDArticle.status == "Draft").all())
+    for row in rows:
+        publish_internal(db, tid, row)
+    return sum(1 for r in rows if r.state == "published")
 
 
 # ─── capture ────────────────────────────────────────────────────────────────
@@ -180,6 +204,8 @@ def capture(db: Session, tid, ticket_id: int, *, force: bool = False, actor: str
         return row
     row.article_id, row.tags = int(made["article"]), made.get("tags") or row.tags
     row.state, row.reason = "drafted", None
+    if force:
+        row.reviewed_by = actor
     db.commit()
     hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.drafted", entity="ticket",
              entity_id=ticket.id, after={"article_id": row.article_id})
@@ -300,9 +326,28 @@ def discard(db: Session, tid, row: HDKBCapture, actor: Optional[str]) -> None:
     db.commit()
 
 
+def reject(db: Session, tid, row: HDKBCapture, actor: Optional[str], reason: str) -> None:
+    """Deploy 4: a KB author turns the AI article down without deleting it: it is archived (kept, out of every
+    reader's view) and leaves To review, with the reason under Skipped."""
+    article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
+    if article is None:
+        raise HTTPException(status_code=404, detail="The article no longer exists.")
+    if article.status == "Published" and is_public(article):
+        raise HTTPException(status_code=400, detail="This article is already on the portal; archive it from the article.")
+    kb.update_article(db, tid, str(article.id), actor, {"status": "Archived"})  # commits
+    row.state, row.reviewed_by, row.reason = "rejected", actor, (f"Rejected: {reason.strip()}" if reason.strip()
+                                                                 else "Rejected by a reviewer")[:255]
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.reject", entity="article",
+             entity_id=article.id, after={"ticket_id": row.ticket_id, "reason": reason.strip()[:200]})
+    db.commit()
+
+
 def _status(row: HDKBCapture, article: Optional[HDArticle]) -> str:
     if row.state == "queued":
         return "writing"
+    if row.state == "rejected" or (article is not None and article.status == "Archived"):
+        return "rejected"  # deploy 4: archived or rejected articles are out of To review
     if row.state in ("drafted", "published"):
         if article is None:
             return "discarded"
@@ -313,7 +358,7 @@ def _status(row: HDKBCapture, article: Optional[HDArticle]) -> str:
 
 
 _VIEWS = {"review": ("writing", "review", "portal_review"), "published": ("published",),
-          "skipped": ("skipped", "failed", "discarded")}
+          "skipped": ("skipped", "failed", "discarded", "rejected")}
 
 
 EXCERPT_CHARS = 280
@@ -406,6 +451,18 @@ def r_discard(capture_id: int, db: Session = Depends(get_db),
               user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
     tid = tenant_id(db)
     discard(db, tid, _get_row(db, tid, capture_id), user.email)
+    return {"ok": True}
+
+
+class RejectBody(BaseModel):
+    reason: str = Field("", max_length=500)
+
+
+@router.post("/kb/captured/{capture_id}/reject")
+def r_reject(capture_id: int, body: RejectBody, db: Session = Depends(get_db),
+             user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    reject(db, tid, _get_row(db, tid, capture_id), user.email, body.reason)
     return {"ok": True}
 
 

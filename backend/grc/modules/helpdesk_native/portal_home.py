@@ -47,6 +47,20 @@ def person_names(db: Session, emails: Iterable[Optional[str]]) -> Dict[str, str]
     return out
 
 
+CANCELLED_BY_REQUESTER = "Cancelled by requester"
+
+
+def can_rate(row: dict) -> bool:
+    """A finished request the requester may rate: in the Resolved group (Resolved or Closed), not cancelled."""
+    return ((row.get("status_category") or "") == "Resolved" and not row.get("cancelled_on")
+            and (row.get("resolution_code") or "") != CANCELLED_BY_REQUESTER)
+
+
+def to_rate(row: dict) -> bool:
+    """Deploy 4 (B4): THE "resolved, waiting for your rating" rule, so the portal home and My Requests agree."""
+    return can_rate(row) and row.get("feedback_rating") is None
+
+
 def name_of(names: Dict[str, str], email: Optional[str]) -> Optional[str]:
     e = (email or "").strip().lower()
     return names.get(e) or (e.split("@")[0] if e else None)

@@ -52,14 +52,14 @@ export function RcaSettingsSection() {
         on or off for the whole workspace: running it automatically when a major incident is declared, re-running it
         when newer evidence arrives, letting it build cause chains, and allowing fix plans, where every run still
         needs an approval. Changes apply to the next analysis; finished analyses are not changed. Nothing here works
-        until AI is configured on the server.
+        until an AI provider is connected in Administration → AI.
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
       {loading && !data ? <Loading what="settings" /> : data && (
         <div className="flex max-w-xl flex-col gap-3 rounded-xl border border-[#E2E5EC] bg-white p-4">
-          {data.ai_configured === false && <Note>AI is not configured on the server</Note>}
+          {data.ai_configured === false && <Note>No AI is connected yet. Provider and keys are set in Administration → AI.</Note>}
           {SWITCHES.map(([k, label]) => (
             <div key={k} className="flex flex-col gap-0.5">
               {canManage

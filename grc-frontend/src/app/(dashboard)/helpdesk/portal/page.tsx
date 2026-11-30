@@ -5,7 +5,7 @@
  *
  * Greeting, one big search ("What do you need help with?") with live help-article and catalogue results,
  * the two ways in (Report an issue / Request something), the requester's own requests as clickable counts
- * (each opens My Requests filtered to exactly those), what they asked for recently, the most requested
+ * (each opens My requests filtered to exactly those), what they asked for recently, the most requested
  * catalogue items and the most read help articles. The search is in the URL (?q=), so Back keeps it.
  */
 import { Suspense, useEffect, useMemo, useState } from "react";
@@ -21,7 +21,8 @@ import { Btn } from "../_admin";
 import { EmptyCta, KpiStrip, KpiTile } from "../_kit";
 import { HowThisWorks } from "../_how";
 import { useKbMatches } from "./_kb_first";
-import { CategoryIcon, StatusChip, bucketOf } from "./_portal_ui";
+import { BUCKET_LABEL, CategoryIcon, StatusChip, bucketOf } from "./_portal_ui";
+import { PortalAnnouncements } from "./_announcements"; // r15: portal announcements
 import { itemHref, normalise, searchItems } from "./request/_catalogue";
 
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -57,7 +58,7 @@ function PortalHome() {
   const items = useMemo(() => normalise(cat.data, tpl.data), [cat.data, tpl.data]);
   const tickets = mine.data?.tickets || [];
   const count = (b: string) => tickets.filter((t) => bucketOf(t) === b).length;
-  const toRate = tickets.filter((t) => bucketOf(t) === "resolved" && t.feedback_rating == null && !t.cancelled_on).length;
+  const toRate = tickets.filter((t) => t.to_rate).length; // the server's one "waiting for your rating" rule (same as My requests)
   const waiting = approvals.data?.approvals?.length ?? 0;
   const top = (popular.data?.items || []).map((p) => ({ p, i: items.find((x) => x.requestItemId === p.id) })).filter((x) => x.i);
   const read = [...(kb.data?.articles || [])].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 5);
@@ -65,6 +66,7 @@ function PortalHome() {
 
   return (
     <div className="flex w-full flex-col gap-3 text-[#0F172A]">
+      <PortalAnnouncements />
       <section className="rounded-xl border border-[#E2E5EC] bg-gradient-to-br from-[#005B96] to-[#014A81] px-5 py-4 text-white">
         <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-white/70"><LifeBuoy size={14} /> Self-service</div>
         <h1 className="m-0 mt-1 text-[24px] font-semibold">{greeting()}{name ? `, ${name}` : ""}</h1>
@@ -103,11 +105,11 @@ function PortalHome() {
               {mine.loading ? <p className="m-0 text-[13px] text-slate-400">Loading your requests…</p> : (
                 <KpiStrip>
                   <KpiTile label="Open" value={count("open") + count("approval") + count("awaiting")} sub="not resolved yet" hint="Every request that isn't resolved or closed yet" href="/helpdesk/portal/my-requests?status=open" />
-                  <KpiTile label="Awaiting your reply" value={count("awaiting")} sub={count("awaiting") ? "the team asked you something" : "nothing to answer"} tone={count("awaiting") ? "warn" : "default"}
+                  <KpiTile label={BUCKET_LABEL.awaiting} value={count("awaiting")} sub={count("awaiting") ? "the team asked you something" : "nothing to answer"} tone={count("awaiting") ? "warn" : "default"}
                     hint="Requests where the team is waiting for you" href="/helpdesk/portal/my-requests?status=awaiting" />
-                  <KpiTile label="Waiting for approval" value={count("approval")} sub="before work starts" hint="Requests waiting for an approver" href="/helpdesk/portal/my-requests?status=approval" />
-                  <KpiTile label="Resolved" value={count("resolved")} sub={toRate ? `${toRate} to rate` : "all rated"} tone="good" hint="Resolved requests (rate them to tell the team how they did)"
-                    href={`/helpdesk/portal/my-requests?status=${toRate ? "torate" : "resolved"}`} />
+                  <KpiTile label={BUCKET_LABEL.approval} value={count("approval")} sub="before work starts" hint="Requests waiting for an approver" href="/helpdesk/portal/my-requests?status=approval" />
+                  <KpiTile label="To rate" value={toRate} sub={toRate ? "resolved, not rated yet" : "all rated"} tone="good" hint="Resolved requests you haven't rated yet (rate them to tell the team how they did)"
+                    href="/helpdesk/portal/my-requests?status=torate" />
                 </KpiStrip>
               )}
               {waiting > 0 && (

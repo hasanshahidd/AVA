@@ -3,17 +3,19 @@
 // rd-rca-kb: RCA per ITIL process (incident / failed change via a Problem) lives in _rca_rules.ts
 import type { RcaRules } from "./_rca_rules"; // type-only: the node self-check runs this file without a bundler
 
-export type TabId = "conversation" | "problem" | "rca" | "report" | "change" | "approvals" | "related" | "details" | "activity";
+export type TabId = "conversation" | "work" | "problem" | "rca" | "report" | "change" | "approvals" | "related" | "details" | "activity";
 
 export const TAB_LABEL: Record<TabId, string> = {
-  conversation: "Conversation", problem: "Problem record", rca: "Root cause", report: "Incident report",
-  change: "Change steps", approvals: "Approvals",
+  // r14: one tab set for every process; a change's numbered steps and a request's fulfilment are its "Work"
+  conversation: "Conversation", work: "Work", problem: "Problem record", rca: "Root cause", report: "Incident report",
+  change: "Work", approvals: "Approvals",
   related: "Related", details: "Details", activity: "Activity",
 };
 
 /** owner F5: one line under each tab saying what it holds (no tab repeats another's fields). */
 export const TAB_SUB: Record<TabId, string> = {
   conversation: "Talk to the requester and keep working notes (Work step).",
+  work: "The fulfilment tasks, who owns each and what is done; the approval when the item needs one.",
   problem: "The official problem record: root cause, workaround, permanent fix and known error.",
   rca: "Find why it happened; the approved cause fills the resolution and the knowledge article.",
   report: "Lives in Reports; this opens it for this ticket.",
@@ -44,21 +46,26 @@ export const isFinished = (t: ViewTicket) =>
 /** Closed or cancelled / rejected: an RCA can be viewed, not started (same rule as _rca_rules.isEnded). */
 const isEnded = (t: ViewTicket) => /^(closed|cancelled|canceled|rejected)$/i.test((t.status || "").trim());
 
+/** qa5: a closed, cancelled or rejected ticket (a change also by its approval state) takes no new assignee. */
+export const assignLocked = (t: { status?: string | null; approval_state?: string | null }) =>
+  isEnded(t) || /^(closed|cancelled|rejected)$/i.test((t.approval_state || "").trim());
+
 /** RCA runs on Problems and on every incident (owner 30 Nov); a failed change reaches it through a Problem.
  *  `isMajor` is kept for callers: a major incident is an incident. */
 export const hasRca = (t: ViewTicket, isMajor: boolean) => processOf(t) === "problem" || processOf(t) === "incident";
 
 export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: boolean; rcaTab?: boolean } = {}): TabId[] {
   const p = processOf(t);
-  // owner G6: on a problem the RCA comes first and holds the problem record (Analyse -> Approve -> Record), one tab
-  if (p === "problem") return ["rca", "conversation", "related", "details"];
+  // r14 (owner, #82): the SAME tabs for every process, Conversation first; a problem's record is in Root cause
+  if (p === "problem") return ["conversation", "rca", "related", "details"];
   const tabs: TabId[] = ["conversation"];
+  if (p === "service_request") tabs.push("work"); // r14: the fulfilment checklist (and its approval)
   // owner #26: the incident report lives in Reports (opened from the header More menu), not in a ticket tab
   if (hasRca(t, !!o.isMajor) || o.rcaTab) tabs.push("rca"); // rcaTab: the linked problem's RCA (rd-rca-kb)
   // owner 30 Nov: a change's plan, AI risk, CAB approval, schedule and release are numbered steps in the main
   // column (Change steps), not the rail
   if (p === "change") tabs.push("change");
-  else if (o.hasApproval) tabs.push("approvals");
+  else if (o.hasApproval && p !== "service_request") tabs.push("approvals");
   tabs.push("related", "details"); // owner #32: system activity is a filter of the one timeline, not a tab
   return tabs;
 }
@@ -66,7 +73,7 @@ export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: 
 /** A tab from the URL that this ticket does not have falls back to its first tab; the old ?tab=problem opens the
  *  Root cause tab that holds the problem record now. */
 export const pickTab = (tab: string | null | undefined, tabs: TabId[]): TabId => {
-  const want = tab === "problem" ? "rca" : tab;
+  const want = tab === "problem" ? "rca" : tab === "approvals" && !tabs.includes("approvals") ? "work" : tab;
   return tabs.includes(want as TabId) ? (want as TabId) : tabs[0];
 };
 

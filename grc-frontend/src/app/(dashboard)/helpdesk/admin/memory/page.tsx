@@ -251,7 +251,7 @@ export default function IncidentMemoryPage() {
           <p className="mt-1.5">Start by adding the tickets resolved before the memory existed. Record the confirmed cause and the RCA&apos;s
             verdict when resolving a ticket (its RCA card), and forget an episode that would mislead. Finding similar tickets by meaning
             and drafting playbooks automatically are switched in{" "}
-            <Link href="/helpdesk/settings/rca" className="font-semibold text-[#005B96] hover:underline">Settings → AI settings</Link>.</p>
+            <Link href="/helpdesk/settings/ai" className="font-semibold text-[#005B96] hover:underline">Settings → Help Desk AI features</Link>.</p>
           {!canManage && <p className="mt-1.5 text-slate-400">You can read the memory; changing it needs the Help Desk settings manage permission.</p>}
         </div>
       </HowThisWorks>

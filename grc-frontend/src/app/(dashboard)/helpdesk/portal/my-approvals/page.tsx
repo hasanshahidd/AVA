@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Requester portal — "My Approvals".
+ * Requester portal — "My approvals".
  *
  * Items waiting on THIS user's sign-off (service-request approvals and CAB
  * votes). Approve / Reject with an optional comment.
@@ -100,7 +100,7 @@ function MyApprovals() {
   const pa = pending?.approval;
 
   return (
-    <PortalPage icon={ShieldCheck} title="My Approvals"
+    <PortalPage icon={ShieldCheck} title="My approvals"
       subtitle={loading ? "Requests and changes waiting for your decision." : rows.length ? `${rows.length} ${rows.length === 1 ? "item is" : "items are"} waiting for your decision.` : "Nothing is waiting for your decision."}
       actions={<RefreshBtn onClick={() => { reload(); history.reload(); }} loading={loading} />}>
 

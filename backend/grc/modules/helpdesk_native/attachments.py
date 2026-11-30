@@ -254,13 +254,18 @@ async def upload_attachment(
     name: str,
     file: UploadFile = File(...),
     reply_id: Optional[int] = Form(None),
+    draft: bool = Form(False),
     db: Session = Depends(get_db),
     user: GRCUser = Depends(require_auth),
 ):
     """Upload + persist one attachment on a ticket (agent) or own request
-    (requester)."""
+    (requester). qa5: `draft` = a file waiting in the reply composer: it is kept with
+    no owner (so no ticket list or download shows it) until the reply / note that
+    carries it is sent (tickets._reply_files gives it the ticket then)."""
     tid = tenant_id(db)
     ticket = _gate_ticket(db, tid, user, name, write=True)
+    if draft:
+        return await _store_upload(db, tid, user, file, ticket_id=None)
     return await _store_upload(db, tid, user, file, ticket_id=ticket.id, reply_id=reply_id)
 
 

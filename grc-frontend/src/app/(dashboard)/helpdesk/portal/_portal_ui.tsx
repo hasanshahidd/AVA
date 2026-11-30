@@ -11,7 +11,7 @@ import {
   AppWindow, Building2, Check, ChevronRight, Clock, Database, FolderOpen, History, KeyRound, Laptop, Mail, Printer,
   ShieldCheck, Users, Wallet, Wifi, type LucideIcon,
 } from "lucide-react";
-import { statusTone, useHd } from "../_ui";
+import { WAITING_FOR_APPROVAL, statusName, statusTone, useHd } from "../_ui";
 import { type Choice, slaSentence } from "./_priority";
 import { iconKey } from "./request/_catalogue";
 
@@ -61,13 +61,15 @@ export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], 
 }
 
 // ── status words ────────────────────────────────────────────────────────────
+/** qa5: the ONE wording of each request bucket: the filter, its count tile and the status chip all say it. */
+export const BUCKET_LABEL = { awaiting: "Awaiting your reply", approval: WAITING_FOR_APPROVAL } as const;
 const FRIENDLY: Record<string, string> = {
-  open: "Received", new: "Received", replied: "Awaiting your reply", in_progress: "In progress",
+  open: "Received", new: "Received", replied: BUCKET_LABEL.awaiting, in_progress: "In progress",
   paused: "On hold", on_hold: "On hold", resolved: "Resolved", closed: "Closed", cancelled: "Cancelled",
 };
 const k = (s?: string | null) => (s || "").toLowerCase().replace(/\s+/g, "_");
 /** The agent's status in the requester's words (a tenant's own status names keep their wording). */
-export const friendlyStatus = (s?: string | null) => FRIENDLY[k(s)] || (s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ") : "Received");
+export const friendlyStatus = (s?: string | null) => FRIENDLY[k(s)] || (s ? statusName(s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ")) : "Received");
 
 export type Bucket = "open" | "awaiting" | "approval" | "resolved" | "closed";
 /** Which tile / filter a request counts in. */
@@ -126,7 +128,8 @@ export function Question({ label, n, required, tag, hint, error, children }: {
   label: string; n?: number; required?: boolean; tag?: ReactNode; hint?: string; error?: string | null; children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div data-invalid={error ? "" : undefined}
+      className={`flex flex-col gap-1.5 rounded-lg ${error ? "ring-2 ring-rose-200 ring-offset-4" : ""}`}>
       <div className="flex flex-wrap items-center gap-2">
         {n != null && <span className="grid h-5 w-5 place-items-center rounded-full bg-[#005B96] text-[11px] font-bold text-white">{n}</span>}
         <span className="text-[13px] font-semibold text-[#0F172A]">{label}{required && <span className="text-rose-500"> *</span>}</span>
@@ -137,6 +140,22 @@ export function Question({ label, n, required, tag, hint, error, children }: {
         : hint ? <span className="text-[11.5px] text-[#94A3B8]">{hint}</span> : null}
     </div>
   );
+}
+
+/** The one-line key for the red asterisks. */
+export function RequiredLegend() {
+  return <p className="m-0 text-[11.5px] text-[#94A3B8]"><span className="text-rose-500">*</span> required</p>;
+}
+
+/** After Next / Send found a gap: bring the first highlighted question into view and put the cursor in it once
+ *  (deploy 4). Runs after the render that shows the messages; nothing is trapped. */
+export function showFirstInvalid() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const q = document.querySelector<HTMLElement>("[data-invalid]");
+    if (!q) return;
+    q.scrollIntoView({ behavior: "smooth", block: "center" });
+    q.querySelector<HTMLElement>("input, select, textarea, [contenteditable='true'], button[role='radio'], button")?.focus({ preventScroll: true });
+  }));
 }
 
 const DOT: Record<string, string> = { low: "bg-sky-400", medium: "bg-amber-400", high: "bg-red-500" };

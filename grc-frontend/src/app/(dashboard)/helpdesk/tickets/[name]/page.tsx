@@ -1,19 +1,21 @@
 "use client";
 
-/** Ticket detail (rd-ticket redesign): a header band with the actions and AI menu for this process and state, the
- *  lifecycle stepper, URL-synced tabs that only show what applies to the process (?tab=conversation|problem|rca|
- *  report|change|approvals|related|details|activity), and a right rail of properties, SLA, CI, related records,
- *  knowledge and contracts. The parts live in the sibling _*.tsx files; which tabs and actions show is _view.ts. */
+/** Ticket detail (r14, owner on prod #82: "calm", the SAME layout for every process): one header band (#, process,
+ *  subject, status / priority / SLA chips; Assignee, the next-step button, AI and More), one slim progress bar with
+ *  ONE "Next:" line, URL-synced tabs (Conversation, Work, Root cause, Related, Details; ?tab=) and a compact right rail
+ *  (properties with the Requester, SLA, affected CI, related count). Only the steps, the next button and the Work tab
+ *  differ per process. The parts live in the sibling _*.tsx files; which tabs and actions show is _view.ts. */
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Activity, ClipboardList, GitBranch, MessageSquare, Bug, Sparkles, FileText, GitPullRequest, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, Activity, ClipboardList, GitBranch, ListChecks, MessageSquare, Bug, Sparkles, FileText, GitPullRequest, ShieldCheck, X } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { apiClient } from "@/lib/api";
 import { useQueryParam } from "@/lib/useQueryParam";
 import { withParams } from "@/lib/queryString";
 import { ErrorBanner, Loading, useHd } from "../../_ui";
 import { BackLink } from "../../_back";
-import { FlowPanel } from "./_flow";
+import { FlowPanel, type FlowProps } from "./_flow";
+import { FulfilmentTasks } from "./_fulfilment";
 import { RelatedTickets } from "./_related";
 import { ApprovalPanel } from "../../changes/_approval";
 import { ResolveDialog } from "./_resolve";
@@ -22,7 +24,6 @@ import { rcaBase } from "./_rca_parts";
 import { ApprovalStages } from "./_stages";
 import { RootCauseTab } from "./_rootcause";
 import { ChangeSteps } from "./_change_steps";
-import { TicketHowTo } from "./_guide";
 import { TicketFamily } from "./_family";
 import { TicketHeader } from "./_header";
 import { TicketRail } from "./_rail";
@@ -34,7 +35,7 @@ import { rcaRules } from "./_rca_rules"; // rd-rca-kb: incidents / failed change
 import { LinkedRootCause } from "./_rca_linked";
 
 const TAB_ICON: Record<TabId, typeof MessageSquare> = {
-  conversation: MessageSquare, problem: Bug, rca: Sparkles, report: FileText, change: GitPullRequest,
+  conversation: MessageSquare, work: ListChecks, problem: Bug, rca: Sparkles, report: FileText, change: GitPullRequest,
   approvals: ShieldCheck, related: GitBranch, details: ClipboardList, activity: Activity,
 };
 
@@ -58,7 +59,7 @@ export default function TicketDetail() {
   const { data: deptData } = useHd<any>("/helpdesk/departments");
   const [urlTab] = useQueryParam<string>("tab", "conversation", ALL_TABS);
   const [note, setNote] = useState<string | null>(null);
-  const [resolving, setResolving] = useState(false);
+  const [resolving, setResolving] = useState<false | { ai: boolean }>(false);
   const [declaring, setDeclaring] = useState(false);
   const [composerAsk, setComposerAsk] = useState<ComposerAsk | null>(null);
   const [assistAsk, setAssistAsk] = useState<AssistAsk | null>(null);
@@ -127,14 +128,15 @@ export default function TicketDetail() {
   const rel = data?.related || {};
   const hasRelated = t.process === "change" || rel.origin || rel.incidents?.length || rel.problems?.length || rel.changes?.length;
   const toConversation = () => { if (tab !== "conversation") goTab("conversation"); };
+  const flow: FlowProps = { t, data, base, canEdit, rcaApproved, rca: rcaA, act, assign, onResolve: () => setResolving({ ai: false }),
+    onNote: setNote, reload, goTab };
 
   return (
     <div className="flex h-full flex-col">
       {["problem", "incident"].includes(t.process || "incident") && <RcaApproved name={id} tick={tick} onState={setRcaA} />}
       <TicketHeader t={t} data={data} name={name} base={base} canEdit={canEdit} canManage={canManage} canConvert={canConvert}
-        rcaApproved={rcaApproved} onNote={setNote} reload={reload} act={act} goTab={goTab}
-        onReply={() => { toConversation(); setComposerAsk({ mode: "reply", at: Date.now() }); }}
-        onResolve={() => setResolving(true)}
+        rcaApproved={rcaApproved} onNote={setNote} reload={reload} act={act} goTab={goTab} flow={flow} agents={agents}
+        onResolve={(ai) => setResolving({ ai: !!ai })}
         onDeclare={() => setDeclaring(true)}
         onAssist={(kind) => { toConversation(); setAssistAsk({ kind, at: Date.now() }); }} />
       {(note || resolving) && (
@@ -146,7 +148,7 @@ export default function TicketDetail() {
             </div>
           )}
           {resolving && (
-            <ResolveDialog key={t.name} t={t} rca={rcaA} canAuthorKb={hasPermission("helpdesk:kb:author")}
+            <ResolveDialog key={t.name} t={t} data={data} rca={rcaA} autoAi={resolving.ai} canAuthorKb={hasPermission("helpdesk:kb:author")}
               onClose={() => setResolving(false)}
               onResolved={(msg) => { setResolving(false); setNote(msg); reload(); }} />
           )}
@@ -156,10 +158,8 @@ export default function TicketDetail() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="min-w-0 flex-1 overflow-y-auto bg-[#F6F7FB]">
           <div className="space-y-3 px-6 pt-4">
-            <TicketHowTo />
-            {/* owner 30 Nov: the process flow (who acts at each step) and what happens next, with the button */}
-            <FlowPanel t={t} data={data} base={base} canEdit={canEdit} rcaApproved={rcaApproved} rca={rcaA} act={act} assign={assign}
-              onResolve={() => setResolving(true)} onNote={setNote} reload={reload} goTab={goTab} />
+            {/* r14: one slim bar of the steps and ONE "Next:" line (its button is the header's); the how-to is its (i) */}
+            <FlowPanel {...flow} />
             <MajorIncident t={t} major={major} name={id} onChanged={reload} declaring={declaring} onDeclaring={setDeclaring} />
           </div>
           <div role="tablist" aria-label="Ticket sections" className="sticky top-0 z-10 mt-3 flex gap-0.5 overflow-x-auto border-b border-slate-200 bg-[#F6F7FB] px-6">
@@ -176,7 +176,6 @@ export default function TicketDetail() {
             })}
           </div>
           <div className="px-6 py-4">
-            <p className="m-0 mb-3 text-[12px] text-[#64748B]">{TAB_SUB[tab]}</p>
             {tab === "conversation" && (
               <Conversation t={t} data={data} name={id} base={base} act={act} onNote={setNote} reload={reload}
                 composerAsk={composerAsk} assistAsk={assistAsk}
@@ -189,6 +188,14 @@ export default function TicketDetail() {
               : <LinkedRootCause name={id} canManage={canManage} onChanged={(m) => { setNote(m); reload(); }} />)}
             {tab === "change" && (
               <ChangeSteps t={t} data={data} id={id} canFind={rca.find && canManage} onChanged={reload} onNote={setNote} goTab={(k) => goTab(k, { step: null })} />
+            )}
+            {tab === "work" && (
+              <div className="space-y-3">
+                <FulfilmentTasks name={id} canEdit={canEdit} onChanged={reload} />
+                {data?.approval && (
+                  <Card title="Approval"><div className="space-y-3"><ApprovalPanel ap={data.approval} /><ApprovalStages ap={data.approval} /></div></Card>
+                )}
+              </div>
             )}
             {tab === "approvals" && (
               data?.approval ? (
@@ -204,7 +211,6 @@ export default function TicketDetail() {
             {tab === "related" && (
               <div className="grid gap-3 xl:grid-cols-2">
                 {/* owner G4: how suggestions are chosen (escalation_cluster.py: no AI) */}
-                <p className="m-0 text-[12px] text-slate-500 xl:col-span-2">Each item says why it is here. Similar incidents are suggested (on the Conversation tab) when several share the same category and the same CI, business service or location within an escalation rule&apos;s time window; no AI is involved.</p>
                 <Card title="Linked records" sub="The problem, incidents and changes this ticket is linked to.">
                   {hasRelated ? <RelatedTickets name={id} process={t.process} related={data?.related} onChanged={reload} />
                     : <Empty title="Nothing linked yet">Use Convert to problem or Raise change in the header to create a linked record.</Empty>}
@@ -215,13 +221,11 @@ export default function TicketDetail() {
                 </Card>
               </div>
             )}
-            {tab === "details" && <DetailsTab t={t} data={data} name={id} canEdit={canEdit} act={act} reload={reload} onNote={setNote}
-              properties={t.process === "change" ? <TicketRail propsOnly t={t} data={data} name={name} meta={meta} agents={agents} teams={teams} departments={departments}
-                canEdit={canEdit} act={act} assign={assign} onResolve={() => setResolving(true)} goTab={(k) => goTab(k)} reload={reload} /> : null} />}
+            {tab === "details" && <DetailsTab t={t} data={data} name={id} canEdit={canEdit} act={act} reload={reload} onNote={setNote} />}
           </div>
         </div>
         <TicketRail t={t} data={data} name={name} meta={meta} agents={agents} teams={teams} departments={departments}
-          canEdit={canEdit} act={act} assign={assign} onResolve={() => setResolving(true)} goTab={(k) => goTab(k)} reload={reload} />
+          canEdit={canEdit} act={act} assign={assign} onResolve={() => setResolving({ ai: false })} goTab={(k) => goTab(k)} reload={reload} />
       </div>
     </div>
   );

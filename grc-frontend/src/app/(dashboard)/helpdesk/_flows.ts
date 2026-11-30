@@ -36,13 +36,13 @@ export const FLOWS: Record<Proc, FlowDef> = {
   service_request: {
     noun: "service request", plural: "Service requests", href: "/helpdesk/service-requests", endpoint: "/helpdesk/service-requests",
     what: "A standard ask from the catalogue (access, hardware, onboarding): nothing is broken, someone needs something.",
-    afterCreate: "If the catalogue item needs sign-off it waits for the approver first; otherwise it goes straight to the fulfilment team. The requester can follow it in My Requests.",
+    afterCreate: "If the catalogue item needs sign-off it waits for the approver first; otherwise it goes straight to the fulfilment team. The requester can follow it in My requests.",
     steps: [
-      s("request", "Request", "Requester", "Picked from the service catalogue in the portal, or raised by an agent."),
-      s("approve", "Approve", "Named approver", "Items that need sign-off wait here for the approver (My Approvals); others skip this step."),
-      s("fulfil", "Fulfil", "Fulfilment team", "Assign it, deliver what was asked, then Resolve."),
+      s("request", "Submitted", "Requester", "Picked from the service catalogue in the portal, or raised by an agent."),
+      s("approve", "Approval", "Named approver", "Items that need sign-off wait here for the approver (My approvals); others skip this step."),
+      s("fulfil", "Fulfilment", "Fulfilment team", "Work through the fulfilment tasks (Work tab), then Resolve."),
       s("confirm", "Confirm", "Requester", "The requester confirms it is done; otherwise it closes automatically after the wait."),
-      s("close", "Close", "Agent (or auto-close)", "Closed: the request is complete."),
+      s("close", "Closed", "Agent (or auto-close)", "Closed: the request is complete."),
     ],
   },
   problem: {
@@ -84,10 +84,15 @@ export type FlowTicket = ViewTicket & {
   problem_resolution?: string | null; implementation_plan?: string | null; approved_by?: string | null;
   contact?: string | null; raised_by?: string | null; sla_state?: string | null; planned_start?: string | null;
 };
-export type FlowCtx = { canResolve?: boolean; autoCloseDays?: number | null; fromAlert?: boolean; hasChange?: boolean; rcaApproved?: boolean };
+/** r14: a service request's fulfilment checklist (GET /tickets/{n}/tasks) and who an approval waits on. */
+export type Fulfilment = { done: number; total: number; next?: string | null };
+export type FlowCtx = {
+  canResolve?: boolean; autoCloseDays?: number | null; fromAlert?: boolean; hasChange?: boolean; rcaApproved?: boolean;
+  fulfilment?: Fulfilment | null; approvers?: string[];
+};
 
 export type Cta =
-  | "assign_me" | "start" | "resolve" | "close"          // incident / request (the existing nextStep)
+  | "assign_me" | "start" | "resolve" | "close" | "fulfil" // incident / request (the existing nextStep; fulfil: tasks left)
   | "rca" | "problem_record" | "raise_change"            // problem
   | "edit_plan" | "submit" | "vote" | "schedule" | "start_impl" | "to_review" | "pir" | "complete"; // change
 export type StepState = "done" | "current" | "todo" | "skipped" | "ended";
@@ -143,10 +148,19 @@ export function flowPosition(t: FlowTicket, ctx: FlowCtx = {}): Position {
   if (cancelled(t)) return ended(isReq && approval === "rejected" ? "approve" : isReq ? "fulfil" : t.agent ? "work" : "assign");
   if (isClosed(t)) return done(true, noApproval);
   if (isReq && approval === "pending_approval") {
-    return at("approve", { title: "Waiting for approval", who: who("approve"), text: "The named approvers decide in My Approvals; work starts once it is approved. The requester can't approve their own request.", cta: null });
+    return at("approve", { title: "Waiting for approval", who: who("approve"), text: "The named approvers decide in My approvals; work starts once it is approved. The requester can't approve their own request.", cta: null });
   }
-  const raw = nextStep(t, ctx);
+  let raw = nextStep(t, ctx);
   if (!raw) return done(true, noApproval);
+  const f = ctx.fulfilment;
+  if (isReq && f && f.total > f.done && t.agent && raw.cta !== "close") { // r14: tasks left = fulfil first
+    return at("fulfil", { title: "Next: Fulfil", who: t.agent, text: `${f.total - f.done} of ${f.total} fulfilment tasks left.`, cta: "fulfil" }, noApproval);
+  }
+  // qa5: every task done = Resolve, not Start work, from any open status (the server allows it: transition_allowed).
+  // Only when Resolve is really offered, so the Next line and the header button come from this one answer.
+  if (isReq && f && f.total > 0 && f.done >= f.total && t.agent && raw.cta === "start" && ctx.canResolve) {
+    raw = { title: "Next: Resolve", text: "Every fulfilment task is done: resolve it so the requester can confirm.", cta: "resolve" };
+  }
   const key = isReq ? (raw.cta === "close" ? "confirm" : "fulfil") : STEP_OF_CTA[raw.cta || "resolve"];
   // owner 30 Nov: the root cause is part of the incident flow, so Work says where it fits
   const ns = !isReq && (key === "work" || key === "resolve")
@@ -164,7 +178,7 @@ function changePosition(t: FlowTicket, at: (k: string, n: Position["next"]) => P
   switch (a) {
     case "closed": return done();
     case "pending_approval":
-      return at("authorise", { title: "Waiting for approval", who: who("authorise"), text: "The approvers named below approve or reject it here or in My Approvals. Whoever raised the change cannot approve it.", cta: "vote" });
+      return at("authorise", { title: "Waiting for approval", who: who("authorise"), text: "The approvers named below approve or reject it here or in My approvals. Whoever raised the change cannot approve it.", cta: "vote" });
     case "approved":
       return at("schedule", { title: "Next: Schedule", who: t.agent || who("schedule"), text: "Set the planned window. It appears on the change calendar, where clashes with other changes and freeze periods are flagged.", cta: "schedule" });
     case "scheduled":
@@ -267,4 +281,35 @@ export function resolvePrefill(a: RcaLite, cur: { code: string; notes: string },
   }
   if (!cur.code && steps.length && codes.includes(FROM_RCA_CODE)) out.code = FROM_RCA_CODE;
   return out;
+}
+
+// ── r14: the ONE short "Next:" sentence under the progress bar (owner: at most ~15 words) ──────────────
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const names = (xs?: string[]) => (xs && xs.length ? xs.slice(0, 2).join(", ") + (xs.length > 2 ? ` +${xs.length - 2}` : "") : "the approvers");
+
+/** What happens next, in one short sentence; null when nothing is left to do. */
+export function nextSentence(t: FlowTicket, pos: Position, ctx: FlowCtx = {}): string | null {
+  const n = pos.next;
+  if (!n) return null;
+  const isReq = procOf(t) === "service_request";
+  const f = ctx.fulfilment;
+  switch (n.cta) {
+    case "assign_me": return t.team ? `Assign it: ${t.team} has no person on it yet.` : "Assign it to a person, or take it yourself.";
+    case "start": return "Start work: reply to the requester or set it in progress.";
+    case "fulfil": return `Fulfil: ${plural((f?.total || 0) - (f?.done || 0), "task")} left${f?.next ? `: ${f.next}` : ""}.`;
+    case "resolve": return isReq ? (f?.total ? "All tasks done: resolve it so the requester can confirm." : "Deliver what was asked, then resolve it.")
+      : ctx.rcaApproved ? "Resolve it: the approved root cause fills the notes." : "Resolve it once the fix is done.";
+    case "close": return isReq ? "Ask the requester to confirm." : procOf(t) === "problem" ? "Close it once the incidents have stopped." : "Close it once the requester confirms the fix.";
+    case "rca": return "Find the root cause with the AI analysis.";
+    case "problem_record": return "Record the workaround and mark it a known error.";
+    case "raise_change": return "Raise a change for the permanent fix.";
+    case "edit_plan": return "Write the implementation, test and backout plan.";
+    case "submit": return "Check the AI risk, then submit for approval.";
+    case "vote": return `Waiting for approval from ${names(ctx.approvers)}.`;
+    case "schedule": return "Schedule the change window.";
+    case "start_impl": return "Start implementation when the window opens.";
+    case "to_review": return "Finish the work, then move it to review.";
+    case "pir": return "Record the review, then complete and close.";
+    default: return n.title === "Waiting for approval" ? `Waiting for approval from ${names(ctx.approvers)}.` : n.title.replace(/^Next: /, "") + ".";
+  }
 }

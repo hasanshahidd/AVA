@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { BookOpen, FileText, Sparkles, X } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, hdCall } from "../../_admin";
-import { markdownToHtml } from "@/components/editor/content";
+import { aiMarkdownToHtml } from "@/components/editor/content";
 import { RichView } from "@/components/editor/RichView";
 
 type Summary = { summary: string; needs: string; done: string; next_step: string };
@@ -21,7 +21,7 @@ type Draft = { reply: string; articles: { name: string; title: string; url?: str
 
 // owner F3: the AI writes Markdown (numbered steps, **bold**, `code`, ``` blocks); it goes into the composer as rich
 // content through the same renderer the KB uses, so lists, bold and code survive and pick up the house email style
-const toHtml = (text: string) => markdownToHtml(text);
+const toHtml = (text: string) => aiMarkdownToHtml(text);
 
 /** `trigger`: the header's AI menu asks for a summary or a reply draft (rd-ticket); `at` makes each ask new. */
 export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {
@@ -79,10 +79,9 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {
         <div className="mt-1 rounded-lg bg-white p-3 text-[12.5px] leading-relaxed text-slate-700 shadow-[0_0_0_1px_#E2E5EC]">
           <div className="mb-1 inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500"><FileText size={12} /> Summary</div>
           {basis && <p className="m-0 mb-1.5 text-[11.5px] text-slate-500">Based on: {basis} (knowledge base not used).</p>}
-          <p className="m-0">{summary.summary}</p>
-          <p className="m-0 mt-1.5"><span className="font-semibold">What they need:</span> {summary.needs}</p>
-          <p className="m-0"><span className="font-semibold">What&apos;s been done:</span> {summary.done}</p>
-          <p className="m-0"><span className="font-semibold">Suggested next step:</span> {summary.next_step}</p>
+          {/* r14: rich, never one long paragraph: each part is its own section and the AI's lists stay lists */}
+          <RichView value={toHtml([summary.summary, `**What they need:** ${summary.needs}`, `**What's been done:**\n\n${summary.done}`,
+            `**Suggested next step:** ${summary.next_step}`].join("\n\n"))} />
         </div>
       )}
       {draft && (

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Requester portal — "Help / Knowledge Base".
+ * Requester portal — "Help / Knowledge base".
  *
  * Self-help article browser for end users. Reads the requester-safe endpoint
  * GET /helpdesk/portal/kb (gated helpdesk:requests:view_own) — NOT the agent
@@ -48,7 +48,7 @@ function PortalKnowledgeBase() {
   }, [articles, q]);
 
   return (
-    <PortalPage icon={BookOpen} title="Help / Knowledge Base" subtitle="Find answers yourself, or raise a request if you can't."
+    <PortalPage icon={BookOpen} title="Help / Knowledge base" subtitle="Find answers yourself, or raise a request if you can't."
         actions={
           <>
             <div className="relative">

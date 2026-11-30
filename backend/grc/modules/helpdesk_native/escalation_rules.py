@@ -54,6 +54,9 @@ _FIELDS = ("name", "enabled", "sort_order", "process", "priority_id", "condition
            "notify_role", "reassign_team_id", "raise_priority", "mark_escalated", "escalation_reason",
            "open_major_incident", "cluster_window_minutes", "cluster_action")
 MI_SKIPPED = "skipped: major incident module unavailable"
+# r14 (prod #82): a team move (tier escalation, another rule, a person) is not undone by a rule within this window
+MOVE_COOLDOWN = timedelta(hours=4)
+_MOVE_PATTERNS = ("%moved to %", "cleared team")
 
 
 # ─── evaluation ──────────────────────────────────────────────────────────────
@@ -111,12 +114,38 @@ def matches(rule: HDEscalationRule, t: HDTicket, now: datetime, touched: Optiona
     return False
 
 
-def _apply_actions(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -> List[str]:
+def last_team_move(db: Session, tid: int, ticket_id: int) -> Optional[datetime]:
+    """When the ticket last changed team, by anyone (route, tier escalation, rule, a person), or None."""
+    return (db.query(func.max(HDTicketActivity.created_at))
+            .filter(HDTicketActivity.tenant_id == tid, HDTicketActivity.ticket_id == ticket_id,
+                    or_(*[func.lower(HDTicketActivity.action).like(p) for p in _MOVE_PATTERNS]))
+            .scalar())
+
+
+def move_blocked(db: Session, tid: int, t: HDTicket, team: Team, now: datetime) -> Optional[str]:
+    """Why a rule must not move this ticket to `team` now, or None. Stops rules fighting each other and the
+    SLA tier escalation: no move within MOVE_COOLDOWN of the last one, and never back to a team a rule
+    already routed it to (A -> B -> A)."""
+    last = last_team_move(db, tid, t.id)
+    if last is not None and now - last < MOVE_COOLDOWN:
+        return "team kept: it was moved less than 4 hours ago"
+    back = (db.query(HDTicketActivity.id)
+            .filter(HDTicketActivity.tenant_id == tid, HDTicketActivity.ticket_id == t.id,
+                    HDTicketActivity.action.like(RULE_ACTIVITY + "%"),
+                    HDTicketActivity.action.like(f"%moved to team {team.name}%")).first())
+    return f"team kept: a rule already routed it to {team.name} once" if back else None
+
+
+def _apply_actions(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket,
+                   now: Optional[datetime] = None) -> List[str]:
     """Ticket-changing actions; returns what changed (caller commits)."""
     done: List[str] = []
     if rule.reassign_team_id:
         team = db.query(Team).filter(Team.id == rule.reassign_team_id, Team.tenant_id == tid).first()
-        if team and team.id != t.agent_group_id:
+        blocked = move_blocked(db, tid, t, team, now or datetime.utcnow())             if team and team.id != t.agent_group_id else None
+        if blocked:
+            done.append(blocked)
+        elif team and team.id != t.agent_group_id:
             old_team = t.agent_group_id
             t.agent_group_id, t.team = team.id, team
             assignment.route_to_team(db, t, old_team)  # the new team's auto-assignment picks the agent
@@ -162,13 +191,13 @@ def _recipients(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -> T
     return emails, [i for i in ids if i]
 
 
-def _fire(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -> bool:
+def _fire(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket, now: Optional[datetime] = None) -> bool:
     if not sla_watch.claim(db, tid, t.id, f"rule:{rule.id}", rule_id=rule.id):
         db.rollback()
         return False
     before = {"agent_group_id": t.agent_group_id, "assigned_agent": t.assigned_agent,
               "priority_id": t.priority_id}
-    done = _apply_actions(db, tid, rule, t)
+    done = _apply_actions(db, tid, rule, t, now)
     db.add(HDTicketActivity(tenant_id=tid, ticket_id=t.id,
                             action=f"{RULE_ACTIVITY}'{rule.name}': {'; '.join(done) or 'notified'}"))
     hd_audit(db, tenant_id=tid, actor_email=None, action="ticket.escalation_rule", entity="ticket",
@@ -183,7 +212,7 @@ def _fire(db: Session, tid: int, rule: HDEscalationRule, t: HDTicket) -> bool:
                                     + (f": {'; '.join(done)}." if done else "."),
                             emails=emails, user_ids=ids, kind="warning", ticket_id=t.id, event="escalated")
         db.commit()
-    if any(d != MI_SKIPPED for d in done):
+    if any(d != MI_SKIPPED and not d.startswith("team kept") for d in done):
         sla_watch._emit("ticket_escalated", db, tid, t)
     return True
 
@@ -212,7 +241,7 @@ def run(db: Session, now: Optional[datetime] = None) -> int:
                                                    vips is not None and vip.why_vip(t, vips) is not None):
                 continue
             try:
-                n += _fire(db, tid, rule, t)
+                n += _fire(db, tid, rule, t, now)
             except Exception:  # noqa: BLE001
                 db.rollback()
                 logger.exception("helpdesk escalation rule %s failed ticket=%s", rid, t.id)

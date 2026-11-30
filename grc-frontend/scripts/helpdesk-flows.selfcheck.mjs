@@ -95,9 +95,9 @@ assert.equal(stageOf("incident", "nope"), null);
 
 // consolidation: every removed route redirects (query kept); everything else is left alone
 const { MOVED, movedTarget } = await import(SRC + "app/(dashboard)/helpdesk/_subpages.ts");
-assert.equal(movedTarget("/helpdesk/admin/approvals", "?chain=3"), "/helpdesk/settings/approval-chains?chain=3");
-assert.equal(movedTarget("/helpdesk/admin/escalations/", ""), "/helpdesk/settings/escalations");
-assert.equal(movedTarget("/helpdesk/admin/channels", ""), "/helpdesk/settings/whatsapp");
+assert.equal(movedTarget("/helpdesk/admin/approvals", "?chain=3"), "/helpdesk/settings/approvals?chain=3");
+assert.equal(movedTarget("/helpdesk/admin/escalations/", ""), "/helpdesk/settings/approvals?tab=escalations");
+assert.equal(movedTarget("/helpdesk/admin/channels", "?x=1"), "/helpdesk/settings/channels?tab=whatsapp&x=1", "r15: a target with a tab keeps the query");
 assert.equal(movedTarget("/helpdesk/change-calendar", "?month=2026-12"), "/helpdesk/changes/calendar?month=2026-12");
 assert.equal(movedTarget("/helpdesk/tickets", ""), null);
 // r13 (prod #16): every old route has a redirect page and every target is a real page (settings/<x> = settings/[section])
@@ -106,7 +106,8 @@ const APP = new URL("../src/app/(dashboard)", import.meta.url);
 const pageOf = (route) => new URL(`.${route}/page.tsx`, APP.href + "/");
 for (const [from, to] of Object.entries(MOVED)) {
   assert.ok(existsSync(pageOf(from)) && /MovedPage/.test(readFileSync(pageOf(from), "utf8")), `${from} redirects`);
-  const real = existsSync(pageOf(to)) || (/^\/helpdesk\/settings\/[\w-]+$/.test(to) && existsSync(pageOf("/helpdesk/settings/[section]")));
+  const path = to.split("?")[0];
+  const real = existsSync(pageOf(path)) || (/^\/helpdesk\/settings\/[\w-]+$/.test(path) && existsSync(pageOf("/helpdesk/settings/[section]")));
   assert.ok(real, `${to} is a page`);
 }
 for (const to of Object.values(MOVED)) assert.ok(to.startsWith("/helpdesk/") && !Object.keys(MOVED).includes(to), `${to} is a final page`);
@@ -116,4 +117,65 @@ const { planSteps, stepsAsHtml } = await import(SRC + "app/(dashboard)/helpdesk/
 assert.deepEqual(planSteps("1. Back up the DB 2. Stop the service 3) Patch it"), ["Back up the DB", "Stop the service", "Patch it"]);
 assert.equal(stepsAsHtml("1. Back up <db> 2. Patch"), "<ol><li>Back up &lt;db&gt;</li><li>Patch</li></ol>");
 assert.deepEqual(planSteps("Upgrade to version 2. Then reboot."), []);
+// deploy 4: numbered paragraphs (the editor's save) show as a list; other HTML is left alone
+const { planHtml } = await import(SRC + "app/(dashboard)/helpdesk/changes/_steps.ts");
+assert.equal(planHtml("<p>1. Back up</p><p>2. Patch <b>it</b></p>"), "<ol><li>Back up</li><li>Patch <b>it</b></li></ol>");
+assert.equal(planHtml("<p>Restore the config.</p><p>Reboot.</p>"), "<p>Restore the config.</p><p>Reboot.</p>");
+assert.equal(planHtml("1. Back up 2. Patch"), "<ol><li>Back up</li><li>Patch</li></ol>");
 console.log("helpdesk-flows self-check: ok");
+
+// r14: ONE short Next sentence (<= 15 words) for every state; a service request shows its fulfilment tasks
+{
+  const { nextSentence } = await import(SRC + "app/(dashboard)/helpdesk/_flows.ts");
+  const words = (x) => x.split(/\s+/).length;
+  const sr = { ...open, process: "service_request", agent: "a@x", status: "In Progress", first_responded_on: "2026-11-30" };
+  const f = { done: 2, total: 3, next: "Hand over laptop" };
+  const p1 = pos(sr, { fulfilment: f, canResolve: true });
+  assert.equal(p1.next.cta, "fulfil");
+  assert.equal(p1.steps.find((s) => s.state === "current").label, "Fulfilment");
+  assert.equal(nextSentence(sr, p1, { fulfilment: f }), "Fulfil: 1 task left: Hand over laptop.");
+  const p2 = pos(sr, { fulfilment: { done: 3, total: 3 }, canResolve: true });
+  assert.equal(p2.next.cta, "resolve");
+  // qa5 #314: assigned, never answered, still "Submitted", every task ticked -> Resolve (header button), not Start work
+  const fresh = { ...open, process: "service_request", agent: "a@x", status: "Submitted" };
+  const p3 = pos(fresh, { fulfilment: { done: 3, total: 3 }, canResolve: true });
+  assert.equal(p3.next.cta, "resolve");
+  assert.equal(nextSentence(fresh, p3, { fulfilment: { done: 3, total: 3 } }), "All tasks done: resolve it so the requester can confirm.");
+  assert.equal(pos(fresh, { fulfilment: { done: 1, total: 3 }, canResolve: true }).next.cta, "fulfil", "tasks left: Fulfil");
+  for (const status of ["Submitted", "Open", "In Progress", "In Fulfilment", "Replied"]) { // every open SR status
+    const x = { ...open, process: "service_request", agent: "a@x", status };
+    const p = pos(x, { fulfilment: { done: 3, total: 3 }, canResolve: true });
+    assert.equal(p.next.cta, "resolve", `${status}: all done = Resolve button`);
+    assert.match(nextSentence(x, p, { fulfilment: { done: 3, total: 3 } }), /resolve/i);
+  }
+  // Resolve not offered (server says no): the line never promises a button the header lacks
+  const blocked = pos(fresh, { fulfilment: { done: 3, total: 3 }, canResolve: false });
+  assert.notEqual(nextSentence(fresh, blocked, { fulfilment: { done: 3, total: 3 } }), "Resolve.");
+  assert.equal(pos(fresh, { fulfilment: { done: 0, total: 0 }, canResolve: true }).next.cta, "start", "no tasks: Start work");
+  // the other processes keep their buttons
+  assert.equal(pos({ ...open, process: "incident", agent: "a@x", status: "Open" }, { canResolve: true }).next.cta, "start");
+  assert.equal(pos({ ...open, process: "incident", agent: "a@x", status: "In Progress", first_responded_on: "x" }, { canResolve: true }).next.cta, "resolve");
+  assert.equal(pos({ ...open, process: "problem" }).next.cta, "assign_me");
+  assert.ok(pos({ process: "change", approval_state: "approved" }).next.cta);
+  const pend = { ...open, process: "service_request", approval_state: "pending_approval" };
+  assert.equal(nextSentence(pend, pos(pend), { approvers: ["Sara Khan"] }), "Waiting for approval from Sara Khan.");
+  const doneReq = { process: "service_request", status: "Resolved", status_category: "Resolved", agent: "a@x" };
+  assert.equal(nextSentence(doneReq, pos(doneReq, { autoCloseDays: 3 })), "Ask the requester to confirm.");
+  for (const t of [{ ...open, process: "incident" }, { ...open, process: "incident", team: "IT Helpdesk" }, { ...open, process: "incident", agent: "a@x" },
+    { ...open, process: "problem" }, { process: "change", approval_state: "approved" }, { process: "change", approval_state: "review" }, sr]) {
+    const x = nextSentence(t, pos(t, { fulfilment: f, canResolve: true }));
+    assert.ok(x && words(x) <= 15, `${t.process} next line is short: ${x}`);
+  }
+  console.log("r14 next-line self-check: ok");
+}
+
+// qa5: a closed / cancelled / rejected ticket offers no assignment
+{
+  const { assignLocked } = await import(SRC + "app/(dashboard)/helpdesk/tickets/[name]/_view.ts");
+  assert.equal(assignLocked({ status: "Cancelled" }), true);
+  assert.equal(assignLocked({ status: "Closed" }), true);
+  assert.equal(assignLocked({ status: "Draft", approval_state: "cancelled" }), true, "#318: a cancelled change");
+  assert.equal(assignLocked({ status: "Open" }), false);
+  assert.equal(assignLocked({ status: "Resolved" }), false, "resolved can still be handed over");
+  console.log("qa5 assign-lock self-check: ok");
+}

@@ -317,15 +317,15 @@ export function PrioritiesSection() {
   return (
     <Section title="Priorities" description="The five priorities tickets carry, P1 – Critical to P5 – Planning, from your ITSM workbook."
       action={<div className="flex items-center gap-2">
-        <Link href="/helpdesk/admin/governance/priority-matrix" className="inline-flex h-8 items-center rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">Priority matrix</Link>
+        <Link href="/helpdesk/settings/service-levels?tab=priority-matrix" className="inline-flex h-8 items-center rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">Priority matrix</Link>
         <NewBtn label="New priority" onClick={() => { setEdit(null); setOpen(true); }} />
       </div>}>
       <HowThisWorks id="settings-priorities">
         Every ticket carries one of these priorities, and the same name shows everywhere: the portal, the ticket,
         lists, reports, emails and SLA targets. When an agent or requester gives impact and urgency, the{" "}
-        <Link href="/helpdesk/admin/governance/priority-matrix" className="font-semibold text-[#005B96] hover:underline">priority matrix</Link>{" "}
+        <Link href="/helpdesk/settings/service-levels?tab=priority-matrix" className="font-semibold text-[#005B96] hover:underline">priority matrix</Link>{" "}
         (in Governance) picks the priority. The priority sets the SLA clock: its response and resolution times are the{" "}
-        <Link href="/helpdesk/settings/sla-targets" className="font-semibold text-[#005B96] hover:underline">Priority targets</Link>. Support tiers L1/L2/L3 are not
+        <Link href="/helpdesk/settings/service-levels?tab=sla-targets" className="font-semibold text-[#005B96] hover:underline">Priority targets</Link>. Support tiers L1/L2/L3 are not
         priorities; they are who the ticket escalates to. A priority you add takes a Severity from the P1–P5 scale, so an
         escalation that raises the priority moves tickets in the right order. Disabling a priority hides it from new choices; tickets
         that already have it keep it.
@@ -516,7 +516,7 @@ export function SlaSection() {
       <HowThisWorks id="settings-sla">
         The priority sets the clock; the support tiers are who gets the ticket when the clock runs out. Each process
         (Incident, Service request, Change, Problem) has a policy whose times per priority are the{" "}
-        <Link href="/helpdesk/settings/sla-targets" className="font-semibold text-[#005B96] hover:underline">Priority targets</Link>:
+        <Link href="/helpdesk/settings/service-levels?tab=sla-targets" className="font-semibold text-[#005B96] hover:underline">Priority targets</Link>:
         edit either one and the other follows, so the ticket, the portal and this screen always agree.
         A policy counts only its working days and hours and skips its holiday list, except for a priority whose target is
         24×7: that priority&apos;s clock runs round the clock, every day. The <b>Clock runs</b> column shows exactly which
@@ -526,7 +526,7 @@ export function SlaSection() {
         change is timed by its priority in the Change SLA. Deadlines are worked out when a ticket is created and again when its status or other fields change.
         Pre-breach warnings alert the assignee before a deadline is missed; a missed deadline escalates the ticket to
         the next support tier (L1 → L2 → L3, set in{" "}
-        <Link href="/helpdesk/admin/governance/support-groups" className="font-semibold text-[#005B96] hover:underline">Governance → Support groups</Link>).
+        <Link href="/helpdesk/settings/people?tab=support-groups" className="font-semibold text-[#005B96] hover:underline">Settings → People &amp; routing → Support groups</Link>).
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {priorityMap.length === 0 && !priorities.loading && (
@@ -594,7 +594,7 @@ export function SlaSection() {
         )}
       {lists.length === 0 && !holidays.loading && slas.length > 0 && (
         <Note>No holiday lists yet, so deadlines can fall on public holidays.{" "}
-          <Link href="/helpdesk/settings/holidays" className="font-semibold text-[#005B96] hover:underline">Create a holiday list</Link>, then pick it here.</Note>
+          <Link href="/helpdesk/settings/general?tab=holidays" className="font-semibold text-[#005B96] hover:underline">Create a holiday list</Link>, then pick it here.</Note>
       )}
 
       {edit && <SlaForm row={edit.row} priorities={priorityMap} holidayLists={lists} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
@@ -856,7 +856,7 @@ export function GeneralSection() {
               </div>
             )}
           </div>
-          <Field label="Auto-assignment" hint="How new and re-routed tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin. Weighted uses the member weights on Help Desk → Teams.">
+          <Field label="Auto-assignment" hint="How new and re-routed tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service catalogue → Skill requirements), falling back to round robin. Weighted uses the member weights on Help Desk → Teams.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
               <option value="round_robin">Round robin (take turns)</option>
               <option value="load_balanced">Load balanced (fewest open tickets first)</option>

@@ -47,6 +47,12 @@ export function MoreMenu({ name, data, items = [] }: { name: string; data: any; 
   const { data: w } = useWatchers(name);
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState<"merge" | "split" | null>(null);
+  useEffect(() => { // qa5: Escape closes it, like the AI menu
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [open]);
   const [err, setErr] = useState<string | null>(null);
   const links = data?.merge_links || {};
   const id = encodeURIComponent(name);

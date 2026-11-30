@@ -87,6 +87,7 @@ export function Modal({
   footer,
   wide,
   fullscreen,
+  xwide,
 }: {
   open: boolean;
   onClose: () => void;
@@ -96,6 +97,8 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
   fullscreen?: boolean;
+  /** r14: two-column dialogs (Resolve) */
+  xwide?: boolean;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -152,7 +155,7 @@ export function Modal({
     <AiFillScope header>
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 sm:p-8" onClick={onClose}>
       <div
-        className={`mt-4 w-full ${wide ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white shadow-2xl`}
+        className={`mt-4 w-full ${xwide ? "max-w-5xl" : wide ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
         role="dialog" aria-modal="true" aria-labelledby={titleId}
       >

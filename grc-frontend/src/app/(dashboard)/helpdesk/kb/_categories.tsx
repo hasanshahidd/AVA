@@ -1,6 +1,6 @@
 "use client";
 
-// Knowledge Base → Manage categories: merge one category into another
+// Knowledge base → Manage categories: merge one category into another
 // (POST /helpdesk/kb/categories/merge {source, target}) or delete it
 // (DELETE /helpdesk/kb/categories/{id}; its articles move to General).
 import { useState } from "react";

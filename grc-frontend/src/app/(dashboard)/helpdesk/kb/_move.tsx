@@ -1,6 +1,6 @@
 "use client";
 
-// Knowledge Base → Move articles: bulk re-file articles into another category.
+// Knowledge base → Move articles: bulk re-file articles into another category.
 // POST /helpdesk/kb/categories/move {category, articles:[id]}. Targets come from
 // /helpdesk/kb/categories?all=true so draft-only categories are offered too.
 import { useMemo, useState } from "react";

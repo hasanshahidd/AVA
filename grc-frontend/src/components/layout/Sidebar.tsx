@@ -175,7 +175,7 @@ const navigation: NavEntry[] = [
           // rd-flows: Settings is the one hub (People, Service levels, Approvals & escalations, Channels, Tickets);
           // Governance, Escalations, Approval chains and Channels open inside it. Workflows is its own top-level module.
           { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'], alsoMatch: ['/helpdesk/admin/governance', '/helpdesk/admin/escalations', '/helpdesk/admin/approvals', '/helpdesk/admin/channels', '/helpdesk/teams', '/helpdesk/agents'] },
-          { name: 'Service Catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Service catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'CMDB',              href: '/helpdesk/admin/cmdb',        icon: Server,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Customers',         href: '/helpdesk/customers',         icon: Building2, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Contacts',          href: '/helpdesk/contacts',          icon: Contact,   requiredPermissions: ['helpdesk:settings:manage'] },
@@ -190,9 +190,9 @@ const navigation: NavEntry[] = [
         icon: ClipboardCheck,
         items: [
           { name: 'Self-service home', href: '/helpdesk/portal',           icon: Home,              requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
-          { name: 'My Requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
-          { name: 'My Approvals',      href: '/helpdesk/portal/my-approvals', icon: ShieldCheck,      requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
-          { name: 'Help / Knowledge Base', href: '/helpdesk/portal/kb',      icon: BookOpen,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
+          { name: 'My requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
+          { name: 'My approvals',      href: '/helpdesk/portal/my-approvals', icon: ShieldCheck,      requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
+          { name: 'Help / Knowledge base', href: '/helpdesk/portal/kb',      icon: BookOpen,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
         ],
       },
     ],

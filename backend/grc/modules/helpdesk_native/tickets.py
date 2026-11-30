@@ -46,6 +46,7 @@ from . import locations, custom_fields  # wave-e
 from . import first_response  # r7-flow: only genuine agent responses stamp it
 from . import resolution_gate  # r9: a real resolve needs a code + notes
 from . import cancelled_end  # r10: Cancelled/Rejected is closed, not resolved
+from . import relations  # r14 G2: who linked a raised/converted record
 from .sla_state import ends_unresolved
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
@@ -76,7 +77,7 @@ _EXT_DATETIME = ("planned_start", "planned_end", "approved_at")
 _EXT_FIELDS = (
     "impact", "urgency",
     "change_type", "change_risk", "planned_start", "planned_end",
-    "implementation_plan", "backout_plan",
+    "implementation_plan", "backout_plan", "test_plan",
     "approval_state", "approved_by", "approved_at", "escalation_reason",
     "root_cause", "workaround", "known_error", "problem_resolution", "symptom",
     "linked_incident_ids",
@@ -205,6 +206,7 @@ def _process_fields(ticket: "HDTicket") -> dict:
         "planned_end": iso(ticket.planned_end),
         "implementation_plan": ticket.implementation_plan,
         "backout_plan": ticket.backout_plan,
+        "test_plan": ticket.test_plan,
         "approval_state": ticket.approval_state,
         "approved_by": ticket.approved_by,
         "approved_at": iso(ticket.approved_at),
@@ -453,6 +455,10 @@ def transition_allowed(db: Session, tid: int, ticket, new_status,
         return False, resolution_gate.NEEDS_DECISION
     if system and new_status.category == RESOLVED:
         return True, None
+    if new_status.category == RESOLVED and (ticket.process or "") == "service_request":
+        from . import fulfilment  # lazy: fulfilment imports this module
+        if fulfilment.all_done(db, tid, ticket):
+            return True, None  # qa5 #314: every task ticked = delivered, whatever open status it still shows
     process = (ticket.process or "incident")
     defined = (db.query(HDStateTransition.id)
                .filter(HDStateTransition.tenant_id == tid,
@@ -680,7 +686,7 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
             **locations.row_fields(t, locs),
             **origin.get(str(t.id), {}),
             "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED,
-            **drill.row_fields(t, now, risk),
+            **drill.row_fields(t, now),
             **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0),
                                      "tags": tagged.get(t.id, [])})}
            for t in rows]
@@ -896,6 +902,8 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         sla.recompute(db, ticket, prev_status_category=None)
     except Exception:  # noqa: BLE001 — SLA failure must never block ticket creation
         logger.warning("helpdesk: SLA recompute on create failed", exc_info=True)
+    relations.stamp(db, tid, ticket.id, [*relations._linked_ids(ticket.linked_incident_ids), ticket.origin_ticket_id],
+                    raised_by)  # r14 G2: a convert / raised change / find-root-cause problem links as it is made
     db.commit()
     # H3 audit — ids + which fields were set, never the free-text subject/description.
     hd_audit(
@@ -1025,6 +1033,9 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         return {"ok": False, "error": "not found"}
     content = clean_rich(body.get("content") or body.get("body") or "")  # rte
     is_public = not body.get("internal")
+    files = _reply_files(db, tid, ticket, body.get("attachments"), sender)  # r14 G3: files attached in the composer
+    if files:
+        content += "<p><strong>Attached:</strong> " + ", ".join(_html_escape(f.filename) for f in files) + "</p>"
     if body.get("internal"):
         db.add(HDTicketComment(
             tenant_id=tid, reference_ticket_id=ticket.id,
@@ -1032,7 +1043,10 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         ))
         _activity(db, tid, ticket, "added an internal note")
     else:
-        _public_reply(db, tid, ticket, content, sender)
+        comm = _public_reply(db, tid, ticket, content, sender)
+        db.flush()
+        for f in files:
+            f.reply_id = comm.id
     db.commit()
     hd_audit(
         db, tenant_id=tid, actor_email=sender,
@@ -1052,20 +1066,41 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
 
 
 def _public_reply(db: Session, tid: int, ticket: HDTicket, content: str,
-                  sender: Optional[str]) -> None:
+                  sender: Optional[str]) -> "HDCommunication":
     """Agent's public reply write (HDCommunication, Sent) + first/last-response
     stamping (§1.4). No commit — the caller owns the transaction, so a bulk
     reply can fan out across many tickets in one unit of work."""
     now = datetime.utcnow()
-    db.add(HDCommunication(
+    comm = HDCommunication(
         tenant_id=tid, reference_ticket_id=ticket.id,
         sent_or_received="Sent", sender=sender, content=content,
         communication_date=now,
-    ))
+    )
+    db.add(comm)
     if ticket.first_responded_on is None:
         ticket.first_responded_on = now
     ticket.last_agent_response = now
     _activity(db, tid, ticket, "replied")
+    return comm
+
+
+def _reply_files(db: Session, tid: int, ticket: HDTicket, ids, sender: Optional[str] = None) -> list:
+    """r14 G3: the composer's uploaded files that go with a reply or note: this ticket's own attachments, or
+    (qa5) the sender's own draft uploads, which join this ticket now. Ids of other tickets / tenants / people's
+    drafts are ignored, never linked."""
+    from sqlalchemy import and_  # func, or_ are module imports
+    from ...models import HDAttachment  # lazy: keeps this module's import list unchanged
+    wanted = [int(i) for i in (ids or []) if str(i).isdigit()][:20]
+    if not wanted:
+        return []
+    mine = (and_(HDAttachment.ticket_id.is_(None), HDAttachment.article_id.is_(None),
+                 func.lower(HDAttachment.uploaded_by) == sender.lower()) if sender else None)
+    rows = (db.query(HDAttachment).filter(HDAttachment.tenant_id == tid, HDAttachment.id.in_(wanted),
+                                          or_(HDAttachment.ticket_id == ticket.id, *([mine] if mine is not None else [])))
+            .order_by(HDAttachment.id).all())
+    for f in rows:
+        f.ticket_id = ticket.id  # a draft upload is on the ticket from the moment it is sent
+    return rows
 
 
 def update(db: Session, tid: int, name: str, payload: dict,

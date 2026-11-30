@@ -26,14 +26,15 @@ sla_state() is the per-ticket SLA bucket every SLA card counts and the list filt
   met / breached  dashboard.sla_verdict (sla_state.live_status, the single breach rule)
   waiting         a change before implementation: its clock has not started
   at_risk         open, clock running, no verdict yet, and the next pending deadline is
-                  within 24 hours or a pre-breach warning has fired (sla_watch)
+                  within 24 hours (the list's "At risk (<=24h)" filter and pill; a fired
+                  pre-breach warning alone does not count: qa5 A4, "in 6d" read as at risk)
   on_track        open with an SLA clock and none of the above (paused clocks included)
   None            no SLA clock, or resolved without a verdict
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Container, List, Mapping, Optional
+from typing import List, Mapping, Optional
 
 from sqlalchemy.orm import Session
 
@@ -64,7 +65,7 @@ def _next_due(t) -> Optional[datetime]:
     return t.response_by if (t.response_by and not t.first_responded_on) else t.resolution_by
 
 
-def sla_state(t, now: datetime, warned: Container[int] = ()) -> Optional[str]:
+def sla_state(t, now: datetime) -> Optional[str]:
     from . import sla_state as live  # lazy: sla imports a lot
     from .dashboard import sla_verdict
     from .sla import CHANGE_PRE_IMPLEMENTATION
@@ -79,7 +80,7 @@ def sla_state(t, now: datetime, warned: Container[int] = ()) -> Optional[str]:
         return None
     if live.live_status(t, now) != "Paused" and status_category(t) != "Paused":
         due = _next_due(t)
-        if t.id in warned or (due is not None and due <= now + AT_RISK_WINDOW):
+        if due is not None and due <= now + AT_RISK_WINDOW:
             return "at_risk"
     return "on_track"
 
@@ -106,9 +107,11 @@ def _judged(done, due) -> Optional[str]:
     return "within" if done <= due else "late"
 
 
-def row_fields(t, now: datetime, warned: Container[int] = ()) -> dict:
-    """Extra list-row fields the browser filters on, computed with the definitions above."""
-    return {"status_category": status_category(t), "sla_state": sla_state(t, now, warned)}
+def row_fields(t, now: datetime) -> dict:
+    """Extra list-row fields the browser filters on, computed with the definitions above.
+    `sla_due` is the deadline sla_state judges (the ticket page's "Due in" shows the same one)."""
+    from .common import iso  # lazy, like the other helpers here
+    return {"status_category": status_category(t), "sla_state": sla_state(t, now), "sla_due": iso(_next_due(t))}
 
 
 # ─── query-string parsing (validated at the API boundary) ─────────────────────

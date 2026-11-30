@@ -90,7 +90,7 @@ export function MacroForm({ row, onClose, onSaved }: { row: any | null; onClose:
           <RichEditor value={message} onChange={setMessage} placeholders minHeight={150}
             placeholder="Hi, thanks for reporting {{ subject }}. Could you send us the logs from the last hour?" />
         </Field>
-        <AiSuggest form="macro" text={{ message, title }} fields={{ title: [title, setTitle], message: [message, (v: string) => setMessage(toEditorHtml(v))] }} />
+        <AiSuggest form="macro" text={{ message, title }} fields={{ title: [title, setTitle], message: [message, (v: string) => setMessage(toEditorHtml(v, "markdown"))] }} />
         <div>
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[11.5px] font-semibold text-[#475569]">Actions (run in order after the reply is sent)</span>

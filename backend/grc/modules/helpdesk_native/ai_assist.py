@@ -51,6 +51,7 @@ TIMEOUT_S = 25          # per attempt; the UI (_ai_assist.tsx) waits 60 s, room 
 RETRIES = 1
 MIN_TEXT = 8            # characters typed before asking
 MAX_TEXT = 4000         # per typed field
+MAX_TICKET = 10000      # r14: the ticket part (whole thread + context) an agent form reads
 MAX_VALUE = 300         # per current value shown to the AI
 MIN_CONFIDENCE = 0.5     # below this a suggestion is noise: not shown (round 7: was 0.35)
 MAX_INFERRED = 0.9      # a value the text implies but never names is never shown as near-certain
@@ -128,7 +129,7 @@ def _norm(v: Any) -> str:
 def _clean(spec: forms.Form, text: dict, values: dict) -> tuple[dict, dict]:
     keys = {f.key for f in spec.fields} | {"process"}
     # rich fields arrive as editor HTML: the AI reads their text
-    t = {k: html_to_text(v)[:MAX_TEXT] for k, v in (text or {}).items() if k in spec.texts and isinstance(v, str) and v.strip()}
+    t = {k: html_to_text(v)[:MAX_TICKET if k == 'ticket' else MAX_TEXT] for k, v in (text or {}).items() if k in spec.texts and isinstance(v, str) and v.strip()}
     vals = {k: _norm(v)[:MAX_TEXT] for k, v in (values or {}).items() if k in keys}
     return t, vals
 
@@ -166,7 +167,7 @@ def _prompt(spec: forms.Form, offered: list, text: dict, values: dict, redact) -
                      f"Now: {shown(cur, MAX_VALUE) if cur else '(empty)'}")
         for i, o in enumerate(opts or [], 1):  # an option may carry a third part: what it is for (AI only)
             lines.append(f"    {i}: {shown(o[1])}" + (f" (handles: {shown(o[2], 240)})" if len(o) > 2 and o[2] else ""))
-    lines += ["", "<typed>", *[f"{k}: {shown(v, MAX_TEXT)}" for k, v in text.items()], "</typed>"]
+    lines += ["", "<typed>", *[f"{k}: {shown(v, MAX_TICKET if k == 'ticket' else MAX_TEXT)}" for k, v in text.items()], "</typed>"]
     return "\n".join(lines)
 
 
@@ -276,7 +277,8 @@ def _value(f: forms.Field, opts, raw: str, redact) -> Optional[tuple]:
         if raw.lower() not in ("true", "false"):
             return None
         return raw.lower() == "true", "Yes" if raw.lower() == "true" else "No"
-    text = (redact.text(raw) if redact else raw).strip()[: f.max_chars]
+    text = (redact.text(raw) if redact else raw).strip()
+    text = (forms.detail_lines(text) if f.detail_lines else text)[: f.max_chars]
     return (text, text[:80] + ("…" if len(text) > 80 else "")) if text else None
 
 
@@ -549,7 +551,7 @@ def _thread(db: Session, tid, t: HDTicket) -> str:
     head, _, rest = text.partition("\n")
     cat = _category_line(db, tid, t)
     head = f"{head}\n{cat.rstrip()}" if cat else head  # subject + category stay when the thread is cut
-    return f"{head}\n{rest[-(MAX_TEXT - len(head) - 1):]}" if len(head) + 1 + len(rest) > MAX_TEXT else f"{head}\n{rest}"
+    return f"{head}\n{rest[-(MAX_TICKET - len(head) - 1):]}" if len(head) + 1 + len(rest) > MAX_TICKET else f"{head}\n{rest}"
 
 
 MAX_LINKED = 5  # linked incidents a problem's form reads (the newest text is kept when it is cut)

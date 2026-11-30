@@ -1,25 +1,26 @@
 "use client";
 
-/** The ticket's guided flow (owner, 30 Nov): the process steps with WHO acts at each, the current one highlighted,
- *  and under it what happens next, who does it and the button for it. Which step and which button: flowPosition()
- *  in ../../_flows.ts (self-checked). A change waiting for approval shows who it waits on, Approve / Reject for an
- *  approver, the segregation-of-duties line for its raiser, and who to ask for everyone else. Private file. */
+/** The ticket's progress (r14, owner on prod #82: "calm"): ONE slim bar of the process steps (names only, the
+ *  current one highlighted) and under it ONE short "Next:" sentence (text only) and an (i) that holds the rest
+ *  (who acts at each step, what it means). Its button is the header's primary action (NextButton), shown once (qa5).
+ *  Which step and which button: flowPosition() / nextSentence() in ../../_flows.ts (self-checked). A change waiting
+ *  for approval shows who it waits on, Approve / Reject for an approver and the segregation-of-duties line for its
+ *  raiser. Private file: not a route. */
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowRight, CalendarClock, Check, CheckCircle2, ClipboardCheck, ClipboardList, GitPullRequest, Pencil, Play, Send, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, UserPlus, X, XCircle } from "lucide-react";
+import { CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, GitPullRequest, ListChecks, Pencil, Play, Send, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, UserPlus, XCircle } from "lucide-react";
 import { useMyEmail } from "../../_me";
-import { useHd, utcDate } from "../../_ui";
-import { fmtDateTime } from "../../_dates";
-import { flowPosition, rcaSub, type Cta } from "../../_flows";
+import { useHd } from "../../_ui";
+import { HowThisWorks } from "../../_how";
+import { flowPosition, nextSentence, type Cta, type FlowCtx } from "../../_flows";
 import { rcaBase } from "./_rca_parts";
 import { FindRootCauseDialog } from "./_find_root_cause";
 import { CompleteModal, PirModal, ScheduleModal, post as changePost } from "../../changes/_actions";
 import { ConvertDialog } from "./_convert";
 
 const BTN = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 text-[12.5px] font-semibold text-white hover:opacity-90 disabled:opacity-50";
-const BTN2 = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[12.5px] font-medium text-slate-700 hover:bg-slate-50";
 
-type Props = {
+export type FlowProps = {
   t: any; data: any; base: string; canEdit: boolean; rcaApproved: boolean;
   /** the latest RCA run (incident / problem), null before one ran */
   rca?: any;
@@ -29,78 +30,76 @@ type Props = {
   goTab: (tab: string, extra?: Record<string, string | null>) => void;
 };
 
-export function FlowPanel(p: Props) {
+const ctxOf = (p: FlowProps): FlowCtx => ({
+  canResolve: !!p.data?.can_resolve, autoCloseDays: p.data?.auto_close_days, fromAlert: !!p.data?.from_alert,
+  hasChange: !!p.data?.related?.changes?.length, rcaApproved: p.rcaApproved, fulfilment: p.data?.fulfilment ?? null,
+  approvers: Array.isArray(p.data?.approval?.waiting_on) ? p.data.approval.waiting_on.map((x: any) => x.name || x.email) : [],
+});
+
+export function FlowPanel(p: FlowProps) {
   const { t, data } = p;
-  const pos = flowPosition(t, {
-    canResolve: !!data?.can_resolve, autoCloseDays: data?.auto_close_days, fromAlert: !!data?.from_alert,
-    hasChange: !!data?.related?.changes?.length, rcaApproved: p.rcaApproved,
-  });
-  const sub = rcaSub(t, p.rca);
-  const openRca = () => p.goTab("rca", { view: null, run: null, step: sub?.action === "Review" ? "approve" : null });
+  const ctx = ctxOf(p);
+  const pos = flowPosition(t, ctx);
+  const sentence = nextSentence(t, pos, ctx);
+  const ended = pos.steps.some((s) => s.state === "ended");
+  const f = ctx.fulfilment;
   return (
-    <section aria-label="Where this ticket is" className="rounded-xl border border-slate-200 bg-white">
-      <ol aria-label="Process steps" className="m-0 grid list-none px-2 pb-2 pt-3"
-        style={{ gridTemplateColumns: `repeat(${pos.steps.length}, minmax(0, 1fr))` }}>
-        {pos.steps.map((s, i) => {
-          const reached = s.state === "done" || s.state === "current" || s.state === "ended";
-          const circle = s.state === "ended" ? "bg-amber-500 text-white"
-            : s.state === "done" ? "bg-[#005B96] text-white"
-              : s.state === "current" ? "border-2 border-[#005B96] bg-white text-[#005B96] ring-4 ring-[#005B96]/10"
-                : s.state === "skipped" ? "border border-dashed border-slate-300 bg-slate-50 text-slate-400"
-                  : "border border-slate-300 bg-white text-slate-400";
-          return (
-            <li key={s.key} aria-current={s.state === "current" ? "step" : undefined} title={`${s.who}: ${s.what}`}
-              className="relative flex min-w-0 flex-col items-center px-1 text-center">
-              {i > 0 && <span aria-hidden className={`absolute -left-1/2 top-3 h-0.5 w-full -translate-y-1/2 ${reached ? "bg-[#005B96]" : "bg-slate-200"}`} />}
-              <span className={`relative z-10 grid h-6 w-6 place-items-center rounded-full text-[11px] font-semibold ${circle}`}>
-                {s.state === "ended" ? <X size={13} strokeWidth={3} /> : s.state === "done" ? <Check size={13} strokeWidth={3} /> : s.state === "skipped" ? "–" : i + 1}
-              </span>
-              <span className={`mt-1.5 text-[12px] font-semibold leading-tight ${reached ? "text-[#0F172A]" : "text-slate-400"}`}>{s.label}</span>
-              <span className="mt-0.5 text-[10.5px] leading-snug text-slate-500">{s.state === "skipped" ? "Not needed" : s.state === "ended" ? (t.status || "Ended") : s.who}</span>
-              {sub && sub.step === s.key && (
-                <button type="button" onClick={openRca} title={`${sub.text}. Open the Root cause tab.`}
-                  className="mt-0.5 line-clamp-2 max-w-full rounded px-1 text-[10.5px] leading-snug text-[#005B96] hover:bg-[#005B96]/10">
-                  <span className="text-slate-600">{sub.text}</span> · <span className="font-semibold underline-offset-2 hover:underline">{sub.action}</span>
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-      {pos.next && <NextBar {...p} next={pos.next} />}
-      {pos.steps.some((s) => s.state === "current" && (s.key === "work" || s.key === "investigate")) && (
-        <p className="m-0 flex flex-wrap items-center gap-x-1.5 border-t border-slate-100 px-4 py-1.5 text-[11.5px] text-slate-500">
-          {/* r13 (#30): the Work step happens in these two tabs */}
-          Work it in
-          <button type="button" onClick={() => p.goTab("conversation")} className="font-semibold text-[#005B96] hover:underline">Conversation</button>
-          (replies and working notes) ·
-          <button type="button" onClick={openRca} className="font-semibold text-[#005B96] hover:underline">Root cause</button>
-          (why it happened)
+    <section aria-label="Where this ticket is" className="rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+      <div className="flex items-center gap-3">
+        <ol aria-label="Process steps" className="m-0 flex min-w-0 flex-1 list-none gap-1 p-0">
+          {pos.steps.map((s) => {
+            const cls = s.state === "current" ? "bg-[#005B96] text-white font-semibold"
+              : s.state === "done" ? "bg-[#005B96]/10 text-[#005B96]"
+                : s.state === "ended" ? "bg-amber-100 text-amber-800 font-semibold"
+                  : s.state === "skipped" ? "bg-slate-50 text-slate-300 line-through" : "bg-slate-100 text-slate-500";
+            return (
+              <li key={s.key} aria-current={s.state === "current" ? "step" : undefined} title={`${s.label}: ${s.who}. ${s.what}`}
+                className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-center text-[11.5px] ${cls}`}>{s.label}</li>
+            );
+          })}
+        </ol>
+        {f && f.total > 0 && <span className="shrink-0 text-[11.5px] font-medium text-slate-500">{f.done} of {f.total} tasks done</span>}
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        <p className="m-0 min-w-0 flex-1 text-[12.5px] text-[#0F172A]">
+          {sentence ? <><b className="font-semibold">Next:</b> {sentence}</>
+            : <span className="text-slate-500">{ended ? `Ended${t.status ? ` as ${t.status}` : ""}: nothing more to do.` : "Every step is done."}</span>}
         </p>
-      )}
-      {!pos.next && (
-        <p className="m-0 border-t border-slate-100 px-4 py-2 text-[12px] text-slate-500">
-          {pos.steps.some((s) => s.state === "ended") ? `This ${t.process === "service_request" ? "request" : t.process || "ticket"} ended ${t.status ? `as ${t.status}` : ""}: nothing more to do.` : "Every step is done."}
-        </p>
-      )}
+        <FlowHelp t={t} pos={pos} note={pos.next?.note} />
+      </div>
+      {pos.next?.cta === "assign_me" && p.canEdit && data?.assign?.reason && <p className="m-0 mt-1 text-[11.5px] text-amber-800">{data.assign.reason}</p>}
+      {pos.next?.cta === "close" && t.process === "incident" && p.rcaApproved && !data?.related?.problems?.length && p.canEdit
+        && <Recurring name={t.name} onNote={p.onNote} reload={p.reload} />}
+      {pos.next?.cta === "vote" && <Authorise t={t} ap={data?.approval} onNote={p.onNote} reload={p.reload} />}
     </section>
   );
 }
 
-/** "Reply due …" / "Resolve by …" on the current step of an incident or request whose SLA clock runs. */
-function dueLine(t: any): { text: string; late: boolean } | null {
-  if (t.process === "change" || t.process === "problem" || /resolved|closed/i.test(t.status_category || "")) return null;
-  const [label, iso] = !t.first_responded_on && t.response_by ? ["Reply due", t.response_by] : t.resolution_by ? ["Resolve by", t.resolution_by] : [null, null];
-  if (!label || !iso) return null;
-  const late = utcDate(iso).getTime() < Date.now();
-  return { text: `${late ? "Overdue: " : ""}${label.toLowerCase().replace(/^./, (c) => c.toUpperCase())} ${fmtDateTime(iso)}`, late };
+/** The (i): who acts at each step and what it means, plus the alert note; never shown as standing text. */
+function FlowHelp({ t, pos, note }: { t: any; pos: ReturnType<typeof flowPosition>; note?: string }) {
+  return (
+    <HowThisWorks compact>
+      <ol className="m-0 space-y-1 pl-4">
+        {pos.steps.map((s) => <li key={s.key}><b>{s.label}</b> ({s.who}): {s.what}</li>)}
+      </ol>
+      {note && <p className="m-0 mt-2">{note}</p>}
+      <p className="m-0 mt-2 text-[#64748B]">
+        Replies and working notes go in Conversation{t.process === "service_request" ? "; the fulfilment tasks in Work" : t.process === "change" ? "; the plan, approval and review in Work" : ""}.
+        Every AI action is in the AI menu; Escalate, Convert and the rest are under More. Properties save the moment you pick them.
+      </p>
+    </HowThisWorks>
+  );
 }
 
-function NextBar(p: Props & { next: NonNullable<ReturnType<typeof flowPosition>["next"]> }) {
-  const { t, data, next, canEdit } = p;
+/** The ONE next-step button (the progress line and the header's primary action), with the dialogs it opens. */
+export function NextButton(p: FlowProps) {
+  const { t, data } = p;
+  const ctx = ctxOf(p);
+  const next = flowPosition(t, ctx).next;
   const me = useMyEmail();
   const [modal, setModal] = useState<"schedule" | "pir" | "complete" | "change" | null>(null);
   const [busy, setBusy] = useState(false);
+  if (!p.canEdit || !next?.cta) return null;
   const statuses: { name: string; category?: string; current?: boolean }[] = data?.next_statuses || [];
   const start = statuses.find((s) => !s.current && (s.category || "Open") === "Open" && /progress|work/i.test(s.name));
   const closed = statuses.find((s) => !s.current && s.name === "Closed");
@@ -115,49 +114,35 @@ function NextBar(p: Props & { next: NonNullable<ReturnType<typeof flowPosition>[
     if (!r.error) p.reload();
   };
   const done = () => { setModal(null); p.reload(); };
-
-  const B = (cta: Cta, label: string, icon: React.ReactNode, onClick: () => void, title: string, primary = true) =>
-    <button key={cta + label} className={primary ? BTN : BTN2} disabled={busy} onClick={onClick} title={title}>{icon} {label}</button>;
-  const buttons: Record<string, React.ReactNode> = {
-    assign_me: canTake && B("assign_me", "Assign to me", <UserPlus size={13} />, () => p.assign(me, undefined), "Make yourself the person working this ticket"),
-    start: start && B("start", "Start work", <Play size={13} />, () => p.act("update", { status: start.name }, `Work started: the ticket is ${start.name}.`), `Move it to ${start.name} so everyone sees it is being worked`),
-    resolve: B("resolve", "Resolve", <CheckCircle2 size={13} />, p.onResolve, "Add a resolution code and notes; the requester is told"),
-    close: closed && B("close", "Close", <XCircle size={13} />, () => p.act("status", { status: "Closed" }, "Closed."), "Close it now"),
-    rca: B("rca", "Run root-cause analysis", <Sparkles size={13} />, () => p.goTab("rca", { view: null, run: "1", step: "analyse" }), "Open Root cause and start the analysis"),
-    problem_record: B("problem_record", "Open the problem record", <Pencil size={13} />, () => p.goTab("rca", { view: null, run: null, step: "record" }), "Step 3 of the Root cause tab: workaround and known error"),
-    raise_change: B("raise_change", "Raise change", <GitPullRequest size={13} />, () => setModal("change"), "Create a linked draft change for the permanent fix"),
-    edit_plan: B("edit_plan", "Write the plan", <ClipboardList size={13} />, () => p.goTab("change", { step: "plan" }), "Open Change steps, 1. Plan"),
-    submit: B("submit", "Submit for approval", <Send size={13} />, () => change("submit", "Submitted: the approvers are told."), "Send it to the approvers"),
-    schedule: B("schedule", "Schedule", <CalendarClock size={13} />, () => setModal("schedule"), "Set the planned window"),
-    start_impl: B("start_impl", "Start implementation", <Play size={13} />, () => change("start", "Implementation started."), "The window is open: start the work"),
-    to_review: B("to_review", "Move to review", <ClipboardList size={13} />, () => change("review", "Moved to review: record how it went."), "The work is done: review the outcome"),
-    pir: <>{B("pir", t.pir ? "Edit review" : "Record the review", <ClipboardCheck size={13} />, () => setModal("pir"), "Successful, failed or rolled back", !t.pir)}
-      {B("complete", "Complete & close", <ShieldCheck size={13} />, () => setModal("complete"), "Your sign-off is recorded on the approval trail", !!t.pir)}</>,
+  const B = (label: string, icon: React.ReactNode, onClick: () => void, title: string) =>
+    <button className={BTN} disabled={busy} onClick={onClick} title={title}>{icon} {label}</button>;
+  const by: Partial<Record<Cta, React.ReactNode>> = {
+    assign_me: canTake && B("Assign to me", <UserPlus size={13} />, () => p.assign(me, undefined), "Make yourself the person working this ticket"),
+    start: start && B("Start work", <Play size={13} />, () => p.act("update", { status: start.name }, `Work started: the ticket is ${start.name}.`), `Move it to ${start.name}`),
+    fulfil: B("Fulfil", <ListChecks size={13} />, () => p.goTab("work"), "Open the fulfilment tasks"),
+    resolve: data?.can_resolve && B("Resolve", <CheckCircle2 size={13} />, p.onResolve, "Add a resolution code and notes; the requester is told"),
+    close: closed && B("Close", <XCircle size={13} />, () => p.act("status", { status: "Closed" }, "Closed."), "Close it now"),
+    rca: B("Run root-cause analysis", <Sparkles size={13} />, () => p.goTab("rca", { view: null, run: "1", step: "analyse" }), "Open Root cause and start the analysis"),
+    problem_record: B("Open the problem record", <Pencil size={13} />, () => p.goTab("rca", { view: null, run: null, step: "record" }), "Workaround and known error"),
+    raise_change: B("Raise change", <GitPullRequest size={13} />, () => setModal("change"), "Create a linked draft change for the permanent fix"),
+    edit_plan: B("Write the plan", <ClipboardList size={13} />, () => p.goTab("change", { step: "plan" }), "Open Work, 1. Plan"),
+    submit: B("Submit for approval", <Send size={13} />, () => change("submit", "Submitted: the approvers are told."), "Send it to the approvers"),
+    schedule: B("Schedule", <CalendarClock size={13} />, () => setModal("schedule"), "Set the planned window"),
+    start_impl: B("Start implementation", <Play size={13} />, () => change("start", "Implementation started."), "The window is open: start the work"),
+    to_review: B("Move to review", <ClipboardList size={13} />, () => change("review", "Moved to review: record how it went."), "The work is done: review the outcome"),
+    pir: t.pir ? B("Complete & close", <ShieldCheck size={13} />, () => setModal("complete"), "Your sign-off is recorded on the approval trail")
+      : B("Record the review", <ClipboardCheck size={13} />, () => setModal("pir"), "Successful, failed or rolled back"),
   };
-  const due = dueLine(t);
+  const button = by[next.cta];
+  if (!button) return null;
   return (
-    <div className="border-t border-slate-100">
-      <div role="note" aria-label="Next step" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 bg-[#F5F9FC] px-4 py-2.5">
-        <ArrowRight size={15} className="mt-0.5 shrink-0 text-[#005B96]" />
-        <div className="min-w-0 flex-1">
-          <p className="m-0 text-[12.5px] text-[#0F172A]"><b className="font-semibold">{next.title}.</b> {next.text}</p>
-          <p className="m-0 mt-0.5 text-[11.5px] text-slate-500">
-            Who: <span className="font-medium text-slate-700">{next.who}</span>
-            {due && <span className={`ml-2 font-medium ${due.late ? "text-rose-600" : "text-amber-700"}`}>· {due.text}</span>}
-          </p>
-          {next.cta === "assign_me" && data?.assign?.reason && <p className="m-0 mt-0.5 text-[12px] text-amber-800">{data.assign.reason}</p>}
-          {next.note && <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">{next.note}</p>}
-          {next.cta === "close" && t.process === "incident" && p.rcaApproved && !data?.related?.problems?.length && canEdit
-            && <Recurring name={t.name} onNote={p.onNote} reload={p.reload} />}
-        </div>
-        {canEdit && next.cta && next.cta !== "vote" && buttons[next.cta]}
-      </div>
-      {next.cta === "vote" && <Authorise t={t} ap={data?.approval} me={me} onNote={p.onNote} reload={p.reload} />}
+    <>
+      {button}
       {modal === "schedule" && <ScheduleModal change={t} onClose={() => setModal(null)} onDone={done} />}
       {modal === "pir" && <PirModal change={t} onClose={() => setModal(null)} onDone={done} />}
       {modal === "complete" && <CompleteModal change={t} onClose={() => setModal(null)} onDone={done} />}
       {modal === "change" && <ConvertDialog base={p.base} target="change" onClose={() => setModal(null)} />}
-    </div>
+    </>
   );
 }
 
@@ -169,7 +154,7 @@ function Recurring({ name, onNote, reload }: { name: string; onNote: (m: string)
   const n = data?.items?.length || 0;
   if (!n) return null;
   return (
-    <p className="m-0 mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-amber-800">
+    <p className="m-0 mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-amber-800">
       It has happened before ({n} similar {n === 1 ? "incident" : "incidents"}).
       <button type="button" onClick={() => setOpen(true)} className="font-semibold text-[#005B96] hover:underline">Track as a problem</button>
       {open && <FindRootCauseDialog name={name} onClose={() => setOpen(false)} onDone={(m) => { setOpen(false); onNote(m); reload(); }} />}
@@ -177,12 +162,12 @@ function Recurring({ name, onNote, reload }: { name: string; onNote: (m: string)
   );
 }
 
-/** owner 30 Nov: "Waiting for approval: from whom, how, and where?" answered on the change itself. */
-function Authorise({ t, ap, me, onNote, reload }: { t: any; ap: any; me: string; onNote: (m: string) => void; reload: () => void }) {
+/** A change waiting for approval: Approve / Reject for an approver, the SoD line for its raiser, else who to ask. */
+function Authorise({ t, ap, onNote, reload }: { t: any; ap: any; onNote: (m: string) => void; reload: () => void }) {
+  const me = useMyEmail();
   const [busy, setBusy] = useState(false);
-  if (!ap) return <p className="m-0 px-4 pb-3 text-[12px] text-slate-500">The approval record is still being set up. Refresh in a moment.</p>;
+  if (!ap) return <p className="m-0 mt-1 text-[12px] text-slate-500">The approval record is still being set up. Refresh in a moment.</p>;
   const people: { email: string; name: string }[] = Array.isArray(ap.waiting_on) ? ap.waiting_on : [];
-  const roles: { name: string; met?: boolean }[] = Array.isArray(ap.required_roles) ? ap.required_roles : [];
   const q = Math.max(1, Number(ap.required_quorum) || 1);
   const raiser = !!me && me === String(t.raised_by || "").trim().toLowerCase();
   const voted = (ap.votes || []).some((v: any) => String(v.approver || "").toLowerCase() === me);
@@ -195,27 +180,20 @@ function Authorise({ t, ap, me, onNote, reload }: { t: any; ap: any; me: string;
     if (!r.error) reload();
   };
   return (
-    <div className="space-y-2 px-4 pb-3 pt-1">
-      <p className="m-0 text-[12.5px] text-slate-700">
-        <b className="font-semibold">Waiting on: </b>
-        {people.length ? people.map((x) => x.name).join(", ") : <span className="text-rose-600">nobody can approve this yet: map the approver role in Settings → Approvals & escalations → CAB.</span>}
-        {roles.length > 0 && <span className="text-slate-500"> ({roles.map((r) => `${r.name}${r.met ? " ✓" : ""}`).join(", ")})</span>}
-        <span className="text-slate-500"> · {Number(ap.approve_count) || 0} of {q} approval{q === 1 ? "" : "s"}</span>
-      </p>
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+      {!people.length && <span className="text-rose-600">Nobody can approve this yet: map the approver role in Settings → Approvals & escalations → CAB.</span>}
+      <span className="text-slate-500">{Number(ap.approve_count) || 0} of {q} approval{q === 1 ? "" : "s"}</span>
       {canVote ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <button disabled={busy} onClick={() => vote("approve")} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-[13px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"><ThumbsUp size={15} /> Approve</button>
-          <button disabled={busy} onClick={() => vote("reject")} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-4 text-[13px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"><ThumbsDown size={15} /> Reject</button>
-          <span className="text-[11.5px] text-slate-500">You are one of the approvers. One rejection stops the change.</span>
-        </div>
+        <>
+          <button disabled={busy} onClick={() => vote("approve")} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[12.5px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"><ThumbsUp size={14} /> Approve</button>
+          <button disabled={busy} onClick={() => vote("reject")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-[12.5px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"><ThumbsDown size={14} /> Reject</button>
+        </>
       ) : raiser ? (
-        <p className="m-0 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-800">You raised this change, so someone else must approve it (segregation of duties).</p>
+        <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-800">You raised it, so someone else must approve it.</span>
       ) : voted ? (
-        <p className="m-0 text-[12px] text-emerald-700">You have voted. It goes ahead once {q} approval{q === 1 ? "" : "s"} are in.</p>
+        <span className="text-emerald-700">You have voted.</span>
       ) : (
-        <p className="m-0 text-[12px] text-slate-500">
-          Ask one of them to approve it here or in <Link href="/helpdesk/portal/my-approvals" className="font-medium text-[#005B96] hover:underline">My Approvals</Link>; they were notified. The CAB approval tab shows every vote.
-        </p>
+        <Link href="/helpdesk/portal/my-approvals" className="font-medium text-[#005B96] hover:underline">My approvals</Link>
       )}
     </div>
   );

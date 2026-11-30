@@ -27,14 +27,15 @@ import { Btn, FormError, Input, Select, Textarea, hdCall } from "../../_admin";
 import { EmptyCta } from "../../_kit";
 import { HowThisWorks } from "../../_how";
 import { EvidencePicker, evidenceFailureText, uploadTicketEvidence } from "../../_evidence";
-import { LocationSelect } from "../../_location";
+import { LocationSelect, useLocations } from "../../_location";
 import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
-import { FillSummary, FillTagChip, FillWithAiButton, useAutoFill } from "../_ai_fill";
+import { FillSummary, FillTagChip, FillWithAiButton, refineDetails, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
 import { FOR_WHOM, HOW_SOON, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import {
-  CategoryIcon, ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, StepIndicator,
+  CategoryIcon, ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, RequiredLegend, StepIndicator,
+  showFirstInvalid,
 } from "../_portal_ui";
 import { readWizard, wizardSearch } from "./_wizard_url";
 import { GENERAL, groupCategories, normalise, searchItems, type Group, type Item } from "./_catalogue";
@@ -48,6 +49,7 @@ const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} minutes` : h === 1 
 type Draft = { answers: Record<string, string>; notes: string; affected: string; urgency: string; asset: PickedAsset | null; locationId: string };
 
 export default function RequestSomething() {
+  const hasLocations = useLocations().locations.length > 0;
   const cat = useHd<any>("/helpdesk/portal/catalogue");
   const tpl = useHd<any>("/helpdesk/portal/templates");
   const popular = useHd<{ items: { id: number; requests: number }[] }>("/helpdesk/portal/popular");
@@ -148,7 +150,7 @@ export default function RequestSomething() {
   };
   const next = () => {
     const v = validate(step);
-    if (v) { setErr(v); setErrAt(step); return; }
+    if (v) { setErr(v); setErrAt(step); showFirstInvalid(); return; }
     setErr(null); setErrAt(-1); setStep((s) => Math.min(s + 1, STEPS.length - 1));
   };
   // Going back to the step this history entry came from pops it (like browser Back), so the in-page Back
@@ -226,14 +228,17 @@ export default function RequestSomething() {
     topRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [step]);
 
-  // AI on the details: fills "How soon" and "Who is it for" from the notes, never over the requester's answers
+  // AI on the details: fills "How soon" and "Who is it for" from the notes, never over the requester's answers,
+  // and (deploy 4) rewrites the notes into a clear request for this item, asking for what is missing as "Username: ___"
   const notesText = isEmptyHtml(notes) ? "" : htmlToText(notes);
   const fill = useAutoFill({
-    form: "portal_request_details", text: { notes: notesText, request: notesText ? item?.name || "" : "" },
+    form: "portal_request_details",
+    text: { notes: notesText, request: item?.name || "", category: item?.category || "", service: item?.service || "" },
     paused: draft.restored,
     fields: {
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
       impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
+      notes: { value: notes, set: (v) => setNotes(v), refine: (ai) => refineDetails(ai, notes, notesText) },
     },
   });
 
@@ -246,7 +251,7 @@ export default function RequestSomething() {
     if (!item) return;
     for (let s = 0; s < S_REVIEW; s++) {
       const v = validate(s);
-      if (v) { setErr(v); setErrAt(s); setStep(s); return; }
+      if (v) { setErr(v); setErrAt(s); setStep(s); showFirstInvalid(); return; }
     }
     setBusy(true); setErr(null);
     const lines = answerLines(); // the details box is editor HTML; field answers follow as escaped lines
@@ -295,13 +300,14 @@ export default function RequestSomething() {
           step; Back and the step numbers keep every answer, and your answers are kept in this tab if you leave and
           come back. On the details steps, the questions you haven&apos;t answered are filled in for you from what you
           write (marked “AI”, with Undo). Before you send it you see the priority and the response and fulfilment
-          times it will get, and after you send it you get a request number to track it in My Requests.
+          times it will get, and after you send it you get a request number to track it in My requests.
         </HowThisWorks>
 
         {step > S_CAT && <StepIndicator steps={STEPS} step={step} onJump={jump} />}
 
         <div className="rounded-xl border border-[#E2E5EC] bg-white p-4">
           <FormError msg={errAt === step ? err : null} />
+          {item && (step === S_WHEN || (step === S_DETAILS && (item.key === OTHER_KEY || item.fields.some((f) => f.required)))) && <RequiredLegend />}
           {loading ? <Loading what="the catalogue" /> : items.length === 0 ? (
             <EmptyCta icon={Inbox} title="Nothing to request yet" hint="No request items are published for you yet. If something is broken, report it and the team will help."
               action={<Link href="/helpdesk/portal/report"><Btn variant="primary">Report an issue</Btn></Link>} />
@@ -353,7 +359,7 @@ export default function RequestSomething() {
                       ))}
                     </div>
                   )}
-                  <Question label="Anything else we should know?" required={item.key === OTHER_KEY}
+                  <Question label="Anything else we should know?" required={item.key === OTHER_KEY} tag={<FillTagChip fill={fill} field="notes" />}
                     error={errAt === S_DETAILS && item.key === OTHER_KEY && isEmptyHtml(notes) ? "Describe what you need." : null}
                     hint="Why you need it, who it's for, when you need it by.">
                     <RichEditor value={notes} onChange={setNotes} compact minHeight={110} ariaLabel="Anything else we should know?"
@@ -378,9 +384,11 @@ export default function RequestSomething() {
                     <Question label="Is it about a device or system?" hint="Optional: link it so the team has its details.">
                       <AssetPicker value={asset} onChange={setAsset} />
                     </Question>
-                    <Question label="Where are you?" hint="Optional: site, building and floor.">
-                      <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
-                    </Question>
+                    {hasLocations && (  /* deploy 4: no locations set up = no question */
+                      <Question label="Where are you?" hint="Optional: site, building and floor.">
+                        <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
+                      </Question>
+                    )}
                   </div>
                   <Question label="Attachments" hint="Optional: a quote, a form or a screenshot (paste with Ctrl+V).">
                     <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
@@ -587,7 +595,7 @@ function Done({ done, affected, urgency, again }: { done: { id: string; item: It
           <NextSteps items={[
             ...(done.approval ? [<span key="a"><BadgeCheck size={13} className="mr-1 inline text-amber-600" />It goes for approval{item.approver ? ` to ${item.approver}` : ""} first. The clock starts once it&apos;s approved, and you&apos;ll hear the decision.</span>] : []),
             `${item.team || "The team that looks after it"} picks it up${item.slaHours != null ? ` and usually finishes within ${hours(item.slaHours)}` : ""}.`,
-            "You get updates here and by email, and can reply any time in My Requests.",
+            "You get updates here and by email, and can reply any time in My requests.",
           ]} />
         </div>
         <div className="flex flex-wrap justify-center gap-2">

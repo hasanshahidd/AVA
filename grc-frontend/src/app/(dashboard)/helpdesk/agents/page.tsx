@@ -33,7 +33,7 @@ const ROLES: { key: string; label: string; hint: string }[] = [
   { key: "admin", label: "Admin", hint: "Everything an agent can do, plus Service Desk Admin" },
 ];
 const REASON: Record<string, string> = {
-  not_a_user: "Not a user in this workspace",
+  not_a_user: "Not a user here",
   deactivated: "Sign-in switched off",
   no_agent: "No agent access",
   inactive: "Agent switched off",
@@ -99,7 +99,7 @@ function AgentsAndAccess() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       <PageHeader icon={Headset} title="Agents & access"
         subtitle="Everyone who uses the Help Desk: their access, teams and skills, and what stops them taking tickets."
         actions={<>
@@ -142,10 +142,11 @@ function AgentsAndAccess() {
               <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-[#EEF3F8] text-left text-[11px] font-bold uppercase tracking-wider text-[#475569]">
                   <tr>
-                    <th className="px-3 py-2">Person</th>
-                    {ROLES.map((r) => <th key={r.key} className="px-2 py-2" title={r.hint}>{r.label}</th>)}
-                    <th className="px-3 py-2">Teams</th><th className="px-3 py-2">Skills</th><th className="px-3 py-2">Availability</th>
-                    <th className="px-3 py-2">Can take tickets?</th>
+                    <th className="px-3 py-2">Person and teams</th>
+                    {/* qa5 B3: the three levels share one column so the table fits its card at 1280 */}
+                    <th className="px-2 py-2" title="Requester, Agent and Admin: switch a level on to grant it">Access</th>
+                    <th className="px-3 py-2">Availability and skills</th>
+                    <th className="whitespace-nowrap px-3 py-2">Can take tickets?</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -158,46 +159,48 @@ function AgentsAndAccess() {
                             <div className="font-medium text-[var(--color-text)]">{p.name}
                               {p.platform_admin && <span className="ml-1.5 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">Platform admin</span>}</div>
                             <div className="break-all text-xs text-slate-500">{p.email}</div>
+                            {/* qa5 B3: teams sit under the name so the table fits its card at 1280 */}
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {p.teams.map((t) => (
+                                <span key={t.id} className="inline-flex items-center rounded-full bg-[#EEF1F5] text-[11.5px] font-medium text-[#334155]">
+                                  <button type="button" onClick={() => setTeam(String(t.id))} title={`Show everyone in ${t.name}`}
+                                    className="rounded-full px-2 py-0.5 hover:bg-[#E2E5EC]">{t.name}</button>
+                                  {canManage && t.member_id != null && (
+                                    <button type="button" onClick={() => leaveTeam(p, t)} aria-label={`Remove ${p.name} from ${t.name}`} title={`Remove from ${t.name}`}
+                                      className="-ml-1 mr-0.5 rounded-full p-0.5 text-[#94A3B8] hover:bg-rose-50 hover:text-rose-600"><X size={11} /></button>
+                                  )}
+                                </span>
+                              ))}
+                              {canManage && p.user_id != null && (
+                                <button type="button" onClick={() => setAdding({ person: p })} aria-label={`Add ${p.name} to a team`}
+                                  className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11.5px] font-semibold text-[#005B96] hover:bg-[#005B96]/10"><Plus size={12} /> Team</button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
-                      {ROLES.map((r) => (
-                        <td key={r.key} className="px-2 py-2" title={r.hint}>
-                          {p.user_id == null ? <span className="text-xs text-slate-400">–</span> : (
-                            <span className={busy === `${p.email}:${r.key}` ? "opacity-50" : ""}>
-                              <Toggle checked={p.roles.includes(r.key)} onChange={(v) => canManage && setRole(p, r.key, v)} ariaLabel={`${r.label} for ${p.name}`} />
-                            </span>
-                          )}
-                        </td>
-                      ))}
-                      <td className="px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-1">
-                          {p.teams.map((t) => (
-                            <span key={t.id} className="inline-flex items-center rounded-full bg-[#EEF1F5] text-[11.5px] font-medium text-[#334155]">
-                              <button type="button" onClick={() => setTeam(String(t.id))} title={`Show everyone in ${t.name}`}
-                                className="rounded-full px-2 py-0.5 hover:bg-[#E2E5EC]">{t.name}</button>
-                              {canManage && t.member_id != null && (
-                                <button type="button" onClick={() => leaveTeam(p, t)} aria-label={`Remove ${p.name} from ${t.name}`} title={`Remove from ${t.name}`}
-                                  className="-ml-1 mr-0.5 rounded-full p-0.5 text-[#94A3B8] hover:bg-rose-50 hover:text-rose-600"><X size={11} /></button>
-                              )}
-                            </span>
-                          ))}
-                          {canManage && p.user_id != null && (
-                            <button type="button" onClick={() => setAdding({ person: p })} aria-label={`Add ${p.name} to a team`}
-                              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11.5px] font-semibold text-[#005B96] hover:bg-[#005B96]/10"><Plus size={12} /> Team</button>
-                          )}
-                        </div>
+                      <td className="px-2 py-2">
+                        {p.user_id == null ? <span className="text-xs text-slate-400">–</span> : (
+                          <div className="flex flex-col gap-1">
+                            {ROLES.map((r) => (
+                              <div key={r.key} title={r.hint} className={`flex items-center justify-between gap-2 whitespace-nowrap text-[11.5px] text-[#475569] ${busy === `${p.email}:${r.key}` ? "opacity-50" : ""}`}>
+                                {r.label}
+                                <Toggle checked={p.roles.includes(r.key)} onChange={(v) => canManage && setRole(p, r.key, v)} ariaLabel={`${r.label} for ${p.name}`} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         {p.agent ? (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip value={p.agent.availability} map={AVAIL_CHIP} />
                             <SkillChips skills={skills.data?.agents?.[p.agent.name]} empty="No skills yet" />
                             {canManage && <button aria-label={`Edit skills for ${p.name}`} onClick={() => setEditing(p)} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[#64748B] hover:bg-[#F6F7FB]"><Pencil size={13} /></button>}
                           </div>
                         ) : <span className="text-xs text-slate-400">–</span>}
                       </td>
-                      <td className="px-3 py-2">{p.agent ? <Chip value={p.agent.availability} map={AVAIL_CHIP} /> : <span className="text-xs text-slate-400">–</span>}</td>
-                      <td className="px-3 py-2">
+                      <td className="min-w-[10rem] px-3 py-2">
                         <Readiness p={p} canManage={canManage} busy={busy}
                           giveAgent={() => setRole(p, "agent", true)} activate={() => setActive(p, true)} deactivate={() => setActive(p, false)}
                           addTeam={() => setAdding({ person: p })} remove={() => removeOrphan(p)} />
@@ -228,7 +231,7 @@ function Readiness({ p, canManage, busy, giveAgent, activate, deactivate, addTea
 }) {
   const fix = (label: string, onClick: () => void, key: string, danger = false) => canManage && (
     <button type="button" onClick={onClick} disabled={busy === key}
-      className={`rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold disabled:opacity-50 ${danger ? "text-rose-700 hover:bg-rose-50" : "text-[#005B96] hover:bg-[#005B96]/10"}`}>{label}</button>
+      className={`whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold disabled:opacity-50 ${danger ? "text-rose-700 hover:bg-rose-50" : "text-[#005B96] hover:bg-[#005B96]/10"}`}>{label}</button>
   );
   if (!p.blockers.length) {
     return (
@@ -242,11 +245,16 @@ function Readiness({ p, canManage, busy, giveAgent, activate, deactivate, addTea
   return (
     <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
       {p.blockers.map((b) => (
-        <li key={b} className="flex flex-wrap items-center gap-1 text-xs">
-          <span className={`font-semibold ${b === "not_a_user" ? "text-rose-700" : "text-amber-700"}`}>{REASON[b] || "Can't take tickets"}</span>
-          {b === "not_a_user" && <>{canManage && <span className="text-slate-500">: remove?</span>}{fix("Remove…", remove, `${p.email}:rm`, true)}</>}
+        <li key={b} className={`flex items-center gap-1 text-xs ${b === "not_a_user" ? "flex-nowrap whitespace-nowrap" : "flex-wrap"}`}>
+          {b === "not_a_user"
+            ? <span title="This address has no user account in this workspace, so it can't sign in or take tickets"
+                className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">{REASON[b]}</span>
+            : <span className="font-semibold text-amber-700">{REASON[b] || "Can't take tickets"}</span>}
+          {b === "not_a_user" && fix("Remove", remove, `${p.email}:rm`, true)}
           {b === "deactivated" && <Link href="/admin/users" className="font-semibold text-[#005B96] hover:underline">Administration → Users</Link>}
-          {(b === "no_agent" || b === "no_ticket_access") && fix("Give agent access", giveAgent, giveKey)}
+          {/* one "Give agent access" per person, on the first reason it fixes (qa5: it showed twice) */}
+          {(b === "no_agent" || b === "no_ticket_access") && b === p.blockers.find((x) => x === "no_agent" || x === "no_ticket_access")
+            && fix("Give agent access", giveAgent, giveKey)}
           {b === "inactive" && fix("Activate", activate, `${p.email}:active`)}
           {b === "no_team" && fix("Add to team", addTeam, "")}
         </li>

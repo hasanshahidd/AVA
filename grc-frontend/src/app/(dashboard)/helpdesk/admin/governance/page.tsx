@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * /helpdesk/admin/governance: every section is its own sub-page now (/helpdesk/admin/governance/<section>).
+ * /helpdesk/admin/governance: r15 — every section is a tab of a Settings page (/helpdesk/settings/<page>?tab=<section>).
  * Old links (?tab=groups, ?tab=transitions&process=change …) go to their sub-page with the other
  * parameters kept; ?tab=sla goes to Settings → SLA policies, its one home. replace(): no Back bounce.
  */

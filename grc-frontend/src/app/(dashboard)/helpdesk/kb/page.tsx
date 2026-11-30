@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Agent Console — Knowledge Base (list + authoring).
+ * Agent Console — Knowledge base (list + authoring).
  *
  * Agents with helpdesk:kb:author can create/edit articles here (the list used to
  * be read-only — there was no authoring UI, so KB could only be filled via the
@@ -265,7 +265,7 @@ function KnowledgeBasePage() {
 
   return (
     <div ref={rootRef} className="space-y-3">
-      <PageHeader icon={BookOpen} title="Knowledge Base" subtitle={`${articles.length} article${articles.length === 1 ? "" : "s"}`}
+      <PageHeader icon={BookOpen} title="Knowledge base" subtitle={`${articles.length} article${articles.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />

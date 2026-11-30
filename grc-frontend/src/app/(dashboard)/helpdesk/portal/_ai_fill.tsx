@@ -18,11 +18,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, Loader2, Sparkles, Undo2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { textToHtml } from "@/components/editor/content";
 import { hdCall } from "../_admin";
+import { confirmDialog } from "../_confirm";
 
 type Status = { configured: boolean; form_suggestions: boolean };
 export type FillSource = "ai" | "kb";
-export type Bind = { value: string; set: (v: string, label: string) => void; label?: string };
+/** `refine`: a text the AI rewrites from what was typed (deploy 4: the request notes). Its typed value is not sent as
+ *  a field value (so it is a rewrite, not a rival draft), it is always offered, and `refine` turns the AI's text into
+ *  the field's new value (or null to keep it). */
+export type Bind = { value: string; set: (v: string, label: string) => void; label?: string;
+  refine?: (ai: string) => string | null | Promise<string | null> };
+
+/** The AI's plain-text draft as editor HTML: one paragraph per fact, the "Label: ___" lines it still needs as a list. */
+export function aiTextToHtml(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n")
+    .map((l) => l.replace(/^\s*(?:[-*\u2022]|\d+[.)])\s+/, "").trim()).filter(Boolean);
+  const missing = (l: string) => /_{2,}\s*$/.test(l);
+  const asks = lines.filter(missing);
+  return lines.filter((l) => !missing(l)).map((l) => textToHtml(l)).join("")
+    + (asks.length ? `<p><strong>Please add:</strong></p><ul>${asks.map((l) => `<li>${textToHtml(l)}</li>`).join("")}</ul>` : "");
+}
+const SHORT_TEXT = 40; // fewer typed characters: the AI's clearer version may replace them (after a confirm)
+
+/** deploy 4 / qa5 B4: the AI's clearer version of a details box (`html`, `text` = what is typed now): it fills an
+ *  empty box, replaces a few typed words after a confirm, else goes below them. The fill tag's Undo restores. */
+export async function refineDetails(ai: string, html: string, text: string): Promise<string | null> {
+  const out = aiTextToHtml(ai);
+  if (!out) return null;
+  if (!text) return out;
+  const replace = text.length < SHORT_TEXT && await confirmDialog({ title: "Use the clearer version?",
+    message: "Replace what you wrote with the version the AI drafted? You can undo it.", confirmLabel: "Replace", cancelLabel: "Add it below" });
+  return replace ? out : html + out;
+}
 export type FillTag = { source: FillSource; label: string; before: string; value: string; reason?: string };
 type Suggestion = { field: string; value: unknown; label: string; confidence: number; reason?: string };
 
@@ -71,6 +99,7 @@ export function useAutoFill({ form, text, fields }: {
 
   const free = (k: string) => {
     const b = live.current.fields[k];
+    if (b?.refine) return true; // a rewrite of what they typed: pressing the button asks for it
     if (!b || owned.current.has(k)) return false;
     const cur = str(b.value);
     const t = live.current.tags[k];
@@ -103,13 +132,20 @@ export function useAutoFill({ form, text, fields }: {
     const ctl = new AbortController();
     inflight.current = ctl;
     setBusy(true); setNote(null);
-    const values = Object.fromEntries(Object.entries(live.current.fields).map(([k, b]) => [k, str(b.value)]));
+    const values = Object.fromEntries(Object.entries(live.current.fields).map(([k, b]) => [k, b.refine ? "" : str(b.value)]));
     try {
       const r = await apiClient.post("/helpdesk/ai/suggest-fields",
         { form, text: live.current.text, values, fields: Object.keys(values) }, { signal: ctl.signal, timeout: TIMEOUT_MS });
       if (ctl.signal.aborted) return;
       const list: Suggestion[] = Array.isArray(r.data?.suggestions) ? r.data.suggestions : [];
       const patch = Object.fromEntries(list.map((s) => [s.field, { value: str(s.value), label: s.label, reason: s.reason }]));
+      for (const [k, p] of Object.entries(patch)) {
+        const refine = live.current.fields[k]?.refine;
+        if (!refine) continue;
+        const v = await refine(p.value);
+        if (v === null) delete patch[k]; else patch[k] = { ...p, value: v };
+      }
+      if (ctl.signal.aborted) return;
       const filled = fillFrom("ai", patch);
       if (filled.length) hdCall("post", "/helpdesk/ai/accepted", { form, fields: filled }); // audit only
       // a fill speaks through its tags; only a press of the button that changed nothing says why

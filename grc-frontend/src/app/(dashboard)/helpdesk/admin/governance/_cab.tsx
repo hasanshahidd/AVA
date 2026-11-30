@@ -77,10 +77,10 @@ export function CabTab() {
       <KpiStrip>
         <KpiTile label="Change types to CAB" value={ct.loading ? "…" : `${cabTypes.length} of ${types.length}`}
           sub={cabTypes.map((t) => t.name).join(", ") || "none need CAB"} hint="Change types that always need CAB review. Opens Change types."
-          href="/helpdesk/admin/governance/change-types" />
+          href="/helpdesk/settings/approvals?tab=change-types" />
         <KpiTile label="Risk cells to CAB" value={rm.loading ? "…" : `${cabCells.length} of ${cells.length}`}
           sub="force CAB whatever the type" hint="Impact × likelihood cells marked CAB required. Opens the risk matrix."
-          href="/helpdesk/admin/governance/risk-matrix" />
+          href="/helpdesk/settings/approvals?tab=risk-matrix" />
         <KpiTile label="Quorum" value={quorum ? <span className="text-[15px]">{quorum.detail || "Set"}</span> : "Not set"} tone={quorum ? "default" : "warn"}
           sub={quorum ? quorum.item : "add how many must agree"} hint={quorum ? "Edit the quorum setting." : "Add a Quorum setting."}
           onClick={() => openOrAdd(quorum, "Quorum")} />

@@ -75,7 +75,7 @@ export function SkillsHowTo() {
       <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#0F172A]"><Sparkles size={14} className="text-[#005B96]" /> How skills-based routing works</div>
       <ol className="m-0 list-decimal space-y-0.5 pl-5">
         <li>Give agents their skills on <b>Agents</b> (proficiency 1 basic, 2 skilled, 3 expert).</li>
-        <li>Say which skills a ticket needs on <b>Service Catalogue → Skill requirements</b>: by incident category (covers its subcategories), ticket type, business service or request item.</li>
+        <li>Say which skills a ticket needs on <b>Service catalogue → Skill requirements</b>: by incident category (covers its subcategories), ticket type, business service or request item.</li>
         <li>Turn it on in <b>Settings → General → Auto-assignment → Skills-based</b>.</li>
       </ol>
       <p className="m-0 mt-1">A new ticket then goes to the least-busy agent in its team who has every required skill at the required level. If nobody qualifies, or the ticket needs no skill, it falls back to round robin, and the ticket's timeline says why.</p>

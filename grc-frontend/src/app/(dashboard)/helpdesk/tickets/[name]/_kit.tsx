@@ -40,8 +40,9 @@ export function Empty({ title, children, action }: { title: string; children?: R
 /** Right-rail property: label left, value right, one tidy row. */
 export function RailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2 py-1">
-      <span className="truncate text-[11.5px] text-[#64748B]" title={label}>{label}</span>
+    // label above the value: the rail is narrow, so pickers and long names (statuses, departments) get its full width
+    <div className="flex flex-col gap-0.5 py-1">
+      <span className="text-[11px] font-medium text-[#64748B]">{label}</span>
       <div className="min-w-0 text-[12.5px] text-[#0F172A]">{children}</div>
     </div>
   );

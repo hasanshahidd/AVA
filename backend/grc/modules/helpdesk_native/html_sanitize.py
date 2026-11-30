@@ -192,7 +192,7 @@ def html_to_text(value: Optional[str], *, force: bool = False) -> str:
 # HDTicket columns the editor writes (description + the process-extension text fields).
 RICH_TICKET_FIELDS = (
     "description", "symptom", "root_cause", "workaround", "problem_resolution",
-    "implementation_plan", "backout_plan", "resolution_details",
+    "implementation_plan", "backout_plan", "test_plan", "resolution_details",
 )
 
 

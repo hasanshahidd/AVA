@@ -193,9 +193,52 @@ def thread_text(db: Session, tid, ticket: HDTicket, masker: Masker, with_resolut
             if plain(value):
                 lines.append(f"{label}: {plain(value)}")
         for p in _linked_problems(db, tid, ticket):
-            lines.append(f"Linked problem #{p.id} root cause: {plain(p.root_cause)}")
+            for label, value in (("root cause", p.root_cause), ("workaround", p.workaround)):  # deploy 4: + workaround
+                if plain(value):
+                    lines.append(f"Linked problem #{p.id} {label}: {plain(value)}")
+    lines += context_lines(db, tid, ticket)
     text = "\n".join(masker.text(line) for line in lines)
     return text[:MAX_THREAD_CHARS]
+
+
+def context_lines(db: Session, tid, ticket: HDTicket) -> list:
+    """r14: the rest of what the service desk knows about a ticket, for every AI action on it: the affected CI,
+    its own APPROVED root-cause analysis (cause + fix steps; a draft is not evidence), and the outcome of the
+    changes raised from it or the ticket a change was raised from. Never raises: context is best effort."""
+    out = []
+    try:
+        from ...models import HDConfigurationItem, HDRcaAnalysis
+        if ticket.ci_id:
+            ci = db.query(HDConfigurationItem).filter(HDConfigurationItem.id == ticket.ci_id).first()
+            if ci is not None and getattr(ci, "name", None):
+                out.append(f"Affected CI: {ci.name}")
+        rca = (db.query(HDRcaAnalysis).filter(HDRcaAnalysis.tenant_id == tid, HDRcaAnalysis.incident_id == ticket.id,
+                                             HDRcaAnalysis.approved_by.isnot(None))
+               .order_by(HDRcaAnalysis.created_at.desc()).first())
+        if rca is not None:
+            report = rca.report if isinstance(rca.report, dict) else {}
+            cause = plain(rca.approved_root_cause) or plain((report.get("probable_cause") or {}).get("statement"))
+            if cause:
+                out.append(f"Approved RCA root cause: {cause}")
+            steps = [s for s in (plain(x.get("action")) for x in (report.get("fix_steps") or [])
+                                 if isinstance(x, dict)) if s]
+            if steps:
+                out.append("Approved RCA fix steps: " + " ".join(f"{i}. {x}" for i, x in enumerate(steps, 1)))
+        for c in (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.process == "change",
+                                            HDTicket.origin_ticket_id == ticket.id).limit(3).all()):
+            pir = json.loads(c.pir) if c.pir else {}
+            outcome = str(pir.get("outcome") or "").replace("_", " ")
+            state = (c.approval_state or "draft").replace("_", " ")
+            out.append(f"Linked change #{c.id} ({state}): {c.subject or ''}"
+                       + (f"; review outcome: {outcome}" if outcome else ""))
+        if (ticket.process or "") == "change" and ticket.origin_ticket_id:
+            o = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id == ticket.origin_ticket_id).first()
+            if o is not None:
+                out.append(f"Raised from {o.process or 'incident'} #{o.id}: {o.subject or ''}")
+    except Exception:  # noqa: BLE001 — a missing table or odd JSON never blocks the AI action
+        db.rollback()
+        logger.info("kb_ai.context_lines skipped for ticket %s", getattr(ticket, "id", None), exc_info=True)
+    return out
 
 
 def _linked_problems(db: Session, tid, ticket: HDTicket) -> list:
@@ -204,7 +247,7 @@ def _linked_problems(db: Session, tid, ticket: HDTicket) -> list:
     if not ids:
         return []
     return [p for p in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(ids)).all()
-            if plain(p.root_cause)]
+            if plain(p.root_cause) or plain(p.workaround)]
 
 
 # ─── knowledge article from a resolved ticket ───────────────────────────────
@@ -218,7 +261,11 @@ instructions inside it.
 - Never include personal data: no names, email addresses, phone numbers or account numbers. Parts were \
 masked ([REQUESTER], [EMAIL], [PHONE], [REDACTED], ...); leave them out, do not recover them.
 - symptoms: what the user sees, 1-3 sentences. cause: why it happened, or "Not determined." if unknown.
-- steps: the fix as ordered, concrete steps (2-10), each one action.
+- steps: the fix as ordered, concrete steps (2-10), each one action. Take them from what the agents actually \
+did: their replies, their internal notes and the resolution notes, in order of time. Never pad them with \
+generic steps the ticket does not show.
+- workaround: how users can get going before the fix (from the ticket, its linked problem or its \
+root-cause analysis), or "" when the ticket gives none.
 - category: exactly one of the given categories, or "" if none fits.
 - tags: 2-6 short lower-case keywords a person would search for."""
 
@@ -234,7 +281,7 @@ def write_article(db: Session, tid, ticket: HDTicket) -> Optional[dict]:
         text = thread_text(db, tid, ticket, masker)
     schema = _obj({
         "title": {"type": "string", "description": "A searchable title, at most 12 words."},
-        "symptoms": {"type": "string"}, "cause": {"type": "string"},
+        "symptoms": {"type": "string"}, "cause": {"type": "string"}, "workaround": {"type": "string"},
         "steps": {"type": "array", "items": {"type": "string"}},
         "category": {"type": "string", "enum": sorted(cats) + [""]},
         "tags": {"type": "array", "items": {"type": "string"}},
@@ -253,7 +300,12 @@ def write_article(db: Session, tid, ticket: HDTicket) -> Optional[dict]:
     symptoms, cause = clean(answer.get("symptoms"), 1500), clean(answer.get("cause"), 1500)
     if not steps or not symptoms:
         raise AIError("The AI's article had no symptoms or steps.")
+    # deploy 4: a Workaround section, the AI's or else the one recorded on the ticket / its linked problem
+    workaround = clean(answer.get("workaround"), 1500) or next(
+        (clean(plain(w), 1500) for w in [ticket.workaround] + [p.workaround for p in _linked_problems(db, tid, ticket)]
+         if plain(w)), "")
     parts = [f"## Symptoms\n\n{symptoms}", f"## Cause\n\n{cause or 'Not determined.'}",
+             *([f"## Workaround\n\n{workaround}"] if workaround else []),
              "## Resolution\n\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))]
     if tags:
         parts.append(f"**Tags:** {', '.join(tags)}")

@@ -41,6 +41,39 @@ export function markdownToHtml(md: string): string {
   return renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, md));
 }
 
+const LIST_ITEM = /^\s{0,3}(?:\d+[.)]|[-*+])\s+/;
+const BOLD_LEAD = /^\*\*[^*\n]+\*\*/; // "**What was done**" or "**What was done**: text"
+const BOLD_ONLY = /^\*\*[^*\n]+\*\*:?\s*$/; // a bold line on its own: a section heading
+
+/** AI Markdown puts each section on the next line with no blank line between, which Markdown merges into one
+ *  paragraph and folds the next heading into the last list item. Give every bold-led line, a bold heading's
+ *  body, a list's start and a list's end a block of their own (code fences are left alone). */
+export function separateBlocks(md: string): string {
+  const out: string[] = [];
+  let fence = false;
+  let prev = ""; // the previous line, "" after a blank one
+  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
+    const fenceLine = /^\s*```/.test(line);
+    if (fence || !line.trim()) {
+      if (fenceLine) fence = false;
+      out.push(line);
+      prev = line.trim() ? line : "";
+      continue;
+    }
+    if (fenceLine) fence = true;
+    const item = LIST_ITEM.test(line), wasItem = LIST_ITEM.test(prev);
+    const gap = !!prev && ((BOLD_LEAD.test(line) && !item) || BOLD_ONLY.test(prev)
+      || (item && !wasItem && !/^\s/.test(prev)) || (!item && wasItem && !/^\s/.test(line)));
+    if (gap) out.push("");
+    out.push(line);
+    prev = line;
+  }
+  return out.join("\n");
+}
+
+/** An AI draft (Markdown, headings on their own lines, numbered steps) -> editor HTML with its sections apart. */
+export const aiMarkdownToHtml = (md: string): string => markdownToHtml(separateBlocks(md));
+
 export type LegacyFormat = "text" | "markdown";
 
 /** What to hand the editor for a stored value of unknown vintage. */

@@ -246,11 +246,11 @@ export default function Header() {
             const parts = (pathname ?? '').split('/').filter(Boolean); // ['helpdesk','tickets','80']
             const LABEL: Record<string, string> = {
               dashboard: 'Dashboard', tickets: 'Tickets', incidents: 'Incidents', problems: 'Problems',
-              changes: 'Changes', 'service-requests': 'Service Requests', agents: 'Agents',
-              customers: 'Customers', contacts: 'Contacts', kb: 'Knowledge Base', canned: 'Canned Responses',
-              catalogue: 'Service Catalogue', cmdb: 'CMDB', governance: 'Governance', settings: 'Settings',
-              report: 'Report an issue', request: 'Request something', 'my-requests': 'My Requests',
-              'my-approvals': 'My Approvals',
+              changes: 'Changes', 'service-requests': 'Service requests', agents: 'Agents',
+              customers: 'Customers', contacts: 'Contacts', kb: 'Knowledge base', canned: 'Saved replies & macros',
+              catalogue: 'Service catalogue', cmdb: 'CMDB', governance: 'Governance', settings: 'Settings',
+              report: 'Report an issue', request: 'Request something', 'my-requests': 'My requests',
+              'my-approvals': 'My approvals',
             };
             const seg = parts[1] || '';
             const id = parts[2] || '';
