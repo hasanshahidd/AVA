@@ -27,6 +27,12 @@ var myVariableNames = []string{
 	"validate_password.policy", "audit_log_file", "audit_log_policy", "max_connect_errors",
 }
 
+// myMariaUsersSQL: MariaDB's mysql.user view has no account_locked column; JSON_VALUE gives 1 (or true) when locked.
+// Verified on MariaDB 12.3.2 with a SELECT-only login (ACCOUNT LOCK user -> Y).
+const myMariaUsersSQL = "SELECT u.user, u.host, u.plugin, IF(JSON_VALUE(g.priv,'$.account_locked') IN ('1','true'),'Y','N'), " +
+	"u.password_expired, u.ssl_type FROM mysql.user u LEFT JOIN mysql.global_priv g ON g.user = u.user AND g.host = u.host " +
+	"ORDER BY u.user, u.host"
+
 func myClient(c Config) string {
 	if c.Binary != "" {
 		return c.Binary
@@ -163,8 +169,12 @@ func myCollect(c Config) (*Report, error) {
 		"config_files": strings.Join(r.ConfigPaths, ", "),
 	}, err)
 	rows, err = myQuery(c, "SELECT user, host, plugin, account_locked, password_expired, ssl_type FROM mysql.user ORDER BY user, host")
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "account_locked") { // MariaDB < 10.4 has no such column
-		rows, err = myQuery(c, "SELECT user, host, plugin, '', password_expired, ssl_type FROM mysql.user ORDER BY user, host")
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "account_locked") { // MariaDB: no such column
+		// 10.4+ keeps the lock flag in mysql.global_priv; older MariaDB: lock state unknown
+		rows, err = myQuery(c, myMariaUsersSQL)
+		if err != nil {
+			rows, err = myQuery(c, "SELECT user, host, plugin, '', password_expired, ssl_type FROM mysql.user ORDER BY user, host")
+		}
 	}
 	r.Props["users"] = Section(Records(rows, "user", "host", "auth_plugin", "account_locked", "password_expired", "ssl_type"), err)
 	rows, err = myQuery(c, "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name")

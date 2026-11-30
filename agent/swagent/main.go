@@ -85,8 +85,13 @@ func saveState(s state) error {
 
 // loadConfig puts the installer's url/tenant/enroll/proxy into the env (a Windows
 // service does not reliably inherit Machine env set just before it starts).
-func loadConfig() {
-	b, err := os.ReadFile(filepath.Join(stateDir(), "config.json"))
+func loadConfig() { loadConfigFrom(stateDir()) }
+
+// loadConfigFrom: this agent's own config.json wins over inherited env. The OS agent's
+// Windows installer sets Machine-level AVA_URL/AVA_ENROLL; a software agent service
+// inherits them after a reboot and would otherwise enroll with the OS agent's spent token.
+func loadConfigFrom(dir string) {
+	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return
 	}
@@ -95,7 +100,7 @@ func loadConfig() {
 		return
 	}
 	for k, v := range map[string]string{"AVA_URL": c.URL, "AVA_TENANT": c.Tenant, "AVA_ENROLL": c.Enroll, "HTTPS_PROXY": c.Proxy} {
-		if v != "" && os.Getenv(k) == "" {
+		if v != "" {
 			_ = os.Setenv(k, v)
 		}
 	}

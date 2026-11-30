@@ -211,3 +211,10 @@ func TestAppSummary(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// The MariaDB account-lock query must pass the agent's own read-only gate (it is run as-is).
+func TestMariaUsersSQLIsReadOnly(t *testing.T) {
+	if err := ReadOnlySQL(myMariaUsersSQL); err != nil {
+		t.Fatal(err)
+	}
+}

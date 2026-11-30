@@ -80,7 +80,8 @@ LIBRARY: List[Dict[str, Any]] = [
      "cis": "CIS Oracle MySQL 5.6 to 8.4",
      "login": {"linux": "No login needed when root can sign in over the local socket (auth_socket). Otherwise create {dir}/local.json "
                         "with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}. It never leaves this server.",
-               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}, "
+               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}} "
+                          "(add \"port\" if not 3306; GRANT it SELECT ON mysql.* and SHOW DATABASES, or other databases stay hidden), "
                           "then run Restart-Service {svc}. The file stays on this server; the agent never sends it."}},
     {"key": "mariadb", "name": "MariaDB", "category": "database", "built": True, "runner": "mysql_sql",
      "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
@@ -89,7 +90,8 @@ LIBRARY: List[Dict[str, Any]] = [
      "cis": "No CIS MariaDB benchmark in the library",
      "login": {"linux": "No login needed when root can sign in over the local socket (unix_socket). Otherwise create {dir}/local.json "
                         "with a read-only user. It never leaves this server.",
-               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}, "
+               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}} "
+                          "(add \"port\" if not 3306; GRANT it SELECT ON mysql.* and SHOW DATABASES, or other databases stay hidden), "
                           "then run Restart-Service {svc}. The file stays on this server."}},
     {"key": "mssql", "name": "Microsoft SQL Server", "category": "database", "built": True, "runner": "mssql_sql",
      "os": ["windows", "linux"], "arch": {"windows": ["amd64"], "linux": ["amd64", "arm64"]},
