@@ -200,7 +200,7 @@ export default function VulnCommandCenter({
     queryKey: ['idash', 'vuln-overview', key, f], queryFn: () => findingsSummary(f, by), staleTime: 60_000, placeholderData: keepPreviousData, retry: 1,
   });
   const sum = useQuery(sumQ('open', P, 'asset'));   // groups = the hosts that carry a matching finding
-  const ch = useQuery(sumQ('crit-high', { ...P, severity: 'critical,high' }));
+  const ch = useQuery(sumQ('crit-high', { ...P, severity: P.severity ? P.severity.split(',').filter((v) => v === 'critical' || v === 'high').join(',') || 'none' : 'critical,high' }));   // within a severity page filter, never wider than it
   const fam = useQuery(sumQ('family', without(P, ['family']), 'family'));
   const pri = useQuery(sumQ('priority', without(P, ['priority']), 'priority'));
   const life = useQuery(sumQ('status', { ...without(P, ['status']), state: 'all' }, 'status'));

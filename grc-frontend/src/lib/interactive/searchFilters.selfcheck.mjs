@@ -35,4 +35,6 @@ assert.equal(withFilter({ entity: 'hosts', where: [], q: '', relations: [] }, ca
 assert.deepEqual(carry('findings', { severity: 'critical,high', kev: '1', source: 'nessus' }, (k) => k), { f: { sev: 'critical,high', kev: 'yes' }, dropped: ['source'] });
 assert.deepEqual(carry(undefined, { status: 'Up' }, () => 'Status'), { f: {}, dropped: ['Status'] });
 assert.deepEqual(registerFilters('assets', { crit: 'high', dept: 'Finance', sev: 'critical' }, cat), { filters: { criticality: 'high', department: 'finance' }, dropped: ['sev'] });
+assert.deepEqual(registerFilters('riskAssets', { exposed: 'yes', crit: 'High', dept: 'Finance', os: 'x' }, cat), { filters: { side: 'external', criticality: 'high', department: 'finance' }, dropped: ['os'] });
+assert.deepEqual(carry('riskAssets', { side: 'internal', band: 'severe' }, (k) => k), { f: { exposed: 'no' }, dropped: ['band'] });
 console.log('searchFilters self-check passed');

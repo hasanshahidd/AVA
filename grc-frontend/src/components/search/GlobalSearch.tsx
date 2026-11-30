@@ -238,7 +238,19 @@ function Palette({ onClose, preset }: { onClose: () => void; preset: EverywhereD
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const cur = flat[Math.min(active, flat.length - 1)];
 
-  useEffect(() => { setActive(0); setRelFocus(-1); }, [full, scope]);
+  const [moved, setMoved] = useState(false);       // the arrow keys picked a result: Enter opens it; otherwise Enter opens the full list
+  useEffect(() => { setActive(0); setRelFocus(-1); setMoved(false); }, [full, scope]);
+  /** Enter with nothing picked: the module register when the search is scoped to one module, else Explore with every result. */
+  const fullList = (): string | null => {
+    if (!ready || onlyTickets) return null;
+    if (picks.types.length === 1) {
+      const inside = insideLink(picks.types[0], plain, picks, cat);
+      if (inside && !inside.dropped.length) return inside.href;
+      const g = res.data?.groups.find((x) => x.key === picks.types[0]);
+      if (g?.q) return exploreHref(g.q);
+    }
+    return exploreHref(full);
+  };
   useEffect(() => { list.current?.querySelector('[data-active="1"]')?.scrollIntoView({ block: 'nearest' }); }, [active, sections]);
 
   const go = useCallback((href: string, newTab = false) => {
@@ -272,7 +284,7 @@ function Palette({ onClose, preset }: { onClose: () => void; preset: EverywhereD
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement !== el && e.key !== ' ') el?.focus();   // typing always lands in the box
     if (onButton && (e.key === 'Enter' || e.key === ' ')) return;        // a focused button is pressed, not the result
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault(); setRelFocus(-1);
+      e.preventDefault(); setRelFocus(-1); setMoved(true);
       if (flat.length) setActive((a) => (Math.min(a, flat.length - 1) + (e.key === 'ArrowDown' ? 1 : flat.length - 1)) % flat.length);
     } else if (e.key === 'ArrowRight' && (relFocus >= 0 || atEnd) && curRels.length) {
       e.preventDefault(); setRelFocus((r) => Math.min(r + 1, curRels.length - 1));
@@ -280,7 +292,9 @@ function Palette({ onClose, preset }: { onClose: () => void; preset: EverywhereD
       e.preventDefault(); setRelFocus((r) => r - 1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (relFocus >= 0 && curRels[relFocus]) openRelation(curRels[relFocus]);
+      const all = !moved && relFocus < 0 && document.activeElement === el ? fullList() : null;
+      if (all) go(all, e.ctrlKey || e.metaKey);
+      else if (relFocus >= 0 && curRels[relFocus]) openRelation(curRels[relFocus]);
       else choose(cur, e.ctrlKey || e.metaKey);
     }
   };
@@ -385,8 +399,8 @@ function Palette({ onClose, preset }: { onClose: () => void; preset: EverywhereD
                 )}
               </div>
               {s.items.map((it) => (
-                <Row key={it.id} it={it} on={cur?.id === it.id} q={plain} relFocus={cur?.id === it.id ? relFocus : -1}
-                  onHover={() => { setActive(flat.indexOf(it)); setRelFocus(-1); }} onChoose={(newTab) => choose(it, newTab)} onRelation={openRelation} onUnsave={unsave} />
+                <Row key={it.id} it={it} on={(moved || !fullList()) && cur?.id === it.id} q={plain} relFocus={cur?.id === it.id ? relFocus : -1}
+                  onHover={() => { setActive(flat.indexOf(it)); setRelFocus(-1); setMoved(true); }} onChoose={(newTab) => choose(it, newTab)} onRelation={openRelation} onUnsave={unsave} />
               ))}
             </div>
           ))}
@@ -398,7 +412,7 @@ function Palette({ onClose, preset }: { onClose: () => void; preset: EverywhereD
         </div>
 
         <div className="flex shrink-0 items-center gap-3 border-t border-[#F1F3F7] bg-[#FAFBFC] px-3.5 py-1.5 text-[11px] text-[#64748B]">
-          <span><Key>↑</Key><Key>↓</Key> move</span><span><Key><CornerDownLeft size={10} /></Key> open</span><span><Key>Ctrl</Key><Key><CornerDownLeft size={10} /></Key> new tab</span>
+          <span><Key>↑</Key><Key>↓</Key> pick a result</span><span data-enter-hint><Key><CornerDownLeft size={10} /></Key> {fullList() && !moved ? (picks.types.length === 1 ? 'open all in the module' : 'open all results in Explore') : 'open'}</span><span><Key>Ctrl</Key><Key><CornerDownLeft size={10} /></Key> new tab</span>
           <span><Key>→</Key> related records</span><span><Key>Esc</Key> close</span>
           {ready && res.data && <span className="ml-auto tabular-nums" data-took={res.data.took_ms}>{res.data.took_ms} ms</span>}
         </div>

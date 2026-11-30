@@ -15,14 +15,17 @@
  * shortcut: rows / adopt work on the rows the page has rendered (a paged table = the page shown), by hiding
  * rows in the DOM; a list that needs server-side search across pages should get the kit's SmartSearch instead.
  */
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Globe, LayoutGrid, Loader2, Search, X } from 'lucide-react';
 import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useDrill } from '@/lib/interactive/drill';
+import { findingsSummary } from '@/lib/interactive/api';
+import { applyRiskFilters, loadRisk } from '@/lib/interactive/entities/riskAssets';
+import { readNs, writeNs, type Filters } from '@/lib/interactive/filters';
 import { explore, globalSearch, searchError, type Hit } from '@/lib/interactive/search-api';
-import { openEverywhere, qualifiers, type Picks } from '@/lib/interactive/searchFilters';
+import { carriedKeys, carry, openEverywhere, qualifiers, reachingKeys, registerFilters, type Picks } from '@/lib/interactive/searchFilters';
 import { findLevel, type Level } from '@/lib/interactive/searchLevels';
 import { plainText } from '@/lib/interactive/specLinks';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
@@ -92,18 +95,20 @@ function Host({ children }: { children: ReactNode }) {
   }, [level]);
 
   // records: the level says so, or the page shows no list; rows / adopt: the page lists rows
-  const mode = !level || !dom || dom.kit ? null
+  const mode = level?.pf && dom ? 'records' : !level || !dom || dom.kit ? null
     : level.mode ?? (dom.foreign ? 'adopt' : dom.rows >= 2 || !level.types ? 'rows' : 'records');   // a level that names its mode keeps it (no flip when a box appears later)   // a page with no record type still gets a bar over its rows (0 of 0 when empty)
   const base = found && level?.base ? level.base(found.m) : '';
+  // a page whose cards cannot apply the applied search says so on every tile (a pf page marks its own tiles)
+  const unfiltered = !!mode && !!level && !level.pf && !!new URLSearchParams(key).get('ls.a');
   return (
     <div ref={wrap} className={mode ? 'flex h-full min-h-0 flex-col' : 'contents'}>
-      <style>{`[${HIDE}]{display:none !important}`}</style>
+      <style>{`[${HIDE}]{display:none !important}::highlight(${HL}){background:#FDE68A;color:inherit}[data-ls-unfiltered] [data-tile]{position:relative}[data-ls-unfiltered] [data-tile]::after{content:'not filtered by search';position:absolute;top:6px;right:50%;transform:translateX(50%);z-index:3;padding:0 8px;border:1px dashed #CBD5E1;border-radius:999px;background:#fff;font-size:10.5px;font-weight:500;line-height:18px;color:#64748B;pointer-events:none;white-space:nowrap}`}</style>
       {mode && level && (
         <div data-level-search={level.id} data-level-mode={mode} data-level-module={level.module} data-level-sub={level.sub} role="search" aria-label={`Search ${level.scope}`} className="relative z-[30] mb-2 shrink-0">
           {mode === 'records' ? <RecordsBar key={level.id} level={level} base={base} /> : <RowsBar key={`${level.id}|${mode}`} level={level} foreign={mode === 'adopt' ? dom!.foreign : null} tick={tick} />}
         </div>
       )}
-      <div className={mode ? 'min-h-0 flex-1' : 'contents'}>{children}</div>
+      <div className={mode ? 'min-h-0 flex-1' : 'contents'} data-ls-unfiltered={unfiltered || undefined}>{children}</div>
     </div>
   );
 }
@@ -125,11 +130,55 @@ function useLsText(url: ReturnType<typeof useUrlFilters>): [string, (v: string) 
   useEffect(() => { setText(q); }, [q]);
   useEffect(() => {
     if (text === q) return;
-    const t = window.setTimeout(() => url.set('q', text || null, 'replace'), 200);
+    const t = window.setTimeout(() => url.set('q', text || null, q ? 'replace' : 'push'), 200);   // a new search is a history step; editing it is not
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
   return [text, setText, q];
+}
+
+const HL = 'ls-search';
+type HighlightCtor = new (...r: Range[]) => unknown;
+/** Marks the words of the applied search on the page (CSS Custom Highlight API: no DOM change, so React is untouched). */
+function useHighlight(box: RefObject<HTMLElement>, text: string) {
+  useEffect(() => {
+    const g = globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> }; Highlight?: HighlightCtor };
+    const reg = g.CSS?.highlights, Hl = g.Highlight;
+    const main = box.current?.closest('main');
+    const words = text.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+    if (!reg || !Hl || !main || !words.length) { reg?.delete(HL); return; }
+    let t = 0;
+    const run = () => {
+      const ranges: Range[] = [];
+      const walk = document.createTreeWalker(main, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement?.closest(`${SELF},script,style,[${HIDE}]`) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+      for (let n = walk.nextNode(); n && ranges.length < 3000; n = walk.nextNode()) {
+        const s = (n.nodeValue ?? '').toLowerCase();
+        for (const w of words) for (let i = s.indexOf(w); i >= 0; i = s.indexOf(w, i + w.length)) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + w.length); ranges.push(r); }
+      }
+      reg.set(HL, new Hl(...ranges));
+    };
+    run();
+    const mo = new MutationObserver(() => { window.clearTimeout(t); t = window.setTimeout(run, 300); });
+    mo.observe(main, { childList: true, subtree: true, characterData: true });
+    return () => { mo.disconnect(); window.clearTimeout(t); reg.delete(HL); };
+  }, [box, text]);
+}
+
+const chipCls = 'inline-flex max-w-full items-center gap-1 rounded-full border border-[#C9DCEA] bg-[#EFF5FA] py-[2px] pl-2.5 pr-1 text-[11.5px] font-medium text-[#014A81]';
+/** The applied page search as a removable chip. */
+function SearchChip({ text, onRemove }: { text: string; onRemove: () => void }) {
+  if (!text) return null;
+  return (
+    <span className={chipCls} data-chip="search" data-search-applied={text}><span className="truncate">Search: {text}</span>
+      <button type="button" aria-label="Remove the search" onClick={onRemove} className="grid h-4 w-4 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[#014A81] hover:bg-[#D5E4F0]"><X size={11} /></button></span>
+  );
+}
+
+/** A dashboard's count: the records its cards count, under the page filter (number = the drawer the count opens). */
+const PAGE_NOUN: Record<string, string> = { findings: 'open vulnerabilities', riskAssets: 'scored assets' };
+async function pageCount(entity: string, f: Filters): Promise<number> {
+  if (entity === 'riskAssets') return applyRiskFilters(await loadRisk(), f).length;
+  return (await findingsSummary(f)).total;
 }
 
 // ---------------------------------------------------------------- records: the module's records, from the search engine
@@ -145,15 +194,44 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
   const [text, setText, q] = useLsText(url);
   const cat = useFilterCatalogue().data;
   const types = level.types ?? [];
+  const page = useUrlFilters('pf');
+  const pfE = level.pf;
+  // a dashboard: the Filters are the page cross-filter (?pf.*) every card follows; elsewhere they narrow the bar's results (?ls.f.*)
   const picks = useMemo<Picks>(() => ({
     types: url.list('t').filter((t) => types.includes(t)),
-    f: Object.fromEntries(Object.entries(url.filters).filter(([k]) => k.startsWith('f.')).map(([k, v]) => [k.slice(2), v])),
-  }), [url, types]);
-  const setPicks = (p: Picks) => url.replaceAll({ ...(q ? { q } : {}), ...(p.types.length ? { t: p.types.join(',') } : {}), ...Object.fromEntries(Object.entries(p.f).map(([k, v]) => [`f.${k}`, v])) });
+    f: pfE ? carry(pfE, page.filters, (k) => k).f : Object.fromEntries(Object.entries(url.filters).filter(([k]) => k.startsWith('f.')).map(([k, v]) => [k.slice(2), v])),
+  }), [url, types, pfE, page.filters]);
+  const setPicks = (p: Picks) => {
+    if (!pfE) { url.replaceAll({ ...(q ? { q } : {}), ...(url.filters.a ? { a: url.filters.a } : {}), ...(p.types.length ? { t: p.types.join(',') } : {}), ...Object.fromEntries(Object.entries(p.f).map(([k, v]) => [`f.${k}`, v])) }); return; }
+    const next = registerFilters(pfE, p.f, cat).filters;
+    updateUrl((u) => {
+      const cur = readNs(u, 'pf');
+      for (const k of carriedKeys(pfE)) delete cur[k];
+      writeNs(u, 'pf', { ...cur, ...next });
+      if (p.types.length) u.set('ls.t', p.types.join(',')); else u.delete('ls.t');
+    }, 'push');
+  };
   const [panel, setPanel] = useState(false);
   const [open, setOpen] = useState(true);
   const [limit, setLimit] = useState(PAGE);
   const box = useRef<HTMLDivElement>(null);
+  // Enter applies the text to the page: the cards' filter on a dashboard (?pf.q), else the page's applied search (?ls.a)
+  const applied = pfE ? page.text('q') : url.text('a');
+  const input = useRef<HTMLInputElement>(null);
+  const skipOpen = useRef<string | null>(null);     // Enter closes the quick-jump list; the URL change it makes must not reopen it
+  const applyText = (raw: string) => {
+    const t = raw.trim();
+    if (t !== q.trim()) skipOpen.current = t;
+    updateUrl((u) => {
+      const k = pfE ? 'pf.q' : 'ls.a';
+      if (t) { u.set(k, t); u.set('ls.q', t); } else { u.delete(k); u.delete('ls.q'); }
+    }, 'push');
+    if (!t) setText('');
+    setOpen(false); setPanel(false);
+  };
+  useHighlight(input, applied);
+  const pageN = useQuery({ queryKey: ['idash', 'level-page', pfE, page.filters], enabled: !!pfE, placeholderData: keepPreviousData, staleTime: 20_000, retry: 1, queryFn: () => pageCount(pfE!, page.filters) });
+  const pageAll = useQuery({ queryKey: ['idash', 'level-page', pfE, 'all'], enabled: !!pfE, staleTime: 60_000, retry: 1, queryFn: () => pageCount(pfE!, {}) });
 
   const quals = qualifiers(picks.f, cat);
   const typed = q.trim();
@@ -217,7 +295,12 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
     window.addEventListener('mousedown', away);
     return () => window.removeEventListener('mousedown', away);
   }, []);
-  useEffect(() => { setLimit(PAGE); setOpen(true); }, [query, one]);
+  useEffect(() => {
+    setLimit(PAGE);
+    if (skipOpen.current != null && skipOpen.current === typed) { skipOpen.current = null; return; }
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, one]);
   const results = open && !panel && (active || tiles.length > 0);
 
   return (
@@ -226,23 +309,44 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
         <label className="relative min-w-[160px] flex-1">
           <span className="sr-only">Search {level.scope}</span>
           {res.isFetching ? <Loader2 size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 animate-spin text-[#005B96]" /> : <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8]" />}
-          <input type="search" value={text} onChange={(e) => setText(e.target.value)} onFocus={() => setOpen(true)} placeholder={`Search ${level.scope}…`} data-level-input className={inputCls} />
-          {text && <button type="button" aria-label="Clear search" onClick={() => setText('')} className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={13} /></button>}
+          <input ref={input} type="search" value={text} onChange={(e) => setText(e.target.value)} onFocus={() => setOpen(true)} placeholder={`Search ${level.scope}…`} data-level-input className={inputCls}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); applyText(text); } }}
+            title={pfE ? 'Press Enter to filter every card on this page by this text; the list below is a quick jump' : 'Press Enter to apply this search to the page; the list below is a quick jump'} />
+          {text && <button type="button" aria-label="Clear search" onClick={() => (applied ? applyText('') : setText(''))} className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={13} /></button>}
         </label>
         <FilterButton open={panel} n={pickCount(picks)} onClick={() => setPanel((o) => !o)} />
+        {pfE ? (
+          <button type="button" className={countBtn} aria-live="polite" data-level-count={pageN.data ?? ''} data-level-total={pageAll.data ?? ''} data-level-drill="drawer" data-level-page={pfE}
+            onClick={() => drill.open({ entity: pfE, filters: page.filters, title: `${PAGE_NOUN[pfE][0].toUpperCase()}${PAGE_NOUN[pfE].slice(1)}${page.active ? ' under the page search and filters' : ''}` })}
+            title={`Open the ${(pageN.data ?? 0).toLocaleString()} ${PAGE_NOUN[pfE]} the cards count${page.active ? ', under the page search and filters' : ''}`}>
+            {pageN.data != null ? <><b className="font-semibold text-[#0F172A]">{pageN.data.toLocaleString()}</b>{page.active && pageAll.data != null ? ` of ${pageAll.data.toLocaleString()}` : ''}</> : '…'} {PAGE_NOUN[pfE]}
+          </button>
+        ) : (
         <button type="button" className={countBtn} aria-live="polite" data-level-count={n ?? total ?? ''} data-level-total={total ?? ''} data-level-rows={shown}
           data-level-drill={drillQuery ? 'drawer' : 'list'} onClick={openCount}
           title={drillQuery ? `Open the ${(n ?? total ?? 0).toLocaleString()} ${level.noun ?? 'records'} in a drawer` : 'Show the matches below the bar, grouped by record type'}>
           {n != null ? <><b className="font-semibold text-[#0F172A]">{n.toLocaleString()}</b>{total != null ? ` of ${total.toLocaleString()}` : ''}</> : total != null ? <b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> : '…'} {level.noun ?? 'records'}
         </button>
+        )}
       </div>
-      {(pickCount(picks) > 0 || typed.length >= 2) && (
+      {((pfE ? picks.types.length > 0 : pickCount(picks) > 0 || !!applied) || (typed.length >= 2 && typed !== applied) || (!pfE && typed.length >= 2)) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <FilterChips cat={cat} picks={picks} onChange={setPicks} />
+          {pfE ? (
+            <>
+              {/* the page filter's own chips ("Search: …", "Severity: …") float at the top of the page (FilterChips floating) */}
+              {picks.types.length > 0 && <FilterChips cat={cat} picks={{ types: picks.types, f: {} }} onChange={(p) => setPicks({ ...picks, types: p.types })} />}
+            </>
+          ) : (
+            <>
+              <SearchChip text={applied} onRemove={() => applyText('')} />
+              <FilterChips cat={cat} picks={picks} onChange={setPicks} />
+            </>
+          )}
+          {typed.length >= 2 && typed !== applied && <span className="text-[11px] text-[#94A3B8]" data-enter-hint>Press Enter to {pfE ? 'filter the cards by' : 'apply'} “{typed}”</span>}
           <Everywhere text={text} picks={picks} from={level.scope} />
         </div>
       )}
-      {panel && <FiltersPanel cat={cat} picks={picks} onChange={setPicks} typeKeys={types} className="absolute left-0 right-0 top-full z-[40] mt-1 max-h-[52vh] rounded-[12px] border border-[#E2E5EC] bg-white p-3 shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]" />}
+      {panel && <FiltersPanel cat={cat} picks={picks} onChange={setPicks} typeKeys={types} only={pfE ? reachingKeys(pfE) : undefined} className="absolute left-0 right-0 top-full z-[40] mt-1 max-h-[52vh] rounded-[12px] border border-[#E2E5EC] bg-white p-3 shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]" />}
       {results && (
         <div data-level-results className="absolute left-0 right-0 top-full z-[40] mt-1 max-h-[58vh] overflow-y-auto rounded-[12px] border border-[#E2E5EC] bg-white py-1 text-[12.5px] text-[#0F172A] shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]">
           {res.isError && <p role="alert" className="m-0 px-3 py-2 text-[#B45309]">{searchError(res.error)}</p>}
@@ -299,21 +403,37 @@ function RowsBar({ level, foreign, tick }: { level: Level; foreign: HTMLInputEle
   const most = useRef(0);
   const picked = useMemo(() => Object.fromEntries(Object.entries(url.filters).filter(([k]) => k.startsWith('c.')).map(([k, v]) => [k.slice(2), v.split('|')])) as Record<string, string[]>, [url.filters]);
   const text = foreign ? theirs : q;
+  useHighlight(box, text.trim());
+  const typeInto = (v: string) => {   // the page's own box: React sees a real input event
+    if (!foreign) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(foreign, v);
+    foreign.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const clearSearch = () => { if (foreign) typeInto(''); else { setOwn(''); url.set('q', null, 'push'); } };
 
   // adopt: follow the page's own box; a link that carries ?ls.q types it there (React sees a real input event)
   useEffect(() => {
     if (!foreign) return;
     const on = () => setTheirs(foreign.value);
     foreign.addEventListener('input', on);
-    if (q && foreign.value !== q) {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(foreign, q);
-      foreign.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    if (q && foreign.value !== q) typeInto(q);
     on();
     return () => foreign.removeEventListener('input', on);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foreign]);
-  useEffect(() => { if (foreign) url.set('q', theirs || null, 'replace'); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [theirs]);
+  // the page's box -> ?ls.q once typing pauses (a URL change mid-typing made the register drop keystrokes); Enter writes at once
+  useEffect(() => {
+    if (!foreign) return;
+    const write = () => { written.current = theirs; url.set('q', theirs || null, q ? 'replace' : 'push'); };
+    const t = window.setTimeout(write, 700);
+    const onEnter = (e: KeyboardEvent) => { if (e.key === 'Enter') { window.clearTimeout(t); write(); } };
+    foreign.addEventListener('keydown', onEnter);
+    return () => { window.clearTimeout(t); foreign.removeEventListener('keydown', onEnter); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [theirs, foreign]);
+  // Back / Forward: the box follows the URL
+  const written = useRef<string | null>(null);
+  useEffect(() => { if (foreign && q !== written.current && q !== foreign.value) typeInto(q); written.current = null; /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [q]);
 
   const apply = useCallback(() => {
     const main = box.current?.closest('main');
@@ -369,7 +489,10 @@ function RowsBar({ level, foreign, tick }: { level: Level; foreign: HTMLInputEle
             <span className="sr-only">Search {level.scope}</span>
             <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
             <input type="search" value={own} onChange={(e) => setOwn(e.target.value)} placeholder={`Search ${level.scope}…`} data-level-input className={inputCls}
-              onKeyDown={(e) => { if (e.key === 'Escape' && own) { e.stopPropagation(); setOwn(''); } }} />
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && own) { e.stopPropagation(); setOwn(''); }
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); url.set('q', own.trim() || null, q ? 'replace' : 'push'); }   // apply now (typing applies after a pause)
+              }} title="The rows below filter as you type; Enter applies it at once" />
             {own && <button type="button" aria-label="Clear search" onClick={() => setOwn('')} className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={13} /></button>}
           </label>
         )}
@@ -397,8 +520,9 @@ function RowsBar({ level, foreign, tick }: { level: Level; foreign: HTMLInputEle
           <b className="font-semibold text-[#0F172A]">{n[0].toLocaleString()}</b> of {n[1].toLocaleString()} rows
         </button>
       </div>
-      {(nPicked > 0 || text.trim().length >= 2) && (
+      {(nPicked > 0 || text.trim().length >= 1) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <SearchChip text={text.trim()} onRemove={clearSearch} />
           {nPicked > 0 && (
             <span className="flex min-w-0 flex-wrap items-center gap-1.5" data-filter-chips>
               {Object.entries(picked).map(([k, vs]) => (

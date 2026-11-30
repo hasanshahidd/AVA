@@ -118,10 +118,19 @@ export function withFilter(tree: QTree, d: FilterDef, value: string): QTree | nu
 /** Register facet -> the global filter that means the same thing (findings and assets registers only). */
 const yesNo = (v: string) => (v === '1' ? 'yes' : v === '0' ? 'no' : '');
 const plain = (v: string) => (v.includes('!') ? '' : v);
-const CARRY: Record<string, Record<string, [string, (v: string) => string]>> = {
-  findings: { severity: ['sev', plain], kev: ['kev', yesNo], has_exploit: ['exploit', yesNo], age: ['age', (v) => (/^\d*\.\.\d*$/.test(v) ? v : '')], status: ['finding_status', plain], department: ['dept', plain] },
+// [global key, register value -> global value, optional global value -> register value (default: yes/no -> 1/0)]
+type Carry = [string, (v: string) => string, ((v: string) => string)?];
+const sideOf = (v: string) => (v === 'external' ? 'yes' : v === 'internal' ? 'no' : '');
+const CARRY: Record<string, Record<string, Carry>> = {
+  findings: { severity: ['sev', plain], kev: ['kev', yesNo], has_exploit: ['exploit', yesNo], age: ['age', (v) => (/^\d*\.\.\d*$/.test(v) ? v : '')], status: ['finding_status', plain], department: ['dept', plain], internet_facing: ['exposed', yesNo] },
   assets: { criticality: ['crit', plain], asset_type: ['assettype', plain], department: ['dept', plain], owner: ['owner', plain], internet_facing: ['exposed', yesNo] },
+  // Risk Posture's page filter (entities/riskAssets): side external|internal, department lower-cased
+  riskAssets: { criticality: ['crit', plain, (v) => v.toLowerCase()], side: ['exposed', sideOf, (v) => (v === 'yes' ? 'external' : v === 'no' ? 'internal' : '')], department: ['dept', plain, (v) => v.toLowerCase()] },
 };
+/** The register / page keys a bar's Filters can write for `entity` (what a dashboard bar owns in ?pf.*). */
+export const carriedKeys = (entity: string) => Object.keys(CARRY[entity] ?? {});
+/** The global filter keys that reach `entity` (the rest are listed as not available on that page). */
+export const reachingKeys = (entity: string) => Object.values(CARRY[entity] ?? {}).map(([g]) => g);
 /** A bar's filters as global-search picks; what has no global equivalent is named in `dropped`, never lost silently. */
 export function carry(entity: string | undefined, filters: Record<string, string>, labelOf: (key: string) => string): { f: Record<string, string>; dropped: string[] } {
   const f: Record<string, string> = {}, dropped: string[] = [];
@@ -139,7 +148,8 @@ export function registerFilters(entity: string, picks: Record<string, string>, c
   for (const [k, v] of Object.entries(picks)) {
     const hit = back.find(([, [g]]) => g === k);
     if (!hit) { dropped.push(cat?.filters.find((d) => d.key === k)?.label ?? k); continue; }
-    filters[hit[0]] = v === 'yes' ? '1' : v === 'no' ? '0' : entity === 'assets' && (k === 'dept' || k === 'owner') ? v.toLowerCase() : v;
+    const conv = hit[1][2];
+    filters[hit[0]] = conv ? conv(v) : v === 'yes' ? '1' : v === 'no' ? '0' : entity === 'assets' && (k === 'dept' || k === 'owner') ? v.toLowerCase() : v;
   }
   if (entity === 'assets') filters.scope = 'all';   // search counts every inventory row; the register hides sweep-only hosts unless asked
   return { filters, dropped };

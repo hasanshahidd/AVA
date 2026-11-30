@@ -58,7 +58,7 @@ export function applyTelemetryFilters(rows: TelAssetRow[], f: Filters, risk: Ris
 }
 const needsRisk = (f: Filters) => Object.keys(f).some((k) => !OWN.includes(k) && k !== 'rollup' && k !== 'q');
 const assetRows = async (f: Filters, q?: string, matchOn?: string[]) =>
-  applyTelemetryFilters((await loadTelemetry()).assets, f, needsRisk(f) ? await loadRisk() : [], q, matchOn);
+  applyTelemetryFilters((await loadTelemetry()).assets, f, needsRisk(f) ? await loadRisk() : [], q ?? f.q, matchOn);   // a page search (?pf.q) narrows the hosts too
 
 const ASSET_FACETS: Facet[] = [
   { key: 'state', label: 'Telemetry', type: 'enum', options: TEL_STATES.map((s) => ({ value: s, label: TEL_STATE[s].label, color: TEL_STATE[s].c })) },
