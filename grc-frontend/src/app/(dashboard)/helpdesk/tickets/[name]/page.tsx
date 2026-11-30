@@ -63,6 +63,7 @@ export default function TicketDetail() {
   const [composerAsk, setComposerAsk] = useState<ComposerAsk | null>(null);
   const [assistAsk, setAssistAsk] = useState<AssistAsk | null>(null);
   const [rcaA, setRcaA] = useState<any>(null); // the latest RCA run (incident / problem)
+  useEffect(() => { setRcaA(null); }, [name]); // r13 (prod #13): never carry one ticket's RCA into the next
   const rcaApproved = !!rcaA?.approved_by;
   const [tick, setTick] = useState(0);
   const reload = () => { load(); setTick((n) => n + 1); };
@@ -145,7 +146,7 @@ export default function TicketDetail() {
             </div>
           )}
           {resolving && (
-            <ResolveDialog t={t} rca={rcaA} canAuthorKb={hasPermission("helpdesk:kb:author")}
+            <ResolveDialog key={t.name} t={t} rca={rcaA} canAuthorKb={hasPermission("helpdesk:kb:author")}
               onClose={() => setResolving(false)}
               onResolved={(msg) => { setResolving(false); setNote(msg); reload(); }} />
           )}

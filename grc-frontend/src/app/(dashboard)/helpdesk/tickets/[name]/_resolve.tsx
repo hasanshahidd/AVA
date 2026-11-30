@@ -19,6 +19,14 @@ import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_a
 import { AiSuggest } from "../../_ai_assist";
 import { resolvePrefill } from "../../_flows";
 
+/** r13 (prod #15): the banner states what really happened to knowledge capture, decided by the server. */
+export function captureOutcome(kc: { state?: string; reason?: string }): string {
+  if (kc.state === "queued") return "Saving to Knowledge base → To review (the AI is drafting the article).";
+  if (kc.state === "exists") return "Already saved to Knowledge base → To review.";
+  if (kc.state === "skipped") return `Not captured to the knowledge base: ${kc.reason || "nothing to capture"}.`;
+  return "";
+}
+
 export function ResolveDialog({ t, rca, canAuthorKb, onClose, onResolved }: {
   t: any;
   /** the ticket's latest RCA run: when approved it pre-fills the notes and code */
@@ -70,8 +78,9 @@ export function ResolveDialog({ t, rca, canAuthorKb, onClose, onResolved }: {
     let msg = `Resolved: ${code}.`;
     if (r.data?.notified === true) msg += " The notes were sent to the requester.";
     if (r.data?.notified === false) msg += " The reply to the requester couldn't be sent — reply manually.";
-    if (capturing) {
-      msg += " The AI is writing a knowledge article from this ticket (Knowledge Base → Knowledge from resolved tickets).";
+    const kc = r.data?.kb_capture as { state?: string; reason?: string } | undefined;
+    if (capturing && kc?.state) {
+      msg += " " + captureOutcome(kc);
     } else if (kb && canAuthorKb) {
       const a = await hdCall("post", `/helpdesk/tickets/${id}/kb-draft`); // one linked draft per ticket
       msg += a.ok && a.data?.article ? " A draft KB article was created." : " The KB draft couldn't be created.";
