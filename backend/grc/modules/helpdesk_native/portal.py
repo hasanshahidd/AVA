@@ -154,7 +154,7 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
             # names an approver ("Line Manager + Security", a ROLE-* code), it is
             # resolved to named people per stage (approver_resolve), with a fallback
             # so somebody can always act; SoD on the vote stops self-approval.
-            if ri is not None and ri.approval_required:
+            if ri is not None and approvals.request_item_needs_approval(db, tid, ri):  # deploy 4: chains count
                 approvals.open_approval(db, tid, t, kind="request", required_quorum=1, opened_by=email,
                                         stages=approver_resolve.request_stages(db, tid, t, ri.approver_role))
                 try:
@@ -499,6 +499,16 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
     from .portal_home import approver_label
     team_ids = {r.fulfilment_team_id for r in reqs if r.fulfilment_team_id}
     teams = dict(db.query(Team.id, Team.name).filter(Team.tenant_id == tid, Team.id.in_(team_ids)).all())         if team_ids else {}
+    by_cat: dict = {}  # deploy 4 (B2): one chain lookup per category, same rule as submit
+
+    def _approval(r):
+        if r.category_id not in by_cat:
+            by_cat[r.category_id] = approvals.request_item_chain(db, tid, r)
+        chain = by_cat[r.category_id]
+        if chain is not None:
+            return True, approvals.chain_approvers_label(db, tid, chain)
+        return bool(r.approval_required), approver_label(db, tid, r.approver_role) if r.approval_required else None
+    signoff = {r.id: _approval(r) for r in reqs}
     return {
         "categories": [{"id": c.id, "name": c.name, "description": c.description,
                         "parent_id": c.parent_id} for c in cats],
@@ -506,10 +516,10 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
                       "description": s.description} for s in svcs],
         "requests": [{"id": r.id, "code": r.code, "name": r.name, "description": r.description,
                       "category_id": r.category_id, "business_service_id": r.business_service_id,
-                      "approval_required": r.approval_required, "sla_hours": r.sla_hours,
+                      "approval_required": signoff[r.id][0], "sla_hours": r.sla_hours,
                       "cost": r.cost,
                       # rd-portal: who signs it off, in words (never a ROLE-* code), and who fulfils it
-                      "approver": approver_label(db, tid, r.approver_role) if r.approval_required else None,
+                      "approver": signoff[r.id][1],
                       "team": teams.get(r.fulfilment_team_id)} for r in reqs],
     }
 

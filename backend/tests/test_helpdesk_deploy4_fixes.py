@@ -1,4 +1,5 @@
-"""Deploy 4 production findings: closed change still waiting for approval (B1)."""
+"""Deploy 4 production findings: closed change still waiting for approval (B1), portal approval line
+follows the approval chains (B2)."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-hd-deploy4")
@@ -11,7 +12,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import HDApproval, HDTicket
+from grc.models import (GRCUser, HDApproval, HDApprovalChain, HDRequestItem, HDRoleMap, HDServiceCategory,
+                        HDTicket)
 from grc.modules.helpdesk_native import approvals
 
 
@@ -57,3 +59,42 @@ def test_heal_ends_closed_pending_change_and_keeps_open_one(db):
     assert states == {closed.id: "withdrawn", open_.id: "pending"}
     assert open_.approval_state == "pending_approval"
     assert approvals.heal_ended_pending(db, 1) == 0  # idempotent
+
+
+# ─── B2: the portal's "Approval" line comes from the same chain match as submit ──
+@pytest.fixture
+def cat_db():
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for m in (GRCUser, HDServiceCategory, HDRequestItem, HDApprovalChain, HDRoleMap):
+        m.__table__.create(engine)
+    s = sessionmaker(bind=engine)()
+    s.add_all([HDServiceCategory(id=1, tenant_id=1, code="CAT-ACC", name="Access & Accounts"),
+               HDServiceCategory(id=2, tenant_id=1, code="CAT-HW", name="Hardware"),
+               HDRequestItem(id=10, tenant_id=1, code="REQ-1", name="Access Request", category_id=1,
+                             approval_required=False),
+               HDRequestItem(id=11, tenant_id=1, code="REQ-2", name="Laptop", category_id=2,
+                             approval_required=False),
+               HDRoleMap(tenant_id=1, code="ROLE-SEC", name="Information Security"),
+               GRCUser(email="tahir@caiva.io", username="tahir", display_name="Tahir Ikram",
+                       is_active=True),
+               HDApprovalChain(tenant_id=1, name="Service Request — Access & Accounts", process="service_request",
+                               request_category="Access & Accounts", enabled=True,
+                               stages=[{"role_codes": [], "users": ["tahir@caiva.io"], "quorum": 1},
+                                       {"role_codes": ["ROLE-SEC"], "users": [], "quorum": 1}])])
+    s.commit()
+    yield s
+    s.close()
+
+
+def test_chain_makes_item_need_approval_and_names_approvers(cat_db):
+    access, laptop = cat_db.get(HDRequestItem, 10), cat_db.get(HDRequestItem, 11)
+    assert approvals.request_item_needs_approval(cat_db, 1, access) is True
+    assert approvals.request_item_needs_approval(cat_db, 1, laptop) is False
+    chain = approvals.request_item_chain(cat_db, 1, access)
+    assert approvals.chain_approvers_label(cat_db, 1, chain) == "Tahir Ikram, then Information Security"
+
+
+def test_disabled_chain_does_not_count(cat_db):
+    cat_db.query(HDApprovalChain).update({"enabled": False})
+    cat_db.commit()
+    assert approvals.request_item_needs_approval(cat_db, 1, cat_db.get(HDRequestItem, 10)) is False
