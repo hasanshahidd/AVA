@@ -8,7 +8,7 @@ import { BackLink } from '@/components/interactive/BackLink';
 import { useBackTarget } from '@/lib/interactive/nav';
 import { ArrowLeft } from 'lucide-react';
 import { advisoriesApi } from '@/lib/api';
-import { MatchHistory, MatchReport, MatchReportData } from '../_components/ui';
+import { MatchDownloadFmt, MatchHistory, MatchReport, MatchReportData } from '../_components/ui';
 
 export default function MatchHistoryPage() {
   const router = useRouter();
@@ -26,7 +26,7 @@ export default function MatchHistoryPage() {
     } catch { /* ignore */ }
   };
 
-  const downloadReport = async (fmt: 'csv' | 'json') => {
+  const downloadReport = async (fmt: MatchDownloadFmt) => {
     if (sessionId === null) return;
     try {
       const res = await advisoriesApi.downloadMatchSession(sessionId, fmt);

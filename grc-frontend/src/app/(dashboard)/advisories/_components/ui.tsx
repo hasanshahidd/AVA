@@ -680,11 +680,13 @@ function fmtWhen(at?: string | null): string {
 
 // Results of one match run: summary, a card per matched CVE (each affected asset
 // links to its asset page + its register finding), and the CVEs with no finding.
+export type MatchDownloadFmt = 'csv' | 'json' | 'pdf' | 'docx';
 export function MatchReport({ report, title, onBack, onDownload }: {
   report: MatchReportData;
   title?: string;
   onBack: () => void;
-  onDownload?: (fmt: 'csv' | 'json') => void;
+  // method syntax on purpose: callers typed for 'csv' | 'json' still fit, and pass any fmt through to the API
+  onDownload?(fmt: MatchDownloadFmt): void;
 }) {
   const s = report.summary;
   const stats = [
@@ -703,6 +705,8 @@ export function MatchReport({ report, title, onBack, onDownload }: {
           <div className="flex items-center gap-2">
             <button onClick={() => onDownload('csv')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> CSV</button>
             <button onClick={() => onDownload('json')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> JSON</button>
+            <button onClick={() => onDownload('pdf')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> PDF</button>
+            <button onClick={() => onDownload('docx')} className="btn-secondary flex items-center gap-1.5 text-xs"><Download size={13} /> Word</button>
           </div>
         )}
       </div>
