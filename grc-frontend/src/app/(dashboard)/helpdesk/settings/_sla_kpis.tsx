@@ -3,12 +3,13 @@
 /**
  * Settings → SLA policies: the KPI strip. Each number opens exactly what it counts:
  * policies → the table below, priorities covered → Priority targets, holidays this year →
- * Holiday lists, tickets at risk → the ticket list filtered the same way (sla=at_risk, as on the
+ * exactly those dates (Holiday lists ?year=), tickets at risk → the ticket list filtered the same way (sla=at_risk, as on the
  * dashboard), with Back returning here.
  */
 import { KpiStrip, KpiTile } from "../_kit";
 import { useHd } from "../_ui";
 import { drillHref } from "../_drill";
+import { holidaysInYear } from "./_sla_calendar";
 
 export function SlaKpis() {
   const slas = useHd<{ slas: any[] }>("/helpdesk/sla");
@@ -22,8 +23,7 @@ export function SlaKpis() {
   const covered = new Set(enabled.flatMap((s) => (s.priorities || []).map((p: any) => p.priority_id)));
   const coveredN = active.filter((p) => covered.has(p.id)).length;
   const year = new Date().getFullYear();
-  const holidays = (hol.data?.holiday_lists || []).flatMap((l) => l.holidays || [])
-    .filter((h: any) => !h.weekly_off && String(h.holiday_date || "").startsWith(`${year}-`)).length;
+  const holidays = holidaysInYear(hol.data?.holiday_lists || [], year).length;
   const atRisk = (tix.data?.tickets || []).filter((t) => t.sla_state === "at_risk").length;
   const dash = (loading: boolean, error: string | null, v: number) => (loading ? "…" : error ? "?" : v);
 
@@ -39,8 +39,9 @@ export function SlaKpis() {
         hint="Active priorities with a response and resolution time in an enabled policy. Opens Priority targets."
         href="/helpdesk/settings/sla-targets" />
       <KpiTile label={`Holidays in ${year}`} value={dash(hol.loading, hol.error, holidays)}
-        sub="public holidays, not weekly offs" hint="Named holidays in all holiday lists this year. Opens Holiday lists."
-        href="/helpdesk/settings/holidays" />
+        tone={!hol.loading && !hol.error && !holidays ? "warn" : "default"}
+        sub={holidays ? "public holidays, not weekly offs" : `none dated ${year} yet`} hint={`Public holidays dated ${year} in all holiday lists. Opens exactly those dates.`}
+        href={`/helpdesk/settings/holidays?year=${year}`} />
       <KpiTile label="Tickets at risk" value={dash(tix.loading, tix.error, atRisk)} tone={atRisk ? "warn" : "good"}
         sub="open, deadline close" hint="Open tickets whose next SLA deadline is close. Opens exactly these tickets."
         href={drillHref({ sla: "at_risk" }, "/helpdesk/settings/sla")} />

@@ -11,10 +11,11 @@ import {
   Layers, Network, Building2, Users, CalendarDays, Gauge, Sparkles, Tags,
 } from "lucide-react";
 import {
-  GeneralSection, AgentsSection, AgentStatusesSection, TicketTypesSection, TicketStatusesSection,
+  GeneralSection, AgentsSection, AgentStatusesSection, TicketTypesSection,
   PrioritiesSection, FeedbackSection, SlaSection,
 } from "./_sections";
 import { TemplatesSection } from "./_templates";
+import { TicketStatusesSection } from "./_statuses";
 import { CustomFieldsSection } from "./_custom_fields";
 import { RcaSettingsSection } from "./_rca";
 import { AiAssistSettingsSection } from "./_ai_assist";
