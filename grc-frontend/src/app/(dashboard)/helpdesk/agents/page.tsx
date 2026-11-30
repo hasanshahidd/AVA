@@ -99,7 +99,7 @@ function AgentsAndAccess() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       <PageHeader icon={Headset} title="Agents & access"
         subtitle="Everyone who uses the Help Desk: their access, teams and skills, and what stops them taking tickets."
         actions={<>
@@ -143,9 +143,10 @@ function AgentsAndAccess() {
                 <thead className="sticky top-0 bg-[#EEF3F8] text-left text-[11px] font-bold uppercase tracking-wider text-[#475569]">
                   <tr>
                     <th className="px-3 py-2">Person</th>
-                    {ROLES.map((r) => <th key={r.key} className="px-2 py-2" title={r.hint}>{r.label}</th>)}
+                    {/* qa5 B3: the three levels share one column so the table fits its card at 1280 */}
+                    <th className="px-2 py-2" title="Requester, Agent and Admin: switch a level on to grant it">Access</th>
                     <th className="px-3 py-2">Teams</th><th className="px-3 py-2">Skills</th><th className="px-3 py-2">Availability</th>
-                    <th className="px-3 py-2">Can take tickets?</th>
+                    <th className="whitespace-nowrap px-3 py-2">Can take tickets?</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -161,15 +162,18 @@ function AgentsAndAccess() {
                           </div>
                         </div>
                       </td>
-                      {ROLES.map((r) => (
-                        <td key={r.key} className="px-2 py-2" title={r.hint}>
-                          {p.user_id == null ? <span className="text-xs text-slate-400">–</span> : (
-                            <span className={busy === `${p.email}:${r.key}` ? "opacity-50" : ""}>
-                              <Toggle checked={p.roles.includes(r.key)} onChange={(v) => canManage && setRole(p, r.key, v)} ariaLabel={`${r.label} for ${p.name}`} />
-                            </span>
-                          )}
-                        </td>
-                      ))}
+                      <td className="px-2 py-2">
+                        {p.user_id == null ? <span className="text-xs text-slate-400">–</span> : (
+                          <div className="flex flex-col gap-1">
+                            {ROLES.map((r) => (
+                              <div key={r.key} title={r.hint} className={`flex items-center justify-between gap-2 whitespace-nowrap text-[11.5px] text-[#475569] ${busy === `${p.email}:${r.key}` ? "opacity-50" : ""}`}>
+                                {r.label}
+                                <Toggle checked={p.roles.includes(r.key)} onChange={(v) => canManage && setRole(p, r.key, v)} ariaLabel={`${r.label} for ${p.name}`} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2">
                         <div className="flex flex-wrap items-center gap-1">
                           {p.teams.map((t) => (
@@ -197,7 +201,7 @@ function AgentsAndAccess() {
                         ) : <span className="text-xs text-slate-400">–</span>}
                       </td>
                       <td className="px-3 py-2">{p.agent ? <Chip value={p.agent.availability} map={AVAIL_CHIP} /> : <span className="text-xs text-slate-400">–</span>}</td>
-                      <td className="px-3 py-2">
+                      <td className="min-w-[11.5rem] px-3 py-2">
                         <Readiness p={p} canManage={canManage} busy={busy}
                           giveAgent={() => setRole(p, "agent", true)} activate={() => setActive(p, true)} deactivate={() => setActive(p, false)}
                           addTeam={() => setAdding({ person: p })} remove={() => removeOrphan(p)} />
@@ -249,7 +253,9 @@ function Readiness({ p, canManage, busy, giveAgent, activate, deactivate, addTea
             : <span className="font-semibold text-amber-700">{REASON[b] || "Can't take tickets"}</span>}
           {b === "not_a_user" && fix("Remove", remove, `${p.email}:rm`, true)}
           {b === "deactivated" && <Link href="/admin/users" className="font-semibold text-[#005B96] hover:underline">Administration → Users</Link>}
-          {(b === "no_agent" || b === "no_ticket_access") && fix("Give agent access", giveAgent, giveKey)}
+          {/* one "Give agent access" per person, on the first reason it fixes (qa5: it showed twice) */}
+          {(b === "no_agent" || b === "no_ticket_access") && b === p.blockers.find((x) => x === "no_agent" || x === "no_ticket_access")
+            && fix("Give agent access", giveAgent, giveKey)}
           {b === "inactive" && fix("Activate", activate, `${p.email}:active`)}
           {b === "no_team" && fix("Add to team", addTeam, "")}
         </li>
