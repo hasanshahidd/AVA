@@ -445,6 +445,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   // Discovery Hosts and Identity/SSO now live here as categories.
   { id: 'connectors',       label: 'Connectors',            icon: Plug },
   { id: 'audit',            label: 'Audit Logs',            icon: ScrollText },
+  // Runtime safety around CAIVA's own AI features (settings + activity), next to /admin/ai-usage.
+  { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
 ];
 
 function AdministrationPopover({
