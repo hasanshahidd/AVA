@@ -36,9 +36,31 @@ export const AVAIL_CHIP: Record<string, string> = {
 
 const key = (s?: string | null) => (s || "").toLowerCase().replace(/\s+/g, "_");
 
+// r10: status names are each tenant's own (Authorise, Assigned, Pending Approval...): a status with no style of its
+// own gets one from what its name says, so every status chip has a colour. First match wins.
+const STATUS_WORDS: [RegExp, string][] = [
+  [/cancel|reject|fail|declin/, "bg-rose-50 text-rose-600"],
+  [/clos|archiv/, "bg-slate-100 text-slate-600"],
+  [/resolv|fulfil|complet|done|implemented|publish/, "bg-emerald-50 text-emerald-700"],
+  [/approved|progress|assign|implement|schedul|work|replied|accept/, "bg-indigo-50 text-indigo-700"],
+  [/hold|paus|wait|pending|approv|authori[sz]|review|assess|draft|defer/, "bg-amber-50 text-amber-700"],
+  [/new|open|submit|raised|logged|request/, "bg-blue-50 text-blue-700"],
+];
+export const statusTone = (value: string): string =>
+  STATUS_CHIP[key(value)] || STATUS_WORDS.find(([re]) => re.test(value.toLowerCase()))?.[1] || "bg-slate-100 text-slate-600";
+
 export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?: Record<string, string> }) {
   if (!value) return <span className="text-slate-300">—</span>;
-  return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${map[key(value)] || "bg-slate-100 text-slate-600"}`}>{value}</span>;
+  const tone = map === STATUS_CHIP ? statusTone(value) : map[key(value)] || "bg-slate-100 text-slate-600";
+  return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>{value}</span>;
+}
+
+/** r10: the SLA verdict in the words of this kind of ticket. A met target is "Met" (incident, problem, change) or
+ *  "Fulfilled" (service request); a missed one is "Breached". Other states read as they are. */
+export function slaWord(status?: string | null, process?: string | null): string {
+  if (status === "Failed") return "Breached";
+  if (status === "Fulfilled") return process === "service_request" ? "Fulfilled" : "Met";
+  return status || "";
 }
 
 /**

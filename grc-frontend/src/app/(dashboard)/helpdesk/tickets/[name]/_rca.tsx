@@ -10,7 +10,8 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, FormError, Modal, Textarea, hdCall } from "../../_admin";
 import { timeAgo, useHd } from "../../_ui";
 import type { AnalysisHistory, AnalysisRun, IncidentAnalysis, RcaAnswer } from "./_rca_types";
-import { Block, CARD, Callout, CONFIDENCE_TONE, Pill, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, CARD, Callout, CONFIDENCE_TONE, Pill, ROW, Rows, TONE, rcaBase, useRcaZone, whenAt } from "./_rca_parts";
+import { humanize } from "@/lib/hdFormat";
 import { ReportSection } from "./_rca_report";
 import { CorrelationSection } from "./_rca_chains";
 import { EvidenceSection } from "./_rca_evidence";
@@ -32,7 +33,7 @@ function headline(a: IncidentAnalysis): [string, string] {
   if (a.status === "running") return a.evidence ? ["Writing the root cause analysis", "from the evidence collected"] : ["Collecting the evidence", "from CAIVA's evidence sources"];
   if (a.status === "failed") return ["The analysis failed", timeAgo(a.finished_at)];
   if (!r) return ["No root cause analysis", a.report_error ? "only the evidence was collected" : ""];
-  return [r.title, [r.category && r.category !== "unknown" ? r.category : null, r.component].filter(Boolean).join(" · ")];
+  return [r.title, [r.category && r.category !== "unknown" ? humanize(r.category) : null, r.component].filter(Boolean).join(" · ")];
 }
 
 function Headline({ a, action }: { a: IncidentAnalysis; action: React.ReactNode }) {
@@ -79,20 +80,20 @@ function RunHistory({ name, latest, onNewRun }: { name: string; latest: Incident
     <Block title="Runs">
       {data.pending && (
         <p className={`${CARD} px-4 py-3 text-[13px]`} role="status">
-          <span className="font-medium text-slate-700">Re-analysis due at {utcDateTime(data.pending.due_at)} UTC</span><span className="text-slate-500">: {data.pending.reason}.</span>
+          <span className="font-medium text-slate-700">Re-analysis due at {whenAt(data.pending.due_at)}</span><span className="text-slate-500">: {data.pending.reason}.</span>
         </p>
       )}
       <Rows>
         {data.runs.map((run) => (
           <li key={run.id} className={`${ROW} flex flex-col gap-1 text-[13px]`}>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[12px] tabular-nums text-slate-400">{utcDateTime(run.created_at)} UTC</span>
+              <span className="text-[12px] tabular-nums text-slate-400">{whenAt(run.created_at)}</span>
               <span className="font-medium text-slate-700">{whyItRan(run)}</span>
               {run.id === latest.id && <Pill cls={TONE.gray}>shown above</Pill>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {run.status === "failed" && <Pill cls={TONE.red}>failed</Pill>}
-              {run.status === "running" && <Pill cls={TONE.blue}>running</Pill>}
+              {run.status === "failed" && <Pill cls={TONE.red}>Failed</Pill>}
+              {run.status === "running" && <Pill cls={TONE.blue}>Running</Pill>}
               {run.confidence && <Pill cls={CONFIDENCE_TONE[run.confidence]} title="The graded confidence in the probable cause">{run.confidence} confidence</Pill>}
               <span className="text-slate-600">{run.cause ?? run.title ?? (run.status === "done" ? "No root cause analysis" : "")}</span>
             </div>
@@ -115,7 +116,7 @@ function Approval({ name, a, canEdit, onApproved }: { name: string; a: IncidentA
   if (a.approved_by) {
     return (
       <p className="flex flex-wrap items-center gap-2 text-[12.5px] text-slate-500">
-        <Pill cls={TONE.green}>Approved</Pill> Approved by {a.approved_by} on {utcDateTime(a.approved_at)} UTC
+        <Pill cls={TONE.green}>Approved</Pill> Approved by {a.approved_by} on {whenAt(a.approved_at)}
       </p>
     );
   }
@@ -285,6 +286,7 @@ function ReportOnly({ name }: { name: string }) {
 
 /** The RCA on a Problem or a declared major incident; the incident report alone on any other incident. */
 export function RcaPanel({ t, major, name, onChanged }: { t: any; major?: any; name: string; onChanged?: () => void }) {
+  useRcaZone(); // r10: every time in the panel shows the workspace zone with UTC alongside
   // is_major lives on the detail payload's `major` block, not on `ticket`
   if (t?.process === "problem" || major?.is_major) return <Panel name={name} onChanged={onChanged} />;
   return (t?.process || "incident") === "incident" ? <ReportOnly name={name} /> : null;

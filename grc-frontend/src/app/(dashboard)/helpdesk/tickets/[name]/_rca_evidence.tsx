@@ -5,14 +5,15 @@
 import { useMemo, useState } from "react";
 import { BadgeCheck, ChevronDown, ChevronRight, ShieldX } from "lucide-react";
 import type { EvidenceBundle, EvidencePattern, EvidenceRecord, EvidenceSeries } from "./_rca_types";
-import { Block, CARD, Caveats, Pill, ROW, Rows, TONE, Tile, cameFrom, formatNumber, moduleName, utcDateTime, utcTime, evidenceName } from "./_rca_parts";
+import { Block, CARD, Caveats, Pill, ROW, Rows, TONE, Tile, cameFrom, formatNumber, moduleName, whenAt, timeAt, evidenceName, readableTemplate } from "./_rca_parts";
+import { humanize } from "@/lib/hdFormat";
 
 const SEVERITY_TONE: Record<string, string> = {
   emergency: TONE.red, alert: TONE.red, critical: TONE.red, error: TONE.red, high: "bg-orange-50 text-orange-700",
   warning: TONE.amber, medium: TONE.amber, notice: TONE.blue, info: TONE.blue, informational: TONE.blue, low: TONE.gray, debug: TONE.gray,
 };
 const Severity = ({ value }: { value: string | null }) =>
-  value ? <Pill cls={SEVERITY_TONE[value.toLowerCase()] ?? TONE.gray}>{value.toLowerCase()}</Pill> : <span className="text-slate-300">—</span>;
+  value ? <Pill cls={SEVERITY_TONE[value.toLowerCase()] ?? TONE.gray}>{humanize(value.toLowerCase())}</Pill> : <span className="text-slate-300">—</span>;
 
 /** A record is verified when the source's signed checkpoints and integrity check covered it. */
 function VerifiedMark({ verified }: { verified: boolean | null }) {
@@ -51,7 +52,7 @@ function Sparkline({ trend, threshold }: { trend: number[]; threshold: number | 
 function MetricSeriesList({ series }: { series: EvidenceSeries[] }) {
   if (!series.length) return null;
   return (
-    <Block title="Performance metrics (UTC)">
+    <Block title="Performance metrics">
       <Rows>
         {series.map((m) => (
           <li key={m.id} className={`${ROW} flex flex-wrap items-center gap-x-3 gap-y-1`}>
@@ -60,8 +61,8 @@ function MetricSeriesList({ series }: { series: EvidenceSeries[] }) {
             <span className="text-[12px] text-slate-400">{[m.host, m.service, cameFrom(m.source, m.module)].filter(Boolean).join(" · ")}</span>
             <Sparkline trend={m.trend} threshold={m.threshold} />
             <span className="text-[12px] tabular-nums text-slate-700">
-              {formatNumber(m.first.value)} → {formatNumber(m.last.value)}, high {formatNumber(m.max.value)} at {utcTime(m.max.at)}
-              {m.crossed_at ? `, reached ${formatNumber(m.threshold ?? 0)} at ${utcTime(m.crossed_at)}` : ""}
+              {formatNumber(m.first.value)} → {formatNumber(m.last.value)}, high {formatNumber(m.max.value)} at {timeAt(m.max.at)}
+              {m.crossed_at ? `, reached ${formatNumber(m.threshold ?? 0)} at ${timeAt(m.crossed_at)}` : ""}
             </span>
           </li>
         ))}
@@ -74,7 +75,7 @@ function RecordRow({ r }: { r: EvidenceRecord }) {
   return (
     <div className="grid grid-cols-[3rem_9rem_1fr] gap-2 border-t border-slate-100 py-1.5 text-[12px]">
       <span className="font-mono text-slate-400">{evidenceName(r.id)}</span>
-      <span className="text-slate-400">{utcDateTime(r.timestamp)}<br />{[r.host, r.user].filter(Boolean).join(" · ")}</span>
+      <span className="text-slate-400">{whenAt(r.timestamp)}<br />{[r.host, r.user].filter(Boolean).join(" · ")}</span>
       <span>
         <span className="break-all font-mono text-slate-700">{r.message}</span>
         <span className="ml-2 text-slate-400">{cameFrom(r.source, r.module)}</span>
@@ -98,13 +99,13 @@ function PatternRow({ p, records }: { p: EvidencePattern; records: Map<string, E
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-slate-400">
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <span className="font-mono">{evidenceName(p.id)}</span>
-          <span className="whitespace-nowrap">{utcTime(p.first_seen)}{p.count > 1 && p.last_seen !== p.first_seen ? ` – ${utcTime(p.last_seen)}` : ""}</span>
+          <span className="whitespace-nowrap">{timeAt(p.first_seen)}{p.count > 1 && p.last_seen !== p.first_seen ? ` – ${timeAt(p.last_seen)}` : ""}</span>
           <span className="font-semibold tabular-nums text-slate-700">×{p.count}</span>
           <Severity value={p.severity} />
           {no > 0 ? <VerifiedMark verified={false} /> : yes === p.count ? <VerifiedMark verified /> : null}
           {where.length > 0 && <span>{where.join(" · ")}</span>}
         </span>
-        <span className="break-words pl-6 font-mono text-[12px] text-slate-700">{p.template || "(empty)"}</span>
+        <span className="break-words pl-6 font-mono text-[12px] text-slate-700">{p.template ? readableTemplate(p.template) : "(empty)"}</span>
       </button>
       {open && (
         <div className="pl-6 pt-1">
@@ -122,7 +123,7 @@ export function EvidenceSection({ evidence }: { evidence: EvidenceBundle }) {
   const masked = Object.entries(stats.masked ?? {});
   return (
     <Block title="Evidence" intro={<>
-      {evidence.window ? `From ${utcDateTime(evidence.window.start)} to ${utcDateTime(evidence.window.end)} UTC.` : "From the ticket's time window."}
+      {evidence.window ? `From ${whenAt(evidence.window.start)} to ${whenAt(evidence.window.end)}.` : "From the ticket's time window."}
       {stats.verified.yes > 0 ? ` ${stats.verified.yes} verified as untouched.` : ""}
       {masked.length > 0 ? ` Masked: ${masked.map(([k, n]) => `${n} ${k}`).join(", ")}.` : ""}
     </>}>
@@ -141,7 +142,7 @@ export function EvidenceSection({ evidence }: { evidence: EvidenceBundle }) {
             {evidence.sources.map((s) => (
               <Pill key={s.provider_id} cls={s.status === "ok" ? (s.truncated ? TONE.amber : TONE.green) : TONE.red}
                 title={s.error ?? (s.truncated ? "Returned as many records as asked for: it may hold more" : "")}>
-                {s.name ?? s.provider_type}: {s.status === "ok" ? `${s.records} records` : s.status}
+                {s.name ?? moduleName(s.provider_type)}: {s.status === "ok" ? `${s.records} records` : humanize(s.status)}
               </Pill>
             ))}
           </div>
@@ -150,7 +151,7 @@ export function EvidenceSection({ evidence }: { evidence: EvidenceBundle }) {
       {evidence.notes.length > 0 && <Caveats title="What this evidence cannot show" items={evidence.notes} />}
       <MetricSeriesList series={evidence.metrics ?? []} />
       {evidence.patterns.length > 0 && (
-        <Block title="Event-log patterns" intro="Times in UTC; select one for its example records.">
+        <Block title="Event-log patterns" intro="Select one for its example records.">
           <Rows>{evidence.patterns.map((p) => <PatternRow key={p.id} p={p} records={records} />)}</Rows>
         </Block>
       )}

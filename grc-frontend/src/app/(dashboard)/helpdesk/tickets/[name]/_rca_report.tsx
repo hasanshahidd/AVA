@@ -9,10 +9,11 @@ import type { BlindSpot, ConfidenceBasis, ConfidenceLevel, EvidenceBundle, Hypot
 import { BLIND_SPOT_AREAS } from "./_rca_types";
 import {
   Block, CARD, Caveats, Chips, Citations, EvidenceChip, Pill, RISK_TONE, ROW, Rows, TONE, Tile,
-  plural, useCitationLabels, useReportLabels, utcDateTime, utcTime, evidenceName,
+  plural, useCitationLabels, useReportLabels, whenAt, timeAt, evidenceName,
 } from "./_rca_parts";
 import { CauseChainsSection, CorrelationSection } from "./_rca_chains";
 import { LeadsSection } from "./_rca_leads";
+import { humanize } from "@/lib/hdFormat";
 
 const CONFIDENCE_DOT = { high: "bg-emerald-300", medium: "bg-amber-300", low: "bg-white/50" } as const;
 // a command that chains, downloads, deletes or runs as root deserves a second look
@@ -87,7 +88,7 @@ function SuggestedFix({ report, labels }: { report: RcaReport; labels: Map<strin
             <div className="min-w-0 flex-1">
               <p className="text-[13px] leading-relaxed text-slate-700">{step.action}<Citations claim={step} labels={labels} /></p>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                <Pill>{step.kind}</Pill>
+                <Pill>{humanize(step.kind)}</Pill>
                 <Pill cls={RISK_TONE[step.risk] ?? TONE.red}>{step.risk} risk</Pill>
                 {step.host && <Pill>on {step.host}</Pill>}
               </div>
@@ -204,7 +205,7 @@ const CALL_STATUS: Record<string, [string, string]> = {
 /** What a query asked for, on one line: "hosts db-core-01 · start 18 Oct, 06:30:00". */
 const asked = (args: Record<string, unknown>) => Object.entries(args)
   .filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && v.length === 0))
-  .map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(", ") : k === "start" || k === "end" ? utcDateTime(String(v)) : String(v)}`)
+  .map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(", ") : k === "start" || k === "end" ? whenAt(String(v)) : String(v)}`)
   .join(" · ");
 
 function InvestigationSection({ calls, reduced, labels }: { calls: LookedAt[]; reduced: boolean; labels: Map<string, string> }) {
@@ -281,11 +282,11 @@ export function ReportSection({ report, meta, evidence }: ReportProps) {
       ) : null}
 
       {report.timeline.length > 0 && (
-        <Block title="Timeline (UTC)">
+        <Block title="Timeline">
           <ol aria-label="What happened, as the analysis reads it" className={`${CARD} flex flex-col gap-0 px-4 py-2`}>
             {report.timeline.map((item, i) => (
               <li key={i} className="grid grid-cols-[4.5rem_1fr] gap-3 border-l-2 border-[#005B96]/20 py-1.5 pl-3">
-                <time dateTime={item.time} className="font-mono text-[12px] tabular-nums text-slate-400">{utcTime(item.time)}</time>
+                <time dateTime={item.time} className="font-mono text-[12px] tabular-nums text-slate-400">{timeAt(item.time)}</time>
                 <span className="text-[13px] text-slate-700">{item.event}<Citations claim={item} labels={labels} /></span>
               </li>
             ))}
@@ -320,7 +321,7 @@ export function ReportSection({ report, meta, evidence }: ReportProps) {
 
       {meta && (
         <p className="text-[11.5px] text-slate-400">
-          Written by CAIVA AI at {utcDateTime(meta.generated_at)} UTC from the evidence below.
+          Written by CAIVA AI at {whenAt(meta.generated_at)} from the evidence below.
           {redacted.length > 0 && ` Masked before sending: ${redacted.map(([k, n]) => `${n} ${k}`).join(", ")}.`}
           {meta.citations_dropped.length > 0 && ` ${meta.citations_dropped.length} citations to unknown evidence were removed.`}
         </p>

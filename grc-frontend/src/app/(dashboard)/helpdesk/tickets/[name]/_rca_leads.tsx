@@ -7,7 +7,7 @@ import { Btn, FormError, Textarea, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
 import type { IncidentAnalysis, IncidentHint, LeadReview, OncallQuestion } from "./_rca_types";
 import { MAX_HINT_CHARS } from "./_rca_types";
-import { Block, Citations, ROW, Rows, TONE, rcaBase, utcDateTime, evidenceName } from "./_rca_parts";
+import { Block, Citations, ROW, Rows, TONE, rcaBase, whenAt, evidenceName } from "./_rca_parts";
 
 const VERDICT = {
   confirmed: { label: "Confirmed by evidence", cls: TONE.green },
@@ -100,7 +100,7 @@ export function LeadsInput({ name, analysis, mayWrite, onReanalyze, reanalyzing 
                   {q.why && <p className="text-[12px] text-slate-400">{q.why}{q.hypothesis ? ` (${q.hypothesis})` : ""}</p>}
                   {a ? (
                     <p className="text-slate-700"><span className="text-slate-400">Answer: </span>{a.text}
-                      <span className="ml-2 text-[12px] text-slate-400">{a.created_by}, {utcDateTime(a.created_at)} UTC</span></p>
+                      <span className="ml-2 text-[12px] text-slate-400">{a.created_by}, {whenAt(a.created_at)}</span></p>
                   ) : mayWrite ? (
                     <Answer question={q.question} busy={busy} onSave={(t) => add({ text: t, question: q.question, question_id: q.id, analysis_id: analysis.id })} />
                   ) : <p className="text-[12px] text-slate-400">Not answered yet.</p>}
@@ -124,7 +124,7 @@ export function LeadsInput({ name, analysis, mayWrite, onReanalyze, reanalyzing 
                   <span className="min-w-0 flex-1 text-slate-700">
                     {h.question && <span className="block text-[12px] text-slate-400">Answer to: {h.question}</span>}
                     {h.text}
-                    <span className="block text-[12px] text-slate-400">{h.created_by}, {utcDateTime(h.created_at)} UTC</span>
+                    <span className="block text-[12px] text-slate-400">{h.created_by}, {whenAt(h.created_at)}</span>
                   </span>
                   {mayWrite && <Btn variant="subtle" disabled={busy} onClick={() => remove(h.id)} aria-label={`Remove the hint: ${h.text}`}>Remove</Btn>}
                 </li>
