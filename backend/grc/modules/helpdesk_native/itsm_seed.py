@@ -81,6 +81,7 @@ _ALTER_COLUMNS = [
     ("planned_end", "TIMESTAMP"),
     ("implementation_plan", "TEXT"),
     ("backout_plan", "TEXT"),
+    ("test_plan", "TEXT"),  # r14 G1
     ("approval_state", "VARCHAR(20)"),
     ("approved_by", "VARCHAR(255)"),
     ("approved_at", "TIMESTAMP"),

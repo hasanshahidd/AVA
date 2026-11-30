@@ -76,7 +76,7 @@ _EXT_DATETIME = ("planned_start", "planned_end", "approved_at")
 _EXT_FIELDS = (
     "impact", "urgency",
     "change_type", "change_risk", "planned_start", "planned_end",
-    "implementation_plan", "backout_plan",
+    "implementation_plan", "backout_plan", "test_plan",
     "approval_state", "approved_by", "approved_at", "escalation_reason",
     "root_cause", "workaround", "known_error", "problem_resolution", "symptom",
     "linked_incident_ids",
@@ -205,6 +205,7 @@ def _process_fields(ticket: "HDTicket") -> dict:
         "planned_end": iso(ticket.planned_end),
         "implementation_plan": ticket.implementation_plan,
         "backout_plan": ticket.backout_plan,
+        "test_plan": ticket.test_plan,
         "approval_state": ticket.approval_state,
         "approved_by": ticket.approved_by,
         "approved_at": iso(ticket.approved_at),

@@ -118,6 +118,7 @@ class TicketCreate(BaseModel):
     planned_end: Optional[str] = None
     implementation_plan: Optional[str] = None
     backout_plan: Optional[str] = None
+    test_plan: Optional[str] = None
     root_cause: Optional[str] = None
     workaround: Optional[str] = None
     symptom: Optional[str] = None

@@ -258,6 +258,7 @@ class HDTicket(Base):
     planned_end = Column(DateTime, nullable=True)
     implementation_plan = Column(Text, nullable=True)
     backout_plan = Column(Text, nullable=True)
+    test_plan = Column(Text, nullable=True)  # r14 G1: how the change is proven to work
     approval_state = Column(String(20), nullable=True)     # draft|pending_approval|approved|rejected|scheduled|in_progress|review|closed|cancelled
     approved_by = Column(String(255), nullable=True)       # agent email
     approved_at = Column(DateTime, nullable=True)

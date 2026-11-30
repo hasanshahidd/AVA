@@ -376,6 +376,7 @@ class PlanBody(BaseModel):
     """Editable implementation details of a change (shown on the change detail)."""
     implementation_plan: Optional[str] = Field(None, max_length=RICH_MAX)  # rte: editor HTML
     backout_plan: Optional[str] = Field(None, max_length=RICH_MAX)
+    test_plan: Optional[str] = Field(None, max_length=RICH_MAX)
     planned_start: Optional[datetime] = None
     planned_end: Optional[datetime] = None
 

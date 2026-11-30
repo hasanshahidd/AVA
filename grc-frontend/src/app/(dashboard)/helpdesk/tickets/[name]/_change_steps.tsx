@@ -8,7 +8,7 @@ import Link from "next/link";
 import { CalendarDays } from "lucide-react";
 import { PropRow } from "../../_ui";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
-import { ChangePlan, ChangeReview } from "../../changes/_detail";
+import { ChangePlan, ChangeReview, TextBlock } from "../../changes/_detail";
 import { AiRiskCard } from "../../changes/_ai_risk";
 import { ApprovalPanel } from "../../changes/_approval";
 import { fmtDateTime } from "../../_dates";
@@ -34,7 +34,7 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
   const ap = data?.approval;
   const steps = [
     { key: "plan", label: "Plan", done: !!(t.implementation_plan || "").trim(),
-      sub: "What will change and how: the implementation and backout plan, and the configuration items it touches.",
+      sub: "What will change and how: the implementation, test and backout plan, and the configuration items it touches.",
       body: (
         <div className="space-y-3">
           <Card title="Implementation plan" sub="Edit it until the change is finished." actions={<ChangeActions change={t} onChanged={onChanged} />}>
@@ -55,7 +55,7 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
       sub: "The named approvers approve or reject; whoever raised it cannot. The flow bar above shows who it waits on.",
       body: ap ? (
         <Card title="CAB approval" sub="Who has to approve, in which order, and how each one voted.">
-          <div className="space-y-3"><ApprovalPanel ap={ap} /><ApprovalStages ap={ap} /></div>
+          <div className="space-y-3"><ApprovalPanel ap={ap} /><ApprovalStages ap={ap} />{t.test_plan && <TextBlock label="Test plan" text={t.test_plan} />}</div>
         </Card>
       ) : <Empty title="Not submitted yet">Submit the change for approval from the flow bar above once the plan and risk are done; the approvers and their votes show here.</Empty> },
     { key: "schedule", label: "Schedule", done: past("approved"),
@@ -76,6 +76,7 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
               : past("in_progress") ? "Implementation is done." : state === "scheduled" ? "Scheduled: use Start implementation on the flow bar when the window opens."
                 : "Implementation starts once the change is approved and scheduled."}
           </p>
+          {t.test_plan && <TextBlock label="Test plan" text={t.test_plan} />}
           <ChangeRelease t={t} release={data?.release} />
         </div>
       ) },

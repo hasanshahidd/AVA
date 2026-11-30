@@ -384,9 +384,9 @@ FORMS: dict[str, Form] = {
                    "needed by). Never invent names, dates or account details."),
     )),
     "change_plan": Form(PROCESSES_MANAGE, "A change manager writing the plan of a change.",
-                        texts=("subject", "description", "implementation_plan", "backout_plan"), fields=(
-        Field("implementation_plan", "Implementation plan", "text", hint="numbered steps, including the test that proves it worked",
-              max_chars=2500),
+                        texts=("subject", "description", "implementation_plan", "test_plan", "backout_plan"), fields=(
+        Field("implementation_plan", "Implementation plan", "text", hint="numbered steps", max_chars=2500),
+        Field("test_plan", "Test plan", "text", hint="numbered steps: the checks that prove it worked", max_chars=1500),
         Field("backout_plan", "Backout plan", "text", hint="how to roll back and how to check the rollback", max_chars=1500),
     )),
     "problem": Form(PROCESSES_MANAGE, "A problem manager investigating the cause behind recurring incidents.", kb_first=True,
