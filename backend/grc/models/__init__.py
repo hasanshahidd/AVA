@@ -43,3 +43,4 @@ from ._62_helpdesk_itsm_models import *  # noqa: F401,F403 - AVA-native Help Des
 # Advisory module tables live in their own feature folder (modules/advisories)
 # to stay isolated from other work; register them here so create_all builds them.
 from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestion/applicability tables
+from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log

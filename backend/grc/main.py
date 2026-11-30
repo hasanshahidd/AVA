@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -305,6 +306,12 @@ app.include_router(erm_ctem_scopes_router, prefix="/erm")
 app.include_router(connect_wizard_router)
 app.include_router(agents_router)
 app.include_router(admin_ai_usage_router)
+from .ai_gateway.router import router as ai_guardrails_router  # noqa: E402 - AI gateway admin (settings, test, activity)
+app.include_router(ai_guardrails_router)
+if "pytest" not in sys.modules:
+    # load Presidio + NeMo in the background now (this app is mounted, so startup events do not fire here)
+    from .ai_gateway.detectors import warm_up as _ai_gateway_warm_up  # noqa: E402
+    _ai_gateway_warm_up()
 
 
 @app.on_event("startup")
