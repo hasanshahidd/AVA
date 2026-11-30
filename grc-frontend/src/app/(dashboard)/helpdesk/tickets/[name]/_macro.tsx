@@ -26,9 +26,9 @@ export function ApplyMacro({ name, onDone }: { name: string; onDone: (msg: strin
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button onClick={() => setOpen(true)} title="Send a saved reply and run its actions in one go"
+      <button onClick={() => setOpen(true)} title="Apply macro: send a saved reply and run its actions in one go" aria-label="Apply macro"
         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50">
-        <Wand2 size={14} /> Apply macro
+        <Wand2 size={14} /> <span className="hidden min-[1420px]:inline">Apply macro</span>
       </button>
       {open && <MacroDialog name={name} onClose={() => setOpen(false)} onDone={(m) => { setOpen(false); onDone(m); }} />}
     </>

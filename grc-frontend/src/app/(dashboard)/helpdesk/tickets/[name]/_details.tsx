@@ -55,6 +55,12 @@ export function DetailsTab({ t, data, name, canEdit, act, reload, onNote }: {
         </RailRow>
         <RailRow label="Created">{fmtDateTime(t.created || t.creation)}</RailRow>
         {t.feedback_rating ? <RailRow label="Satisfaction"><span title={`${stars} out of 5`}>{"★".repeat(stars)}<span className="ml-1 text-xs text-slate-400">{stars}/5</span></span></RailRow> : null}
+        {t.feedback_comment && (
+          <div className="mt-1 rounded-lg bg-[#F9FAFC] px-3 py-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">Requester's feedback</div>
+            <p className="m-0 mt-0.5 whitespace-pre-wrap break-words text-[12.5px] text-[#334155]">{t.feedback_comment}</p>
+          </div>
+        )}
         {(t.cve_id || t.finding_id) && (
           <RailRow label="Finding">
             <Link href={t.finding_id ? `/vulnerabilities/${encodeURIComponent(String(t.finding_id))}` : `/vulnerabilities?q=${encodeURIComponent(String(t.cve_id))}`}

@@ -1,6 +1,6 @@
 // Self-check for the ticket page's per-process tabs and actions. Run: node scripts/ticketView.selfcheck.mjs (Node 22.18+).
 import assert from "node:assert/strict";
-import { aiMenu, headerActions, isFinished, pickTab, processLabel, ticketTabs } from "../src/app/(dashboard)/helpdesk/tickets/[name]/_view.ts";
+import { aiMenu, headerActions, isClosed, isFinished, pickTab, processLabel, ticketTabs } from "../src/app/(dashboard)/helpdesk/tickets/[name]/_view.ts";
 
 const open = (process) => ({ process, status: "Open", status_category: "Open" });
 const done = (process) => ({ process, status: "Resolved", status_category: "Resolved" });
@@ -28,17 +28,24 @@ assert.equal(isFinished({ status: "Closed" }), true);
 assert.equal(isFinished({ status: "Cancelled", status_category: "Resolved" }), true);
 assert.equal(isFinished(open("incident")), false);
 
-// header actions: declare only on an open, ordinary incident for a manager
+// header actions: only what can be used on this process in this state (qa7 #9)
 const mgr = { canEdit: true, canManage: true };
-assert.deepEqual(headerActions(open("incident"), mgr), ["declare_major"]);
-assert.deepEqual(headerActions(done("incident"), mgr), [], "no declare once resolved");
-assert.deepEqual(headerActions(open("incident"), { canEdit: true }), [], "declare needs processes:manage");
-assert.deepEqual(headerActions(open("incident"), { ...mgr, isChild: true }), [], "a child of a major is not declared again");
-assert.deepEqual(headerActions(open("incident"), { ...mgr, isMajor: true }), ["run_rca"]);
-assert.deepEqual(headerActions(open("problem"), mgr), ["run_rca"], "the Problem #272 case: Run RCA is in the header");
-assert.deepEqual(headerActions(open("problem"), { ...mgr, rcaApproved: true }), ["run_rca", "incident_report"]);
-assert.deepEqual(headerActions(open("problem"), { rcaApproved: true }), ["incident_report"], "a viewer still reaches the report");
-assert.deepEqual(headerActions(open("change"), mgr), []);
+const base = ["reply", "escalate", "macro"];
+assert.deepEqual(headerActions(open("incident"), mgr), [...base, "convert_problem", "raise_change", "declare_major"]);
+assert.deepEqual(headerActions(done("incident"), mgr), ["reply"], "resolved: reply to the requester, nothing else");
+assert.deepEqual(headerActions(open("incident"), { canEdit: true }), base, "convert / change / declare need processes:manage");
+assert.deepEqual(headerActions(open("incident"), { ...mgr, isChild: true }), [...base, "convert_problem", "raise_change"], "a child of a major is not declared again");
+assert.deepEqual(headerActions(open("incident"), { ...mgr, isMajor: true }), [...base, "convert_problem", "raise_change", "run_rca"]);
+assert.deepEqual(headerActions(open("problem"), mgr), [...base, "raise_change", "run_rca"], "the Problem #272 case: Run RCA is in the header");
+assert.deepEqual(headerActions(open("problem"), { ...mgr, rcaApproved: true }), [...base, "raise_change", "run_rca", "incident_report"]);
+assert.deepEqual(headerActions(open("problem"), { rcaApproved: true }), [...base, "incident_report"], "a viewer still reaches the report");
+assert.deepEqual(headerActions(open("change"), mgr), base);
+assert.ok(!headerActions(open("service_request"), mgr).includes("convert_problem"), "no Convert to problem on a service request");
+const cancelled = { process: "problem", status: "Cancelled", status_category: "Closed" };
+assert.deepEqual(headerActions(cancelled, { ...mgr, rcaApproved: true }), ["incident_report"], "cancelled problem #309: no Run RCA / Raise change / Reply");
+assert.deepEqual(headerActions({ process: "incident", status: "Closed", status_category: "Closed" }, mgr), []);
+assert.equal(isClosed(cancelled), true);
+assert.equal(isClosed(done("incident")), false);
 
 // AI menu always lists every AI action, and says why one is unavailable
 const ids = (items) => items.map((i) => i.id);
@@ -55,6 +62,8 @@ const fin = off(aiMenu(done("problem"), { canEdit: false }));
 assert.equal(fin.kb, null);
 assert.match(fin.resolution, /already resolved/);
 assert.match(fin.rca, /edit rights/);
+assert.match(off(aiMenu(done("problem"), { canEdit: true })).rca, /finished/);
+assert.match(off(aiMenu(cancelled, { canEdit: true })).reply, /closed/);
 
 assert.equal(processLabel("service_request"), "Service request");
 assert.equal(processLabel(null), "Incident");

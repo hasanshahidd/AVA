@@ -10,7 +10,7 @@
 // - Controlled: when the parent changes `value` (clear after send, insert a canned
 //   reply) the content is re-seeded; typing never remounts the editor.
 import { useEffect, useRef, useState } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import type { Mark } from "@tiptap/pm/model";
 import type { EditorOptions } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
@@ -34,7 +34,7 @@ import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { ChevronDown, ChevronUp, Redo2, Undo2 } from "lucide-react";
 import { sanitizeHtml } from "@/app/(dashboard)/helpdesk/_sanitize";
-import { FontSize, ParagraphFormat, Search } from "./extensions";
+import { FontSize, ParagraphFormat, Search, searchKey } from "./extensions";
 import { paintMarks } from "./commands";
 import { toEditorHtml, type LegacyFormat } from "./content";
 import { HomeTab } from "./HomeTab";
@@ -166,6 +166,17 @@ export function RichEditor({
       onChange(html);
     },
     onFocus: () => setPeek(false),
+    // React error #185 (qa7): Tiptap's legacy default re-renders on EVERY transaction through a sync-lane
+    // useSyncExternalStore update. Focus/blur transactions fire synchronously while the ticket page commits
+    // (a rail select or dialog takes focus, the composer remounts after Send), so each commit re-rendered the
+    // editor, whose commit moved focus again: >50 nested sync updates. Re-render only when something the
+    // ribbon / status bar / find bar shows changed (meta-only transactions keep these same objects).
+    shouldRerenderOnTransaction: false,
+  });
+  useEditorState({
+    editor,
+    selector: ({ editor: ed }) => (ed ? [ed.state.doc, ed.state.selection, ed.state.storedMarks, searchKey.getState(ed.state)] : null),
+    equalityFn: (a, b) => a === b || (!!a && !!b && a.every((v, i) => v === b[i])),
   });
   const editorRef = useRef(editor);
   editorRef.current = editor;
@@ -226,7 +237,7 @@ export function RichEditor({
 
   return (
     <div onKeyDown={onKeyDown} onClick={onShellClick}
-      className={`rte-shell flex flex-col overflow-hidden border border-[#c8ced8] bg-white ${view.fullscreen ? "fixed inset-0 z-[950] rounded-none" : "relative rounded-md focus-within:border-[#2b7cd3]"}`}>
+      className={`rte-shell flex flex-col overflow-hidden border border-[#c8ced8] bg-white ${view.fullscreen ? "fixed inset-0 z-[950] rounded-none" : "relative w-full min-w-0 max-w-full rounded-md focus-within:border-[#2b7cd3]"}`}>
       {/* an enclosing <label>'s caption focuses the text, not the first ribbon button */}
       <button type="button" tabIndex={-1} aria-hidden="true" className="sr-only" onClick={() => editor.commands.focus()} />
       {/* tab row + quick access */}

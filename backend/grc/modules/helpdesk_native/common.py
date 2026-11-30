@@ -185,6 +185,7 @@ def ticket_detail(ticket, sla_block: dict) -> dict:
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "feedback_rating": ticket.feedback_rating,
+        "feedback_comment": ticket.feedback_extra,  # qa7 #7: the requester's rating comment reaches the agent
         "created": iso(ticket.created_at),
         "creation": iso(ticket.created_at),
         "severity": None,

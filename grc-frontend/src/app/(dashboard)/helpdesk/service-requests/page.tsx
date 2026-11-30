@@ -8,7 +8,7 @@
 import Link from "next/link";
 import { useMemo, useRef } from "react";
 import { ClipboardList, Inbox, Search } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, slaStatusLabel, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, slaPaused, slaStatusLabel, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
@@ -88,7 +88,7 @@ export default function HelpDeskServiceRequests() {
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.request_subcategory || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
-              <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} /></td>
+              <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} paused={slaPaused(t)} /></td>
               <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
             </tr>
           ))}

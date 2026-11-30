@@ -24,13 +24,13 @@ const COPY: Record<Target, { title: string; body: string; go: string }> = {
   },
 };
 
-export function ConvertButtons({ base, process, canConvert }: { base: string; process?: string | null; canConvert: boolean }) {
+/** Which of the two apply (process, state, permission) is decided by headerActions in _view.ts. */
+export function ConvertButtons({ base, problem, change }: { base: string; problem: boolean; change: boolean }) {
   const router = useRouter();
   const [target, setTarget] = useState<Target | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const p = process || "incident";
-  if (!canConvert) return null;
+  if (!problem && !change) return null;
   const btn = "inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50";
 
   const run = async () => {
@@ -49,11 +49,11 @@ export function ConvertButtons({ base, process, canConvert }: { base: string; pr
 
   return (
     <>
-      {["incident", "service_request", "question"].includes(p) && (
-        <button onClick={() => setTarget("problem")} className={btn}><Bug size={14} /> Convert to problem</button>
+      {problem && (
+        <button onClick={() => setTarget("problem")} className={btn} title="Convert to problem" aria-label="Convert to problem"><Bug size={14} /> <span className="hidden min-[1420px]:inline">Convert to problem</span></button>
       )}
-      {["incident", "problem"].includes(p) && (
-        <button onClick={() => setTarget("change")} className={btn}><GitPullRequest size={14} /> Raise change</button>
+      {change && (
+        <button onClick={() => setTarget("change")} className={btn} title="Raise change" aria-label="Raise change"><GitPullRequest size={14} /> <span className="hidden min-[1420px]:inline">Raise change</span></button>
       )}
       {target && (
         <Modal open onClose={close} title={COPY[target].title}

@@ -3,7 +3,8 @@
 /** The ticket page's header band (rd-ticket): number, process, subject and the status / priority / SLA chips on the
  *  left; on the right the actions that fit this process and state, and one "AI" menu holding every AI action.
  *  Private file: not a route. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, CheckCircle2, ChevronDown, FileText, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
 import { Chip, PRIORITY_CHIP } from "../../_ui";
 import { BackLink, processList } from "../../_back";
@@ -18,13 +19,33 @@ import { useCreateKbArticle } from "./_kbdraft";
 import { aiMenu, headerActions, processLabel, type AiItem } from "./_view";
 import { btn, btnPrimary } from "./_kit";
 
+const MENU_W = 288;
+
 function AiMenu({ items, onPick, busy }: { items: AiItem[]; onPick: (id: AiItem["id"]) => void; busy: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const status = useAiStatus();
+  // qa7: anchored to the button (fixed, in a portal) and kept inside the viewport: when the actions wrap to a
+  // second row the button sits at the left and a right-aligned absolute menu ran under the sidebar.
+  useLayoutEffect(() => {
+    if (!open || !ref.current) return;
+    const place = () => {
+      const r = ref.current!.getBoundingClientRect();
+      // right-aligned under the button, unless that would leave the header band (then left-aligned)
+      const band = ref.current!.closest("[data-hd-header]")?.getBoundingClientRect().left ?? 8;
+      const left = r.right - MENU_W >= band ? r.right - MENU_W : r.left;
+      setPos({ top: r.bottom + 4, left: Math.max(8, Math.min(left, window.innerWidth - MENU_W - 8)) });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+  }, [open]);
   useEffect(() => {
     if (!open) return;
-    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const away = (e: MouseEvent) => { const n = e.target as Node; if (!ref.current?.contains(n) && !menu.current?.contains(n)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", esc);
@@ -36,8 +57,9 @@ function AiMenu({ items, onPick, busy }: { items: AiItem[]; onPick: (id: AiItem[
         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#005B96]/25 bg-[#005B96]/[0.06] px-3 text-[12.5px] font-semibold text-[#005B96] hover:bg-[#005B96]/10 disabled:opacity-50">
         <Sparkles size={14} /> AI <ChevronDown size={13} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
-      {open && (
-        <div role="menu" className="absolute right-0 z-40 mt-1 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+      {open && pos && createPortal(
+        <div ref={menu} role="menu" style={{ top: pos.top, left: pos.left, width: MENU_W }}
+          className="fixed z-[60] overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
           <div className="px-3 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">AI on this ticket</div>
           {items.map((it) => (
             <button key={it.id} role="menuitem" disabled={!!it.disabled} title={it.disabled || it.hint}
@@ -48,7 +70,8 @@ function AiMenu({ items, onPick, busy }: { items: AiItem[]; onPick: (id: AiItem[
             </button>
           ))}
           {status && !status.configured && <p className="m-0 border-t border-slate-100 px-3 py-2 text-[11.5px] text-amber-700">{AI_OFF}</p>}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -78,7 +101,7 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   const [list, listLabel] = processList(t.process);
 
   return (
-    <div className="border-b border-slate-200 bg-white px-6 pb-3 pt-3">
+    <div data-hd-header className="border-b border-slate-200 bg-white px-6 pb-3 pt-3">
       <BackLink fallback={list} label={listLabel} className="mb-1.5 inline-flex items-center gap-1.5 text-[11.5px] text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-[280px] flex-1">
@@ -98,9 +121,10 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
             )}
           </div>
         </div>
+        {/* qa7 #13: secondary actions drop their labels (icon + tooltip) below 1420px so the bar fits at 1366 */}
         <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
           <AiMenu items={aiMenu(t, { isMajor: !!major?.is_major, canEdit, canResolve: !!data?.can_resolve })} onPick={pick} busy={kb.busy} />
-          <button onClick={onReply} className={btnPrimary}><MessageSquare size={14} /> Reply</button>
+          {actions.includes("reply") && <button onClick={onReply} className={btnPrimary}><MessageSquare size={14} /> Reply</button>}
           {data?.can_resolve ? (
             <button onClick={onResolve} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[12.5px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
           ) : data?.resolve_hint && (
@@ -117,11 +141,11 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
             <button onClick={() => goTab("rca", { view: "report", run: null })} title="Write the incident report from the approved root cause" className={btn}><FileText size={14} /> Incident report</button>
           )}
           {actions.includes("declare_major") && (
-            <button onClick={onDeclare} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-[12.5px] font-medium text-red-700 hover:bg-red-50"><Siren size={14} /> Declare major incident</button>
+            <button onClick={onDeclare} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-[12.5px] font-medium text-red-700 hover:bg-red-50"><Siren size={14} /> Declare major<span className="hidden min-[1420px]:inline">&nbsp;incident</span></button>
           )}
-          <EscalateButton t={t} esc={data?.escalation} onDone={done} />
-          <ConvertButtons base={base} process={t.process} canConvert={canConvert} />
-          <ApplyMacro name={t.name || name} onDone={done} />
+          {actions.includes("escalate") && <EscalateButton t={t} esc={data?.escalation} onDone={done} />}
+          <ConvertButtons base={base} problem={canConvert && actions.includes("convert_problem")} change={canConvert && actions.includes("raise_change")} />
+          {actions.includes("macro") && <ApplyMacro name={t.name || name} onDone={done} />}
           <MoreMenu name={t.name || name} data={data} />
         </div>
       </div>

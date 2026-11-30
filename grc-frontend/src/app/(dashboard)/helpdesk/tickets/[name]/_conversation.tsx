@@ -36,6 +36,12 @@ const md: Components = {
   hr: () => <hr className="my-2.5 border-slate-100" />,
 };
 
+/** qa7 #15: generated remediation text carries fill-in placeholders ("-KBArticleID <KB>", "<package>"); show them as
+ *  plain words in brackets instead of raw angle-bracket tokens. Markdown descriptions only (HTML is sanitized). */
+const PLACEHOLDER_WORDS: Record<string, string> = { kb: "KB number", package: "package name", version: "version" };
+export const humanPlaceholders = (text: string) =>
+  text.replace(/<([A-Za-z][A-Za-z0-9_-]{0,30})>/g, (_, w: string) => `[${PLACEHOLDER_WORDS[w.toLowerCase()] || w.replace(/[_-]+/g, " ")}]`);
+
 export type ComposerAsk = { mode: "reply" | "comment"; at: number; html?: string };
 export type AssistAsk = { kind: "summary" | "reply"; at: number };
 
@@ -126,7 +132,7 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
             </span>
           </div>
           <div className="break-words text-[13px] leading-relaxed text-slate-600">
-            <RichView value={t.description}><ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{t.description}</ReactMarkdown></RichView>
+            <RichView value={t.description}><ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{humanPlaceholders(t.description)}</ReactMarkdown></RichView>
           </div>
         </div>
       )}

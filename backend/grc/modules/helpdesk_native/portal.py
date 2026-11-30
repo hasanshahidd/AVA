@@ -35,6 +35,7 @@ from ...models import (
     HDRequestItem,
     HDServiceCategory,
     HDTicket,
+    HDTicketActivity,
     HDTicketFeedbackOption,
 )
 from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe
@@ -371,6 +372,10 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket.feedback_rating = body.rating
     ticket.feedback_id = opt.id if opt else None
     ticket.feedback_extra = (body.comment or "").strip() or None
+    # qa7 #7: a feedback event on the agent's timeline, with the comment when there is one
+    stars = max(1, min(5, int(round(float(body.rating or 0) * 5))))
+    note = f'{email} rated this request {stars}/5' + (f': "{ticket.feedback_extra[:400]}"' if ticket.feedback_extra else "")
+    db.add(HDTicketActivity(tenant_id=tid, ticket_id=ticket.id, action=note))
     db.commit()
     from .csat_followup import maybe_open_followup  # night-a: low rating -> follow-up ticket
     maybe_open_followup(db, tid, ticket, actor_email=email)
