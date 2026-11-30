@@ -22,7 +22,7 @@
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cpu, KeyRound, Loader2, Radar, ShieldCheck } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import ConnectWizardPage, { type Platform } from '@/app/(dashboard)/admin/integrations/connect/page';
@@ -91,6 +91,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   const [confirming, setConfirming] = useState(false);   // a scan without a login of an agent-managed host
   const [pick, setPick] = useState<string>('');                  // 'saved:<id>' | 'host' | 'wizard'
   const [busy, setBusy] = useState(false);
+  const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [waitingChild, setWaitingChild] = useState<number | null>(null);   // created, waiting for its wizard login
@@ -188,11 +189,12 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
               Now its own asset: <Link href={`/assets/${done.asset_id}`} className="font-semibold text-[#005B96] hover:underline" data-created-asset={done.asset_id}>Asset #{done.asset_id}</Link>, running on {host}.{' '}
               {done.how === 'surface' ? (S?.non_credential.ports?.length ? 'The scan without a login has started; its results show on the asset’s Overview.' : `It has no network service, so no port is probed; the CVEs NVD lists for its version, if CAIVA knows the product, and ${host}’s findings in it show on the asset’s Overview.`)
-                : done.how === 'agent' ? (S?.agent_path.host_agent ? 'The host’s agent has been asked to report it.' : `It is tracked from ${host}’s inventory until its agent reports.`)
+                : done.how === 'agent' ? (S?.agent_path.host_agent ? `The host’s CAIVA agent has been asked to read it. Host agents from the next agent release read tracked software; the current one (1.3.2) does not, so install its own agent below to get results now.` : `It shows "Waiting for the agent" until the agent below reports.`)
                 : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
                   {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}
             </div>
-            {done.agent && S && <SoftwareAgentInstall softwareKey={S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name} />}
+            {done.agent && S && <SoftwareAgentInstall softwareKey={S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name}
+              onReported={() => { qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'asset-detail' }); onComplete?.(); }} />}
           </div>
         )}
 

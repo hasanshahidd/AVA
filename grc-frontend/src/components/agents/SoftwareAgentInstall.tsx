@@ -11,7 +11,7 @@
  * it the agent attaches to the software on the host it runs on (matched by host name / IP,
  * never a duplicate host). Works for agentless hosts too. Contract: docs/agents/SOFTWARE-AGENTS.md.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Copy, Loader2, RefreshCw, AlertTriangle } from 'lucide-react';
 import { softwareAgentsApi, type SwAgentStatus } from '@/lib/interactive/softwareAgents';
@@ -61,15 +61,16 @@ export function SoftwareAgentStatus({ st }: { st: SwAgentStatus | undefined }) {
   return <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" data-sw-status="waiting"><span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" />Waiting for the agent… run the command on the server.</div>;
 }
 
-export default function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, defaultOs, reachability = 'public' }: {
-  softwareKey: string; hostAssetId?: number | null; childAssetId?: number | null; defaultOs?: 'linux' | 'windows'; reachability?: 'public' | 'private';
+export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAssetId, childAssetId, defaultOs, reachability = 'public', onReported }: {
+  softwareKey: string; softwareName?: string; hostAssetId?: number | null; childAssetId?: number | null; defaultOs?: 'linux' | 'windows';
+  reachability?: 'public' | 'private'; onReported?: () => void;
 }) {
   const [nonce, setNonce] = useState(0);
   const [os, setOs] = useState<'linux' | 'windows' | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const q = useQuery({
-    queryKey: ['sw-agent-install', softwareKey, hostAssetId ?? null, childAssetId ?? null, reachability, nonce],
-    queryFn: () => softwareAgentsApi.forSoftware({ software_key: softwareKey, host_asset_id: hostAssetId, child_asset_id: childAssetId, reachability }),
+    queryKey: ['sw-agent-install', softwareKey, softwareName ?? null, hostAssetId ?? null, childAssetId ?? null, reachability, nonce],
+    queryFn: () => softwareAgentsApi.forSoftware({ software_key: softwareKey, name: softwareName, host_asset_id: hostAssetId, child_asset_id: childAssetId, reachability }),
     staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, retry: false,
   });
   const agentId = q.data?.agent_id;
@@ -79,6 +80,8 @@ export default function SoftwareAgentInstall({ softwareKey, hostAssetId, childAs
     enabled: !!agentId,
     refetchInterval: (query) => (query.state.data?.reported ? 30000 : 4000),
   });
+  const reported = !!st.data?.reported;
+  useEffect(() => { if (reported) onReported?.(); }, [reported]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (q.isLoading) return <div className="flex items-center gap-2 text-xs text-slate-500" data-sw-install="loading"><Loader2 className="h-4 w-4 animate-spin" />Preparing a one-time install command…</div>;
   if (q.isError) {

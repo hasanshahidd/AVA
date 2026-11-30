@@ -829,11 +829,30 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
   // Hardware / network / security telemetry on this record are the host's (pp.inherited_from), said once here.
   const sws = pp.software_scan, agentReq = pp.agent_software_scan, setupState = pp.software_setup, inh = pp.inherited_from;
   let thisSoftware: any = null;
-  if (sws || agentReq || inh) {
+  const swa = pp.software_agent, appSum = pp.summary?.data;
+  if (sws || agentReq || inh || swa) {
     const f: any[] = [];
     if (inh?.name) f.push({ label: 'Runs on', value: `${inh.name} (asset #${inh.asset_id})`, href: `/assets/${inh.asset_id}` });
     if (setupState?.state === 'awaiting_login') f.push({ label: 'Login', value: 'Waiting for its login (connection wizard)', tone: 'warn' });
     if (agentReq) f.push({ label: 'Agent scan', value: agentReq.status === 'done' ? `Reported ${String(agentReq.completed_at || '').slice(0, 10)}` : 'Waiting for the agent', tone: agentReq.status === 'done' ? 'ok' : 'warn' });
+    // what its CAIVA agent (software agent, App agent, or the host's agent) reported
+    if (swa) {
+      f.push({ label: 'CAIVA agent', value: `Connected · ${[swa.product, swa.version].filter(Boolean).join(' ')} · reported ${String(swa.reported_at || '').slice(0, 16).replace('T', ' ')} UTC`, tone: 'ok' });
+      if (swa.ports?.length) f.push({ label: 'Listening ports', value: swa.ports.join(', ') });
+      if (swa.config_paths?.length) f.push({ label: appSum ? 'Install path' : 'Config files', value: swa.config_paths.slice(0, 3).join(', ') });
+    }
+    if (appSum) {
+      if (appSum.publisher) f.push({ label: 'Publisher', value: appSum.publisher });
+      if (appSum.signed_by || appSum.signature) f.push({ label: 'Signature', value: [appSum.signature, String(appSum.signed_by || '').split(',')[0]].filter(Boolean).join(' · '), tone: appSum.signature && appSum.signature !== 'Valid' ? 'warn' : undefined });
+      f.push({ label: 'Auto-update', value: appSum.auto_update || 'not detected', tone: String(appSum.auto_update || '').startsWith('off') ? 'bad' : undefined });
+      f.push({ label: 'Running', value: appSum.running ? 'yes' : 'no' }, { label: 'Starts at boot', value: appSum.starts_at_boot ? 'yes' : 'no' });
+      if (appSum.extensions != null) {
+        const ex = (pp.extensions?.data || []) as any[];
+        const names = Array.from(new Set(ex.map((e) => (e.name && !String(e.name).startsWith('__MSG_') ? e.name : e.id)))).slice(0, 6);
+        f.push({ label: 'Extensions', value: `${appSum.extensions}${names.length ? ` · ${names.join(', ')}${appSum.extensions > names.length ? '…' : ''}` : ''}` });
+      }
+      if (appSum.managed_policies != null) f.push({ label: 'Managed policies', value: String(appSum.managed_policies) });
+    }
     if (sws?.status === 'running') f.push({ label: 'Scan without a login', value: 'Running…', tone: 'warn' });
     if (sws?.status === 'failed') f.push({ label: 'Scan without a login', value: sws.reason || 'Failed', tone: 'bad' });
     if (sws?.status === 'done') {
