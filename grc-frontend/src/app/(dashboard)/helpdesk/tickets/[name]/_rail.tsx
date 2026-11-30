@@ -71,6 +71,9 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
                 act("update", { status: v }, "Status updated.");
               }} />
           ) : <Chip value={t.status} />}
+          {/^(pending|pending_approval)$/.test(t.approval_state || "") && t.status_category !== "Resolved" && (
+            <div className="mt-1 text-[11px] text-slate-500" title="Resolve and Close come back once the approvers decide; Cancel always works">Locked until approved</div>
+          )}
         </RailRow>
         <RailRow label="Priority">
           {priorities.length > 0 && canEdit ? (

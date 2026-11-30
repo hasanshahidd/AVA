@@ -20,9 +20,10 @@ import { RichEditor } from "@/components/editor/RichEditor";
 import { toEditorHtml } from "@/components/editor/content";
 import { fromLocalInput, toLocalInput, windowError } from "../_datetime";
 import { useMyEmail } from "../_me";
+import { CancelChangeDialog } from "./_cancel";
 
 // approval_state → the transitions allowed from it (mirrors change.py's map).
-type ChangeModal = "schedule" | "pir" | "complete";
+type ChangeModal = "schedule" | "pir" | "complete" | "cancel";
 type Step = { action: string; label: string; icon: ElementType; modal?: ChangeModal; danger?: boolean; vote?: boolean };
 export const NEXT_STEPS: Record<string, Step[]> = {
   draft: [{ action: "submit", label: "Submit for approval", icon: Send }],
@@ -109,7 +110,7 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
       disabled: s.vote && isRaiser, reason: SOD,
       onClick: () => { setErr(null); if (s.modal) setModal(s.modal); else run(s.action); },
     })),
-    { key: "cancel", label: "Cancel change", icon: Ban, variant: "danger", hidden: !canCancel, onClick: () => run("cancel") },
+    { key: "cancel", label: "Cancel change", icon: Ban, variant: "danger", hidden: !canCancel, onClick: () => { setErr(null); setModal("cancel"); } },
   ];
   const done = () => { setModal(null); onChanged(); };
 
@@ -126,6 +127,7 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
       {modal === "schedule" && <ScheduleModal change={change} onClose={() => setModal(null)} onDone={done} />}
       {modal === "pir" && <PirModal change={change} onClose={() => setModal(null)} onDone={done} />}
       {modal === "complete" && <CompleteModal change={change} onClose={() => setModal(null)} onDone={done} />}
+      {modal === "cancel" && <CancelChangeDialog id={change.name} onClose={() => setModal(null)} onDone={done} />}
     </div>
   );
 }

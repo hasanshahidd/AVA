@@ -51,7 +51,9 @@ def ends_unresolved(status) -> bool:
 
 def is_cancelled(t) -> bool:
     """The ticket finished as Cancelled / Rejected (not resolved)."""
-    return t.status_category == "Resolved" and ends_unresolved(getattr(t, "status", None))
+    # deploy 4: a change cancelled in a workflow with no "Cancelled" status ends Closed, stamped cancelled_on
+    return t.status_category == "Resolved" and (ends_unresolved(getattr(t, "status", None))
+                                                 or getattr(t, "cancelled_on", None) is not None)
 
 
 def live_status(t, now: Optional[datetime] = None) -> Optional[str]:

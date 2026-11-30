@@ -6,7 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowUpCircle, Bug, Search, CheckCircle2, ChevronDown, FileText, GitPullRequest, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
+import { ArrowLeft, ArrowUpCircle, Ban, Bug, Search, CheckCircle2, ChevronDown, FileText, GitPullRequest, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
 import { EscalateDialog } from "./_escalate";
@@ -18,6 +18,7 @@ import { aiMenu, headerActions, incidentReportHref, processLabel, type AiItem } 
 import { btn, btnPrimary } from "./_kit";
 import { isEnded, rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
 import { FindRootCauseDialog } from "./_find_root_cause";
+import { CancelChangeDialog } from "../../changes/_cancel";
 
 const MENU_W = 288;
 
@@ -104,7 +105,7 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   };
   const [list, listLabel] = processList(t.process);
   const router = useRouter();
-  const [dlg, setDlg] = useState<"escalate" | "problem" | "change" | null>(null);
+  const [dlg, setDlg] = useState<"escalate" | "problem" | "change" | "cancel_change" | null>(null);
   const esc = data?.escalation;
   const more: MoreItem[] = [
     ...(actions.includes("escalate") && esc?.can_escalate && canEdit ? [{ key: "escalate", label: `Escalate to tier L${esc.level + 1}`,
@@ -117,6 +118,10 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
       title: "Flag it to everyone, link its child incidents and open a root-cause analysis", icon: <Siren size={14} />, onClick: onDeclare }] : []),
     ...(actions.includes("incident_report") ? [{ key: "report", label: "Incident report",
       title: "Open Reports → Incident reports with this ticket filled in", icon: <FileText size={14} />, onClick: () => router.push(incidentReportHref(t.name || name)) }] : []),
+    // deploy 4: a change can be cancelled from its own page too, with a reason
+    ...(t.process === "change" && canManage && !/^(closed|cancelled|rejected)$/i.test(t.approval_state || "") ? [{ key: "cancel_change",
+      label: "Cancel change", danger: true, title: "End this change with a reason; a waiting approval is withdrawn and the SLA stops",
+      icon: <Ban size={14} />, onClick: () => setDlg("cancel_change") }] : []),
   ];
 
   return (
@@ -160,6 +165,7 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
           )}
           <MoreMenu name={t.name || name} data={data} items={more} />
         </div>
+        {dlg === "cancel_change" && <CancelChangeDialog id={t.name || name} onClose={() => setDlg(null)} onDone={() => { setDlg(null); done("Change cancelled."); }} />}
         {dlg === "escalate" && data?.escalation && <EscalateDialog t={t} esc={data.escalation} onClose={() => setDlg(null)} onDone={(m) => { setDlg(null); done(m); }} />}
         {(dlg === "problem" || dlg === "change") && <ConvertDialog base={base} target={dlg} onClose={() => setDlg(null)} />}
         {finding && <FindRootCauseDialog name={t.name || name} onClose={() => setFinding(false)}
