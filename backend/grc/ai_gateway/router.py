@@ -39,7 +39,11 @@ def _tenant(db: Session, slug: str) -> Tenant:
 
 
 def _is_administrator(db: Session, user: GRCUser) -> bool:
+    """Administrator role, or the tenant's primary contact (same rule as auth's is_admin / check_permission)."""
     from grc.models import Role, UserRole
+    t = db.query(Tenant).first()
+    if t and t.primary_contact_email and (user.email or "").lower() == t.primary_contact_email.lower():
+        return True
     return db.query(Role.id).join(UserRole, UserRole.role_id == Role.id).filter(
         UserRole.user_id == user.id, Role.name == "Administrator").first() is not None
 
