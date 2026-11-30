@@ -145,6 +145,7 @@ _TICKET_ITSM_ALTER_COLUMNS = [
 # grc_hd_ci_type, which ensure_itsm_tables creates first (both in _ITSM_MODELS).
 _REQUEST_ITEM_ALTER_COLUMNS = [
     ("ci_type_id", "INTEGER REFERENCES grc_hd_ci_type(id)"),
+    ("task_template", "JSON"),  # r14: fulfilment task names
 ]
 _PRIORITY_ALTER_COLUMNS = [
     ("code", "VARCHAR(10)"),

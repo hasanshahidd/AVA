@@ -28,7 +28,7 @@ Idiom (mirrors masters.py / kb.py):
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -45,6 +45,7 @@ from ...models import (
 )
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
 from .html_sanitize import clean_rich  # ui-polish: a request item's description is editor HTML
+from .fulfilment import clean_task_template  # r14: request item task template
 
 router = APIRouter(prefix="/helpdesk/admin/catalogue", tags=["Help Desk Catalogue Admin (native)"])
 
@@ -576,6 +577,7 @@ class RequestItemCreate(BaseModel):
     sla_hours: Optional[float] = None
     cost: Optional[float] = None
     template_id: Optional[int] = None
+    task_template: Optional[List[str]] = None  # r14: fulfilment task names
     enabled: Optional[bool] = None
 
 
@@ -591,6 +593,7 @@ class RequestItemUpdate(BaseModel):
     sla_hours: Optional[float] = None
     cost: Optional[float] = None
     template_id: Optional[int] = None
+    task_template: Optional[List[str]] = None  # r14: fulfilment task names
     enabled: Optional[bool] = None
 
 
@@ -612,6 +615,7 @@ def _request_item_row(r: HDRequestItem) -> dict:
         "sla_hours": r.sla_hours,
         "cost": r.cost,
         "template_id": r.template_id,
+        "task_template": r.task_template or [],
         "enabled": bool(r.enabled),
         "created": iso(r.created_at),
         "modified": iso(r.updated_at),
@@ -662,6 +666,7 @@ def create_request_item(db: Session, tid: int, body: RequestItemCreate) -> dict:
         sla_hours=body.sla_hours,
         cost=body.cost,
         template_id=body.template_id,
+        task_template=clean_task_template(body.task_template),
         enabled=True if body.enabled is None else body.enabled,
     )
     db.add(row)
@@ -680,6 +685,8 @@ def update_request_item(db: Session, tid: int, rid: int, body: RequestItemUpdate
         _require_ci_type(db, tid, data["ci_type_id"])
     if "description" in data:
         data["description"] = clean_rich(data["description"])
+    if "task_template" in data:
+        data["task_template"] = clean_task_template(data["task_template"])
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()
