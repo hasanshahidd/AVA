@@ -132,7 +132,26 @@ def test_gate_off_writes_proposals_only_never_links(db):
     assert p.status == "proposed" and p.normalized_control_id == 7370 and p.prompt_inputs and p.raw_output
 
 
-def test_gate_autolinks_and_fans_out_the_group(db, monkeypatch):
+@pytest.fixture
+def guardrails_allow_auto_apply(monkeypatch):
+    """The AI-guardrail action policy (suggest-only + human approval) turned off, as a tenant admin can."""
+    import grc.ai_gateway as gw
+    monkeypatch.setattr(gw, "authorize_change", lambda feature, approved_by=None: {"allow": True, "violations": []})
+
+
+def test_guardrails_keep_a_confident_suggestion_waiting_for_a_human(db, monkeypatch):
+    """Default AI guardrails: the AI only suggests, so even a high-confidence match is not auto-linked."""
+    from grc.ai_gateway import gateway
+    from grc.ai_gateway.settings import default_settings
+    monkeypatch.setenv("AI_AUTOLINK_MIN_CONFIDENCE", "medium")
+    monkeypatch.setattr(gateway, "tenant_settings", lambda slug: (default_settings(), True))
+    monkeypatch.setattr(gateway, "_record", lambda *a, **k: None)
+    svc.generate_proposals(db, TENANT, vulnerability_ids=[10], client=FAKE, model="fake"); db.commit()
+    assert db.query(AiControlProposal).one().status == "proposed"
+    assert db.query(VulnerabilityControlLink).count() == 0
+
+
+def test_gate_autolinks_and_fans_out_the_group(db, monkeypatch, guardrails_allow_auto_apply):
     monkeypatch.setenv("AI_AUTOLINK_MIN_CONFIDENCE", "medium")   # high clears it
     svc.generate_proposals(db, TENANT, vulnerability_ids=[10], triggered_by=99,
                            client=_Fake({"TLS Version 1.1": ["ULV2-00906"]}), model="fake"); db.commit()
@@ -156,7 +175,7 @@ def test_gate_holds_low_confidence_for_review(db, monkeypatch):
     assert db.query(VulnerabilityControlLink).count() == 0
 
 
-def test_reject_unwinds_the_whole_family(db, monkeypatch):
+def test_reject_unwinds_the_whole_family(db, monkeypatch, guardrails_allow_auto_apply):
     monkeypatch.setenv("AI_AUTOLINK_MIN_CONFIDENCE", "high")
     svc.generate_proposals(db, TENANT, vulnerability_ids=[10], triggered_by=99,
                            client=_Fake({"TLS Version 1.1": ["ULV2-00906"]}), model="fake"); db.commit()

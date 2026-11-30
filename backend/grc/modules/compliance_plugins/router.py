@@ -1230,6 +1230,9 @@ def match_preview(
     }
 
 
+from .services.connection_matcher import pick_for_asset, preferred_runner_for_asset as _preferred_runner_for_asset  # noqa: E402
+
+
 @router.post("/assets/{asset_id}/re-detect-os")
 def re_detect_asset_os(
     asset_id: int,
@@ -1278,31 +1281,6 @@ def re_detect_asset_os(
             f"No integration connection found for host '{asset.host_name}'. "
             f"Add credentials via Connect Wizard first.",
         )
-
-    def _preferred_runner_for_asset(a: ITAsset) -> Optional[str]:
-        """Derive the integration_type the operator likely wants to probe
-        for this asset. Reads vendor first (operator-curated, more reliable
-        than os_normalized which may be missing on manual rows), then os."""
-        v = (a.vendor or "").lower().strip()
-        if v == "postgresql": return "postgres_sql"
-        if v == "mysql": return "mysql_sql"
-        if v == "oracle": return "oracle_sql"
-        # vendor='Microsoft' can mean Windows OR MSSQL — disambiguate by
-        # asset_type. Application + Microsoft → SQL Server.
-        if v == "microsoft" and (a.asset_type or "") == "application":
-            return "mssql_sql"
-        if v == "iis": return "windows_winrm"
-        if v in ("apache", "nginx", "tomcat", "red hat"): return "linux_ssh"
-        # OS-normalized signal is the secondary source.
-        k = (a.os_normalized or "").lower()
-        if k.startswith("postgresql") or k.startswith("postgres"): return "postgres_sql"
-        if k.startswith("mysql") or k.startswith("mariadb"): return "mysql_sql"
-        if k.startswith("mssql") or k.startswith("sql-server"): return "mssql_sql"
-        if k.startswith("oracle-db") or k.startswith("oracle"): return "oracle_sql"
-        if k.startswith("windows") or k.startswith("iis"): return "windows_winrm"
-        if any(k.startswith(p) for p in ("ubuntu","linux","debian","centos","rhel","amazon-linux","rocky","almalinux","oraclelinux","tomcat","apache","nginx")):
-            return "linux_ssh"
-        return None
 
     preferred = _preferred_runner_for_asset(asset)
     conn = next((c for c in candidates if c.integration_type == preferred), None) if preferred else None
@@ -3927,12 +3905,14 @@ def _do_scan_all(
             db.query(IntegrationConnection)
             .filter(IntegrationConnection.tenant_id == tenant_id,
                     IntegrationConnection.is_active.is_(True))
+            .order_by(IntegrationConnection.id)        # same order as GET /assets/{id}/scan-logins
             .all()
         )
         # Robust match: exact hostname → IP → FQDN-short-name (still exact per
         # key, never fuzzy) so a discovered asset binds to its real connection.
-        _cands = candidates_for_asset(asset, build_index(_active))
-        asset_pinned_connection = _cands[0] if _cands else None
+        # Several connections can target one host (its WinRM login AND the login saved for a database on it when
+        # that software was set up as its own asset): pick_for_asset binds the one this asset's runner needs.
+        asset_pinned_connection = pick_for_asset(asset, _active)
     # Room-scan IP-group fallback: when the opened asset has no integration
     # of its own (typical for application peers like Oracle DB / SQL Server
     # which aren't directly connectable), look for an active connection

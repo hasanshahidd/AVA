@@ -58,3 +58,4 @@ from ._80_helpdesk_itsm_sync_models import *  # noqa: F401,F403 - HD two-way ITS
 from ._83_helpdesk_mail_ldap_models import *  # noqa: F401,F403 - HD mail Message-ID threading + LDAP first-sign-in attempts (mail-ldap)
 from ._86_helpdesk_ticket_family_models import *  # noqa: F401,F403 - HD parent/child tickets (ui-polish)
 from ._88_helpdesk_insight_models import *  # noqa: F401,F403 - HD script reports + AI change risk (r5-insight)
+from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log

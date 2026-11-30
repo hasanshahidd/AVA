@@ -120,7 +120,7 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
     Entity(
         "findings", "finding", "findings", ("finding", "vuln", "vulns", "vulnerability", "vulnerabilities"),
         "vulnerabilities:vulnerability_register:*", "/vulnerabilities", kit="findings",
-        relations=("assets", "cves", "advisories", "tickets"),
+        relations=("assets", "cves", "advisories", "tickets", "packages"),   # packages last: `pkg:` keeps meaning "on assets with"
         columns=(("sev", "Severity"), ("cve", "CVE"), ("cvss", "CVSS"), ("status", "Status"), ("age", "Age")),
         sorts=("sev", "cvss", "epss", "age"), default_sort="-sev",
         fields=(
@@ -172,7 +172,7 @@ ENTITIES: Dict[str, Entity] = {e.key: e for e in (
     ),
     Entity(
         "packages", "package", "packages", ("package", "pkg", "software"), "assets:asset_inventory:*", "/assets",
-        kit="packages", relations=("assets",),
+        kit="packages", relations=("assets", "findings"),
         columns=(("version", "Version"), ("publisher", "Publisher")), sorts=("version",), default_sort="-assets",
         fields=(F("pkg", "Package", "pkg", aliases=("name", "package"), group="Package", hint="pkg:firefox>=90"),
                 F("version", "Version", "version", group="Package"), F("publisher", "Publisher", group="Package", facet=True)),

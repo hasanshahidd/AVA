@@ -22,6 +22,7 @@ simple at today's sizes (hundreds of assets, thousands of findings; measured in 
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections import defaultdict
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -192,6 +193,11 @@ def _assets(ctx: Ctx) -> List[Row]:
             "kernel": _vals(idn.get("kernel"), osd.get("kernel")),
             "pkg": [(_s(p.get("name")), _s(p.get("version")), _s(p.get("publisher")))
                     for p in _list(r.detected_software_json) if isinstance(p, dict) and _s(p.get("name"))],
+            # per installed entry, what "Track as asset" needs: (name lower, version, software_key or None when the
+            # entry was never identified, promoted child asset id, CIS benchmark known at collection time)
+            "sw": [(_s(p.get("name")).lower(), _s(p.get("version")), _s(p.get("software_key")) or None,
+                    p.get("promoted_asset_id") or None, bool(p.get("benchmark_available")))
+                   for p in _list(r.detected_software_json) if isinstance(p, dict) and _s(p.get("name"))],
             "svc": [s for s in _list(_data(pp, "services")) if isinstance(s, dict) and _s(s.get("name"))],
             "user": _vals([u.get("name") for u in _list(_data(pp, "local_users")) if isinstance(u, dict)]),
             "vendor": _vals(r.manufacturer or idn.get("manufacturer") or r.vendor), "model": _vals(r.model or idn.get("model")),
@@ -209,13 +215,13 @@ def _findings(ctx: Ctx) -> List[Row]:
     from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
     from grc.modules.vuln_management.finding_basis import age_days, sev_of
 
-    extra = {i: (c, p) for i, c, p in ctx.db.query(V.id, V.cvss_score, V.affected_port).filter(V.tenant_id.in_(ctx.tids)).all()}
+    extra = {i: (c, p, e) for i, c, p, e in ctx.db.query(V.id, V.cvss_score, V.affected_port, V.cpe).filter(V.tenant_id.in_(ctx.tids)).all()}
     closed = set(RESOLVED_STATUSES)
     out: List[Row] = []
     for v in ctx.basis().rows:
         status = v["status"] or "open"
         cve = _s(v["cve_id"]).upper()
-        cvss, port = extra.get(v["id"], (None, None))
+        cvss, port, cpe = extra.get(v["id"], (None, None, None))
         sev, age = sev_of(v["severity"]), age_days(v["discovered_at"], ctx.now)
         out.append({
             "id": v["id"], "title": _s(v["title"]) or _s(v["vuln_id"]) or f"Finding #{v['id']}",
@@ -225,6 +231,7 @@ def _findings(ctx: Ctx) -> List[Row]:
             "epss": _num(v["epss_score"]), "cvss": _num(cvss), "is": "closed" if status in closed else "open",
             "status": status, "source": (v["source"] or "manual").lower(), "age": float(age), "host": _s(v["affected_host"]),
             "component": _s(v["affected_component"]), "port": _num(port), "vuln": _s(v["vuln_id"]),
+            "cpe": [c.strip().lower() for c in _s(cpe).splitlines() if c.strip()],
             "cells": {"sev": sev, "cve": cve, "cvss": "" if cvss is None else cvss, "status": status.replace("_", " "), "age": f"{age}d"},
         })
     return out
@@ -510,11 +517,61 @@ def _assets_pentest_runs(ctx: Ctx) -> Edge:
     return out
 
 
+# ------------------------------------------------------------------ software -> the findings IN it
+# A finding is "in" an installed package when (1) the finding is on an asset that has the package installed AND
+# (2) the finding names the product: its title holds the product name as whole words ("Python DoS Vulnerability"
+# -> Python 3.11.9), or one of its CPEs is an application CPE whose product is in the package name
+# (cpe:/a:google:chrome -> Google Chrome). Nothing else links them: never the host alone (that would be every
+# finding on the host), never a fuzzy match. The Software register states this basis in words.
+
+_PKG_NOISE = re.compile(r"\([^()]*\)|\b(?:x64|x86|amd64|arm64|64-bit|32-bit)\b", re.I)
+_VERSION_TOKEN = re.compile(r"v?\d+(?:[.+_-]\d+)*[a-z]?\d*", re.I)
+_CPE_APP = re.compile(r"^cpe:(?:/|2\.3:)a:([^:]*):([^:]+)")
+
+
+def product_of(name: str) -> str:
+    """The product a package name stands for, lower case, without version, edition, locale and packaging noise:
+    "Python 3.11.9 (64-bit)" -> "python", "7-Zip 19.00 (x64)" -> "7-zip", "PostgreSQL 18" -> "postgresql".
+    "" when fewer than 3 characters are left (too short to name a product safely)."""
+    s = _PKG_NOISE.sub(" ", _s(name).split(" - ")[0])
+    out = " ".join(w for w in s.split() if not _VERSION_TOKEN.fullmatch(w)).strip().lower()
+    return out if len(out) >= 3 else ""
+
+
+def _whole(phrase: str) -> "re.Pattern[str]":
+    return re.compile(r"(?<![a-z0-9])" + r"\s+".join(re.escape(w) for w in phrase.split()) + r"(?![a-z0-9])")
+
+
+def names_product(finding: Row, product: str, package_name: str) -> Optional[str]:
+    """How a finding names the product of a package: "title", "cpe", or None when it does not."""
+    if product and _whole(product).search(_s(finding.get("title")).lower()):
+        return "title"
+    pname = _s(package_name).lower()
+    for c in finding.get("cpe") or ():
+        m = _CPE_APP.match(c)
+        prod = m.group(2).replace("_", " ").strip() if m else ""
+        if len(prod) >= 3 and _whole(prod).search(pname):
+            return "cpe"
+    return None
+
+
+def _packages_findings(ctx: Ctx) -> Edge:
+    fidx, on_asset, out = ctx.index("findings"), ctx.edge("assets", "findings"), defaultdict(set)
+    for p in ctx.rows("packages"):
+        product = product_of(p["title"])
+        for aid in p["asset_ids"]:
+            for fid in on_asset.get(aid, ()):
+                if names_product(fidx[fid], product, p["title"]):
+                    out[p["id"]].add(fid)
+    return out
+
+
 EDGES: Dict[Tuple[str, str], Callable[[Ctx], Edge]] = {
     ("assets", "findings"): _assets_findings,
     ("assets", "cves"): _assets_cves,
     ("assets", "advisories"): _assets_advisories,
     ("assets", "packages"): lambda c: _from_rows(c, "packages", "asset_ids"),
+    ("packages", "findings"): _packages_findings,
     ("assets", "services"): lambda c: _from_rows(c, "services", "asset_ids"),
     ("assets", "agents"): lambda c: _from_rows(c, "agents", "asset_ids"),
     ("assets", "hosts"): lambda c: _from_rows(c, "hosts", "asset_ids"),
@@ -568,6 +625,29 @@ def haystack(ctx: Ctx, entity: str, row: Row) -> str:
             parts.extend(str(v) for v in values(ctx, entity, f, row))
         row["_hay"] = " \n ".join(parts).lower()
     return row["_hay"]
+
+
+def _pkg_word(w: str, name: str, version: str, publisher: str) -> bool:
+    """One search word against one installed package (all lower case): in its name or publisher, or, for a word
+    that starts with a digit, the start of its version ("3.0" finds 3.0.16; not 13.0.1, 1.3.0 or 3.01)."""
+    if w in name or w in publisher:
+        return True
+    return bool(version) and w[0].isdigit() and version.startswith(w) and (len(version) == len(w) or not version[len(w)].isdigit())
+
+
+def text_match(ctx: Ctx, entity: str, row: Row, words: List[str]) -> bool:
+    """Plain words against a row. Assets and installed packages are also found by the software installed:
+    every word must be in the record's own text or in ONE package (name, publisher, start of the version), so
+    "chrome 153" finds the assets with Chrome 153 and "web-01 chrome" finds web-01 when it has Chrome. A word
+    starting with a digit counts against the package then ("vlc 3.0" never matches because an IP holds "3.0").
+    A package row is matched on the package alone (its version by its start, never anywhere inside)."""
+    hay = "" if entity == "packages" else haystack(ctx, entity, row)
+    if hay and all(w in hay for w in words):
+        return True
+    if entity not in ("assets", "packages"):
+        return False
+    return any(all((w in hay and not w[0].isdigit()) or _pkg_word(w, n.lower(), v.lower(), p.lower()) for w in words)
+               for n, v, p in row.get("pkg") or ())
 
 
 # ------------------------------------------------------------------ simple palette sources (SQL lookups)

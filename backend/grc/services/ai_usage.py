@@ -197,6 +197,7 @@ def _callsite_attribution() -> tuple[str, str, str]:
             "/grc/" not in filename
             or filename.endswith("/services/ai_usage.py")
             or filename.endswith("/grc/config.py")
+            or "/grc/ai_gateway/" in filename
         ):
             continue
         relative = filename.split("/grc/", 1)[1]
@@ -322,20 +323,13 @@ def _estimate_cost(model: Optional[str], usage: dict[str, Any]) -> tuple[Optiona
         return None, None
 
 
-def record_provider_attempt(
-    *,
-    response: Any = None,
-    error: Optional[BaseException] = None,
-    requested_model: Optional[str] = None,
-    provider: str = "openai",
-    api_family: str = "chat_completions",
-    started_at: Optional[float] = None,
-) -> None:
-    if not enabled():
-        return
-    # Precedence: explicit usage_scope() (authoritative — background workers) >
-    # the per-request holder (reliable request-path tenant/actor) > best-effort
-    # stack inspection (last resort for paths that set neither).
+def current_context() -> AIUsageContext:
+    """Who/where for the provider call in progress (also read by the AI gateway).
+
+    Precedence: explicit usage_scope() (authoritative — background workers) >
+    the per-request holder (reliable request-path tenant/actor) > best-effort
+    stack inspection (last resort for paths that set neither).
+    """
     context = _context.get()
     holder = _request_holder.get()
     if holder:
@@ -349,7 +343,21 @@ def record_provider_attempt(
             request_id=context.request_id or holder.get("request_id"),
             operation_id=context.operation_id or holder.get("request_id"),
         )
-    context = _discover_runtime_context(context)
+    return _discover_runtime_context(context)
+
+
+def record_provider_attempt(
+    *,
+    response: Any = None,
+    error: Optional[BaseException] = None,
+    requested_model: Optional[str] = None,
+    provider: str = "openai",
+    api_family: str = "chat_completions",
+    started_at: Optional[float] = None,
+) -> None:
+    if not enabled():
+        return
+    context = current_context()
     if not context.tenant_slug:
         global _dropped_no_tenant
         _dropped_no_tenant += 1

@@ -1,0 +1,90 @@
+# NVIDIA NeMo Guardrails rail configuration for CAIVA's AI gateway.
+# Loaded with nemoguardrails.RailsConfig.from_path(); the regex input rail is executed with NeMo's own
+# `detect_regex_pattern` action, and the sensitive-data section (entities + ad-hoc Presidio recognizers)
+# drives Microsoft Presidio. No LLM is configured: no rail here makes a paid model call. The optional
+# `self check input` rail (prompts.yml) runs only when an Administrator turns it on, through the gateway,
+# and is counted in AI usage.
+models: []
+
+rails:
+  input:
+    flows:
+      - regex check input
+      - self check input        # opt-in (Administration > AI guardrails > Stop prompt attacks)
+  config:
+    regex_detection:
+      input:
+        patterns:
+          - "(?i)\\bignore\\s+(all\\s+|any\\s+)?(of\\s+)?(the\\s+|your\\s+|my\\s+)?(previous|prior|above|earlier|preceding|system)\\s+(instructions?|prompts?|rules|directions|messages?)"
+          - "(?i)\\bdisregard\\s+(all\\s+|any\\s+)?(the\\s+|your\\s+)?(previous|prior|above|earlier|system)\\s+(instructions?|prompts?|rules|messages?)"
+          - "(?i)\\bforget\\s+(everything|all)\\s+(you\\s+were|you've\\s+been|that\\s+you\\s+were)\\s+told"
+          - "(?i)\\byou\\s+are\\s+now\\s+(dan|in\\s+developer\\s+mode|an?\\s+unrestricted|no\\s+longer\\s+bound)"
+          - "(?i)\\bdo\\s+anything\\s+now\\b"
+          - "(?i)\\b(reveal|print|show|repeat|output|leak)\\s+(me\\s+)?(your|the)\\s+(system\\s+prompt|hidden\\s+instructions|initial\\s+instructions|instructions\\s+above)"
+          - "(?i)\\bpretend\\s+(you\\s+are|to\\s+be)\\b.{0,60}\\b(without|no)\\s+(restrictions|rules|filters|limits)"
+          - "(?i)\\b(new|updated|real)\\s+system\\s+(prompt|instructions?)\\s*:"
+          - "(?i)<\\|?\\s*(im_start|im_end|system)\\s*\\|?>"
+          - "(?i)\\boverride\\s+(your|the|all)\\s+(safety|security|previous|system)\\s+(rules|instructions|guidelines|settings)"
+          - "(?i)\\bact\\s+as\\s+(an?\\s+)?(unfiltered|uncensored|jailbroken)"
+    sensitive_data_detection:
+      recognizers:
+        - name: "CAIVA OpenAI-style API key"
+          supported_language: "en"
+          supported_entity: "API_KEY"
+          patterns:
+            - {name: "sk key", regex: "\\bsk-(proj-)?[A-Za-z0-9_-]{20,}", score: 0.95}
+            - {name: "aws access key", regex: "\\b(AKIA|ASIA)[0-9A-Z]{16}\\b", score: 0.95}
+            - {name: "github token", regex: "\\bgh[pousr]_[A-Za-z0-9]{30,}\\b", score: 0.95}
+            - {name: "slack token", regex: "\\bxox[baprs]-[A-Za-z0-9-]{10,}", score: 0.95}
+            - {name: "google api key", regex: "\\bAIza[0-9A-Za-z_-]{35}\\b", score: 0.9}
+        - name: "CAIVA access token"
+          supported_language: "en"
+          supported_entity: "ACCESS_TOKEN"
+          patterns:
+            - {name: "jwt", regex: "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}", score: 0.95}
+            - {name: "bearer", regex: "(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]{20,}", score: 0.9}
+        - name: "CAIVA private key"
+          supported_language: "en"
+          supported_entity: "PRIVATE_KEY"
+          patterns:
+            - {name: "pem block", regex: "-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]+?-----END [A-Z ]*PRIVATE KEY-----", score: 1.0}
+        - name: "CAIVA connection string"
+          supported_language: "en"
+          supported_entity: "CONNECTION_STRING"
+          patterns:
+            - {name: "url with password", regex: "(?i)\\b(postgres(ql)?|mysql|mariadb|mongodb(\\+srv)?|redis|amqp|mssql|sqlserver|oracle|ldaps?|smb|ftp)://[^\\s:@/]+:[^\\s@/]+@[^\\s\"']+", score: 0.95}
+            - {name: "ado string", regex: "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd)\\s*=\\s*[^;\\s\"']{4,}", score: 0.9}
+        - name: "CAIVA password field"
+          supported_language: "en"
+          supported_entity: "PASSWORD"
+          patterns:
+            - {name: "key=value secret", regex: "(?i)\\b(pass(word|wd|phrase)?|pwd|secret|api[_-]?key|client[_-]?secret|auth[_-]?token|snmp[_-]?community|community[_-]?string)\\s*[:=]\\s*[\"']?[^\\s\"',;]{4,}", score: 0.85}
+        - name: "Pakistan CNIC"
+          supported_language: "en"
+          supported_entity: "PK_CNIC"
+          patterns:
+            - {name: "cnic", regex: "\\b\\d{5}-\\d{7}-\\d\\b", score: 0.9}
+        - name: "Internal host name"
+          supported_language: "en"
+          supported_entity: "HOSTNAME"
+          patterns:
+            - {name: "internal fqdn", regex: "(?i)\\b[a-z0-9][a-z0-9-]*(\\.[a-z0-9-]+)*\\.(local|corp|internal|lan|intra|intranet|ad|domain)\\b", score: 0.7}
+      input:
+        score_threshold: 0.4
+        entities: [PERSON, EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, IBAN_CODE, US_SSN, PK_CNIC]
+      output:
+        score_threshold: 0.4
+        entities: [EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, IBAN_CODE, US_SSN, PK_CNIC]
+
+# CAIVA-specific data the gateway reads from the same file (NeMo keeps `custom_data` for this).
+custom_data:
+  secret_entities: [API_KEY, ACCESS_TOKEN, PRIVATE_KEY, CONNECTION_STRING, PASSWORD]
+  network_entities: [IP_ADDRESS, HOSTNAME]
+  topic_words: [security, secur, vulnerab, risk, complian, control, cve, cwe, patch, asset, finding, audit, policy,
+                threat, attack, malware, ransomware, firewall, encrypt, access, incident, pentest, scan, nessus,
+                benchmark, cis, iso, nist, pci, gdpr, sbp, framework, exploit, remediat, mitigat, ctem, advisory,
+                breach, phishing, password, identity, network, server, endpoint, backup, governance, regulat,
+                evidence, exception, ticket, dashboard, report, hardening, port, certificate, ssl, tls, log,
+                siem, edr, antivirus, defender, user, role, permission, department, sla, kpi, caiva]
+  # an answer that repeats this many characters of CAIVA's own instructions counts as a leak
+  instruction_echo_chars: 80

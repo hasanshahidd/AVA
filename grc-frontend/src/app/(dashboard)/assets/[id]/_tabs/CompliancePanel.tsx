@@ -49,8 +49,10 @@ import { Loader2, Network, X, Zap } from 'lucide-react';
 import { apiClient, assetsApi, compliancePluginsApi } from '@/lib/api';
 import { GuideMarker } from '@/components/guide';
 import { useRoomScan } from '../_room-scan-context';
-import { softwareKeyToSqlPlatform } from '@/components/integrations/SqlDbForm';
 import ManualChecksPanel from './ManualChecksPanel';
+import { TrackSoftware, toSetupEntry } from '@/components/assets/TrackSoftware';
+import { ScanLogins } from '@/components/assets/ScanLogins';
+import { usePermissions } from '@/hooks/usePermissions';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -316,6 +318,8 @@ const totalsOf = (rs: any[]) =>
 
 export default function CompliancePanel({ asset }: { asset: any }) {
   const queryClient = useQueryClient();
+  // the same gate as "Add asset": setting software up creates an asset (SoftwareSetupDrawer, POST /setup-software)
+  const canTrack = usePermissions().hasPermission('assets:asset_inventory:create');
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [cTab, setCTab] = useState<'grp' | 'bench' | 'sess' | 'act' | 'manual'>('grp');
   const [noBenchOpen, setNoBenchOpen] = useState(false);
@@ -400,19 +404,6 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     if (wizPlatformForSelf) params.set('platform', wizPlatformForSelf);
     return `/admin/integrations/connect?${params.toString()}`;
   })();
-
-  // Set-up link for a detected-but-not-set-up benchmarked software (e.g. Postgres):
-  // opens the connect wizard pre-filled for that DB platform, bound to THIS host.
-  const softwareSetupHref = (s: any) => {
-    const params = new URLSearchParams();
-    params.set('asset_id', String(asset.id));
-    const host = (asset.host_name || (asset as any).ip_address || '').trim();
-    if (host) params.set('hostname', host);
-    params.set('label', s.name || s.software_key || 'software');
-    const plat = softwareKeyToSqlPlatform(s.software_key || '');
-    if (plat) params.set('platform', plat);
-    return `/admin/integrations/connect?${params.toString()}`;
-  };
 
   const previewQuery = useQuery({
     queryKey: ['compliance-plugins', 'match-preview', asset.id],
@@ -794,6 +785,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
 
   return (
     <div className={wrap}>
+      <ScanLogins assetId={asset.id} />
       {/* ── "Connect this asset" CTA — browser variant (scans run through host) ── */}
       {selfIpPeersQ.data && !selfIsConnected && isBrowserAsset && (() => {
         const hostInGroup = peers.find((g: any) => g.is_host_os);
@@ -1078,7 +1070,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       {[s.software_key || 'classified', s.benchmark_name, `${(s.rule_count ?? 0).toLocaleString()} rules`].filter(Boolean).join(' · ')}
                     </span>
                   </div>
-                  <Link href={softwareSetupHref(s)} className="shrink-0 inline-flex items-center gap-1 rounded-[8px] bg-[#005B96] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#014A81]" title="Set up a read-only credential for this software so its CIS rules can scan.">Set up scan →</Link>
+                  <span className="shrink-0"><TrackSoftware t={{ hostId: asset.id, hostName: asset.host_name || asset.name, hostIp: asset.ip_address, softwareKey: s.software_key ?? null, name: s.name, trackedAssetId: s.promoted_asset_id ?? null, entry: s.software_key ? toSetupEntry(s) : undefined }} canTrack={canTrack} onDone={() => queryClient.invalidateQueries()} /></span>
                 </div>
               ))}
             </>
@@ -1253,7 +1245,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                         <b className="font-semibold flex-1 min-w-0 truncate">{s.name}</b>
                         <Mchip ac title={s.benchmark_name}>{s.benchmark_name}</Mchip>
                         <span className="text-[10.5px] text-[#8A95A1] shrink-0"><b className={'text-[#0F1F2B] font-semibold ' + MONO}>{(s.rule_count ?? 0).toLocaleString()}</b> rules</span>
-                        <Link href={softwareSetupHref(s)} className="shrink-0 inline-flex items-center gap-1 rounded-[8px] bg-[#005B96] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#014A81]" title="Set up a read-only credential for this software so its CIS rules can scan.">Set up scan →</Link>
+                        <span className="shrink-0"><TrackSoftware t={{ hostId: asset.id, hostName: asset.host_name || asset.name, hostIp: asset.ip_address, softwareKey: s.software_key ?? null, name: s.name, trackedAssetId: s.promoted_asset_id ?? null, entry: s.software_key ? toSetupEntry(s) : undefined }} canTrack={canTrack} onDone={() => queryClient.invalidateQueries()} /></span>
                       </div>
                     ))}
                   </>

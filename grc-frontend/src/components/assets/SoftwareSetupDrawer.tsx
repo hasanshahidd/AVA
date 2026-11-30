@@ -60,6 +60,8 @@ export type SoftwareSetupDrawerProps = {
   onComplete?: () => void;
 };
 
+type Mode = 'scan' | 'host_connection' | 'track';
+
 export function SoftwareSetupDrawer({
   open,
   onClose,
@@ -72,12 +74,34 @@ export function SoftwareSetupDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [createdId, setCreatedId] = useState<number | null>(null);   // the new asset, linked in the success message
 
   const sqlPlatform = softwareKeyToSqlPlatform(entry.software_key);
   const alreadyPromoted = Boolean(entry.promoted_asset_id);
   const ruleCount = entry.rule_count ?? 0;
   const subtitle = [entry.version, entry.publisher].filter(Boolean).join(' · ')
     || entry.software_key;
+  const host = hostName || hostIp || 'the host';
+  // The three ways the backend offers (POST /setup-software), in plain words. A way that cannot work for this
+  // software stays visible, greyed, with the reason, so the user sees why it is not offered.
+  const ways: { mode: Mode; title: string; body: string; ok: boolean; why: string }[] = [
+    {
+      mode: 'scan', title: 'Scan with its own login', ok: !!(sqlPlatform && entry.benchmark_available),
+      body: 'For a database. You give a read-only login; CAIVA tests it, saves it encrypted and scans this software against its CIS rules with it.',
+      why: sqlPlatform ? 'CAIVA has no CIS rules for this database version yet, so there is nothing to scan.' : 'Only databases have a login of their own.',
+    },
+    {
+      mode: 'host_connection', title: 'Scan through the host’s login', ok: !!(entry.benchmark_available && !sqlPlatform),
+      body: `Uses the login already saved for ${host}. No new login. Fails if ${host} has no working login.`,
+      why: !entry.benchmark_available ? 'CAIVA has no CIS benchmark for this software yet, so there is nothing to scan.' : 'A database is scanned with its own login, not the host’s.',
+    },
+    {
+      mode: 'track', title: 'Track only (no CIS results)', ok: true,
+      body: 'Adds it to the inventory as its own asset, linked to the host. No login and no scans, so it gets no CIS results.',
+      why: '',
+    },
+  ];
+  const [mode, setMode] = useState<Mode>(() => ways.find((w) => w.ok)!.mode);
 
   async function runSetup(
     mode: 'scan' | 'host_connection' | 'track',
@@ -86,16 +110,22 @@ export function SoftwareSetupDrawer({
     setBusy(true);
     setError(null);
     try {
-      await assetsApi.setupSoftware(hostAssetId, {
+      const r = await assetsApi.setupSoftware(hostAssetId, {
         mode,
         software_key: entry.software_key,
         ...extra,
       });
+      setCreatedId((r.data as { asset_id?: number } | undefined)?.asset_id ?? null);
       setDone(true);
       onComplete?.();
     } catch (e: any) {
       const d = e?.response?.data?.detail;
-      setError(typeof d === 'string' ? d : e?.message || 'Setup failed');
+      // a failed gate (no host login, failed login test) says what happened and what to do; nothing was created
+      setError(typeof d === 'string' ? d : d?.message ? `${d.message}${d.hint ? `
+
+What to do: ${d.hint}` : ''}
+
+No asset was created.` : e?.message || 'Setup failed');
     } finally {
       setBusy(false);
     }
@@ -104,6 +134,7 @@ export function SoftwareSetupDrawer({
   function handleClose() {
     setError(null);
     setDone(false);
+    setCreatedId(null);
     setBusy(false);
     onClose();
   }
@@ -139,16 +170,44 @@ export function SoftwareSetupDrawer({
 
         {!alreadyPromoted && done && (
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-            Software set up successfully.
+            {createdId != null ? (
+              <>
+                Now tracked as its own asset:{' '}
+                <Link href={`/assets/${createdId}`} className="font-semibold text-primary-600 hover:underline" data-created-asset={createdId}>
+                  Asset #{createdId}
+                </Link>
+                .{' '}
+                {mode === 'scan' ? 'Its login is saved (encrypted); the asset’s Compliance tab shows it and its scans use it.'
+                  : mode === 'host_connection' ? 'Its scans go through the host’s login.'
+                  : 'Inventory only: no login, no scans.'}
+              </>
+            ) : 'Software set up successfully.'}
           </div>
         )}
 
-        {!alreadyPromoted && !done && entry.benchmark_available && sqlPlatform && (
+        {!alreadyPromoted && !done && (
+          <div className="space-y-3" data-setup-ways>
+            <p className="m-0 text-sm font-semibold text-slate-900">How should CAIVA track it?</p>
+            {ways.map((w) => (
+              <label key={w.mode} data-setup-way={w.mode}
+                className={`flex gap-3 rounded-lg border px-3.5 py-3 ${w.ok ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'} ${mode === w.mode ? 'border-[#005B96] bg-[#EFF5FA]' : 'border-slate-200 bg-white'}`}>
+                <input type="radio" name="setup-way" className="mt-1 accent-[#005B96]" checked={mode === w.mode} disabled={!w.ok}
+                  onChange={() => { setMode(w.mode); setError(null); }} />
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-slate-900">{w.title}</span>
+                  <span className="mt-0.5 block text-[12.5px] leading-snug text-slate-600">{w.ok ? w.body : w.why}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+
+        {!alreadyPromoted && !done && mode === 'scan' && sqlPlatform && (
           <div className="space-y-4">
             <BenchmarkCallout
               ruleCount={ruleCount}
               benchmarkName={entry.benchmark_name}
-              body="Give it a read-only database login below to bring it into inventory and scan it against these rules."
+              body="Give it a read-only database login. CAIVA tests the login first; only when the test passes is the login saved (encrypted) and the asset created. Its CIS scans then use this saved login."
             />
             <SqlDbForm
               platform={sqlPlatform}
@@ -161,60 +220,38 @@ export function SoftwareSetupDrawer({
                 onComplete?.();
               }}
               onSubmitCredentials={async (creds) => {
-                await assetsApi.setupSoftware(hostAssetId, {
+                const r = await assetsApi.setupSoftware(hostAssetId, {
                   mode: 'scan',
                   software_key: entry.software_key,
                   ...creds,
                 });
+                setCreatedId((r.data as { asset_id?: number } | undefined)?.asset_id ?? null);
               }}
             />
           </div>
         )}
 
-        {!alreadyPromoted && !done && entry.benchmark_available && !sqlPlatform && (
-          <div className="space-y-4">
-            <BenchmarkCallout
-              ruleCount={ruleCount}
-              benchmarkName={entry.benchmark_name}
-              body="Scanning uses the host's OS connection — no separate software credentials are required."
-            />
+        {!alreadyPromoted && !done && mode !== 'scan' && (
+          <div className="space-y-3">
+            {mode === 'host_connection' && (
+              <BenchmarkCallout ruleCount={ruleCount} benchmarkName={entry.benchmark_name}
+                body="Scans run through the login already saved for the host. No new login is needed." />
+            )}
             {error && (
-              <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+              <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>
                 {error}
               </div>
             )}
             <button
               type="button"
               disabled={busy}
-              onClick={() => runSetup('host_connection')}
-              className="inline-flex w-full items-center justify-center rounded-md bg-primary-600 px-4 py-2.5 text-sm font-semibold text-[color:var(--color-on-base,#0a0a0a)] shadow-sm hover:bg-primary-700 disabled:opacity-60"
+              onClick={() => runSetup(mode)}
+              data-setup-go={mode}
+              className={mode === 'host_connection'
+                ? 'inline-flex w-full items-center justify-center rounded-md bg-[#005B96] px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#014A81] disabled:opacity-60'
+                : 'inline-flex w-full items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 disabled:opacity-60'}
             >
-              {busy ? 'Adding…' : 'Add as scannable asset (host credentials)'}
-            </button>
-          </div>
-        )}
-
-        {!alreadyPromoted && !done && !entry.benchmark_available && (
-          <div className="space-y-4">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-              <p className="font-medium text-slate-900">Track as asset (no benchmark)</p>
-              <p className="mt-1 text-slate-600">
-                No CIS benchmark is available for this software. Tracking adds it to inventory
-                only — no scan will run.
-              </p>
-            </div>
-            {error && (
-              <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
-                {error}
-              </div>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => runSetup('track')}
-              className="inline-flex w-full items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 disabled:opacity-60"
-            >
-              {busy ? 'Tracking…' : 'Track as asset (no scan)'}
+              {busy ? 'Adding…' : mode === 'host_connection' ? 'Add it and scan through the host’s login' : 'Track only (no CIS results)'}
             </button>
           </div>
         )}
