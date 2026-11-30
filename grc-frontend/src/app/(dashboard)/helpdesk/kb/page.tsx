@@ -304,6 +304,7 @@ export default function KnowledgeBasePage() {
                               <span className="inline-flex items-center gap-1 text-slate-400"><ThumbsDown size={12} />{a.not_helpful}</span>
                             </>}
                             <Chip value={a.status || "Draft"} />
+                            {a.visibility === "internal" && <span title="Requesters don't see it on the portal until a KB author approves it" className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">Agents only</span>}
                           </div>
                         </div>
                       </div>

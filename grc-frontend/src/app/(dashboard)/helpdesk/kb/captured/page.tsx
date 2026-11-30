@@ -37,15 +37,22 @@ type Item = {
 };
 
 const MODES: Record<string, string> = {
-  off: "Off",
+  publish_internal: "Publish for agents now, portal after approval (recommended)", // rd-rca-kb: the default
   draft: "Draft for review",
   auto_publish: "Auto-publish when the agent ticks “Publish”",
+  off: "Off",
+};
+const MODE_HINT: Record<string, string> = {
+  publish_internal: "The AI's article is published for agents straight away (agents only). Requesters see it on the portal once a KB author clicks “Approve for portal” under To review.",
+  draft: "The AI writes a draft; nobody sees it until a KB author reviews and publishes it here.",
+  auto_publish: "Same as draft, but a KB author who ticks “Publish to the knowledge base” in the Resolve dialog publishes it for everyone straight away.",
+  off: "No drafts are written. Agents can still use “Create KB article” on a resolved ticket.",
 };
 const VIEWS: { key: View; label: string }[] = [
   { key: "review", label: "To review" }, { key: "published", label: "Published" }, { key: "skipped", label: "Skipped" },
 ];
 const STATUS_LABEL: Record<string, string> = {
-  writing: "AI is writing", review: "Draft", published: "Published", skipped: "Skipped", failed: "Failed", discarded: "Discarded",
+  writing: "AI is writing", review: "Draft", portal_review: "Agents only", published: "Published", skipped: "Skipped", failed: "Failed", discarded: "Discarded",
 };
 
 function SettingsModal({ s, onClose, onSaved }: { s: Settings; onClose: () => void; onSaved: () => void }) {
@@ -74,11 +81,7 @@ function SettingsModal({ s, onClose, onSaved }: { s: Settings; onClose: () => vo
               <label key={k} className="flex items-start gap-2 text-[12.5px] text-[#334155]">
                 <input type="radio" name="mode" checked={mode === k} onChange={() => setMode(k)} className="mt-0.5 h-4 w-4 accent-[#005B96]" />
                 <span><span className="font-medium">{label}</span>
-                  <span className="block text-[11.5px] text-slate-500">
-                    {k === "off" ? "No drafts are written. Agents can still use “Create KB article” on a resolved ticket."
-                      : k === "draft" ? "The AI writes a draft; a KB author reviews and publishes it here."
-                        : "Same as draft, but a KB author who ticks “Publish to the knowledge base” in the Resolve dialog publishes it straight away."}
-                  </span></span>
+                  <span className="block text-[11.5px] text-slate-500">{MODE_HINT[k]}</span></span>
               </label>
             ))}
           </div>
@@ -112,6 +115,7 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const articleId = item.article?.name || "";
+  const agentsOnly = item.status === "portal_review"; // rd-rca-kb: published for agents, awaiting portal approval
 
   useEffect(() => {
     (async () => {
@@ -142,16 +146,17 @@ function ReviewModal({ item, onClose, onDone }: { item: Item; onClose: () => voi
   };
 
   return (
-    <Modal open wide onClose={() => !busy && onClose()} title="Review AI draft"
+    <Modal open wide onClose={() => !busy && onClose()} title={agentsOnly ? "Review for the portal" : "Review AI draft"}
       subtitle={`From ticket #${item.ticket.name}${item.ticket.subject ? ` · ${item.ticket.subject}` : ""}`}
       footer={<>
         <Btn variant="danger" icon={<Trash2 size={14} />} onClick={discard} disabled={busy || loading}>Discard</Btn>
         <span className="flex-1" />
-        <Btn onClick={() => run(() => hdCall("put", `/helpdesk/articles/${encodeURIComponent(articleId)}`, { ...fields(), status: "Draft" }), "Draft saved.")}
-          disabled={busy || loading}>Save draft</Btn>
+        <Btn onClick={() => run(() => hdCall("put", `/helpdesk/articles/${encodeURIComponent(articleId)}`, { ...fields(), status: agentsOnly ? "Published" : "Draft" }),
+          agentsOnly ? "Saved: still for agents only." : "Draft saved.")}
+          disabled={busy || loading}>{agentsOnly ? "Save (agents only)" : "Save draft"}</Btn>
         <Btn variant="primary" icon={<CheckCircle2 size={14} />} busy={busy} disabled={loading}
           onClick={() => run(() => hdCall("post", `/helpdesk/kb/captured/${item.id}/publish`, fields()), "Published: requesters can now find it.")}>
-          Publish
+          {agentsOnly ? "Approve for portal" : "Publish"}
         </Btn>
       </>}>
       {loading ? <Loading what="the draft" /> : (
@@ -210,7 +215,11 @@ export default function CapturedKnowledgePage() {
   };
   // rd-forms: Approve (publish as the AI wrote it) and Discard straight from the card; Edit opens the review
   const approve = async (it: Item) => {
-    if (!(await confirmDialog({ message: `Publish “${it.article?.title}” as written? Requesters can find it straight away; you can still edit or archive it later.`, confirmLabel: "Approve & publish" }))) return;
+    const portal = it.status === "portal_review";
+    if (!(await confirmDialog({ message: portal
+      ? `Show “${it.article?.title}” to requesters on the portal? Agents already use it; you can still edit or archive it later.`
+      : `Publish “${it.article?.title}” as written? Requesters can find it straight away; you can still edit or archive it later.`,
+    confirmLabel: portal ? "Approve for portal" : "Approve & publish" }))) return;
     setBusyId(it.id); setNote(null);
     const r = await hdCall("post", `/helpdesk/kb/captured/${it.id}/publish`, {});
     setBusyId(null);
@@ -218,7 +227,9 @@ export default function CapturedKnowledgePage() {
     reload();
   };
   const discard = async (it: Item) => {
-    if (!(await confirmDialog({ message: "Discard this AI draft? The article is deleted; the ticket stays as it is.", confirmLabel: "Discard", danger: true }))) return;
+    if (!(await confirmDialog({ message: it.status === "portal_review"
+      ? "Discard this AI article? Agents stop seeing it and it is deleted; the ticket stays as it is."
+      : "Discard this AI draft? The article is deleted; the ticket stays as it is.", confirmLabel: "Discard", danger: true }))) return;
     setBusyId(it.id); setNote(null);
     const r = await hdCall("post", `/helpdesk/kb/captured/${it.id}/discard`);
     setBusyId(null);
@@ -239,8 +250,9 @@ export default function CapturedKnowledgePage() {
         and any linked problem&apos;s root cause, and writes a draft article: symptoms, cause, step-by-step fix, one of
         your categories and tags. Emails, phone numbers and the requester&apos;s name are removed before anything is
         sent to the AI and again before the draft is saved. The draft is linked to its ticket (you see it in the
-        ticket&apos;s Knowledge card) and waits here under To review: read the draft on its card, then Approve to publish
-        it as written, Edit to change it first, or Discard it. Drafts are never published without a KB author. Trivial tickets (no agent reply, duplicates, codes you skip) are listed under
+        ticket&apos;s Knowledge card). In the recommended mode it is published for agents at once (marked Agents only)
+        and waits here under To review until a KB author clicks Approve for portal, so requesters never see an unchecked
+        article. In Draft for review mode nobody sees it until a KB author approves it. Either way you can Edit or Discard it. Trivial tickets (no agent reply, duplicates, codes you skip) are listed under
         Skipped with the reason; &quot;Capture anyway&quot; writes one on request. First connect an AI provider in Settings →
         AI, then choose the mode with Settings on this page.
       </HowThisWorks>
@@ -301,12 +313,17 @@ export default function CapturedKnowledgePage() {
                 {it.tags.map((t) => <span key={t} className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-sky-700"><Tag size={10} />{t}</span>)}
                 <span className="ml-auto">{timeAgo(it.created)}</span>
               </div>
-              {canAuthor && (it.status === "review" || ["skipped", "failed", "discarded"].includes(it.status)) && (
+              {it.status === "portal_review" && (
+                <p className="m-0 text-[11.5px] text-slate-500">Published for agents. Requesters see it on the portal once a KB author approves it.</p>
+              )}
+              {canAuthor && (["review", "portal_review"].includes(it.status) || ["skipped", "failed", "discarded"].includes(it.status)) && (
                 <div className="flex justify-end gap-2 pt-1">
-                  {it.status === "review" ? <>
+                  {["review", "portal_review"].includes(it.status) ? <>
                     <Btn variant="danger" icon={<Trash2 size={14} />} disabled={busyId === it.id} onClick={() => discard(it)}>Discard</Btn>
                     <Btn icon={<Pencil size={14} />} disabled={busyId === it.id} onClick={() => setEditing(it)}>Edit</Btn>
-                    <Btn variant="primary" icon={<CheckCircle2 size={14} />} busy={busyId === it.id} onClick={() => approve(it)}>Approve</Btn>
+                    <Btn variant="primary" icon={<CheckCircle2 size={14} />} busy={busyId === it.id} onClick={() => approve(it)}>
+                      {it.status === "portal_review" ? "Approve for portal" : "Approve"}
+                    </Btn>
                   </> : <Btn icon={<RotateCcw size={14} />} busy={busyId === it.id} onClick={() => retry(it)}>Capture anyway</Btn>}
                 </div>
               )}
