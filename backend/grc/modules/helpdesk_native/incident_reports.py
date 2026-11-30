@@ -5,9 +5,9 @@ The incident report itself is unchanged (``rca/incident_report`` and its routes 
 lists the reports across tickets and offers the tickets one may be written for:
 
   GET /helpdesk/incident-reports            every ticket's latest report version (newest change first)
-  GET /helpdesk/incident-reports/eligible   incidents a new report may be written for: a major, P1 or P2
-                                            incident, or one with a root cause analysis (its own or its
-                                            linked problem's, root_cause.py)
+  GET /helpdesk/incident-reports/eligible   incidents a new report may be written for: EVERY incident (owner,
+                                            30 Nov), each tagged with why it stands out (major, P1/P2, its own
+                                            or its linked problem's root cause analysis, root_cause.py)
 
 Both need helpdesk:reports:view (the Reports module) and helpdesk:tickets:view (the reports hold ticket data,
 and the per-ticket report routes need it too).
@@ -71,7 +71,8 @@ def _analysed(db: Session, tid) -> set:
 
 
 def eligible(db: Session, tid, q: str = "") -> dict:
-    """Incidents a report may be written for, each with why (major, P1/P2, its RCA or its problem's)."""
+    """Every incident (a report may be written for any), each with why it stands out: major, P1/P2, its RCA or
+    its problem's; a plain incident says "Incident"."""
     query = db.query(HDTicket).filter(HDTicket.tenant_id == tid,
                                       or_(HDTicket.process.is_(None), HDTicket.process == "incident"),
                                       or_(HDTicket.is_merged.is_(None), HDTicket.is_merged.is_(False)))
@@ -94,9 +95,8 @@ def eligible(db: Session, tid, q: str = "") -> dict:
         why = ("Major incident" if t.is_major else
                f"{t.priority.name}" if is_p1_p2(t) else
                "Has a root cause analysis" if t.id in analysed else
-               f"Root cause analysis on problem #{via[t.id]}" if t.id in via else None)
-        if why:
-            out.append({**_ticket_ref(t), "why": why, "has_report": t.id in reported})
+               f"Root cause analysis on problem #{via[t.id]}" if t.id in via else "Incident")
+        out.append({**_ticket_ref(t), "why": why, "has_report": t.id in reported})
         if len(out) >= MAX_PICK:
             break
     return {"items": out}

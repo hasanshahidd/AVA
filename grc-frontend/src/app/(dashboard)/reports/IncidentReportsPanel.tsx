@@ -2,7 +2,7 @@
 
 // Reports → Incident reports (SBP) (rd-rca-kb, owner decision C: reporting belongs in Reports, not in each ticket).
 // The list of every ticket's incident report, "New incident report" with a picker of the incidents one may be written
-// for (major, P1/P2, or with a root cause analysis), and the report workspace itself: the same generate / complete /
+// for (every incident; major, P1/P2 and RCA ones are marked), and the report workspace itself: the same generate / complete /
 // second-manager approval / print-PDF-Word flow as before (helpdesk/tickets/[name]/_rca_incident_report.tsx over the
 // unchanged /helpdesk/tickets/{name}/rca/report/* API). State is in the URL: ?tab=incident&ticket=<name> opens a
 // ticket's report (the ticket page's "Incident report" action links here), &pick=1 the picker, so Back is exact.
@@ -40,7 +40,7 @@ function Picker({ onPick, onClose }: { onPick: (name: string) => void; onClose: 
   const items = data?.items || [];
   return (
     <Modal open onClose={onClose} title="New incident report"
-      subtitle="Pick the incident: a major, P1 or P2 incident, or one with a root cause analysis (its own or its problem's).">
+      subtitle="Pick any incident. Major, P1/P2 and ones with a root cause analysis are marked.">
       <div className="relative mb-3">
         <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" />
         <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by subject or ticket number"
@@ -50,7 +50,7 @@ function Picker({ onPick, onClose }: { onPick: (name: string) => void; onClose: 
         : loading && !data ? <p className="text-sm text-[var(--color-muted)]">Loading incidents…</p>
           : items.length === 0 ? (
             <p className="rounded-lg border border-dashed border-[var(--color-border)] px-3 py-6 text-center text-sm text-[var(--color-muted)]">
-              {term ? 'No matching incident is major, P1/P2 or has a root cause analysis.' : 'No incident is major, P1/P2 or has a root cause analysis yet.'}
+              {term ? 'No incident matches that search.' : 'There are no incidents yet.'}
             </p>
           ) : (
             <ul className="flex max-h-[50vh] flex-col gap-1.5 overflow-y-auto">
@@ -117,7 +117,7 @@ export default function IncidentReportsPanel() {
       actions={<button type="button" onClick={() => setPick('1')} className={btnPrimary} style={{ background: ACCENT }}><Plus size={15} /> New incident report</button>}>
       <div className="mt-4">
         <HowThisWorks id="reports-incident-reports">
-          Pick an incident (major, P1/P2, or one with a root cause analysis, its own or its problem&apos;s), choose the template
+          Pick any incident (major, P1/P2 and ones with a root cause analysis are marked), choose the template
           and stage, then <b>Draft with AI</b>: the AI writes each section from the ticket&apos;s facts with secrets, card numbers
           and email addresses masked first. Edit or accept each section, submit it, and a second manager approves it; an
           approved version can no longer change. Export it as a printable page (Save as PDF) or a Word file.

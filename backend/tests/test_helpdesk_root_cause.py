@@ -213,7 +213,7 @@ import datetime  # noqa: E402
 from grc.modules.helpdesk_native import incident_reports  # noqa: E402
 
 
-def test_eligible_incidents_are_major_p1_p2_or_have_an_rca(db, client, ai):
+def test_eligible_lists_every_incident_with_why(db, client, ai):
     p1 = HDTicketPriority(tenant_id=1, name="P1 – Critical", level="Urgent", code="P1")
     p3 = HDTicketPriority(tenant_id=1, name="P3 – Medium", level="Medium", code="P3")
     db.add_all([p1, p3])
@@ -225,7 +225,9 @@ def test_eligible_incidents_are_major_p1_p2_or_have_an_rca(db, client, ai):
     client.post(f"/helpdesk/tickets/{linked.id}/find-root-cause", json={})  # its problem gets an RCA
     _ticket(db, process="service_request", subject="New laptop", is_major=True)
     got = {i["name"]: i["why"] for i in incident_reports.eligible(db, 1)["items"]}
-    assert set(got) == {str(major.id), str(urgent.id), str(linked.id)} and str(plain.id) not in got
+    # owner 30 Nov: every incident can get a report; service requests never
+    assert set(got) == {str(major.id), str(urgent.id), str(linked.id), str(plain.id)}
+    assert got[str(plain.id)] == "Incident"
     assert got[str(major.id)] == "Major incident" and got[str(urgent.id)] == "P1 – Critical"
     assert got[str(linked.id)].startswith("Root cause analysis on problem #")
     assert [i["name"] for i in incident_reports.eligible(db, 1, "atm")["items"]] == [str(urgent.id)]
