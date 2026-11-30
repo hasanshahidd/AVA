@@ -65,7 +65,7 @@ type Opt = { value: string; label: string };
 type FieldDef = {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "rich" | "number" | "select" | "ref" | "bool";
+  kind: "text" | "textarea" | "rich" | "number" | "select" | "ref" | "bool" | "lines"; // lines: one list item per line
   required?: boolean;
   createOnly?: boolean;
   options?: Opt[];
@@ -80,6 +80,7 @@ function initForm(fields: FieldDef[], row?: any): FormState {
   const f: FormState = {};
   for (const d of fields) {
     if (d.kind === "bool") f[d.key] = row ? !!row[d.key] : !!d.def;
+    else if (d.kind === "lines") f[d.key] = Array.isArray(row?.[d.key]) ? row[d.key].join("\n") : "";
     else if (row) f[d.key] = row[d.key] == null ? "" : String(row[d.key]);
     else f[d.key] = typeof d.def === "string" ? d.def : "";
   }
@@ -92,6 +93,7 @@ function buildPayload(fields: FieldDef[], form: FormState, mode: "create" | "edi
     if (d.createOnly && mode === "edit") continue;
     const v = form[d.key];
     if (d.kind === "bool") { out[d.key] = !!v; continue; }
+    if (d.kind === "lines") { out[d.key] = String(v ?? "").split("\n").map((x) => x.trim()).filter(Boolean); continue; }
     const s = String(v ?? "").trim();
     if (d.kind === "number" || d.kind === "ref") {
       if (s === "") { if (mode === "edit") out[d.key] = null; }
@@ -309,7 +311,7 @@ function EntityTab({
       >
         <FormError msg={err} />
         <div className="space-y-3.5">
-          {ai && editing && <AiSuggest form={ai} text={{ name: String(form.name ?? ""), description: String(form.description ?? "") }} obj={form} keys={fields.filter((d) => d.key !== "code" && d.key !== "name").map((d) => d.key)} patch={(p) => setForm((f) => ({ ...f, ...p }))} />}
+          {ai && editing && <AiSuggest form={ai} text={{ name: String(form.name ?? ""), description: String(form.description ?? "") }} obj={form} keys={fields.filter((d) => d.key !== "code" && d.key !== "name" && d.kind !== "lines").map((d) => d.key)} patch={(p) => setForm((f) => ({ ...f, ...p }))} />}
           {fields.map((d) => {
             if (d.createOnly && editing && editing.row) return null;
             const set = (v: string | boolean) => setForm((f) => ({ ...f, [d.key]: v }));
@@ -318,8 +320,8 @@ function EntityTab({
             }
             const val = String(form[d.key] ?? "");
             let control: ReactNode;
-            if (d.kind === "textarea") {
-              control = <Textarea value={val} onChange={(e) => set(e.target.value)} />;
+            if (d.kind === "textarea" || d.kind === "lines") {
+              control = <Textarea value={val} rows={d.kind === "lines" ? 4 : undefined} onChange={(e) => set(e.target.value)} />;
             } else if (d.kind === "rich") {
               control = <RichEditor value={val} onChange={set} minHeight={110} />;
             } else if (d.kind === "number") {
@@ -490,6 +492,7 @@ export default function CatalogueAdminPage() {
     { key: "sla_hours", label: "SLA (hours)", kind: "number" },
     { key: "cost", label: "Cost", kind: "number" },
     { key: "template_id", label: "Template ID", kind: "number" },
+    { key: "task_template", label: "Fulfilment tasks", kind: "lines", hint: "One task per line, in order (up to 20). Empty: Prepare, Deliver, Confirm with requester." },
   ];
 
   const nameCell = (r: any) => (
