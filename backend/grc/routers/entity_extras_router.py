@@ -428,13 +428,11 @@ def asset_alerts(asset_id: int, db: Session = Depends(get_db),
             detail="Critical CVSS severity, not yet remediated.",
         ))
 
-    from ..modules.vuln_management.sla_due import effective_due, sla_days
-    _days = sla_days(db, [asset.tenant_id])
-    overdue = [v for v in active if (d := effective_due(getattr(v, "due_date", None), getattr(v, "discovered_at", None),
-                                                         getattr(v, "severity", None), _days)) and d < now]
-    if overdue:   # distinct findings (dedup fold), the unit the asset's Vulnerabilities tab counts
-        from ..modules.vuln_management.dedup_count import fold_distinct_vulns
-        overdue = [g["rep"] for g in fold_distinct_vulns(db, overdue, inventory_only=False)[0].values()]
+    # the register's own basis + matcher (distinct findings, effective SLA due date), so this alert = the
+    # "past due" drill for this asset
+    from ..modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    from ..modules.vuln_management.finding_basis import load_basis, match_findings
+    overdue = match_findings(load_basis(db, [asset.tenant_id]), now, RESOLVED_STATUSES, overdue=True, asset=str(asset.id))
     if overdue:
         alerts.append(AlertOut(
             severity="warning", kind="sla",
