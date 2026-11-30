@@ -1,10 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import {
-  ShieldCheck, Layers, Timer, Flag, GitBranch, AlertTriangle, Users, Network, Building2, KeyRound,
-  Pencil, Trash2, Plus, ArrowRight, Archive, Gauge, type LucideIcon,
-} from "lucide-react";
+import { Layers, GitBranch, Building2, Pencil, Trash2, Plus, ArrowRight, Archive } from "lucide-react";
 import Link from "next/link";
 import { RefreshBtn, Empty, Table, useHd } from "../../_ui";
 import { EmptyCta, KpiStrip, KpiTile } from "../../_kit";
@@ -65,13 +62,13 @@ function PriorityMatrixTab() {
     <Section title="Priority matrix" description="Which priority a ticket gets from its impact and urgency. Changing a cell saves immediately."
       action={<div className="flex items-center gap-2">
         <RefreshBtn onClick={hd.reload} loading={hd.loading} />
-        <Link href="/helpdesk/settings/priorities" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 hover:bg-slate-50">Edit priorities <ArrowRight size={14} /></Link>
+        <Link href="/helpdesk/settings/service-levels" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 hover:bg-slate-50">Edit priorities <ArrowRight size={14} /></Link>
       </div>}>
       <HowThisWorks id="gov-priority-matrix">
         When a ticket is raised with an impact and an urgency, this grid picks its priority (P1 – Critical … P5 – Planning).
         The priority names and their SLA times are set once, in{" "}
-        <Link href="/helpdesk/settings/priorities" className="font-semibold text-[#005B96] hover:underline">Settings → Priorities</Link> and{" "}
-        <Link href="/helpdesk/settings/sla" className="font-semibold text-[#005B96] hover:underline">Settings → SLA policies</Link>.
+        <Link href="/helpdesk/settings/service-levels" className="font-semibold text-[#005B96] hover:underline">Settings → Priorities</Link> and{" "}
+        <Link href="/helpdesk/settings/service-levels?tab=sla" className="font-semibold text-[#005B96] hover:underline">Settings → SLA policies</Link>.
         A combination left as Not set uses the standard ITIL priority for that impact and urgency.
       </HowThisWorks>
       {!hd.loading && !hd.error && (
@@ -80,7 +77,7 @@ function PriorityMatrixTab() {
             sub={set < total ? `${total - set} not set` : "every combination has a priority"}
             hint="Impact × urgency cells that have a priority. The grid is below." onClick={() => document.getElementById("priority-grid")?.scrollIntoView({ behavior: "smooth" })} />
           <KpiTile label="Priorities used" value={`${used} of ${priorities.length}`} sub="active priorities in the grid"
-            hint="Active priorities that at least one cell gives. Opens Settings → Priorities." href="/helpdesk/settings/priorities" />
+            hint="Active priorities that at least one cell gives. Opens Settings → Priorities." href="/helpdesk/settings/service-levels" />
           <KpiTile label="Impact levels" value={impacts.length} sub={impacts.map(levelLabel).join(", ")}
             hint="Rows of the grid. Add a level under the grid." onClick={() => document.getElementById("priority-grid")?.scrollIntoView({ behavior: "smooth" })} />
           <KpiTile label="Urgency levels" value={urgencies.length} sub={urgencies.map(levelLabel).join(", ")}
@@ -92,7 +89,7 @@ function PriorityMatrixTab() {
       <Gate hd={hd} what="priority matrix">
         {priorities.length === 0 && !pri.loading ? (
           <EmptyCta icon={Layers} title="No priorities yet" hint="The grid maps impact and urgency to a priority, so create the priorities first."
-            action={<Link href="/helpdesk/settings/priorities" className="inline-flex h-8 items-center rounded-lg bg-[#005B96] px-3 text-[13px] font-medium text-white hover:opacity-90">Open Settings → Priorities</Link>} />
+            action={<Link href="/helpdesk/settings/service-levels" className="inline-flex h-8 items-center rounded-lg bg-[#005B96] px-3 text-[13px] font-medium text-white hover:opacity-90">Open Settings → Priorities</Link>} />
         ) : (
           <>
             <MatrixGrid rows={impacts} cols={urgencies} rowLabel="Impact" colLabel="Urgency"
@@ -385,7 +382,7 @@ function DepartmentsTab() {
 // ════════════════════════════════════════════════════════════════════════════
 // page
 
-// Each section is its own sub-page: /helpdesk/admin/governance/<key> (nav in ../../_subpages.ts).
+// Each section is a Settings tab (r15): /helpdesk/settings/<page>?tab=<key> (pages and tabs in ../../_subpages.ts).
 // Priorities and SLA are listed in the nav as links to Settings, where they are edited.
 export const GOVERNANCE_PAGES: Record<string, () => JSX.Element> = {
   "priority-matrix": PriorityMatrixTab,
@@ -398,10 +395,4 @@ export const GOVERNANCE_PAGES: Record<string, () => JSX.Element> = {
   departments: DepartmentsTab,
   roles: RolesTab,
   "support-groups": SupportGroupsTab,
-};
-
-export const GOVERNANCE_ICONS: Record<string, LucideIcon> = {
-  "priority-matrix": Layers, priorities: Flag, sla: Timer, "change-types": GitBranch, "risk-matrix": AlertTriangle,
-  cab: ShieldCheck, transitions: ArrowRight, categories: Network, kpis: Gauge, departments: Building2,
-  roles: KeyRound, "support-groups": Users,
 };

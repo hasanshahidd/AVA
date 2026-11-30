@@ -2,49 +2,64 @@
 // Run: node scripts/helpdesk-subpages.selfcheck.mjs   (Node 22.18+ strips TypeScript types natively)
 import assert from "node:assert/strict";
 
-const { legacyTarget, movedTarget, activeItem, SETTINGS_NAV, GOVERNANCE_NAV, categoryLabel } =
+const { legacyTarget, movedTarget, activeItem, SETTINGS_NAV, SETTINGS_HUB, settingsHref, hubTabOf, categoryLabel } =
   await import(new URL("../src/app/(dashboard)/helpdesk/_subpages.ts", import.meta.url).href);
 
-// old Settings ?tab= links land on their sub-page; other params are kept
+// r15: ~35 sub-pages became 8 pages with tabs; every old sub-page key is exactly one tab
+const OLD_KEYS = ["general", "email", "email-rules", "notifications", "whatsapp", "agents", "teams", "agent-statuses",
+  "support-groups", "departments", "roles", "priorities", "priority-matrix", "sla-targets", "sla", "holidays",
+  "approval-chains", "cab", "transitions", "escalations", "change-types", "risk-matrix", "ticket-statuses", "ticket-types",
+  "categories", "tags", "templates", "custom-fields", "feedback", "rca", "kpis"];
+for (const k of OLD_KEYS) assert.ok(hubTabOf(k), `old sub-page ${k} is a tab`);
+const tabs = SETTINGS_HUB.flatMap((p) => p.tabs.map((t) => ({ ...t, page: p.key })));
+assert.equal(new Set(tabs.map((t) => t.key)).size, tabs.length, "a tab key is used once");
+assert.ok(SETTINGS_HUB.length >= 8 && SETTINGS_HUB.length <= 10, `${SETTINGS_HUB.length} pages`);
+for (const t of tabs) assert.ok(t.desc && !t.desc.includes("\n") && t.desc.length <= 140, `${t.key}: one-line description`);
+for (const p of SETTINGS_HUB) assert.ok(!hubTabOf(p.key) || hubTabOf(p.key).page.key === p.key, `page key ${p.key} never names another page's tab`);
+assert.equal(SETTINGS_HUB.find((p) => p.key === "ai").label, "Help Desk AI features");
+assert.deepEqual(SETTINGS_HUB.find((p) => p.key === "portal").tabs.map((t) => t.key), ["announcements"]);
+
+// tab URLs: the first tab is the plain page URL; other params are kept
+assert.equal(settingsHref("general"), "/helpdesk/settings/general");
+assert.equal(settingsHref("priorities"), "/helpdesk/settings/service-levels");
+assert.equal(settingsHref("sla", "?sla=at_risk"), "/helpdesk/settings/service-levels?tab=sla&sla=at_risk");
+assert.equal(settingsHref("transitions", "?process=change&tab=old"), "/helpdesk/settings/approvals?tab=transitions&process=change");
+assert.equal(settingsHref("rca"), "/helpdesk/settings/ai", "old AI settings open Help Desk AI features");
+assert.equal(settingsHref("email"), "/helpdesk/settings/channels");
+assert.equal(settingsHref("nope"), null);
+
+// old Settings ?tab= links land on their page and tab; other params are kept
 assert.equal(legacyTarget("settings", ""), "/helpdesk/settings/general");
-assert.equal(legacyTarget("settings", "?tab=priorities"), "/helpdesk/settings/priorities");
-assert.equal(legacyTarget("settings", "?tab=sla"), "/helpdesk/settings/sla");
-assert.equal(legacyTarget("settings", "?tab=agent-statuses"), "/helpdesk/settings/agent-statuses");
-assert.equal(legacyTarget("settings", "?tab=email&sub=rules"), "/helpdesk/settings/email-rules?sub=rules");
-assert.equal(legacyTarget("settings", "?tab=departments"), "/helpdesk/admin/governance/departments", "departments live in Governance");
-assert.equal(legacyTarget("settings", "?tab=rca"), "/helpdesk/settings/rca");
+assert.equal(legacyTarget("settings", "?tab=priorities"), "/helpdesk/settings/service-levels");
+assert.equal(legacyTarget("settings", "?tab=sla"), "/helpdesk/settings/service-levels?tab=sla");
+assert.equal(legacyTarget("settings", "?tab=agent-statuses"), "/helpdesk/settings/people?tab=agent-statuses");
+assert.equal(legacyTarget("settings", "?tab=email&sub=rules"), "/helpdesk/settings/channels?tab=email-rules&sub=rules");
+assert.equal(legacyTarget("settings", "?tab=departments"), "/helpdesk/settings/people?tab=departments");
+assert.equal(legacyTarget("settings", "?tab=rca"), "/helpdesk/settings/ai");
+assert.equal(legacyTarget("settings", "?tab=agents"), "/helpdesk/settings/people", "Agents & access is the first People tab");
+assert.equal(legacyTarget("settings", "?tab=portal"), "/helpdesk/settings/portal", "a new page key opens that page");
 assert.equal(legacyTarget("settings", "?tab=evil"), "/helpdesk/settings/general", "unknown tab opens General");
 assert.equal(legacyTarget("settings", "?tab=//evil.com"), "/helpdesk/settings/general", "a tab can never build an outside URL");
 
 // old Governance ?tab= links
-assert.equal(legacyTarget("governance", ""), "/helpdesk/admin/governance/priority-matrix");
-assert.equal(legacyTarget("governance", "?tab=priority"), "/helpdesk/admin/governance/priority-matrix");
-assert.equal(legacyTarget("governance", "?tab=groups"), "/helpdesk/admin/governance/support-groups");
-assert.equal(legacyTarget("governance", "?tab=risk"), "/helpdesk/admin/governance/risk-matrix");
-assert.equal(legacyTarget("governance", "?tab=sla"), "/helpdesk/settings/sla", "SLA is edited in one place: Settings");
-assert.equal(legacyTarget("governance", "?tab=transitions&process=change"), "/helpdesk/admin/governance/transitions?process=change");
+assert.equal(legacyTarget("governance", ""), "/helpdesk/settings/service-levels?tab=priority-matrix");
+assert.equal(legacyTarget("governance", "?tab=priority"), "/helpdesk/settings/service-levels?tab=priority-matrix");
+assert.equal(legacyTarget("governance", "?tab=groups"), "/helpdesk/settings/people?tab=support-groups");
+assert.equal(legacyTarget("governance", "?tab=risk"), "/helpdesk/settings/approvals?tab=risk-matrix");
+assert.equal(legacyTarget("governance", "?tab=sla"), "/helpdesk/settings/service-levels?tab=sla", "SLA is edited in one place");
+assert.equal(legacyTarget("governance", "?tab=transitions&process=change"), "/helpdesk/settings/approvals?tab=transitions&process=change");
 
 // integrations root opens the connector catalogue
 assert.equal(legacyTarget("integrations", ""), "/helpdesk/integrations/connectors");
 
-// the sub-nav highlights the item the path belongs to; cross-area links are never "active"
-assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/sla")?.key, "sla");
-assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/sla-targets")?.key, "sla-targets", "longest match wins");
-assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/email")?.key, "email");
-// rd-flows: Settings and Governance are ONE hub: one nav, every concept once, governance pages highlighted in it
-assert.equal(GOVERNANCE_NAV, SETTINGS_NAV);
-assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/admin/governance/departments")?.label, "Service departments");
-assert.equal(activeItem(GOVERNANCE_NAV, "/helpdesk/admin/governance/cab")?.key, "cab");
+// the sub-nav: one item per page, highlighted on the page's URL
 const all = SETTINGS_NAV.flatMap((x) => x.items);
+assert.deepEqual(all.map((i) => i.key), SETTINGS_HUB.map((p) => p.key), "every page once, in order");
 assert.equal(new Set(all.map((i) => i.href)).size, all.length, "no page listed twice");
-assert.deepEqual(SETTINGS_NAV.map((x) => x.label), ["Workspace", "People", "Service levels", "Approvals & escalations", "Channels", "Tickets", "Feedback, AI and KPIs"]);
-const group = (label) => SETTINGS_NAV.find((x) => x.label === label).items.map((i) => i.key);
-assert.deepEqual(group("Service levels"), ["priorities", "priority-matrix", "sla-targets", "sla", "holidays"], "priorities, targets, SLA and the matrix in one area");
-assert.deepEqual(group("Approvals & escalations"), ["approval-chains", "cab", "transitions", "escalations", "change-types", "risk-matrix"]);
-assert.deepEqual(group("Channels"), ["email", "email-rules", "notifications", "whatsapp"]);
-assert.ok(all.filter((i) => i.elsewhere).every((i) => i.href.startsWith("/helpdesk/") && !i.href.startsWith("/helpdesk/settings")), "arrows only for pages outside the hub");
-assert.equal(legacyTarget("settings", "?tab=agents"), "/helpdesk/settings/agents", "Agents & access lives in Settings → People");
-assert.equal(movedTarget("/helpdesk/teams", "?q=it"), "/helpdesk/settings/teams?q=it", "old Teams links land in Settings");
+assert.ok(all.every((i) => !i.elsewhere && i.href.startsWith("/helpdesk/settings/")), "every item opens inside Settings");
+assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/service-levels")?.key, "service-levels");
+assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/people")?.label, "People & routing");
+assert.equal(movedTarget("/helpdesk/teams", "?q=it"), "/helpdesk/settings/people?tab=teams&q=it", "old Teams links land in Settings");
 
 assert.equal(categoryLabel("easm_source"), "External attack surface");
 assert.equal(categoryLabel("new_kind"), "New kind");

@@ -165,7 +165,7 @@ function SupportTiers() {
     <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[#E2E5EC] bg-[#FAFBFD] px-3 py-2 text-[12.5px] text-[#475569]">
       <span><b className="text-[#334155]">Support tiers L1 → L2 → L3</b> are who gets the ticket when its clock runs out, not its priority.</span>
       <div className="flex flex-wrap gap-3 font-medium">
-        <Link href="/helpdesk/admin/governance/support-groups" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Support groups <ArrowRight size={13} /></Link>
+        <Link href="/helpdesk/settings/people?tab=support-groups" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Support groups <ArrowRight size={13} /></Link>
         <Link href="/helpdesk/admin/escalations" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Escalation rules <ArrowRight size={13} /></Link>
       </div>
     </div>

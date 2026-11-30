@@ -19,52 +19,109 @@ export const SETTINGS = "/helpdesk/settings";
 export const GOVERNANCE = "/helpdesk/admin/governance";
 export const INTEGRATIONS = "/helpdesk/integrations";
 
-const s = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${SETTINGS}/${seg}` });
-const g = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${GOVERNANCE}/${seg}` });
+// r15 (owner, 1 Dec): ~35 settings sub-pages became 8 pages with tabs (`?tab=`). Every old sub-page is now a
+// tab: its old URL (/helpdesk/settings/<key>, /helpdesk/admin/governance/<key>) redirects to <page>?tab=<key>.
+export type SettingsTab = {
+  key: string;
+  label: string;
+  /** The one line under the tab strip. */
+  desc: string;
+  /** Old sub-page keys that open this tab (besides `key`). */
+  aliases?: string[];
+};
+export type SettingsPage = { key: string; label: string; tabs: SettingsTab[] };
 
-// rd-flows (owner, 30 Nov): ONE Settings hub. Settings and Governance pages share this nav, grouped the way the work
-// is organised. r13: every page sits in exactly ONE menu place, so no item here repeats a sidebar entry or an
-// Administration page (scripts/helpdesk-nav-unique.selfcheck.mjs).
-export const SETTINGS_NAV: NavGroup[] = [
-  { label: "Workspace", items: [s("general", "General")] },
-  {
-    label: "People",
-    items: [s("agents", "Agents & access"), s("agent-statuses", "Agent statuses"),
-      s("teams", "Teams"), g("support-groups", "Support groups"),
-      g("departments", "Service departments"), g("roles", "Roles")],
-  },
-  {
-    label: "Service levels",
-    items: [s("priorities", "Priorities"), g("priority-matrix", "Priority matrix"), s("sla-targets", "Priority targets"),
-      s("sla", "SLA policies"), s("holidays", "Holiday lists")],
-  },
-  {
-    label: "Approvals & escalations",
-    items: [s("approval-chains", "Approval chains"), g("cab", "CAB"), g("transitions", "State transitions"),
-      s("escalations", "Escalations"), g("change-types", "Change types"), g("risk-matrix", "Risk matrix")],
-  },
-  {
-    label: "Channels",
-    items: [{ key: "email", label: "Email accounts", href: `${SETTINGS}/email` }, s("email-rules", "Email rules and intake"),
-      s("notifications", "Channel notifications"), s("whatsapp", "WhatsApp")],
-  },
-  {
-    label: "Tickets",
-    items: [s("ticket-statuses", "Ticket statuses"), s("ticket-types", "Ticket types"), g("categories", "Incident categories"),
-      s("tags", "Tags"), s("templates", "Templates"), s("custom-fields", "Custom fields")],
-  },
-  { label: "Feedback, AI and KPIs", items: [s("feedback", "Feedback options"), s("rca", "AI settings"), g("kpis", "KPI targets")] },
+const t = (key: string, label: string, desc: string, aliases?: string[]): SettingsTab => ({ key, label, desc, aliases });
+
+export const SETTINGS_HUB: SettingsPage[] = [
+  { key: "general", label: "General", tabs: [
+    t("general", "General", "Workspace defaults: business hours, branding and how new tickets start."),
+    t("holidays", "Holiday lists", "Public holidays and weekly offs the SLA clock skips."),
+    t("feedback", "Feedback options", "The answers requesters pick when they rate a resolved ticket."),
+    t("kpis", "KPI targets", "Service desk targets the dashboard measures you against."),
+  ] },
+  { key: "service-levels", label: "Service levels", tabs: [
+    t("priorities", "Priorities", "The priority scale (P1 – Critical … P5 – Planning) every ticket uses."),
+    t("priority-matrix", "Priority matrix", "Which priority a ticket gets from its impact and urgency."),
+    t("sla-targets", "Priority targets", "Response and resolution time per priority."),
+    t("sla", "SLA policies", "Which tickets an SLA covers, its working hours and its targets."),
+  ] },
+  { key: "people", label: "People & routing", tabs: [
+    t("agents", "Agents & access", "Who works tickets, their roles and what they may see."),
+    t("teams", "Teams", "The AVA Administration teams tickets are routed to, and how work is shared in each."),
+    t("agent-statuses", "Agent statuses", "Availability states (Available, Away …) and whether they take new tickets."),
+    t("support-groups", "Support groups", "Support tiers and the teams that work each one."),
+    t("departments", "Service departments", "The departments requesters raise tickets with, and the team each routes to."),
+    t("roles", "Roles", "Service desk roles used by approvals, CAB and escalations."),
+  ] },
+  { key: "approvals", label: "Approvals & escalations", tabs: [
+    t("approval-chains", "Approval chains", "Who approves which requests and changes, and in what order."),
+    t("cab", "CAB", "The change advisory board: members, quorum and when it meets."),
+    t("change-types", "Change types", "Standard, normal and emergency changes and whether CAB reviews them."),
+    t("risk-matrix", "Risk matrix", "How a change's impact and likelihood give its risk level."),
+    t("transitions", "State transitions", "Which status a ticket may move to from each status, per process."),
+    t("escalations", "Escalations", "When a ticket escalates, to whom, and how they are told."),
+  ] },
+  { key: "channels", label: "Channels", tabs: [
+    t("email", "Email accounts", "The mailboxes that turn email into tickets and send replies."),
+    t("email-rules", "Email rules and intake", "Rules that route, tag or block incoming mail, and the intake log."),
+    t("notifications", "Channel notifications", "Ticket updates posted to Teams, Slack or other chat channels."),
+    t("whatsapp", "WhatsApp", "The WhatsApp number requesters can raise and follow tickets on."),
+  ] },
+  { key: "tickets", label: "Tickets & forms", tabs: [
+    t("ticket-types", "Ticket types", "The kinds of ticket people can raise, per department."),
+    t("ticket-statuses", "Ticket statuses", "The statuses a ticket moves through, and their order."),
+    t("categories", "Categories", "The category tree incidents are classified with."),
+    t("templates", "Templates", "Pre-filled ticket forms for common requests."),
+    t("custom-fields", "Custom fields", "Extra fields on ticket forms, per process."),
+    t("tags", "Tags", "Labels agents put on tickets to group and find them."),
+  ] },
+  { key: "ai", label: "Help Desk AI features", tabs: [
+    t("features", "AI features", "Turn the Help Desk's AI features on or off: form suggestions, channel ticket categories, root cause analysis.", ["rca"]),
+  ] },
+  { key: "portal", label: "Portal", tabs: [
+    t("announcements", "Announcements", "Banners on the requester portal home: outages, warnings and news, for everyone or one department."),
+  ] },
 ];
 
-/** Governance sub-pages render inside the same hub (one nav, no second settings area). */
-export const GOVERNANCE_NAV: NavGroup[] = SETTINGS_NAV;
+/** The page and tab an old sub-page key (or a tab key) belongs to. */
+export function hubTabOf(key: string): { page: SettingsPage; tab: SettingsTab } | null {
+  for (const page of SETTINGS_HUB) {
+    const tab = page.tabs.find((x) => x.key === key || x.aliases?.includes(key));
+    if (tab) return { page, tab };
+  }
+  return null;
+}
+
+/** The URL of a settings tab, other query parameters kept ("priorities", "?x=1" -> /helpdesk/settings/service-levels?tab=priorities&x=1).
+ *  The first tab of a page is the page's plain URL. Null for an unknown key. */
+export function settingsHref(key: string, search = ""): string | null {
+  const hit = hubTabOf(key);
+  if (!hit) return null;
+  const sp = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  sp.delete("tab");
+  const q = sp.toString();
+  const tab = hit.tab.key === hit.page.tabs[0].key ? "" : `tab=${hit.tab.key}`;
+  const query = [tab, q].filter(Boolean).join("&");
+  return `${SETTINGS}/${hit.page.key}${query ? `?${query}` : ""}`;
+}
+
+const pageItem = (p: SettingsPage): NavItem => ({ key: p.key, label: p.label, href: `${SETTINGS}/${p.key}` });
+
+/** The Settings sub-nav: one item per page (r13: every page sits in exactly ONE menu place, checked by
+ *  scripts/helpdesk-nav-unique.selfcheck.mjs, which also checks the tabs). */
+export const SETTINGS_NAV: NavGroup[] = [
+  { label: "Service desk", items: SETTINGS_HUB.slice(0, 4).map(pageItem) },
+  { label: "Intake", items: SETTINGS_HUB.slice(4, 6).map(pageItem) },
+  { label: "AI and portal", items: SETTINGS_HUB.slice(6).map(pageItem) },
+];
 
 /** rd-flows: routes that moved into the Settings hub (or out of it). The old page redirects, keeping its query. */
 export const MOVED: Record<string, string> = {
-  "/helpdesk/admin/approvals": `${SETTINGS}/approval-chains`,
-  "/helpdesk/admin/escalations": `${SETTINGS}/escalations`,
-  "/helpdesk/admin/channels": `${SETTINGS}/whatsapp`,
-  "/helpdesk/teams": `${SETTINGS}/teams`, // r13: one menu place (Settings → People)
+  "/helpdesk/admin/approvals": `${SETTINGS}/approvals`,
+  "/helpdesk/admin/escalations": `${SETTINGS}/approvals?tab=escalations`,
+  "/helpdesk/admin/channels": `${SETTINGS}/channels?tab=whatsapp`,
+  "/helpdesk/teams": `${SETTINGS}/people?tab=teams`, // r13: one menu place (Settings → People & routing)
   "/helpdesk/change-calendar": "/helpdesk/changes/calendar", // r13 (prod #16): was a 404
 };
 
@@ -73,7 +130,7 @@ export function movedTarget(path: string, search: string): string | null {
   const to = MOVED[path.replace(/\/+$/, "")];
   if (!to) return null;
   const q = search.startsWith("?") ? search.slice(1) : search;
-  return q ? `${to}?${q}` : to;
+  return q ? `${to}${to.includes("?") ? "&" : "?"}${q}` : to;
 }
 
 /** Integrations: the connector catalogue (one item per category, counts filled in by the page) + intake tools. */
@@ -101,37 +158,25 @@ export const categoryLabel = (c: string): string =>
   CONNECTOR_CATEGORIES.find(([k]) => k === c)?.[1] ?? c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
 
 // ── old URLs ────────────────────────────────────────────────────────────────
-/** Old Settings `?tab=` keys → sub-page. Missing keys keep their name as the sub-page. */
-const SETTINGS_TABS: Record<string, string> = {
-  email: `${SETTINGS}/email-rules`,
-  departments: `${GOVERNANCE}/departments`,
-  agents: `${SETTINGS}/agents`, // r13: Agents & access lives in Settings → People
-};
-const SETTINGS_KEYS = new Set(["general", "notifications", "agent-statuses", "ticket-statuses", "ticket-types",
-  "priorities", "tags", "templates", "custom-fields", "sla", "sla-targets", "holidays", "feedback", "rca"]);
-/** Old Governance `?tab=` keys → sub-page. */
-const GOVERNANCE_TABS: Record<string, string> = {
-  priority: `${GOVERNANCE}/priority-matrix`, sla: `${SETTINGS}/sla`, "change-types": `${GOVERNANCE}/change-types`,
-  risk: `${GOVERNANCE}/risk-matrix`, cab: `${GOVERNANCE}/cab`, transitions: `${GOVERNANCE}/transitions`,
-  categories: `${GOVERNANCE}/categories`, kpis: `${GOVERNANCE}/kpis`, departments: `${GOVERNANCE}/departments`,
-  roles: `${GOVERNANCE}/roles`, groups: `${GOVERNANCE}/support-groups`,
-};
+/** Old area `?tab=` keys whose sub-page had another name. Every other key is looked up in SETTINGS_HUB. */
+const SETTINGS_TABS: Record<string, string> = { email: "email-rules" };
+const GOVERNANCE_TABS: Record<string, string> = { priority: "priority-matrix", risk: "risk-matrix", groups: "support-groups" };
 
 /**
- * Where an old area URL (`/helpdesk/settings?tab=email&sub=rules`) goes now: the sub-page, with every other
- * query parameter kept (`/helpdesk/settings/email-rules?sub=rules`). An unknown or missing tab opens the
- * area's first sub-page.
+ * Where an old area URL (`/helpdesk/settings?tab=email&sub=rules`) goes now: the page and tab, with every other
+ * query parameter kept (`/helpdesk/settings/channels?tab=email-rules&sub=rules`). An unknown or missing tab opens
+ * the area's first page.
  */
 export function legacyTarget(area: "settings" | "governance" | "integrations", search: string): string {
   const sp = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const tab = sp.get("tab") || "";
   sp.delete("tab");
-  let path: string;
-  if (area === "settings") path = SETTINGS_TABS[tab] ?? (SETTINGS_KEYS.has(tab) ? `${SETTINGS}/${tab}` : `${SETTINGS}/general`);
-  else if (area === "governance") path = GOVERNANCE_TABS[tab] ?? `${GOVERNANCE}/priority-matrix`;
-  else path = `${INTEGRATIONS}/connectors`;
   const rest = sp.toString();
-  return rest ? `${path}?${rest}` : path;
+  if (area === "integrations") return rest ? `${INTEGRATIONS}/connectors?${rest}` : `${INTEGRATIONS}/connectors`;
+  const key = area === "settings" ? SETTINGS_TABS[tab] ?? tab : GOVERNANCE_TABS[tab] ?? (tab || "priority-matrix");
+  const page = SETTINGS_HUB.find((p) => p.key === key);
+  if (page) return rest ? `${SETTINGS}/${page.key}?${rest}` : `${SETTINGS}/${page.key}`;
+  return settingsHref(key, rest) ?? `${SETTINGS}/general`;
 }
 
 /** The nav item a path belongs to (longest href that is the path or a parent of it). */
