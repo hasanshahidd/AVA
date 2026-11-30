@@ -75,7 +75,7 @@ $o.extensions=@()
 foreach($rel in ($env:CAIVA_APP_EXT -split ';' | Where-Object {$_})){ foreach($ud in (Get-ChildItem 'C:\Users' -Directory)){ $root=Join-Path $ud.FullName $rel; if(-not (Test-Path $root)){continue}
  foreach($pd in (Get-ChildItem $root -Directory)){ $ed=Join-Path $pd.FullName 'Extensions'; if(-not (Test-Path $ed)){continue}
   foreach($x in (Get-ChildItem $ed)){ if($x.PSIsContainer){ $vd=Get-ChildItem $x.FullName -Directory | Sort-Object Name -Descending | Select-Object -First 1; $nm=''; if($vd){ $m=Get-Content (Join-Path $vd.FullName 'manifest.json') -Raw | ConvertFrom-Json; $nm=[string]$m.name }
-    $o.extensions+=[pscustomobject]@{user=$ud.Name; profile=$pd.Name; id=$x.Name; version=[string]$vd.Name; name=$nm} }
+    $o.extensions+=[pscustomobject]@{user=$ud.Name; profile=$pd.Name; id=$x.Name; version=[string]$vd.Name; name=$nm; dir=[string]$vd.FullName} }
    elseif($x.Name -like '*.xpi'){ $o.extensions+=[pscustomobject]@{user=$ud.Name; profile=$pd.Name; id=$x.BaseName; version=''; name=''} } } } } }
 ConvertTo-Json -InputObject $o -Depth 5 -Compress`
 
@@ -127,6 +127,7 @@ func appCollect(c Config) (*Report, error) {
 		r.Props["installs"] = Section(nil, err)
 		return r, nil
 	}
+	f.Extensions = CleanExtensions(f.Extensions)
 	sum := AppSummary(s, f)
 	r.Version, _ = sum["version"].(string)
 	r.Ports = f.Ports
@@ -280,8 +281,12 @@ func appLinux(s *AppSpec) appFacts {
 						name = m.Name
 					}
 				}
+				dir := ""
+				if len(vers) > 0 {
+					dir = filepath.Dir(vers[len(vers)-1])
+				}
 				f.Extensions = append(f.Extensions, map[string]any{"user": filepath.Base(h),
-					"profile": filepath.Base(filepath.Dir(filepath.Dir(e))), "id": filepath.Base(e), "version": ver, "name": name})
+					"profile": filepath.Base(filepath.Dir(filepath.Dir(e))), "id": filepath.Base(e), "version": ver, "name": name, "dir": dir})
 			}
 		}
 	}
@@ -403,4 +408,67 @@ func AppSummary(s *AppSpec, f appFacts) map[string]any {
 		sum["extensions"] = len(f.Extensions)
 	}
 	return sum
+}
+
+// chromiumExtID: a Chromium extension folder is a 32-letter a-p id; anything else there ("Temp") is not an extension.
+var chromiumExtID = regexp.MustCompile(`^[a-p]{32}$`)
+
+// CleanExtensions drops non-extension folders and resolves "__MSG_key__" names from the extension's own
+// _locales (read-only, on disk). The local folder path is used only here and is not reported.
+func CleanExtensions(in []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(in))
+	for _, e := range in {
+		dir, isDir := e["dir"].(string)
+		id, _ := e["id"].(string)
+		if isDir && !chromiumExtID.MatchString(id) {
+			continue
+		}
+		x := make(map[string]any, len(e))
+		for k, v := range e {
+			if k != "dir" {
+				x[k] = v
+			}
+		}
+		if name, _ := x["name"].(string); dir != "" {
+			x["name"] = ExtensionName(dir, name)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// ExtensionName resolves a manifest name like "__MSG_appName__" from _locales/<locale>/messages.json
+// (the manifest's default_locale first, then en, en_US). Message keys are case-insensitive.
+func ExtensionName(dir, raw string) string {
+	if !strings.HasPrefix(raw, "__MSG_") || !strings.HasSuffix(raw, "__") {
+		return raw
+	}
+	key := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(raw, "__MSG_"), "__"))
+	locales := []string{"en", "en_US", "en_GB"}
+	if b, err := ReadSmall(filepath.Join(dir, "manifest.json")); err == nil {
+		var m struct {
+			DefaultLocale string `json:"default_locale"`
+		}
+		if json.Unmarshal([]byte(strings.TrimPrefix(b, string(rune(0xFEFF)))), &m) == nil && m.DefaultLocale != "" {
+			locales = append([]string{m.DefaultLocale}, locales...)
+		}
+	}
+	for _, loc := range locales {
+		b, err := ReadSmall(filepath.Join(dir, "_locales", loc, "messages.json"))
+		if err != nil {
+			continue
+		}
+		var msgs map[string]struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(strings.TrimPrefix(b, string(rune(0xFEFF)))), &msgs) != nil {
+			continue
+		}
+		for k, v := range msgs {
+			if strings.ToLower(k) == key && v.Message != "" {
+				return v.Message
+			}
+		}
+	}
+	return raw
 }

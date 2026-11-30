@@ -25,6 +25,12 @@ const isOutsideOnly = (a: any): boolean =>
 
 const MONO_HINT = /(serial|sid|part_number|mac|ipv4|ipv6|version|path|key|uuid|gateway|subnet|dns|arn|_id$|^id$)/i;
 
+/** "CN=\"Zoom Communications, Inc.\", O=..." -> 'Zoom Communications, Inc.' (a quoted CN holds commas) */
+export const signerName = (dn: unknown): string => {
+  const m = String(dn || '').match(/CN=(?:"([^"]*)"|([^,]*))/);
+  return m ? (m[1] ?? m[2] ?? '').trim() : String(dn || '').split(',')[0].trim();
+};
+
 export function humanize(key: string): string {
   return String(key)
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -843,7 +849,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     }
     if (appSum) {
       if (appSum.publisher) f.push({ label: 'Publisher', value: appSum.publisher });
-      if (appSum.signed_by || appSum.signature) f.push({ label: 'Signature', value: [appSum.signature, String(appSum.signed_by || '').split(',')[0]].filter(Boolean).join(' · '), tone: appSum.signature && appSum.signature !== 'Valid' ? 'warn' : undefined });
+      if (appSum.signed_by || appSum.signature) f.push({ label: 'Signature', value: [appSum.signature, signerName(appSum.signed_by)].filter(Boolean).join(' · '), tone: appSum.signature && appSum.signature !== 'Valid' ? 'warn' : undefined });
       f.push({ label: 'Auto-update', value: appSum.auto_update || 'not detected', tone: String(appSum.auto_update || '').startsWith('off') ? 'bad' : undefined });
       f.push({ label: 'Running', value: appSum.running ? 'yes' : 'no' }, { label: 'Starts at boot', value: appSum.starts_at_boot ? 'yes' : 'no' });
       if (appSum.extensions != null) {
