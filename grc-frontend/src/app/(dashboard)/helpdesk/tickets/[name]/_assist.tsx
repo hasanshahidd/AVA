@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { BookOpen, FileText, Sparkles, X } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, hdCall } from "../../_admin";
-import { markdownToHtml } from "@/components/editor/content";
+import { aiMarkdownToHtml } from "@/components/editor/content";
 import { RichView } from "@/components/editor/RichView";
 
 type Summary = { summary: string; needs: string; done: string; next_step: string };
@@ -21,7 +21,7 @@ type Draft = { reply: string; articles: { name: string; title: string; url?: str
 
 // owner F3: the AI writes Markdown (numbered steps, **bold**, `code`, ``` blocks); it goes into the composer as rich
 // content through the same renderer the KB uses, so lists, bold and code survive and pick up the house email style
-const toHtml = (text: string) => markdownToHtml(text);
+const toHtml = (text: string) => aiMarkdownToHtml(text);
 
 /** `trigger`: the header's AI menu asks for a summary or a reply draft (rd-ticket); `at` makes each ask new. */
 export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {

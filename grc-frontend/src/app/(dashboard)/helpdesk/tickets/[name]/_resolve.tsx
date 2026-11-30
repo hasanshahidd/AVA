@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Sparkles } from "lucide-react";
 import { useHd } from "../../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
-import { markdownToHtml } from "@/components/editor/content";
+import { aiMarkdownToHtml } from "@/components/editor/content";
 import { Btn, Field, FormError, Modal, Select, hdCall } from "../../_admin";
 import { confirmDialog } from "../../_confirm";
 import { resolvePrefill } from "../../_flows";
@@ -86,7 +86,7 @@ export function ResolveDialog({ t, data: ticketData, rca, canAuthorKb, autoAi, o
     if (c && !curCode) setCode(String(c.value));
     if (c) next.code = c;
     if (n) {
-      const html = markdownToHtml(String(n.value));
+      const html = aiMarkdownToHtml(String(n.value));
       const how = aiNotesAction(curNotes);
       if (how === "fill") setNotesFromAi(html);
       else if (how === "ask") {
