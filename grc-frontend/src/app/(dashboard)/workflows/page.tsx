@@ -28,6 +28,14 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'approvals', label: 'My approvals', icon: Inbox },
 ];
 
+const lastRun = (w: Workflow) => (w.last_run_at ? Date.parse(w.last_run_at) : 0);
+const LIST_SORT: Record<string, (a: Workflow, b: Workflow) => number> = {
+  az: (a, b) => a.name.localeCompare(b.name),
+  za: (a, b) => b.name.localeCompare(a.name),
+  recent: (a, b) => lastRun(b) - lastRun(a) || a.name.localeCompare(b.name),
+  oldest: (a, b) => lastRun(a) - lastRun(b) || a.name.localeCompare(b.name),
+};
+
 function categoryOf(w: Workflow, catalog?: Catalog): string {
   return (w.trigger_type === 'event' && catalog?.triggers.find((t) => t.event === w.trigger_event)?.module) || 'General';
 }
@@ -44,6 +52,7 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
   const [cat, setCat] = useState('');
   const [trig, setTrig] = useState('');
   const [state, setState] = useState('');
+  const [sort, setSort] = useState('az');
 
   // each filter's counts reflect the other filters
   const view = useMemo(() => {
@@ -60,12 +69,12 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
       return m;
     };
     return {
-      rows: all.filter((w) => match(w)),
+      rows: all.filter((w) => match(w)).sort(LIST_SORT[sort] ?? LIST_SORT.az),
       catCounts: countBy('cat', (w) => categoryOf(w, catalog)),
       trigCounts: countBy('trig', (w) => w.trigger_type),
       stateCounts: countBy('state', (w) => (w.enabled ? 'on' : 'off')),
     };
-  }, [data, catalog, q, cat, trig, state]);
+  }, [data, catalog, q, cat, trig, state, sort]);
   const filtered = !!(q || cat || trig || state);
 
   const create = async () => {
@@ -154,6 +163,9 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
           <ToolbarSelect label="Category" value={cat} onChange={setCat}
             options={[{ value: '', label: 'Any category' }, ...Object.keys(view.catCounts).sort()
               .map((c) => ({ value: c, label: `${c} (${view.catCounts[c]})` }))]} />
+          <ToolbarSelect label="Sort" value={sort} onChange={setSort} neutral options={[
+            { value: 'az', label: 'Name A–Z' }, { value: 'za', label: 'Name Z–A' },
+            { value: 'recent', label: 'Last run: newest' }, { value: 'oldest', label: 'Last run: oldest' }]} />
         </div>
         <div className="mt-3 flex items-baseline gap-2 text-xs text-[var(--color-muted)]">
           <span>{filtered ? `${view.rows.length} of ${data.length} workflows` : `${data.length} workflows`}</span>

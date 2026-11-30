@@ -19,17 +19,29 @@ export const TRIGGER_LABEL: Record<TriggerType, string> = {
   event: 'When something happens', schedule: 'On a schedule', webhook: 'Webhook', manual: 'Run by hand',
 };
 const ALL = '';
+type Sort = 'az' | 'za' | 'steps_asc' | 'steps_desc';
+const SORTS: { value: Sort; label: string }[] = [
+  { value: 'az', label: 'Name A–Z' }, { value: 'za', label: 'Name Z–A' },
+  { value: 'steps_asc', label: 'Simplest first' }, { value: 'steps_desc', label: 'Most steps first' },
+];
+const SORT_FN: Record<Sort, (a: Template, b: Template) => number> = {
+  az: (a, b) => a.name.localeCompare(b.name),
+  za: (a, b) => b.name.localeCompare(a.name),
+  steps_asc: (a, b) => a.steps - b.steps || a.name.localeCompare(b.name),
+  steps_desc: (a, b) => b.steps - a.steps || a.name.localeCompare(b.name),
+};
 const MINE = '__mine__';
 
 /** Native select styled like the rest of CAIVA's toolbars. */
-export function ToolbarSelect({ label, value, onChange, options }: {
+export function ToolbarSelect({ label, value, onChange, options, neutral }: {
   label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[];
+  neutral?: boolean;  // a sort, not a filter: never shown as "active"
 }) {
   return (
     <div className="relative">
       <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}
         className="h-9 cursor-pointer appearance-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] pl-3 pr-8 text-sm text-[var(--color-text)] hover:bg-[var(--color-subtle)] focus:border-[var(--color-base)] focus:outline-none"
-        style={value ? { borderColor: ACCENT, color: ACCENT } : undefined}>
+        style={value && !neutral ? { borderColor: ACCENT, color: ACCENT } : undefined}>
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
       <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" />
@@ -117,6 +129,7 @@ export default function TemplatesTab() {
   const [q, setQ] = useState(useSearchParams().get('q') ?? '');  // ?q= deep link (Help Desk → Workflows)
   const [cat, setCat] = useState(ALL);
   const [trig, setTrig] = useState('');
+  const [sort, setSort] = useState<Sort>('az');
   const [busy, setBusy] = useState<string | null>(null);
   const { data, isLoading } = useQuery({ queryKey: ['wf-templates'], queryFn: workflowsApi.templates, staleTime: 300000 });
   const { data: catalog } = useQuery({ queryKey: ['wf-catalog'], queryFn: workflowsApi.catalog, staleTime: 300000 });
@@ -131,7 +144,7 @@ export default function TemplatesTab() {
     const counts: Record<string, number> = {};
     bySearchTrig.forEach((t) => { counts[t.module] = (counts[t.module] ?? 0) + 1; });
     const inCat = (t: Template) => (cat === ALL ? true : cat === MINE ? t.custom : t.module === cat);
-    const rows = bySearchTrig.filter(inCat);
+    const rows = bySearchTrig.filter(inCat).sort(SORT_FN[sort]);
     const groups: Record<string, Template[]> = {};
     rows.forEach((t) => { (groups[t.module] ??= []).push(t); });
     return {
@@ -142,7 +155,7 @@ export default function TemplatesTab() {
       groups: Object.entries(groups).sort(([a, ta], [b, tb]) =>
         Number(tb.some((t) => t.custom)) - Number(ta.some((t) => t.custom)) || a.localeCompare(b)),
     };
-  }, [data, q, cat, trig]);
+  }, [data, q, cat, trig, sort]);
 
   const use = async (t: Template) => {
     setBusy(t.key);
@@ -213,6 +226,7 @@ export default function TemplatesTab() {
             </div>
             <ToolbarSelect label="Trigger" value={trig} onChange={setTrig}
               options={[{ value: '', label: 'Any trigger' }, ...(Object.keys(TRIGGER_LABEL) as TriggerType[]).map((k) => ({ value: k, label: TRIGGER_LABEL[k] }))]} />
+            <ToolbarSelect label="Sort" value={sort} onChange={(v) => setSort(v as Sort)} options={SORTS} neutral />
           </div>
           <div className="mt-4 flex items-baseline gap-2">
             <h3 className="text-sm font-semibold text-[var(--color-text)]">{title}</h3>
