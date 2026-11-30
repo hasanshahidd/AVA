@@ -22,6 +22,8 @@ from ...models import (
     Base,
     GRCUser,
     HDAgent,
+    HDAnnouncement,  # r15
+    HDAnnouncementDismissal,  # r15
     HDApproval,
     HDApprovalVote,
     HDBusinessService,
@@ -233,6 +235,7 @@ _ITSM_MODELS = (
     HDSLATarget, HDProcessField, HDRaci, HDCABConfig, HDKPI,
     HDTicketCI,  # Batch 4 linkage B — impacted-CI bridge
     HDTicketKBLink,  # Batch 4 linkage C — ticket<->KB article bridge
+    HDAnnouncement, HDAnnouncementDismissal,  # r15: portal announcements
 )
 
 # §A2 (v2) — the departments the request library is organized by, each mapped to
