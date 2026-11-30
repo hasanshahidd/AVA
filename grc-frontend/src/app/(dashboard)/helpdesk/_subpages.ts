@@ -56,7 +56,8 @@ export const INTEGRATIONS_TOOLS: NavItem[] = [
   { key: "itsm-sync", label: "Two-way ITSM sync", href: `${INTEGRATIONS}/itsm-sync` },
   { key: "powerbi", label: "Power BI / OData feed", href: `${INTEGRATIONS}/powerbi` },
   { key: "network", label: "Network monitoring", href: `${INTEGRATIONS}/network` },
-  { key: "directory", label: "Directory sync", href: `${INTEGRATIONS}/directory` },
+  // key differs from the "directory" connector category, so the sub-nav highlight and badge never mix them up
+  { key: "directory-sync", label: "Directory sync", href: `${INTEGRATIONS}/directory` },
 ];
 
 /** Connector categories in display order, with plain names (backend registry `category`). */
@@ -65,6 +66,10 @@ export const CONNECTOR_CATEGORIES: [string, string][] = [
   ["directory", "Directory"], ["collab", "Collaboration"], ["transcribe", "Transcription"], ["pentest", "Pen-test"],
   ["easm_source", "External attack surface"],
 ];
+/** A label inside a sentence: lower-case, but acronyms stay ("Endpoint / EDR" -> "endpoint / EDR", "SIEM" -> "SIEM"). */
+export const inSentence = (label: string): string =>
+  label.split(" ").map((w) => (/^[A-Z0-9]{2,}$/.test(w.replace(/[^A-Za-z0-9]/g, "")) ? w : w.toLowerCase())).join(" ");
+
 export const categoryLabel = (c: string): string =>
   CONNECTOR_CATEGORIES.find(([k]) => k === c)?.[1] ?? c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
 

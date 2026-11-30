@@ -331,15 +331,15 @@ export function ApiKeysPage() {
 
   return (
     <div className="space-y-4">
-      <HowThisWorks id="int-api-keys">
-        <b>API keys</b> let a monitoring tool, SIEM or script raise tickets or alerts (a repeat of the same alert adds a
-        note to its open ticket). Give each key a <b>Routing</b> (a department or a team) so its tickets reach a team and
-        are auto-assigned; with “Resolve on recovery”, the tool&apos;s up/recovery alert resolves the ticket and says so on
-        its timeline. A key is shown once, right after it is created, so copy it when it appears.
-      </HowThisWorks>
       {meta.error && <ErrorBanner msg={meta.error} />}
       <Section title="API keys" description="A monitoring tool, SIEM or script sends its key in the X-API-Key header."
         action={meta.data && <NewBtn label="New API key" onClick={() => setDialog(true)} />}>
+        <HowThisWorks id="int-api-keys">
+          <b>API keys</b> let a monitoring tool, SIEM or script raise tickets or alerts (a repeat of the same alert adds a
+          note to its open ticket). Give each key a <b>Routing</b> (a department or a team) so its tickets reach a team and
+          are auto-assigned; with “Resolve on recovery”, the tool&apos;s up/recovery alert resolves the ticket and says so on
+          its timeline. A key is shown once, right after it is created, so copy it when it appears.
+        </HowThisWorks>
         {keys.error ? <ErrorBanner msg={keys.error} /> : keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? (
           <EmptyCta icon={KeyRound} title="No API keys yet" hint="Create one, then give it to the tool that will raise tickets or send alerts."
             action={meta.data && <NewBtn label="New API key" onClick={() => setDialog(true)} />} />
@@ -401,15 +401,15 @@ export function WebhooksPage() {
 
   return (
     <div className="space-y-4">
-      <HowThisWorks id="int-webhooks">
-        <b>Webhooks</b> post an event to another system or a Teams channel each time it happens; use <b>Test</b> to check
-        delivery. A generic webhook is signed: the receiver checks the X-CAIVA-Signature header with the signing secret,
-        which is shown once when the webhook is saved.
-      </HowThisWorks>
       {meta.error && <ErrorBanner msg={meta.error} />}
       <FormError msg={err} />
       <Section title="Webhooks" description="Each event is sent once, in the background; the last result is shown here."
         action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog(true)} />}>
+        <HowThisWorks id="int-webhooks">
+          <b>Webhooks</b> post an event to another system or a Teams channel each time it happens; use <b>Test</b> to check
+          delivery. A generic webhook is signed: the receiver checks the X-CAIVA-Signature header with the signing secret,
+          which is shown once when the webhook is saved.
+        </HowThisWorks>
         {hooks.error ? <ErrorBanner msg={hooks.error} /> : hooks.loading ? <Loading what="webhooks" /> : hookRows.length === 0 ? (
           <EmptyCta icon={Webhook} title="No webhooks yet" hint="Add one to send ticket events to another system or a Microsoft Teams channel."
             action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog(true)} />} />

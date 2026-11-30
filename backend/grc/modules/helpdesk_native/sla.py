@@ -1124,7 +1124,19 @@ def list_sla(db: Session, tid: int) -> dict:
                   HDServiceLevelAgreement.service_level.asc())
         .all()
     )
-    return {"slas": [_sla_detail(s) for s in rows]}
+    # Each row says which calendar the engine really uses (recompute: a 24x7 target on a
+    # process policy runs round the clock; everything else uses the policy's working days).
+    always = sla_unify.round_the_clock_codes(db, tid)
+    out = []
+    for s in rows:
+        d, proc = _sla_detail(s), sla_unify.policy_process(s)
+        d["process"] = proc
+        codes = {p.id: (p.priority.code if p.priority else None) for p in s.priorities}
+        for p in d["priorities"]:
+            p["code"] = codes.get(p["id"])
+            p["round_the_clock"] = bool(proc) and (proc, p["code"]) in always
+        out.append(d)
+    return {"slas": out}
 
 
 def get_sla_config(db: Session, tid: int, name: str) -> dict:

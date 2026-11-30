@@ -71,4 +71,70 @@ assert.equal(validateConnector(F, "Prod", { console_url: "https://acme.service-n
 assert.equal(validateConnector(F, "Prod", { console_url: "https://acme.service-now.com", password: "x" }, false), null);
 assert.match(validateConnector(F, "x".repeat(121), {}, false), /120/);
 
+// Integrations sub-nav: a tool key never equals a connector category key (Directory sync vs Directory)
+const { INTEGRATIONS_TOOLS, CONNECTOR_CATEGORIES, inSentence } =
+  await import(new URL("../src/app/(dashboard)/helpdesk/_subpages.ts", import.meta.url).href);
+for (const t of INTEGRATIONS_TOOLS) assert.ok(!CONNECTOR_CATEGORIES.some(([k]) => k === t.key), `${t.key} is both a tool and a category`);
+assert.equal(inSentence("CMDB"), "CMDB");
+assert.equal(inSentence("SIEM"), "SIEM");
+assert.equal(inSentence("Endpoint / EDR"), "endpoint / EDR");
+assert.equal(inSentence("External attack surface"), "external attack surface");
+
+// Governance ordering and labels
+const gov = await import(new URL("../src/app/(dashboard)/helpdesk/admin/governance/_gov_order.ts", import.meta.url).href);
+assert.deepEqual(gov.axisOf(["high", "low", "medium"], []), ["low", "medium", "high"], "lowest first, never alphabetical");
+assert.deepEqual(gov.axisOf(["very_high", "Low", "very_low", "Medium"], []), ["very_low", "Low", "Medium", "very_high"]);
+assert.deepEqual(gov.axisOf(["Likely", "Rare", "Possible"], []), ["Rare", "Possible", "Likely"]);
+assert.deepEqual(gov.axisOf([], ["low", "medium", "high"]), ["low", "medium", "high"]);
+assert.equal(gov.levelLabel("very_high"), "Very high");
+assert.equal(gov.levelLabel("Critical"), "Critical");
+assert.equal(gov.riskKey("Very High"), "very_high");
+const st = [
+  { name: "1", category: "Open", order: 1 }, { name: "2", category: "Open", order: 1 }, { name: "3", category: "Open", order: null },
+  { name: "4", category: "Paused", order: 5 }, { name: "5", category: "Resolved", order: 2 },
+];
+assert.deepEqual(gov.sortStatuses(st).map((r) => r.name), ["1", "2", "3", "4", "5"], "category first, then order");
+assert.deepEqual(gov.moveStatus(st, "3", -1), [
+  { name: "1", order: 10 }, { name: "3", order: 20 }, { name: "2", order: 30 }, { name: "4", order: 40 }, { name: "5", order: 50 },
+], "renumbered so blank/duplicate orders are fixed");
+assert.deepEqual(gov.moveStatus(st, "1", -1), [], "first cannot move up");
+assert.deepEqual(gov.moveStatus(st, "3", 1), [], "never moves into another category");
+const tree = [{ id: 1, name: "Hardware", level: "category", enabled: true, children: [
+  { id: 2, name: "Laptop / Desktop", level: "subcategory", enabled: true, children: [
+    { id: 3, name: "Battery not charging", level: "item", enabled: true },
+    { id: 4, name: "Old item", level: "item", enabled: false }] }] },
+  { id: 5, name: "Network", level: "category", enabled: true, children: [] }];
+assert.equal(gov.countBelow(tree[0], false), 2);
+assert.equal(gov.countBelow(tree[0], true), 3);
+const hit = gov.searchTree(tree, "battery", false);
+assert.equal(hit.hits, 1);
+assert.deepEqual([...hit.show].sort(), [1, 2, 3]);
+assert.deepEqual([...hit.open].sort(), [1, 2], "ancestors open so the hit is seen in place");
+assert.equal(gov.searchTree(tree, "old item", false).hits, 0, "retired entries are not found unless shown");
+assert.equal(gov.searchTree(tree, "  ", false), null);
+assert.deepEqual(gov.pathOf(tree, 3), ["Hardware", "Laptop / Desktop"]);
+
+// SLA calendar: SLA policies and Priority targets read the same rule
+const cal = await import(new URL("../src/app/(dashboard)/helpdesk/settings/_sla_calendar.ts", import.meta.url).href);
+const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].map((d) => ({ workday: d, start_time: "09:00:00", end_time: "17:00:00" }));
+assert.equal(cal.workdays(weekdays), "Mon–Fri, 09:00–17:00");
+assert.equal(cal.workdays([]), "No working days");
+assert.equal(cal.codeRanges(["P2", "P1", "P4", "P5", "P3"]), "P1–P5");
+assert.equal(cal.codeRanges(["P1", "P2", "P4"]), "P1–P2, P4");
+const pol = { process: "incident", service_days: weekdays, priorities: ["P1", "P2", "P3", "P4", "P5"].map((c) => ({ code: c, round_the_clock: c <= "P2" })) };
+assert.deepEqual(cal.calendarLines(pol), [
+  { who: "P1–P2", when: "24×7 (round the clock)", always: true },
+  { who: "P3–P5", when: "Mon–Fri, 09:00–17:00", always: false },
+]);
+assert.deepEqual(cal.calendarLines({ ...pol, priorities: [{ code: "P3" }] }), [{ who: "All priorities", when: "Mon–Fri, 09:00–17:00", always: false }]);
+assert.equal(cal.businessHoursOf([pol], "incident"), "Mon–Fri, 09:00–17:00");
+assert.equal(cal.businessHoursOf([{ ...pol, enabled: false }], "incident"), null);
+const lists = [
+  { name: "1", holiday_list_name: "2027", holidays: [{ holiday_date: "2027-08-14", description: "Independence Day" }] },
+  { name: "2", holiday_list_name: "2026", holidays: [{ holiday_date: "2026-12-25", description: "Quaid Day" },
+    { holiday_date: "2026-12-27", weekly_off: true }, { holiday_date: "2026-03-23", description: "Pakistan Day" }] },
+];
+assert.deepEqual(cal.holidaysInYear(lists, 2026).map((h) => h.date), ["2026-03-23", "2026-12-25"], "this year's public holidays only");
+assert.equal(cal.holidaysInYear(lists, 2025).length, 0);
+
 console.log("helpdesk-subpages self-check: ok");
