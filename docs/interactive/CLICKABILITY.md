@@ -39,6 +39,11 @@ the whole number. `context` is a regular expression searched in the text around 
 | * | `\d+(\.\d+)+` | `Ensure |CIS_` | identifier | a CIS rule number (1.1.1.1) names a rule; the row opens the rule |
 | * | `\d+(\.\d+)+` | `Installed software|License status by installed product|Version` | identifier | a software version string names a release; the row opens the package |
 | * | `\d+(\.\d+){2,}` | `*` | identifier | a dotted version string (1.46388.1) names a release, never a count |
+| vuln-choke-points | `\d+` | `Ranked list: \d+ stored finding records` | pager | the size of the ranked list directly under it (every row of it opens its chain) |
+| asset-sbp | `\d+` | `auto-filled|blank` | pager | how many fields of the form directly under it are filled / blank |
+| reports | `\d+` | `breakdowns|columns` | pager | how many breakdowns / columns are listed in the builder directly under it |
+| asset-trajectory | `[\d.]+` | `*` | attribute | a node's own score drawn on the trajectory map (the node opens its record) |
+| * | `[≥≤<>]\s?\d+|\d+–\d+` | `Excellent|Good|Fair|Poor|Strong|Moderate|Weak|Severe|Elevated|Watch|Contained` | identifier | the boundaries of a score band name that band; the band's count beside them opens its records |
 | * | `\d+` | `DNS records|^[A-Z]+[a-z0-9.-]+\d` | identifier | a DNS record's TTL in seconds, a property of that record (not a count) |
 | * | `\d{2,5}` | `https?://[^ ]*:\d{2,5}` | identifier | a port number inside a console URL |
 | * | `\d+` | `run #\d+|#\d+$` | identifier | a run or engagement number names that run; the row opens it |
@@ -51,7 +56,7 @@ the whole number. `context` is a regular expression searched in the text around 
 | vuln-detail | `\d+` | `^VULN-|VULN-\d+ ·` | identifier | the finding's own id |
 | vuln-detail | `[\d.]+` | `CVSS|EPSS|/ ?100|/20|/15|/10|Severity \d|Total|Before|After` | score | scoring inputs and points of this one finding (CVSS, EPSS, weighted parts, before/after totals) |
 | vuln-sla | `7|30|90|180|365` | `days` | target | SLA policy targets per severity (remediation windows), not counts |
-| vuln-ctem-scopes | `\d+` | `Cycle \d+ live` | identifier | the cycle number of a CTEM scope |
+| vuln-ctem-scopes,vuln-ctem | `\d+` | `Cycle \d+ live` | identifier | the cycle number of a CTEM scope |
 | vuln-ctem-scopes | `[\d.]+%?` | `of real vulns|Coverage` | ratio | coverage percentage |
 | risk-asset | `[\d.]+%?` | `signals|of live weight|% · muted|pts` | score | risk-score weights and points of one asset (each dimension row opens its breakdown). The last two (75, 4) were traced to the card footnote "Data quality 75% · 4 of 5 signals known": a completeness ratio, not a count |
 | inv-register | `55` | `Inventory score` | score | the inventory data-quality score (0-100) |

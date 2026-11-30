@@ -151,7 +151,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
             );
           })}
           {hasRisk && (['before', 'after'] as const).map((v) => (
-            <div key={v} onClick={() => setRiskView((x) => (x === v ? null : v))} className={kpiCell + ' cursor-pointer hover:bg-[#fafbfc]' + (riskView === v ? ' bg-[#EFF5FA]' : '')}
+            <div key={v} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setRiskView((x) => (x === v ? null : v)); }} onClick={() => setRiskView((x) => (x === v ? null : v))} className={kpiCell + ' cursor-pointer hover:bg-[#fafbfc]' + (riskView === v ? ' bg-[#EFF5FA]' : '')}
               title={v === 'before' ? 'Raw CVSS severity averaged across open findings — click for parameters' : 'Scored on this host: exposure, exploitability, KEV and criticality — click for parameters'}>
               <div className="text-[10px] text-[#8a95a1] whitespace-nowrap">Risk {v} context <span className="text-[#005B96]">{riskView === v ? '▴' : '▾'}</span></div>
               <div className="flex items-baseline gap-1 mt-0.5"><span className={'text-[17px] font-bold leading-none ' + MONO} style={{ color: v === 'before' ? TONE.bad : TONE.ok }}>{v === 'before' ? riskProfile.raw : riskProfile.contextual}</span><span className="text-[10px] text-[#aeb8c2]">/ 100</span></div>
