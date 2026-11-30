@@ -122,6 +122,38 @@ def keep_tracking(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> Dict[st
     return {**new, **kept}
 
 
+def bind_login(connection, asset) -> bool:
+    """Bind a login saved for one software asset to that asset (credentials_extra_json["asset_id"]), so the CIS
+    connection matcher serves it to that asset only, never to other software on the same host. True if changed."""
+    extra = dict(connection.credentials_extra_json or {}) if isinstance(connection.credentials_extra_json, dict) else {}
+    if extra.get("asset_id") == asset.id:
+        return False
+    extra["asset_id"] = asset.id
+    connection.credentials_extra_json = extra
+    return True
+
+
+def login_owner(connection, children, agent_asset_id: Optional[int] = None):
+    """Backfill: the software asset an unbound login was created for, or None when it cannot be told for sure.
+    Evidence, strongest first: the software agent's own asset (agent collector connection), the asset whose
+    setup recorded this connection (software_setup.connection_id), else the only software asset on that host whose
+    engine is this login's runner (several: the one whose name starts the connection's name)."""
+    from grc.modules.compliance_plugins.services.connection_matcher import preferred_runner_for_asset
+    ids = {c.id: c for c in children}
+    if agent_asset_id is not None:
+        return ids.get(agent_asset_id)
+    by_setup = [c for c in children if ((c.platform_properties or {}).get("software_setup") or {}).get("connection_id") == connection.id]
+    if len(by_setup) == 1:
+        return by_setup[0]
+    url = (connection.console_url or "").strip().lower()
+    own = lambda c: ((c.platform_properties or {}).get("software_setup") or {}).get("connection_id")  # noqa: E731
+    same = [c for c in children if url and url in ((c.host_name or "").strip().lower(), (c.ip_address or "").strip().lower())
+            and preferred_runner_for_asset(c) == connection.integration_type and own(c) in (None, connection.id)]
+    if len(same) > 1:
+        same = [c for c in same if (connection.connection_name or "").lower().startswith((c.name or "").split(" @ ")[0].lower())]
+    return same[0] if len(same) == 1 else None
+
+
 def strip_host_hardware(child, host) -> List[str]:
     """Remove the host's hardware / network / security telemetry an earlier release copied onto a software asset
     (only values that are the host's own, so anything set on the software itself stays). Returns what went."""

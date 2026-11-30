@@ -70,7 +70,7 @@ function tabList(tab: string): { key: string; scope: string } | null {
   return key ? { key, scope: el!.getAttribute('data-list-scope') || 'the list on this tab' } : null;
 }
 
-export default function AssetSearch({ A, asset, advisories }: { A: any; asset: any; advisories?: any[] }) {
+export default function AssetSearch({ A, asset, advisories, software }: { A: any; asset: any; advisories?: any[]; software?: boolean }) {
   const a = useUrlFilters('a');
   const tab = useSearchParams()?.get('tab') ?? 'overview';
   const [here, setHere] = useState<{ key: string; scope: string } | null>(null);
@@ -82,7 +82,8 @@ export default function AssetSearch({ A, asset, advisories }: { A: any; asset: a
   const open = a.text('open') === '1' && !!q.trim();
   const wrap = useRef<HTMLDivElement>(null);
 
-  const T = useMemo(() => telemetryRows(A), [A]);
+  // a software asset has no hardware of its own: its search never offers the host's NICs, memory or disks
+  const T = useMemo(() => { const t = telemetryRows(A); return software ? { ...t, nics: [], dimms: [], storage: [] } : t; }, [A, software]);
   const specs = useMemo(() => specRows(A), [A]);
   const findings = useMemo(() => distinctFindings(asset?.linked_vulnerabilities), [asset?.linked_vulnerabilities]);
   // the change journal is only fetched once the user searches (same query key as the History tab)
@@ -142,7 +143,7 @@ export default function AssetSearch({ A, asset, advisories }: { A: any; asset: a
 
   const pick = (go: () => void) => { go(); a.set('open', null, 'replace'); };
   const showHere = () => { a.set('open', null, 'replace'); if (here) document.querySelector(`[data-list="${here.key}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
-  const scope = 'this asset: hardware, software and security telemetry, findings, advisories, history';
+  const scope = software ? 'this software: its settings, findings, advisories, history' : 'this asset: hardware, software and security telemetry, findings, advisories, history';
 
   return (
     <div ref={wrap} className="relative mb-2.5" data-asset-search data-list-scope={scope} role="search" aria-label={`Search ${scope}`}
@@ -158,7 +159,7 @@ export default function AssetSearch({ A, asset, advisories }: { A: any; asset: a
             if (L) { if (v) p.set(`c.${L.key}.q`, v); else p.delete(`c.${L.key}.q`); }   // filter the list on this tab, in place
           }, 'replace');
         }}
-        placeholder="Search this asset: package, service, IP, MAC, CPU, account, CVE, change…">
+        placeholder={software ? 'Search this software: setting, database, user, CVE, change…' : 'Search this asset: package, service, IP, MAC, CPU, account, CVE, change…'}>
         {q.trim() && <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" data-asset-search-total={total}><b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> match{total === 1 ? '' : 'es'} in this asset</span>}
       </SmartSearch>
       {open && (

@@ -190,7 +190,7 @@ const CRITICALITY_OPTIONS: ComboBoxOption[] = [
 ];
 
 
-export type AssetFormSection = 'basics' | 'technical' | 'telemetry' | 'identity' | 'compliance' | 'risk' | 'procurement';
+export type AssetFormSection = 'basics' | 'software' | 'technical' | 'telemetry' | 'identity' | 'compliance' | 'risk' | 'procurement';
 const FLASH_MS = 4000;
 
 function FormSection({ id, title, hint, flash, children }: {
@@ -405,6 +405,13 @@ export function AssetModal({
   ]);
 
   const isEditMode = !!initialData;
+  // A software asset tracked from a host: it is not hardware, so the form shows its own facts (version, publisher,
+  // install path) and never the host's hardware / network / security telemetry (edited on the host).
+  const isSoftwareAsset = !!(initialData as any)?.parent_asset_id && (initialData as any)?.asset_type === 'application';
+  const [swFacts, setSwFacts] = useState<{ version: string; publisher: string; install_path: string }>(() => {
+    const f = (initialData as any)?.app_attributes_json?.software || {};
+    return { version: f.version || '', publisher: f.publisher || '', install_path: f.install_path || '' };
+  });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -488,6 +495,10 @@ export function AssetModal({
     if (isEditMode) {
       submitData.status = formData.status;
     }
+    if (isSoftwareAsset) {
+      submitData.software_facts = swFacts;
+      delete submitData.ip_address;          // the host's address, not the software's
+    }
     onSave(submitData);
   };
 
@@ -563,9 +574,9 @@ export function AssetModal({
   const at = formData.asset_type;
   const show = {
     repo: at === 'repository',
-    ip: at === 'infrastructure' || at === 'data' || at === 'cloud' || at === 'application',
-    hardware: at === 'infrastructure',
-    os: at === 'infrastructure' || at === 'data',
+    ip: (at === 'infrastructure' || at === 'data' || at === 'cloud' || at === 'application') && !isSoftwareAsset,
+    hardware: at === 'infrastructure' && !isSoftwareAsset,
+    os: (at === 'infrastructure' || at === 'data') && !isSoftwareAsset,
     vendor: at === 'application' || at === 'data' || at === 'cloud' || at === 'third_party',
     location: at === 'infrastructure' || at === 'data',
     network: at === 'infrastructure' || at === 'data',
@@ -746,6 +757,21 @@ export function AssetModal({
               )}
             </div>
             </FormSection>
+
+            {isSoftwareAsset && (
+            <FormSection id="software" title="This software" hint="What CAIVA collects (its agent, its login, the host's list) is shown first; these fill the gaps. The host's hardware is edited on the host." flash={flash}>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-3" data-software-facts>
+                {([['version', 'Version', 'e.g. 18.0'], ['publisher', 'Publisher', 'e.g. PostgreSQL Global Development Group'], ['install_path', 'Install path', 'e.g. C:\Program Files\PostgreSQL\18']] as const).map(([k, l, ph]) => (
+                  <div key={k} className={k === 'install_path' ? 'col-span-2' : ''}>
+                    <label className="block text-xs font-medium text-slate-600 mb-0.5">{l}</label>
+                    <input type="text" value={swFacts[k]} placeholder={ph} data-software-fact={k}
+                      onChange={(e) => setSwFacts((f) => ({ ...f, [k]: e.target.value }))}
+                      className="w-full rounded border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none" />
+                  </div>
+                ))}
+              </div>
+            </FormSection>
+            )}
 
             {(show.hardware || show.os) && (
             <FormSection id="technical" title="Technical profile" hint="OS / product — picks the CIS benchmark. Hardware, network & security details live in Scan telemetry below" flash={flash}>

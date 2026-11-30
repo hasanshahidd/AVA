@@ -940,6 +940,9 @@ class ITAssetCreate(ITAssetBase):
 
 
 class ITAssetUpdate(BaseModel):
+    # a software asset's own facts set by hand in the Edit modal: {version, publisher, install_path}
+    # (stored in app_attributes_json["software"]; what CAIVA collects is shown first, these fill the gaps)
+    software_facts: Optional[Dict[str, Any]] = None
     name: Optional[str] = None
     description: Optional[str] = None
     asset_type: Optional[str] = None

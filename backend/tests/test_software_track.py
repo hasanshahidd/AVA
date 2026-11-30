@@ -98,3 +98,20 @@ def test_known_cves_come_with_their_source_and_say_when_nvd_is_unreachable():
     assert got["source"] == "NVD (by CPE)" and got["total"] == 3 and got["items"][0]["cve_id"] == "CVE-1"
     down = known_cves_for("cpe:x", fetch=lambda c: None)
     assert down["total"] is None and "could not be reached" in down["note"]
+
+
+def test_backfill_finds_the_software_a_login_was_made_for_or_leaves_it():
+    from grc.services.software_track import login_owner
+    pg = NS(id=347, name="PostgreSQL 18 @ PC", host_name="PC", ip_address="10.0.0.5", vendor="postgresql",
+            os_normalized="postgresql-18", asset_type="application", platform_properties={})
+    chrome = NS(id=322, name="Google Chrome @ PC", host_name="PC", ip_address="10.0.0.5", vendor=None,
+                os_normalized="google-chrome", asset_type="application", platform_properties={})
+    wiz = NS(id=331, name="PostgreSQL 18 @ PC", host_name="PC", ip_address="10.0.0.5", vendor="postgresql",
+             os_normalized="postgresql-18", asset_type="application", platform_properties={"software_setup": {"connection_id": 44}})
+    login = NS(id=31, console_url="PC", integration_type="postgres_sql", connection_name="PostgreSQL 18 @ 127.0.0.1:5433")
+    assert login_owner(login, [pg, chrome]) is pg                     # the only PostgreSQL on that host
+    assert login_owner(NS(id=44, console_url="PC", integration_type="postgres_sql", connection_name="x"), [pg, wiz, chrome]) is wiz
+    assert login_owner(login, [pg, wiz, chrome]) is pg                 # two PostgreSQL: by setup, else by name, else none
+    two = [pg, NS(**{**pg.__dict__, "id": 348})]
+    assert login_owner(login, two) is None                            # cannot tell: left unbound (and still never served to Chrome)
+    assert login_owner(NS(id=81, console_url="PC", integration_type="mysql_sql", connection_name="agent"), [pg, chrome], agent_asset_id=322) is chrome

@@ -907,7 +907,7 @@ export default function AssetDetailPage() {
   return (
     <>
       <AssetRecordShell asset={asset} overviewData={overviewData} software={softwareProfile?.is_software ? softwareProfile : null} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
-        search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} />}>
+        search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} software={!!softwareProfile?.is_software} />}>
             {activeTab === 'overview' && (
               <>
                 {/* External (EASM) assets: scanning-scope authorization sits above

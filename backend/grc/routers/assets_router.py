@@ -1802,6 +1802,13 @@ def update_asset(
         _sp = update_data["security_posture"]
         update_data["security_posture"] = manual_posture(_sp.get("antivirus_products"), _sp.get("edr_products"))
 
+    _facts = update_data.pop("software_facts", None)
+    if isinstance(_facts, dict):
+        _attrs = dict(asset.app_attributes_json or {}) if isinstance(asset.app_attributes_json, dict) else {}
+        _attrs["software"] = {k: (str(_facts.get(k)).strip()[:500] or None) if _facts.get(k) else None
+                              for k in ("version", "publisher", "install_path")}
+        update_data["app_attributes_json"] = _attrs
+
     # Telemetry edits merge into platform_properties per section; untouched sections stay.
     _telemetry = update_data.pop("telemetry", None)
     _repost = bool(_telemetry) or update_data.get("detected_software_json") is not None
@@ -4335,15 +4342,16 @@ def _create_child_from_software_entry(
                 from ..modules.compliance_plugins.services.credentials import (
                     resolve_credentials_for_connection,
                 )
-                conn = (
+                from ..modules.compliance_plugins.services.connection_matcher import may_serve
+                conn = next((c for c in (
                     db.query(_IC)
                     .filter(
                         _IC.tenant_id == asset.tenant_id,
                         _IC.console_url == (asset.host_name or asset.ip_address),
                         _IC.is_active.is_(True),
                     )
-                    .first()
-                )
+                    .all()
+                ) if may_serve(asset, c)), None)
                 if conn is not None:
                     creds = resolve_credentials_for_connection(conn)
 
@@ -4593,6 +4601,10 @@ def setup_software(
            "awaiting_login": "a login added in the connection wizard"}[mode]
     record_tracking(db, child, asset, way, current_user)
     linked = link_findings_in_software(db, child, asset, str(entry.get("name") or body.software_key))
+    if mode == "scan" and connection_id:
+        # its database login serves this asset only (never other software on the same host)
+        from ..services.software_track import bind_login
+        bind_login(db.query(IntegrationConnection).get(connection_id), child)
     if mode == "agent":
         queue_agent_scan(db, child, host_agent, entry)
     if mode == "awaiting_login":
@@ -4802,6 +4814,9 @@ def software_login_connected(
                                                   IntegrationConnection.tenant_id == child.tenant_id).first()
     if conn is None:
         raise HTTPException(404, "Connection not found.")
+    if conn.integration_type not in ("windows_winrm", "linux_ssh", "netdev_ssh"):
+        from ..services.software_track import bind_login
+        bind_login(conn, child)          # this software's own login: it serves this asset only
     if conn.integration_type in ("postgres_sql", "mysql_sql", "mssql_sql", "oracle_sql") and child.host_name:
         conn.console_url = child.host_name
         child.vendor = {"postgres_sql": "postgresql", "mysql_sql": "mysql", "mssql_sql": "microsoft", "oracle_sql": "oracle"}[conn.integration_type]
@@ -5021,10 +5036,12 @@ def get_software_profile(
     setup = pp.get("software_setup") if isinstance(pp.get("software_setup"), dict) else {}
     login_version = pp.get("version") if isinstance(pp.get("version"), str) and not swa else None  # its login's inventory
     banner = (scan or {}).get("version") if (scan or {}).get("version_source") == "service banner" else None
-    version = (swa or {}).get("version") or login_version or banner or entry.get("version")
+    manual = ((child.app_attributes_json or {}).get("software") or {}) if isinstance(child.app_attributes_json, dict) else {}
+    version = (swa or {}).get("version") or login_version or banner or entry.get("version") or manual.get("version")
     version_from = ("its CAIVA agent" if (swa or {}).get("version") else "its login's inventory" if login_version
                     else "the scan without a login" if banner
-                    else f"{host.name}'s installed-software list" if entry.get("version") else None)
+                    else f"{host.name}'s installed-software list" if entry.get("version")
+                    else "set by hand" if manual.get("version") else None)
     attrs = entry.get("attributes") if isinstance(entry.get("attributes"), dict) else {}
     install_path = summ.get("install_path") or entry.get("install_location") or attrs.get("install_path") \
         or next(iter((swa or {}).get("config_paths") or []), None)
@@ -5035,8 +5052,9 @@ def get_software_profile(
         "runs_on": {"id": host.id, "name": host.name or host.host_name, "ip": host.ip_address,
                     "os": host.os_version or host.os_family},
         "version": version, "version_from": version_from,
-        "publisher": summ.get("publisher") or (swa or {}).get("edition") or entry.get("publisher"),
-        "install_path": install_path,
+        "publisher": summ.get("publisher") or (swa or {}).get("edition") or entry.get("publisher") or manual.get("publisher"),
+        "install_path": install_path or manual.get("install_path"),
+        "manual": {k: manual.get(k) for k in ("version", "publisher", "install_path")},
         "agent": ({"id": agent.id, "status": agent.status, "mode": agent.mode, "reported_at": (swa or {}).get("reported_at"),
                    "last_heartbeat_at": agent.last_heartbeat_at.isoformat() if agent.last_heartbeat_at else None}
                   if agent is not None else None),

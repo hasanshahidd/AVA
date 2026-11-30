@@ -608,9 +608,12 @@ def _ensure_sw_connection(db: Session, agent: ComplianceAgent, child: ITAsset, r
             tenant_id=agent.tenant_id, integration_type=runner, category="collector",
             connection_name=f"Software agent · {LIB[agent.mode[3:]]['name']} (#{agent.id})"[:200],
             console_url=host, assigned_collector_agent_id=agent.id, is_active=True, status="connected",
+            credentials_extra_json={"asset_id": child.id},   # serves this software asset only (connection_matcher)
             created_at=now, updated_at=now))
         return
     c.console_url, c.integration_type, c.is_active, c.status, c.updated_at = host, runner, True, "connected", now
+    from grc.services.software_track import bind_login
+    bind_login(c, child)
 
 
 def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:

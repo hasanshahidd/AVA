@@ -3974,9 +3974,10 @@ def _do_scan_all(
             host_lc = (peer.host_name or "").lower().strip()
             if not host_lc:
                 continue
+            from .services.connection_matcher import may_serve
             match = next(
                 (c for c in active_conns
-                 if (c.console_url or "").lower().strip() == host_lc),
+                 if (c.console_url or "").lower().strip() == host_lc and may_serve(asset, c)),
                 None,
             )
             if match is not None:
