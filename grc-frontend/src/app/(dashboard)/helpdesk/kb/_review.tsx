@@ -239,7 +239,7 @@ export function ReviewQueue() {
   };
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={BookOpen} title="Knowledge base" subtitle="To review: AI drafts written when an agent resolves a ticket"
         actions={<>
           <RefreshBtn onClick={reload} loading={loading} />

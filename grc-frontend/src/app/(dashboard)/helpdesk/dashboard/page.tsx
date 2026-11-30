@@ -128,7 +128,7 @@ export default function HelpDeskDashboard() {
   useScrollRestore(rootRef, !busy && !breaches.loading && !feedback.loading);
 
   return (
-    <div ref={rootRef} className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex w-full flex-col gap-3 text-[#0F172A]">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">

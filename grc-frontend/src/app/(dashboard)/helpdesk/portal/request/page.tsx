@@ -300,7 +300,7 @@ export default function RequestSomething() {
 
         {step > S_CAT && <StepIndicator steps={STEPS} step={step} onJump={jump} />}
 
-        <div className="rounded-xl border border-[#E2E5EC] bg-white p-5">
+        <div className="rounded-xl border border-[#E2E5EC] bg-white p-4">
           <FormError msg={errAt === step ? err : null} />
           {loading ? <Loading what="the catalogue" /> : items.length === 0 ? (
             <EmptyCta icon={Inbox} title="Nothing to request yet" hint="No request items are published for you yet. If something is broken, report it and the team will help."

@@ -36,7 +36,7 @@ export default function AgentsPage() {
   }, [agents, q, skills.data]);
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={Headset} title="Agents & access" subtitle={`${agents.length} support agent${agents.length === 1 ? "" : "s"} · who works tickets, their skills, and who may use the Help Desk`}
         actions={<>
           <div className="relative">

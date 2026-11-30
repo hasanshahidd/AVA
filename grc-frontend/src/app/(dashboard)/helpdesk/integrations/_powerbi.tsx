@@ -73,7 +73,7 @@ export function PowerBiFeed({ onKeyCreated }: { onKeyCreated: () => void }) {
   return (
     <Section title="Power BI / OData" description="A read-only feed of tickets, time logged, SLA outcomes and CSAT for Power BI, Excel or any OData client."
       action={<Btn variant="primary" icon={<BarChart3 size={14} />} onClick={() => setOpen(true)}>Create read-only key</Btn>}>
-      <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-5 text-[12.5px] text-slate-700">
+      <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-4 text-[12.5px] text-slate-700">
         <div className="rounded-lg border border-[#DCE7F3] bg-[#F3F8FC] px-4 py-3 leading-relaxed">
           <b className="text-[#0F172A]">How this works.</b> First create a read-only key with the button above. The key can only
           read this feed: it cannot create tickets, send alerts or change anything. Then paste the feed URL into Power BI or

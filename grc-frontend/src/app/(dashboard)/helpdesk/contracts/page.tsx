@@ -155,7 +155,7 @@ export default function ContractsPage() {
   };
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={FileSignature} title="Contracts"
         subtitle="Supplier contracts, customer SLAs and internal OLAs, with the assets they cover and any pre-paid hours bank"
         actions={<>

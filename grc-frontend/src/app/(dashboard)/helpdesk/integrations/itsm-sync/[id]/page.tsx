@@ -86,7 +86,7 @@ function Webhook({ cfg, onRotated }: { cfg: Cfg; onRotated: () => void }) {
     if (r.ok) { setSecret(r.data.secret); onRotated(); } else setErr(r.error || "Could not create the secret.");
   };
   return (
-    <div className="space-y-3 rounded-xl border border-[#EEF1F5] bg-white p-5 text-[12.5px] text-slate-600">
+    <div className="space-y-3 rounded-xl border border-[#EEF1F5] bg-white p-4 text-[12.5px] text-slate-600">
       <Field label="Webhook URL" hint="Changes made in the tool reach the Help Desk within seconds. The 5-minute poll still runs as a safety net.">
         <div className="flex items-center gap-2 rounded-lg border border-[#E2E5EC] bg-[#F6F7FB] px-3 py-2">
           <code className="min-w-0 flex-1 break-all text-[12.5px]">{url}</code>
@@ -177,7 +177,7 @@ export default function ItsmSyncConnectionPage() {
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => { if (res.data) setD(res.data); }, [res.data]);
 
-  if (res.error) return <div className="p-6"><ErrorBanner msg={res.error} /></div>;
+  if (res.error) return <div className="p-4"><ErrorBanner msg={res.error} /></div>;
   if (!d) return <Loading what="sync settings" />;
   const tool = d.connection.label;
   const can = (f: string) => f === "comments" || (f === "attachments" ? d.capabilities.attachments
@@ -221,7 +221,7 @@ export default function ItsmSyncConnectionPage() {
       {!d.connection.active && <Note>This connector is paused in Administration → Connectors, so the scheduled poll skips it.</Note>}
 
       <Section title="Sync settings">
-        <div className="grid gap-5 rounded-xl border border-[#EEF1F5] bg-white p-5 sm:grid-cols-3">
+        <div className="grid gap-5 rounded-xl border border-[#EEF1F5] bg-white p-4 sm:grid-cols-3">
           <div className="space-y-3">
             <Toggle checked={d.enabled} onChange={(v) => set({ enabled: v })} label="Two-way sync on" />
             <Toggle checked={d.auto_create} onChange={(v) => set({ auto_create: v })} label={`Create every new ticket in ${tool}`} />

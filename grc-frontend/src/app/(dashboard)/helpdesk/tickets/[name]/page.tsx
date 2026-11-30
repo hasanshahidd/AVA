@@ -104,7 +104,7 @@ export default function TicketDetail() {
   const t = data?.ticket;
   if (loading && !t) return <div className="p-6"><Loading what="ticket" /></div>;
   if (!t) return (
-    <div className="space-y-4 p-6">
+    <div className="space-y-3">
       <BackLink fallback="/helpdesk/tickets" label="Tickets" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
       {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Ticket not found.</div>}
     </div>

@@ -156,8 +156,8 @@ export default function ReportIssue() {
         you send it. Your answers are kept in this tab if you leave and come back.
       </HowThisWorks>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-5">
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4">
           {draft.restored && <DraftBanner onDiscard={reset} />}
           <FillSummary fill={fill} />
           {err && <FormError msg={err} />}
@@ -212,7 +212,7 @@ export default function ReportIssue() {
           </div>
         </div>
 
-        <aside className="flex flex-col gap-4 lg:sticky lg:top-4">
+        <aside className="flex flex-col gap-3 lg:sticky lg:top-4">
           <SideCard title="Your issue so far" icon={ListChecks}>
             <dl className="m-0 flex flex-col gap-2">
               <Row k="Issue" v={subject.trim() || "Not written yet"} muted={!subject.trim()} />

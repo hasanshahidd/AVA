@@ -26,14 +26,14 @@ export function CategoryIcon({ name, size = 20 }: { name: string; size?: number 
 }
 
 // ── page shell ──────────────────────────────────────────────────────────────
-export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], wide, children }: {
+export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], children }: {
   icon: LucideIcon; title: string; subtitle: string; actions?: ReactNode;
   /** between "Self-service" and the title */
   crumbs?: { label: string; href: string }[];
-  wide?: boolean; children: ReactNode;
+  children: ReactNode;
 }) {
   return (
-    <div className={`mx-auto flex w-full ${wide ? "max-w-[1240px]" : "max-w-[1100px]"} flex-col gap-4 text-[#0F172A]`}>
+    <div className="flex w-full flex-col gap-3 text-[#0F172A]">{/* r13: full width of the main area (owner: no padding) */}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-[12px] text-[#64748B]">
         <Link href="/helpdesk/portal" className="hover:text-[#005B96] hover:underline">Self-service</Link>
         {crumbs.map((c) => (
@@ -45,7 +45,7 @@ export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], 
         <ChevronRight size={13} className="text-[#CBD5E1]" />
         <span className="font-semibold text-[#0F172A]">{title}</span>
       </nav>
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-5 py-3.5">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#005B96]/10 text-[#005B96]"><Icon size={21} strokeWidth={1.75} /></div>
           <div className="min-w-0">

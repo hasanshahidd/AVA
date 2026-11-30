@@ -21,7 +21,7 @@ export default function TeamsPage() {
   }, [teams, q]);
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={Users} title="Teams" subtitle={`${teams.length} team${teams.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
@@ -45,7 +45,7 @@ export default function TeamsPage() {
           {rows.map((t) => {
             const members: any[] = Array.isArray(t.members) ? t.members : [];
             return (
-              <div key={t.name} className="rounded-xl border border-slate-200 bg-white p-5">
+              <div key={t.name} className="rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex items-start justify-between gap-2">
                   <h3 className="font-semibold text-[var(--color-text)]">{t.team_name || t.name}</h3>
                   {t.assignment_rule && <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{t.assignment_rule}</span>}
