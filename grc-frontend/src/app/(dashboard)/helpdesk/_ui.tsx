@@ -227,9 +227,13 @@ export function slaState(due?: string | null, done?: boolean, waiting?: boolean,
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done, waiting, failed, doneAt, na, paused }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean; paused?: boolean }) {
+/** An open deadline worded as the ticket page shows it: "Due in 11h", "Breached 2h" (qa5 A4: list = ticket). */
+export const dueWords = (label: string) =>
+  label.startsWith("Overdue") ? label.replace("Overdue", "Breached") : label.startsWith("in ") ? `Due ${label}` : label;
+
+export function SlaBadge({ due, done, waiting, failed, doneAt, na, paused, dueWord }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean; paused?: boolean; dueWord?: boolean }) {
   const s = slaState(due, done, waiting, failed, doneAt, na, paused);
-  return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
+  return <span className={`whitespace-nowrap text-xs font-medium ${s.cls}`}>{dueWord ? dueWords(s.label) : s.label}</span>;
 }
 
 /** Properties-panel row: label above, editable-looking control below. */

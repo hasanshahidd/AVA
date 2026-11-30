@@ -251,3 +251,23 @@ def test_list_route_refuses_bad_drill_filters_with_a_friendly_message(db, q):
 
 def test_unknown_and_blank_params_are_ignored(db):
     assert drill.parse({"created_from": "", "page": "2", "back": "/helpdesk/dashboard?range=7"}) == {}
+
+
+# ─── qa5 A4: one at-risk rule; the list shows the deadline the rule judges ──────
+def test_at_risk_is_the_24h_rule_and_the_list_shows_the_judged_deadline(db):
+    from grc.models import HDEscalationFiring
+    st = db.query(HDTicketStatus).filter_by(category="Open").first()
+    far = HDTicket(tenant_id=1, subject="far", created_at=ago(1), updated_at=ago(1), status_id=st.id,
+                   status_category="Open", first_responded_on=ago(1), response_by=ago(0, 20), resolution_by=NOW + 6 * 24 * H)
+    soon = HDTicket(tenant_id=1, subject="soon", created_at=ago(0, 1), updated_at=ago(0, 1), status_id=st.id,
+                    status_category="Open", response_by=NOW + 11 * H, resolution_by=NOW + 30 * H)
+    db.add_all([far, soon])
+    db.flush()
+    db.add(HDEscalationFiring(tenant_id=1, ticket_id=far.id, key="warn1:response"))  # an old warning, now met
+    db.commit()
+    rows = {r["subject"]: r for r in tickets.list_tickets(db, 1)["tickets"]}
+    assert rows["far"]["sla_state"] == "on_track", "due in 6 days is not at risk, warning or not"
+    assert rows["soon"]["sla_state"] == "at_risk"
+    # unanswered: the response deadline (11h) is the one judged and shown, as on the ticket page
+    assert rows["soon"]["sla_due"].startswith(soon.response_by.isoformat()[:16])
+    assert rows["far"]["sla_due"].startswith(far.resolution_by.isoformat()[:16])

@@ -10,7 +10,7 @@ import { ArrowLeft, ArrowUpCircle, Ban, Bug, Search, CheckCircle2, ChevronDown, 
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
-import { Avatar, Chip, PRIORITY_CHIP, changeSlaWaiting, slaPaused, slaState } from "../../_ui";
+import { Avatar, Chip, PRIORITY_CHIP, changeSlaWaiting, dueWords, slaPaused, slaState } from "../../_ui";
 import { useMyEmail } from "../../_me";
 import { flowPosition } from "../../_flows";
 import { EscalateDialog } from "./_escalate";
@@ -91,8 +91,7 @@ export function SlaChip({ t }: { t: any }) {
   const due = response ? t.response_by : t.resolution_by;
   if (!due) return null;
   const s = slaState(due, false, false, sla.agreement_status === "Failed", null, false, slaPaused(t));
-  const label = s.label.startsWith("Overdue") ? s.label.replace("Overdue", "Breached") : s.label === "Paused" ? "SLA paused"
-    : s.label.startsWith("in ") ? `Due ${s.label}` : s.label;
+  const label = s.label === "Paused" ? "SLA paused" : dueWords(s.label);
   const tone = label.startsWith("Breached") ? "bg-red-100 text-red-700" : label === "SLA paused" ? "bg-slate-100 text-slate-500"
     : s.cls.includes("amber") ? "bg-amber-50 text-amber-700" : "bg-sky-50 text-sky-700";
   return (

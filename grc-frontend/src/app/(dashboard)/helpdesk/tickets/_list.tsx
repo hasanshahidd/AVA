@@ -411,9 +411,10 @@ export function TicketList({ proc, icon: Icon, nav }: {
                         <span className="block">{t.team || "—"}</span>
                         <span className="block text-[11.5px]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</span>
                       </td>
-                      <td className="px-4 py-2.5">
-                        <SlaBadge due={t.resolution_by || t.response_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} paused={slaPaused(t)} />
-                        {t.sla_state === "at_risk" && <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700">At risk</span>}
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        {/* the deadline sla_state judges (response first while unanswered), worded as on the ticket */}
+                        <SlaBadge dueWord due={t.sla_due ?? (t.resolution_by || t.response_by)} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} paused={slaPaused(t)} />
+                        {t.sla_state === "at_risk" && <span className="ml-1.5 whitespace-nowrap rounded-full bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700" title="The next SLA deadline is within 24 hours">At risk</span>}
                       </td>
                       <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
                       {proc === "change" && <td className="px-4 py-2.5 text-right"><ChangeActions change={t} onChanged={reload} /></td>}

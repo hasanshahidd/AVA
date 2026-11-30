@@ -682,7 +682,7 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
             **locations.row_fields(t, locs),
             **origin.get(str(t.id), {}),
             "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED,
-            **drill.row_fields(t, now, risk),
+            **drill.row_fields(t, now),
             **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0),
                                      "tags": tagged.get(t.id, [])})}
            for t in rows]
