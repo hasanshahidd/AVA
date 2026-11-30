@@ -39,6 +39,7 @@ from ...models import (
     HDTicketFeedbackOption,
 )
 from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe, portal_home
+from . import fulfilment  # r14: service request fulfilment tasks + stages
 from .approver_access import is_named, permission_or_named
 from .audit import hd_audit
 from .common import (
@@ -163,6 +164,7 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
                     pass
                 res["approval_state"] = t.approval_state
             db.commit()
+            fulfilment.ensure_tasks(db, tid, t)  # r14: the item's checklist (or the default 3)
     if res.get("ok"):  # ai-rest: AI category for the agent when the requester picked none (never raises)
         from .ai_assist import suggest_in_background
         suggest_in_background(db, tid, res.get("name"))
@@ -243,6 +245,7 @@ def request_detail(name: str, db: Session = Depends(get_db),
     detail["approval"] = _approval_summary(db, tid, ticket.id, email)
     until = reopen_deadline(ticket)
     detail["reopen_until"] = until.isoformat() if until else None
+    detail["fulfilment"] = fulfilment.portal_block(db, tid, ticket)  # r14: stages + task names (no owners)
     if detail.get("ticket"):
         detail["ticket"]["feedback_rating"] = ticket.feedback_rating
         detail["ticket"]["feedback_comment"] = ticket.feedback_extra  # rd-forms: their own comment, for "Change rating"
@@ -338,6 +341,35 @@ def cancel_request(db: Session, tid: int, ticket, reason: str, email: str) -> di
     tickets._event("customer_replied", db, tid, ticket, sender=email)
     tickets._watchers(db, tid, ticket, "cancelled by the requester", email)
     return {"ok": True, "status": target.label_agent}
+
+
+def confirm_request(db: Session, tid: int, ticket, email: str) -> dict:
+    """r14: the requester confirms a resolved request is done -> Closed. Settings -> General
+    auto-close (tickets.close_tickets_after_n_days) confirms it for them after N quiet days."""
+    if (ticket.status_category or "") != tickets.RESOLVED:
+        raise HTTPException(status_code=400, detail="You can confirm a request once the team has resolved it.")
+    target = tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
+    if target is None:
+        raise HTTPException(status_code=400, detail="No closed status is configured.")
+    if ticket.status_id == target.id or ticket.cancelled_on:
+        return {"ok": True, "status": target.label_agent}  # already closed: nothing to do
+    old_category = ticket.status_category
+    tickets._apply_status_change(db, tid, ticket, target)
+    tickets._activity(db, tid, ticket, "confirmed done by the requester")
+    hd_audit(db, tenant_id=tid, actor_email=email, action="ticket.confirm", entity="ticket",
+             entity_id=ticket.id, before={"status_category": old_category}, after={"status": target.label_agent})
+    db.commit()
+    tickets._emit_status(db, tid, ticket, old_category)
+    tickets._watchers(db, tid, ticket, "confirmed done by the requester", email)
+    return {"ok": True, "status": target.label_agent}
+
+
+@router.post("/requests/{name}/confirm")
+def confirm_route(name: str, db: Session = Depends(get_db),
+                  email: str = Depends(current_user_email),
+                  _: bool = Depends(require_request_create)):
+    tid = tenant_id(db)
+    return confirm_request(db, tid, _own_ticket(db, tid, name, email), email)
 
 
 @router.post("/requests/{name}/reopen")
