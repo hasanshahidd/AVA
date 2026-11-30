@@ -114,7 +114,7 @@ export function ListBar<R>({ def, list, className = '', slash = false, views, so
       { label: `Download ${list.rows.length.toLocaleString()} row${list.rows.length === 1 ? '' : 's'} (CSV)`, onSelect: () => exportList('csv'), disabled: !list.rows.length },
       { label: `Download ${list.rows.length.toLocaleString()} row${list.rows.length === 1 ? '' : 's'} (Excel)`, onSelect: () => exportList('xlsx'), disabled: !list.rows.length },
       { label: 'Copy link to this view', onSelect: () => { void navigator.clipboard?.writeText(window.location.href); } },
-      { label: list.q.trim() ? `Open “${list.q.trim().slice(0, 30)}” in Search results (assets matching the text)` : 'Open the search text in Explore', hint: 'Explore', disabled: !list.q.trim(), onSelect: () => { window.location.assign(searchEverywhereHref(list.q)); } },
+      { label: list.q.trim() ? `Open “${list.q.trim().slice(0, 30)}” in Search results (assets matching the text)` : 'Open the search text in Search results', hint: 'Search results', disabled: !list.q.trim(), onSelect: () => { window.location.assign(searchEverywhereHref(list.q)); } },
       { label: list.q.trim() ? `Search “${list.q.trim().slice(0, 30)}” in every module` : 'Search the text in every module', hint: 'Ctrl+K', disabled: !list.q.trim(), onSelect: () => searchEverywhere(list.q) },
       { separator: true },
       { label: 'Clear search and filters', onSelect: list.clear, disabled: !list.active },
