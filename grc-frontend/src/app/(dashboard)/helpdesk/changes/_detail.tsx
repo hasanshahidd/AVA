@@ -121,7 +121,7 @@ export function ChangeReview({ pir, closure }: { pir?: any; closure?: any }) {
       {closure && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11.5px] text-emerald-800">
           <div className="mb-0.5 inline-flex items-center gap-1.5 font-semibold"><ShieldCheck size={12} /> Closure signed off</div>
-          <div>{vote?.approver || closure.opened_by || "—"} · {fmt(closure.decided_at)}</div>
+          <div>{vote?.approver_name || vote?.approver || closure.opened_by || "—"} · {fmt(closure.decided_at)}</div>
           {vote?.comment && <div className="mt-1 whitespace-pre-wrap break-words text-emerald-900">“{vote.comment}”</div>}
         </div>
       )}

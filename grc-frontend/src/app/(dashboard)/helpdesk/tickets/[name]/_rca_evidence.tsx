@@ -5,7 +5,7 @@
 import { useMemo, useState } from "react";
 import { BadgeCheck, ChevronDown, ChevronRight, ShieldX } from "lucide-react";
 import type { EvidenceBundle, EvidencePattern, EvidenceRecord, EvidenceSeries } from "./_rca_types";
-import { Block, CARD, Caveats, Pill, ROW, Rows, TONE, Tile, cameFrom, formatNumber, moduleName, whenAt, timeAt, evidenceName, readableTemplate } from "./_rca_parts";
+import { Block, CARD, Caveats, Pill, ROW, Rows, TONE, Tile, cameFrom, formatNumber, moduleName, whenAt, timeAt, evidenceName, readableTemplate, maskedList } from "./_rca_parts";
 import { humanize } from "@/lib/hdFormat";
 
 const SEVERITY_TONE: Record<string, string> = {
@@ -125,7 +125,7 @@ export function EvidenceSection({ evidence }: { evidence: EvidenceBundle }) {
     <Block title="Evidence" intro={<>
       {evidence.window ? `From ${whenAt(evidence.window.start)} to ${whenAt(evidence.window.end)}.` : "From the ticket's time window."}
       {stats.verified.yes > 0 ? ` ${stats.verified.yes} verified as untouched.` : ""}
-      {masked.length > 0 ? ` Masked: ${masked.map(([k, n]) => `${n} ${k}`).join(", ")}.` : ""}
+      {masked.length > 0 ? ` Masked: ${maskedList(masked)}.` : ""}
     </>}>
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         {([["Records", stats.records], ["Sources", `${ok} of ${evidence.sources.length}`], ["Metric series", (evidence.metrics ?? []).length], ["Event-log patterns", stats.patterns]] as const)

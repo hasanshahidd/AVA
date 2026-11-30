@@ -115,7 +115,7 @@ def client(db, tenant):
     app.include_router(rca_router.router)
     app.dependency_overrides[get_db] = lambda: db
     for gate in (common.require_view, common.require_edit, common.require_processes_manage,
-                 common.require_settings_view, common.require_settings_manage):
+                 common.require_settings_view, common.require_settings_manage, common.require_view_or_admin):
         app.dependency_overrides[gate] = lambda: True
     app.dependency_overrides[common.current_user_email] = lambda: AGENT
     return TestClient(app)

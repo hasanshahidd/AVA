@@ -25,7 +25,8 @@ NOW = datetime(2026, 11, 30, 12, 0)
 def _t(agent, created, responded=None, resolved=None, **kw):
     base = dict(id=kw.pop("id", 1), tenant_id=1, assigned_agent=agent, created_at=created, first_responded_on=responded,
                 resolution_date=resolved, resolution_by=None, response_by=None, status_category="Resolved",
-                ticket_type=None, department=None, feedback_rating=None, team=None, priority=None)
+                ticket_type=None, department=None, feedback_rating=None, team=None, priority=None,
+                process=None, approval_state=None, agreement_status=None)  # r12: the SLA column reads the live verdict
     base.update(kw)
     return SimpleNamespace(**base)
 

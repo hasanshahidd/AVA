@@ -33,7 +33,7 @@ from ...models import HDContact, HDCustomer, HDCustomerMember, HDTicket, get_db
 from ...models import GRCUser
 from ...routers.auth_router import require_auth
 from . import vip
-from .common import require_view, require_settings_manage, tenant_id
+from .common import require_view_or_admin, require_settings_manage, tenant_id
 
 router = APIRouter(prefix="/helpdesk/contacts", tags=["Help Desk (native)"])
 
@@ -216,18 +216,18 @@ def delete_contact(db: Session, tid: int, name: str, delete_tickets: bool = Fals
 
 # ─── endpoints ───────────────────────────────────────────────────────────────
 @router.get("")
-def contacts_index(db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def contacts_index(db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     return list_contacts(db, tenant_id(db))
 
 
 @router.get("/search")
 def contacts_search(txt: str | None = None, db: Session = Depends(get_db),
-                    _: bool = Depends(require_view)):
+                    _: bool = Depends(require_view_or_admin)):
     return {"contacts": search_contacts(db, tenant_id(db), txt)}
 
 
 @router.get("/{name}/info")
-def contact_info(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view)):
+def contact_info(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     return get_contact_info(db, tenant_id(db), name)
 
 

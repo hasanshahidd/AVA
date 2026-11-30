@@ -88,7 +88,7 @@ export function ApprovalPanel({ ap }: { ap: any }) {
             const role = v.role_name || (v.role ? roleName(v.role) : "");
             return (
               <li key={i} className="flex items-center justify-between gap-2 text-[11.5px]">
-                <span className="min-w-0 truncate text-slate-600">{v.approver}{role ? ` · ${role}` : ""}</span>
+                <span className="min-w-0 truncate text-slate-600" title={v.approver}>{v.approver_name || v.approver}{role ? ` · ${role}` : ""}</span>
                 <span className={`shrink-0 font-semibold ${tone}`}>{label}</span>
               </li>
             );

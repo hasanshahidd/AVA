@@ -9,7 +9,7 @@ import type { BlindSpot, ConfidenceBasis, ConfidenceLevel, EvidenceBundle, Hypot
 import { BLIND_SPOT_AREAS } from "./_rca_types";
 import {
   Block, CARD, Caveats, Chips, Citations, EvidenceChip, Pill, RISK_TONE, ROW, Rows, TONE, Tile,
-  plural, useCitationLabels, useReportLabels, whenAt, timeAt, evidenceName,
+  plural, useCitationLabels, useReportLabels, whenAt, timeAt, evidenceName, localTimes, maskedList,
 } from "./_rca_parts";
 import { CauseChainsSection, CorrelationSection } from "./_rca_chains";
 import { LeadsSection } from "./_rca_leads";
@@ -62,7 +62,7 @@ function CauseCard({ cause, labels }: { cause: RcaReport["probable_cause"]; labe
           </span>
         </span>
       </div>
-      <p className="text-[17px] font-semibold leading-snug">{cause.statement}<Citations claim={cause} labels={labels} inverse /></p>
+      <p className="text-[17px] font-semibold leading-snug">{localTimes(cause.statement)}<Citations claim={cause} labels={labels} inverse /></p>
       <p className="text-[13px] text-white/75">{cause.confidence_reason}</p>
       {cause.confidence_basis && <ConfidenceBasisView basis={cause.confidence_basis} graded={cause.confidence} labels={labels} />}
     </section>
@@ -267,7 +267,7 @@ export function ReportSection({ report, meta, evidence }: ReportProps) {
 
       <section aria-label="Summary" className="flex flex-col gap-1.5 rounded-xl bg-[#005B96]/5 p-4">
         <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[#005B96]"><Sparkles size={13} aria-hidden /> AI summary</span>
-        <p className="text-[13.5px] leading-relaxed text-slate-700">{report.summary}</p>
+        <p className="text-[13.5px] leading-relaxed text-slate-700">{localTimes(report.summary)}</p>
       </section>
 
       <SuggestedFix report={report} labels={labels} />
@@ -322,7 +322,7 @@ export function ReportSection({ report, meta, evidence }: ReportProps) {
       {meta && (
         <p className="text-[11.5px] text-slate-400">
           Written by CAIVA AI at {whenAt(meta.generated_at)} from the evidence below.
-          {redacted.length > 0 && ` Masked before sending: ${redacted.map(([k, n]) => `${n} ${k}`).join(", ")}.`}
+          {redacted.length > 0 && ` Masked before sending: ${maskedList(redacted)}.`}
           {meta.citations_dropped.length > 0 && ` ${meta.citations_dropped.length} citations to unknown evidence were removed.`}
         </p>
       )}

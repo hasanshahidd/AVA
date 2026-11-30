@@ -42,14 +42,16 @@ export function CustomFieldControl({ def, value, onChange }: { def: CustomFieldD
 
 /** The new-ticket block: every enabled field for `process`, nothing when none exist. */
 export function CustomFieldInputs({ process, values, onChange }: { process: string; values: CfValues; onChange: (v: CfValues) => void }) {
-  const { data } = useHd<{ fields: CustomFieldDef[] }>(`/helpdesk/custom-fields?process=${encodeURIComponent(process)}`);
+  const { data, stale } = useHd<{ fields: CustomFieldDef[] }>(`/helpdesk/custom-fields?process=${encodeURIComponent(process)}`);
   const defs = data?.fields || [];
   // switching process changes the field set: drop values for fields that no longer apply
   useEffect(() => {
-    if (!data) return;
+    // r12: `data` still answers the previous process until the new list loads: pruning against it
+    // wiped a restored draft's values (its process's fields aren't in the old list)
+    if (!data || stale) return;
     const ids = new Set((data.fields || []).map((d) => String(d.id)));
     if (Object.keys(values).some((k) => !ids.has(k))) onChange(Object.fromEntries(Object.entries(values).filter(([k]) => ids.has(k))));
-  }, [data, values, onChange]);
+  }, [data, stale, values, onChange]);
   if (!defs.length) return null;
   return (
     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
