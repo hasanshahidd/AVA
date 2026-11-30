@@ -49,7 +49,7 @@ export default function LocationsPage() {
   };
 
   return (
-    <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
+    <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={MapPin} title="Locations" subtitle="Sites, buildings and floors that tickets can be tagged with." />
       <HowThisWorks>
         Locations are the places a ticket can be tagged with, so agents know where to go. Requesters pick one on the

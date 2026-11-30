@@ -733,7 +733,7 @@ def advisory_sync(ctx: ActionContext, p: dict) -> dict:
     except ValueError as e:
         raise ActionError(str(e))
     if not r.get("ok", True):
-        raise ActionError(r.get("reason") or "Feed fetch failed")
+        raise ActionError(r.get("error") or "Feed fetch failed")
     return {"fetched": r.get("fetched"), "created": r.get("created"), "updated": r.get("updated")}
 
 
@@ -741,13 +741,10 @@ def advisory_sync(ctx: ActionContext, p: dict) -> dict:
         description="Re-check every advisory against the current inventory (after new assets or software).",
         params=[], outputs=["advisories"])
 def advisory_recheck(ctx: ActionContext, p: dict) -> dict:
-    from grc.modules.advisories.applicability import recheck_advisory
-    from grc.modules.advisories.models import Advisory
-    rows = ctx.db.query(Advisory).filter(Advisory.tenant_id == ctx.tenant_id).all()
-    for a in rows:
-        recheck_advisory(a, ctx.db)
+    from grc.modules.advisories.applicability import recheck_all
+    r = recheck_all(ctx.db, ctx.tenant_id)  # skips pending: a person confirms those first
     ctx.db.commit()
-    return {"advisories": len(rows)}
+    return {"advisories": r["advisories"]}
 
 
 # ── AI Pentest (always behind an approval) ─────────────────────────────────

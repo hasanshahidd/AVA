@@ -13,6 +13,7 @@ import { Pencil, Tag } from "lucide-react";
 import { Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, hdCall, useConfirmDelete } from "../_admin";
 import { TAG_COLORS, TagChip } from "../_tagchip";
+import { HowThisWorks } from "../_how";
 
 type TagRow = { id: number; name: string; color?: string | null; tickets: number };
 
@@ -24,11 +25,11 @@ export function TagsSection() {
 
   return (
     <Section title="Tags" description="Labels agents put on tickets to group and filter them (for example “vpn”, “vip”, “waiting-on-vendor”).">
-      <div className="rounded-lg border border-[#E2E5EC] bg-white px-3.5 py-2.5 text-[12.5px] text-[#475569]">
-        <b className="text-[#0F172A]">How this works:</b> agents add tags from the <b>Tags</b> card on a ticket (typing a new name creates it),
+      <HowThisWorks id="hd-tags">
+        agents add tags from the <b>Tags</b> card on a ticket (typing a new name creates it),
         or a macro adds them. The <Link href="/helpdesk/tickets" className="font-medium text-[#005B96] hover:underline">ticket list</Link> filters
         by tag. Rename a tag here and every ticket follows; deleting it removes it from all tickets.
-      </div>
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="tags" />
         : rows.length === 0 ? <Empty icon={Tag} title="No tags yet" hint="Open any ticket and add your first tag from its Tags card." />

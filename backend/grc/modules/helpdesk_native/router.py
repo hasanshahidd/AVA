@@ -30,6 +30,8 @@ from . import (  # noqa: F401 (assignment used by tickets)
 )
 from . import locations, custom_fields, change_calendar  # wave-e
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
+from . import escalation_stats  # r13: escalation rules page KPI strip
+from . import people_directory  # r13: Agents & access as one list
 from .html_sanitize import RICH_MAX  # rte
 from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from . import maintenance  # rfp-b: preventive maintenance schedules
@@ -228,7 +230,13 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
         err = tickets._unassignable_reason(db, tid, data["assigned_agent"])
         if err:
             raise HTTPException(status_code=400, detail=err)
-    return tickets.create_ticket(db, tid, data, raised_by=current_user.email, enforce_required_fields=True)
+    res = tickets.create_ticket(db, tid, data, raised_by=current_user.email, enforce_required_fields=True)
+    if res.get("ok"):  # r13 (prod #18): raised in the agent console, even on behalf of a requester
+        made = tickets._get_ticket(db, tid, res["name"])
+        if made is not None:
+            made.intake_channel = "Agent console"
+            db.commit()
+    return res
 
 
 @router.post("/tickets/{name}/status")
@@ -267,6 +275,8 @@ def resolve_ticket(name: str, body: ResolveBody, db: Session = Depends(get_db),
                           body.notify_requester, actor_email=current_user.email)
     if queued and not res.get("ok"):
         kb_capture.drop_request(db, tid, name)
+    if res.get("ok"):  # r13: the banner states the real capture outcome, not "the AI is writing…"
+        res["kb_capture"] = kb_capture.outcome(db, tid, name)
     return res
 
 
@@ -381,6 +391,7 @@ helpdesk_native_router.include_router(masters.router, prefix="/helpdesk")   # st
 helpdesk_native_router.include_router(sla.config_router, prefix="/helpdesk")  # SLA + holiday-list config CRUD
 helpdesk_native_router.include_router(tickets.extra_router)                 # bulk-reply/delete
 helpdesk_native_router.include_router(people.people_write_router)           # agent/customer/membership write
+helpdesk_native_router.include_router(people_directory.router)                # /helpdesk/people
 helpdesk_native_router.include_router(agent_status.router)                  # /helpdesk/agent-statuses
 helpdesk_native_router.include_router(contacts.router)                      # /helpdesk/contacts (store)
 helpdesk_native_router.include_router(replies.actions_router)               # rendered + apply-saved-reply-actions
@@ -417,6 +428,7 @@ helpdesk_native_router.include_router(governance_admin.router)               # /
 helpdesk_native_router.include_router(locations.router)                      # /helpdesk/locations + ticket location (wave-e)
 helpdesk_native_router.include_router(custom_fields.router)                  # /helpdesk/custom-fields + ticket values (wave-e)
 helpdesk_native_router.include_router(change_calendar.router)                # /helpdesk/change-calendar + change-freezes (wave-e)
+helpdesk_native_router.include_router(escalation_stats.router)               # /helpdesk/admin/escalation-rules/stats (before /{rid})
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate
 helpdesk_native_router.include_router(channels.router)                       # /helpdesk/channels/whatsapp (config + public provider webhooks)
 helpdesk_native_router.include_router(maintenance.router)                    # /helpdesk/maintenance (rfp-b preventive maintenance)

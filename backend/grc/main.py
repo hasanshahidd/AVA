@@ -50,6 +50,7 @@ from .routers.admin_router import router as admin_router
 # onboarding, asset_discovery, compliance_plugins (+ shared platform/models).
 from .modules.vuln_management import vuln_management_router
 from .modules.advisories.router import router as advisories_router
+from .modules.advisories.automation_api import router as advisory_automation_router
 from .modules.helpdesk_native.router import helpdesk_native_router as helpdesk_router
 from .modules.chatbot import (
     chatbot_router,
@@ -265,6 +266,7 @@ app.include_router(audit_plan_router)
 app.include_router(is_projects_router)
 app.include_router(tasks_router)
 app.include_router(vuln_management_router)
+app.include_router(advisory_automation_router)  # before advisories_router: its /{advisory_id} would 422 "automation"
 app.include_router(advisories_router)  # Advisory module (modules/advisories)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)

@@ -100,7 +100,7 @@ export function NmsSetup({ base }: { base: string }) {
   const text = tool.config(`${base}/intake/alerts`).split(TENANT).join(slug || TENANT);
   return (
     <Section title="Network monitoring (NMS)" description="Down alerts open an incident linked to the device's CI by host name or IP; up/recovery adds a note, or resolves it when the key may “Resolve on recovery”. Repeats of the same alert are noted on the open ticket.">
-      <div className="space-y-3 rounded-xl border border-[#EEF1F5] bg-white p-5">
+      <div className="space-y-3 rounded-xl border border-[#EEF1F5] bg-white p-4">
         <div className="flex flex-wrap gap-1.5">
           {TOOLS.map((t) => (
             <button key={t.id} onClick={() => { setId(t.id); setCopied(false); }}

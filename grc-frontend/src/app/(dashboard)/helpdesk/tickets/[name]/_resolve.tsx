@@ -7,17 +7,30 @@
  * is linked to the ticket so it shows in its Knowledge card).
  * ai-kb: with knowledge capture on (and AI connected) the AI drafts the article itself
  * after the resolve; in auto-publish mode a KB author can tick "Publish" instead.
+ * r13: an APPROVED RCA pre-fills the notes (cause + fix) and the code, tagged "From approved RCA", still editable
+ * (resolvePrefill in ../../_flows.ts, self-checked); nothing typed is replaced.
  */
-import { useState } from "react";
-import { CheckCircle2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, Sparkles } from "lucide-react";
 import { useHd } from "../../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { isHtml, toEditorHtml } from "@/components/editor/content";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
+import { resolvePrefill } from "../../_flows";
 
-export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
+/** r13 (prod #15): the banner states what really happened to knowledge capture, decided by the server. */
+export function captureOutcome(kc: { state?: string; reason?: string }): string {
+  if (kc.state === "queued") return "Saving to Knowledge base → To review (the AI is drafting the article).";
+  if (kc.state === "exists") return "Already saved to Knowledge base → To review.";
+  if (kc.state === "skipped") return `Not captured to the knowledge base: ${kc.reason || "nothing to capture"}.`;
+  return "";
+}
+
+export function ResolveDialog({ t, rca, canAuthorKb, onClose, onResolved }: {
   t: any;
+  /** the ticket's latest RCA run: when approved it pre-fills the notes and code */
+  rca?: any;
   canAuthorKb: boolean;
   onClose: () => void;
   onResolved: (msg: string) => void;
@@ -33,6 +46,22 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const id = encodeURIComponent(t.name);
+  const [fromRca, setFromRca] = useState<{ code?: string; notes?: string }>({});
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (prefilled.current || !data) return; // once, after the codes are known
+    prefilled.current = true;
+    const p = resolvePrefill(rca, { code, notes }, data.codes || []);
+    if (p.notes) setNotes(p.notes);
+    if (p.code) setCode(p.code);
+    setFromRca(p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  const rcaTag = (
+    <p className="m-0 inline-flex w-fit items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+      <Sparkles size={11} /> From approved RCA: the code and notes below come from its cause and fix. Edit them as you need.
+    </p>
+  );
 
   const submit = async () => {
     if (!code) return setErr("Pick a resolution code.");
@@ -49,8 +78,9 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
     let msg = `Resolved: ${code}.`;
     if (r.data?.notified === true) msg += " The notes were sent to the requester.";
     if (r.data?.notified === false) msg += " The reply to the requester couldn't be sent — reply manually.";
-    if (capturing) {
-      msg += " The AI is writing a knowledge article from this ticket (Knowledge Base → Knowledge from resolved tickets).";
+    const kc = r.data?.kb_capture as { state?: string; reason?: string } | undefined;
+    if (capturing && kc?.state) {
+      msg += " " + captureOutcome(kc);
     } else if (kb && canAuthorKb) {
       const a = await hdCall("post", `/helpdesk/tickets/${id}/kb-draft`); // one linked draft per ticket
       msg += a.ok && a.data?.article ? " A draft KB article was created." : " The KB draft couldn't be created.";
@@ -67,6 +97,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
       </>}>
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
+        {((fromRca.notes && notes === fromRca.notes) || (fromRca.code && code === fromRca.code)) && rcaTag}
         <Field label="Resolution code" required>
           <Select value={code} onChange={(e) => setCode(e.target.value)} autoFocus>
             <option value="">— Select —</option>

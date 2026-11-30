@@ -189,3 +189,28 @@ def test_resolve_dialog_takes_code_and_notes_from_a_resolved_twin_and_says_what_
     assert out["kb_match"]["name"] == str(src.id)
     assert ai_assist.used_line(thread, out) == f"Used: subject, description, 1 reply, KB: {src.subject}"
     assert ai_assist.used_line(thread, {"suggestions": []}) == "Used: subject, description, 1 reply, KB: no match"
+
+
+def test_one_shared_word_is_not_a_knowledge_base_match_r13_82(db, ai):
+    """Prod #82: a CVE redis-server remediation got "Found in knowledge base: Installation · High 95%" and the code
+    "Solved (permanently)" because the thread said "install". One shared word is not a match: no KB label, no code."""
+    db.add(HDArticle(tenant_id=1, title="Installation", status="Published",
+                     content="<p>Install the agent with the MSI and reboot.</p>"))
+    _resolved(db, "Installation", resolution_code="Solved (permanently)")
+    thread = ("Subject: CVE-2025-XXXX redis-server remediation\n"
+              "Description: redis-server 6.0 on db-01 is vulnerable; install the patched package\n"
+              "Internal note: upgraded redis-server to 7.2.4 and restarted the service")
+    out = ai_assist.run(db, 1, forms.FORMS["resolve"], {"ticket": thread}, {"code": "", "notes": ""},
+                        wanted={"code", "notes"}, ticket_id=999)
+    assert "kb_match" not in out
+    assert not [s for s in out["suggestions"] if s.get("source") == "knowledge base"]
+    assert ai_assist.used_line(thread, out) == "Used: subject, description, 1 note, KB: no match"
+
+
+def test_kb_confidence_comes_from_the_match_and_replies_are_plural(db, ai):
+    from grc.modules.helpdesk_native import ai_kb_first
+    text = "Printer paper jam on 3rd floor. The 3rd floor printer jams on every page"
+    s = ai_kb_first._score("Printer paper jam 3rd floor", text)
+    assert s >= 0.75 and ai_kb_first.confidence("Printer paper jam 3rd floor", text, s) < 0.95
+    assert ai_kb_first._score("Installation", "install the patched redis-server package") == 0.0
+    assert ai_assist.used_line("Subject: x\nRequester: a\nAgent reply: b", None) == "Used: subject, 2 replies"

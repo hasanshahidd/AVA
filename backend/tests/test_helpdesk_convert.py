@@ -25,7 +25,8 @@ def test_incident_to_problem_links_incident():
     assert p["process"] == "problem"
     assert p["linked_incident_ids"] == [7]
     assert (p["subject"], p["impact"], p["urgency"], p["ci_id"]) == ("VPN drops", "high", "medium", 3)
-    assert "contact" not in p and "origin_ticket_id" not in p  # blanks / change-only fields skipped
+    assert "contact" not in p and "change_type" not in p  # blanks / change-only fields skipped
+    assert (p["origin_ticket_id"], p["origin_process"]) == (7, "incident")  # r13: Related "Converted from #7"
 
 
 def test_problem_to_change_sets_origin():
@@ -53,7 +54,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
-    AuditLog, GRCUser, HDChangeCategory, HDIncidentCategory, HDPriorityMatrix,
+    AuditLog, GRCUser, HDChangeCategory, HDTicketActivity, HDIncidentCategory, HDPriorityMatrix,
     HDProblemCategory, HDTicket, HDTicketPriority, HDTicketStatus,
 )
 from grc.modules.helpdesk_native.convert import convert_ticket
@@ -65,7 +66,7 @@ TENANT = 1
 def db():
     engine = create_engine("sqlite://")
     for m in (HDTicket, HDTicketStatus, HDTicketPriority, HDPriorityMatrix, AuditLog, GRCUser,
-              HDIncidentCategory, HDProblemCategory, HDChangeCategory):
+              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDTicketActivity):  # r13: convert logs activity
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s

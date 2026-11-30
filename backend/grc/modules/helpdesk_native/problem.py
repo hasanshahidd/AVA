@@ -46,6 +46,14 @@ def _linked_ids(ticket: HDTicket) -> list:
     return [int(x) for x in v] if isinstance(v, list) else []
 
 
+def _log_link(db: Session, tid: int, problem: HDTicket, incident_id: int, verb: str) -> None:
+    """Activity on the problem and on the incident (when it is in this tenant)."""
+    tickets._activity(db, tid, problem, f"{verb} incident #{incident_id}")
+    inc = _get_problem(db, tid, incident_id)  # tenant-scoped fetch by id
+    if inc is not None:
+        tickets._activity(db, tid, inc, f"{verb} {'to' if verb == 'linked' else 'from'} problem #{problem.id}")
+
+
 class IncidentLink(BaseModel):
     incident_id: int
 
@@ -82,6 +90,7 @@ def link_incident(pid: int, body: IncidentLink, db: Session = Depends(get_db),
         ids.append(body.incident_id)
     r = tickets.update_ticket(db, tid, pid, {"linked_incident_ids": ids})
     if r.get("ok"):
+        _log_link(db, tid, ticket, body.incident_id, "linked")
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.link_incident", entity="problem", entity_id=pid,
                  after={"incident_id": body.incident_id, "linked_count": len(ids)})
@@ -98,9 +107,12 @@ def unlink_incident(pid: int, body: IncidentLink, db: Session = Depends(get_db),
     ticket = _get_problem(db, tid, pid)
     if not ticket:
         return {"ok": False, "error": "not found"}
-    ids = [i for i in _linked_ids(ticket) if i != body.incident_id]   # idempotent
+    was = _linked_ids(ticket)
+    ids = [i for i in was if i != body.incident_id]   # idempotent
     r = tickets.update_ticket(db, tid, pid, {"linked_incident_ids": ids})
     if r.get("ok"):
+        if body.incident_id in was:  # r13 (prod #22): an unlink shows in both activity logs
+            _log_link(db, tid, ticket, body.incident_id, "unlinked")
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.unlink_incident", entity="problem", entity_id=pid,
                  after={"incident_id": body.incident_id, "linked_count": len(ids)})

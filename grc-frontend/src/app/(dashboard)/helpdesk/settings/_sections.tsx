@@ -26,7 +26,6 @@ import { EmptyCta } from "../_kit";
 import { RoutingSetupCard } from "./_routing_setup";
 import { CsatFollowupCard } from "./_csat";
 import { HowThisWorks } from "../_how";
-import { AiSuggest } from "../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { alertDialog, confirmDialog } from "../_confirm";
 
@@ -219,7 +218,6 @@ function AgentStatusForm({ row, onClose, onSaved }: { row: any | null; onClose: 
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Status name" required><Input value={agentStatus} onChange={(e) => setAgentStatus(e.target.value)} placeholder="e.g. Active" autoFocus /></Field>
-        <AiSuggest form="agent_status" text={{ agent_status: agentStatus }} fields={{ category: [category, setCategory] }} />
         <Field label="Category" required>
           <Select value={category} onChange={(e) => setCategory(e.target.value)}>
             {["Active", "Away", "Unavailable"].map((c) => <option key={c} value={c}>{c}</option>)}
@@ -299,7 +297,6 @@ function TicketTypeForm({ row, onClose, onSaved }: { row: any | null; onClose: (
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Incident" autoFocus /></Field>
         <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
-        <AiSuggest form="ticket_type" text={{ name }} fields={{ description: [description, setDescription] }} />
         <Toggle checked={disabled} onChange={setDisabled} label="Disabled" />
       </div>
     </Modal>
@@ -381,7 +378,6 @@ function PriorityForm({ row, scale, onClose, onSaved }: { row: any | null; scale
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. P2 – High" autoFocus /></Field>
-        <AiSuggest form="priority" text={{ name }} fields={{ ...(onScale ? {} : { rank: [rank, setRank] }), description: [description, setDescription] }} />
         <Field label="Severity" hint={onScale ? "One of the five P1–P5 priorities: its severity is fixed by the scale." : "Where it sits on the P1–P5 scale: escalation raises a ticket's priority in this order."}>
           <Select value={rank} disabled={onScale} onChange={(e) => setRank(e.target.value)}>
             {!onScale && <option value="">Not on the scale</option>}
@@ -702,11 +698,6 @@ function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Policy name" required><Input value={serviceLevel} onChange={(e) => setServiceLevel(e.target.value)} placeholder="e.g. Standard" autoFocus /></Field>
-        <AiSuggest form="sla_policy" text={{ service_level: serviceLevel }} fields={{
-          working_pattern: [patternOf(days), (v: string) => PATTERNS[v] && setDays(WEEKDAYS.map((d, i) => ({ workday: d, ...PATTERNS[v](i) })))],
-          apply_sla_for_resolution: [applyResolution, (v: boolean) => setApplyResolution(!!v)],
-          holiday_list_id: [holidayListId, (v: string) => setHolidayListId(String(v ?? ""))],
-        }} />
         <div className="flex flex-wrap gap-5">
           <Toggle checked={enabled} onChange={setEnabled} label="Enabled" />
           <Toggle checked={defaultSla} onChange={setDefaultSla} label="Default policy" />

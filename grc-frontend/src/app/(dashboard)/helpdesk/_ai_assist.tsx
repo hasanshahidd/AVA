@@ -3,9 +3,8 @@
 /**
  * AI field suggestions for any Help Desk form (POST /helpdesk/ai/suggest-fields).
  *
- * Drop one <AiSuggest> into a form: on a NEW form it asks the server ~800 ms after the person stops typing
- * (an existing record only once they edit, r11/r12), and on "Fill with AI" at once (an older request is
- * cancelled; 60 s cap: the server allows 25 s per try and retries once). The server looks in the knowledge base
+ * Drop one <AiSuggest> into a form. r13 (owner): the AI runs ONLY when the person presses "Fill with AI" (never
+ * on open or while typing); an older request is cancelled; 60 s cap: the server allows 25 s per try and retries once. The server looks in the knowledge base
  * first (a published article or a resolved ticket about the same problem settles what it can, source
  * "knowledge base", `kb_match` names it) and asks the AI only for the rest, from the form's real options.
  * Owner 2026-11-30: every answer is written straight into the fields the person hasn't typed or changed
@@ -40,7 +39,6 @@ const DRAFT_SOURCE = "ai_draft";  // owner #31: a likely fix with no recorded wo
 const KB_SOURCE = "knowledge base";
 type Status = { configured: boolean; form_suggestions: boolean; email_category: boolean };
 
-const DEBOUNCE_MS = 800;
 const TIMEOUT_MS = 60000; // r10: above the server's 2 × 25 s (ai_assist.TIMEOUT_S, one retry)
 const MIN_CHARS = 8;
 export const AI_OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI.";
@@ -63,10 +61,8 @@ export function useAiStatus(): Status | null {
 
 const norm = (v: unknown): string => (v === null || v === undefined ? "" : typeof v === "boolean" ? String(v) : String(v).trim());
 const isScalar = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
-const typedOnly = (t: Record<string, string | null | undefined>) =>
-  Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === "string" && v.trim())) as Record<string, string>;
 
-export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps, ticket, plain, applyLabel, restored }: {
+export function AiSuggest({ form, text, fields, obj, keys, patch, context, ticket, plain, applyLabel, restored }: {
   form: string;
   text: Record<string, string | null | undefined>;
   fields?: Record<string, AiBinding>;
@@ -74,11 +70,11 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   keys?: string[];           // with obj: only these keys may be suggested (default: every scalar key)
   patch?: (p: any) => void;
   context?: Record<string, AiValue>; // values the server reads but never suggests (e.g. a locked process)
-  deps?: unknown[];          // other values that change the options (e.g. the process): ask again when they change
+  deps?: unknown[];          // kept for callers; r13: nothing asks on its own any more
   ticket?: string;           // the ticket this form is about: the server reads its subject
   plain?: boolean;           // requester wording
   applyLabel?: string;
-  restored?: boolean;        // the form holds a restored draft: its text is not new typing, so don't ask on it
+  restored?: boolean;        // the form holds a restored draft (its values count as the person's own)
 }) {
   const status = useAiStatus();
   const scope = useAiFillScope();
@@ -104,11 +100,9 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   textRef.current = cleanText;
   // a new form opens with nothing typed; an existing record (or a restored draft) opens with its text
   const fresh = useRef(!restored && !Object.keys(cleanText).length);
-  const textKey = JSON.stringify(cleanText);
-  const key = JSON.stringify([cleanText, deps ?? null, ticket ?? null]);
   const on = !!status?.configured && !!status.form_suggestions;
 
-  /** Ask now (after the debounce below, or from Fill with AI). An older ask is cancelled. */
+  /** Ask now (Fill with AI). An older ask is cancelled. */
   const ask = async () => {
     inflight.current?.abort();
     const ctl = new AbortController();
@@ -133,41 +127,15 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   const run = () => {
     if (!on) return;
     if (!typedEnough()) { setResult({ note: NEED_TEXT }); return; }
+    undone.current.clear(); // a press is a fresh ask: an undone field that is still empty may be filled again
     void ask();
   };
-
-  // r11: an existing record opens with its text already filled; auto-ask only once the user types
-  // (a ticket form still reads its ticket straight away; Fill with AI always asks)
-  const openedWith = useRef(key);
-  const sawRestore = useRef(false);
-  // r12: a fill changed the form, not the user: hold new asks until the user edits a text field again
-  const holdAt = useRef<string | null>(null);
-  const depsKey = JSON.stringify(deps ?? null);
-  const holdDeps = useRef(depsKey);
-  useEffect(() => {
-    if (!on) return;
-    if (restored && !sawRestore.current) { sawRestore.current = true; openedWith.current = key; }
-    if (holdAt.current !== null) {
-      // a fill that changed what the options depend on (the process) asks once more, for the fields it opened
-      if (holdAt.current === textKey && holdDeps.current === depsKey) return;
-      holdAt.current = null;
-    }
-    if (!typedEnough() || (key === openedWith.current && !ticket)) { setResult(null); return; }
-    const timer = setTimeout(() => void ask(), DEBOUNCE_MS);
-    // a cancelled ask must not leave the spinner on (the next ask sets it again when it starts)
-    return () => { clearTimeout(timer); inflight.current?.abort(); setBusy(false); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, on, restored]);
 
   /** Write values into the form (one state update for an `obj` form). */
   const write = (list: Suggestion[], audit = true) => {
     if (!list.length) return;
     const p: Record<string, AiValue> = {};
     for (const s of list) { p[s.field] = s.value; applied.current[s.field] = norm(s.value); }
-    const after: Record<string, string | null | undefined> = { ...text };
-    for (const s of list) if (s.field in text) after[s.field] = s.value == null ? "" : String(s.value);
-    holdAt.current = JSON.stringify(typedOnly(after));
-    holdDeps.current = depsKey;
     if (fields) for (const s of list) fields[s.field]?.[1](s.value, s.label);
     else patch?.(p);
     if (audit) hdCall("post", "/helpdesk/ai/accepted", {
@@ -246,8 +214,8 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
       ? "Nothing confident to fill from this ticket yet. Add a reply or note to it, or type here, then press Fill with AI."
       : "Nothing confident to fill yet: add a little more detail, then press Fill with AI.")
     : ticket ? "Press Fill with AI: it reads this ticket and fills the empty fields. You can change or undo anything."
-    : plain ? "Describe it in your own words and we'll fill in the rest. You can change anything before you send."
-    : "Type a title or description: the knowledge base and AI fill the other fields as you type. You can change or undo anything.");
+    : plain ? "Describe it in your own words, then press Fill with AI to fill in the rest. You can change anything before you send."
+    : "Type a title or description, then press Fill with AI: the knowledge base and AI fill the empty fields. You can change or undo anything.");
 
   return (
     <div className="rounded-[10px] border border-[#005B96]/15 bg-[#F5F9FC] px-3 py-2" aria-live="polite">

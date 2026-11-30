@@ -25,7 +25,7 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { SimilarResolved } from "../_ai_search";
 import { FillSummary, FillTagChip, FillWithAiButton, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
-import { AFFECTED, URGENCY, asLevel, choiceLabel, matrixInput, type Level } from "../_priority";
+import { AFFECTED, URGENCY, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, SideCard } from "../_portal_ui";
 
 const DRAFT_KEY = "portal-report";
@@ -35,7 +35,7 @@ type Draft = { subject: string; description: string; affected: string; urgency: 
 export default function ReportIssue() {
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
-  const [affected, setAffected] = useState<Level>("low");
+  const [affected, setAffected] = useState<Answer>(""); // required: the requester answers it
   const [urgency, setUrgency] = useState<Level>("medium");
   const [categoryId, setCategoryId] = useState("");
   const [asset, setAsset] = useState<PickedAsset | null>(null);
@@ -55,7 +55,7 @@ export default function ReportIssue() {
     { subject, description, affected, urgency, categoryId, asset, locationId }, ["subject", "description"],
     (d) => {
       setSubject(d.subject || ""); setDescription(d.description || "");
-      setAffected(asLevel(d.affected, "low")); setUrgency(asLevel(d.urgency, "medium"));
+      setAffected(asLevel(d.affected, "")); setUrgency(asLevel(d.urgency, "medium"));
       setCategoryId(d.categoryId || ""); setAsset(d.asset ?? null); setLocationId(d.locationId || "");
     });
   // "Report “…” as an issue" from the portal search carries its words (?subject=), unless a draft was restored
@@ -70,7 +70,7 @@ export default function ReportIssue() {
     form: "portal_report", text, paused: draft.restored, // a restored draft is not new typing
     fields: {
       subject: { value: subject, set: setSubject },
-      impact: { value: affected, set: (v) => setAffected(asLevel(v, "low")) },
+      impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
       category: { value: categoryId, set: setCategoryId },
     },
@@ -88,13 +88,14 @@ export default function ReportIssue() {
   const subjectError = !subject.trim() ? "Give it a short title so we know what it's about." : subject.trim().length < 4 ? "A few more words, please." : null;
 
   const reset = () => {
-    draft.clear(); setSubject(""); setDescription(""); setAffected("low"); setUrgency("medium"); setCategoryId("");
+    draft.clear(); setSubject(""); setDescription(""); setAffected(""); setUrgency("medium"); setCategoryId("");
     setAsset(null); setLocationId(""); setFiles([]); setTried(false); setErr(null);
   };
 
   const submit = async () => {
     setTried(true);
     if (subjectError) { document.getElementById("q-subject")?.focus(); return; }
+    if (!affected) { document.getElementById("q-affected")?.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
     setBusy(true); setErr(null);
     const picked = categoryId || (other ? String(other.id) : "");
     const r = await hdCall("post", "/helpdesk/portal/requests", {
@@ -155,8 +156,8 @@ export default function ReportIssue() {
         you send it. Your answers are kept in this tab if you leave and come back.
       </HowThisWorks>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-5">
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4">
           {draft.restored && <DraftBanner onDiscard={reset} />}
           <FillSummary fill={fill} />
           {err && <FormError msg={err} />}
@@ -174,8 +175,9 @@ export default function ReportIssue() {
           <KbFirst matches={matches} onSolved={(a) => { draft.clear(); setSolved(a); }} />
           <SimilarResolved text={`${subject} ${textOf(description)}`} />
 
-          <Question n={2} label="Who is affected?" tag={<FillTagChip fill={fill} field="impact" />}>
-            <ChoiceCards label="Who is affected?" options={AFFECTED} value={affected} onChange={(v) => setAffected(asLevel(v, "low"))} />
+          <Question n={2} label="Who is affected?" required tag={<FillTagChip fill={fill} field="impact" />}
+            error={tried && !affected ? "Pick one: it sets the priority." : null}>
+            <ChoiceCards id="q-affected" label="Who is affected?" options={AFFECTED} value={affected} onChange={(v) => setAffected(asLevel(v, "low"))} />
           </Question>
           <Question n={3} label="How urgent is it?" tag={<FillTagChip fill={fill} field="urgency" />}>
             <ChoiceCards label="How urgent is it?" options={URGENCY} value={urgency} onChange={(v) => setUrgency(asLevel(v, "medium"))} />
@@ -210,7 +212,7 @@ export default function ReportIssue() {
           </div>
         </div>
 
-        <aside className="flex flex-col gap-4 lg:sticky lg:top-4">
+        <aside className="flex flex-col gap-3 lg:sticky lg:top-4">
           <SideCard title="Your issue so far" icon={ListChecks}>
             <dl className="m-0 flex flex-col gap-2">
               <Row k="Issue" v={subject.trim() || "Not written yet"} muted={!subject.trim()} />

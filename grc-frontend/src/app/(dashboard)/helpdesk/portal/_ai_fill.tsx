@@ -4,7 +4,7 @@
  * Portal auto-fill (rd-portal). The owner's rule: AI and the knowledge base FILL the form, the requester edits.
  *
  *  - Suggestions from POST /helpdesk/ai/suggest-fields (the same form specs as the agent forms) are written
- *    straight into the form ~1.2 s after the requester stops typing, or at once from "Fill with AI".
+ *    into the form only when the requester presses "Fill with AI" (r13, owner: never on its own).
  *  - Only fields the requester has not typed in or changed are filled. A filled field carries a tag
  *    ("AI" or "From knowledge base") with Undo; "Undo all" puts every one back. A field the requester
  *    undoes or edits is theirs: it is never filled again.
@@ -26,7 +26,6 @@ export type Bind = { value: string; set: (v: string, label: string) => void; lab
 export type FillTag = { source: FillSource; label: string; before: string; value: string; reason?: string };
 type Suggestion = { field: string; value: unknown; label: string; confidence: number; reason?: string };
 
-const DEBOUNCE_MS = 1200;
 const TIMEOUT_MS = 60_000; // the server allows 25 s per try and retries once
 const MIN_CHARS = 8;
 const OFF = "Fill with AI is off: an administrator can connect AI in Help Desk Settings.";
@@ -50,11 +49,11 @@ const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 
 export type AutoFill = ReturnType<typeof useAutoFill>;
 
-export function useAutoFill({ form, text, fields, paused }: {
+export function useAutoFill({ form, text, fields }: {
   form: string;
   text: Record<string, string>;
   fields: Record<string, Bind>;
-  /** true once the form shows a restored draft: its text is not new typing, so the AI waits for an edit */
+  /** kept for callers; r13: the AI never asks on its own, only on "Fill with AI" */
   paused?: boolean;
 }) {
   const status = usePortalAiStatus();
@@ -69,11 +68,6 @@ export function useAutoFill({ form, text, fields, paused }: {
   if (baseline.current === null) baseline.current = Object.fromEntries(Object.entries(fields).map(([k, b]) => [k, str(b.value)]));
   const owned = useRef<Set<string>>(new Set()); // undone or edited by the requester: never filled again
   const inflight = useRef<AbortController | null>(null);
-  // the text as a fill or an undo leaves it: that is not new typing, so it must not ask again
-  const openedWith = useRef(JSON.stringify(text));
-  const expect = (k: string, v: string) => {
-    if (k in live.current.text) openedWith.current = JSON.stringify({ ...live.current.text, [k]: v });
-  };
 
   const free = (k: string) => {
     const b = live.current.fields[k];
@@ -96,7 +90,6 @@ export function useAutoFill({ form, text, fields, paused }: {
       if (next[k]?.source === "kb" && source === "ai") continue;
       const before = next[k]?.before ?? str(b.value);
       b.set(p.value, p.label);
-      expect(k, p.value);
       next[k] = { source, label: p.label, before, value: p.value, reason: p.reason };
       done.push({ field: k, before, after: p.value });
     }
@@ -137,17 +130,6 @@ export function useAutoFill({ form, text, fields, paused }: {
     void ask(true);
   };
 
-  // auto-fill while typing (not on the text a form opened with)
-  const key = JSON.stringify(text);
-  const sawPause = useRef(false);
-  useEffect(() => {
-    // a restored draft arrives as new text: remember it as "what the form opened with" (once)
-    if (paused && !sawPause.current) { sawPause.current = true; openedWith.current = key; return; }
-    if (!on || !enough || key === openedWith.current) return;
-    const timer = setTimeout(() => void ask(false), DEBOUNCE_MS);
-    return () => { clearTimeout(timer); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, on, paused]);
   useEffect(() => () => inflight.current?.abort(), []);
 
   const undo = (k: string) => {
@@ -155,7 +137,6 @@ export function useAutoFill({ form, text, fields, paused }: {
     const b = live.current.fields[k];
     if (!t || !b) return;
     b.set(t.before, "");
-    expect(k, t.before);
     owned.current.add(k);
     const next = { ...live.current.tags };
     delete next[k];

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -302,6 +303,23 @@ def _pick(raw, values: list) -> Optional[str]:
     return next((v for v in values if v.lower() == raw.lower()), None)
 
 
+_LEVEL_WORD = r"(very high|very low|critical|high|medium|moderate|low)"
+_DIM = {"impact": "impact", "likelihood": "likelihood", "probability": "likelihood", "risk": "level"}
+
+
+def consistent(text: str, values: dict) -> str:
+    """r13 (prod #20): the card showed "High: impact high" while the AI's words said "medium impact". The
+    words are rewritten to the stored values: "<word> impact" / "impact is <word>" use the picked impact,
+    likewise likelihood and risk (the level). A dimension with no stored value is left as written."""
+    def fix(dim: str, word: str) -> str:
+        v = values.get(_DIM[dim.lower()])
+        return str(v).lower() if v else word
+    text = re.sub(rf"\b{_LEVEL_WORD}(\s+|-)(impact|likelihood|probability|risk)\b",
+                  lambda m: f"{fix(m.group(3), m.group(1))}{m.group(2)}{m.group(3)}", text, flags=re.IGNORECASE)
+    return re.sub(rf"\b(impact|likelihood|probability|risk)(\s+(?:is|of|level|rated)\s+|\s*:\s*|\s+){_LEVEL_WORD}\b",
+                  lambda m: f"{m.group(1)}{m.group(2)}{fix(m.group(1), m.group(3))}", text, flags=re.IGNORECASE)
+
+
 def validate(answer: dict, ev: list[dict], sc: dict, redact) -> dict:
     """The answer as it may be stored: the level read from the tenant's scale, factors that cite real evidence
     (carrying the gathered text), masked text. ValueError when nothing usable came back."""
@@ -314,6 +332,7 @@ def validate(answer: dict, ev: list[dict], sc: dict, redact) -> dict:
         level = _pick(answer.get("level"), sc["levels"])
     if not level:
         raise ValueError("The AI's answer did not match your risk matrix. Try again.")
+    picked = {"impact": impact, "likelihood": likelihood, "level": level}
     by_id = {e["id"]: e for e in ev}
     factors = []
     for f in answer.get("factors") or []:
@@ -321,7 +340,7 @@ def validate(answer: dict, ev: list[dict], sc: dict, redact) -> dict:
             continue
         cited = [by_id[x] for x in dict.fromkeys(str(i).strip().upper() for i in (f.get("evidence") or []))
                  if x in by_id]
-        title = " ".join(redact.text(str(f.get("title") or "")).split())[:140]
+        title = consistent(" ".join(redact.text(str(f.get("title") or "")).split()), picked)[:140]
         if not cited or not title:
             continue
         weight = str(f.get("weight") or "").lower()
@@ -337,7 +356,7 @@ def validate(answer: dict, ev: list[dict], sc: dict, redact) -> dict:
     except (TypeError, ValueError):
         confidence = None
     return {"level": level, "impact": impact, "likelihood": likelihood, "confidence": confidence,
-            "summary": " ".join(redact.text(str(answer.get("summary") or "")).split())[:400] or None,
+            "summary": consistent(" ".join(redact.text(str(answer.get("summary") or "")).split()), picked)[:400] or None,
             "factors": factors, "mitigations": mitigations}
 
 

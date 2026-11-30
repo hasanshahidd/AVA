@@ -48,6 +48,7 @@ MODES = ("off", "draft", "auto_publish", "publish_internal")
 DEFAULT_MODE = "publish_internal"  # rd-rca-kb: the bank's default
 DEFAULT_SKIP = ["Duplicate", "Cancelled by requester"]
 ACTOR = "system:ai-kb"
+NOTES_MIN_WORDS = 4  # resolution notes this long count as one piece of agent work
 MAX_ROWS = 200
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hd-kb-capture")
 
@@ -108,6 +109,8 @@ def skip_reason(db: Session, tid, ticket: HDTicket, s: HDKBCaptureSettings) -> O
                                              HDCommunication.sent_or_received == "Sent").count()
             + db.query(HDTicketComment).filter(HDTicketComment.tenant_id == tid,
                                                HDTicketComment.reference_ticket_id == ticket.id).count())
+    # r13: resolution notes with real content are agent work too (resolved with notes but no separate reply)
+    work += 1 if len(kb_ai.plain(ticket.resolution_details).split()) >= NOTES_MIN_WORDS else 0
     wanted = s.min_agent_replies if s.min_agent_replies is not None else 1
     if work < wanted:
         return f"Fewer than {wanted} agent repl{'y' if wanted == 1 else 'ies'} or notes"
@@ -118,6 +121,26 @@ def skip_reason(db: Session, tid, ticket: HDTicket, s: HDKBCaptureSettings) -> O
     if link:
         return f"Already linked to KB article #{link[0]}"
     return None
+
+
+def outcome(db: Session, tid, name: str) -> dict:
+    """r13: what the Resolve banner says about knowledge capture, decided now with the same rules the background
+    capture applies: {"state": "off" | "skipped" | "exists" | "queued", "reason"?}."""
+    s = settings(db, tid)
+    if s.mode == "off":
+        return {"state": "off"}
+    ticket = tickets._get_ticket(db, tid, name)
+    if ticket is None:
+        return {"state": "skipped", "reason": "The ticket could not be read"}
+    row = _row(db, tid, ticket.id)
+    if row is not None and row.state not in ("queued",):
+        return ({"state": "exists"} if row.state == "drafted" else {"state": "skipped", "reason": row.reason or "Skipped"})
+    reason = skip_reason(db, tid, ticket, s)
+    if reason:
+        return {"state": "skipped", "reason": reason}
+    if not kb_ai.ai_on(db, tid):
+        return {"state": "skipped", "reason": "AI is not connected"}
+    return {"state": "queued"}
 
 
 def capture(db: Session, tid, ticket_id: int, *, force: bool = False, actor: str = ACTOR) -> Optional[HDKBCapture]:

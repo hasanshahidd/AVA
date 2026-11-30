@@ -13,14 +13,14 @@ export const TAB_LABEL: Record<TabId, string> = {
 
 /** owner F5: one line under each tab saying what it holds (no tab repeats another's fields). */
 export const TAB_SUB: Record<TabId, string> = {
-  conversation: "The description, replies to the requester and internal notes, in one timeline.",
+  conversation: "Talk to the requester and keep working notes (Work step).",
   problem: "The official problem record: root cause, workaround, permanent fix and known error.",
-  rca: "Analyse with AI, approve, and the approved cause fills the official problem record.",
+  rca: "Find why it happened; the approved cause fills the resolution and the knowledge article.",
   report: "Lives in Reports; this opens it for this ticket.",
   change: "Plan, risk, CAB approval, schedule, implementation, review and close, one numbered step at a time.",
   approvals: "Who has to approve, in which order, and how each one voted.",
-  related: "Parent and child tickets, the linked problem or change, and similar incidents, each with why it is here.",
-  details: "Every other field on this ticket: requester, location, custom fields, watchers, time and external sync.",
+  related: "Linked tickets, problem, change.",
+  details: "Every field.",
   activity: "Who changed what and when: status, assignment and SLA events.",
 };
 export const ALL_TABS = Object.keys(TAB_LABEL) as TabId[];

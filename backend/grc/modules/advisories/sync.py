@@ -8,7 +8,7 @@ de-dup is Sprint 6.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -45,10 +45,12 @@ def _short_error(exc: Exception) -> str:
 
 
 def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
-                actor: Any = None) -> Dict[str, Any]:
+                actor: Any = None,
+                fetch: Optional[Callable[[str, int], List[Any]]] = None) -> Dict[str, Any]:
     """Fetch the source's latest advisories and upsert them. Caller-agnostic:
-    used by the manual sync endpoint and (later) the scheduled task. A fetch
-    failure is reported (ok=False + reason), not swallowed into a silent 0."""
+    used by the manual sync endpoint and the scheduler, which passes ``fetch`` so
+    one download serves every tenant. A fetch failure is reported (ok=False +
+    error), not swallowed into a silent 0. ``advisory_ids`` = the new ones."""
     fetcher = get_fetcher(key)
     meta = SOURCE_REGISTRY.get(key)
     if not fetcher or not meta:
@@ -56,7 +58,7 @@ def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
 
     source = _get_or_create_source(db, tenant_id, key)
     try:
-        drafts = fetcher(limit)
+        drafts = fetch(key, limit) if fetch else fetcher(limit)
     except Exception as exc:
         logger.warning("advisory sync %s: fetch failed: %s", key, exc)
         return {"source": meta["name"], "key": key, "ok": False,
@@ -64,16 +66,11 @@ def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
 
     created = 0
     updated = 0
+    new_ids: List[int] = []
+    known = {a.external_id: a for a in db.query(Advisory).filter(
+        Advisory.tenant_id == tenant_id, Advisory.source_id == source.id)}
     for d in drafts:
-        existing = (
-            db.query(Advisory)
-            .filter(
-                Advisory.tenant_id == tenant_id,
-                Advisory.source_id == source.id,
-                Advisory.external_id == d.external_id,
-            )
-            .first()
-        )
+        existing = known.get(d.external_id)
         if existing is not None:
             # Record an 'updated' event only when a field actually changed upstream.
             changed = []
@@ -113,6 +110,8 @@ def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
         )
         db.add(advisory)
         db.flush()
+        known[d.external_id] = advisory
+        new_ids.append(advisory.id)
         seen: set = set()
         for item in d.cves:
             cve = (item.get("cve_id") or "").strip().upper()
@@ -131,4 +130,4 @@ def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
 
     db.commit()
     return {"source": meta["name"], "key": key, "ok": True, "fetched": len(drafts),
-            "created": created, "updated": updated}
+            "created": created, "updated": updated, "advisory_ids": new_ids}

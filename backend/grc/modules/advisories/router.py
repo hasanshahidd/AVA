@@ -95,6 +95,7 @@ def _cve_to_dict(c: AdvisoryCve, bridged: Optional[Vulnerability] = None,
     applic = list(c.applicability)
     affected = [a.asset_id for a in applic if a.verdict == "affected"]
     not_affected = [a.asset_id for a in applic if a.verdict == "not_affected"]
+    possible = [a for a in applic if a.verdict == "possible"]
     names = asset_names or {}
     # Context the operator asked for per-CVE: the human title, description and
     # severity. These live on the bridged register Vulnerability (NVD-enriched).
@@ -124,6 +125,10 @@ def _cve_to_dict(c: AdvisoryCve, bridged: Optional[Vulnerability] = None,
             "affected_asset_ids": affected,
             "affected_assets": [{"id": aid, "name": names.get(aid, f"asset #{aid}")} for aid in affected],
             "not_affected_asset_ids": not_affected,
+            # Product installed at an affected version, no finding yet (never in affected_count).
+            "possible_count": len(possible),
+            "possible_assets": [{"id": a.asset_id, "name": names.get(a.asset_id, f"asset #{a.asset_id}"),
+                                 "reason": (a.evidence or {}).get("reason")} for a in possible],
             "rows": [
                 {"asset_id": a.asset_id, "verdict": a.verdict, "evidence": a.evidence}
                 for a in applic
@@ -150,6 +155,7 @@ def _advisory_to_dict(a: Advisory, *, with_cves: bool = False,
         "products": sorted({c.affected_product for c in a.cves if c.affected_product}),
         "asset_affected_count": a.asset_affected_count or 0,
         "asset_total_count": a.asset_total_count or 0,
+        "asset_possible_count": a.asset_possible_count or 0,
         "published_at": a.published_at.isoformat() if a.published_at else None,
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "updated_at": a.updated_at.isoformat() if a.updated_at else None,
@@ -266,6 +272,12 @@ def list_advisories(
         db.query(func.count(func.distinct(AdvisoryAssetApplicability.asset_id)))
         .filter(AdvisoryAssetApplicability.tenant_id == tenant_id,
                 AdvisoryAssetApplicability.verdict == "affected")
+        .scalar() or 0
+    )
+    summary["assets_possible"] = (
+        db.query(func.count(func.distinct(AdvisoryAssetApplicability.asset_id)))
+        .filter(AdvisoryAssetApplicability.tenant_id == tenant_id,
+                AdvisoryAssetApplicability.verdict == "possible")
         .scalar() or 0
     )
     return {"advisories": dicts, "summary": summary}
@@ -802,7 +814,7 @@ def get_advisory(
              .filter(Vulnerability.tenant_id == tenant_id, Vulnerability.id.in_(bids)).all()}
             if bids else {})
     # Names of the affected assets, so the UI can say *on whom* a CVE lands.
-    aff_ids = {ap.asset_id for c in advisory.cves for ap in c.applicability if ap.verdict == "affected"}
+    aff_ids = {ap.asset_id for c in advisory.cves for ap in c.applicability if ap.verdict in ("affected", "possible")}
     names = ({a.id: a.name for a in db.query(ITAsset)
               .filter(ITAsset.tenant_id == tenant_id, ITAsset.id.in_(aff_ids)).all()}
              if aff_ids else {})
@@ -892,6 +904,14 @@ def confirm_advisory(
     advisory.status = "open"
     record_event(db, tenant_id=tenant_id, advisory_id=advisory.id, event="confirmed", actor=user,
                  detail={"cves": len(seen), "severity": advisory.severity})
+    db.flush()
+    db.refresh(advisory)  # load the confirmed CVE rows for the match
+    # A person confirmed it: match against the estate at once (the scheduler keeps it current).
+    summary = recheck_advisory(advisory, db)
+    record_event(db, tenant_id=tenant_id, advisory_id=advisory.id, event="rechecked", actor=None,
+                 detail={"affected": summary["asset_affected_count"], "possible": summary["asset_possible_count"],
+                         "total": summary["asset_total_count"], "scope": "all", "auto": True,
+                         "trigger": "confirmed"})
     db.commit()
     db.refresh(advisory)
     return _advisory_to_dict(advisory, with_cves=True)

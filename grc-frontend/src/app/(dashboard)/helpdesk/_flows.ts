@@ -3,6 +3,7 @@
 // first) whose counts drill into exactly those rows. Pure, so scripts/helpdesk-flows.selfcheck.mjs tests it.
 // Private file: not a route.
 import { isClosed, isFinished, nextStep, processOf, type ViewTicket } from "./tickets/[name]/_view";
+import { rcaRules } from "./tickets/[name]/_rca_rules";
 
 export type Proc = "incident" | "problem" | "change" | "service_request";
 export const PROCS: Proc[] = ["incident", "service_request", "problem", "change"];
@@ -144,9 +145,13 @@ export function flowPosition(t: FlowTicket, ctx: FlowCtx = {}): Position {
   if (isReq && approval === "pending_approval") {
     return at("approve", { title: "Waiting for approval", who: who("approve"), text: "The named approvers decide in My Approvals; work starts once it is approved. The requester can't approve their own request.", cta: null });
   }
-  const ns = nextStep(t, ctx);
-  if (!ns) return done(true, noApproval);
-  const key = isReq ? (ns.cta === "close" ? "confirm" : "fulfil") : STEP_OF_CTA[ns.cta || "resolve"];
+  const raw = nextStep(t, ctx);
+  if (!raw) return done(true, noApproval);
+  const key = isReq ? (raw.cta === "close" ? "confirm" : "fulfil") : STEP_OF_CTA[raw.cta || "resolve"];
+  // owner 30 Nov: the root cause is part of the incident flow, so Work says where it fits
+  const ns = !isReq && (key === "work" || key === "resolve")
+    ? { ...raw, text: `${raw.text} ${ctx.rcaApproved ? "The approved root cause fills the resolution notes." : "If you need to know why it happened, run Find root cause first."}` }
+    : raw;
   const actor = ns.cta === "close" ? (t.contact || t.raised_by || who(key)) : ns.cta === "assign_me" ? (t.team ? `${t.team} team` : who(isReq ? "fulfil" : "assign")) : (t.agent || who(key));
   return at(key, { ...ns, who: actor }, noApproval);
 }
@@ -219,3 +224,47 @@ export const STAGES: Record<Proc, Stage[]> = {
 };
 
 export const stageOf = (proc: Proc, key?: string | null): Stage | null => STAGES[proc].find((x) => x.key === key) ?? null;
+
+// ── root cause on the stepper (owner 30 Nov: "how is RCA included in these steps?") ─────────────────────
+export type RcaLite = {
+  status?: string | null; approved_by?: string | null; approved_root_cause?: string | null;
+  report?: { probable_cause?: { statement?: string | null } | null; fix_steps?: { action?: string | null }[] | null } | null;
+} | null | undefined;
+export type RcaSub = { step: string; text: string; action: string };
+
+const oneLine = (v?: string | null, max = 90, html = true) => { // html: an approved cause is editor HTML; fix steps are text
+  const x = (html ? (v || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ") : v || "").replace(/\s+/g, " ").trim();
+  return x.length > max ? `${x.slice(0, max - 1).trimEnd()}…` : x;
+};
+const causeOf = (a: NonNullable<RcaLite>) => oneLine(a.approved_root_cause) || oneLine(a.report?.probable_cause?.statement);
+
+/** The root-cause sub-line under one step (incident: Work, problem: Root cause, failed change: Review), or null. */
+export function rcaSub(t: FlowTicket & { pir?: unknown }, a: RcaLite): RcaSub | null {
+  const proc = procOf(t);
+  const step = proc === "incident" ? "work" : proc === "problem" ? "rca" : proc === "change" ? "review" : null;
+  if (!step) return null;
+  if (proc === "change") return rcaRules(t as any, false).tab ? { step, text: "Root cause: not found yet", action: "Find root cause" } : null;
+  if (!a || (!a.status && !a.approved_by)) return { step, text: "Root cause: not analysed", action: "Find root cause" };
+  if (a.approved_by) return { step, text: `Approved${causeOf(a) ? ` · ${causeOf(a)}` : ""}`, action: "View" };
+  if (a.status === "running") return { step, text: "Root cause: analysing", action: "View" };
+  if (a.status === "failed") return { step, text: "Root cause: the analysis failed", action: "Try again" };
+  return { step, text: "Draft, waiting for approval", action: "Review" };
+}
+
+const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export const FROM_RCA_CODE = "Solved (permanently)";
+
+/** Resolve dialog pre-fill from the APPROVED RCA: notes (cause + fix steps) only while the notes are empty, a code
+ *  only while none is picked and only one the tenant offers. Nothing from a draft. */
+export function resolvePrefill(a: RcaLite, cur: { code: string; notes: string }, codes: string[]): { code?: string; notes?: string } {
+  if (!a?.approved_by) return {};
+  const out: { code?: string; notes?: string } = {};
+  const cause = oneLine(a.approved_root_cause, 2000) || oneLine(a.report?.probable_cause?.statement, 2000);
+  const steps = (a.report?.fix_steps || []).map((x) => oneLine(x?.action, 500, false)).filter(Boolean);
+  if (!oneLine(cur.notes) && (cause || steps.length)) {
+    out.notes = (cause ? `<p><strong>Root cause:</strong> ${esc(cause)}</p>` : "")
+      + (steps.length ? `<p><strong>Fix:</strong></p><ol>${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : "");
+  }
+  if (!cur.code && steps.length && codes.includes(FROM_RCA_CODE)) out.code = FROM_RCA_CODE;
+  return out;
+}
