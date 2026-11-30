@@ -13,6 +13,7 @@ import { SlaCard } from "./_sla";
 import { confirmDialog } from "../../_confirm";
 import { RailRow } from "./_kit";
 import { RequesterPicker } from "./_requester";
+import { assignLocked } from "./_view";
 
 const Head = ({ children }: { children: React.ReactNode }) => (
   <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">{children}</div>
@@ -27,6 +28,7 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
   assign: (agent?: string | null, team?: string | null) => void;
   onResolve: () => void; goTab: (tab: string) => void; reload: () => void; propsOnly?: boolean;
 }) {
+  const canAssign = canEdit && !assignLocked(t); // qa5: a closed / cancelled ticket takes no new assignee
   // owner #23: the team's eligible agents (detail.assign, workable.py) when the ticket has a team, else every agent
   const eligible: { email: string; name: string }[] | null = data?.assign?.eligible ?? null;
   const people = (eligible
@@ -90,25 +92,25 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
         </RailRow>
         <RailRow label="Team">
           <ComboBoxInput ariaLabel="Team" value={t.team || ""} allowCustom={false} displayLabelInsteadOfValue
-            disabled={!canEdit || !teams.length} placeholder={teams.length ? "Unassigned" : "No teams"}
+            disabled={!canAssign || !teams.length} placeholder={teams.length ? "Unassigned" : "No teams"}
             options={teams.filter((tm) => !tm.disabled).map((tm) => ({ value: tm.name, label: tm.team_name || tm.name }))}
             onChange={(v) => assign(undefined, v || null)} />
         </RailRow>
         <RailRow label="Assignee">
           {/* owner #23: clearly editable; with a team, only its members who can take tickets (workable.py);
               nobody eligible = say why instead of a dead grey field */}
-          {canEdit && people.length === 0 && !t.agent ? (
+          {canAssign && people.length === 0 && !t.agent ? (
             <p className="m-0 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11.5px] leading-snug text-amber-800">
               {data?.assign?.reason || "No agent can take tickets yet: give someone the Help Desk agent role."}
               {data?.assign?.fix && <Link href={data.assign.fix.href} className="mt-1 block font-semibold text-[var(--color-base)] hover:underline">{data.assign.fix.label}</Link>}
             </p>
           ) : (
             <ComboBoxInput ariaLabel="Assignee" value={t.agent || ""} allowCustom={false} displayLabelInsteadOfValue
-              disabled={!canEdit} placeholder={canEdit ? "Choose a person…" : "Not assigned yet"}
+              disabled={!canAssign} placeholder={canAssign ? "Choose a person…" : "Not assigned"}
               options={people} onChange={(v) => assign(v || null, undefined)} />
           )}
           {/* r13 #28: team members left out of the list, and why, each with its fix (Agents & access) */}
-          {canEdit && (data?.assign?.blocked || []).length > 0 && (
+          {canAssign && (data?.assign?.blocked || []).length > 0 && (
             <p className="m-0 mt-1 text-[11px] leading-snug text-[#94A3B8]">
               Can&apos;t take tickets:{" "}
               {(data.assign.blocked as { email: string; name: string; why: string; fix: string }[]).map((b, i) => (

@@ -18,7 +18,7 @@ import { ConvertDialog } from "./_convert";
 import { MoreMenu, type MoreItem } from "./_workspace";
 import { VipChip } from "./_vip";
 import { useCreateKbArticle } from "./_kbdraft";
-import { aiMenu, headerActions, incidentReportHref, processLabel, type AiItem } from "./_view";
+import { aiMenu, assignLocked, headerActions, incidentReportHref, processLabel, type AiItem } from "./_view";
 import { isEnded, rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
 import { FindRootCauseDialog } from "./_find_root_cause";
 import { CancelChangeDialog } from "../../changes/_cancel";
@@ -102,7 +102,8 @@ export function SlaChip({ t }: { t: any }) {
 }
 
 /** The inline Assignee: avatar + name (click to change), or "Assign to me" (and a picker) when nobody has it. */
-function AssigneePicker({ t, data, agents, canEdit, assign }: { t: any; data: any; agents: any[]; canEdit: boolean; assign: FlowProps["assign"] }) {
+function AssigneePicker({ t, data, agents, canEdit: can, assign }: { t: any; data: any; agents: any[]; canEdit: boolean; assign: FlowProps["assign"] }) {
+  const canEdit = can && !assignLocked(t); // a closed / cancelled ticket shows its assignee, offers no assignment
   const me = useMyEmail();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);

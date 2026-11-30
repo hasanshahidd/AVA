@@ -159,3 +159,14 @@ console.log("helpdesk-flows self-check: ok");
   }
   console.log("r14 next-line self-check: ok");
 }
+
+// qa5: a closed / cancelled / rejected ticket offers no assignment
+{
+  const { assignLocked } = await import(SRC + "app/(dashboard)/helpdesk/tickets/[name]/_view.ts");
+  assert.equal(assignLocked({ status: "Cancelled" }), true);
+  assert.equal(assignLocked({ status: "Closed" }), true);
+  assert.equal(assignLocked({ status: "Draft", approval_state: "cancelled" }), true, "#318: a cancelled change");
+  assert.equal(assignLocked({ status: "Open" }), false);
+  assert.equal(assignLocked({ status: "Resolved" }), false, "resolved can still be handed over");
+  console.log("qa5 assign-lock self-check: ok");
+}

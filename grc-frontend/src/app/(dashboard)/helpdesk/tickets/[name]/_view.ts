@@ -46,6 +46,10 @@ export const isFinished = (t: ViewTicket) =>
 /** Closed or cancelled / rejected: an RCA can be viewed, not started (same rule as _rca_rules.isEnded). */
 const isEnded = (t: ViewTicket) => /^(closed|cancelled|canceled|rejected)$/i.test((t.status || "").trim());
 
+/** qa5: a closed, cancelled or rejected ticket (a change also by its approval state) takes no new assignee. */
+export const assignLocked = (t: { status?: string | null; approval_state?: string | null }) =>
+  isEnded(t) || /^(closed|cancelled|rejected)$/i.test((t.approval_state || "").trim());
+
 /** RCA runs on Problems and on every incident (owner 30 Nov); a failed change reaches it through a Problem.
  *  `isMajor` is kept for callers: a major incident is an incident. */
 export const hasRca = (t: ViewTicket, isMajor: boolean) => processOf(t) === "problem" || processOf(t) === "incident";
