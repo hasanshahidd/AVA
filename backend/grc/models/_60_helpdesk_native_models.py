@@ -651,6 +651,9 @@ class HDArticle(Base):
     views = Column(Integer, nullable=True, default=0)
     content = Column(Text, nullable=True)
     code = Column(String(40), nullable=True)                # ITSM workbook KB-* code (itsm_seed ALTER on existing tenants)
+    # rd-rca-kb: who may read it once Published: public (requesters on the portal too) | internal (agents only).
+    # NULL reads as public; itsm_seed ALTERs it in with DEFAULT 'public' so no existing article disappears.
+    visibility = Column(String(10), nullable=True, default="public", server_default="public")
     # title_slug is a Frappe virtual (computed) field -> not stored.
 
     created_at = Column(DateTime, default=datetime.utcnow)

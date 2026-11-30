@@ -1,7 +1,7 @@
 """AI-ranked KB suggestions (ai-kb), with the keyword search as the fallback.
 
   * POST /helpdesk/portal/kb/suggest  {text}  the requester portal's "while you type"
-    deflection (requests:view_own). Published articles only.
+    deflection (requests:view_own). Published, public articles only (rd-rca-kb: agents-only ones never).
   * the agent ticket page's Knowledge card: ``for_ticket`` (served by ticket_kb's
     GET /tickets/{name}/kb-suggestions).
   * GET /helpdesk/ai/kb-status  whether the tenant's AI is connected, for the muted
@@ -28,7 +28,8 @@ PORTAL_LIMIT = 3
 def for_ticket(db: Session, tid, ticket, limit: int = 5) -> dict:
     """The ticket's suggestions, AI-ranked on its subject + symptom/description, linked ones left out."""
     text = " ".join(kb_ai.plain(x) for x in (ticket.subject, ticket.symptom, ticket.description) if x)[:2000]
-    ranked = kb_ai.rank(db, tid, text, exclude=ticket_kb._linked_ids(db, tid, ticket.id), limit=limit)
+    ranked = kb_ai.rank(db, tid, text, exclude=ticket_kb._linked_ids(db, tid, ticket.id), limit=limit,
+                        include_internal=True)  # rd-rca-kb: agents see agents-only articles too
     if ranked is None:
         return {"suggestions": ticket_kb.suggest(db, tid, ticket, limit), "ai": False}
     return {"suggestions": ranked, "ai": True}

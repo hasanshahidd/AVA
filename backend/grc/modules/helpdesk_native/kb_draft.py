@@ -19,6 +19,7 @@ import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDArticle, HDTicketKBLink, get_db
@@ -65,7 +66,9 @@ def create_draft(db: Session, tid: int, name: str, actor_email: Optional[str] = 
     existing = (db.query(HDArticle.id)  # a second click opens the draft already made, never a duplicate
                 .join(HDTicketKBLink, HDTicketKBLink.article_id == HDArticle.id)
                 .filter(HDTicketKBLink.tenant_id == tid, HDTicketKBLink.ticket_id == ticket.id,
-                        HDArticle.tenant_id == tid, HDArticle.status == "Draft",
+                        HDArticle.tenant_id == tid,
+                        or_(HDArticle.status == "Draft",  # rd-rca-kb: or the agents-only capture awaiting portal
+                            and_(HDArticle.status == "Published", HDArticle.visibility == "internal")),
                         HDArticle.content.contains(_marker(ticket)))
                 .order_by(HDArticle.id).first())
     if existing:
