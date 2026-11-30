@@ -49,7 +49,7 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
         <Head>Properties</Head>
         <RailRow label="Status">
           {statuses.length > 0 && canEdit ? (
-            <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="Select a status" displayLabelInsteadOfValue
+            <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="Select a status" displayLabelInsteadOfValue className="[&>div]:px-2 [&_input]:text-[12.5px]"
               options={[...(t.status && !statuses.some((s) => s.name === t.status) ? [{ name: t.status }] : []), ...statuses].map((s) => ({ value: s.name, label: statusName(s.name) }))}
               onChange={(v) => {
                 if (!v || v === t.status) return;

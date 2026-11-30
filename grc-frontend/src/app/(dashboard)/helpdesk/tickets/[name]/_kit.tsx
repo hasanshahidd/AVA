@@ -40,7 +40,7 @@ export function Empty({ title, children, action }: { title: string; children?: R
 /** Right-rail property: label left, value right, one tidy row. */
 export function RailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2 py-1">
+    <div className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-2 py-1">
       <span className="truncate text-[11.5px] text-[#64748B]" title={label}>{label}</span>
       <div className="min-w-0 text-[12.5px] text-[#0F172A]">{children}</div>
     </div>
