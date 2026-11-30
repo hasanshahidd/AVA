@@ -280,3 +280,17 @@ def test_captured_article_has_workaround_and_prompt_carries_agent_work(kb_db, ai
     prompt = ai.prompts[-1]
     assert "Internal note: Lease was 1h" in prompt and "Agent reply: Checking the DHCP lease" in prompt
     assert "Workaround: Reconnect the VPN client" in prompt
+
+
+@pytest.mark.parametrize("body", [None, "", "   "])
+def test_cancel_change_route_refuses_a_blank_reason(chg_db, body):
+    """qa5: Cancel change needs a reason; the server refuses one that is missing or blank and the change stays."""
+    from fastapi import HTTPException
+    from grc.modules.helpdesk_native import change as change_mod
+    t = _mk_change(chg_db)
+    with pytest.raises(HTTPException) as e:
+        change_mod.cancel_change(t.id, None if body is None else change_mod.CancelBody(reason=body), db=chg_db,
+                                 current_user=SimpleNamespace(email="cm@x.com"), _=True)
+    assert e.value.status_code == 400 and "why" in e.value.detail
+    chg_db.refresh(t)
+    assert t.approval_state != "cancelled"

@@ -576,7 +576,10 @@ def cancel(db: Session, tid: int, cid: int, actor_email: Optional[str], reason: 
 def cancel_change(cid: int, body: Optional[CancelBody] = None, db: Session = Depends(get_db),
                   current_user: GRCUser = Depends(require_auth),
                   _: bool = Depends(require_processes_manage)):
-    return cancel(db, tenant_id(db), cid, current_user.email, body.reason if body else None)
+    reason = ((body.reason if body else None) or "").strip()
+    if not reason:  # qa5: the approvers and the change owner see why it ended
+        raise HTTPException(status_code=400, detail="Say why the change is cancelled.")
+    return cancel(db, tenant_id(db), cid, current_user.email, reason)
 
 
 @router.post("/{cid}/link-origin")

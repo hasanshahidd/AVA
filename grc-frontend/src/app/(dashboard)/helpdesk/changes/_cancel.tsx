@@ -20,7 +20,7 @@ export function CancelChangeDialog({ id, onClose, onDone }: { id: string; onClos
   return (
     <Modal open onClose={() => !busy && onClose()} title="Cancel this change?"
       subtitle="It ends now: any approval still waiting is withdrawn and its SLA stops. This can't be undone."
-      footer={<><Btn onClick={onClose} disabled={busy}>Keep it</Btn><Btn variant="danger" busy={busy} onClick={go}>Cancel change</Btn></>}>
+      footer={<><Btn onClick={onClose} disabled={busy}>Keep it</Btn><Btn variant="danger" busy={busy} disabled={!reason.trim()} title={reason.trim() ? undefined : "Write the reason first"} onClick={go}>Cancel change</Btn></>}>
       <FormError msg={err} />
       <Field label="Reason" required>
         <Textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000} rows={3} autoFocus
