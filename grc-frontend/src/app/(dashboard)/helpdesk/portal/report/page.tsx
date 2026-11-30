@@ -231,7 +231,7 @@ export default function ReportIssue() {
             <div className="mt-3 border-t border-[#EEF1F5] pt-3"><PriorityLine impact={affected} urgency={urgency} process="incident" boxed={false} /></div>
           </SideCard>
           <SideCard title="What happens next" icon={ClipboardCheck}>
-            <NextSteps items={["You get an issue number straight away.", "The right team picks it up and replies.", "Follow it and reply in My Requests."]} />
+            <NextSteps items={["You get an issue number straight away.", "The right team picks it up and replies.", "Follow it and reply in My requests."]} />
           </SideCard>
           <p className="m-0 flex items-start gap-1.5 px-1 text-[11.5px] text-[#94A3B8]"><Info size={13} className="mt-px shrink-0" /> Need something new instead of a fix? <Link href="/helpdesk/portal/request" className="font-semibold text-[#005B96] hover:underline">Request something</Link></p>
         </aside>

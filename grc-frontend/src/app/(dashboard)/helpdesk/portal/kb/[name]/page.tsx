@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Requester portal — single Knowledge Base article (read).
+ * Requester portal — single Knowledge base article (read).
  *
  * Reads the requester-safe GET /helpdesk/portal/kb/{name} (gated
  * helpdesk:requests:view_own; get_article's non-agent gate means a requester
@@ -34,7 +34,7 @@ export default function PortalKbArticle() {
   if (!a || error) {
     return (
       <div className="w-full space-y-3">
-        <BackLink fallback="/helpdesk/portal/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
+        <BackLink fallback="/helpdesk/portal/kb" label="Knowledge base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
         {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">We couldn't find that article.</div>}
       </div>
     );
@@ -42,7 +42,7 @@ export default function PortalKbArticle() {
 
   return (
     <div className="flex w-full flex-col gap-3 text-[#0F172A]">
-      <BackLink fallback="/helpdesk/portal/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
+      <BackLink fallback="/helpdesk/portal/kb" label="Knowledge base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div>
         {a.category_name && (
           <div className="mb-1 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#005B96]">

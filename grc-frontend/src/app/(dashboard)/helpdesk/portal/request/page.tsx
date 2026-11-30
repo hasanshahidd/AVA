@@ -300,7 +300,7 @@ export default function RequestSomething() {
           step; Back and the step numbers keep every answer, and your answers are kept in this tab if you leave and
           come back. On the details steps, the questions you haven&apos;t answered are filled in for you from what you
           write (marked “AI”, with Undo). Before you send it you see the priority and the response and fulfilment
-          times it will get, and after you send it you get a request number to track it in My Requests.
+          times it will get, and after you send it you get a request number to track it in My requests.
         </HowThisWorks>
 
         {step > S_CAT && <StepIndicator steps={STEPS} step={step} onJump={jump} />}
@@ -595,7 +595,7 @@ function Done({ done, affected, urgency, again }: { done: { id: string; item: It
           <NextSteps items={[
             ...(done.approval ? [<span key="a"><BadgeCheck size={13} className="mr-1 inline text-amber-600" />It goes for approval{item.approver ? ` to ${item.approver}` : ""} first. The clock starts once it&apos;s approved, and you&apos;ll hear the decision.</span>] : []),
             `${item.team || "The team that looks after it"} picks it up${item.slaHours != null ? ` and usually finishes within ${hours(item.slaHours)}` : ""}.`,
-            "You get updates here and by email, and can reply any time in My Requests.",
+            "You get updates here and by email, and can reply any time in My requests.",
           ]} />
         </div>
         <div className="flex flex-wrap justify-center gap-2">

@@ -5,7 +5,7 @@
  *
  * Greeting, one big search ("What do you need help with?") with live help-article and catalogue results,
  * the two ways in (Report an issue / Request something), the requester's own requests as clickable counts
- * (each opens My Requests filtered to exactly those), what they asked for recently, the most requested
+ * (each opens My requests filtered to exactly those), what they asked for recently, the most requested
  * catalogue items and the most read help articles. The search is in the URL (?q=), so Back keeps it.
  */
 import { Suspense, useEffect, useMemo, useState } from "react";
@@ -58,7 +58,7 @@ function PortalHome() {
   const items = useMemo(() => normalise(cat.data, tpl.data), [cat.data, tpl.data]);
   const tickets = mine.data?.tickets || [];
   const count = (b: string) => tickets.filter((t) => bucketOf(t) === b).length;
-  const toRate = tickets.filter((t) => t.to_rate).length; // the server's one "waiting for your rating" rule (same as My Requests)
+  const toRate = tickets.filter((t) => t.to_rate).length; // the server's one "waiting for your rating" rule (same as My requests)
   const waiting = approvals.data?.approvals?.length ?? 0;
   const top = (popular.data?.items || []).map((p) => ({ p, i: items.find((x) => x.requestItemId === p.id) })).filter((x) => x.i);
   const read = [...(kb.data?.articles || [])].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 5);

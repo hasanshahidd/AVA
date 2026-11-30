@@ -2,7 +2,7 @@
 
 /**
  * Requester portal AI (ai-rest):
- *  - <AiKbResults q>: the Help / Knowledge Base search, ranked by POST /helpdesk/portal/kb/search (AI when the
+ *  - <AiKbResults q>: the Help / Knowledge base search, ranked by POST /helpdesk/portal/kb/search (AI when the
  *    tenant has it, else keyword over titles and content). Published articles only, server-side.
  *  - <SimilarResolved text>: on "Report an issue", POST /helpdesk/portal/similar-resolved: your own resolved
  *    requests and the team's known issues like what you're typing, and how they were fixed. Never anyone

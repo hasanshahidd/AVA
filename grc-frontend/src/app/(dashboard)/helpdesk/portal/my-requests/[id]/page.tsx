@@ -93,10 +93,10 @@ export default function MyRequestDetail() {
   if (loading) return <Loading what="your request" />;
   if (!t) return (
     <div className="w-full space-y-3">
-      <BackLink fallback="/helpdesk/portal/my-requests" label="My Requests" className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#005B96] hover:underline"><ArrowLeft size={14} /></BackLink>
+      <BackLink fallback="/helpdesk/portal/my-requests" label="My requests" className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#005B96] hover:underline"><ArrowLeft size={14} /></BackLink>
       {error ? <ErrorBanner msg="We couldn't open this request. It may not be one of yours, or the link is old." />
         : <EmptyCta icon={MessageSquareText} title="We couldn't find that request" hint="It may have been removed, or the link is old."
-            action={<Link href="/helpdesk/portal/my-requests" className="text-[12.5px] font-semibold text-[#005B96] hover:underline">Open My Requests</Link>} />}
+            action={<Link href="/helpdesk/portal/my-requests" className="text-[12.5px] font-semibold text-[#005B96] hover:underline">Open My requests</Link>} />}
     </div>
   );
 
@@ -115,7 +115,7 @@ export default function MyRequestDetail() {
 
   return (
     <div className="flex w-full flex-col gap-3 text-[#0F172A]">
-      <BackLink fallback="/helpdesk/portal/my-requests" label="My Requests" className="inline-flex w-fit items-center gap-1.5 text-[12.5px] font-semibold text-[#005B96] hover:underline"><ArrowLeft size={14} /></BackLink>
+      <BackLink fallback="/helpdesk/portal/my-requests" label="My requests" className="inline-flex w-fit items-center gap-1.5 text-[12.5px] font-semibold text-[#005B96] hover:underline"><ArrowLeft size={14} /></BackLink>
 
       <header className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-5 py-4">
         <div className="min-w-0">

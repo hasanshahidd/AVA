@@ -1,6 +1,6 @@
 "use client";
 
-// Service Catalogue admin: categories, business services, technical services
+// Service catalogue admin: categories, business services, technical services
 // (with the business <-> technical dependency links) and request items.
 // Backend: /helpdesk/admin/catalogue/* (catalogue_admin.py). Retiring is
 // reversible (enabled=false) so a retired row can be restored.
@@ -543,7 +543,7 @@ export default function CatalogueAdminPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader icon={BookMarked} title="Service Catalogue"
+      <PageHeader icon={BookMarked} title="Service catalogue"
         subtitle="Manage categories, business and technical services, and the request items users can raise"
         actions={<RefreshBtn onClick={reloadAll} loading={loading} />} />
       <HowThisWorks>

@@ -193,7 +193,7 @@ function Authorise({ t, ap, onNote, reload }: { t: any; ap: any; onNote: (m: str
       ) : voted ? (
         <span className="text-emerald-700">You have voted.</span>
       ) : (
-        <Link href="/helpdesk/portal/my-approvals" className="font-medium text-[#005B96] hover:underline">My Approvals</Link>
+        <Link href="/helpdesk/portal/my-approvals" className="font-medium text-[#005B96] hover:underline">My approvals</Link>
       )}
     </div>
   );

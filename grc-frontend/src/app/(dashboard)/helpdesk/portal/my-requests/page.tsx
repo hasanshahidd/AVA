@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Requester portal — "My Requests" (rd-portal redesign).
+ * Requester portal — "My requests" (rd-portal redesign).
  *
  * Only the signed-in user's own requests (GET /helpdesk/portal/my-requests: raised_by is fixed server-side).
  * Count tiles that filter the list (every number = the rows it opens), status chips in plain words, the
@@ -59,7 +59,7 @@ function MyRequests() {
   const open = (t: any) => router.push(`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}`);
 
   return (
-    <PortalPage icon={ListTodo} title="My Requests" subtitle="Everything you've reported or asked for, and only yours."
+    <PortalPage icon={ListTodo} title="My requests" subtitle="Everything you've reported or asked for, and only yours."
       actions={<>
         <Link href="/helpdesk/portal/request"><Btn icon={<Plus size={14} />}>Request something</Btn></Link>
         <Link href="/helpdesk/portal/report"><Btn variant="primary" icon={<MessageSquareText size={14} />}>Report an issue</Btn></Link>

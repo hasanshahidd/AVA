@@ -39,8 +39,8 @@ const PLACES: [string, string][] = [
   ["/helpdesk/incidents", "Incidents"], ["/helpdesk/changes", "Changes"], ["/helpdesk/problems", "Problems"],
   ["/helpdesk/service-requests", "Service requests"], ["/helpdesk/tickets", "All tickets"],
   ["/helpdesk/admin/memory", "Incident memory"], ["/helpdesk/dashboard", "Help Desk dashboard"],
-  ["/helpdesk/my-notifications", "My notifications"], ["/helpdesk/portal/my-requests", "My Requests"],
-  ["/helpdesk/portal/approve", "My approvals"], ["/helpdesk/portal/kb", "Knowledge Base"], ["/helpdesk/kb", "Knowledge Base"],
+  ["/helpdesk/my-notifications", "My notifications"], ["/helpdesk/portal/my-requests", "My requests"],
+  ["/helpdesk/portal/approve", "My approvals"], ["/helpdesk/portal/kb", "Knowledge base"], ["/helpdesk/kb", "Knowledge base"],
   ["/helpdesk/releases", "Releases"], ["/helpdesk/home", "Help Desk"], ["/dashboard", "Performance"],
   ["/helpdesk/portal", "Self-service"], ["/helpdesk/portal/my-approvals", "My approvals"], // rd-portal
   ["/helpdesk/portal/request", "Request something"], ["/helpdesk/portal/report", "Report an issue"],

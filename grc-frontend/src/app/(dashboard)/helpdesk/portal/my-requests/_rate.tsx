@@ -58,7 +58,7 @@ export function RateCard({ id, rating, comment, onDone }: { id: string; rating: 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const saved = starIndex(opts, rating);
-  // "Rate" in My Requests links here with #rate: the card mounts after the request loads, so scroll then
+  // "Rate" in My requests links here with #rate: the card mounts after the request loads, so scroll then
   useEffect(() => { if (window.location.hash === "#rate") document.getElementById("rate")?.scrollIntoView({ block: "center" }); }, []);
 
   const submit = async () => {

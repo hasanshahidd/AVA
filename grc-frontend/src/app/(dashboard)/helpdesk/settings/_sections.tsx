@@ -856,7 +856,7 @@ export function GeneralSection() {
               </div>
             )}
           </div>
-          <Field label="Auto-assignment" hint="How new and re-routed tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service Catalogue → Skill requirements), falling back to round robin. Weighted uses the member weights on Help Desk → Teams.">
+          <Field label="Auto-assignment" hint="How new and re-routed tickets are shared among a team's agents. Skills-based uses agent skills (Agents) and required skills (Service catalogue → Skill requirements), falling back to round robin. Weighted uses the member weights on Help Desk → Teams.">
             <Select value={s.assignment_strategy || "round_robin"} onChange={(e) => set({ assignment_strategy: e.target.value })}>
               <option value="round_robin">Round robin (take turns)</option>
               <option value="load_balanced">Load balanced (fewest open tickets first)</option>

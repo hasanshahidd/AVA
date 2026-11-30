@@ -36,10 +36,10 @@ export const FLOWS: Record<Proc, FlowDef> = {
   service_request: {
     noun: "service request", plural: "Service requests", href: "/helpdesk/service-requests", endpoint: "/helpdesk/service-requests",
     what: "A standard ask from the catalogue (access, hardware, onboarding): nothing is broken, someone needs something.",
-    afterCreate: "If the catalogue item needs sign-off it waits for the approver first; otherwise it goes straight to the fulfilment team. The requester can follow it in My Requests.",
+    afterCreate: "If the catalogue item needs sign-off it waits for the approver first; otherwise it goes straight to the fulfilment team. The requester can follow it in My requests.",
     steps: [
       s("request", "Submitted", "Requester", "Picked from the service catalogue in the portal, or raised by an agent."),
-      s("approve", "Approval", "Named approver", "Items that need sign-off wait here for the approver (My Approvals); others skip this step."),
+      s("approve", "Approval", "Named approver", "Items that need sign-off wait here for the approver (My approvals); others skip this step."),
       s("fulfil", "Fulfilment", "Fulfilment team", "Work through the fulfilment tasks (Work tab), then Resolve."),
       s("confirm", "Confirm", "Requester", "The requester confirms it is done; otherwise it closes automatically after the wait."),
       s("close", "Closed", "Agent (or auto-close)", "Closed: the request is complete."),
@@ -148,7 +148,7 @@ export function flowPosition(t: FlowTicket, ctx: FlowCtx = {}): Position {
   if (cancelled(t)) return ended(isReq && approval === "rejected" ? "approve" : isReq ? "fulfil" : t.agent ? "work" : "assign");
   if (isClosed(t)) return done(true, noApproval);
   if (isReq && approval === "pending_approval") {
-    return at("approve", { title: "Waiting for approval", who: who("approve"), text: "The named approvers decide in My Approvals; work starts once it is approved. The requester can't approve their own request.", cta: null });
+    return at("approve", { title: "Waiting for approval", who: who("approve"), text: "The named approvers decide in My approvals; work starts once it is approved. The requester can't approve their own request.", cta: null });
   }
   const raw = nextStep(t, ctx);
   if (!raw) return done(true, noApproval);
@@ -173,7 +173,7 @@ function changePosition(t: FlowTicket, at: (k: string, n: Position["next"]) => P
   switch (a) {
     case "closed": return done();
     case "pending_approval":
-      return at("authorise", { title: "Waiting for approval", who: who("authorise"), text: "The approvers named below approve or reject it here or in My Approvals. Whoever raised the change cannot approve it.", cta: "vote" });
+      return at("authorise", { title: "Waiting for approval", who: who("authorise"), text: "The approvers named below approve or reject it here or in My approvals. Whoever raised the change cannot approve it.", cta: "vote" });
     case "approved":
       return at("schedule", { title: "Next: Schedule", who: t.agent || who("schedule"), text: "Set the planned window. It appears on the change calendar, where clashes with other changes and freeze periods are flagged.", cta: "schedule" });
     case "scheduled":

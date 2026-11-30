@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Knowledge Base → "Knowledge from resolved tickets" (ai-kb).
+ * Knowledge base → "Knowledge from resolved tickets" (ai-kb).
  *
  * When a ticket is resolved the AI writes a draft article from its masked thread
  * (backend kb_capture). KB authors review the drafts here: edit, publish or
