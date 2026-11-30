@@ -136,6 +136,18 @@ console.log("helpdesk-flows self-check: ok");
   assert.equal(nextSentence(sr, p1, { fulfilment: f }), "Fulfil: 1 task left: Hand over laptop.");
   const p2 = pos(sr, { fulfilment: { done: 3, total: 3 }, canResolve: true });
   assert.equal(p2.next.cta, "resolve");
+  // qa5 #314: assigned, never answered, still "Submitted", every task ticked -> Resolve (header button), not Start work
+  const fresh = { ...open, process: "service_request", agent: "a@x", status: "Submitted" };
+  const p3 = pos(fresh, { fulfilment: { done: 3, total: 3 }, canResolve: true });
+  assert.equal(p3.next.cta, "resolve");
+  assert.equal(nextSentence(fresh, p3, { fulfilment: { done: 3, total: 3 } }), "All tasks done: resolve it so the requester can confirm.");
+  assert.equal(pos(fresh, { fulfilment: { done: 1, total: 3 }, canResolve: true }).next.cta, "fulfil", "tasks left: Fulfil");
+  assert.equal(pos(fresh, { fulfilment: { done: 0, total: 0 }, canResolve: true }).next.cta, "start", "no tasks: Start work");
+  // the other processes keep their buttons
+  assert.equal(pos({ ...open, process: "incident", agent: "a@x", status: "Open" }, { canResolve: true }).next.cta, "start");
+  assert.equal(pos({ ...open, process: "incident", agent: "a@x", status: "In Progress", first_responded_on: "x" }, { canResolve: true }).next.cta, "resolve");
+  assert.equal(pos({ ...open, process: "problem" }).next.cta, "assign_me");
+  assert.ok(pos({ process: "change", approval_state: "approved" }).next.cta);
   const pend = { ...open, process: "service_request", approval_state: "pending_approval" };
   assert.equal(nextSentence(pend, pos(pend), { approvers: ["Sara Khan"] }), "Waiting for approval from Sara Khan.");
   const doneReq = { process: "service_request", status: "Resolved", status_category: "Resolved", agent: "a@x" };
