@@ -101,7 +101,8 @@ export function usePriorityPreview(impact: string, urgency: string, process: str
 export function PriorityLine({ impact, urgency, process, boxed = true }: { impact: string; urgency: string; process: string; boxed?: boolean }) {
   const { data, loading } = usePriorityPreview(impact, urgency, process);
   const sla = data ? slaSentence(data) : "";
-  const body = loading ? <span className="text-[#94A3B8]">Working out the priority…</span>
+  const body = !impact || !urgency ? <span className="text-[#64748B]">Answer {!impact ? "who is affected" : "how urgent it is"} to see the priority and response times.</span>
+    : loading ? <span className="text-[#94A3B8]">Working out the priority…</span>
     : !data?.priority ? <span className="text-[#64748B]">The team sets the priority when they pick it up.</span>
     : (
       <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -140,16 +141,16 @@ export function Question({ label, n, required, tag, hint, error, children }: {
 
 const DOT: Record<string, string> = { low: "bg-sky-400", medium: "bg-amber-400", high: "bg-red-500" };
 /** Pick-one cards (a radio group). */
-export function ChoiceCards({ label, options, value, onChange, cols = 3 }: {
-  label: string; options: Choice[]; value: string; onChange: (v: string) => void; cols?: 2 | 3;
+export function ChoiceCards({ id, label, options, value, onChange, cols = 3 }: {
+  id?: string; label: string; options: Choice[]; value: string; onChange: (v: string) => void; cols?: 2 | 3;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className={`grid gap-2 ${cols === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+    <div id={id} role="radiogroup" aria-label={label} className={`grid gap-2 ${cols === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
       {options.map((o) => {
         const on = value === o.value;
         return (
           <button key={o.value} type="button" role="radio" aria-checked={on} onClick={() => onChange(o.value)}
-            className={`rounded-xl border px-3.5 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#005B96]/40 ${
+            className={`cursor-pointer rounded-xl border px-3.5 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#005B96]/40 ${
               on ? "border-[#005B96] bg-[#005B96]/5 shadow-sm" : "border-[#E2E5EC] bg-white hover:border-[#005B96]/40"}`}>
             <span className="flex items-center gap-2">
               <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[o.value] || "bg-slate-400"}`} aria-hidden="true" />

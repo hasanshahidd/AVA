@@ -32,7 +32,7 @@ import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { FillSummary, FillTagChip, FillWithAiButton, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
-import { FOR_WHOM, HOW_SOON, asLevel, choiceLabel, matrixInput, type Level } from "../_priority";
+import { FOR_WHOM, HOW_SOON, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import {
   CategoryIcon, ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, StepIndicator,
 } from "../_portal_ui";
@@ -78,7 +78,7 @@ export default function RequestSomething() {
   const [item, setItem] = useState<Item | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState("");
-  const [affected, setAffected] = useState<Level>("low");
+  const [affected, setAffected] = useState<Answer>(""); // required: the requester answers it
   const [urgency, setUrgency] = useState<Level>("medium");
   const [asset, setAsset] = useState<PickedAsset | null>(null);
   const [locationId, setLocationId] = useState("");
@@ -95,7 +95,7 @@ export default function RequestSomething() {
   const draft = useSessionDraft<Draft>(`portal-request:${item?.key || ""}`, !!item && !done,
     { answers, notes, affected, urgency, asset, locationId }, ["answers", "notes"],
     (d) => {
-      setAnswers(d.answers || {}); setNotes(d.notes || ""); setAffected(asLevel(d.affected, "low"));
+      setAnswers(d.answers || {}); setNotes(d.notes || ""); setAffected(asLevel(d.affected, ""));
       setUrgency(asLevel(d.urgency, "medium")); setAsset(d.asset ?? null); setLocationId(d.locationId || "");
     });
 
@@ -117,7 +117,7 @@ export default function RequestSomething() {
   const pickItem = (i: Item, fresh = false) => {
     setErr(null);
     if (!fresh && i.key === item?.key) return; // Back and pick the same item: every answer stays
-    setItem(i); setAnswers({}); setNotes(""); setAffected(asLevel(i.impact, "low")); setUrgency(asLevel(i.urgency, "medium"));
+    setItem(i); setAnswers({}); setNotes(""); setAffected(""); setUrgency(asLevel(i.urgency, "medium"));
   };
   const openItem = (i: Item) => {
     setCategoryKey(i.categoryKey); setCategoryName(i.category);
@@ -143,6 +143,7 @@ export default function RequestSomething() {
       if (m.length) return `Answer ${m.length === 1 ? `“${m[0].label}”` : `the ${m.length} questions marked *`} to carry on.`;
       if (item.key === OTHER_KEY && isEmptyHtml(notes)) return "Describe what you need in “Anything else we should know?”.";
     }
+    if (s === S_WHEN && !affected) return "Choose who it's for: it sets the priority.";
     return null;
   };
   const next = () => {
@@ -232,7 +233,7 @@ export default function RequestSomething() {
     paused: draft.restored,
     fields: {
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
-      impact: { value: affected, set: (v) => setAffected(asLevel(v, "low")) },
+      impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
     },
   });
 
@@ -273,7 +274,7 @@ export default function RequestSomething() {
 
   const reset = () => {
     setDone(null); setStep(0); setCategoryKey(null); setCategoryName(""); setServiceKey(null); setServiceName("");
-    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setAffected("low"); setUrgency("medium"); setAsset(null);
+    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setAffected(""); setUrgency("medium"); setAsset(null);
     setLocationId(""); setErr(null); setFiles([]);
   };
 
@@ -341,7 +342,7 @@ export default function RequestSomething() {
 
               {step === S_DETAILS && item && (
                 <div className="flex flex-col gap-5">
-                  {draft.restored && <DraftBanner onDiscard={() => { draft.clear(); setAnswers({}); setNotes(""); setAffected(asLevel(item.impact, "low")); setUrgency(asLevel(item.urgency, "medium")); setAsset(null); setLocationId(""); }} />}
+                  {draft.restored && <DraftBanner onDiscard={() => { draft.clear(); setAnswers({}); setNotes(""); setAffected(""); setUrgency(asLevel(item.urgency, "medium")); setAsset(null); setLocationId(""); }} />}
                   <ItemPage item={item} onSolved={(a) => { draft.clear(); setSolved(a); }} />
                   <FillSummary fill={fill} />
                   {item.fields.length > 0 && (
@@ -365,7 +366,8 @@ export default function RequestSomething() {
                 <div className="flex flex-col gap-5">
                   <StepHead title="Who is it for, and how soon?" hint="These two answers set the priority, with the same rules the support team uses." />
                   <FillSummary fill={fill} />
-                  <Question n={1} label="Who is it for?" tag={<FillTagChip fill={fill} field="impact" />}>
+                  <Question n={1} label="Who is it for?" required tag={<FillTagChip fill={fill} field="impact" />}
+                    error={errAt === S_WHEN && !affected ? "Pick one: it sets the priority." : null}>
                     <ChoiceCards label="Who is it for?" options={FOR_WHOM} value={affected} onChange={(v) => setAffected(asLevel(v, "low"))} />
                   </Question>
                   <Question n={2} label="How soon do you need it?" tag={<FillTagChip fill={fill} field="urgency" />}>
@@ -570,7 +572,7 @@ function ItemQuestion({ f, value, error, onChange }: { f: Item["fields"][number]
 }
 
 // ── confirmation ────────────────────────────────────────────────────────────
-function Done({ done, affected, urgency, again }: { done: { id: string; item: Item; approval: boolean; attachNote: string | null }; affected: Level; urgency: Level; again: () => void }) {
+function Done({ done, affected, urgency, again }: { done: { id: string; item: Item; approval: boolean; attachNote: string | null }; affected: Answer; urgency: Level; again: () => void }) {
   const { item } = done;
   return (
     <PortalPage icon={ClipboardList} title="Request something" subtitle="Your request is on its way.">
