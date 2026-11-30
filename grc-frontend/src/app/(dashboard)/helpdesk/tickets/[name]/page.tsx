@@ -6,7 +6,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
 import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest, RotateCcw } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, useHd, utcDate } from "../../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, slaWord, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { RichComposer, isEmptyHtml } from "../../RichText";
 import { RichView } from "@/components/editor/RichView";
@@ -42,6 +42,7 @@ import { AgentAssist } from "./_assist";
 import { ItsmSyncCard } from "./_itsmsync";
 import { TicketFamily } from "./_family";
 import { VipChip } from "./_vip";
+import { BackLink, processList } from "../../_back";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
@@ -186,7 +187,7 @@ export default function TicketDetail() {
   if (loading) return <div className="p-6"><Loading what="ticket" /></div>;
   if (!t) return (
     <div className="space-y-4 p-6">
-      <Link href="/helpdesk/tickets" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /> Tickets</Link>
+      <BackLink fallback="/helpdesk/tickets" label="Tickets" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
       {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Ticket not found.</div>}
     </div>
   );
@@ -207,7 +208,7 @@ export default function TicketDetail() {
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-slate-200 bg-white px-6 py-3">
-        <Link href="/helpdesk/tickets" className="mb-1.5 inline-flex items-center gap-1.5 text-[11.5px] text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /> Tickets</Link>
+        <BackLink fallback={processList(t.process)[0]} label={processList(t.process)[1]} className="mb-1.5 inline-flex items-center gap-1.5 text-[11.5px] text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             <div className="font-mono text-[11.5px] text-slate-400">
@@ -477,7 +478,7 @@ export default function TicketDetail() {
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">SLA{sla.policy ? ` · ${sla.policy}` : ""}</span>
             {sla.agreement_status && !changeSlaWaiting(t) && (
-              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : sla.cancelled ? "bg-slate-100 text-slate-500" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : sla.cancelled ? "bg-slate-100 text-slate-500" : "bg-emerald-50 text-emerald-700"}`}>{slaWord(sla.agreement_status, t.process)}</span>
             )}
           </div>
           <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span>{t.status_category === "Resolved" && !sla.first_responded_on ? <NoResponseBadge t={t} sla={sla} /> : <SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} />}</PropRow>

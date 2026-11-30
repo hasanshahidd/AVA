@@ -6,18 +6,23 @@
  * Read GET /helpdesk/service-requests.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef } from "react";
 import { ClipboardList, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
-import { useOverlayParam } from "@/lib/useQueryParam";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 
 export default function HelpDeskServiceRequests() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/service-requests");
-  const [q, setQ] = useState("");
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading);
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
 
@@ -34,7 +39,7 @@ export default function HelpDeskServiceRequests() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={ClipboardList} title="Service Requests" subtitle="Catalog requests — hardware, access, onboarding & more"
         actions={<><ExportButtons name="service-requests" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Category", (t) => t.request_category], ["Subcategory", (t) => t.request_subcategory], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New request</Btn></>} />
 

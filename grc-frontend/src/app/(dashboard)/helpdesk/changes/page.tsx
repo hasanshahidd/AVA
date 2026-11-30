@@ -7,13 +7,14 @@
  * links to the shared ticket detail. Read GET /helpdesk/changes.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef } from "react";
 import { CalendarDays, GitPullRequest, Inbox, Rocket, Search, ShieldAlert } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, timeAgo, useHd, utcDate } from "../_ui";
 import { Btn } from "../_admin";
 import { ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
-import { useOverlayParam } from "@/lib/useQueryParam";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 import { fmtDateTime, toDate } from "../_dates";
@@ -30,7 +31,11 @@ function PlannedWindow({ start, end }: { start?: string | null; end?: string | n
 
 export default function HelpDeskChanges() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/changes");
-  const [q, setQ] = useState("");
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading);
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
 
@@ -44,7 +49,7 @@ export default function HelpDeskChanges() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={GitPullRequest} title="Changes" subtitle="Planned changes moving through the approval workflow"
         actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><ExportButtons name="changes" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Approval", (t) => t.approval_state], ["Type", (t) => t.change_type], ["Risk", (t) => t.change_risk], ["Planned start", (t) => t.planned_start], ["Planned end", (t) => t.planned_end], ["Priority", (t) => t.priority], ["Status", (t) => t.status], ["SLA status", (t) => t.agreement_status], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New change</Btn></>} />
 

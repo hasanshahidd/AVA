@@ -16,6 +16,7 @@ import { apiClient } from "@/lib/api";
 import { Chip, ErrorBanner, Loading, TimelineItem, slaState, useHd, utcDate } from "../../../_ui";
 import { RequestActions } from "./_actions";
 import { HowThisWorks } from "../../../_how";
+import { BackLink } from "../../../_back";
 import { RichComposer } from "../../../RichText";
 import { fmtDateTime } from "../../../_dates";
 
@@ -101,7 +102,7 @@ export default function MyRequestDetail() {
   if (loading) return <div className="p-6"><Loading what="your request" /></div>;
   if (!t) return (
     <div className="mx-auto max-w-3xl space-y-4 p-6">
-      <Link href="/helpdesk/portal/my-requests" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /> My Requests</Link>
+      <BackLink fallback="/helpdesk/portal/my-requests" label="My Requests" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
       {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">We couldn't find that request.</div>}
     </div>
   );
@@ -111,7 +112,7 @@ export default function MyRequestDetail() {
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 text-[#0F172A]">
       <div>
-        <Link href="/helpdesk/portal/my-requests" className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /> My Requests</Link>
+        <BackLink fallback="/helpdesk/portal/my-requests" label="My Requests" className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-xs text-slate-400">#{t.name || id}</span>
           <Chip value={friendly(t.status)} />

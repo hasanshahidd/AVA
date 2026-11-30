@@ -14,7 +14,7 @@
  * thousand tickets; move filtering server-side (list_tickets **filters) beyond that.
  */
 import Link from "next/link";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, changeSlaWaiting } from "../_ui";
@@ -22,6 +22,7 @@ import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
 import { HowThisWorks } from "../_how";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
@@ -104,6 +105,8 @@ function HelpDeskTickets() {
 
   const [f, setF] = useState<Filters>({});
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading); // r10: a ticket's Back lands on the same rows
   const showNew = newForm.isOpen;
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
@@ -229,7 +232,7 @@ function HelpDeskTickets() {
   );
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Ticket} title="Tickets" subtitle="Every request across all processes and departments"
         actions={<>
           {back && <Link href={back} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ArrowLeft size={14} /> {backLabel(back)}</Link>}

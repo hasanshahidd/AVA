@@ -7,19 +7,24 @@
  * subject links to the shared ticket detail. Read GET /helpdesk/problems.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Bug, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { ProblemPanel, linkedIds } from "./_panel";
 import { NewTicketDialog } from "../_newticket";
-import { useOverlayParam } from "@/lib/useQueryParam";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 
 export default function HelpDeskProblems() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/problems");
-  const [q, setQ] = useState("");
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading);
   const [active, setActive] = useState<any | null>(null);
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
@@ -34,7 +39,7 @@ export default function HelpDeskProblems() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Bug} title="Problems" subtitle="Root-cause investigations behind recurring incidents"
         actions={<><ExportButtons name="problems" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Known error", (t) => (t.known_error ? "Yes" : "No")], ["Linked incidents", (t) => linkedIds(t.linked_incident_ids).length], ["Root cause", (t) => (t.root_cause ? "Recorded" : "Pending")], ["SLA status", (t) => t.agreement_status], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New problem</Btn></>} />
 

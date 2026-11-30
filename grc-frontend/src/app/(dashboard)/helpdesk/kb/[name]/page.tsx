@@ -8,7 +8,6 @@
  * same tenant, rendered with prose.
  */
 import { useParams } from "next/navigation";
-import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import { RichView } from "@/components/editor/RichView";
 import remarkGfm from "remark-gfm";
@@ -16,6 +15,7 @@ import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
 import { KbAttachments } from "../../_kbfiles";
 import { HowThisWorks } from "../../_how";
+import { BackLink } from "../../_back";
 import { fmtDate as fmtDay, toDate } from "../../_dates";
 
 const fmtDate = (v?: string | null) =>
@@ -31,9 +31,7 @@ export default function KbArticle() {
   if (!a || error) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 p-6">
-        <Link href="/helpdesk/kb" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700">
-          <ArrowLeft size={15} /> Knowledge Base
-        </Link>
+        <BackLink fallback="/helpdesk/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
         {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Article not found.</div>}
       </div>
     );
@@ -41,9 +39,7 @@ export default function KbArticle() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 p-6 text-[var(--color-text)]">
-      <Link href="/helpdesk/kb" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600">
-        <ArrowLeft size={13} /> Knowledge Base
-      </Link>
+      <BackLink fallback="/helpdesk/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div className="flex items-start justify-between gap-3">
         <div>
           {a.category_name && (

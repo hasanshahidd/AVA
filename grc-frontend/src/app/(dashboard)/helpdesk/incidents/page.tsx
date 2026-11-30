@@ -6,19 +6,24 @@
  * to the shared ticket detail for the conversation. Read GET /helpdesk/incidents.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef } from "react";
 import { AlertCircle, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
-import { useOverlayParam } from "@/lib/useQueryParam";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 import { humanize, impactUrgency } from "@/lib/hdFormat";
 
 export default function HelpDeskIncidents() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/incidents");
-  const [q, setQ] = useState("");
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading);
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
 
@@ -35,7 +40,7 @@ export default function HelpDeskIncidents() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
         actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => humanize(t.impact)], ["Urgency", (t) => humanize(t.urgency)], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
 

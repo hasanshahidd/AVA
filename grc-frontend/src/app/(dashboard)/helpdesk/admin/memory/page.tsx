@@ -126,8 +126,9 @@ function Backfill({ canManage, onDone }: { canManage: boolean; onDone: () => voi
 }
 
 function EpisodesTab({ canManage }: { canManage: boolean }) {
-  const [q, setQ] = useState("");
-  const [query, setQuery] = useState("");
+  const [q, setQParam] = useQueryParam<string>("q", ""); // r10: in the URL, so a ticket's Back keeps the search
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const [query, setQuery] = useState(q.trim());
   const [forgotten, setForgotten] = useState(false);
   const [open, setOpen] = useState<Episode | null>(null);
   const [err, setErr] = useState<string | null>(null);
