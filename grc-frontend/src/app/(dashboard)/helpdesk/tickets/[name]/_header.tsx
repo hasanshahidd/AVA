@@ -6,7 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowUpCircle, Bug, CheckCircle2, ChevronDown, FileText, GitPullRequest, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
+import { ArrowLeft, ArrowUpCircle, Bug, Search, CheckCircle2, ChevronDown, FileText, GitPullRequest, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
 import { EscalateDialog } from "./_escalate";
@@ -16,6 +16,8 @@ import { VipChip } from "./_vip";
 import { useCreateKbArticle } from "./_kbdraft";
 import { aiMenu, headerActions, incidentReportHref, processLabel, type AiItem } from "./_view";
 import { btn, btnPrimary } from "./_kit";
+import { isEnded, rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
+import { FindRootCauseDialog } from "./_find_root_cause";
 
 const MENU_W = 288;
 
@@ -87,13 +89,17 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   const canClose = statuses.some((s) => s.name === "Closed" && !s.current);
   const reopenTo = /resolved|closed/i.test(statuses.find((s) => s.current)?.category || "")
     ? statuses.find((s) => !s.current && s.category === "Open")?.name : undefined;
-  const actions = headerActions(t, { isMajor: !!major?.is_major, isChild: !!major?.parent, canEdit, canManage, rcaApproved });
+  const rca = rcaRules(t, !!data?.related?.problems?.length, !!major?.is_major);
+  const [finding, setFinding] = useState(false);
+  const actions = headerActions(t, { isMajor: !!major?.is_major, isChild: !!major?.parent, canEdit, canManage, rcaApproved, rca });
   const kb = useCreateKbArticle(t, onNote);
   const done = (msg: string) => { onNote(msg); reload(); };
   const pick = (id: AiItem["id"]) => {
     if (id === "reply" || id === "summary") onAssist(id);
     else if (id === "resolution") onResolve();
-    else if (id === "rca") goTab("rca", { view: null, run: "1" });
+    else if (id === "rca" && rca.mode === "own") goTab("rca", { view: null, run: isEnded(t) ? null : "1", step: "analyse" });
+    else if (id === "rca") (rca.find ? setFinding(true) : goTab("rca", { view: null, run: null }));
+    else if (id === "fill_record") goTab("rca", { view: null, run: null, step: "record", fill: "1" });
     else if (id === "kb") kb.create();
   };
   const [list, listLabel] = processList(t.process);
@@ -134,7 +140,7 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
         {/* owner #30: primary actions only (Reply, Resolve; Close once resolved; Reopen when finished); everything
             else is in More, per the process/state rules (_view.ts). Every button says what it does. */}
         <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
-          <AiMenu items={aiMenu(t, { isMajor: !!major?.is_major, canEdit, canResolve: !!data?.can_resolve })} onPick={pick} busy={kb.busy} />
+          <AiMenu items={aiMenu(t, { isMajor: !!major?.is_major, canEdit, canManage, canResolve: !!data?.can_resolve, rca })} onPick={pick} busy={kb.busy} />
           {actions.includes("reply") && <button onClick={onReply} title="Write to the requester, or add an internal note" className={btnPrimary}><MessageSquare size={14} /> Reply</button>}
           {data?.can_resolve ? (
             <button onClick={onResolve} title="Mark the fix as done: add a resolution code and notes; the requester is told"
@@ -147,10 +153,17 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
             <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} title="Close it now that the requester confirmed the fix" className={btn}><XCircle size={14} /> Close</button>
           )}
           {reopenTo && <button onClick={() => act("status", { status: reopenTo }, `Ticket reopened: it is back in ${reopenTo}.`)} title={`Reopen it: move it back to ${reopenTo}`} className={btn}><RotateCcw size={14} /> Reopen</button>}
+          {actions.includes("find_root_cause") && (
+            <button onClick={() => (t.process === "change" ? setFinding(true) : goTab("rca", { view: null, run: "1", step: "analyse" }))}
+              title={t.process === "change" ? "Raise a problem from this failed change (or link an open one) and run the RCA on it" : "Open Root cause and run the AI analysis on this incident"}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#005B96]/25 bg-white px-3 text-[12.5px] font-medium text-[#005B96] hover:bg-[#F5F9FC]"><Search size={14} /> Find root cause</button>
+          )}
           <MoreMenu name={t.name || name} data={data} items={more} />
         </div>
         {dlg === "escalate" && data?.escalation && <EscalateDialog t={t} esc={data.escalation} onClose={() => setDlg(null)} onDone={(m) => { setDlg(null); done(m); }} />}
         {(dlg === "problem" || dlg === "change") && <ConvertDialog base={base} target={dlg} onClose={() => setDlg(null)} />}
+        {finding && <FindRootCauseDialog name={t.name || name} onClose={() => setFinding(false)}
+          onDone={(msg) => { setFinding(false); done(msg); goTab("rca", { view: null, run: null }); }} />}
       </div>
     </div>
   );

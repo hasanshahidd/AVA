@@ -13,17 +13,21 @@ import { useEffect, useRef, useState } from "react";
 import { BookOpen, FileText, Sparkles, X } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, hdCall } from "../../_admin";
+import { markdownToHtml } from "@/components/editor/content";
+import { RichView } from "@/components/editor/RichView";
 
 type Summary = { summary: string; needs: string; done: string; next_step: string };
 type Draft = { reply: string; articles: { name: string; title: string; url?: string }[]; basis?: "knowledge base" | "ai" };
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-// plain text -> composer HTML: blank lines split paragraphs, single newlines become <br>
-const toHtml = (text: string) => text.split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
+// owner F3: the AI writes Markdown (numbered steps, **bold**, `code`, ``` blocks); it goes into the composer as rich
+// content through the same renderer the KB uses, so lists, bold and code survive and pick up the house email style
+const toHtml = (text: string) => markdownToHtml(text);
 
 /** `trigger`: the header's AI menu asks for a summary or a reply draft (rd-ticket); `at` makes each ask new. */
-export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
+export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {
   name: string; onUseReply: (html: string) => void; trigger?: { kind: "summary" | "reply"; at: number } | null;
+  /** owner F4: what the summary reads, e.g. "description + 3 replies + 2 internal notes" */
+  basis?: string;
   onTriggered?: () => void; // the ask was handled: the page drops it so a remount never asks the AI again
 }) {
   const status = useHd<{ ai: boolean; note: string }>("/helpdesk/ai/kb-status");
@@ -74,10 +78,11 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
       {summary && (
         <div className="mt-1 rounded-lg bg-white p-3 text-[12.5px] leading-relaxed text-slate-700 shadow-[0_0_0_1px_#E2E5EC]">
           <div className="mb-1 inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500"><FileText size={12} /> Summary</div>
+          {basis && <p className="m-0 mb-1.5 text-[11.5px] text-slate-500">Based on: {basis} (knowledge base not used).</p>}
           <p className="m-0">{summary.summary}</p>
-          <p className="m-0 mt-1.5"><span className="font-semibold">Needs:</span> {summary.needs}</p>
-          <p className="m-0"><span className="font-semibold">Done so far:</span> {summary.done}</p>
-          <p className="m-0"><span className="font-semibold">Next step:</span> {summary.next_step}</p>
+          <p className="m-0 mt-1.5"><span className="font-semibold">What they need:</span> {summary.needs}</p>
+          <p className="m-0"><span className="font-semibold">What&apos;s been done:</span> {summary.done}</p>
+          <p className="m-0"><span className="font-semibold">Suggested next step:</span> {summary.next_step}</p>
         </div>
       )}
       {draft && (
@@ -96,7 +101,7 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
               <span className="rounded-full bg-amber-50 px-1.5 py-px font-semibold text-amber-800">AI draft (no KB article found)</span>
             </div>
           )}
-          <p className="m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-700">{draft.reply}</p>
+          <div className="text-[12.5px] leading-relaxed text-slate-700"><RichView value={toHtml(draft.reply)} /></div>
           <div className="mt-2 flex justify-end gap-2">
             <Btn onClick={() => setDraft(null)} title="Throw this draft away">Discard</Btn>
             <Btn variant="primary" onClick={use} title="Put it in the reply box for you to edit and send">Use in reply</Btn>

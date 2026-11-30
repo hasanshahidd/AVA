@@ -6,12 +6,26 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { Avatar, Chip, AVAIL_CHIP, PageHeader, RefreshBtn, Table, Empty, ErrorBanner, Loading, useHd } from "../_ui";
 import { SkillChips, SkillEditor, SkillsHowTo } from "../_skills";
 import { HelpDeskAccess } from "./_access";
+import { NewBtn, Btn, hdCall } from "../_admin";
+import { AgentForm } from "../settings/_sections";
+import { alertDialog } from "../_confirm";
 
 export default function AgentsPage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/agents");
   const skills = useHd<{ agents: Record<string, any[]>; known: string[] }>("/helpdesk/skills");
   const canManage = usePermissions().hasPermission("helpdesk:settings:manage");
   const [editing, setEditing] = useState<any | null>(null);
+  // rd-flows: one "Agents & access" page (the old Settings → Agents is merged in): add, (de)activate, skills, access
+  const statuses = useHd<{ agent_statuses: any[] }>(canManage ? "/helpdesk/agent-statuses" : "/helpdesk/agents");
+  const enabledStatuses = (statuses.data?.agent_statuses || []).filter((x: any) => x.enabled);
+  const [adding, setAdding] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const setActive = async (email: string, is_active: boolean) => {
+    setPending(email);
+    const r = await hdCall("post", `/helpdesk/agents/${encodeURIComponent(email)}/active`, { is_active });
+    setPending(null);
+    if (r.ok) reload(); else void alertDialog(r.error || "The change did not go through. Please try again.", "Could not update");
+  };
   const [q, setQ] = useState("");
   const agents: any[] = Array.isArray(data?.agents) ? data.agents : [];
   const rows = useMemo(() => {
@@ -23,7 +37,7 @@ export default function AgentsPage() {
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={Headset} title="Agents" subtitle={`${agents.length} support agent${agents.length === 1 ? "" : "s"}`}
+      <PageHeader icon={Headset} title="Agents & access" subtitle={`${agents.length} support agent${agents.length === 1 ? "" : "s"} · who works tickets, their skills, and who may use the Help Desk`}
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -31,11 +45,12 @@ export default function AgentsPage() {
               className="w-60 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
+          {canManage && <NewBtn label="New agent" onClick={() => setAdding(true)} disabled={enabledStatuses.length === 0} />}
         </>} />
       <SkillsHowTo />
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="agents" /> : rows.length === 0 ? <Empty icon={Headset} title="No agents found" hint={q ? "Try a different search." : canManage ? "Switch on Agent for a user under Help Desk access below." : undefined} /> : (
-        <Table head={["Agent", "Email", "Team", "Skills", "Availability", "Status"]}>
+        <Table head={["Agent", "Email", "Team", "Skills", "Availability", "Status", ...(canManage ? [""] : [])]}>
           {rows.map((a) => {
             const active = a.is_active !== false && a.is_active !== 0;
             return (
@@ -50,7 +65,13 @@ export default function AgentsPage() {
                   </div>
                 </td>
                 <td className="px-4 py-2.5"><Chip value={a.availability || "Unavailable"} map={AVAIL_CHIP} /></td>
-                <td className="px-4 py-2.5"><span className="inline-flex items-center gap-1.5 text-xs text-slate-600"><span className={`h-2 w-2 rounded-full ${active ? "bg-emerald-500" : "bg-slate-300"}`} />{active ? "Active" : "Inactive"}</span></td>
+                <td className="px-4 py-2.5"><span className="inline-flex items-center gap-1.5 text-xs text-slate-600"><span className={`h-2 w-2 rounded-full ${active ? "bg-emerald-500" : "bg-slate-300"}`} />{active ? "Active" : "Inactive"}</span>
+                  {a.can_work === false && <span className="mt-0.5 block text-[11px] font-semibold text-amber-700" title="Their role can't view and edit tickets: give them the Help Desk Agent role below.">No ticket access</span>}</td>
+                {canManage && (
+                  <td className="px-4 py-2.5 text-right">
+                    <Btn variant={active ? "ghost" : "primary"} busy={pending === a.email} onClick={() => setActive(a.email, !active)}>{active ? "Deactivate" : "Activate"}</Btn>
+                  </td>
+                )}
               </tr>
             );
           })}
@@ -63,6 +84,7 @@ export default function AgentsPage() {
           known={skills.data?.known || []} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); skills.reload(); }} />
       )}
       {canManage && <HelpDeskAccess onAgentsChanged={reload} />}
+      {adding && <AgentForm statuses={enabledStatuses} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} />}
     </div>
   );
 }

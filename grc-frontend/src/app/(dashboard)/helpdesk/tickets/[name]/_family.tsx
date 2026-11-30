@@ -28,13 +28,14 @@ const PROCESSES: [string, string][] = [
 ];
 const ids = (s: string) => Array.from(new Set(s.split(/[\s,]+/).map((x) => Number(x.replace(/^#/, ""))).filter((n) => n > 0)));
 
-function RefRow({ r, onRemove }: { r: Ref; onRemove?: () => void }) {
+function RefRow({ r, onRemove, why }: { r: Ref; onRemove?: () => void; why?: string }) {
   return (
     <li className="flex items-center gap-1.5 text-[12.5px]">
       <Link href={`/helpdesk/tickets/${encodeURIComponent(r.name)}`} className="flex min-w-0 flex-1 items-center gap-1.5 hover:underline">
         <span className="font-mono text-[11px] text-[var(--color-base)]">#{r.name}</span>
         <span className={`min-w-0 flex-1 truncate ${r.resolved ? "text-slate-400 line-through" : "text-slate-700"}`}>{r.subject || "(no subject)"}</span>
         {r.status && <span className="shrink-0 text-[10.5px] text-slate-400">{r.status}</span>}
+        {why && <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{why}</span>}
       </Link>
       {onRemove && <button onClick={onRemove} aria-label={`Unlink #${r.name}`} className="text-slate-300 hover:text-rose-500"><X size={13} /></button>}
     </li>
@@ -117,7 +118,7 @@ export function TicketFamily({ name, family, onChanged }: { name: string; family
         <div>
           <div className="mb-1 text-[11px] font-medium text-slate-400">Parent</div>
           {family.parent ? (
-            <ul><RefRow r={family.parent} onRemove={canEdit ? () => run(hdCall("put", `${base}/parent`, { parent_id: null })) : undefined} /></ul>
+            <ul><RefRow r={family.parent} why="Parent: set by an agent" onRemove={canEdit ? () => run(hdCall("put", `${base}/parent`, { parent_id: null })) : undefined} /></ul>
           ) : canEdit ? (
             <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); const [p] = ids(parent); if (p) run(hdCall("put", `${base}/parent`, { parent_id: p }), () => setParent("")); }}>
               <Input value={parent} onChange={(e) => setParent(e.target.value)} placeholder="Parent ticket #" aria-label="Parent ticket number" className="!py-1 !text-[12px]" />
@@ -129,7 +130,7 @@ export function TicketFamily({ name, family, onChanged }: { name: string; family
           <div className="mb-1 text-[11px] font-medium text-slate-400">Children ({kids.length})</div>
           {kids.length === 0 && <p className="text-xs text-slate-400">{canEdit ? "No children yet: create one with New child, or link existing tickets below." : "No child tickets."}</p>}
           <ul className="space-y-1">
-            {kids.map((c) => <RefRow key={c.name} r={c} onRemove={canEdit ? () => run(hdCall("delete", `${base}/children/${encodeURIComponent(c.name)}`)) : undefined} />)}
+            {kids.map((c) => <RefRow key={c.name} r={c} why="Child: grouped by an agent" onRemove={canEdit ? () => run(hdCall("delete", `${base}/children/${encodeURIComponent(c.name)}`)) : undefined} />)}
           </ul>
           {canEdit && (
             <form className="mt-1.5 flex gap-1.5" onSubmit={(e) => { e.preventDefault(); if (ids(add).length) linkChildren(); }}>

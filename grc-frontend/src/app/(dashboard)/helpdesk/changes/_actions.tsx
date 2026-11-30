@@ -68,7 +68,7 @@ export function ApprovalBadge({ state }: { state?: string | null }) {
 }
 
 /** hdCall + the 200 {ok:false, error} logical-rejection shape → one error string or null. */
-async function post(path: string, body: unknown, fallback: string): Promise<{ error: string | null; data?: any }> {
+export async function post(path: string, body: unknown, fallback: string): Promise<{ error: string | null; data?: any }> {
   const r = await hdCall("post", path, body);
   if (!r.ok) return { error: r.error || fallback };
   if (r.data?.ok === false) return { error: r.data.error || fallback };
@@ -130,7 +130,7 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
   );
 }
 
-function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
+export function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
   const [start, setStart] = useState(toLocalInput(change.planned_start));
   const [end, setEnd] = useState(toLocalInput(change.planned_end));
   const [busy, setBusy] = useState(false);
@@ -174,7 +174,7 @@ function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () =
 
 /** B25 — structured Post-Implementation Review, recorded in the Review stage.
  * Reviewed-by/at are stamped server-side from the signed-in user + clock. */
-function PirModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
+export function PirModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
   const prev = change.pir || {};
   const [outcome, setOutcome] = useState<string>(prev.outcome || "successful");
   const [objectivesMet, setObjectivesMet] = useState<boolean>(prev.objectives_met ?? true);
@@ -234,7 +234,7 @@ function PirModal({ change, onClose, onDone }: { change: any; onClose: () => voi
 
 /** B22 — "Complete & close" is a recorded governance sign-off: the closer, time
  * and comment land on the change's approval trail as a 'closure' approval. */
-function CompleteModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
+export function CompleteModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);

@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, LogOut, UserCircle, Users } from 'lucide-react';
+import { BellRing, ChevronDown, LogOut, UserCircle, Users } from 'lucide-react';
+import { usePermissions } from '@/hooks/usePermissions';
 import Link from 'next/link';
 import { apiClient } from '@/lib/api';
 import GlobalSearch from '@/components/search/GlobalSearch';
@@ -190,6 +191,8 @@ export default function Header() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Help Desk (rd-flows): personal notification preferences live in the user menu, not the Help Desk sidebar
+  const canHelpDesk = usePermissions().hasPermission('helpdesk:tickets:view');
   const handleLogout = async () => {
     try {
       await apiClient.post('/auth/logout');
@@ -419,6 +422,20 @@ export default function Header() {
                   >
                     <UserCircle size={16} className="text-[var(--color-text-muted)]" />
                     Admin Users
+                  </button>
+                )}
+
+                {canHelpDesk && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      router.push('/helpdesk/my-notifications');
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[var(--color-text)] transition-colors hover:bg-[var(--color-subtle)]"
+                  >
+                    <BellRing size={16} className="text-[var(--color-text-muted)]" />
+                    My notification settings
                   </button>
                 )}
 

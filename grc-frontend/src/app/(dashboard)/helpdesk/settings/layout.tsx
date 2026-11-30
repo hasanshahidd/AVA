@@ -10,7 +10,7 @@ import { SETTINGS_ICONS } from "./_registry";
 export default function SettingsLayout({ children }: { children: ReactNode }) {
   return (
     <AreaShell area="Help Desk settings" areaHref={`${SETTINGS}/general`} icon={Settings} groups={SETTINGS_NAV} icons={SETTINGS_ICONS}
-      subtitle="Departments, agents, ticket set-up, priorities and SLAs. Items with an arrow are managed in Governance.">
+      subtitle="One place to set up the service desk: people, service levels, approvals and escalations, channels and tickets. Items with an arrow open a page outside Settings.">
       {children}
     </AreaShell>
   );

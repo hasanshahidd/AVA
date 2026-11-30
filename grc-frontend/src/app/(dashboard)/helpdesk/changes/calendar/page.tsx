@@ -9,9 +9,10 @@
  */
 import Link from "next/link";
 import { useState } from "react";
-import { AlertTriangle, ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Pencil, Rocket, Snowflake, Trash2 } from "lucide-react";
+import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, Pencil, Rocket, Snowflake, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "../../_ui";
+import { ChangesNav } from "../_nav";
 import { fromLocalInput, toLocalInput, windowError } from "../../_datetime";
 import { HowThisWorks } from "../../_how";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Textarea, hdCall, useConfirmDelete } from "../../_admin";
@@ -98,8 +99,8 @@ ${r.readiness?.ready ? "Ready" : "Not ready"}`}
 
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
-      <PageHeader icon={CalendarDays} title="Change calendar" subtitle="Planned change windows, releases, clashes and freeze periods"
-        actions={<Link href="/helpdesk/changes" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Changes</Link>} />
+      <PageHeader icon={CalendarDays} title="Changes" subtitle="Planned change windows, releases, clashes and freeze periods" />
+      <ChangesNav />
       <HowThisWorks>
         Each change appears on the days of its planned window, coloured by approval state with a left edge for risk. A red ring
         means it clashes: another live change overlaps in time and touches the same configuration item or business service, so

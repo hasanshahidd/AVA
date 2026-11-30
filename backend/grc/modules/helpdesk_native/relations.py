@@ -34,6 +34,10 @@ def _ref(t: HDTicket) -> dict:
         "subject": t.subject,
         "process": t.process or "incident",
         "status": t.status.label_agent if t.status else None,
+        # rd-flows G2: a problem's conversation shows who its incidents affect and how recent they are
+        "requester": t.contact or t.raised_by,
+        "created": t.created_at.isoformat() if t.created_at else None,
+        "modified": t.updated_at.isoformat() if t.updated_at else None,
     }
 
 

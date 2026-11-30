@@ -7,6 +7,7 @@ import { PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, useHd } from "../_
 import { NewBtn, hdCall } from "../_admin";
 import { ConfirmDelete } from "../_crud";
 import { MacroForm } from "./_macro_form";
+import { HowThisWorks } from "../_how";
 
 // Canned responses and macros are ONE store (saved replies): a reply with actions is a
 // macro. Writes are gated on helpdesk:kb:author.
@@ -25,7 +26,7 @@ export default function CannedResponsesPage() {
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={MessageSquareText} title="Canned Responses & Macros" subtitle={`${items.length} saved repl${items.length === 1 ? "y" : "ies"}`}
+      <PageHeader icon={MessageSquareText} title="Saved replies & macros" subtitle={`${items.length} saved repl${items.length === 1 ? "y" : "ies"} · inserted from the reply box on a ticket`}
         actions={<>
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -35,6 +36,13 @@ export default function CannedResponsesPage() {
           <RefreshBtn onClick={reload} loading={loading} />
           {canWrite && <NewBtn label="New reply / macro" onClick={() => setEditing(null)} />}
         </>} />
+      {/* owner 30 Nov: say what each one is and where it is used */}
+      <HowThisWorks>
+        A <b>saved reply</b> is reusable text: on a ticket, open Reply and pick it from <b>Insert saved reply</b>; it goes into
+        the reply box for you to edit before sending. A <b>macro</b> is a saved reply plus actions: one click (Macro, in the
+        reply box) sends the reply and sets the status, priority, team or assignee it lists, so a routine step is done in one
+        go. Both live here; anyone can use them, and people with knowledge-author rights can add or change them.
+      </HowThisWorks>
       <div className="rounded-xl border border-[#E2E5EC] bg-white px-4 py-3 text-[12.5px] text-[#475569]">
         <div className="mb-1 font-semibold text-[#0F172A]">How this works</div>
         A <b>canned response</b> is reply text agents insert from the ticket composer (“Insert canned reply”).
