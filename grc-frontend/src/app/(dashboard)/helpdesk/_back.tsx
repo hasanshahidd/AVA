@@ -42,6 +42,8 @@ const PLACES: [string, string][] = [
   ["/helpdesk/my-notifications", "My notifications"], ["/helpdesk/portal/my-requests", "My Requests"],
   ["/helpdesk/portal/approve", "My approvals"], ["/helpdesk/portal/kb", "Knowledge Base"], ["/helpdesk/kb", "Knowledge Base"],
   ["/helpdesk/releases", "Releases"], ["/helpdesk/home", "Help Desk"], ["/dashboard", "Performance"],
+  ["/helpdesk/portal", "Self-service"], ["/helpdesk/portal/my-approvals", "My approvals"], // rd-portal
+  ["/helpdesk/portal/request", "Request something"], ["/helpdesk/portal/report", "Report an issue"],
 ];
 
 /** The name of an in-app page for a back link ("Incidents", "Ticket #12"), or null when it has none. */

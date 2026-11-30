@@ -192,6 +192,7 @@ const navigation: NavEntry[] = [
         name: 'End-user Portal',
         icon: ClipboardCheck,
         items: [
+          { name: 'Self-service home', href: '/helpdesk/portal',           icon: Home,              requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
           { name: 'Request something', href: '/helpdesk/portal/request',     icon: ClipboardCheck,    requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'] },
           { name: 'My Requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
           { name: 'My Approvals',      href: '/helpdesk/portal/my-approvals', icon: ShieldCheck,      requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
