@@ -37,7 +37,10 @@ function useWatchers(name: string) {
 const watchersChanged = () => window.dispatchEvent(new Event(WATCH_EVENT));
 
 // ── header menu ──────────────────────────────────────────────────────────────
-export function MoreMenu({ name, data }: { name: string; data: any }) {
+/** One header More-menu action (owner #30): Escalate, Convert, Raise change, Declare major, Incident report. */
+export type MoreItem = { key: string; label: string; title: string; icon: React.ReactNode; onClick: () => void; danger?: boolean };
+
+export function MoreMenu({ name, data, items = [] }: { name: string; data: any; items?: MoreItem[] }) {
   const router = useRouter();
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission("helpdesk:tickets:edit");
@@ -65,19 +68,26 @@ export function MoreMenu({ name, data }: { name: string; data: any }) {
       {links.merged_into && chip("Merged into", links.merged_into)}
       {links.split_from && chip("Split from", links.split_from)}
       <div className="relative">
-        <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}
+        <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} title="More actions: escalate, convert, watch, merge, split"
           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50">
           More <ChevronDown size={14} />
         </button>
         {open && (
-          <div role="menu" className="absolute right-0 z-30 mt-1 w-52 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-            <button role="menuitem" className={item} onClick={toggleWatch}>
+          <div role="menu" className="absolute right-0 z-30 mt-1 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+            {items.map((it) => (
+              <button key={it.key} role="menuitem" title={it.title} className={`${item} ${it.danger ? "!text-red-700" : ""}`}
+                onClick={() => { setOpen(false); it.onClick(); }}>
+                {it.icon} {it.label}
+              </button>
+            ))}
+            {items.length > 0 && <div className="my-1 border-t border-slate-100" />}
+            <button role="menuitem" className={item} onClick={toggleWatch} title="Get notified of every reply and change on this ticket">
               {w?.watching ? <><EyeOff size={14} /> Stop watching</> : <><Eye size={14} /> Watch this ticket</>}
             </button>
-            <button role="menuitem" className={item} disabled={!canEdit || !!links.merged_into} onClick={() => { setOpen(false); setDialog("merge"); }}>
+            <button role="menuitem" className={item} disabled={!canEdit || !!links.merged_into} title="Close this ticket as a duplicate of another and move its thread there" onClick={() => { setOpen(false); setDialog("merge"); }}>
               <GitMerge size={14} /> Merge into another ticket…
             </button>
-            <button role="menuitem" className={item} disabled={!canEdit} onClick={() => { setOpen(false); setDialog("split"); }}>
+            <button role="menuitem" className={item} disabled={!canEdit} title="Make a new ticket from one message of this thread" onClick={() => { setOpen(false); setDialog("split"); }}>
               <Scissors size={14} /> Split a message out…
             </button>
           </div>
@@ -283,6 +293,39 @@ export function TimeCard({ name }: { name: string }) {
           {form.billable && <p className="m-0 text-[12px] text-slate-500">{bank ? `Billable time is taken from contract ${bank.reference}'s pre-paid hours.` : "No contract with pre-paid hours covers this ticket, so this time is not taken from any hours bank."}</p>}
         </div>
       </Modal>
+    </div>
+  );
+}
+
+// ── right rail footer (owner #32) ────────────────────────────────────────────
+/** "Source: Portal · Created 24 Nov 2026, 23:39 · Watchers 0 · Time 0m" with Watch / Log time as small actions;
+ *  the watcher list and the worklog open in place. */
+export function RailFooter({ t, name, created }: { t: any; name: string; created: string }) {
+  const { data: w } = useWatchers(name);
+  const { data: time } = useHd<{ total_minutes: number }>(`/helpdesk/tickets/${encodeURIComponent(name)}/worklogs`);
+  const [open, setOpen] = useState<"watchers" | "time" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const watch = async () => {
+    setErr(null);
+    const r = await hdCall("post", `/helpdesk/tickets/${encodeURIComponent(name)}/watch`);
+    if (r.ok) watchersChanged(); else setErr(r.error || "Couldn't change watching.");
+  };
+  const link = "font-semibold text-[var(--color-base)] hover:underline";
+  const toggle = (k: "watchers" | "time") => setOpen((o) => (o === k ? null : k));
+  return (
+    <div className="space-y-2 px-0.5 text-[11.5px] text-[#64748B]">
+      <p className="m-0 leading-relaxed">
+        {t.source ? <>Source: <span className="text-[#334155]">{t.source}</span> · </> : null}Created {created} ·{" "}
+        <button onClick={() => toggle("watchers")} className={link} title="Who follows this ticket">Watchers {(w?.watchers || []).length}</button> ·{" "}
+        <button onClick={() => toggle("time")} className={link} title="Time logged on this ticket">Time {fmtMinutes(time?.total_minutes || 0)}</button>
+      </p>
+      <p className="m-0 flex gap-3">
+        <button onClick={watch} className={link} title="Get notified of every reply and change">{w?.watching ? "Unwatch" : "Watch"}</button>
+        <button onClick={() => setOpen("time")} className={link} title="Record time you spent on this ticket">Log time</button>
+      </p>
+      {err && <p className="m-0 text-rose-600">{err}</p>}
+      {open === "watchers" && <WatchersCard name={name} />}
+      {open === "time" && <TimeCard name={name} />}
     </div>
   );
 }

@@ -36,7 +36,7 @@ Rules:
 - Use the knowledge-base articles given when they apply; never invent steps, links or facts.
 - Write plainly and politely, as numbered steps when there are steps. Start with "Hello," and no name.
 - Never write personal data or masked placeholders ([REQUESTER], [EMAIL], [PHONE], ...).
-- If no article fits, write a short reply asking for the details needed, and return no article ids.
+- If no article fits, write the most useful reply you can from the ticket itself (safe first checks, or the details still needed), never inventing links or product facts, and return no article ids.
 - used_articles: the ids of the articles your reply relies on."""
 
 
@@ -92,7 +92,9 @@ def draft_reply(db: Session, tid, name: str) -> dict:
         raise HTTPException(status_code=503, detail="The AI returned an empty reply.")
     allowed = {a.id: a for a in articles}
     used = [allowed[i] for i in dict.fromkeys(answer.get("used_articles") or []) if i in allowed]
-    return {"reply": reply, "articles": [kb_ai.article_ref(a) for a in used]}
+    # owner #28: KB first. "knowledge base" when the reply relies on a published article (cited), else "ai"
+    return {"reply": reply, "articles": [kb_ai.article_ref(a) for a in used],
+            "basis": "knowledge base" if used else "ai", "kb_checked": len(articles)}
 
 
 class UsedBody(BaseModel):

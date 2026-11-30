@@ -269,7 +269,7 @@ export function TimelineItem({ m }: { m: { type?: string; sender?: string; conte
         <div className="mb-1.5 flex items-center gap-2 text-xs">
           <span className="font-semibold text-slate-800">{m.sender || "Unknown"}</span>
           <span className={`rounded px-1.5 text-[10px] font-semibold uppercase ${internal ? "bg-amber-100 text-amber-700" : sent ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500"}`}>
-            {internal ? "Internal note" : sent ? "Reply" : "Customer"}
+            {internal ? "Internal note · only agents see this" : sent ? "Reply · emailed to the requester" : "Requester"}
           </span>
           <span className="ml-auto text-slate-400" title={d}>{timeAgo(m.date)}</span>
         </div>

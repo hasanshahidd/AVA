@@ -6,11 +6,8 @@
 import Link from "next/link";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
 import { useHd } from "../../_ui";
-import { fmtDateTime } from "../../_dates";
 import { TicketLocation } from "./_location";
 import { TicketCustomFields } from "./_customfields";
-import { TicketTags } from "./_tags";
-import { WatchersCard, TimeCard } from "./_workspace";
 import { ItsmSyncCard } from "./_itsmsync";
 import { Card, RailRow } from "./_kit";
 
@@ -46,14 +43,11 @@ export function DetailsTab({ t, data, name, canEdit, act, reload, onNote }: {
       </Card>
 
       <Card title="Record" sub="Where it came from and how it went.">
-        <RailRow label="Source">
-          {t.source_kind === "vulnerability" && t.source_finding_id ? (
-            <Link href={`/vulnerabilities/${encodeURIComponent(String(t.source_finding_id))}`} className="font-medium text-[var(--color-base)] hover:underline">
-              {t.source || "Vulnerability finding"}
-            </Link>
-          ) : (t.source || <span className="text-slate-400">Not recorded</span>)}
-        </RailRow>
-        <RailRow label="Created">{fmtDateTime(t.created || t.creation)}</RailRow>
+        {/* owner #32: source and created live once, in the rail footer; only the finding link stays here */}
+        {t.source_kind === "vulnerability" && t.source_finding_id && (
+          <p className="m-0 mb-1 text-[12px] text-[#64748B]">Raised from <Link href={`/vulnerabilities/${encodeURIComponent(String(t.source_finding_id))}`}
+            className="font-medium text-[var(--color-base)] hover:underline">{t.source || "a vulnerability finding"}</Link></p>
+        )}
         {t.feedback_rating ? <RailRow label="Satisfaction"><span title={`${stars} out of 5`}>{"★".repeat(stars)}<span className="ml-1 text-xs text-slate-400">{stars}/5</span></span></RailRow> : null}
         {t.feedback_comment && (
           <div className="mt-1 rounded-lg bg-[#F9FAFC] px-3 py-2">
@@ -72,14 +66,12 @@ export function DetailsTab({ t, data, name, canEdit, act, reload, onNote }: {
         <div className="mt-2"><ItsmSyncCard name={id} /></div>
       </Card>
 
-      <Card title="Fields and tags" sub="Your workspace's own fields for this kind of ticket.">
+      <Card title="Fields" sub="Your workspace's own fields for this kind of ticket.">
         <TicketCustomFields name={id} block={data?.custom_fields} onChanged={reload} />
-        <div className="mt-3"><TicketTags name={id} tags={data?.tags} onChanged={reload} /></div>
+
       </Card>
 
-      <Card title="Watchers and time" sub="Who follows this ticket and the time logged on it.">
-        <div className="space-y-3"><WatchersCard name={id} /><TimeCard name={id} /></div>
-      </Card>
+
     </div>
   );
 }

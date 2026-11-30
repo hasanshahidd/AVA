@@ -408,13 +408,15 @@ FORMS: dict[str, Form] = {
         Field("macro", "Macro", source=macros, match=True,
               hint="only one about the same thing as the ticket's subject and category; leave out if none is"),
     )),
-    "resolve": Form(EDIT, "An agent resolving a ticket.", thread=True, texts=("ticket", "notes"),
+    "resolve": Form(EDIT, "An agent resolving a ticket.", thread=True, texts=("ticket", "notes"), kb_first=True,
                     consistent=resolve_consistent, fields=(
         Field("code", "Resolution code", source=resolution_codes,
               hint="how the ticket ended, from its replies and notes; leave out if they don't say or it is not "
                    "resolved yet"),
-        Field("notes", "Resolution notes", "text", hint="what was wrong and what fixed it, only from the ticket's "
-                                                         "replies and notes, two or three sentences", max_chars=1500),
+        Field("notes", "Resolution notes", "text", hint="what was wrong and what fixed it, from the ticket's replies "
+                                                         "and notes; when they record no work, the most likely fix for "
+                                                         "this issue (it is shown as a draft), two or three sentences",
+              max_chars=1500),
     )),
     "contract": Form(SETTINGS, "A contract manager recording a supplier or customer contract.",
                      texts=("title", "reference", "notes"), fields=(

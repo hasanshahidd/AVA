@@ -19,10 +19,8 @@ import { LeadsInput } from "./_rca_leads";
 import { FixSection } from "./_rca_fix";
 import { ResolutionField, SimilarIncidents } from "./_rca_similar";
 import { FaultMapBrief } from "./_rca_faultmap";
-import { IncidentReport } from "./_rca_incident_report";
 import { DeliverySection } from "./_rca_delivery";
 import { RichEditor } from "@/components/editor/RichEditor";
-import { HowThisWorks } from "../../_how";
 import { useQueryParam } from "@/lib/useQueryParam";
 
 const POLL_MS = 4000;
@@ -268,47 +266,18 @@ function Panel({ name, onChanged }: { name: string; onChanged?: () => void }) {
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission("helpdesk:tickets:edit");
   const canDecide = canEdit && hasPermission("helpdesk:processes:manage");
-  const [tab, setTab] = useQueryParam<"rca" | "report">("view", "rca", ["rca", "report"]); // rd-ticket: in the URL, so Back is exact
-  const tabCls = (on: boolean) => `rounded-md px-2.5 py-1 text-[12.5px] font-semibold ${on ? "bg-[#005B96]/10 text-[#005B96]" : "text-slate-500 hover:bg-slate-50"}`;
+  // owner #26: the incident report moved to Reports → Incident reports (header More → Incident report)
   return (
     <div className={`${CARD} p-4`}>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <span className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400"><Sparkles size={13} /> AI root cause analysis</span>
-        <span className="ml-auto flex gap-1" role="tablist">
-          <button role="tab" aria-selected={tab === "rca"} className={tabCls(tab === "rca")} onClick={() => setTab("rca")}>Root cause</button>
-          <button role="tab" aria-selected={tab === "report"} className={tabCls(tab === "report")} onClick={() => setTab("report")}>Incident report</button>
-        </span>
-      </div>
-      {tab === "rca" ? <Analysis name={name} canEdit={canEdit} canDecide={canDecide} onChanged={onChanged} /> : <IncidentReport name={name} canEdit={canEdit} canDecide={canDecide} />}
+      <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400"><Sparkles size={13} /> AI root cause analysis</div>
+      <Analysis name={name} canEdit={canEdit} canDecide={canDecide} onChanged={onChanged} />
     </div>
   );
 }
 
-/** An ordinary incident gets the incident report alone: the root cause analysis runs on Problems and major incidents. */
-function ReportOnly({ name }: { name: string }) {
-  const { hasPermission } = usePermissions();
-  const canEdit = hasPermission("helpdesk:tickets:edit");
-  return (
-    <div className={`${CARD} p-4`}>
-      <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400"><Sparkles size={13} /> AI incident report</div>
-      <div className="mb-3">
-        <HowThisWorks id="hd-incident-report">
-          Generate a report of this incident for management or a regulator. Pick a template and stage, then <b>Draft with AI</b>:
-          the AI writes the narrative from the ticket&apos;s facts (times, actions, notes), with secrets, card numbers and email
-          addresses masked before anything is sent. Edit or accept each section, submit it, and a second person approves it.
-          Export it as a printable page (Save as PDF) or a Word file. A root cause analysis runs only on Problems and major
-          incidents: raise a Problem if this keeps happening.
-        </HowThisWorks>
-      </div>
-      <IncidentReport name={name} canEdit={canEdit} canDecide={canEdit && hasPermission("helpdesk:processes:manage")} />
-    </div>
-  );
-}
-
-/** The RCA on a Problem or a declared major incident; the incident report alone on any other incident. */
+/** The RCA on a Problem or a declared major incident (other tickets have no RCA tab). */
 export function RcaPanel({ t, major, name, onChanged }: { t: any; major?: any; name: string; onChanged?: () => void }) {
   useRcaZone(); // r10: every time in the panel shows the workspace zone with UTC alongside
   // is_major lives on the detail payload's `major` block, not on `ticket`
-  if (t?.process === "problem" || major?.is_major) return <Panel name={name} onChanged={onChanged} />;
-  return (t?.process || "incident") === "incident" ? <ReportOnly name={name} /> : null;
+  return t?.process === "problem" || major?.is_major ? <Panel name={name} onChanged={onChanged} /> : null;
 }

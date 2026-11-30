@@ -174,3 +174,18 @@ def test_an_unnamed_judgement_call_is_shown_below_high(db, ai):
                         {"process": "incident"})
     conf = {s["field"]: s["confidence"] for s in out["suggestions"]}
     assert conf["impact"] <= 0.75 and conf["category"] <= 0.75
+
+
+def test_resolve_dialog_takes_code_and_notes_from_a_resolved_twin_and_says_what_it_read(db, ai):
+    """owner #31: KB first in the Resolve dialog; the "Used:" line names what the AI read."""
+    src = _resolved(db, "Printer paper jam 3rd floor", resolution_code="Solved (permanently)")
+    db.add(HDTicket(tenant_id=1, subject="x"))  # keeps ids apart
+    db.commit()
+    thread = "Subject: Printer paper jam on 3rd floor\nDescription: jams every page\nRequester: still jamming"
+    out = ai_assist.run(db, 1, forms.FORMS["resolve"], {"ticket": thread}, {"code": "", "notes": ""},
+                        wanted={"code", "notes"}, ticket_id=999)
+    by = {s["field"]: s for s in out["suggestions"]}
+    assert by["notes"]["source"] == "knowledge base" and "rollers" in by["notes"]["value"]
+    assert out["kb_match"]["name"] == str(src.id)
+    assert ai_assist.used_line(thread, out) == f"Used: subject, description, 1 reply, KB: {src.subject}"
+    assert ai_assist.used_line(thread, {"suggestions": []}) == "Used: subject, description, 1 reply, KB: no match"

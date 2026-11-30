@@ -106,7 +106,7 @@ export function Knowledge({ name, kbLinks, onChanged }: {
       {suggs.length > 0 && (
         <div className="mb-2 space-y-1">
           <div className="inline-flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wide text-slate-400">
-            <Sparkles size={11} /> {suggestions.data?.ai ? "Suggested by AI" : "Suggested"}
+            <Sparkles size={11} /> Suggested for this ticket
           </div>
           {suggs.map((a) => <ArticleLine key={a.name} a={a} onAttach={() => attach(a.name)} busy={busy} />)}
         </div>

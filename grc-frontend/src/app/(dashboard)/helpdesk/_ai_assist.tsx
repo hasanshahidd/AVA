@@ -35,7 +35,8 @@ export type Suggestion = { field: string; field_label: string; value: AiValue; l
   source?: string; kb?: KbMatch };
 export type KbMatch = { kind: "article" | "ticket"; title: string; url: string; name: string };
 type Result = { configured?: boolean; enabled?: boolean; message?: string; error?: string; note?: string; suggestions?: Suggestion[];
-  kb_match?: KbMatch };
+  kb_match?: KbMatch; used?: string };  // used: what the AI read on a ticket form ("Used: subject, 2 replies, KB: no match")
+const DRAFT_SOURCE = "ai_draft";  // owner #31: a likely fix with no recorded work behind it
 const KB_SOURCE = "knowledge base";
 type Status = { configured: boolean; form_suggestions: boolean; email_category: boolean };
 
@@ -237,7 +238,7 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
 
   const tag = (s: Suggestion) => (
     <span className="shrink-0 rounded-full bg-[#005B96]/10 px-1.5 py-px text-[10.5px] font-semibold text-[#005B96]" title={s.reason || undefined}>
-      {s.source === KB_SOURCE ? "From knowledge base" : "AI"} · {confidenceWord(s.confidence)} {Math.round(s.confidence * 100)}%
+      {s.source === KB_SOURCE ? "From knowledge base" : s.source === DRAFT_SOURCE ? "AI draft" : "AI"} · {confidenceWord(s.confidence)} {Math.round(s.confidence * 100)}%
     </span>
   );
   const idle = busy ? (ticket ? "Reading this ticket… (the first answer can take up to a minute)" : "Reading what you typed…")
@@ -268,6 +269,12 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
           <a href={kb.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#005B96] hover:underline">Open</a>
         </p>
       )}
+      {filledList.some((s) => s.source === DRAFT_SOURCE) && (
+        <p className="m-0 mt-1 rounded-md bg-amber-50 px-2 py-1 text-[12px] font-medium text-amber-800" role="alert">
+          AI draft: no knowledge article matched. Check this is what you actually did before you save.
+        </p>
+      )}
+      {result?.used && <p className="m-0 mt-1 text-[11px] text-[#64748B]">{result.used}</p>}
       {filledList.length === 0 && others.length === 0 ? (
         <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">{idle}</p>
       ) : (

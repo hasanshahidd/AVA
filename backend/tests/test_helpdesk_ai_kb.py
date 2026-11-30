@@ -303,6 +303,18 @@ def test_reply_draft_cites_only_the_articles_it_was_given(db, monkeypatch):
     out = agent_assist.draft_reply(db, 1, "1")
     assert [a["name"] for a in out["articles"]] == ["11"] and "Jane" not in out["reply"]
     assert "DHCP lease." in fake.prompts[-1] and not any(p in fake.prompts[-1] for p in PII)
+    assert out["basis"] == "knowledge base"
+
+
+def test_reply_draft_with_no_matching_article_is_labelled_an_ai_draft(db, monkeypatch):
+    """owner #28: KB first; when no article is used the draft says it is the AI's own."""
+    _published(db)
+    fake = FakeAI({"kb_matches": {"matches": []},
+                   "reply_draft": {"reply": "Hello, please restart the router and tell us if it persists.", "used_articles": []}})
+    monkeypatch.setattr(kb_ai, "ai_on", lambda db, tid: True)
+    monkeypatch.setattr(kb_ai, "_complete", fake)
+    out = agent_assist.draft_reply(db, 1, "1")
+    assert out["articles"] == [] and out["basis"] == "ai" and out["reply"].startswith("Hello")
 
 
 def test_summary_and_reply_need_ai(db, monkeypatch):
