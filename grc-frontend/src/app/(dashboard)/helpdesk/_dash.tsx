@@ -438,8 +438,8 @@ export function AgentLeaderboard({ rows: all, periodLabel, loading, error, drill
               return (
                 <tr key={r.agent} className="border-t border-[#F1F3F7]">
                   <td className="py-1.5 pr-2"><Link href={d(r) || "/helpdesk/agents"} className="flex min-w-0 items-center gap-2 hover:underline" title={`Open ${r.agent_name}'s ${plural(r.assigned, "ticket")}`}><Avatar name={r.agent_name} size={22} /><span className="min-w-0 break-words leading-[1.25] text-[#0F172A] line-clamp-2">{r.agent_name}</span></Link></td>
-                  <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]"><Cell href={d(r)}>{nfmt(r.assigned)}</Cell></td>
-                  <td className="py-1.5 text-right tabular-nums text-[#334155]"><Cell href={d(r, { status: "__open", created_from: null, created_to: null })}>{nfmt(r.open_now)}</Cell></td>
+                  <td className="py-1.5 text-right font-semibold tabular-nums text-[#0F172A]"><Cell href={d(r)} title={`${plural(r.assigned, "ticket")} assigned and created in this window`}>{nfmt(r.assigned)}</Cell></td>
+                  <td className="py-1.5 text-right tabular-nums text-[#334155]"><Cell href={d(r, { status: "__open", created_from: null, created_to: null })} title={`${plural(r.open_now, "ticket")} open now, any age`}>{nfmt(r.open_now)}</Cell></td>
                   <td className="py-1.5 text-right tabular-nums" style={{ color: r.sla_fulfilled_pct == null ? T.faint : r.sla_fulfilled_pct >= 90 ? T.success : r.sla_fulfilled_pct >= 60 ? T.warning : T.danger }}>
                     <Cell href={judged ? d(r, percentOf("verdict", judged)) : undefined} title={`${r.sla_met} met of ${judged} with an SLA verdict`}>{r.sla_fulfilled_pct == null ? <Nil tip="No SLA verdict yet on their tickets">none</Nil> : `${Math.round(r.sla_fulfilled_pct)}%`}</Cell>
                   </td>
