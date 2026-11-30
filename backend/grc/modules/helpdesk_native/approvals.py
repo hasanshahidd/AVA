@@ -350,9 +350,36 @@ def withdraw_pending(db: Session, tid: int, ticket: HDTicket, actor_email: Optio
                                         + ", so its approval request is withdrawn. Nothing to decide.",
                                 user_ids=ids, exclude=[actor_email], ticket_id=ticket.id)
     if (ticket.approval_state or "") in ("pending", "pending_approval"):
-        ticket.approval_state = "withdrawn"
+        ticket.approval_state = ended_state(ticket)
     db.flush()
     return len(aps)
+
+
+def ended_state(ticket) -> str:
+    """The final approval_state of a ticket that ended while its approval was pending. A change
+    shows its own end (Cancelled / Closed); any other ticket's approval is simply withdrawn."""
+    if (ticket.process or "") != "change":
+        return "withdrawn"
+    cancelled = ticket.cancelled_on is not None or "cancel" in (ticket.resolution_code or "").lower()
+    return "cancelled" if cancelled else "closed"
+
+
+def heal_ended_pending(db: Session, tid: int) -> int:
+    """Boot heal (deploy 4, prod #96): a ticket closed before the pending-approval gate still read
+    "Waiting for approval" and counted as awaiting approval. Give it its final state and withdraw
+    its pending approvals. Silent (no approver mail for old records), idempotent. Returns tickets."""
+    rows = (db.query(HDTicket)
+            .filter(HDTicket.tenant_id == tid, HDTicket.status_category == "Resolved",
+                    HDTicket.approval_state.in_(("pending", "pending_approval")))
+            .all())
+    for t in rows:
+        t.approval_state = ended_state(t)
+    ended = db.query(HDTicket.id).filter(HDTicket.tenant_id == tid, HDTicket.status_category == "Resolved")
+    (db.query(HDApproval)
+     .filter(HDApproval.tenant_id == tid, HDApproval.state == "pending", HDApproval.ticket_id.in_(ended))
+     .update({"state": "withdrawn", "decided_at": datetime.utcnow()}, synchronize_session=False))
+    db.commit()
+    return len(rows)
 
 
 def _decide(db: Session, ap: HDApproval, state: str) -> None:

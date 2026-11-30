@@ -1373,13 +1373,14 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     # from a clean transaction so one failing (e.g. a table the schema sync didn't
     # create) never skips the others.
     gov_healed = False
-    from . import approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
+    from . import approvals, approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
     from . import change  # r7-flow: a submitted change still showing Draft
     from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
     from . import kb_visibility  # r13: platform how-to articles are agents-only
     for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
                   category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
-                  cancelled_end.heal, kb_visibility.heal, seed_hd_roles):  # r12: preset roles regain missing perms on boot
+                  cancelled_end.heal, kb_visibility.heal, seed_hd_roles,  # r12: preset roles regain missing perms on boot
+                  approvals.heal_ended_pending):  # deploy 4: closed tickets no longer "Waiting for approval"
         try:
             db.rollback()
             result = _heal(db, tid)
