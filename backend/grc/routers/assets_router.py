@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request, Cookie, Body
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query, UploadFile, File, Request, Cookie, Body
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func
@@ -4349,6 +4349,7 @@ def _create_child_from_software_entry(
 def setup_software(
     asset_id: int,
     body: SetupSoftwareIn,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
 ):
@@ -4569,19 +4570,6 @@ def setup_software(
         conn = db.query(IntegrationConnection).get(connection_id)
         if conn is not None and hasattr(conn, "asset_id"):
             conn.asset_id = child.id
-        # Collect the typed inventory RIGHT NOW using the login just given, so the
-        # asset is born RICH (databases / schemas / roles / extensions) instead of
-        # only a name + saved connection. Best-effort — never fails the promote.
-        try:
-            from ..modules.compliance_plugins.services.credentials import resolve_credentials_for_connection
-            from ..modules.asset_discovery.services.platform_collectors import collect_platform
-            if conn is not None:
-                _res = collect_platform(itype, resolve_credentials_for_connection(conn))
-                if _res:
-                    child.platform_kind, child.platform_properties = _res
-        except Exception:  # noqa: BLE001
-            logging.getLogger(__name__).info(
-                "setup_software: typed collect failed for asset %s", child.id, exc_info=True)
         # Saved logins: the login that just passed its test is kept (or reused) as a CredentialProfile and stamped on
         # the asset, the way the connect wizard does for every host / database it connects (connect_wizard_router).
         if saved_login is None:
@@ -4593,6 +4581,11 @@ def setup_software(
     entry["promoted_asset_id"] = child.id
     asset.detected_software_json = inventory
     db.commit()
+    if mode == "scan" and connection_id:
+        # The database's own inventory (databases / schemas / roles / extensions) is read with the login just
+        # saved, AFTER the response: it is a remote read that can take minutes (database sizes on a busy server),
+        # and it must never hold this transaction or keep the user waiting. Best-effort.
+        background.add_task(_collect_software_inventory, db.info.get("tenant_slug"), child.id, connection_id, itype)
     return {
         "created": True,
         "asset_id": child.id,
@@ -4602,6 +4595,29 @@ def setup_software(
         "credential_id": saved_login.id if saved_login is not None else None,
         "software_key": body.software_key,
     }
+
+
+def _collect_software_inventory(slug: Optional[str], child_id: int, connection_id: int, itype: str) -> None:
+    """Background: fill a new database asset's typed inventory over its saved connection, in its own session."""
+    if not slug:
+        return
+    from ..db import open_tenant_session
+    from ..models import IntegrationConnection
+    from ..modules.compliance_plugins.services.credentials import resolve_credentials_for_connection
+    from ..modules.asset_discovery.services.platform_collectors import collect_platform
+    db = open_tenant_session(slug)
+    try:
+        conn = db.query(IntegrationConnection).get(connection_id)
+        child = db.query(ITAsset).get(child_id)
+        res = collect_platform(itype, resolve_credentials_for_connection(conn)) if conn is not None and child is not None else None
+        if res:
+            child.platform_kind, child.platform_properties = res
+            db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.info("setup_software: typed collect failed for asset %s", child_id, exc_info=True)
+    finally:
+        db.close()
 
 
 def _host_agent(db: Session, asset: ITAsset):

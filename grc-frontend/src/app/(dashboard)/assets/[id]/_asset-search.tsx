@@ -8,9 +8,14 @@
  * in the collected sections and highlighted in place.
  *
  * URL: ?a.q=<text> (search) · a.open=1 (results open) · a.ov=<telemetry page> · a.card=<list jumped to>
+ *
+ * Where the user is wins: on a tab with its own list (Software, Vulnerabilities, Advisories, Notes, …) the text
+ * also filters THAT list in place (its own URL search, c.<list>.q), Enter closes the results and shows the list,
+ * and the results still offer the matches on other tabs. On Overview it searches everything, as before.
  */
 
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
 import { SmartSearch, EMPTY_SEARCH } from '@/components/interactive/SmartSearch';
@@ -57,8 +62,22 @@ function specRows(A: any): { section: string; label: string; value: string; ov: 
   return out;
 }
 
+/** The list of the tab the user is on: the first list bar of the page outside this search (none on Overview). */
+function tabList(tab: string): { key: string; scope: string } | null {
+  if (!tab || tab === 'overview' || typeof document === 'undefined') return null;
+  const el = Array.from(document.querySelectorAll('main [data-list]')).find((e) => !e.closest('[data-asset-search]'));
+  const key = el?.getAttribute('data-list');
+  return key ? { key, scope: el!.getAttribute('data-list-scope') || 'the list on this tab' } : null;
+}
+
 export default function AssetSearch({ A, asset, advisories }: { A: any; asset: any; advisories?: any[] }) {
   const a = useUrlFilters('a');
+  const tab = useSearchParams()?.get('tab') ?? 'overview';
+  const [here, setHere] = useState<{ key: string; scope: string } | null>(null);
+  useEffect(() => {        // the tab's list mounts after the tab switch: look for it once it has rendered
+    const t = window.setTimeout(() => setHere(tabList(tab)), 400);
+    return () => window.clearTimeout(t);
+  }, [tab]);
   const q = a.text('q');
   const open = a.text('open') === '1' && !!q.trim();
   const wrap = useRef<HTMLDivElement>(null);
@@ -122,18 +141,36 @@ export default function AssetSearch({ A, asset, advisories }: { A: any; asset: a
   }, [open, a]);
 
   const pick = (go: () => void) => { go(); a.set('open', null, 'replace'); };
+  const showHere = () => { a.set('open', null, 'replace'); if (here) document.querySelector(`[data-list="${here.key}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
   const scope = 'this asset: hardware, software and security telemetry, findings, advisories, history';
 
   return (
     <div ref={wrap} className="relative mb-2.5" data-asset-search data-list-scope={scope} role="search" aria-label={`Search ${scope}`}
-      onFocus={() => { if (q.trim() && !open) a.set('open', '1', 'replace'); }}>
-      <SmartSearch value={{ ...EMPTY_SEARCH, q }} onChange={(n) => a.patch({ q: n.q || null, open: n.q.trim() ? '1' : null }, 'replace')}
+      onFocus={() => { if (q.trim() && !open) a.set('open', '1', 'replace'); }}
+      onKeyDown={(e) => { if (e.key === 'Enter' && here) { e.preventDefault(); showHere(); } }}>
+      <SmartSearch value={{ ...EMPTY_SEARCH, q }} onChange={(n) => {
+          const L = tabList(tab) ?? here;
+          if (L && L.key !== here?.key) setHere(L);
+          updateUrl((p) => {
+            const v = n.q || '';
+            if (v) p.set('a.q', v); else p.delete('a.q');
+            if (v.trim()) p.set('a.open', '1'); else p.delete('a.open');
+            if (L) { if (v) p.set(`c.${L.key}.q`, v); else p.delete(`c.${L.key}.q`); }   // filter the list on this tab, in place
+          }, 'replace');
+        }}
         placeholder="Search this asset: package, service, IP, MAC, CPU, account, CVE, change…">
         {q.trim() && <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" data-asset-search-total={total}><b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> match{total === 1 ? '' : 'es'} in this asset</span>}
       </SmartSearch>
       {open && (
         <div data-asset-results role="listbox" aria-label={`Matches in this asset for ${q}`}
           className="absolute left-0 right-0 top-[calc(100%+6px)] z-[70] max-h-[min(62vh,560px)] overflow-y-auto rounded-[12px] border border-[#E2E5EC] bg-white p-2 text-[12px] shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]">
+          {here && (
+            <div className="mb-1.5 flex items-center gap-2 rounded-[8px] border border-[#C9DCEA] bg-[#EFF5FA] px-2.5 py-1.5" data-asset-search-here={here.key}>
+              <span className="min-w-0 text-[12px] text-[#014A81]">Filtering <b>{here.scope}</b> on this tab.</span>
+              <button type="button" onClick={showHere} className="ml-auto shrink-0 cursor-pointer rounded-[7px] border border-[#005B96] bg-white px-2 py-[2px] text-[11.5px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">Show the list (Enter)</button>
+            </div>
+          )}
+          {here && groups.length > 0 && <div className="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-[.04em] text-[#94A3B8]">Also in other parts of this asset</div>}
           {!groups.length && (
             <div className="px-2 py-5 text-center text-[#64748B]">
               {history.isFetching ? 'Searching…' : <>Nothing on this asset matches “{q}”. <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#005B96] hover:underline" onClick={() => a.patch({ q: null, open: null }, 'replace')}>Clear search</button></>}

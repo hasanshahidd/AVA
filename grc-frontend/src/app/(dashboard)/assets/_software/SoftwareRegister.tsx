@@ -79,13 +79,13 @@ export default function SoftwareRegister() {
   const trackCell = (r: SoftwareTitle) => {
     if (r.hosts.length === 1) {
       const h = r.hosts[0];
-      return <TrackSoftware t={{ hostId: h.asset_id, hostName: h.asset_name, softwareKey: h.software_key, name: r.name, trackedAssetId: h.tracked_asset_id }} canTrack={canTrack} onDone={refresh} />;
+      return <TrackSoftware t={{ hostId: h.asset_id, hostName: h.asset_name, softwareKey: h.software_key, name: r.name, version: h.version, trackedAssetId: h.tracked_asset_id }} canTrack={canTrack} onDone={refresh} />;
     }
     const open = r.hosts.filter((h) => !h.tracked_asset_id);
     return (
       <span className="flex flex-wrap items-center gap-1.5">
         {r.hosts.filter((h) => h.tracked_asset_id).map((h) => (
-          <TrackSoftware key={h.asset_id} t={{ hostId: h.asset_id, hostName: h.asset_name, softwareKey: h.software_key, name: r.name, trackedAssetId: h.tracked_asset_id }} canTrack={canTrack} />
+          <TrackSoftware key={h.asset_id} t={{ hostId: h.asset_id, hostName: h.asset_name, softwareKey: h.software_key, name: r.name, version: h.version, trackedAssetId: h.tracked_asset_id }} canTrack={canTrack} />
         ))}
         {open.length > 0 && (
           <button type="button" onClick={() => setPick(r.key)} data-track-pick={r.key}
@@ -199,7 +199,7 @@ function HostPicker({ title, canTrack, onDone }: { title: SoftwareTitle; canTrac
               </td>
               <td className={`${TD} font-mono text-[11.5px]`} style={{ overflowWrap: 'anywhere' }}>{h.version || '—'}</td>
               <td className={TD}>
-                <TrackSoftware t={{ hostId: h.asset_id, hostName: h.asset_name, softwareKey: h.software_key, name: title.name, trackedAssetId: h.tracked_asset_id }} canTrack={canTrack} onDone={onDone} />
+                <TrackSoftware t={{ hostId: h.asset_id, hostName: h.asset_name, softwareKey: h.software_key, name: title.name, version: h.version, trackedAssetId: h.tracked_asset_id }} canTrack={canTrack} onDone={onDone} />
               </td>
             </tr>
           ))}

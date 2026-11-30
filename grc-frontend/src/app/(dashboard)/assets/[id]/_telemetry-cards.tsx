@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 
 /*
  * Telemetry card kit for the asset Overview toggle pages (_overview-design.tsx):
@@ -547,7 +548,7 @@ export function SoftwareCards({ A }: { A: any }) {
                 {pkgRows.map((p, i) => {
                   const n = mentions.get(p.name) ?? 0;
                   return (
-                  <tr key={i} onClick={p.onClick} className={p.onClick ? 'cursor-pointer hover:bg-[#fafbfc]' : undefined}>
+                  <tr key={i} className="hover:bg-[#fafbfc]">
                     <td className={TD + ' font-semibold text-[#0f1f2b]'}><Spec spec={{ kind: 'pkg', value: p.name, version: p.version && p.version !== '—' ? p.version : undefined }}><Mark text={p.name} q={pkgL.q || aq} /></Spec></td>
                     <td className={TD + ' text-[#3a4653] text-[11.5px] ' + MONO}><Mark text={p.version} q={pkgL.q || aq} /></td>
                     <td className={TD + ' text-[#6b7787]'}><Mark text={p.source === 'registry' ? 'Registry' : p.source} q={pkgL.q || aq} /></td>
@@ -556,7 +557,12 @@ export function SoftwareCards({ A }: { A: any }) {
                           title={`${n} finding${n === 1 ? '' : 's'} on this asset mention “${p.name}” in the title, CVE or component (text match). Click to open them in the Vulnerabilities tab.`}
                           className="cursor-pointer rounded-md border border-[#f0d9a8] bg-[#fbf2df] px-1.5 py-[1px] text-[10.5px] font-semibold text-[#9a6410] hover:border-[#9a6410]">≈ {n} finding{n === 1 ? '' : 's'}</button>
                       : <span className="text-[#aeb8c2]">—</span>}</td>
-                    <td className={TD}>{!p.tracked || p.tracked === '—' ? <span className="text-[#aeb8c2]">—</span> : <span className="text-[11.5px] font-semibold text-[#005B96]">{p.tracked}</span>}</td>
+                    <td className={TD}>{p.tracked_id
+                      ? <Link href={`/assets/${p.tracked_id}`} data-track-asset={p.tracked_id} className="inline-flex items-center rounded-md bg-[#E7F5EE] px-2 py-[2px] text-[11px] font-semibold text-[#1F7A54] whitespace-nowrap hover:underline">Asset #{p.tracked_id}</Link>
+                      : p.onClick
+                        ? <button type="button" data-track-software={p.name} onClick={(e) => { e.stopPropagation(); p.onClick(); }} title={`Track ${p.name} as its own asset`}
+                            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#005B96] bg-white px-2 py-[2px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">+ Track as asset</button>
+                        : <span className="text-[#aeb8c2]">—</span>}</td>
                   </tr>
                   );
                 })}

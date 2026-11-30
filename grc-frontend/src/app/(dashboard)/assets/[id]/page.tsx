@@ -851,7 +851,7 @@ export default function AssetDetailPage() {
     onSoftwareClick: (s: any) => {
       const enr = (softwareForCount?.inventory ?? []).find((x: any) => x.software_key === s.software_key) || {};
       setSetupEntry({
-        software_key: s.software_key,
+        software_key: s.software_key || null,
         name: s.name || s.software_key,
         version: s.version,
         publisher: s.publisher ?? s.vendor,

@@ -395,7 +395,7 @@ export default function SoftwarePanel({
                                 <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" title="An asset at this address carries this software's name" style={{ fontSize: 10.5, padding: '2px 8px', background: GREEN_BG, color: GREEN }}>Own asset</span>
                               ) : (
                                 <TrackSoftware
-                                  t={{ hostId: assetId, hostName, hostIp, softwareKey: key ? String(key) : null, name: s.name ?? s.product ?? String(key ?? ''),
+                                  t={{ hostId: assetId, hostName, hostIp, softwareKey: key ? String(key) : null, name: s.name ?? s.product ?? String(key ?? ''), version: s.version ?? undefined,
                                     trackedAssetId: s.promoted_asset_id ?? null, entry: key ? toSetupEntry(s) : undefined }}
                                   canTrack={canTrack}
                                   onDone={refresh}

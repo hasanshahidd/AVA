@@ -1003,8 +1003,10 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
         name: s.name || '—',
         version: s.version || '—',
         source: s.source || '—',
-        tracked: s.promoted_asset_id ? `Asset #${s.promoted_asset_id}` : (s.benchmark_available ? 'Click to set up' : '—'),
-        onClick: s.software_key && o.onSoftwareClick ? () => o.onSoftwareClick!(s) : undefined,
+        tracked: s.promoted_asset_id ? `Asset #${s.promoted_asset_id}` : '—',
+        tracked_id: s.promoted_asset_id ?? null,
+        // any software can be tracked (an entry no scan identified is sent by name + version)
+        onClick: o.onSoftwareClick ? () => o.onSoftwareClick!(s) : undefined,
       })),
     },
     deep: deep.groups,
