@@ -22,7 +22,10 @@ export type Level = {
   types?: string[];                        // search-engine record types of this level
   base?: (m: RegExpMatchArray) => string;  // a pinned query (records of ONE asset, ONE run)
   rows?: string;                           // CSS selector of the listed rows (default: the largest table)
-  pf?: 'findings' | 'riskAssets';          // a dashboard whose cards follow the page cross-filter (?pf.*): Enter and Filters write it
+  pf?: string;                             // a dashboard whose cards follow the page cross-filter (?pf.*) of this entity: Enter and Filters write it
+  chips?: boolean;
+  pfBase?: Record<string, string>;
+  textOnly?: boolean;                      // the page applies the search text only (no record filters reach its numbers): no Filters, no count         // the basis the cards count on (merged into the bar's count and drawer), e.g. every inventory row                         // the bar shows the page filter's chips (the page has no floating chips of its own)
 };
 
 const L = (id: string, module: string, sub: string, path: RegExp, rest: Partial<Level> & { scope: string }): Level => ({ id, module, sub, path, ...rest });
@@ -35,35 +38,36 @@ export const LEVELS: Level[] = [
   // the register and scan panes keep their own plain box; the level strip adopts it (scope, column filters, N of M, Search everywhere)
   L('vuln-register', 'Vulnerabilities', 'Register', /^\/vulnerabilities$/, { when: { pane: ['reg'] }, scope: 'vulnerabilities in this register', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-scan', 'Vulnerabilities', 'Scan', /^\/vulnerabilities$/, { when: { pane: ['scan'] }, scope: 'scan results by asset or CVE', noun: 'vulnerabilities', types: ['findings', 'assets', 'cves'] }),
-  L('vuln-ctem', 'Vulnerabilities', 'CTEM', /^\/vulnerabilities$/, { when: { pane: ['ctem'] }, mode: 'records', scope: 'the vulnerabilities CTEM works on', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-ctem', 'Vulnerabilities', 'CTEM', /^\/vulnerabilities$/, { when: { pane: ['ctem'] }, mode: 'records', pf: 'findings', textOnly: true, chips: true, scope: 'CTEM scopes by name, owner or host', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-overview', 'Vulnerabilities', 'Overview', /^\/vulnerabilities$/, { mode: 'records', pf: 'findings', scope: 'vulnerabilities, CVEs and advisories behind this overview', types: VULN }),
-  L('vuln-sla', 'Vulnerabilities', 'SLA', /^\/vulnerabilities\/sla$/, { scope: 'the SLA list on this page', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-sla', 'Vulnerabilities', 'SLA', /^\/vulnerabilities\/sla$/, { mode: 'records', pf: 'findings', chips: true, scope: 'the SLA list on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-exceptions', 'Vulnerabilities', 'Exceptions', /^\/vulnerabilities\/exceptions$/, { scope: 'the exceptions on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-departments', 'Vulnerabilities', 'Departments', /^\/vulnerabilities\/departments$/, { scope: 'departments and their vulnerabilities', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-choke', 'Vulnerabilities', 'Choke points', /^\/vulnerabilities\/choke-points$/, { scope: 'choke points: the assets and vulnerabilities behind them', types: ['findings', 'assets'] }),
   L('vuln-ctem-scopes', 'Vulnerabilities', 'CTEM scopes', /^\/vulnerabilities\/ctem-scopes$/, { scope: 'CTEM scopes on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-reports', 'Vulnerabilities', 'Reports', /^\/vulnerabilities\/reports$/, { scope: 'vulnerability reports on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-detail', 'Vulnerabilities', 'Vulnerability detail', /^\/vulnerabilities\/(\d+)$/, { mode: 'records', scope: 'the assets this vulnerability is on', noun: 'assets with this vulnerability', types: ['assets'], base: (m) => `has:findings(id=${m[1]})` }),
-  L('vuln-dashboard', 'Vulnerabilities', 'Dashboard (classic)', /^\/vulnerabilities\/dashboard$/, { mode: 'records', scope: 'vulnerabilities behind this dashboard', types: VULN }),
+  L('vuln-dashboard', 'Vulnerabilities', 'Dashboard (classic)', /^\/vulnerabilities\/dashboard$/, { mode: 'records', pf: 'findings', chips: true, scope: 'vulnerabilities behind this dashboard', types: VULN }),
 
   // the page bar filters every card (?pf.*); the ranked list keeps its own box inside its card
   L('risk', 'Risk Posture', 'Assets', /^\/risk-posture$/, { mode: 'records', pf: 'riskAssets', scope: 'Risk Posture: the assets behind every card', noun: 'assets', types: ['assets'] }),
   L('risk-asset', 'Risk Posture', 'Asset detail', /^\/risk-posture\/asset\/(\d+)$/, { mode: 'records', scope: "this asset's open vulnerabilities", noun: 'vulnerabilities on this asset', types: ['findings'], base: (m) => `has:assets(id=${m[1]})` }),
 
   own('inv-register', 'Inventory', 'Register', /^\/assets$/, 'assets in the inventory register', { tab: ['inventory'] }),
+  L('inv-cis-dash', 'Inventory', 'CIS dashboard', /^\/assets$/, { when: { tab: ['cis'], cis: ['', 'dashboard'] }, mode: 'records', pf: 'cisAssets', chips: true, scope: 'the assets behind the CIS dashboard', types: ['cis_rules'] }),
   L('inv-cis', 'Inventory', 'CIS', /^\/assets$/, { when: { tab: ['cis'] }, scope: 'CIS results listed here', noun: 'CIS rules', types: ['cis_rules'] }),
   L('inv-history', 'Inventory', 'History', /^\/assets$/, { when: { tab: ['history'] }, scope: 'asset changes listed here', noun: 'assets', types: ['assets'] }),
   L('inv-agents', 'Inventory', 'Agents', /^\/assets$/, { when: { tab: ['agents'] }, scope: 'agents listed here', noun: 'agents', types: ['agents'] }),
-  L('inv-overview', 'Inventory', 'Overview', /^\/assets$/, { mode: 'records', scope: 'the inventory: assets, their software, services and agents', types: ['assets', 'packages', 'services', 'agents'] }),
+  L('inv-overview', 'Inventory', 'Overview', /^\/assets$/, { mode: 'records', pf: 'assets', pfBase: { scope: 'all' }, chips: true, scope: 'the inventory: assets, their software, services and agents', types: ['assets', 'packages', 'services', 'agents'] }),
   own('asset-detail', 'Inventory', 'Asset detail (tabs and cards)', /^\/assets\/\d+$/, 'this asset, each tab and each card'),
   L('asset-history', 'Inventory', 'Asset history', /^\/assets\/\d+\/history$/, { scope: "this asset's change history" }),
   L('crit-assessments', 'Inventory', 'Criticality assessments', /^\/assets\/criticality-assessments$/, { scope: 'criticality assessments listed here', noun: 'assets', types: ['assets'] }),
   L('licenses', 'Inventory', 'Licenses', /^\/licenses$/, { scope: 'license entitlements and positions', noun: 'software', types: ['packages'] }),
 
-  L('disc-overview', 'Discovery', 'Overview', /^\/asset-discovery$/, { when: { tab: ['', 'overview'] }, mode: 'records', scope: 'discovery: hosts found on your networks and the assets they became', types: ['hosts', 'assets'] }),
+  L('disc-overview', 'Discovery', 'Overview', /^\/asset-discovery$/, { when: { tab: ['', 'overview'] }, mode: 'records', pf: 'hosts', chips: true, scope: 'discovery: hosts found on your networks and the assets they became', types: ['hosts', 'assets'] }),
   L('disc-tabs', 'Discovery', 'Discover · Connections · Inbox · Runs', /^\/asset-discovery$/, { scope: 'the discovery list on this tab', noun: 'hosts', types: ['hosts'] }),
 
-  L('cis-dashboard', 'CIS', 'Dashboard · plugins', /^\/compliance-plugins$/, { scope: 'all CIS rules', noun: 'CIS rules', types: ['cis_rules'] }),
+  L('cis-dashboard', 'CIS', 'Dashboard · plugins', /^\/compliance-plugins$/, { mode: 'records', pf: 'cisRules', chips: true, scope: 'all CIS rules', noun: 'CIS rules', types: ['cis_rules'] }),
   own('cis-library', 'CIS', 'Library', /^\/compliance-plugins\/library$/, 'CIS rules in the library'),
   own('cis-asset', 'CIS', 'Asset results', /^\/compliance-plugins\/asset\/\d+$/, 'CIS rule results of this asset'),
   own('cis-os', 'CIS', 'OS registry', /^\/compliance-plugins\/os-registry$/, 'operating systems in the registry'),
@@ -71,6 +75,7 @@ export const LEVELS: Level[] = [
   L('cis-other', 'CIS', 'Ingest · classify', /^\/compliance-plugins\/(ingest|classify)$/, { scope: 'CIS rules (the jobs and review lists get their own search once they have rows)', noun: 'CIS rules', types: ['cis_rules'] }),
   own('my-runs', 'CIS', 'My runs', /^\/my-runs$/, 'runs: rule, benchmark, asset, who triggered it'),
 
+  L('pentest-dash', 'AI Pentest', 'Hub dashboard', /^\/pentest$/, { when: { tab: ['', 'dashboard'] }, mode: 'records', pf: 'pentestRuns', scope: 'AI Pentest: the runs and findings behind every card', types: ['pentest_runs', 'pentest_findings'] }),
   L('pentest-hub', 'AI Pentest', 'Hub · engagements · findings · attack paths', /^\/pentest$/, { scope: 'AI Pentest: runs and what they found', types: ['pentest_runs', 'pentest_findings'] }),
   L('pentest-runs', 'AI Pentest', 'Runs', /^\/pentest\/runs$/, { scope: 'pentest runs listed here', noun: 'pentest runs', types: ['pentest_runs'] }),
   // the run's findings live on the page (the search engine does not index every scanner's run findings): the bar filters the rows

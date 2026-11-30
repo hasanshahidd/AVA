@@ -18,7 +18,7 @@ import {
 import apiClient, { discoveryApi } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTabParam } from '@/lib/useTabParam';
-import { Drill, FilterChips, SavedViews, SmartSearch, updateUrl, useUrlSmartSearch, type Filters } from '@/components/interactive';
+import { Drill, FilterChips, SavedViews, SmartSearch, merge, updateUrl, usePageFilters, useUrlSmartSearch, type Filters } from '@/components/interactive';
 import { writeNs } from '@/lib/interactive/filters';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { HOST_VIEWS, applyHostFilters, credInv, isExternalHost, subnetOf } from '@/lib/interactive/entities/hosts';
@@ -189,7 +189,19 @@ function Overview({ go }: { go: (t?: string) => void }) {
   // Authoritative managed-estate composition — the SAME source the IT Asset
   // Inventory Overview uses, so external/internal counts match what the operator
   // sees there (the discovered-devices feed classifies external differently).
-  const estateQ = useQuery({ queryKey: ['assets', 'estate-overview'], queryFn: async () => (await apiClient.get('/estate-overview')).data as any });
+  // The page search and Filters (?pf.*, hosts facets) narrow the devices; the managed-estate numbers then count the
+  // assets those devices became (POST /estate-overview with their ids). Runs, scopes and the review inbox are not
+  // devices: they say so while a filter is on.
+  const pf = usePageFilters();
+  const rawDevices: any[] = radarDevQ.data?.devices ?? [];
+  const allDevices: any[] = pf.active ? applyHostFilters(rawDevices, pf.filters) : rawDevices;
+  const assetIds: number[] | undefined = pf.active ? Array.from(new Set(allDevices.map((d) => d.asset_id).filter((x): x is number => !!x))) : undefined;
+  const idF: Filters = assetIds ? { id: assetIds.join(',') || '0' } : {};
+  const estateQ = useQuery({
+    queryKey: ['assets', 'estate-overview', ...(assetIds ? [assetIds] : [])], enabled: !pf.active || radarDevQ.isSuccess,
+    queryFn: async () => (assetIds ? await apiClient.post('/estate-overview', { ids: assetIds }) : await apiClient.get('/estate-overview')).data as any,
+  });
+  const NF = ({ what, why }: { what: string; why: string }) => (pf.active ? <span data-not-filtered={what} title={`Not filtered by the page search and filters: ${why}`} style={{ fontSize: 10.5, fontWeight: 500, color: '#94A3B8', marginLeft: 6, whiteSpace: 'nowrap' }}>not filtered: {what}</span> : null);
 
   const camps = campaigns.data ?? [];
   const runList = runs.data ?? [];
@@ -227,7 +239,6 @@ function Overview({ go }: { go: (t?: string) => void }) {
   // all runs), NOT the latest run's hosts_seen — a partial re-run or an in-progress
   // scan would otherwise collapse the whole estate to one run's count (the "reports
   // 1 entity" bug). Split internal vs external by discovery source.
-  const allDevices: any[] = radarDevQ.data?.devices ?? [];
   const easmSeen = allDevices.filter(isExternalHost).length;
   const netSeen = allDevices.length - easmSeen;
   // Subnet heat: internal devices per /24 (the hosts entity's own `subnet` rule), so the cells add up to netSeen.
@@ -267,9 +278,9 @@ function Overview({ go }: { go: (t?: string) => void }) {
 
   const KPIS = [
     { span: 'Observed entities', b: <H hit n={observed} label="Observed entities" />, em: 'live', emC: 'up', cap: <><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts" /> internal hosts · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: false },
-    { span: 'Coverage freshness', go: 'discover', b: coverage + '%', em: coverage >= 80 ? 'Healthy' : 'Watch', emC: coverage >= 80 ? 'up' : 'risk', cap: `${covered} of ${camps.length} scopes scanned in policy`, risk: coverage < 80 },
+    { span: <>Coverage freshness<NF what="scopes" why="this counts discovery scopes and their runs, which have no host fields." /></>, go: 'discover', b: coverage + '%', em: coverage >= 80 ? 'Healthy' : 'Watch', emC: coverage >= 80 ? 'up' : 'risk', cap: `${covered} of ${camps.length} scopes scanned in policy`, risk: coverage < 80 },
     { span: 'Inventory linkage', b: <H hit f={{ in_inventory: '1' }} n={linkedTotal} label="Discovered devices already in the inventory">{linkage}%</H>, em: <><H f={{ in_inventory: '1' }} n={linkedTotal} label="Already an inventory asset" /> linked</>, emC: 'neutral', cap: <><O f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /> findings still need a decision</>, risk: false },
-    { span: 'Exposure changes', b: <O hit f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" />, em: inboxCount ? 'Review' : 'Clear', emC: inboxCount ? 'risk' : 'up', cap: <><H f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /> awaiting login · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: !!inboxCount },
+    { span: <>Exposure changes<NF what="review inbox" why="this counts observations waiting for a decision; they are not resolved to a device yet, so host fields cannot apply." /></>, b: <O hit f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" />, em: inboxCount ? 'Review' : 'Clear', emC: inboxCount ? 'risk' : 'up', cap: <><H f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /> awaiting login · <H f={{ side: 'external' }} n={easmSeen} label="Public hostnames" /> public hostnames</>, risk: !!inboxCount },
   ];
   const SPARKS = [
     'M0,22 20,20 40,15 60,16 80,10 100,8 120,4',
@@ -297,7 +308,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
         <div className="ovhero-l">
           <section className="command-kpis">
             {KPIS.map((k, i) => (
-              <article key={k.span} className="ix-hit" {...((k as any).go ? { role: 'button', tabIndex: 0, title: 'Open the discovery scopes', onClick: () => go((k as any).go), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') go((k as any).go); } } : {})}>
+              <article key={i} className="ix-hit" {...((k as any).go ? { role: 'button', tabIndex: 0, title: 'Open the discovery scopes', onClick: () => go((k as any).go), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') go((k as any).go); } } : {})}>
                 <span>{k.span}</span>
                 <div><b>{k.b}</b><em className={k.emC}>{k.em}</em></div>
                 <svg className={'spark' + (k.risk ? ' risk' : '')} viewBox="0 0 120 26" preserveAspectRatio="none">
@@ -310,14 +321,14 @@ function Overview({ go }: { go: (t?: string) => void }) {
         </div>
         <div className="ovhero-r">
           <div className="radar-card estate-card">
-            <div className="rc-head"><span className="estate-eyebrow">Managed estate</span><code><H entity="assets" f={{ scope: 'all' }} n={estHosts} label="Inventory hosts" /> hosts · <H entity="assets" f={{ scope: 'all', rollup: '1' }} n={estAssets} label="Inventory assets" /> assets</code></div>
+            <div className="rc-head"><span className="estate-eyebrow">Managed estate</span><code><H entity="assets" f={{ scope: 'all', ...idF }} n={estHosts} label="Inventory hosts" /> hosts · <H entity="assets" f={{ scope: 'all', rollup: '1', ...idF }} n={estAssets} label="Inventory assets" /> assets</code></div>
             <div className="estate">
               {([
                 { label: 'External hosts', n: estExt, cls: 'bar-easm', side: 'external' },
                 { label: 'Internal hosts', n: estInt, cls: 'bar-net', side: 'internal' },
               ] as { label: string; n: number; cls: string; side: string }[]).map((r) => (
                 <div className="estate-row ix-hit" key={r.label}>
-                  <div className="estate-top"><span>{r.label}</span><b><H hit entity="assets" f={{ scope: 'all', side: r.side }} n={r.n} label={r.label} /></b></div>
+                  <div className="estate-top"><span>{r.label}</span><b><H hit entity="assets" f={{ scope: 'all', side: r.side, ...idF }} n={r.n} label={r.label} /></b></div>
                   <div className="estate-track"><i className={r.cls} style={{ width: `${estHosts ? Math.max(r.n > 0 ? 4 : 0, Math.round((r.n / estHosts) * 100)) : 0}%` }}></i></div>
                 </div>
               ))}
@@ -326,7 +337,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
                 <div className="estate-track"><i className="bar-linked" style={{ width: `${observed ? Math.max(linkedTotal > 0 ? 4 : 0, Math.round((linkedTotal / observed) * 100)) : 0}%` }}></i></div>
               </div>
               <div className="estate-row ix-hit">
-                <div className="estate-top"><span>Awaiting a decision</span><b><O hit f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /></b></div>
+                <div className="estate-top"><span>Awaiting a decision<NF what="review inbox" why="these are observations waiting for a decision, not resolved devices, so host fields cannot apply." /></span><b><O hit f={{ inbox: 'open' }} n={inboxCount} label="Observations awaiting a decision" /></b></div>
                 <div className="estate-track"><i className="bar-wait" style={{ width: `${observed ? Math.max(inboxCount > 0 ? 4 : 0, Math.round((inboxCount / observed) * 100)) : 0}%` }}></i></div>
               </div>
             </div>
@@ -356,9 +367,9 @@ function Overview({ go }: { go: (t?: string) => void }) {
             <div className="composition">
               <div className="composition-label"><span>Status composition</span><small><H f={{ side: 'internal' }} n={netSeen} label="Internal hosts seen" /> total</small></div>
               <div className="segments">
-                <Drill as="i" variant="mark" entity="hosts" scope="none" filters={F_CONN} count={netConn} label="Connected internal hosts" className="seg-connected" style={{ width: `${(netConn / compTot) * 100}%` }} />
-                <Drill as="i" variant="mark" entity="hosts" scope="none" filters={F_WAIT} count={netWait} label="Internal hosts awaiting a login" className="seg-review" style={{ width: `${(netWait / compTot) * 100}%` }} />
-                <Drill as="i" variant="mark" entity="hosts" scope="none" filters={F_EVID} count={netEvid} label="Evidence-only internal hosts" className="seg-evidence" style={{ width: `${(netEvid / compTot) * 100}%` }} />
+                <Drill as="i" variant="mark" entity="hosts" filters={F_CONN} count={netConn} label="Connected internal hosts" className="seg-connected" style={{ width: `${(netConn / compTot) * 100}%` }} />
+                <Drill as="i" variant="mark" entity="hosts" filters={F_WAIT} count={netWait} label="Internal hosts awaiting a login" className="seg-review" style={{ width: `${(netWait / compTot) * 100}%` }} />
+                <Drill as="i" variant="mark" entity="hosts" filters={F_EVID} count={netEvid} label="Evidence-only internal hosts" className="seg-evidence" style={{ width: `${(netEvid / compTot) * 100}%` }} />
               </div>
               <div className="legend"><span className="ix-hit"><i className="connected"></i>Connected <H hit f={F_CONN} n={netConn} label="Connected internal hosts" /></span><span className="ix-hit"><i className="review"></i>Awaiting login <H hit f={F_WAIT} n={netWait} label="Internal hosts awaiting a login" /></span><span className="ix-hit"><i className="evidence"></i>Evidence-only <H hit f={F_EVID} n={netEvid} label="Evidence-only internal hosts" /></span></div>
             </div>
@@ -388,7 +399,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
       {/* attention queue + cadence */}
       <section className="command-bottom">
         <article className="panel attention-panel">
-          <div className="panel-head"><div><h3>Attention queue</h3><span>Findings that block clean inventory onboarding.</span></div><a onClick={() => go('inbox')}>View all {inboxCount} →</a></div>
+          <div className="panel-head"><div><h3>Attention queue<NF what="review inbox" why="these are observations waiting for a decision, not resolved devices, so host fields cannot apply." /></h3><span>Findings that block clean inventory onboarding.</span></div><a onClick={() => go('inbox')}>View all {inboxCount} →</a></div>
           {inboxCount === 0 ? <div style={{ padding: '18px' }}><Empty text="Nothing waiting." hint="Devices needing a decision show up here." /></div> : (
             <div className="attention-list">
               {attnGroups.map(([k, n]) => (
@@ -398,7 +409,7 @@ function Overview({ go }: { go: (t?: string) => void }) {
           )}
         </article>
         <article className="panel cadence-panel">
-          <div className="panel-head"><div><h3>30-day cadence</h3><span>Successful discovery runs by method.</span></div></div>
+          <div className="panel-head"><div><h3>30-day cadence<NF what="runs" why="this counts discovery runs, which have no host fields." /></h3><span>Successful discovery runs by method.</span></div></div>
           <div className="mini-chart">
             {weeks.map((w) => (
               <div key={w.label} role="button" tabIndex={0} style={{ cursor: 'pointer' }} title={`${w.label}: ${w.net} network + ${w.easm} EASM successful runs — open the scan history`} aria-label={`${w.label}: ${w.net} network and ${w.easm} EASM successful runs. Open the scan history.`}
@@ -2046,7 +2057,8 @@ function CsDeviceRow({ d, checked, onToggle, onConnect, onAdopt, adopting }: any
     plain sums over the loaded backlog, so scope="none": there is no page cross-filter to merge in. */
 function H({ f = {}, n, label, entity = 'hosts', hit, children }: { f?: Filters; n: number; label: string; entity?: 'hosts' | 'assets'; /** the surrounding .ix-hit box opens this number */ hit?: boolean; children?: React.ReactNode }) {
   // inherit: the discovery stylesheet styles bare <span>s inside its number blocks as small captions
-  return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
+  const pf = usePageFilters();
+  return <Drill entity={entity} scope="none" filters={entity === 'hosts' ? merge(pf.filters, f) : f} count={n} label={label} variant="text" as="span" data-hit={hit ? '' : undefined} style={{ font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit' }}>{children ?? n}</Drill>;
 }
 /** A PER-RUN number (or the review queue): opens that run's observation rows, the rows the backend counted. */
 function O({ f, n, label, hit, off, children }: { f: Filters; n: number; label: string; hit?: boolean; /** filter would not reproduce n */ off?: boolean; children?: React.ReactNode }) {

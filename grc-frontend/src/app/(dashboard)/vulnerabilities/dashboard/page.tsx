@@ -5,7 +5,7 @@ import { PageLoader } from '@/components/ui';
 export const dynamic = 'force-dynamic';
 
 import { useQuery } from '@tanstack/react-query';
-import { findingsSummary } from '@/lib/interactive/api';
+import { findingsFlow, findingsSummary } from '@/lib/interactive/api';
 import { vulnManagementApi } from '@/lib/api';
 import { Abbr } from '@/components/common/Abbr';
 import {
@@ -44,7 +44,7 @@ import {
 import { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Drill, useRechartsDrill } from '@/components/interactive';
+import { Drill, merge, usePageFilters, useRechartsDrill } from '@/components/interactive';
 import { FindingsNum, FindingsTotal } from '@/components/interactive/FindingsNum';
 import { AssetsNum } from '@/components/interactive/AssetsNum';
 import type { Filters } from '@/lib/interactive/filters';
@@ -54,7 +54,18 @@ import type { Filters } from '@/lib/interactive/filters';
    The dashboard endpoints count distinct findings in every state (ALL); the threat-intel and heat-map cards
    count open findings (no state filter). Chart marks carry their filters in `f` and open the same drawer. */
 const ALL: Filters = { state: 'all' };
-const N = ({ n, f, label }: { n: number; f: Filters; label: string }) => <FindingsNum n={n} filters={f} label={label} />;
+/** Under the page search / Filters (?pf.*) a number is re-read from the finding summary with them: it IS its drawer's total. */
+const N = ({ n, f, label }: { n: number; f: Filters; label: string }) => {
+  const pf = usePageFilters();
+  // a severity the number names and a severity the page picks: both apply (critical+high under "Critical" = critical)
+  const sev = pf.filters.severity && f.severity ? f.severity.split(',').filter((s) => pf.filters.severity.split(',').includes(s)).join(',') || 'none' : f.severity;
+  return pf.active ? <FindingsTotal filters={merge(pf.filters, { ...f, ...(sev ? { severity: sev } : {}) })} label={label} /> : <FindingsNum n={n} filters={f} label={label} />;
+};
+/** A panel drawn from a server aggregate that takes no record filters: says so while the page is filtered. */
+const NotFiltered = ({ why }: { why: string }) => {
+  const pf = usePageFilters();
+  return pf.active ? <span data-not-filtered title={`Not filtered by the page search and filters: ${why}`} className="ml-2 whitespace-nowrap rounded-full border border-dashed border-[#CBD5E1] px-2 py-[1px] text-[10.5px] font-medium text-[#64748B]">not filtered</span> : null;
+};
 const markF = (d: any): Filters | null => d?.f ?? null;
 /** Cards the Vulnerabilities overview also shows: a link to that card (it cross-filters; this page does not). */
 const SameOnOverview = ({ what }: { what: string }) => (
@@ -425,7 +436,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
           <Shield size={14} className="text-rose-600" />
-          Threat Intelligence &amp; Real-World Risk
+          Threat Intelligence &amp; Real-World Risk<NotFiltered why="threat-intel enrichment is aggregated by the threat-intel service over every finding, without record filters." />
         </h3>
         <div className="text-xs text-gray-500">
           Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings ({enrichedPct}%) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
@@ -755,7 +766,8 @@ function HeatmapTooltip({ active, payload }: { active?: boolean; payload?: Array
 /** "Assets with open findings" on the ONE basis every page uses: distinct inventory assets that carry an open
     finding of the register (the hosts the findings summary groups by) - the same number as the Vulnerabilities overview. */
 function AssetsWithFindings() {
-  const q = useQuery({ queryKey: ['idash', 'assets-with-open-findings'], queryFn: () => findingsSummary({}, 'asset'), staleTime: 60_000 });
+  const pf = usePageFilters();
+  const q = useQuery({ queryKey: ['idash', 'assets-with-open-findings', pf.filters], queryFn: () => findingsSummary(pf.filters, 'asset'), staleTime: 60_000 });
   const ids = (q.data?.groups ?? []).filter((g) => g.key !== 'none').map((g) => Number(g.key));
   if (!q.data) return <span>…</span>;
   return <><AssetsNum ids={ids} label="Assets with open findings" /> asset{ids.length === 1 ? '' : 's'} with open findings</>;
@@ -779,7 +791,7 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
           <Server size={14} className="text-rose-600" />
-          Asset Risk Heatmap
+          Asset Risk Heatmap<NotFiltered why="the heat map is aggregated per asset by the server over every finding, without record filters." />
         </h3>
         <div className="text-xs text-gray-500">
           <SameOnOverview what="Where the risk concentrates" /> · <AssetsWithFindings /> · heat map: {assetsDrill(rows, data.summary.total_assets, 'Assets in the heat map: any stored vulnerability row, not de-duplicated')} asset{data.summary.total_assets === 1 ? '' : 's'} with any stored vulnerability row
@@ -820,13 +832,28 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
 
 export default function VulnerabilityDashboardPage() {
   const rd = useRechartsDrill<any>('findings', markF);
-  const byAssigneeQ = useQuery({ queryKey: ['idash', 'olddash-assignee'], queryFn: () => findingsSummary(ALL, 'assignee'), staleTime: 60_000 });
-  const byDeptQ = useQuery({ queryKey: ['idash', 'olddash-dept'], queryFn: () => findingsSummary(ALL, 'department'), staleTime: 60_000 });
-  const byMitQ = useQuery({ queryKey: ['idash', 'olddash-mit'], queryFn: () => findingsSummary(ALL, 'mitigated'), staleTime: 60_000 });
+  // The page search and Filters (?pf.*) narrow every finding-basis number and chart; the chart marks' drawers carry them.
+  const pf = usePageFilters();
+  const P = pf.filters, PA = { ...ALL, ...P };
+  const byAssigneeQ = useQuery({ queryKey: ['idash', 'olddash-assignee', P], queryFn: () => findingsSummary(PA, 'assignee'), staleTime: 60_000 });
+  const byDeptQ = useQuery({ queryKey: ['idash', 'olddash-dept', P], queryFn: () => findingsSummary(PA, 'department'), staleTime: 60_000 });
+  const byMitQ = useQuery({ queryKey: ['idash', 'olddash-mit', P], queryFn: () => findingsSummary(PA, 'mitigated'), staleTime: 60_000 });
+  // the server dashboard takes no filters: under a page filter its headline fields are re-read on the finding basis
+  const pfDash = useQuery({
+    queryKey: ['idash', 'olddash-pf', P], enabled: pf.active, staleTime: 60_000,
+    queryFn: async () => {
+      const rec = (r: Awaited<ReturnType<typeof findingsSummary>>) => Object.fromEntries((r.groups ?? []).map((g) => [String(g.key).toLowerCase(), g.count])) as Record<string, number>;
+      const ages: [string, string][] = [['0-7 days', '..7'], ['8-30 days', '8..30'], ['31-90 days', '31..90'], ['90+ days', '91..']];
+      const [sev, stat, od, flow, ...age] = await Promise.all([findingsSummary(PA, 'severity'), findingsSummary(PA, 'status'), findingsSummary({ ...P, overdue: '1' }), findingsFlow(P, 90),
+        ...ages.map(([, r]) => findingsSummary({ ...P, age: r }))]);
+      return { total: sev.total, bySev: rec(sev), byStat: rec(stat), overdue: od.total, mttr: flow.mttr_days, aging: Object.fromEntries(ages.map(([k], i) => [k, age[i].total])) as Record<string, number> };
+    },
+  });
+  const F = pf.active ? pfDash.data : undefined;
   // Severity Exposure Radar: REAL counts per severity on the finding basis (open vs closed distinct findings).
   // It used to multiply each severity's total by the register-wide active / resolved ratio: an estimate.
-  const radarOpen = useQuery({ queryKey: ['idash', 'radar-open'], queryFn: () => findingsSummary({}), staleTime: 60_000 });
-  const radarClosed = useQuery({ queryKey: ['idash', 'radar-closed'], queryFn: () => findingsSummary({ state: 'closed' }), staleTime: 60_000 });
+  const radarOpen = useQuery({ queryKey: ['idash', 'radar-open', P], queryFn: () => findingsSummary(P), staleTime: 60_000 });
+  const radarClosed = useQuery({ queryKey: ['idash', 'radar-closed', P], queryFn: () => findingsSummary({ ...P, state: 'closed' }), staleTime: 60_000 });
   const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>('90d');
   const [reportDownloading, setReportDownloading] = useState(false);
   // Custom date-range state — when both are set and validates, the trend
@@ -947,15 +974,15 @@ export default function VulnerabilityDashboardPage() {
   });
 
   // â”€â”€ Derived values â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  const total        = dashboard?.total_vulnerabilities ?? 0;
-  const bySev        = dashboard?.by_severity ?? {};
-  const byStat       = dashboard?.by_status ?? {};
-  const agingBuck    = dashboard?.aging_buckets ?? {};
+  const total        = F ? F.total : dashboard?.total_vulnerabilities ?? 0;
+  const bySev        = F ? F.bySev : dashboard?.by_severity ?? {};
+  const byStat       = F ? F.byStat : dashboard?.by_status ?? {};
+  const agingBuck    = F ? F.aging : dashboard?.aging_buckets ?? {};
   const byAssignee   = dashboard?.by_assignee ?? {};
   const mitCov       = dashboard?.mitigation_coverage ?? { with_mitigations: 0, without_mitigations: 0 };
   const byDept       = dashboard?.by_department ?? {};
-  const overdueCount = dashboard?.overdue_count ?? 0;
-  const mttr         = dashboard?.mttr_days;
+  const overdueCount = F ? F.overdue : dashboard?.overdue_count ?? 0;
+  const mttr         = F ? F.mttr : dashboard?.mttr_days;
 
   const resolvedCount = RESOLVED_STATUSES.reduce((s, k) => s + (byStat[k] ?? 0), 0);
   const openCount     = (byStat['open'] ?? 0) + (byStat['in_progress'] ?? 0);
@@ -1117,7 +1144,7 @@ export default function VulnerabilityDashboardPage() {
           <div>
             <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2">
               <TrendingUp size={14} className="text-blue-600" />
-              Trends &amp; Historical Breakdown
+              Trends &amp; Historical Breakdown<NotFiltered why="the trend series come from the trends service (daily history), which takes no record filters." />
             </h3>
             <p className="text-xs text-gray-400 mt-0.5">
               Vulnerabilities discovered, resolved, and status changes over the selected window.
@@ -1442,7 +1469,7 @@ export default function VulnerabilityDashboardPage() {
         <div className="bg-white border border-gray-200 rounded-xl p-4 flex flex-col">
           <div className="flex items-center gap-2 mb-4">
             <Shield size={15} className="text-gray-500" />
-            <h3 className="text-sm font-semibold text-gray-700">SLA Compliance Gauge</h3>
+            <h3 className="text-sm font-semibold text-gray-700">SLA Compliance Gauge<NotFiltered why="SLA compliance rates are computed per severity by the SLA service over every finding, without record filters." /></h3>
           </div>
           <div className="flex flex-col items-center justify-center flex-1">
             {(() => {

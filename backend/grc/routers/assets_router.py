@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..models import (
     ITAsset, AssetControlLink, AssetInternalControlLink, AssetRiskAssessment, AssetFrameworkControlLink,
@@ -1048,6 +1048,27 @@ def get_asset_coverage(
         coverage_percentage=round((assets_with_controls / total) * 100, 2) if total > 0 else 0.0,
         by_criticality=coverage_by_criticality
     )
+
+
+class _AssetIdsBody(BaseModel):
+    ids: List[int] = Field(default_factory=list, max_length=50000)
+
+
+@router.post("/inventory-overview")
+def get_inventory_overview_of(
+    body: _AssetIdsBody,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The scored inventory overview over a filtered asset set (the Inventory overview's search and Filters).
+    Same sections, every metric over these assets only; tenant scope still applies. Read-only."""
+    from ..modules.it_assets.scoring import score_inventory
+    tids = get_user_tenants(current_user, db)
+    if not tids:
+        return {"as_of": None, "counts": {}, "sections": {},
+                "performance": {"score": None, "grade": None, "components": []},
+                "attention_queue": {}}
+    return score_inventory(db, tids, only_ids=set(body.ids))
 
 
 @router.get("/inventory-overview")

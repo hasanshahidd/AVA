@@ -27,6 +27,8 @@ export type LocalGet<Row> = {
 const norm = (v: unknown) => String(v ?? '').toLowerCase() || 'none';
 
 export function applyLocal<Row>(rows: Row[], filters: Filters, facets: Facet[], get: LocalGet<Row>, q = '', matchOn: string[] = []): Row[] {
+  // the page search (?pf.q / ?pf.match) rides in the filters: tiles and their drawers count it the same way
+  if (!q && filters.q) { q = filters.q; if (!matchOn.length) matchOn = dec.list(filters.match); }
   const fields = matchOn.length ? matchOn : get.fields;
   const tests = Object.entries(filters).map(([key, raw]) => {
     const type = facets.find((f) => f.key === key)?.type;

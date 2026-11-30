@@ -98,7 +98,7 @@ export default function AgentsAdminPage() {
   // Fleet search + filters live in the URL (?f.*); Ctrl+click on a fleet tile cross-filters the page (?pf.*).
   // Tiles, table and drawer count the same rows with the same matcher (lib/interactive: agents entity).
   const allAgents = q.data?.items ?? [];
-  const [s, setS] = useUrlSmartSearch('f');
+  const [s, setS] = useUrlSmartSearch('pf', 'f');
   const pf = usePageFilters();
   const rows = useMemo(() => toAgentRows(allAgents), [allAgents]);
   const under = (d: Record<string, string> = {}) => applyLocal(rows, merge(pf.filters, d), AGENT_FACETS, AGENT_GET);
@@ -265,7 +265,7 @@ export default function AgentsAdminPage() {
       {/* Installed agents */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 px-5 py-3">
-          <SmartSearch entity="agents" value={s} onChange={setS} placeholder="Search agents: name, host name, IP, OS, version…" />
+          <SmartSearch entity="agents" value={s} onChange={setS} chips={false} placeholder="Search agents: name, host name, IP, OS, version…" />
         </div>
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-900">

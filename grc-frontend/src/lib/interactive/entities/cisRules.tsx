@@ -37,7 +37,7 @@ const inc = (v?: string) => dec.include(v).join(',') || undefined;
 export function ruleParams(f: Filters, o: Partial<FetchOpts> = {}): Record<string, unknown> {
   const auto = dec.bool(f.automated);
   return {
-    q: o.q || undefined, search_in: o.matchOn?.length ? o.matchOn.join(',') : undefined,
+    q: o.q || f.q || undefined, search_in: o.matchOn?.length ? o.matchOn.join(',') : f.match || undefined,   // a page search (?pf.q) rides in the filters
     severity: inc(f.severity), level: inc(f.level), runner_type: inc(f.runner_type), benchmark: f.benchmark || undefined, category: inc(f.category),
     automated: auto == null ? undefined : auto, sort: o.sort || undefined, skip: o.skip, limit: o.limit,
   };

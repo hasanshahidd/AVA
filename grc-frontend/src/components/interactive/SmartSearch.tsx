@@ -18,10 +18,10 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Globe, ListFilter, Search, SlidersHorizontal, X } from 'lucide-react';
-import { clean, dec, enc, type Filters } from '@/lib/interactive/filters';
+import { clean, dec, enc, readNs, writeNs, type Filters } from '@/lib/interactive/filters';
 import { chipsFor, getEntity, type EntityKey, type Facet, type FacetOption } from '@/lib/interactive/entities';
 import { Mark, matches } from '@/lib/interactive/mark';
-import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useOverlays } from './overlays';
 import { carry, openEverywhere } from '@/lib/interactive/searchFilters';
 import { plainText } from '@/lib/interactive/specLinks';
@@ -31,16 +31,24 @@ export const EMPTY_SEARCH: SmartSearchState = { q: '', matchOn: [], filters: {} 
 export const SEARCH_DEBOUNCE_MS = 200;
 export { Mark, matches };
 
-/** URL-bound state: `?<ns>.q`, `?<ns>.match`, and every other `<ns>.<key>` is a facet filter. Typing replaces, filter changes push. */
-export function useUrlSmartSearch(ns: string): [SmartSearchState, (next: SmartSearchState) => void] {
+/**
+ * URL-bound state: `?<ns>.q`, `?<ns>.match`, and every other `<ns>.<key>` is a facet filter. A new search and
+ * filter changes push (Back undoes them); editing the text replaces. `from`: an older namespace whose params
+ * (links written before the page moved its bar) are moved to `ns` once, on arrival.
+ */
+export function useUrlSmartSearch(ns: string, from?: string): [SmartSearchState, (next: SmartSearchState) => void] {
   const url = useUrlFilters(ns);
+  useEffect(() => {
+    if (!from) return;
+    updateUrl((u) => { const old = readNs(u, from); if (!Object.keys(old).length) return; writeNs(u, from, {}); writeNs(u, ns, { ...old, ...readNs(u, ns) }); }, 'replace');
+  }, [from, ns]);
   const state = useMemo<SmartSearchState>(() => {
     const { q = '', match, ...filters } = url.filters;
     return { q, matchOn: dec.list(match), filters };
   }, [url.filters]);
   const set = (next: SmartSearchState) => {
     const typing = next.q !== state.q && JSON.stringify(clean(next.filters)) === JSON.stringify(state.filters);
-    url.replaceAll(clean({ ...next.filters, q: next.q, match: enc.list(next.matchOn) }), typing ? 'replace' : 'push');
+    url.replaceAll(clean({ ...next.filters, q: next.q, match: enc.list(next.matchOn) }), typing && state.q ? 'replace' : 'push');
   };
   return [state, set];
 }

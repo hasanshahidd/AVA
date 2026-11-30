@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePermissions } from '@/hooks/usePermissions';
-import { Drill, type Filters } from '@/components/interactive';
+import { Drill, usePageFilters, type Filters } from '@/components/interactive';
 import { findingsSummary } from '@/lib/interactive/api';
 
 interface SLAConfig {
@@ -66,8 +66,9 @@ export default function SLAConfigPage() {
 
   // The consequence of each SLA row, on the finding basis: what is open now and what is already past its
   // due date, per severity. Each number is the drawer total of its drill (same endpoint, same filters).
-  const openNow = useQuery({ queryKey: ['idash', 'sla-open'], queryFn: () => findingsSummary({}), staleTime: 60_000 });
-  const pastDue = useQuery({ queryKey: ['idash', 'sla-overdue'], queryFn: () => findingsSummary({ overdue: '1' }), staleTime: 60_000 });
+  const pf = usePageFilters();   // the page search and Filters (?pf.*) narrow every count; the drills carry them (page scope)
+  const openNow = useQuery({ queryKey: ['idash', 'sla-open', pf.filters], queryFn: () => findingsSummary(pf.filters), staleTime: 60_000 });
+  const pastDue = useQuery({ queryKey: ['idash', 'sla-overdue', pf.filters], queryFn: () => findingsSummary({ ...pf.filters, overdue: '1' }), staleTime: 60_000 });
 
   const updateMutation = useMutation({
     mutationFn: ({ severity, data }: { severity: string; data: Record<string, unknown> }) =>
@@ -239,12 +240,16 @@ export default function SLAConfigPage() {
                       <span className="cw-text-muted">-</span>
                     )}
                   </td>
-                  {[{ q: openNow, f: { severity } as Record<string, string>, what: `Open ${severity} findings`, warn: false }, { q: pastDue, f: { severity, overdue: '1' } as Record<string, string>, what: `Open ${severity} findings past their due date`, warn: true }].map(({ q, f, what, warn }) => {
-                    const n = q.data?.findings.by_severity?.[severity];
+                  {[{ q: openNow, f: { severity } as Record<string, string>, what: `Open ${severity} findings`, warn: false }, { q: pastDue, f: { severity, overdue: '1' } as Record<string, string>, what: `Open ${severity} findings past their due date`, warn: true }].map(({ q, f: f0, what, warn }) => {
+                    let f = f0;
+                    // a severity row outside the page's severity filter holds none of the filtered findings
+                    const outside = !!pf.filters.severity && !pf.filters.severity.split(',').includes(severity);
+                    const n = outside ? 0 : q.data?.findings.by_severity?.[severity];
+                    if (outside) f = { ...f, severity: 'none' };
                     return (
                       <td key={what} className="px-3 py-2 text-right tabular-nums">
                         {n == null ? <span className="cw-text-muted">{q.isError ? '—' : '…'}</span> : (
-                          <Drill as="span" variant="text" scope="none" entity="findings" filters={f} count={n} label={what} title={what}
+                          <Drill as="span" variant="text" entity="findings" filters={f} count={n} label={what} title={what}
                             className={`font-semibold ${warn && n > 0 ? 'text-red-600' : 'cw-text-default'}`}>{n.toLocaleString()}</Drill>
                         )}
                       </td>

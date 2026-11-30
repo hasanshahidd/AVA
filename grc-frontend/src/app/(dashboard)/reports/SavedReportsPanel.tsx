@@ -17,7 +17,7 @@ import {
 } from '@/lib/reportingExtrasApi';
 import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, datasetLabel, fmtDate, inputCls } from './shared';
 
-import { Drill, SmartSearch, useUrlSmartSearch } from '@/components/interactive';
+import { Drill, SmartSearch, merge, usePageFilters, useUrlSmartSearch } from '@/components/interactive';
 import { applyLocal } from '@/lib/interactive/localEntity';
 import { toReportRows } from '@/lib/interactive/cData';
 import { REPORT_FACETS, REPORT_GET } from '@/lib/interactive/entities/reports';
@@ -183,10 +183,11 @@ export default function SavedReportsPanel({
   };
 
   // Search + facets in the URL (?f.*); the counters and the list use the reports entity's matcher.
-  const [s, setS] = useUrlSmartSearch('f');
+  const [s, setS] = useUrlSmartSearch('pf', 'f');   // the panel's search + filters are the page filter: the count chips recount, their drawers carry it
+  const pf = usePageFilters();
   const all = reports ?? [];
   const rows = useMemo(() => toReportRows(all, []), [all]);
-  const n = (d: Record<string, string>) => applyLocal(rows, d, REPORT_FACETS, REPORT_GET).length;
+  const n = (d: Record<string, string>) => applyLocal(rows, merge(pf.filters, d), REPORT_FACETS, REPORT_GET).length;
   const keep = new Set(applyLocal(rows, s.filters, REPORT_FACETS, REPORT_GET, s.q, s.matchOn).map((r) => r.key));
   const list = all.filter((r) => keep.has(`saved:${r.slug}`));
   const visibleStandard = STANDARD.filter((s) => permsLoading || hasPermission(s.perm));
@@ -220,7 +221,7 @@ export default function SavedReportsPanel({
           <div className="mt-4 space-y-2" data-tile>
             <div className="flex flex-wrap gap-2 text-[12px]">
               {([['Saved reports', { kind: 'saved' }], ['Shared with the workspace', { kind: 'saved', shared: '1' }], ['Created by me', { kind: 'saved', mine: '1' }]] as const).map(([l, f]) => (
-                <Drill key={l} entity="reports" scope="none" filters={f} count={n(f)} label={l} variant="cell" className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-transparent px-2.5 py-1">
+                <Drill key={l} entity="reports" filters={f} count={n(f)} label={l} variant="cell" className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-transparent px-2.5 py-1">
                   <b className="tabular-nums">{n(f)}</b> <span className="text-[var(--color-muted)]">{l}</span>
                 </Drill>
               ))}

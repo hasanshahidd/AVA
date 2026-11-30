@@ -21,11 +21,13 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Globe, LayoutGrid, Loader2, Search, X } from 'lucide-react';
 import { updateUrl, useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useDrill } from '@/lib/interactive/drill';
-import { findingsSummary } from '@/lib/interactive/api';
-import { applyRiskFilters, loadRisk } from '@/lib/interactive/entities/riskAssets';
+import { getEntity, type EntityKey } from '@/lib/interactive/entities';
+import { SmartSearch, useUrlSmartSearch } from '@/components/interactive/SmartSearch';
+import { FilterChips as PageChips } from '@/components/interactive/FilterChips';
 import { readNs, writeNs, type Filters } from '@/lib/interactive/filters';
 import { explore, globalSearch, searchError, type Hit } from '@/lib/interactive/search-api';
 import { carriedKeys, carry, openEverywhere, qualifiers, reachingKeys, registerFilters, type Picks } from '@/lib/interactive/searchFilters';
+const facetBar = (l: Level) => !!l.pf && !carriedKeys(l.pf).length;   // no global filter reaches it: its own facets
 import { findLevel, type Level } from '@/lib/interactive/searchLevels';
 import { plainText } from '@/lib/interactive/specLinks';
 import { SEV, sevOf } from '@/lib/interactive/tokens';
@@ -105,7 +107,7 @@ function Host({ children }: { children: ReactNode }) {
       <style>{`[${HIDE}]{display:none !important}::highlight(${HL}){background:#FDE68A;color:inherit}[data-ls-unfiltered] [data-tile]{position:relative}[data-ls-unfiltered] [data-tile]::after{content:'not filtered by search';position:absolute;top:6px;right:50%;transform:translateX(50%);z-index:3;padding:0 8px;border:1px dashed #CBD5E1;border-radius:999px;background:#fff;font-size:10.5px;font-weight:500;line-height:18px;color:#64748B;pointer-events:none;white-space:nowrap}`}</style>
       {mode && level && (
         <div data-level-search={level.id} data-level-mode={mode} data-level-module={level.module} data-level-sub={level.sub} role="search" aria-label={`Search ${level.scope}`} className="relative z-[30] mb-2 shrink-0">
-          {mode === 'records' ? <RecordsBar key={level.id} level={level} base={base} /> : <RowsBar key={`${level.id}|${mode}`} level={level} foreign={mode === 'adopt' ? dom!.foreign : null} tick={tick} />}
+          {mode === 'records' && facetBar(level) ? <PageSmartBar key={level.id} level={level} /> : mode === 'records' ? <RecordsBar key={level.id} level={level} base={base} /> : <RowsBar key={`${level.id}|${mode}`} level={level} foreign={mode === 'adopt' ? dom!.foreign : null} tick={tick} />}
         </div>
       )}
       <div className={mode ? 'min-h-0 flex-1' : 'contents'} data-ls-unfiltered={unfiltered || undefined}>{children}</div>
@@ -174,11 +176,38 @@ function SearchChip({ text, onRemove }: { text: string; onRemove: () => void }) 
   );
 }
 
-/** A dashboard's count: the records its cards count, under the page filter (number = the drawer the count opens). */
+/** A dashboard's count: the records its cards count, under the page filter. It is the page entity's own fetch,
+ *  so the number IS the total of the drawer it opens. */
 const PAGE_NOUN: Record<string, string> = { findings: 'open vulnerabilities', riskAssets: 'scored assets' };
+const nounOf = (e: string) => PAGE_NOUN[e] ?? getEntity(e)?.plural ?? 'records';
 async function pageCount(entity: string, f: Filters): Promise<number> {
-  if (entity === 'riskAssets') return applyRiskFilters(await loadRisk(), f).length;
-  return (await findingsSummary(f)).total;
+  const def = getEntity(entity);
+  return def ? (await def.fetch(f, { skip: 0, limit: 1 })).total : 0;
+}
+
+/** The page bar of a dashboard whose records have no global-search filters (hosts, CIS rules, reports…): the kit's
+ *  SmartSearch over the page entity's own facets, bound to the page filter (?pf.*) every card follows. */
+function PageSmartBar({ level }: { level: Level }) {
+  const e = level.pf!;
+  const [s, setS] = useUrlSmartSearch('pf');
+  const page = useUrlFilters('pf');
+  const drill = useDrill();
+  const box = useRef<HTMLDivElement>(null);
+  useHighlight(box, page.text('q'));
+  const f = { ...level.pfBase, ...page.filters };
+  const n = useQuery({ queryKey: ['idash', 'level-page', e, f], placeholderData: keepPreviousData, staleTime: 20_000, retry: 1, queryFn: () => pageCount(e, f) });
+  const all = useQuery({ queryKey: ['idash', 'level-page', e, 'all'], staleTime: 60_000, retry: 1, queryFn: () => pageCount(e, { ...level.pfBase }) });
+  return (
+    <div ref={box} className="flex min-w-0 flex-col gap-1.5">
+      <SmartSearch entity={e as EntityKey} value={s} onChange={setS} chips={false} placeholder={`Search ${level.scope}…`} className="min-w-0">
+        <button type="button" className={countBtn} aria-live="polite" data-level-count={n.data ?? ''} data-level-total={all.data ?? ''} data-level-drill="drawer" data-level-page={e}
+          onClick={() => drill.open({ entity: e, filters: f })} title={`Open the ${(n.data ?? 0).toLocaleString()} ${nounOf(e)} the cards count`}>
+          {n.data != null ? <><b className="font-semibold text-[#0F172A]">{n.data.toLocaleString()}</b>{page.active && all.data != null ? ` of ${all.data.toLocaleString()}` : ''}</> : '…'} {nounOf(e)}
+        </button>
+      </SmartSearch>
+      {level.chips && <PageChips entity={e as EntityKey} label="Every card filtered by" />}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------- records: the module's records, from the search engine
@@ -230,8 +259,9 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
     setOpen(false); setPanel(false);
   };
   useHighlight(input, applied);
-  const pageN = useQuery({ queryKey: ['idash', 'level-page', pfE, page.filters], enabled: !!pfE, placeholderData: keepPreviousData, staleTime: 20_000, retry: 1, queryFn: () => pageCount(pfE!, page.filters) });
-  const pageAll = useQuery({ queryKey: ['idash', 'level-page', pfE, 'all'], enabled: !!pfE, staleTime: 60_000, retry: 1, queryFn: () => pageCount(pfE!, {}) });
+  const pageF = useMemo(() => ({ ...level.pfBase, ...page.filters }), [level.pfBase, page.filters]);
+  const pageN = useQuery({ queryKey: ['idash', 'level-page', pfE, pageF], enabled: !!pfE, placeholderData: keepPreviousData, staleTime: 20_000, retry: 1, queryFn: () => pageCount(pfE!, pageF) });
+  const pageAll = useQuery({ queryKey: ['idash', 'level-page', pfE, 'all'], enabled: !!pfE, staleTime: 60_000, retry: 1, queryFn: () => pageCount(pfE!, { ...level.pfBase }) });
 
   const quals = qualifiers(picks.f, cat);
   const typed = q.trim();
@@ -314,12 +344,12 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
             title={pfE ? 'Press Enter to filter every card on this page by this text; the list below is a quick jump' : 'Press Enter to apply this search to the page; the list below is a quick jump'} />
           {text && <button type="button" aria-label="Clear search" onClick={() => (applied ? applyText('') : setText(''))} className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={13} /></button>}
         </label>
-        <FilterButton open={panel} n={pickCount(picks)} onClick={() => setPanel((o) => !o)} />
-        {pfE ? (
+        {!level.textOnly && <FilterButton open={panel} n={pickCount(picks)} onClick={() => setPanel((o) => !o)} />}
+        {level.textOnly ? null : pfE ? (
           <button type="button" className={countBtn} aria-live="polite" data-level-count={pageN.data ?? ''} data-level-total={pageAll.data ?? ''} data-level-drill="drawer" data-level-page={pfE}
-            onClick={() => drill.open({ entity: pfE, filters: page.filters, title: `${PAGE_NOUN[pfE][0].toUpperCase()}${PAGE_NOUN[pfE].slice(1)}${page.active ? ' under the page search and filters' : ''}` })}
-            title={`Open the ${(pageN.data ?? 0).toLocaleString()} ${PAGE_NOUN[pfE]} the cards count${page.active ? ', under the page search and filters' : ''}`}>
-            {pageN.data != null ? <><b className="font-semibold text-[#0F172A]">{pageN.data.toLocaleString()}</b>{page.active && pageAll.data != null ? ` of ${pageAll.data.toLocaleString()}` : ''}</> : '…'} {PAGE_NOUN[pfE]}
+            onClick={() => drill.open({ entity: pfE, filters: pageF, title: `${nounOf(pfE)[0].toUpperCase()}${nounOf(pfE).slice(1)}${page.active ? ' under the page search and filters' : ''}` })}
+            title={`Open the ${(pageN.data ?? 0).toLocaleString()} ${nounOf(pfE)} the cards count${page.active ? ', under the page search and filters' : ''}`}>
+            {pageN.data != null ? <><b className="font-semibold text-[#0F172A]">{pageN.data.toLocaleString()}</b>{page.active && pageAll.data != null ? ` of ${pageAll.data.toLocaleString()}` : ''}</> : '…'} {nounOf(pfE)}
           </button>
         ) : (
         <button type="button" className={countBtn} aria-live="polite" data-level-count={n ?? total ?? ''} data-level-total={total ?? ''} data-level-rows={shown}
@@ -329,12 +359,13 @@ function RecordsBar({ level, base }: { level: Level; base: string }) {
         </button>
         )}
       </div>
-      {((pfE ? picks.types.length > 0 : pickCount(picks) > 0 || !!applied) || (typed.length >= 2 && typed !== applied) || (!pfE && typed.length >= 2)) && (
+      {((pfE ? picks.types.length > 0 || (!!level.chips && page.active) : pickCount(picks) > 0 || !!applied) || (typed.length >= 2 && typed !== applied) || (!pfE && typed.length >= 2)) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {pfE ? (
             <>
               {/* the page filter's own chips ("Search: …", "Severity: …") float at the top of the page (FilterChips floating) */}
               {picks.types.length > 0 && <FilterChips cat={cat} picks={{ types: picks.types, f: {} }} onChange={(p) => setPicks({ ...picks, types: p.types })} />}
+              {level.chips && <PageChips entity={pfE as EntityKey} label="Every card filtered by" />}
             </>
           ) : (
             <>
