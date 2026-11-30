@@ -455,6 +455,10 @@ def transition_allowed(db: Session, tid: int, ticket, new_status,
         return False, resolution_gate.NEEDS_DECISION
     if system and new_status.category == RESOLVED:
         return True, None
+    if new_status.category == RESOLVED and (ticket.process or "") == "service_request":
+        from . import fulfilment  # lazy: fulfilment imports this module
+        if fulfilment.all_done(db, tid, ticket):
+            return True, None  # qa5 #314: every task ticked = delivered, whatever open status it still shows
     process = (ticket.process or "incident")
     defined = (db.query(HDStateTransition.id)
                .filter(HDStateTransition.tenant_id == tid,

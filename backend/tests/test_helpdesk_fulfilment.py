@@ -173,3 +173,25 @@ def test_requester_confirm_closes_a_resolved_request(db, monkeypatch):
     db.expire_all()
     assert ful.portal_block(db, 1, tickets._get_ticket(db, 1, "2"))["stage"] == "Closed"
     assert "confirmed done by the requester" in _acts(db, 2)
+
+
+# ── qa5 #314: every task ticked = the request can be resolved from any open status ──
+def test_all_tasks_done_lets_a_submitted_request_resolve(db):
+    from grc.models import HDStateTransition
+    HDStateTransition.__table__.create(db.get_bind())
+    sub = HDTicketStatus(tenant_id=1, label_agent="Submitted", category="Open")
+    ful_ = HDTicketStatus(tenant_id=1, label_agent="In Fulfilment", category="Open")
+    res = HDTicketStatus(tenant_id=1, label_agent="Resolved", category="Resolved")
+    db.add_all([sub, ful_, res])
+    db.flush()
+    db.add(HDStateTransition(tenant_id=1, process="service_request", from_status_id=sub.id, to_status_id=ful_.id))
+    t = tickets._get_ticket(db, 1, "1")
+    t.status_id = sub.id
+    db.commit()
+    ful.list_tasks(db, 1, t)  # generates the 3 tasks
+    assert tickets.transition_allowed(db, 1, t, res)[0] is False, "tasks left: the state machine still rules"
+    for task in db.query(HDTicketTask).filter_by(ticket_id=1):
+        task.status = "done"
+    db.commit()
+    assert ful.all_done(db, 1, t) and tickets.transition_allowed(db, 1, t, res) == (True, None)
+    assert tickets.transition_allowed(db, 1, t, HDTicketStatus(id=999, tenant_id=1, label_agent="X", category="Open"))[0] is False

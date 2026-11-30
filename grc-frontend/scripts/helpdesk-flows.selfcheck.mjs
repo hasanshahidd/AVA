@@ -142,6 +142,15 @@ console.log("helpdesk-flows self-check: ok");
   assert.equal(p3.next.cta, "resolve");
   assert.equal(nextSentence(fresh, p3, { fulfilment: { done: 3, total: 3 } }), "All tasks done: resolve it so the requester can confirm.");
   assert.equal(pos(fresh, { fulfilment: { done: 1, total: 3 }, canResolve: true }).next.cta, "fulfil", "tasks left: Fulfil");
+  for (const status of ["Submitted", "Open", "In Progress", "In Fulfilment", "Replied"]) { // every open SR status
+    const x = { ...open, process: "service_request", agent: "a@x", status };
+    const p = pos(x, { fulfilment: { done: 3, total: 3 }, canResolve: true });
+    assert.equal(p.next.cta, "resolve", `${status}: all done = Resolve button`);
+    assert.match(nextSentence(x, p, { fulfilment: { done: 3, total: 3 } }), /resolve/i);
+  }
+  // Resolve not offered (server says no): the line never promises a button the header lacks
+  const blocked = pos(fresh, { fulfilment: { done: 3, total: 3 }, canResolve: false });
+  assert.notEqual(nextSentence(fresh, blocked, { fulfilment: { done: 3, total: 3 } }), "Resolve.");
   assert.equal(pos(fresh, { fulfilment: { done: 0, total: 0 }, canResolve: true }).next.cta, "start", "no tasks: Start work");
   // the other processes keep their buttons
   assert.equal(pos({ ...open, process: "incident", agent: "a@x", status: "Open" }, { canResolve: true }).next.cta, "start");

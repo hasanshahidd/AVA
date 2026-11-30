@@ -123,6 +123,14 @@ def list_tasks(db: Session, tid: int, ticket: HDTicket) -> dict:
     }
 
 
+def all_done(db: Session, tid: int, ticket) -> bool:
+    """qa5 #314: a service request whose fulfilment checklist is fully ticked (and has tasks)."""
+    if ticket.process != SERVICE_REQUEST:
+        return False
+    rows = _rows(db, tid, ticket.id)
+    return bool(rows) and all(r.status == "done" for r in rows)
+
+
 def summary(db: Session, tid: int, ticket: HDTicket) -> Optional[dict]:
     """{done, total, next} for the ticket detail payload; None for other processes."""
     if ticket.process != SERVICE_REQUEST:

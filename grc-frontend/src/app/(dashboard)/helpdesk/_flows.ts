@@ -156,8 +156,10 @@ export function flowPosition(t: FlowTicket, ctx: FlowCtx = {}): Position {
   if (isReq && f && f.total > f.done && t.agent && raw.cta !== "close") { // r14: tasks left = fulfil first
     return at("fulfil", { title: "Next: Fulfil", who: t.agent, text: `${f.total - f.done} of ${f.total} fulfilment tasks left.`, cta: "fulfil" }, noApproval);
   }
-  if (isReq && f && f.total > 0 && f.done >= f.total && t.agent && raw.cta === "start") { // qa5: every task done = Resolve, not Start work
-    raw = { title: "Next: Resolve", text: "Every fulfilment task is done: resolve it so the requester can confirm.", cta: ctx.canResolve ? "resolve" : null };
+  // qa5: every task done = Resolve, not Start work, from any open status (the server allows it: transition_allowed).
+  // Only when Resolve is really offered, so the Next line and the header button come from this one answer.
+  if (isReq && f && f.total > 0 && f.done >= f.total && t.agent && raw.cta === "start" && ctx.canResolve) {
+    raw = { title: "Next: Resolve", text: "Every fulfilment task is done: resolve it so the requester can confirm.", cta: "resolve" };
   }
   const key = isReq ? (raw.cta === "close" ? "confirm" : "fulfil") : STEP_OF_CTA[raw.cta || "resolve"];
   // owner 30 Nov: the root cause is part of the incident flow, so Work says where it fits
