@@ -17,6 +17,9 @@ import { Btn, FormError, Toggle, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
 import { humanize } from "@/lib/hdFormat";
 import { Card, Label } from "./_kit";
+import { useHd } from "../../_ui";
+import { rcaBase } from "./_rca_parts"; // rd-rca-kb D4: what approving the RCA filled
+import type { RcaAnswer } from "./_rca_types";
 
 type Key = "symptom" | "root_cause" | "workaround" | "problem_resolution";
 const FIELDS: { key: Key; label: string; empty: string; placeholder: string }[] = [
@@ -26,14 +29,15 @@ const FIELDS: { key: Key; label: string; empty: string; placeholder: string }[] 
   { key: "problem_resolution", label: "Permanent fix", empty: "No permanent fix recorded.", placeholder: "The permanent fix, or the change that delivers it." },
 ];
 
-function Field({ label, value, empty, placeholder, canEdit, draft, onEdit, onDraft, onSave, onCancel, busy }: {
-  label: string; value?: string | null; empty: string; placeholder: string; canEdit: boolean;
+function Field({ label, value, empty, placeholder, canEdit, draft, onEdit, onDraft, onSave, onCancel, busy, fromRca }: {
+  label: string; value?: string | null; empty: string; placeholder: string; canEdit: boolean; fromRca?: boolean;
   draft: string | null; onEdit: () => void; onDraft: (v: string) => void; onSave: () => void; onCancel: () => void; busy: boolean;
 }) {
   return (
     <div className="min-w-0 rounded-lg border border-[#EEF1F5] bg-[#F9FAFC] p-3">
       <div className="flex items-center gap-2">
         <Label>{label}</Label>
+        {fromRca && <span title="Written by approving the root cause analysis; editing it here keeps your text" className="mb-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">Filled from approved RCA</span>}
         {canEdit && draft === null && (
           <button onClick={onEdit} className="ml-auto mb-1 inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--color-base)] hover:underline">
             <Pencil size={11} /> {value ? "Edit" : "Add"}
@@ -69,6 +73,8 @@ export function ProblemRecord({ t, onChanged, onRunRca }: { t: any; onChanged: (
   const [panel, setPanel] = useState(false);
   const id = encodeURIComponent(t.name);
   const incidents = linkedIds(t.linked_incident_ids);
+  const { data: rca } = useHd<RcaAnswer>(rcaBase(t.name));
+  const filled = (rca?.analysis?.approved_by && rca.analysis.report_meta?.record_filled) || {};
 
   const put = async (body: Record<string, unknown>, what: string, done: string) => {
     setBusy(what); setErr(null); setNote(null);
@@ -130,7 +136,7 @@ export function ProblemRecord({ t, onChanged, onRunRca }: { t: any; onChanged: (
       <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
         {FIELDS.map((f) => (
           <Field key={f.key} label={f.label} value={t[f.key]} empty={f.empty} placeholder={f.placeholder} canEdit={canManage}
-            draft={drafts[f.key] ?? null} busy={busy === f.key}
+            draft={drafts[f.key] ?? null} busy={busy === f.key} fromRca={!!t[f.key] && filled[f.key] === t[f.key]}
             onEdit={() => setDrafts((d) => ({ ...d, [f.key]: t[f.key] || "" }))}
             onDraft={(v) => setDrafts((d) => ({ ...d, [f.key]: v }))}
             onSave={() => save(f.key, f.label)}

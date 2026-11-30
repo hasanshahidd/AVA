@@ -42,14 +42,15 @@ def _t(process="incident", status="Open", priority=None, major=False, pir=None):
     (_t("problem"), False, ("own", True, False)),
     (_t(major=True), False, ("own", True, False)),
     (_t("problem", status="Closed"), False, ("own", True, False)),  # its RCA stays viewable
-    (_t(), False, ("problem", False, True)),                         # any incident, on request
-    (_t(priority="P1 – Critical"), False, ("problem", True, True)),  # P1/P2: the tab shows
-    (_t(priority="P2 – High"), False, ("problem", True, True)),
-    (_t(priority="P3 – Medium"), False, ("problem", False, True)),
+    (_t(), False, ("problem", True, True)),                          # every incident, whatever its priority
+    (_t(priority="P1 – Critical"), False, ("problem", True, True)),
+    (_t(priority="P5 – Planning"), False, ("problem", True, True)),
+    (_t(priority="P3 – Medium"), False, ("problem", True, True)),
     (_t(), True, ("problem", True, False)),                          # linked: the problem's RCA covers it
     (_t(status="Closed", priority="P1"), False, ("problem", True, False)),
     (_t(status="Cancelled"), True, ("problem", True, False)),        # view only
-    (_t(status="Resolved"), False, ("problem", False, True)),        # resolved may still look for the cause
+    (_t(status="Resolved"), False, ("problem", True, True)),         # resolved may still look for the cause
+    (_t(status="Closed"), False, ("problem", True, False)),          # closed: the tab explains, no new find
     (_t("change", pir={"outcome": "failed"}), False, ("problem", True, True)),
     (_t("change", pir={"outcome": "rolled_back"}), False, ("problem", True, True)),
     (_t("change", pir={"outcome": "successful"}), False, ("problem", False, False)),

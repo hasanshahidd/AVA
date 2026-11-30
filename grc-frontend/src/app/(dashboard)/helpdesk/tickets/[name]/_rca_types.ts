@@ -175,6 +175,7 @@ export interface RcaReportMeta {
   redactions: Record<string, number>; citations_dropped: string[];
   past_incidents: { id: string; incident_id: string; name: string | null }[];
   usage: { prompt_tokens: number | null; completion_tokens: number | null };
+  record_filled?: Record<string, string>; // rd-rca-kb D4: what approving wrote into the Problem record
 }
 
 export type AnalysisTrigger = "incident_created" | "incident_changed" | "manual";

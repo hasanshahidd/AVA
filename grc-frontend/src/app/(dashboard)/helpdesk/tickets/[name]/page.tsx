@@ -36,6 +36,9 @@ import { DetailsTab } from "./_details";
 import { Conversation, type AssistAsk, type ComposerAsk } from "./_conversation";
 import { Card, Empty, RailRow } from "./_kit";
 import { ALL_TABS, TAB_LABEL, pickTab, ticketTabs, type TabId } from "./_view";
+import { rcaRules } from "./_rca_rules"; // rd-rca-kb: incidents / failed changes find their root cause via a Problem
+import { LinkedRootCause } from "./_rca_linked";
+import { FindRootCauseButton } from "./_find_root_cause";
 
 const TAB_ICON: Record<TabId, typeof MessageSquare> = {
   conversation: MessageSquare, problem: Bug, rca: Sparkles, report: FileText, change: GitPullRequest,
@@ -116,7 +119,8 @@ export default function TicketDetail() {
 
   const id = t.name || name;
   const major = data?.major;
-  const tabs = ticketTabs(t, { isMajor: !!major?.is_major, hasApproval: !!data?.approval });
+  const rca = rcaRules(t, !!data?.related?.problems?.length, !!major?.is_major);
+  const tabs = ticketTabs(t, { isMajor: !!major?.is_major, hasApproval: !!data?.approval, rcaTab: rca.mode === "problem" && rca.tab });
   const tab = pickTab(urlTab, tabs);
   const conv: any[] = data?.conversation || [];
   const counts: Partial<Record<TabId, number>> = {
@@ -184,7 +188,8 @@ export default function TicketDetail() {
                 onAskAi={() => setAssistAsk({ kind: "reply", at: Date.now() })} />
             )}
             {tab === "problem" && <ProblemRecord t={t} onChanged={reload} onRunRca={() => goTab("rca", { view: null, run: "1" })} />}
-            {(tab === "rca" || tab === "report") && <RcaPanel t={t} major={major} name={id} onChanged={reload} />}
+            {tab === "rca" && rca.mode === "problem" ? <LinkedRootCause name={id} canManage={canManage} onChanged={(m) => { setNote(m); reload(); }} />
+              : (tab === "rca" || tab === "report") && <RcaPanel t={t} major={major} name={id} onChanged={reload} />}
             {tab === "change" && (
               <div className="space-y-3">
                 <Card title="Change" sub="Type, risk and where the change is in its approval and delivery.">
@@ -198,6 +203,7 @@ export default function TicketDetail() {
                   <div className="mt-3 space-y-3">
                     <ChangePlan t={t} onChanged={reload} />
                     <ChangeReview pir={t.pir} closure={data?.closure_approval} />
+                    {rca.find && canManage && <FindRootCauseButton name={id} onDone={(m) => { setNote(m); reload(); goTab("rca"); }} />}
                   </div>
                 </Card>
                 <div className="grid gap-3 xl:grid-cols-2">

@@ -8,8 +8,8 @@ One Problem's RCA covers all its linked tickets; the incident report of a linked
 
 Rules (``rules``; mirrored for the page in ``helpdesk/tickets/[name]/_rca_rules.ts``):
   * Problem, major incident: their own RCA.
-  * Incident: "Find root cause" on request for any incident; the RCA tab shows for P1/P2 incidents and for
-    any incident linked to a problem.
+  * Incident: every incident, whatever its priority, has the RCA tab and "Find root cause" (owner correction:
+    not only P1/P2 or major); unlinked, the tab explains the flow and offers it.
   * Change: only one that failed or was rolled back (the post-implementation review's outcome).
   * Service request (and any other process): no RCA at all; convert it first.
   * A closed or cancelled ticket can only view an existing RCA, never start one.
@@ -90,7 +90,7 @@ def rules(ticket, linked: bool) -> dict:
     if process not in ("incident", "change"):
         return {"mode": "none", "tab": False, "find": False, "why": WHY_REQUEST}
     eligible = process == "incident" or pir_outcome(ticket) in FAILED_CHANGE
-    tab = linked or (is_p1_p2(ticket) if process == "incident" else eligible)
+    tab = linked or eligible  # every incident; a change only once failed or rolled back
     why = (WHY_CHANGE if not eligible else WHY_ENDED if is_ended(ticket) else WHY_LINKED if linked else None)
     return {"mode": "problem", "tab": tab, "find": why is None, "why": why}
 
@@ -125,7 +125,7 @@ def candidates(db: Session, tid, ticket: HDTicket) -> list:
             .order_by(HDTicket.id.desc()).limit(MAX_CANDIDATES).all())
     rows = [p for p in rows if _open(p)]
     members = {i for p in rows for i in _linked_ids(p.linked_incident_ids)}
-    by_id = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(members))} \
+    by_id = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(list(members)))} \
         if members else {}
     out = []
     for p in rows:
