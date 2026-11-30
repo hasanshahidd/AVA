@@ -222,7 +222,7 @@ export default function AdvisoryDetailPage() {
                   fmtDate(advisory.origin === 'upload' || advisory.origin === 'manual'
                     ? advisory.created_at : advisory.updated_at)],
                 ['CVEs', String(advisory.cve_count)],
-                ['Assets affected', `${advisory.asset_affected_count} / ${advisory.asset_total_count}`],
+                ['Assets affected', `${advisory.asset_affected_count} / ${advisory.asset_total_count}${advisory.asset_possible_count ? ` (+${advisory.asset_possible_count} possibly)` : ''}`],
                 ['Source', sourceLabel(advisory)],
               ] as [string, string][]).map(([label, value]) => (
                 <div key={label} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] px-3 py-2">

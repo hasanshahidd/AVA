@@ -14,6 +14,7 @@ import {
   SeverityBadge, StatusBadge, RichText, VulnCard, RegionPicker,
   MatchPanel, MatchReport, HistoryTimeline, FlowStrip,
 } from './_components/ui';
+import { AutomationStrip, useAutomation, ago, until } from './_components/automation';
 import {
   Drill, FilterChips, LegendRows, StackBar, BarList, SmartSearch, TileMenu, usePageFilters, useUrlSmartSearch, merge, type Datum,
 } from '@/components/interactive';
@@ -137,6 +138,8 @@ export default function AdvisoriesPage() {
     queryKey: ['advisory-sources'],
     queryFn: async () => (await advisoriesApi.listSources()).data as { sources: AdvisorySource[] },
   });
+  const { data: auto } = useAutomation();
+  const autoByKey = useMemo(() => new Map((auto?.sources ?? []).map((x) => [x.key, x])), [auto]);
 
   const { data: affectedData } = useQuery({
     queryKey: ['advisory-affected-assets'],
@@ -155,21 +158,13 @@ export default function AdvisoriesPage() {
   });
 
   const syncMutation = useMutation({
-    // Sync each selected feed (reuses the single-source endpoint) and aggregate the result.
-    mutationFn: async (keys: string[]) => {
-      const out = [];
-      for (const k of keys) out.push((await advisoriesApi.syncSource(k)).data);
-      return out;
+    // Queue the selected feeds for the scheduler (fetched within a minute, outside this request).
+    mutationFn: (keys: string[]) => advisoriesApi.fetchNow(keys),
+    onSuccess: (_res, keys) => {
+      queryClient.invalidateQueries({ queryKey: ['advisory-automation'] });
+      setSyncMsg({ text: `Queued ${keys.length} feed${keys.length > 1 ? 's' : ''}: fetched and matched within a minute. The list updates by itself.`, ok: true });
     },
-    onSuccess: (results) => {
-      queryClient.invalidateQueries({ queryKey: ['advisories'] });
-      const created = results.reduce((n, d) => n + (d.created || 0), 0);
-      const failed = results.filter((d) => d.ok === false);
-      setSyncMsg(failed.length
-        ? { text: `${created} new; ${failed.length} feed(s) unreachable: ${failed.map((f) => f.source).join(', ')}`, ok: created > 0 }
-        : { text: `${created} new advisor${created === 1 ? 'y' : 'ies'} from ${results.length} feed${results.length > 1 ? 's' : ''}`, ok: true });
-    },
-    onError: () => setSyncMsg({ text: 'Sync failed — check the sources are reachable', ok: false }),
+    onError: (e: unknown) => setSyncMsg({ text: (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? 'Could not queue the fetch', ok: false }),
   });
 
   const matchMutation = useMutation({
@@ -355,6 +350,8 @@ export default function AdvisoriesPage() {
           {uploading ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />} Upload advisory
         </button>
       </div>
+
+      <AutomationStrip />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         {([
@@ -545,6 +542,10 @@ export default function AdvisoriesPage() {
                                               if (a.asset_affected_count > 0 && t) return <Drill entity="assets" scope="none" filters={t.filters} title={t.title} count={a.asset_affected_count} label={`Assets affected by ${a.title}`} variant="cell" className="border-0 bg-transparent p-0 font-semibold text-red-600">{a.asset_affected_count}</Drill>;
                                               return a.asset_affected_count > 0 ? <span className="font-semibold text-red-600">{a.asset_affected_count}</span> : <span className="cw-text-muted">0</span>;
                                             })()}
+                                            {(a.asset_possible_count ?? 0) > 0 && (
+                                              <button onClick={() => router.push(`/advisories/${a.id}`)} title="Product installed at an affected version, no scan finding yet: see which assets"
+                                                className="ml-1 text-[11px] font-semibold text-amber-700 underline decoration-dotted">+{a.asset_possible_count} possibly</button>
+                                            )}
                                           </td>
                                           <td className="px-3 py-2">
                                             <Drill entity="advisories" filters={{ severity: (a.severity || 'none').toLowerCase() }} count={under({ severity: (a.severity || 'none').toLowerCase() }).length} label={`Advisories · Severity: ${a.severity || 'not rated'}`} variant="none" className="border-0 bg-transparent p-0"><SeverityBadge severity={a.severity} /></Drill>
@@ -607,13 +608,17 @@ export default function AdvisoriesPage() {
 
             <div className="flex-1 overflow-y-auto p-5">
               <div>
-                <h3 className="text-base font-bold cw-text-default">Sync public feeds</h3>
+                <h3 className="text-base font-bold cw-text-default">Public feeds</h3>
                 <p className="mt-0.5 mb-3 text-xs cw-text-muted">
-                  Pick one or more feeds and sync their latest advisories — no upload needed.
+                  {auto?.enabled === false
+                    ? 'Automatic updates are off. Switch them on in Administration, Advisory automation.'
+                    : 'Fetched automatically and matched against your assets. Tick feeds to fetch them now.'}
                 </p>
                 <div className="space-y-1.5">
                   {apiSources.map((s) => {
                     const on = feedKeys.has(s.key);
+                    const st = autoByKey.get(s.key);
+                    const lr = st?.last_run;
                     return (
                       <label key={s.key}
                         className="flex cursor-pointer items-center gap-2 rounded-md border border-[var(--color-border)] px-3 py-2 text-sm hover:bg-[var(--color-hover)]">
@@ -623,7 +628,17 @@ export default function AdvisoriesPage() {
                             if (on) n.delete(s.key); else n.add(s.key);
                             return n;
                           })} />
-                        <span className="min-w-0 flex-1 truncate cw-text-default">{s.name}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate cw-text-default">{s.name}</span>
+                          {st && (
+                            <span className={`block truncate text-[11px] ${lr?.ok === false ? 'text-amber-700' : 'cw-text-muted'}`} data-feed-status={s.key}>
+                              {!st.enabled ? 'Not fetched automatically'
+                                : !lr ? 'Not fetched yet'
+                                  : lr.ok === false ? `Failed ${ago(lr.started_at)}: ${lr.error ?? ''}`
+                                    : `Fetched ${ago(lr.started_at)}${lr.created ? `, ${lr.created} new` : ''} · next ${until(st.next_at)} · every ${st.minutes} min`}
+                            </span>
+                          )}
+                        </span>
                         {s.region && <span className="shrink-0 text-xs cw-text-muted">{s.region}</span>}
                       </label>
                     );
@@ -633,7 +648,7 @@ export default function AdvisoriesPage() {
                   disabled={syncMutation.isPending || feedKeys.size === 0}
                   className="btn-secondary mt-3 flex items-center gap-1.5">
                   {syncMutation.isPending ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                  Sync{feedKeys.size > 0 ? ` (${feedKeys.size})` : ''}
+                  Fetch now{feedKeys.size > 0 ? ` (${feedKeys.size})` : ''}
                 </button>
                 {syncMsg && <p className={`mt-2 text-xs ${syncMsg.ok ? 'text-green-700' : 'text-yellow-700'}`}>{syncMsg.text}</p>}
               </div>

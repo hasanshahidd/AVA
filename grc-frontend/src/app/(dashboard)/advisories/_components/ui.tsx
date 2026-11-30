@@ -12,6 +12,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { advisoriesApi, assetsApi, ctemScopesApi } from '@/lib/api';
 import { navigate } from '@/lib/interactive/nav';
+import { triggerText } from './automation';
 
 export interface AdvisoryApplicabilityRow {
   asset_id: number;
@@ -36,6 +37,9 @@ export interface AdvisoryCveView {
     affected_asset_ids: number[];
     affected_assets?: { id: number; name: string }[];
     not_affected_asset_ids: number[];
+    /** product installed at an affected version, no finding yet (never in affected_count) */
+    possible_count?: number;
+    possible_assets?: { id: number; name: string; reason?: string | null }[];
     rows: AdvisoryApplicabilityRow[];
   };
 }
@@ -100,6 +104,7 @@ export interface AdvisoryView {
   origin?: string | null;
   cve_count: number;
   asset_affected_count: number;
+  asset_possible_count?: number;
   asset_total_count: number;
   published_at?: string | null;
   created_at?: string | null;
@@ -186,6 +191,7 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
   const ap = cve.applicability;
   const linked = !!cve.bridged_vulnerability_id;
   const affected = ap?.affected_assets ?? [];
+  const possible = ap?.possible_assets ?? [];
   const body = (
     <>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -235,6 +241,22 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
               <Drill as="span" key={a.id} entity="findings" scope="none" filters={{ asset: String(a.id) }} label={`Open findings on ${a.name}`} title={`Open findings on ${a.name}`} variant="none"
                 className="inline-flex cursor-pointer rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600 hover:underline">{a.name}</Drill>
             ))}
+          </div>
+        )}
+        {possible.length > 0 && (
+          <div className="mt-2" data-possible={cve.cve_id}>
+            <p className="mb-1 text-[11px] font-semibold text-amber-700">
+              <Drill as="span" entity="assets" scope="none" filters={{ id: possible.map((a) => a.id).join(',') }} count={possible.length}
+                label={`Assets possibly affected by ${cve.cve_id}`} title={`Assets possibly affected by ${cve.cve_id}`} variant="text"
+                className="cursor-pointer underline decoration-dotted">Possibly affected ({possible.length})</Drill>
+              <span className="font-normal cw-text-muted"> · the product is installed; no scan finding for this CVE yet</span>
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {possible.map((a) => (
+                <Drill as="span" key={a.id} entity="assets" scope="none" filters={{ id: String(a.id) }} count={1} label={a.name} title={a.reason ?? a.name} variant="none"
+                  className="inline-flex cursor-pointer rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:underline">{a.name}</Drill>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -385,8 +407,10 @@ function eventSummary(e: AdvisoryEventView): string {
       return c !== undefined ? `${c} vulnerabilit${c === 1 ? 'y' : 'ies'}` : '';
     }
     case 'rechecked': {
-      if (!d.evaluated) return 'no inventory match yet';
-      return `${num(d.affected) ?? 0} of ${num(d.total) ?? 0} assets affected`;
+      const p = num(d.possible) ?? 0;
+      const t = str(d.trigger);
+      const why = t ? ` · automatic: ${triggerText(t)}` : '';
+      return `${num(d.affected) ?? 0} of ${num(d.total) ?? 0} assets affected${p ? `, ${p} possibly` : ''}${why}`;
     }
     case 'updated': {
       const fields = Array.isArray(d.fields) ? (d.fields as string[]).join(', ') : '';

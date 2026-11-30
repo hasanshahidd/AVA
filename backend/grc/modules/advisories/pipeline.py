@@ -15,7 +15,8 @@ Stage → how it is driven:
   * Parse     — CVEs + normalised template extracted (regex spine + AI).
   * Review    — human confirm gate (PDF); auto for trusted API feeds.
   * Match     — applicability cross-check vs the estate (POST /{id}/recheck).
-  * Remediate — bridged findings in the fix flow + advisory rollup/close.
+  * Remediate — the matched register findings are what gets fixed; the stage is
+                current while any affected asset still has its open finding.
 """
 from __future__ import annotations
 
@@ -36,9 +37,9 @@ def pipeline_view(a: Advisory) -> Dict[str, Any]:
     Reads only already-loaded advisory state — no extra queries beyond its CVEs."""
     pending_review = a.status == "pending"
     cve_count = len(a.cves)
-    bridged = sum(1 for c in a.cves if c.bridged_vulnerability_id)
     total = a.asset_total_count or 0
     affected = a.asset_affected_count or 0
+    possible = a.asset_possible_count or 0
     # "Evaluated" = a re-check has run. Closed states imply it ran; otherwise a
     # non-zero universe/affected count is the signal (0/0 unevaluated reads pending).
     evaluated = a.status in ("resolved", "not_applicable") or total > 0 or affected > 0
@@ -66,7 +67,8 @@ def pipeline_view(a: Advisory) -> Dict[str, Any]:
     if pending_review:
         status["match"] = ("pending", "After review")
     elif evaluated:
-        status["match"] = ("done", f"{affected} of {total} assets affected")
+        extra = f", {possible} possibly" if possible else ""
+        status["match"] = ("done", f"{affected} of {total} assets affected{extra}")
     else:
         status["match"] = ("current", "Run re-check")
 
@@ -74,8 +76,10 @@ def pipeline_view(a: Advisory) -> Dict[str, Any]:
         status["remediate"] = ("done", "Resolved")
     elif a.status == "not_applicable":
         status["remediate"] = ("done", "Not applicable to the estate")
-    elif not pending_review and evaluated and bridged:
-        status["remediate"] = ("current", f"{bridged} finding(s) in the fix flow")
+    elif not pending_review and affected:
+        status["remediate"] = ("current", f"{affected} asset(s) with an open finding to fix")
+    elif not pending_review and possible:
+        status["remediate"] = ("current", f"{possible} asset(s) to check: product installed, no finding yet")
     else:
         status["remediate"] = ("pending", "After match")
 

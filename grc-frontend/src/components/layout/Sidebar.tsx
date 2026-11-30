@@ -34,6 +34,7 @@ import {
   Gavel,
   Landmark,
   ShieldAlert,
+  RefreshCw,
   LifeBuoy,
   CalendarClock,
   Zap,
@@ -473,6 +474,8 @@ const ADMIN_POPOVER_ITEMS: Array<{ id: string; label: string; icon: LucideIcon; 
   { id: 'audit',            label: 'Audit Logs',            icon: ScrollText },
   // Runtime safety around CAIVA's own AI features (settings + activity), next to /admin/ai-usage.
   { id: 'ai-guardrails',    label: 'AI Guardrails',         icon: ShieldAlert, href: '/admin/ai-guardrails' },
+  // How often advisory feeds are fetched and advisories re-checked against the estate.
+  { id: 'advisory-automation', label: 'Advisory Automation', icon: RefreshCw, href: '/admin/advisory-automation' },
 ];
 
 function AdministrationPopover({

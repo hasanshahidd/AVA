@@ -20,9 +20,11 @@ def ensure_advisory_columns(engine: Engine) -> None:
         return
     # Existence check first (metadata-only, no table lock) so the migrated path
     # — the normal case — never takes an ACCESS EXCLUSIVE lock on the table.
-    if any(c["name"] == "extraction_meta" for c in inspector.get_columns("grc_advisories")):
+    have = {c["name"] for c in inspector.get_columns("grc_advisories")}
+    missing = [(n, t) for n, t in (("extraction_meta", "JSON"), ("asset_possible_count", "INTEGER DEFAULT 0"))
+               if n not in have]
+    if not missing:
         return
     with engine.begin() as conn:
-        conn.execute(text(
-            "ALTER TABLE grc_advisories ADD COLUMN IF NOT EXISTS extraction_meta JSON"
-        ))
+        for name, ddl in missing:
+            conn.execute(text(f"ALTER TABLE grc_advisories ADD COLUMN IF NOT EXISTS {name} {ddl}"))
