@@ -91,10 +91,15 @@ def _register_finding_details(
 
 
 RECENT_DAYS = 30  # unversioned advisories older than this never make an asset "possibly affected"
+# One word naming a platform or family, not a product ("Windows" alone would flag every PC):
+# these match only with a version range to check.
+GENERIC_PRODUCTS = frozenset({"windows", "office", "server", "linux", "kernel", "core", "framework",
+                              "client", "agent", "firmware", "macos", "ios", "android"})
 
 _CMP = re.compile(r"(<=|>=|<|>|==|=)\s*v?(\d+(?:\.\d+)*)")
 _BEFORE = re.compile(r"(?:prior to|before|earlier than|below|older than)\s+v?(\d+(?:\.\d+)*)", re.I)
 _UPTO = re.compile(r"v?(\d+(?:\.\d+)*)\s*(?:and|or)\s*(?:earlier|older|prior|below)|(?:through|up to)\s+v?(\d+(?:\.\d+)*)", re.I)
+_LINE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)*)\.x\b", re.I)
 _NUM = re.compile(r"\d+(?:\.\d+)*")
 
 
@@ -106,11 +111,13 @@ def _vtuple(v: str) -> Optional[Tuple[int, ...]]:
 def parse_range(text: Optional[str]) -> List[Tuple[str, Tuple[int, ...]]]:
     """Free-text affected versions -> [(op, version)] all of which must hold.
     "< 4.17.21", ">= 2.0, < 2.3.1", "versions prior to 8.2.35", "7.0 and earlier".
+    Release lines "22.x, 24.x" become ("~", line) and are any-of, not all-of.
     [] when nothing usable is stated."""
     t = text or ""
     out = [(op.replace("==", "="), _vtuple(v)) for op, v in _CMP.findall(t)]
     out += [("<", _vtuple(v)) for v in _BEFORE.findall(t)]
     out += [("<=", _vtuple(a or b)) for a, b in _UPTO.findall(t)]
+    out += [("~", _vtuple(v)) for v in _LINE.findall(t)]
     return [(op, v) for op, v in out if v]
 
 
@@ -129,7 +136,9 @@ def in_range(installed: str, rng: List[Tuple[str, Tuple[int, ...]]]) -> Optional
     iv = _vtuple(installed)
     if iv is None or not rng:
         return None
-    return all(_OPS[op](_cmp(iv, v)) for op, v in rng)
+    lines = [v for op, v in rng if op == "~"]  # installed is on any one of the listed release lines
+    return (all(_OPS[op](_cmp(iv, v)) for op, v in rng if op != "~")
+            and (not lines or any(iv[:len(v)] == v for v in lines)))
 
 
 def _software_index(db: Session, tenant_id: int,
@@ -166,12 +175,18 @@ def _possible_assets(cve: AdvisoryCve, published: Optional[datetime], now: datet
     from ..global_search.data import product_of
 
     want = product_of(cve.affected_product or "")
-    if not want or want not in sw_index:
-        return {}
     rng = parse_range(cve.affected_versions)
+    # "RARLAB WinRAR" (KEV names the vendor) also matches an install called just "WinRAR"
+    bare = want.partition(" ")[2]
+    keys = [k for k in dict.fromkeys((want, bare))
+            if len(k) >= 3 and k in sw_index and (rng or k not in GENERIC_PRODUCTS)]
+    if not keys:
+        return {}
     recent = published is not None and published >= now - timedelta(days=RECENT_DAYS)
     out: Dict[int, Dict[str, Any]] = {}
-    for aid, name, ver in sw_index[want]:
+    for aid, name, ver in (row for k in keys for row in sw_index[k]):
+        if aid in out:
+            continue
         hit = in_range(ver, rng)
         if hit is False or (hit is None and not recent):
             continue

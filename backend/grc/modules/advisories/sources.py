@@ -56,14 +56,15 @@ class AdvisoryDraft:
 
 
 def _parse_date(value: Optional[str]) -> Optional[datetime]:
+    """Any ISO-8601 shape -> naive UTC: '2026-10-21', '2026-10-21T12:00:00Z', Palo Alto's
+    '2026-11-24T23:10:00.000Z', Cisco's '2026-11-27 20:04:26.0' (no zone given: taken as UTC)."""
     if not value:
         return None
-    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z"):
-        try:
-            return datetime.strptime(value, fmt)
-        except (ValueError, TypeError):
-            continue
-    return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
 
 
 def _parse_rss_date(value: Optional[str]) -> Optional[datetime]:
@@ -88,7 +89,12 @@ def kev_entry_to_draft(entry: Dict[str, Any]) -> Optional[AdvisoryDraft]:
     cve = str(entry.get("cveID") or "").strip().upper()
     if not cve.startswith("CVE-"):
         return None
-    product = entry.get("product") or None
+    product = str(entry.get("product") or "").strip()
+    vendor = str(entry.get("vendorProject") or "").strip()
+    # "Chrome" alone is ambiguous; "Google Chrome" is what installs are called
+    if vendor and product and not product.lower().startswith(vendor.lower()):
+        product = f"{vendor} {product}"
+    product = product or None
     return AdvisoryDraft(
         external_id=cve,
         title=entry.get("vulnerabilityName") or cve,
