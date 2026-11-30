@@ -24,7 +24,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ....models import HDCommunication, HDTicket, HDTicketComment, HDTicketWorklog, get_db
-from .. import tickets
+from .. import rca_fill, tickets
 from ..audit import hd_audit
 from ..html_sanitize import RICH_MAX, clean_rich  # rte
 from ..common import (
@@ -194,6 +194,11 @@ def start_rca(name: str, db: Session = Depends(get_db), _: bool = Depends(requir
 class ApproveRcaIn(BaseModel):
     # the root cause as the analyst accepts it (edited or as the AI wrote it); written to a Problem's Root cause
     root_cause: str = Field(min_length=1, max_length=RICH_MAX)  # rte: editor HTML
+    # rd-rca-kb D4: on a Problem, the workaround / permanent fix the analyst accepted fill the record too; a field
+    # that already holds other text is replaced only when named in ``replace`` (the dialog asks)
+    workaround: str | None = Field(default=None, max_length=RICH_MAX)
+    problem_resolution: str | None = Field(default=None, max_length=RICH_MAX)
+    replace: list[Literal["root_cause", "workaround", "problem_resolution"]] = Field(default_factory=list, max_length=3)
 
 
 @router.post("/tickets/{name}/rca/{analysis_id}/approve",
@@ -212,17 +217,26 @@ def approve_rca(name: str, analysis_id: UUID, body: ApproveRcaIn, db: Session = 
             raise HTTPException(status_code=409, detail=f"This RCA was approved by {run.approved_by}.")
         run.approved_by, run.approved_at = actor, datetime.datetime.utcnow()
         run.approved_root_cause = clean_rich(body.root_cause.strip())  # rte
+        problem = (ticket.process or "incident") == "problem"
+        writes, kept, filled = {}, [], {}
+        if problem:  # rd-rca-kb D4: fill the Problem record, never overwriting text unasked
+            proposed = {"root_cause": run.approved_root_cause,
+                        **{f: clean_rich(v.strip()) for f in ("workaround", "problem_resolution")
+                           if (v := getattr(body, f))}}
+            current = {f: getattr(ticket, f) for f in rca_fill.FILLABLE}
+            writes, kept = rca_fill.fill_plan(current, proposed, set(body.replace))
+            filled = {f: v for f, v in proposed.items() if rca_fill.has_text(v) and f not in kept}
+            run.report_meta = {**(run.report_meta or {}), "record_filled": filled}
         session.commit()
         session.refresh(run)
         out = IncidentAnalysisOut.model_validate(run)
-    wrote = (ticket.process or "incident") == "problem"
-    if wrote:
-        ticket.root_cause = out.approved_root_cause
-    tickets._activity(db, tid, ticket, "approved the AI root cause analysis"
-                      + (" and set the root cause" if wrote else ""))
+    for field, value in writes.items():
+        setattr(ticket, field, value)
+    done = ", ".join(rca_fill.LABELS[f].lower() for f in writes)
+    tickets._activity(db, tid, ticket, "approved the AI root cause analysis" + (f" and filled the {done}" if done else ""))
     _audit(db, tid, actor, "rca.approve", ticket.id, analysis_id=str(analysis_id),
-           **({"root_cause": "set from the approved RCA"} if wrote else {}))
-    return out
+           **({"record_filled": sorted(writes), "record_kept": kept} if problem else {}))
+    return {**out.model_dump(), "filled": sorted(filled), "kept": kept}
 
 
 @router.get("/tickets/{name}/rca/runs", description="The analysis runs, newest first, and any re-analysis due")
