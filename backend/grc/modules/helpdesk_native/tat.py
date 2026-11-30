@@ -191,12 +191,16 @@ def dashboard_tat_export(format: str = Query("xlsx", pattern="^(csv|xlsx)$"),
             for r in flat_rows({"team": data["by_team"], "priority": data["by_priority"],
                                 "agent": data["by_agent"]})]
     k = dashboard.analytics(db, tid, data["from_date"], data["to_date"])
+    from ..report_scheduler import house_dates, tenant_tz  # the standard reports' format + zone
+    tz_name = tenant_tz.tenant_tz_name(db, tid)
+    day = lambda s: house_dates.cell(s, None)  # noqa: E731 - a calendar date is never shifted
     info = [("Report", "Help Desk dashboard: MIS / TAT"),
-            ("Window", f"{data['from_date']} to {data['to_date']} (tickets created)"),
-            ("Generated", datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")),
+            ("Window", f"{day(data['from_date'])} to {day(data['to_date'])} (tickets created)"),
+            ("Generated", f"{house_dates.fmt_datetime(datetime.utcnow(), tenant_tz.zone(tz_name))} ({tz_name})"),
             ("Tickets", k["total"]), ("SLA fulfilled %", k["sla_fulfilled_pct"]),
-            ("Avg first response (h)", k["avg_first_response_hours"]),
-            ("Avg resolution (days)", k["avg_resolution_days"]),
+            ("Avg first response (h)", _r(k["avg_first_response_hours"])),
+            # hours to 2 places, like the table below (a 3-minute average is 0.05 h, not 0.0 days)
+            ("Avg resolution (h)", _r(None if k["avg_resolution_days"] is None else k["avg_resolution_days"] * 24)),
             ("Avg feedback (/5)", k["avg_feedback_rating"])]
     return _report_export(f"helpdesk-tat-{data['from_date']}-to-{data['to_date']}",
                           [LABELS[c] for c in cols], rows, format, title="Help Desk TAT", info=info)

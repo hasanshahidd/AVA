@@ -346,6 +346,15 @@ def effective_status(c: Contract, now: Optional[datetime] = None) -> str:
     return "active"
 
 
+def days_left(c: Contract, end: Optional[datetime], now: datetime) -> Optional[int]:
+    """Whole calendar days from today in the workspace time zone to `end` (a calendar date,
+    never shifted): the one figure the Contracts list, its CSV and the expiry report show."""
+    if not end:
+        return None
+    from ..report_scheduler import house_dates  # lazy: reporting helpers
+    return (end.date() - house_dates.local_date(now, house_dates.session_tz(c))).days
+
+
 def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None) -> dict:
     nxt = _next_end(c, now)
     out = {k: getattr(c, k) for k in ("id", "reference", "title", "kind", "contract_type", "customer_id",
@@ -361,7 +370,7 @@ def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None)
         v = getattr(c, k)
         out[k] = v.isoformat() if v else None
     out["next_end_date"] = nxt.isoformat() if nxt else None
-    out["days_left"] = (nxt - now).days if nxt else None
+    out["days_left"] = days_left(c, nxt, now)
     out["effective_status"] = effective_status(c, now)
     if assets is not None:
         out["assets"] = assets

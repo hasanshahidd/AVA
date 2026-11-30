@@ -31,7 +31,7 @@ import {
 import { useScrollRestore } from "../_scroll";
 import { createdIn, useDrill } from "../_drill";
 import { HowThisWorks } from "../_how";
-import { Chip, PRIORITY_CHIP, SlaBadge, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, SlaBadge, slaNotApplicable, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
 import { TatCard } from "../_tat";
 import { useQueryParam } from "@/lib/useQueryParam";
@@ -47,11 +47,11 @@ interface Analytics {
   by_team: Record<string, number>; by_priority: Record<string, number>;
   by_type: Record<string, number>; by_status_category: Record<string, number>; by_department?: Record<string, number>;
 }
-type NumberCard = { title: string; delta: number | null; deltaSuffix?: string; negativeIsBetter?: boolean; deltaCaption?: string };
+type NumberCard = { title: string; delta: number | null; previous?: number | null; deltaSuffix?: string; negativeIsBetter?: boolean; deltaCaption?: string };
 type ChartCfg = { key: string; data: any[] };
 
 const deltaOf = (c?: NumberCard): DeltaInfo | null =>
-  c ? { delta: c.delta, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
+  c ? { delta: c.delta, previous: c.previous, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
 
 export default function HelpDeskDashboard() {
   // range + view live in the URL (?range=&view=) so Back and reload keep them;
@@ -247,12 +247,12 @@ export default function HelpDeskDashboard() {
             <Eyebrow className="mb-2">Breakdowns</Eyebrow>
             {/* six cards: 2 x 3 at md, 3 x 2 at xl, so no row is left half empty */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              <Breakdown title="By priority" sub="Demand by urgency" data={a?.by_priority} kind="priority" drill={dw} param="priority" noneLabel="No priority" />
-              <Breakdown title="By status" sub="Where tickets sit now" data={a?.by_status_category} kind="status" drill={dw} param="status_category" />
-              <Breakdown title="By team" sub="Load across teams" data={a?.by_team} drill={dw} param="team" noneLabel="No team" />
-              <Breakdown title="By category" sub="Nature of requests" data={a?.by_type} drill={dw} param="category" noneLabel="No category" />
-              <Breakdown title="By department" sub="Who the work is for" data={a?.by_department} drill={dw} param="department" noneLabel="No department" />
-              <Breakdown title="By channel" sub="How tickets arrive" data={byChannel} drill={dw} param="channel" />
+              <Breakdown title="By priority" sub="Demand by urgency" data={a?.by_priority} loading={A.loading && !a} kind="priority" drill={dw} param="priority" noneLabel="No priority" />
+              <Breakdown title="By status" sub="Where tickets sit now" data={a?.by_status_category} loading={A.loading && !a} kind="status" drill={dw} param="status_category" />
+              <Breakdown title="By team" sub="Load across teams" data={a?.by_team} loading={A.loading && !a} drill={dw} param="team" noneLabel="No team" />
+              <Breakdown title="By category" sub="Nature of requests" data={a?.by_type} loading={A.loading && !a} drill={dw} param="category" noneLabel="No category" />
+              <Breakdown title="By department" sub="Who the work is for" data={a?.by_department} loading={A.loading && !a} drill={dw} param="department" noneLabel="No department" />
+              <Breakdown title="By channel" sub="How tickets arrive" data={byChannel} loading={master.loading && !master.data} drill={dw} param="channel" />
             </div>
           </div>
 
@@ -290,7 +290,7 @@ export default function HelpDeskDashboard() {
                         <span className="font-mono text-[11px] text-[#94A3B8]">#{t.name}</span>
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F172A]">{t.subject || "(no subject)"}</span>
                         <Chip value={t.priority} map={PRIORITY_CHIP} />
-                        <span className="hidden w-24 text-right sm:block"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} /></span>
+                        <span className="hidden w-24 text-right sm:block"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} /></span>
                       </Link>
                     </li>
                   ))}

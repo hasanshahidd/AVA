@@ -1,6 +1,6 @@
 // Self-check for the Help Desk display helpers. Run: node scripts/hdFormat.selfcheck.mjs (Node 22.18+).
 import assert from 'node:assert/strict';
-import { deltaText, fmtDuration, fmtDurationDays, humanize, impactUrgency, matchVerb, splitByActivity } from '../src/lib/hdFormat.ts';
+import { baselineText, deltaText, fmtDuration, fmtDurationDays, fmtSeconds, humanValue, humanize, impactUrgency, matchVerb, splitByActivity } from '../src/lib/hdFormat.ts';
 
 // Adaptive duration: minutes, hours, days — never "0.0d" for a short average.
 assert.equal(fmtDuration(35 / 60), '35m');
@@ -51,5 +51,30 @@ assert.equal(humanize('VPN'), 'VPN');
 assert.equal(humanize(null), '');
 assert.equal(impactUrgency('medium', 'high'), 'Medium impact · High urgency');
 assert.equal(impactUrgency('low', null), 'Low impact');
+
+// Acronyms read as acronyms (QA r10 #11: CMDB dialog "Easm", "Has edr").
+assert.equal(humanize('easm'), 'EASM');
+assert.equal(humanize('has_edr'), 'Has EDR');
+assert.equal(humanize('ephi_environment'), 'ePHI environment');
+assert.equal(humanize('windows'), 'Windows');
+assert.equal(humanize('none'), 'None');
+assert.equal(humanValue('windows'), 'Windows');
+assert.equal(humanValue(4), 4);
+
+// Report preview durations read like the file (QA r10 #8: preview "1", file "1s").
+assert.equal(fmtSeconds(1), '1s');
+assert.equal(fmtSeconds(720), '12m');
+assert.equal(fmtSeconds(3600 + 300), '1h 5m');
+assert.equal(fmtSeconds(2 * 86400 + 4 * 3600 + 59), '2d 4h');
+assert.equal(fmtSeconds('90'), '1m');
+assert.equal(fmtSeconds(null), null);
+assert.equal(fmtSeconds('n/a'), null);
+
+// The baseline a change chip is measured from, in the KPI's unit (QA r10 #2).
+assert.equal(baselineText(0, ' hrs'), '0m');
+assert.equal(baselineText(0, ' pts'), '0%');
+assert.equal(baselineText(0.0833, ' days'), '2.0h');
+assert.equal(baselineText(4.25, ' stars'), '4.3/5');
+assert.equal(baselineText(null, ' pts'), null);
 
 console.log('hdFormat.selfcheck OK');

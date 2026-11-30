@@ -6,9 +6,10 @@
  * to the shared ticket detail for the conversation. Read GET /helpdesk/incidents.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { AlertCircle, Inbox, Search } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, timeAgo, useHd } from "../_ui";
+import { useScrollRestore } from "../_scroll";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam } from "@/lib/useQueryParam";
@@ -21,6 +22,8 @@ export default function HelpDeskIncidents() {
   const [q, setQ] = useState("");
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading); // Back from a ticket lands on the row it was opened from
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
@@ -35,7 +38,7 @@ export default function HelpDeskIncidents() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
         actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => humanize(t.impact)], ["Urgency", (t) => humanize(t.urgency)], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
 
@@ -83,7 +86,7 @@ export default function HelpDeskIncidents() {
               <td className="whitespace-nowrap px-4 py-2.5 text-[12.5px] text-[#475569]">{impactUrgency(t.impact, t.urgency) || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.team || "—"}</td>
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
-              <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} /></td>
+              <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} /></td>
               <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
             </tr>
           ))}

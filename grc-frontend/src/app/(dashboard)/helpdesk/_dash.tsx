@@ -16,8 +16,8 @@ import {
 } from "recharts";
 import { fmtDate, fmtDay } from "./_dates";
 import { NONE, displayLabel, type Drill, type DrillFn } from "./_drill";
-import { deltaText, fmtDuration, fmtDurationDays, splitByActivity } from "@/lib/hdFormat";
-import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, type Tone } from "../dashboard/_components/kit";
+import { baselineText, deltaText, fmtDuration, fmtDurationDays, splitByActivity } from "@/lib/hdFormat";
+import { CARD_SHADOW, Card, Empty, Eyebrow, Loading, SEV, T, alpha, nfmt, pctOf, plural, type Tone } from "../dashboard/_components/kit";
 import { BarList, PartLegend, StackBar, type BarRow, type Part } from "../dashboard/_components/charts";
 import { Avatar } from "./_ui";
 
@@ -55,7 +55,7 @@ export const NoData = ({ children }: { children: ReactNode }) => (
 );
 
 /* ---------- KPI tile (delta-aware), matching the exec dashboard's Kpi ---------- */
-export type DeltaInfo = { delta: number | null; suffix?: string; negativeIsBetter?: boolean; caption?: string };
+export type DeltaInfo = { delta: number | null; previous?: number | null; suffix?: string; negativeIsBetter?: boolean; caption?: string };
 export function Kpi({ icon, label, value, sub, href, delta }: {
   icon: ReactNode; label: string; value: ReactNode; sub?: ReactNode; href?: string; delta?: DeltaInfo | null;
 }) {
@@ -79,16 +79,19 @@ export function Kpi({ icon, label, value, sub, href, delta }: {
 }
 
 /** Period-over-period change (time deltas use the KPI value's own adaptive unit; rates are in
- *  percentage points). Hidden when there is no previous period. `negativeIsBetter` flips the colour. */
-export function DeltaBadge({ delta, suffix = "%", negativeIsBetter, caption }: DeltaInfo) {
+ *  percentage points). Hidden when there is no previous period. `negativeIsBetter` flips the colour.
+ *  The tooltip names the previous figure, so "+36m" over a "0m" baseline reads as what it is. */
+export function DeltaBadge({ delta, previous, suffix = "%", negativeIsBetter, caption }: DeltaInfo) {
   const text = deltaText(delta, suffix);
   if (text == null || delta == null) return null;
-  const flat = Math.abs(delta) < 0.05;
+  const flat = /^0\D*$/.test(text); // "0m", "0 pts", "0%": no change at the shown precision
+  const base = baselineText(previous, suffix);
+  const tip = [caption, base && `previous: ${base}`].filter(Boolean).join(" · ") || undefined;
   const good = flat ? null : negativeIsBetter ? delta < 0 : delta > 0;
   const color = good == null ? "#64748B" : good ? T.success : T.danger;
   const Icon = flat ? Minus : delta > 0 ? ArrowUpRight : ArrowDownRight;
   return (
-    <span className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold tabular-nums" style={{ color }} title={caption}>
+    <span className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold tabular-nums" style={{ color }} title={tip}>
       <Icon size={13} aria-hidden />{text}
     </span>
   );
@@ -97,8 +100,8 @@ export function DeltaBadge({ delta, suffix = "%", negativeIsBetter, caption }: D
 /* ---------- categorical breakdown as an on-brand 100% stacked bar + legend ---------- */
 /** `param` = the ticket-list filter each part opens (with the card's window, via `drill`);
  *  `noneLabel` = the server's "not set" label, opened as the list's "__none". */
-export function Breakdown({ title, sub, data, kind, drill, param, noneLabel }: {
-  title: string; sub?: string; data: Record<string, number> | null | undefined;
+export function Breakdown({ title, sub, data, loading, kind, drill, param, noneLabel }: {
+  title: string; sub?: string; data: Record<string, number> | null | undefined; loading?: boolean;
   kind?: "priority" | "status" | "cat"; drill?: DrillFn; param?: string; noneLabel?: string;
 }) {
   const map = kind === "priority" ? PRIORITY_TONE : kind === "status" ? STATUS_TONE : undefined;
@@ -111,6 +114,8 @@ export function Breakdown({ title, sub, data, kind, drill, param, noneLabel }: {
     })),
     [data, map, drill, param, noneLabel, kind]);
   const total = parts.reduce((s, p) => s + p.n, 0);
+  // until the window's figures arrive: a skeleton, never "No tickets in this window · 0"
+  if (loading) return <Card title={title} sub={sub}><Loading rows={3} /></Card>;
   return (
     <Card title={title} sub={<>{sub} · <b className="font-semibold text-[#334155]">{nfmt(total)}</b> tickets</>}
       href={drill?.({})} cta={`Open all ${nfmt(total)} tickets`} ctaIcon>
@@ -138,8 +143,9 @@ export function TrendChart({ data, slaByDate, drill }: { data: TrendRow[]; slaBy
   const link = "font-semibold text-[#005B96] hover:underline";
   return (
     <div className="w-full">
-    {/* recharts' keyboard layer focuses the svg on click: no browser focus box, a subtle ring for keyboard focus only */}
-    <div className={`h-64 w-full [&_.recharts-surface:focus-visible]:rounded-[6px] [&_.recharts-surface:focus-visible]:outline [&_.recharts-surface:focus-visible]:outline-1 [&_.recharts-surface:focus-visible]:outline-offset-2 [&_.recharts-surface:focus-visible]:outline-[#CBD5E1] [&_.recharts-surface:focus]:outline-none [&_.recharts-wrapper:focus]:outline-none ${drill ? "cursor-pointer" : ""}`}>
+    {/* recharts' keyboard layer focuses the svg, and a click focuses its tabIndex=-1 plot-area layers
+        (the orange box): no focus box on any of them; a subtle ring on the svg for keyboard focus only */}
+    <div className={`h-64 w-full [&_svg_*:focus]:outline-none [&_.recharts-surface:focus-visible]:rounded-[6px] [&_.recharts-surface:focus-visible]:outline [&_.recharts-surface:focus-visible]:outline-1 [&_.recharts-surface:focus-visible]:outline-offset-2 [&_.recharts-surface:focus-visible]:outline-[#CBD5E1] [&_.recharts-surface:focus]:outline-none [&_.recharts-wrapper:focus]:outline-none ${drill ? "cursor-pointer" : ""}`}>
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart data={rows} margin={{ top: 8, right: hasSla ? 6 : 12, left: 0, bottom: 0 }} onClick={drill ? onPick : undefined}>
           <defs>
@@ -205,7 +211,7 @@ export function slaBuckets(tickets: any[]) {
 export function NumLink({ href, n, color = "#0F172A", label, big }: { href?: string; n: number; color?: string; label: string; big?: boolean }) {
   const body = <><p className={`m-0 ${big ? "text-[28px]" : "text-[18px]"} font-semibold leading-none tabular-nums`} style={{ color }}>{nfmt(n)}</p><p className={`m-0 mt-1 ${big ? "text-[11px]" : "text-[10.5px]"} text-[#64748B]`}>{label}</p></>;
   return href
-    ? <Link href={href} className="block rounded-[6px] px-1 hover:bg-[#F6F7FB]" title={`Open the ${nfmt(n)} ${label} tickets`}>{body}</Link>
+    ? <Link href={href} className="block rounded-[6px] px-1 hover:bg-[#F6F7FB]" title={`Open the ${plural(n, `${label} ticket`)}`}>{body}</Link>
     : <div className="px-1">{body}</div>;
 }
 
@@ -577,7 +583,7 @@ export function CsatDistribution({ fb, drill, periodLabel }: { fb: FeedbackDist 
       title: `${star}-star · ${n} (${pctOf(n, total)}%)`, href: n ? drill?.({ csat: star }) : undefined };
   });
   return (
-    <Card title="Customer satisfaction" sub={`CSAT ratings · tickets created in the last ${periodLabel}`} href={total ? drill?.({ has: "rating" }) : undefined} cta={`Open the ${nfmt(total)} rated tickets`} ctaIcon>
+    <Card title="Customer satisfaction" sub={`CSAT ratings · tickets created in the last ${periodLabel}`} href={total ? drill?.({ has: "rating" }) : undefined} cta={`Open the ${plural(total, "rated ticket")}`} ctaIcon>
       {total === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[12px] bg-[#F6F7FB] py-8 text-center">
           <Star size={18} className="text-[#CBD5E1]" />
@@ -609,7 +615,7 @@ export function BreachTrend({ series, periodLabel, drill }: { series: ViolationS
   const max = Math.max(1, ...data.map((d) => d.count));
   const all = drill?.({ sla: "breached" });
   return (
-    <Card title="SLA breaches over time" sub={`Created in the last ${periodLabel} · SLA failed or open past due`} href={total ? all : undefined} cta={`Open the ${nfmt(total)} breached tickets`} ctaIcon>
+    <Card title="SLA breaches over time" sub={`Created in the last ${periodLabel} · SLA failed or open past due`} href={total ? all : undefined} cta={`Open the ${plural(total, "breached ticket")}`} ctaIcon>
       <div className="mb-3 flex items-center gap-2">
         {all ? <Link href={all} className="m-0 text-[28px] font-semibold leading-none hover:underline" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</Link>
           : <p className="m-0 text-[28px] font-semibold leading-none" style={{ color: total ? T.danger : "#0F172A" }}>{nfmt(total)}</p>}

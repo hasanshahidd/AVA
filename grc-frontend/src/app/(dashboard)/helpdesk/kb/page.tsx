@@ -11,6 +11,7 @@
  */
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useScrollRestore } from "../_scroll";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput, FolderCog } from "lucide-react";
@@ -231,6 +232,8 @@ export default function KnowledgeBasePage() {
   const compose = composeP.id ? { id: composeP.id === "new" ? null : composeP.id } : null;
   const [moving, setMoving] = useState(false);
   const [managing, setManaging] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading); // Back from an article lands where the list was scrolled
 
   const articles: any[] = Array.isArray(data?.articles) ? data.articles : [];
   const categories: Cat[] = useMemo(
@@ -250,7 +253,7 @@ export default function KnowledgeBasePage() {
   const onSaved = () => { composeP.close(); reload(); catsRes.reload(); };
 
   return (
-    <div className="space-y-5 p-6">
+    <div ref={rootRef} className="space-y-5 p-6">
       <PageHeader icon={BookOpen} title="Knowledge Base" subtitle={`${articles.length} article${articles.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">

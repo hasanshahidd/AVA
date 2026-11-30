@@ -38,7 +38,8 @@ from .sla import CHANGE_PRE_IMPLEMENTATION
 
 
 def _mean(xs: List[float]) -> Optional[float]:
-    return round(sum(xs) / len(xs), 2) if xs else None
+    # 4 places, not 2: a 3-minute resolution is 0.0021 days and must not read as "0m" (QA r10 #3)
+    return round(sum(xs) / len(xs), 4) if xs else None
 
 
 def recent(db: Session, tid: int) -> dict:
@@ -394,6 +395,14 @@ class NativeDashboard:
     def _round(value, digits=1):
         return None if value is None else round(value, digits)
 
+    def _metric_card(self, title: str, cur, prev, unit: str, **extra) -> dict:
+        """A KPI card for an average or a rate. Durations keep 4 places so the tile, Agent
+        performance and TAT agree to the minute (one wall-clock definition, _window_metrics);
+        `previous` is the baseline the change is measured from (None = no data: no chip)."""
+        digits = 1 if unit == " pts" or unit == " stars" else 4
+        return {"title": title, "value": self._round(cur, digits), "delta": self._change(cur, prev, digits),
+                "previous": self._round(prev, digits), "deltaSuffix": unit, **extra}
+
     def _card_tickets(self) -> dict:
         current = sum(1 for _ in self._scoped(self._cur))
         prev = sum(1 for _ in self._scoped(self._prev))
@@ -413,11 +422,10 @@ class NativeDashboard:
     def _card_sla_fulfilled(self) -> dict:
         cur_pct, _ = self._sla_pct(self._cur)
         prev_pct, _ = self._sla_pct(self._prev)
-        return {"title": "% SLA Fulfilled", "value": self._round(cur_pct, 0),
-                # a rate's change is in percentage points (27.3% vs 25.0% -> +2.3 pts), not a relative %
-                "suffix": "%", "delta": self._change(cur_pct, prev_pct, 1),
-                "deltaSuffix": " pts",
-                "tooltip": "% of tickets created that were resolved within SLA"}
+        # a rate's change is in percentage points (27.3% vs 25.0% -> +2.3 pts), not a relative %;
+        # value to 1 place, the same 46.7% the dashboard KPI strip shows
+        return self._metric_card("% SLA Fulfilled", cur_pct, prev_pct, " pts", suffix="%",
+                                 tooltip="% of tickets created that were resolved within SLA")
 
     def _avg_first_response(self, window):
         # Same definition as analytics() (the KPI value the delta sits next to):
@@ -430,10 +438,8 @@ class NativeDashboard:
     def _card_avg_first_response(self) -> dict:
         cur = self._avg_first_response(self._cur)
         prev = self._avg_first_response(self._prev)
-        return {"title": "Avg. First Response", "value": self._round(cur),
-                "suffix": " hrs", "delta": self._change(cur, prev),
-                "deltaSuffix": " hrs", "negativeIsBetter": True,
-                "tooltip": "Avg. time taken to first respond to a ticket"}
+        return self._metric_card("Avg. First Response", cur, prev, " hrs", suffix=" hrs", negativeIsBetter=True,
+                                 tooltip="Avg. time taken to first respond to a ticket")
 
     def _avg_resolution(self, window):
         # Same definition as analytics(): wall-clock days created→resolved.
@@ -445,10 +451,8 @@ class NativeDashboard:
     def _card_avg_resolution(self) -> dict:
         cur = self._avg_resolution(self._cur)
         prev = self._avg_resolution(self._prev)
-        return {"title": "Avg. Resolution", "value": self._round(cur),
-                "suffix": " days", "delta": self._change(cur, prev),
-                "deltaSuffix": " days", "negativeIsBetter": True,
-                "tooltip": "Avg. time taken to resolve a ticket"}
+        return self._metric_card("Avg. Resolution", cur, prev, " days", suffix=" days", negativeIsBetter=True,
+                                 tooltip="Avg. time taken to resolve a ticket")
 
     def _avg_feedback(self, window):
         # tickets CREATED in the window, like the Avg feedback value analytics() shows beside it
@@ -459,10 +463,8 @@ class NativeDashboard:
     def _card_avg_feedback(self) -> dict:
         cur = self._avg_feedback(self._cur)
         prev = self._avg_feedback(self._prev)
-        return {"title": "Avg. Feedback Rating", "value": self._round(cur),
-                "suffix": "/5", "delta": self._change(cur, prev),
-                "deltaSuffix": " stars",
-                "tooltip": "Avg. feedback rating for tickets created in this period"}
+        return self._metric_card("Avg. Feedback Rating", cur, prev, " stars", suffix="/5",
+                                 tooltip="Avg. feedback rating for tickets created in this period")
 
     # ─── trend (get_trend_data) ──────────────────────────────────────────────
     def trend(self) -> list:

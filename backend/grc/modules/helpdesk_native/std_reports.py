@@ -47,7 +47,14 @@ def _prio(t) -> tuple:
 
 
 def _hours(a, b) -> Optional[float]:
-    return None if not a or not b or b < a else round((b - a).total_seconds() / 3600, 2)
+    return None if not a or not b or b < a else round((b - a).total_seconds() / 3600, 1)
+
+
+def _human(code: Optional[str]) -> Optional[str]:
+    """A stored code word as a person reads it ("service_request" -> "Service request"),
+    the backend twin of the frontend's lib/hdFormat humanize."""
+    s = " ".join((code or "").replace("_", " ").split())
+    return s[:1].upper() + s[1:] if s else code
 
 
 def _pct(n: int, d: int) -> Optional[float]:
@@ -55,7 +62,7 @@ def _pct(n: int, d: int) -> Optional[float]:
 
 
 def _mean(vals: list) -> Optional[float]:
-    return round(statistics.fmean(vals), 2) if vals else None
+    return round(statistics.fmean(vals), 1) if vals else None
 
 
 def _names(db: Session, rows: list) -> Dict[str, str]:
@@ -106,7 +113,7 @@ def sla_breaches_month(db: Session, rows: list, now: Optional[datetime] = None) 
                                 ("Resolution", t.resolution_by, t.resolution_date)):
             if not due or not (start <= due <= now) or (done and done <= due):
                 continue
-            out.append({"ticket": t.id, "subject": t.subject, "process": (t.process or "incident").replace("_", " "),
+            out.append({"ticket": t.id, "subject": t.subject, "process": _human(t.process or "incident"),
                         "team": _team(t), "priority": _prio(t)[1],
                         "assigned_to": names.get(t.assigned_agent, t.assigned_agent) if t.assigned_agent else UNASSIGNED,
                         "missed": kind, "due": due.isoformat(), "done": done.isoformat() if done else "Not yet",
@@ -234,9 +241,11 @@ def problem_register(db: Session, rows: list, now: Optional[datetime] = None) ->
 # ── 7. contract expiry (next 90 days) ────────────────────────────────────────
 def contract_expiry(db: Session, rows: list, now: Optional[datetime] = None) -> List[dict]:
     from ...models import GRCUser, HDCustomer, HDDepartment
-    today = (now or datetime.utcnow()).date()
-    until = today + timedelta(days=CONTRACT_DAYS)
-    due = [c for c in rows if c.end_date and (c.status or "") != "terminated" and today <= c.end_date.date() <= until]
+    from ..contracts.service import days_left
+    now = now or datetime.utcnow()
+    # days left = the Contracts list's own rule (workspace-local today -> end date)
+    due = [c for c in rows if c.end_date and (c.status or "") != "terminated"
+           and 0 <= days_left(c, c.end_date, now) <= CONTRACT_DAYS]
     if not due:
         return []
     tid = due[0].tenant_id
@@ -248,8 +257,8 @@ def contract_expiry(db: Session, rows: list, now: Optional[datetime] = None) -> 
     for c in sorted(due, key=lambda c: c.end_date):
         party = (cust.get(c.customer_id) if c.kind == "customer" else dept.get(c.department_id)
                  if c.kind == "internal" else c.supplier_name)
-        out.append({"reference": c.reference, "title": c.title, "kind": c.kind, "party": party,
-                    "end_date": c.end_date.date().isoformat(), "days_left": (c.end_date.date() - today).days,
+        out.append({"reference": c.reference, "title": c.title, "kind": _human(c.kind), "party": party,
+                    "end_date": c.end_date.date().isoformat(), "days_left": days_left(c, c.end_date, now),
                     "auto_renew": bool(c.auto_renew), "notice_days": c.notice_days, "value": c.value,
                     "currency": c.currency, "owner": owners.get(c.owner_user_id)})
     return _rows(out)

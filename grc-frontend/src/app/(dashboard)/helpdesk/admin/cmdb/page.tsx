@@ -14,7 +14,7 @@ import { LocationSelect } from "../../_location";
 import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP, MiniBadge, inventoryUrl, childNoun } from "../../_ci";
 import { confirmDialog } from "../../_confirm";
 import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
-import { humanize } from "@/lib/hdFormat";
+import { humanValue, humanize } from "@/lib/hdFormat";
 
 const BASE = "/helpdesk/admin/cmdb";
 const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
@@ -808,7 +808,7 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
   const posture = ava?.security_posture || {};
   const postureRows: [string, any][] = Object.entries(posture)
     .filter(([, v]) => v == null || typeof v !== "object" || Array.isArray(v))
-    .map(([k, v]) => [humanize(k), yn(joinArr(v))]);
+    .map(([k, v]) => [humanize(k), humanValue(yn(joinArr(v)))]);
 
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
@@ -903,9 +903,9 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
                 <div className="space-y-3">
                   <InfoGrid title="Source" rows={[["Category", CATEGORY_LABEL[src.category] || src.category], ["Origin", humanize(src.origin_source)], ["Last seen", src.last_seen_at ? timeAgo(src.last_seen_at) : null], ["Discovery", humanize(src.discovery_state)], ["Credentialed", yn(src.credentialed)]]} />
                   <InfoGrid title="Network" rows={[["FQDN", net.fqdn], ["IP address", net.ip_address], ["Known IPs", joinArr(net.known_ips)], ["Segment", net.network_segment], ["Internet-facing", yn(net.internet_facing)], ["MAC", net.primary_mac]]} />
-                  <InfoGrid title="Operating system" rows={[["Family", os.family], ["Version", os.version || os.normalized], ["Build", os.build], ["Edition", os.edition]]} />
+                  <InfoGrid title="Operating system" rows={[["Family", humanValue(os.family)], ["Version", os.version || os.normalized], ["Build", os.build], ["Edition", os.edition]]} />
                   <InfoGrid title="Hardware" rows={[["CPU cores", hw.cpu_cores], ["Memory (GB)", hw.memory_gb], ["Storage (GB)", hw.storage_gb], ["Manufacturer", hw.manufacturer], ["Model", hw.model], ["Serial", hw.serial_number]]} />
-                  <InfoGrid title="Compliance" rows={[["PCI", yn(comp.pci)], ["Regulated data", comp.regulated_data_type], ["CDE", yn(comp.cde_environment)], ["ePHI", yn(comp.ephi_environment)], ["Scope", joinArr(comp.compliance_scope)], ["Classification", comp.data_classification]]} />
+                  <InfoGrid title="Compliance" rows={[["PCI", yn(comp.pci)], ["Regulated data", humanValue(comp.regulated_data_type)], ["CDE", yn(comp.cde_environment)], ["ePHI", yn(comp.ephi_environment)], ["Scope", joinArr(comp.compliance_scope)], ["Classification", humanValue(comp.data_classification)]]} />
                   {postureRows.length > 0 && <InfoGrid title="Security posture" rows={postureRows} />}
                   <div>
                     <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Installed software</div>

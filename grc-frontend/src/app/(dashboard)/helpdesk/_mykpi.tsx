@@ -17,7 +17,7 @@ import type { DrillFn } from "./_drill";
 import { Chip, PRIORITY_CHIP, SlaBadge, utcDate, useHd } from "./_ui";
 
 type NumberCard = {
-  title: string; value: number | null; delta: number | null;
+  title: string; value: number | null; delta: number | null; previous?: number | null;
   deltaSuffix?: string; negativeIsBetter?: boolean; deltaCaption?: string;
 };
 type ChartCfg = { key: string; data: any[] };
@@ -58,7 +58,7 @@ export function MyPerformance({ q, periodLabel, tickets, ticketsLoading, dw, dn 
   const queue = useMemo(() => myQueue(tickets, email), [tickets, email]);
   const card = (title: string) => (cards.data || []).find((c) => c.title === title);
   const delta = (c?: NumberCard): DeltaInfo | null =>
-    c ? { delta: c.delta, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
+    c ? { delta: c.delta, previous: c.previous, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
 
   const assigned = card("Tickets");
   const sla = card("% SLA Fulfilled");

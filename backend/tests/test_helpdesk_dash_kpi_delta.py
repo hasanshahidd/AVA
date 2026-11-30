@@ -63,7 +63,9 @@ def test_previous_window_with_data_gives_a_real_change(db, days):
     assert c["% SLA Fulfilled"]["value"] == 50
     assert c["% SLA Fulfilled"]["delta"] == 25.0           # 50% - 25%, in points
     assert c["% SLA Fulfilled"]["deltaSuffix"].strip() == "pts"
-    assert c["Avg. Resolution"]["delta"] == round(2 / 24, 1)  # 4h vs 2h, in days
+    assert c["Avg. Resolution"]["delta"] == round(2 / 24, 4)  # 4h vs 2h, in days (to the minute)
+    assert c["Avg. Resolution"]["previous"] == round(2 / 24, 4)  # the baseline the chip names
+    assert c["% SLA Fulfilled"]["previous"] == 25.0
     assert c["% SLA Fulfilled"]["deltaCaption"] == f"vs prev. {days} days"
 
 

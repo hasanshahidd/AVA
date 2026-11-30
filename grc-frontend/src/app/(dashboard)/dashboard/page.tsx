@@ -13,7 +13,8 @@
  * Each query is independent, so a slow (risk posture scores every asset live) or failing
  * module only affects its own card. recharts is mocked here → charts are inline SVG/CSS.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useScrollRestore } from '../helpdesk/_scroll';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, AlertTriangle, ArrowRight, Boxes, Bug, ClipboardCheck, Globe, Landmark, RefreshCw, ShieldAlert } from 'lucide-react';
@@ -154,9 +155,12 @@ export default function PerformancePage() {
   // One click refetches every source on the page — active or not, loaded or errored — and
   // marks the shared keys stale for the module pages too.
   const refresh = () => { [...ALL_KEYS, [...EXTRAS_KEYS.helpdesk]].forEach((queryKey) => qc.invalidateQueries({ queryKey, refetchType: 'all' })); };
+  // Back from a drill (e.g. the Help Desk card's "resolved in the window") lands where the page was scrolled.
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, mine.every((q) => !q.isLoading));
 
   return (
-    <div data-exec-dash className="mx-auto flex w-full max-w-[1950px] flex-col gap-3 pb-5 text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 /* one knob: page at 80% so a window shows more; max-w = 1560/0.8 */ }}>
+    <div ref={rootRef} data-exec-dash className="mx-auto flex w-full max-w-[1950px] flex-col gap-3 pb-5 text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 /* one knob: page at 80% so a window shows more; max-w = 1560/0.8 */ }}>
       {/* Slightly greyer canvas on this page only, so the white cards lift off it. */}
       <style>{'main:has([data-exec-dash]){background:#EDF0F5}'}</style>
       <h1 className="sr-only">Performance — executive cyber posture</h1>
