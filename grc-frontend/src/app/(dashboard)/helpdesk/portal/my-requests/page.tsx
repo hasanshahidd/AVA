@@ -11,7 +11,7 @@ import Link from "next/link";
 import { Suspense, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ListTodo, Inbox, Plus, Search } from "lucide-react";
-import { Chip, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, slaState, useHd } from "../../_ui";
+import { Chip, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, slaNotApplicable, slaState, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { fmtDateTime } from "../../_dates";
@@ -116,7 +116,7 @@ function MyRequests() {
         <Table head={["#", "Issue", "Status", "Approval", "We'll respond", "Raised"]}>
           {rows.map((t) => {
             const done = doneRe.test(t.status || "");
-            const sla = slaState(t.response_by, done, false, t.agreement_status === "Failed");
+            const sla = slaState(t.response_by, done, false, t.agreement_status === "Failed", null, slaNotApplicable(t));
             return (
               <tr key={t.name} className="cursor-pointer hover:bg-[#F9FAFC]"
                 onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) router.push(`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}`); }}>

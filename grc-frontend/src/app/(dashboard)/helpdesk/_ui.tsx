@@ -169,7 +169,12 @@ export const changeSlaWaiting = (t: any) =>
 
 /** SLA indicator: countdown to a due date, red when breached. A done ticket is "Met" only if
  *  the agreement didn't fail and it finished (doneAt, when known) by the due date. */
-export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null): { label: string; cls: string } {
+/** The server's live SLA status says no SLA applies (sla_state.live_status: a Cancelled /
+ *  Rejected ticket). Every list passes it to SlaBadge so none shows "Met" or "Overdue". */
+export const slaNotApplicable = (t: any): boolean => t?.agreement_status === "Not Applicable";
+
+export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null, na?: boolean): { label: string; cls: string } {
+  if (na) return { label: "Not applicable", cls: "text-slate-400" };
   if (waiting && !done) return { label: "Not started", cls: "text-slate-400" };
   if (!due) return { label: "—", cls: "text-slate-300" };
   const t = utcDate(due).getTime();
@@ -185,8 +190,8 @@ export function slaState(due?: string | null, done?: boolean, waiting?: boolean,
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done, waiting, failed, doneAt }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null }) {
-  const s = slaState(due, done, waiting, failed, doneAt);
+export function SlaBadge({ due, done, waiting, failed, doneAt, na }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean }) {
+  const s = slaState(due, done, waiting, failed, doneAt, na);
   return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
 }
 

@@ -14,10 +14,11 @@
  * thousand tickets; move filtering server-side (list_tickets **filters) beyond that.
  */
 import Link from "next/link";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useScrollRestore } from "../_scroll";
 import { useSearchParams } from "next/navigation";
 import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, changeSlaWaiting } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, changeSlaWaiting, slaNotApplicable } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
@@ -95,6 +96,8 @@ function HelpDeskTickets() {
   }, [searchParams]);
   const back = safeBack(searchParams.get("back"));
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>(`/helpdesk/tickets${serverQs}`);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading); // Back from a ticket lands on the row it was opened from
   const { data: meta } = useHd<any>("/helpdesk/meta");
   const { data: teamsData } = useHd<any>("/helpdesk/teams");
   const { data: agentsData } = useHd<any>("/helpdesk/agents");
@@ -229,7 +232,7 @@ function HelpDeskTickets() {
   );
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Ticket} title="Tickets" subtitle="Every request across all processes and departments"
         actions={<>
           {back && <Link href={back} className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><ArrowLeft size={14} /> {backLabel(back)}</Link>}
@@ -349,7 +352,7 @@ function HelpDeskTickets() {
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.location || "—"}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.agent || <span className="text-[#CBD5E1]">Unassigned</span>}</td>
                 <td className="px-4 py-2.5">
-                  <SlaBadge due={t.resolution_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} />
+                  <SlaBadge due={t.resolution_by} done={isDone(t)} waiting={changeSlaWaiting(t)} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} />
                   {t.sla_state === "at_risk" && <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700">At risk</span>}
                 </td>
                 <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
