@@ -1080,6 +1080,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
         "contact": ticket.contact,
     }
     old_team_id, old_agent = ticket.agent_group_id, ticket.assigned_agent  # r3-assign
+    _old_priority_id = ticket.priority_id
 
     # flow #2: validate a status change (if any) BEFORE mutating anything, so an
     # illegal transition rejects cleanly with no half-applied edit. Same data-driven
@@ -1176,6 +1177,13 @@ def update(db: Session, tid: int, name: str, payload: dict,
     if pending_status is not None:
         first_response.on_agent_status(db, tid, ticket, pending_status)
         _apply_status_change(db, tid, ticket, pending_status)
+    elif payload.get("priority") and ticket.priority_id != _old_priority_id:
+        # rd-ticket: a new priority re-times the deadlines from the policy's target for it (a status change above
+        # already recomputes). Same call as create; an SLA error never blocks the edit.
+        try:
+            sla.recompute(db, ticket, prev_status_category=ticket.status_category)
+        except Exception:
+            logger.warning("helpdesk: SLA recompute on priority change failed", exc_info=True)
 
     db.commit()
     if pending_status is not None:

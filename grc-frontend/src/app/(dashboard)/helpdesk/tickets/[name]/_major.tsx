@@ -19,7 +19,10 @@ const asHtml = (s: string) => `<p>${s.replace(/&/g, "&amp;").replace(/</g, "&lt;
 
 const httpUrl = (u?: string | null) => (u && /^https?:\/\//i.test(u) ? u : null);
 
-export function MajorIncident({ t, major, name, onChanged }: { t: any; major: any; name: string; onChanged: () => void }) {
+/** `declaring`: the header's "Declare major incident" opened the declare form (rd-ticket: the button lives there). */
+export function MajorIncident({ t, major, name, onChanged, declaring = false, onDeclaring }: {
+  t: any; major: any; name: string; onChanged: () => void; declaring?: boolean; onDeclaring?: (open: boolean) => void;
+}) {
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("helpdesk:tickets:edit") && hasPermission("helpdesk:processes:manage");
   const base = `/helpdesk/tickets/${encodeURIComponent(name)}/major`;
@@ -61,20 +64,22 @@ export function MajorIncident({ t, major, name, onChanged }: { t: any; major: an
       <Input aria-label="Bridge or war-room link" placeholder="Bridge / war-room link https://… (optional)" value={bridge} onChange={(e) => setBridge(e.target.value)} />
       <Btn variant="danger" busy={busy} onClick={async () => {
         if (await call("post", "/declare", { comms_owner: comms || null, bridge_url: bridge || null },
-          () => (major?.is_major ? "Major incident details saved." : "Declared a major incident."))) setForm(false);
+          () => (major?.is_major ? "Major incident details saved." : "Declared a major incident."))) { setForm(false); onDeclaring?.(false); }
       }}>{major?.is_major ? "Save" : "Declare"}</Btn>
     </div>
   );
 
   if (!major?.is_major) {
     // r10: a resolved, closed or cancelled ticket is finished: nothing to declare (the server refuses too)
-    if (!canManage || (t.process || "incident") !== "incident" || t.status_category === "Resolved") return null;
+    if (!canManage || (t.process || "incident") !== "incident" || t.status_category === "Resolved" || !declaring) return null;
     return (
-      <div className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-2.5">
-        <button onClick={() => setForm((v) => !v)} className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-red-700 hover:underline">
-          <Siren size={14} /> Declare major incident
-        </button>
-        {form && declareForm}
+      <div className="rounded-xl border border-red-200 bg-red-50/40 px-4 py-3">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-red-700">
+          <Siren size={14} /> Declare a major incident
+          <button onClick={() => onDeclaring?.(false)} aria-label="Cancel" className="ml-auto text-slate-400 hover:text-slate-600"><X size={14} /></button>
+        </div>
+        <p className="m-0 mt-0.5 text-[12px] text-slate-500">Flags this incident to everyone, lets you link its child incidents and opens a root-cause analysis for it.</p>
+        {declareForm}
         {note && <p className="mt-1.5 text-[12px] text-slate-500">{note}</p>}
       </div>
     );

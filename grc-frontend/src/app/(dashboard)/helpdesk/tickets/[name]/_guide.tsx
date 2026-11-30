@@ -5,13 +5,16 @@ import { HowThisWorks } from "../../_how";
 
 export function TicketHowTo() {
   return (
-    <div className="mt-2">
+    <div>
       <HowThisWorks id="ticket-detail">
-        Work the ticket from top to bottom. The grey toolbar edits status, priority, type, department, team and assignee, and
-        each change saves the moment you pick it. <b>Reply</b> sends a message to the requester (by email when that is switched
-        on); <b>Internal note</b> is seen by agents only. When the work is done, use <b>Resolve</b>: a resolution code and notes
-        are required, and the SLA clock stops. <b>Escalate</b>, macros and the Convert buttons are in the same header row. The right-hand
-        column shows the SLA due times, related tickets, watchers and time spent; the Activity tab lists every change made.
+        The header shows where the ticket stands (status, priority, SLA) and the actions that fit this kind of ticket:
+        <b> Reply</b>, <b>Resolve</b> (a resolution code and notes are required, and the SLA clock stops), <b>Escalate</b>, and
+        for incidents <b>Declare major incident</b>, <b>Convert to problem</b> and <b>Raise change</b>. Every AI action is in the
+        <b> AI</b> menu: suggest a reply, summarise the thread, suggest a resolution, run the root-cause analysis and draft a
+        knowledge article. The tabs below hold only what applies: the conversation, the problem record and its root cause
+        (Run → review → Approve → Incident report), the change and its approvals, related records, details and the activity
+        log. The right-hand column edits status, priority, type, department, team and assignee (each change saves the
+        moment you pick it) and shows the SLA deadlines, the affected CI, knowledge and contract cover.
       </HowThisWorks>
     </div>
   );

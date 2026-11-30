@@ -50,10 +50,10 @@ export function ConvertButtons({ base, process, canConvert }: { base: string; pr
   return (
     <>
       {["incident", "service_request", "question"].includes(p) && (
-        <button onClick={() => setTarget("problem")} className={btn}><Bug size={14} /> Convert to Problem</button>
+        <button onClick={() => setTarget("problem")} className={btn}><Bug size={14} /> Convert to problem</button>
       )}
       {["incident", "problem"].includes(p) && (
-        <button onClick={() => setTarget("change")} className={btn}><GitPullRequest size={14} /> Raise Change Request</button>
+        <button onClick={() => setTarget("change")} className={btn}><GitPullRequest size={14} /> Raise change</button>
       )}
       {target && (
         <Modal open onClose={close} title={COPY[target].title}
