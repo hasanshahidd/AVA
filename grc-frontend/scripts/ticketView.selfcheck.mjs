@@ -6,13 +6,13 @@ const open = (process) => ({ process, status: "Open", status_category: "Open" })
 const done = (process) => ({ process, status: "Resolved", status_category: "Resolved" });
 
 // tabs adapt to the process
-assert.deepEqual(ticketTabs(open("incident")), ["conversation", "related", "details", "activity"], "the incident report is in Reports (owner #26)");
-assert.deepEqual(ticketTabs(open("incident"), { isMajor: true }), ["conversation", "rca", "related", "details", "activity"]);
-assert.deepEqual(ticketTabs(open("problem")), ["conversation", "problem", "rca", "related", "details", "activity"]);
-assert.deepEqual(ticketTabs(open("change")), ["conversation", "change", "approvals", "related", "details", "activity"]);
-assert.deepEqual(ticketTabs(open("service_request")), ["conversation", "related", "details", "activity"]);
-assert.deepEqual(ticketTabs(open("service_request"), { hasApproval: true }), ["conversation", "approvals", "related", "details", "activity"]);
-assert.deepEqual(ticketTabs({ process: null }), ["conversation", "related", "details", "activity"], "no process reads as an incident");
+assert.deepEqual(ticketTabs(open("incident")), ["conversation", "related", "details"], "the incident report is in Reports (owner #26)");
+assert.deepEqual(ticketTabs(open("incident"), { isMajor: true }), ["conversation", "rca", "related", "details"]);
+assert.deepEqual(ticketTabs(open("problem")), ["conversation", "problem", "rca", "related", "details"]);
+assert.deepEqual(ticketTabs(open("change")), ["conversation", "change", "approvals", "related", "details"]);
+assert.deepEqual(ticketTabs(open("service_request")), ["conversation", "related", "details"]);
+assert.deepEqual(ticketTabs(open("service_request"), { hasApproval: true }), ["conversation", "approvals", "related", "details"]);
+assert.deepEqual(ticketTabs({ process: null }), ["conversation", "related", "details"], "no process reads as an incident");
 
 // a URL tab the ticket doesn't have falls back
 const pt = ticketTabs(open("problem"));

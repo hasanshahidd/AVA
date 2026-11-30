@@ -11,6 +11,9 @@ import { Chip, PRIORITY_CHIP } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { fmtDate } from "../../_dates";
 import { Knowledge } from "./_knowledge";
+import { TicketTags } from "./_tags";
+import { RailFooter } from "./_workspace";
+import { fmtDateTime } from "../../_dates";
 import { SlaCard } from "./_sla";
 import { confirmDialog } from "../../_confirm";
 import { useMyEmail } from "../../_me";
@@ -152,6 +155,8 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
 
       {/* covering contract(s): renders nothing when none applies */}
       {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
+      <div className={box}><TicketTags name={t.name || name} tags={data?.tags} onChanged={reload} /></div>
+      <RailFooter t={t} name={t.name || name} created={fmtDateTime(t.created || t.creation)} />
     </aside>
   );
 }

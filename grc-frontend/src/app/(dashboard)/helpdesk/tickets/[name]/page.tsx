@@ -33,7 +33,7 @@ import { TicketFamily } from "./_family";
 import { TicketHeader } from "./_header";
 import { TicketRail } from "./_rail";
 import { DetailsTab } from "./_details";
-import { ActivityTab, Conversation, type AssistAsk, type ComposerAsk } from "./_conversation";
+import { Conversation, type AssistAsk, type ComposerAsk } from "./_conversation";
 import { Card, Empty, RailRow } from "./_kit";
 import { ALL_TABS, TAB_LABEL, pickTab, ticketTabs, type TabId } from "./_view";
 
@@ -121,7 +121,6 @@ export default function TicketDetail() {
   const conv: any[] = data?.conversation || [];
   const counts: Partial<Record<TabId, number>> = {
     conversation: conv.filter((m) => !/activity/i.test(m.type || "")).length,
-    activity: conv.filter((m) => /activity/i.test(m.type || "")).length,
   };
   const agents: any[] = (agentsData?.agents || []).filter((a: any) => (a.is_active && a.can_work !== false) || a.email === t.assigned_agent);
   const teams: any[] = teamsData?.teams || [];
@@ -181,7 +180,8 @@ export default function TicketDetail() {
             {tab === "conversation" && (
               <Conversation t={t} data={data} name={id} base={base} act={act} onNote={setNote} reload={reload}
                 composerAsk={composerAsk} assistAsk={assistAsk}
-                onAskDone={(w) => (w === "composer" ? setComposerAsk(null) : setAssistAsk(null))} />
+                onAskDone={(w) => (w === "composer" ? setComposerAsk(null) : setAssistAsk(null))}
+                onAskAi={() => setAssistAsk({ kind: "reply", at: Date.now() })} />
             )}
             {tab === "problem" && <ProblemRecord t={t} onChanged={reload} onRunRca={() => goTab("rca", { view: null, run: "1" })} />}
             {(tab === "rca" || tab === "report") && <RcaPanel t={t} major={major} name={id} onChanged={reload} />}
@@ -233,7 +233,6 @@ export default function TicketDetail() {
               </div>
             )}
             {tab === "details" && <DetailsTab t={t} data={data} name={id} canEdit={canEdit} act={act} reload={reload} onNote={setNote} />}
-            {tab === "activity" && <ActivityTab conversation={conv} />}
           </div>
         </div>
         <TicketRail t={t} data={data} name={name} meta={meta} agents={agents} teams={teams} departments={departments}

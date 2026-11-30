@@ -296,3 +296,36 @@ export function TimeCard({ name }: { name: string }) {
     </div>
   );
 }
+
+// ── right rail footer (owner #32) ────────────────────────────────────────────
+/** "Source: Portal · Created 24 Nov 2026, 23:39 · Watchers 0 · Time 0m" with Watch / Log time as small actions;
+ *  the watcher list and the worklog open in place. */
+export function RailFooter({ t, name, created }: { t: any; name: string; created: string }) {
+  const { data: w } = useWatchers(name);
+  const { data: time } = useHd<{ total_minutes: number }>(`/helpdesk/tickets/${encodeURIComponent(name)}/worklogs`);
+  const [open, setOpen] = useState<"watchers" | "time" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const watch = async () => {
+    setErr(null);
+    const r = await hdCall("post", `/helpdesk/tickets/${encodeURIComponent(name)}/watch`);
+    if (r.ok) watchersChanged(); else setErr(r.error || "Couldn't change watching.");
+  };
+  const link = "font-semibold text-[var(--color-base)] hover:underline";
+  const toggle = (k: "watchers" | "time") => setOpen((o) => (o === k ? null : k));
+  return (
+    <div className="space-y-2 px-0.5 text-[11.5px] text-[#64748B]">
+      <p className="m-0 leading-relaxed">
+        {t.source ? <>Source: <span className="text-[#334155]">{t.source}</span> · </> : null}Created {created} ·{" "}
+        <button onClick={() => toggle("watchers")} className={link} title="Who follows this ticket">Watchers {(w?.watchers || []).length}</button> ·{" "}
+        <button onClick={() => toggle("time")} className={link} title="Time logged on this ticket">Time {fmtMinutes(time?.total_minutes || 0)}</button>
+      </p>
+      <p className="m-0 flex gap-3">
+        <button onClick={watch} className={link} title="Get notified of every reply and change">{w?.watching ? "Unwatch" : "Watch"}</button>
+        <button onClick={() => setOpen("time")} className={link} title="Record time you spent on this ticket">Log time</button>
+      </p>
+      {err && <p className="m-0 text-rose-600">{err}</p>}
+      {open === "watchers" && <WatchersCard name={name} />}
+      {open === "time" && <TimeCard name={name} />}
+    </div>
+  );
+}

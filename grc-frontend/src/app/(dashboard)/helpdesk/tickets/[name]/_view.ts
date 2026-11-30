@@ -36,7 +36,7 @@ export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: 
   if (hasRca(t, !!o.isMajor)) tabs.push("rca");
   if (p === "change") tabs.push("change");
   if (p === "change" || o.hasApproval) tabs.push("approvals");
-  tabs.push("related", "details", "activity");
+  tabs.push("related", "details"); // owner #32: system activity is a filter of the one timeline, not a tab
   return tabs;
 }
 

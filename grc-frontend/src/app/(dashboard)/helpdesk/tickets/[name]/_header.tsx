@@ -7,14 +7,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowUpCircle, Bug, CheckCircle2, ChevronDown, FileText, GitPullRequest, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
-import { Chip, PRIORITY_CHIP } from "../../_ui";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
 import { EscalateDialog } from "./_escalate";
 import { ConvertDialog } from "./_convert";
 import { MoreMenu, type MoreItem } from "./_workspace";
 import { VipChip } from "./_vip";
-import { SlaVerdict } from "./_sla";
 import { useCreateKbArticle } from "./_kbdraft";
 import { aiMenu, headerActions, incidentReportHref, processLabel, type AiItem } from "./_view";
 import { btn, btnPrimary } from "./_kit";
@@ -122,11 +120,8 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
         <div className="min-w-[280px] flex-1">
           <div className="text-[11.5px] text-slate-400"><span className="font-mono">#{t.name || name}</span> · {processLabel(t.process)}{major?.is_major ? " · Major incident" : ""}</div>
           <h1 className="mt-0.5 line-clamp-2 text-[17px] font-semibold leading-snug tracking-[-0.01em] text-[var(--color-text)]" title={t.subject || undefined}>{t.subject || `Ticket ${name}`}</h1>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {/* r9: the real status everywhere (a change's status follows its approval lifecycle, change.py) */}
-            <Chip value={t.status} />
-            <Chip value={t.priority} map={PRIORITY_CHIP} />
-            <SlaVerdict t={t} />
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 empty:hidden">
+            {/* owner #32: status, priority and SLA show once, in the right rail (no field twice on the page) */}
             {major?.is_major && <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white"><Siren size={11} /> Major</span>}
             <VipChip vip={data?.requester_vip} />
             {(t.severity || t.cve_id) && (
