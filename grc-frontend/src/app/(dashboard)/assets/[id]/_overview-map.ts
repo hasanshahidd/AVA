@@ -879,7 +879,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     out.push({ label: 'Open Findings', href: '?tab=vulnerabilities', value: String(of), sub: of ? (highCount ? `${highCount} high` : 'Needs attention') : 'None open', tone: of ? 'bad' : 'ok' });
     if (subCount > 0) out.push({ label: 'Subdomains', value: String(subCount), sub: 'discovered' });
     const svc = extExposedServices(probe);
-    if (svc.length) out.push({ label: 'Exposed Services', value: String(svc.length), sub: svc.map((s) => s.toLowerCase()).join(' · ') });
+    if (svc.length) out.push({ label: 'Exposed Services', href: '?a.ov=g:web', value: String(svc.length), sub: svc.map((s) => s.toLowerCase()).join(' · ') });
     if (probe?.tls_not_after) {
       const d = probe.tls_days_to_expiry;
       out.push({ label: 'Cert Expiry', value: probe.tls_expired ? 'expired' : (typeof d === 'number' ? `${d}d` : '—'), sub: fmtDay(probe.tls_not_after),

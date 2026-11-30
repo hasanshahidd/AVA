@@ -265,7 +265,7 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                     <thead>
                       <tr style={{ background: '#FAFBFC' }}>
                         {['Target / asset', 'Lane', 'Status', 'Progress', 'Reported', 'New', 'Last seen', 'Started', 'Finished / duration'].map((h, i) => (
-                          <th key={h} title={h === 'Reported' ? 'Findings the run reported when it ended' : h === 'New' ? 'Distinct findings this run was the first to detect' : h === 'Last seen' ? 'Distinct findings this run was the latest to see (a later run on the same asset takes them over)' : undefined} style={{ textAlign: i >= 3 && i <= 6 ? 'right' : 'left', padding: '8px 12px', fontSize: 10, fontWeight: 600, color: MUTED, textTransform: 'uppercase', letterSpacing: '.04em', borderBottom: `1px solid ${BORDER}`, whiteSpace: 'nowrap' }}>{h}</th>
+                          <th key={h} title={h === 'Reported' ? 'Findings the run reported when it ended' : h === 'New' ? 'Distinct findings this run was the first to detect' : h === 'Last seen' ? 'Distinct findings this run was the latest to see (a later run on the same asset takes them over)' : undefined} style={{ textAlign: i >= 3 && i <= 6 ? 'right' : 'left', padding: '8px 8px', fontSize: 10, fontWeight: 600, color: MUTED, textTransform: 'uppercase', letterSpacing: '.04em', borderBottom: `1px solid ${BORDER}`, whiteSpace: 'nowrap' }}>{h}</th>
                         ))}
                         <th aria-label="actions" style={{ borderBottom: `1px solid ${BORDER}`, width: 40 }} />
                       </tr>
@@ -274,13 +274,13 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                       {shownJobs.map((j) => { const sk = statusKey(j.status); const rc = runCounts?.[String(j.job_id)]; const sc = STATUSC[sk]; const active = sk === 'running' || sk === 'queued'; return (
                         <tr key={j.job_id} onClick={() => { setSelected(j.asset_id); setJob(null); }} style={{ borderBottom: `1px solid #F0F3F5`, cursor: 'pointer' }}
                           onMouseEnter={(e) => (e.currentTarget.style.background = '#F7FAFC')} onMouseLeave={(e) => (e.currentTarget.style.background = '')}>
-                          <td style={{ padding: '9px 12px', maxWidth: 240 }}>
+                          <td style={{ padding: '9px 8px', maxWidth: 190 }}>
                             <div style={{ fontWeight: 600, color: INK, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{j.asset_name}{j.adhoc && <span style={{ fontSize: 9, fontWeight: 700, color: MUTED, background: '#EEF1F3', borderRadius: 5, padding: '1px 5px', marginLeft: 6 }}>AD-HOC</span>}</div>
                             {j.target && j.target !== j.asset_name && <div style={{ fontSize: 10, color: FAINT, fontFamily: 'ui-monospace,Consolas,monospace' }}>{j.target}</div>}
                           </td>
-                          <td style={{ padding: '9px 12px', color: SEC }}><div style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${j.lane_label || j.lane || ''}${(j.scanner_label || j.find_mcp) ? ' · ' + (j.scanner_label || j.find_mcp) : ''}`}>{j.lane_label || j.lane || '—'}{(j.scanner_label || j.find_mcp) ? <span style={{ color: FAINT }}> · {j.scanner_label || j.find_mcp}</span> : null}</div></td>
-                          <td style={{ padding: '9px 12px' }}><span style={{ fontSize: 10, fontWeight: 600, color: sc.c, background: sc.bg, borderRadius: 999, padding: '2px 8px', textTransform: 'capitalize' }}>{sk}</span></td>
-                          <td style={{ padding: '9px 12px', width: 110, textAlign: 'right' }}>
+                          <td style={{ padding: '9px 8px', color: SEC }}><div style={{ maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${j.lane_label || j.lane || ''}${(j.scanner_label || j.find_mcp) ? ' · ' + (j.scanner_label || j.find_mcp) : ''}`}>{j.lane_label || j.lane || '—'}{(j.scanner_label || j.find_mcp) ? <span style={{ color: FAINT }}> · {j.scanner_label || j.find_mcp}</span> : null}</div></td>
+                          <td style={{ padding: '9px 8px' }}><span style={{ fontSize: 10, fontWeight: 600, color: sc.c, background: sc.bg, borderRadius: 999, padding: '2px 8px', textTransform: 'capitalize' }}>{sk}</span></td>
+                          <td style={{ padding: '9px 8px', width: 110, textAlign: 'right' }}>
                             {active ? (
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
                                 <div style={{ width: 54, height: 6, borderRadius: 4, background: '#EAEEF1', overflow: 'hidden' }}><div style={{ width: `${j.progress ?? 5}%`, height: '100%', background: AC }} /></div>
@@ -288,16 +288,16 @@ export function ScanWorkspace({ assetItems = [], vulns = [] }: {
                               </div>
                             ) : <span style={{ fontSize: 11, color: FAINT }}>{sk === 'done' ? '100%' : '—'}</span>}
                           </td>
-                          <td style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: MUTED }} title="Reported by the run when it ended (a stamped count, not a list)">{j.findings_count ?? 0}</td>
+                          <td style={{ padding: '9px 8px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: MUTED }} title="Reported by the run when it ended (a stamped count, not a list)">{j.findings_count ?? 0}</td>
                           {(['first', 'last'] as const).map((m) => (
-                            <td key={m} style={{ padding: '9px 12px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: INK }} onClick={(e) => e.stopPropagation()}>
+                            <td key={m} style={{ padding: '9px 8px', textAlign: 'right', fontFamily: 'ui-monospace,Consolas,monospace', color: INK }} onClick={(e) => e.stopPropagation()}>
                               {rc ? <Drill as="span" variant="text" scope="none" entity="findings" filters={{ [m === 'first' ? 'first_scan' : 'last_scan']: String(j.job_id), state: 'all' }} count={rc[m]}
                                 label={`Findings ${m === 'first' ? 'first' : 'last'} seen by the scan of ${j.asset_name} on ${fmtWhen(j.started_at || j.created_at)}`}
                                 title={`Findings ${m === 'first' ? 'first' : 'last'} seen by scan run #${j.job_id} · ${j.asset_name}`}>{rc[m]}</Drill> : <span style={{ color: FAINT }}>…</span>}
                             </td>
                           ))}
-                          <td style={{ padding: '9px 12px', color: MUTED, whiteSpace: 'nowrap' }}>{fmtWhen(j.started_at || j.created_at)}</td>
-                          <td style={{ padding: '9px 12px', color: MUTED, whiteSpace: 'nowrap' }}>{active ? <span style={{ color: FAINT }}>running…</span> : (j.finished_at ? fmtDur(j.started_at || j.created_at, j.finished_at) : '—')}</td>
+                          <td style={{ padding: '9px 8px', color: MUTED, whiteSpace: 'nowrap' }}>{fmtWhen(j.started_at || j.created_at)}</td>
+                          <td style={{ padding: '9px 8px', color: MUTED, whiteSpace: 'nowrap' }}>{active ? <span style={{ color: FAINT }}>running…</span> : (j.finished_at ? fmtDur(j.started_at || j.created_at, j.finished_at) : '—')}</td>
                           <td style={{ padding: '9px 8px', textAlign: 'center' }}>
                             {active ? (
                               <button onClick={(e) => cancelJob(e, j.job_id)} disabled={cancelling === j.job_id}

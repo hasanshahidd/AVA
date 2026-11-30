@@ -37,6 +37,10 @@ the whole number. `context` is a regular expression searched in the text around 
 | * | `[\d,]+` | `(Search.*|Showing |^)[\d,]+ of [\d,]+` | pager | "N of N" counts the rows of the list directly under it, which is already on screen |
 | * | `[\d,]+` | `of [\d,]+ (results|rows|entitlements)|Page \d+ of \d+|page \d+ of [\d,]+|^\d+–\d+ of` | pager | pager position and page size of the list on screen |
 | * | `\d+(\.\d+)+` | `Ensure |CIS_` | identifier | a CIS rule number (1.1.1.1) names a rule; the row opens the rule |
+| * | `\d+(\.\d+)+` | `Installed software|License status by installed product|Version` | identifier | a software version string names a release; the row opens the package |
+| * | `\d+(\.\d+){2,}` | `*` | identifier | a dotted version string (1.46388.1) names a release, never a count |
+| * | `\d{2,5}` | `https?://[^ ]*:\d{2,5}` | identifier | a port number inside a console URL |
+| * | `\d+` | `run #\d+|#\d+$` | identifier | a run or engagement number names that run; the row opens it |
 | dashboard | `[\d.]+` | `External .*avg|Internal .*avg` | score | the average risk score of the external / internal assets (traced: `p.m-0.mt-2` under the gauge, not the gauge itself, which drills); the asset counts in that line drill |
 | dashboard | `0` | `■` | ratio | the change between two period counts, each of which drills |
 | risk-posture | `77` | `Mean asset risk` | score | mean risk score in the summary sentence; every count in the sentence drills |

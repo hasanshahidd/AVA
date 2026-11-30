@@ -2,7 +2,6 @@
 
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { AiCalls, type CallsDrill } from './_calls';
-import { OneWindow } from '@/components/interactive/OneWindow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   adminApi,
@@ -173,7 +172,8 @@ export default function TokenUsagePage() {
   }, [data, hidden]);
 
   return (
-    <div style={{ background: C.pageBg, minHeight: '100%', fontFamily: SANS, color: C.ink }}>
+    // one window: the page fills the shell's content area and only the body region below the header scrolls
+    <div style={{ background: C.pageBg, fontFamily: SANS, color: C.ink, flex: 1, minHeight: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
       <style>{`
         @keyframes tuBar{from{transform:scaleY(0)}to{transform:scaleY(1)}}
         @keyframes tuFade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
@@ -193,7 +193,7 @@ export default function TokenUsagePage() {
         .tu-bar{transform-origin:bottom;animation:tuBar .5s ease both}
       `}</style>
 
-      <div style={{ maxWidth: 1240, margin: '0 auto', padding: '2px 2px 0' }}>
+      <div style={{ maxWidth: 1240, width: '100%', margin: '0 auto', padding: '2px 2px 0', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {/* header (the app's header band carries the breadcrumb and the title) */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div>
@@ -247,7 +247,8 @@ export default function TokenUsagePage() {
           <div style={{ padding: '80px 0', textAlign: 'center', color: C.faint, fontSize: 14 }}>Loading token usage…</div>
         ) : (
           /* one window: the page never scrolls as a whole, this region scrolls inside itself */
-          <OneWindow style={{ marginTop: 10, paddingBottom: 12 }}>
+          <><div style={{ height: 10, flex: 'none' }} />
+          <div data-one-window className="scrollbar-thin" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
             {/* alert banner */}
             {data.alert && (
               <div style={{ marginTop: 20, background: C.rustBg, border: `1px solid ${C.rustBorder}`, borderRadius: 10, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, animation: animate ? 'tuFade .4s ease both' : undefined }}>
@@ -416,7 +417,7 @@ export default function TokenUsagePage() {
                     const overBudget = m.budget_pct != null && m.budget_pct > 70;
                     return (
                       <div key={m.module_key}>
-                        <div className="tu-row" onClick={() => toggle(m.module_key)}
+                        <div className="tu-row" role="button" tabIndex={0} title={`Show the features of ${m.label}`} onClick={() => toggle(m.module_key)}
                           style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '10px 22px', borderTop: `1px solid ${C.rowBorder}`, cursor: 'pointer', alignItems: 'center' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 600, minWidth: 0 }}>
                             <span style={{ color: C.disabled, fontSize: 10, width: 10 }}>{open ? '▾' : '▸'}</span>
@@ -433,7 +434,7 @@ export default function TokenUsagePage() {
                           <span style={{ textAlign: 'right' }}><Trend v={m.trend} /></span>
                         </div>
                         {open && m.features.map((f) => (
-                          <div key={f.feature_key} className="tu-row" title={`List the AI calls of ${f.label} in this period`}
+                          <div key={f.feature_key} className="tu-row" role="button" tabIndex={0} title={`List the AI calls of ${f.label} in this period`}
                             onClick={() => openCalls({ title: `AI calls of ${m.label} › ${f.label} · ${data.range_label}`, module: m.module_key, feature: f.feature_key, from: rangeDateFrom() })}
                             style={{ cursor: 'pointer', display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '7px 22px', borderTop: `1px solid ${C.rowBorder}`, background: C.subtle2, alignItems: 'center' }}>
                             <span style={{ paddingLeft: 27, fontSize: 12.5, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.label}</span>
@@ -496,7 +497,7 @@ export default function TokenUsagePage() {
             <div style={{ marginTop: 12, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
               Token counts are captured per provider call · cost estimated at the configured blended rate · trends compare against the immediately preceding window.
             </div>
-          </OneWindow>
+          </div></>
         )}
       </div>
 
