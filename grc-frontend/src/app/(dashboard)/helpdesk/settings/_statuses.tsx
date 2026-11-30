@@ -25,10 +25,10 @@ const HEX = /^#[0-9a-f]{3,8}$/i;
 
 function StatusChip({ s }: { s: any }) {
   if (s.color && HEX.test(s.color)) {
-    return <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset"
+    return <span className="inline-flex max-w-full items-center gap-1.5 break-words rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset"
       style={{ color: s.color, backgroundColor: `${s.color}14`, boxShadow: `inset 0 0 0 1px ${s.color}40` }}>{s.label_agent}</span>;
   }
-  return <Chip value={s.label_agent} />;
+  return <span className="inline-flex max-w-full [&>span]:max-w-full"><Chip value={s.label_agent} /></span>; // never wider than its row (qa5 B2)
 }
 
 const HandleBtn = ({ title, onClick, disabled, children }: { title: string; onClick: () => void; disabled: boolean; children: React.ReactNode }) => (
@@ -91,7 +91,7 @@ export function TicketStatusesSection() {
                 hint="Statuses switched off. They are shown greyed in their card."
                 onClick={() => document.getElementById(`st-${rows.find((s) => !s.enabled)?.category || "Open"}`)?.scrollIntoView({ behavior: "smooth" })} />
             </KpiStrip>
-            <div className="grid gap-3 xl:grid-cols-3">
+            <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
               {STATUS_CATEGORIES.map((c) => (
                 <div key={c} id={`st-${c}`}>
                   <Card title={c} subtitle={MEANING[c]}>
@@ -108,14 +108,14 @@ export function TicketStatusesSection() {
                             <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[c]}`} aria-hidden />
                             <div className="min-w-0 flex-1">
                               <StatusChip s={s} />
-                              <div className="mt-0.5 truncate text-[11.5px] text-[#64748B]" title={s.label_customer || ""}>
+                              <div className="mt-0.5 break-words text-[11.5px] text-[#64748B]">
                                 {s.label_customer && s.label_customer !== s.label_agent ? `Customers see “${s.label_customer}”` : "Customers see the same name"}
                                 {!s.enabled && " · Disabled"}
                               </div>
                             </div>
                             <button type="button" aria-label={`Edit ${s.label_agent}`} title="Edit" onClick={() => { setEdit(s); setOpen(true); }}
-                              className="grid h-7 w-7 place-items-center rounded-lg text-[#64748B] hover:bg-[#EEF1F5]"><Pencil size={14} /></button>
-                            {s.enabled && <Btn busy={pending === s.name} disabled={!!pending} onClick={() => disable(s)} className="!h-7 !px-2">Disable</Btn>}
+                              className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[#64748B] hover:bg-[#EEF1F5]"><Pencil size={14} /></button>
+                            {s.enabled && <Btn busy={pending === s.name} disabled={!!pending} onClick={() => disable(s)} className="!h-7 shrink-0 !px-2">Disable</Btn>}
                           </li>
                         ))}
                       </ol>
