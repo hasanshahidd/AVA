@@ -28,6 +28,14 @@ export const timeAt = (v?: string | null) => {
 };
 /** "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)"; the value itself when it is not a time. */
 export const whenAt = (v?: string | null) => { const d = parse(v); return d ? fmtWithUtc(d, zone) : v || "—"; };
+/** r12: a UTC time written into text (the AI writes "2026-11-25 at 11:08:28 UTC") in the house style above. */
+export const localTimes = (text?: string | null): string =>
+  (text || "").replace(/\b(\d{4}-\d{2}-\d{2})(?:T|\s+at\s+|\s+)(\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(?:Z|\s?UTC)/g,
+    (_m, d: string, t: string) => whenAt(`${d}T${t}Z`));
+// r12: what the masking counted, as people read it: "22 email addresses", not "22 email"
+const MASKED: Record<string, string> = { email: "email address", "ip address": "IP address", iban: "IBAN", "api key": "API key", "url credentials": "URL credential" };
+export const maskedList = (counts: [string, number][]): string =>
+  counts.map(([k, n]) => { const w = MASKED[k] ?? k; return `${n} ${w}${n === 1 ? "" : w.endsWith("ss") ? "es" : "s"}`; }).join(", ");
 
 const MODULE_NAMES: Record<string, string> = { solarwinds: "SolarWinds", dynatrace: "Dynatrace", appdynamics: "AppDynamics", msn: "MSN", helpdesk: "Help Desk" };
 export const moduleName = (m: string) => MODULE_NAMES[(m || "").toLowerCase()] ?? humanize(m);
