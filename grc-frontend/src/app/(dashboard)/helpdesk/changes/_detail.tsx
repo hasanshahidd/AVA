@@ -22,12 +22,12 @@ const FINISHED = new Set(["closed", "cancelled", "rejected"]);
 const fmt = (v?: string | null) => fmtDateTime(v);
 const dash = <span className="text-slate-300">—</span>;
 
-export function TextBlock({ label, text }: { label: string; text?: string | null }) {
+export function TextBlock({ label, text, steps }: { label: string; text?: string | null; steps?: boolean }) {
   return (
     <div>
       <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
       <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
-        {!text?.trim() ? dash : <RichView value={planHtml(text)} />}
+        {!text?.trim() ? dash : <RichView value={planHtml(text, steps)} />}
       </div>
     </div>
   );
@@ -47,9 +47,9 @@ export function ChangePlan({ t, onChanged }: { t: any; onChanged: () => void }) 
         )}
       </div>
       <PropRow label="Planned window"><span className="text-[12px]">{t.planned_start || t.planned_end ? `${fmt(t.planned_start)} → ${fmt(t.planned_end)}` : dash}</span></PropRow>
-      <TextBlock label="Implementation plan" text={t.implementation_plan} />
-      <TextBlock label="Test plan" text={t.test_plan} />
-      <TextBlock label="Backout plan" text={t.backout_plan} />
+      <TextBlock label="Implementation plan" text={t.implementation_plan} steps />
+      <TextBlock label="Test plan" text={t.test_plan} steps />
+      <TextBlock label="Backout plan" text={t.backout_plan} steps />
       {editing && <PlanModal t={t} onClose={() => setEditing(false)} onDone={() => { setEditing(false); onChanged(); }} />}
     </>
   );

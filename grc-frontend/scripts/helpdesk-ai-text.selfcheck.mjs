@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 const SRC = new URL("../src/", import.meta.url).href;
 const { aiMarkdownToHtml, separateBlocks } = await import(SRC + "components/editor/content.ts");
+const { planHtml } = await import(SRC + "app/(dashboard)/helpdesk/changes/_steps.ts");
 
 // A2: Resolve "Fill with AI" notes, exactly as the AI writes them (each heading on its own line, no blank lines)
 const notes = [
@@ -33,5 +34,19 @@ assert.equal(inline, "<p><strong>What was wrong</strong> Disk full.</p><p><stron
 assert.equal(separateBlocks("a\n\n- x\n- y\n\nb"), "a\n\n- x\n- y\n\nb");
 assert.equal(separateBlocks("```\n**x**\n1. y\n```"), "```\n**x**\n1. y\n```");
 
+// A3: change plan steps show as a numbered list
+const ol = (...s) => `<ol>${s.map((x) => `<li>${x}</li>`).join("")}</ol>`;
+assert.equal(planHtml("Fail over to secondary firewall\nSwap PSU\nFail back", true), ol("Fail over to secondary firewall", "Swap PSU", "Fail back"), "one step per line (text)");
+assert.equal(planHtml("<p>Fail over</p><p>Swap PSU</p><p>Fail back</p>", true), ol("Fail over", "Swap PSU", "Fail back"), "one step per line (editor paragraphs)");
+assert.equal(planHtml("<p>Fail over<br>Swap PSU</p>", true), ol("Fail over", "Swap PSU"), "one step per line (soft breaks)");
+assert.equal(planHtml("1. Fail over to secondary firewall. 2. Swap PSU. 3. Fail back.", true), ol("Fail over to secondary firewall.", "Swap PSU.", "Fail back."), "inline 1. 2. 3.");
+assert.equal(planHtml("<p>1. Fail over to secondary firewall. 2. Swap PSU. 3. Fail back.</p>", true), ol("Fail over to secondary firewall.", "Swap PSU.", "Fail back."), "inline in a paragraph");
+assert.equal(planHtml("<ol><li>Fail over to secondary firewall. 2. Swap PSU. 3. Fail back.</li></ol>", true), ol("Fail over to secondary firewall.", "Swap PSU.", "Fail back."), "#298: one list item holding the rest");
+assert.equal(planHtml("1. Back up\n2. Patch", true), ol("Back up", "Patch"));
+assert.equal(planHtml("Upgrade to version 2. Then reboot.", true), "Upgrade to version 2. Then reboot.", "a sentence is not a list");
+assert.equal(planHtml("<p>Restore the config.</p><p>Reboot.</p>"), "<p>Restore the config.</p><p>Reboot.</p>", "not a plan: lines stay paragraphs");
+assert.equal(planHtml("<h2>Plan</h2><p>a</p><p>b</p>", true), "<h2>Plan</h2><p>a</p><p>b</p>", "richer HTML is left alone");
+assert.equal(planHtml("<ol><li>a</li><li>b</li></ol>", true), ol("a", "b"));
+assert.equal(planHtml("a < c & d\ne", true), ol("a &lt; c &amp; d", "e"), "plain text is escaped");
 
 console.log("helpdesk-ai-text self-check: ok");

@@ -55,7 +55,7 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
       sub: "The named approvers approve or reject; whoever raised it cannot. The flow bar above shows who it waits on.",
       body: ap ? (
         <Card title="CAB approval" sub="Who has to approve, in which order, and how each one voted.">
-          <div className="space-y-3"><ApprovalPanel ap={ap} /><ApprovalStages ap={ap} />{t.test_plan && <TextBlock label="Test plan" text={t.test_plan} />}</div>
+          <div className="space-y-3"><ApprovalPanel ap={ap} /><ApprovalStages ap={ap} />{t.test_plan && <TextBlock label="Test plan" text={t.test_plan} steps />}</div>
         </Card>
       ) : <Empty title="Not submitted yet">Submit the change for approval from the flow bar above once the plan and risk are done; the approvers and their votes show here.</Empty> },
     { key: "schedule", label: "Schedule", done: past("approved"),
@@ -76,7 +76,7 @@ export function ChangeSteps({ t, data, id, canFind, onChanged, onNote, goTab }: 
               : past("in_progress") ? "Implementation is done." : state === "scheduled" ? "Scheduled: use Start implementation on the flow bar when the window opens."
                 : "Implementation starts once the change is approved and scheduled."}
           </p>
-          {t.test_plan && <TextBlock label="Test plan" text={t.test_plan} />}
+          {t.test_plan && <TextBlock label="Test plan" text={t.test_plan} steps />}
           <ChangeRelease t={t} release={data?.release} />
         </div>
       ) },
