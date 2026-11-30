@@ -23,8 +23,9 @@ export function KbTabs({ waiting: fresh }: { waiting?: number } = {}) {
     <div className="flex gap-1 border-b border-slate-200">
       {tab("/helpdesk/kb", path === "/helpdesk/kb", <><BookOpen size={14} /> All articles</>)}
       {tab("/helpdesk/kb/captured", path === "/helpdesk/kb/captured", <>
-        <Sparkles size={14} /> Knowledge from resolved tickets
-        {waiting > 0 && <span className="rounded-full bg-[var(--color-base)] px-1.5 text-[11px] font-semibold text-white">{waiting}</span>}
+        <Sparkles size={14} /> Captured from resolved tickets
+        <span title={`${waiting} AI draft${waiting === 1 ? "" : "s"} waiting for review`}
+          className={`rounded-full px-1.5 text-[11px] font-semibold ${waiting > 0 ? "bg-[var(--color-base)] text-white" : "bg-slate-100 text-slate-500"}`}>{waiting}</span>
       </>)}
     </div>
   );

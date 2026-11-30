@@ -19,6 +19,7 @@ One capture row per ticket (unique), so a reopened and re-resolved ticket is not
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal, Optional
 
@@ -32,7 +33,7 @@ from ...models import (GRCUser, HDArticle, HDCommunication, HDKBCapture, HDKBCap
 from ...routers.auth_router import require_auth
 from . import kb, kb_ai, kb_draft, tickets
 from .audit import hd_audit
-from .html_sanitize import RICH_MAX  # ui-polish: the review editor stores HTML
+from .html_sanitize import RICH_MAX, html_to_text  # ui-polish: the review editor stores HTML
 from .common import _require_any, iso, require_kb_author, require_kb_view, require_settings_manage, tenant_id
 
 logger = logging.getLogger(__name__)
@@ -257,6 +258,16 @@ _VIEWS = {"review": ("writing", "review"), "published": ("published",),
           "skipped": ("skipped", "failed", "discarded")}
 
 
+EXCERPT_CHARS = 280
+
+
+def _excerpt(content: Optional[str]) -> str:
+    """The start of the AI draft as plain text (HTML tags and Markdown marks dropped), for the review card."""
+    text = re.sub(r"[#*_`>|~]+", " ", html_to_text(content))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS].rsplit(" ", 1)[0] + "…"
+
+
 def list_captured(db: Session, tid, view: str = "review") -> dict:
     rows = (db.query(HDKBCapture).filter(HDKBCapture.tenant_id == tid)
             .order_by(HDKBCapture.id.desc()).limit(MAX_ROWS).all())
@@ -282,7 +293,8 @@ def list_captured(db: Session, tid, view: str = "review") -> dict:
                        "resolution_code": t.resolution_code if t else None},
             "article": None if a is None else {"name": str(a.id), "title": a.title, "status": a.status,
                                                "category": a.category.category_name if a.category else None,
-                                               "category_id": a.category_id, "author": a.author},
+                                               "category_id": a.category_id, "author": a.author,
+                                               "excerpt": _excerpt(a.content)},  # rd-forms: the draft on its card
         })
     return {"items": items, "counts": counts, "settings": settings_dict(db, tid)}
 

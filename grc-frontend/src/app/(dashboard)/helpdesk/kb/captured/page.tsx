@@ -15,7 +15,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, CheckCircle2, Loader2, Settings2, Sparkles, Tag, Ticket, Trash2, RotateCcw } from "lucide-react";
+import { BookOpen, CheckCircle2, Loader2, Pencil, Settings2, Sparkles, Tag, Ticket, Trash2, RotateCcw } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { apiClient } from "@/lib/api";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
@@ -33,7 +33,7 @@ type Settings = { mode: string; min_agent_replies: number; skip_codes: string[];
 type Item = {
   id: number; status: string; reason?: string | null; tags: string[]; created?: string; publish_requested: boolean;
   ticket: { name: string; subject?: string | null; resolution_code?: string | null };
-  article: { name: string; title: string; status: string; category?: string | null; category_id?: number | null } | null;
+  article: { name: string; title: string; status: string; category?: string | null; category_id?: number | null; excerpt?: string } | null;
 };
 
 const MODES: Record<string, string> = {
@@ -208,10 +208,27 @@ export default function CapturedKnowledgePage() {
     setNote(r.ok ? "Draft written: it is now under To review." : r.error || "The AI could not write the article.");
     reload();
   };
+  // rd-forms: Approve (publish as the AI wrote it) and Discard straight from the card; Edit opens the review
+  const approve = async (it: Item) => {
+    if (!(await confirmDialog({ message: `Publish “${it.article?.title}” as written? Requesters can find it straight away; you can still edit or archive it later.`, confirmLabel: "Approve & publish" }))) return;
+    setBusyId(it.id); setNote(null);
+    const r = await hdCall("post", `/helpdesk/kb/captured/${it.id}/publish`, {});
+    setBusyId(null);
+    setNote(r.ok ? "Published: requesters can now find it." : r.error || "Couldn't publish the draft.");
+    reload();
+  };
+  const discard = async (it: Item) => {
+    if (!(await confirmDialog({ message: "Discard this AI draft? The article is deleted; the ticket stays as it is.", confirmLabel: "Discard", danger: true }))) return;
+    setBusyId(it.id); setNote(null);
+    const r = await hdCall("post", `/helpdesk/kb/captured/${it.id}/discard`);
+    setBusyId(null);
+    setNote(r.ok ? "Draft discarded." : r.error || "Couldn't discard the draft.");
+    reload();
+  };
 
   return (
     <div className="space-y-5 p-6">
-      <PageHeader icon={BookOpen} title="Knowledge Base" subtitle="AI drafts written from resolved tickets"
+      <PageHeader icon={BookOpen} title="Captured from resolved tickets" subtitle="Knowledge Base · AI drafts written when an agent resolves a ticket"
         actions={<>
           <RefreshBtn onClick={reload} loading={loading} />
           {canManage && s && <Btn icon={<Settings2 size={14} />} onClick={() => setSettingsOpen(true)}>Settings</Btn>}
@@ -222,8 +239,8 @@ export default function CapturedKnowledgePage() {
         and any linked problem&apos;s root cause, and writes a draft article: symptoms, cause, step-by-step fix, one of
         your categories and tags. Emails, phone numbers and the requester&apos;s name are removed before anything is
         sent to the AI and again before the draft is saved. The draft is linked to its ticket (you see it in the
-        ticket&apos;s Knowledge card) and waits here under To review: open it, check the steps, then Publish so
-        requesters find it, or Discard it. Trivial tickets (no agent reply, duplicates, codes you skip) are listed under
+        ticket&apos;s Knowledge card) and waits here under To review: read the draft on its card, then Approve to publish
+        it as written, Edit to change it first, or Discard it. Drafts are never published without a KB author. Trivial tickets (no agent reply, duplicates, codes you skip) are listed under
         Skipped with the reason; &quot;Capture anyway&quot; writes one on request. First connect an AI provider in Settings →
         AI, then choose the mode with Settings on this page.
       </HowThisWorks>
@@ -273,6 +290,12 @@ export default function CapturedKnowledgePage() {
                   : <Chip value={STATUS_LABEL[it.status] || it.status} />}
               </div>
               {it.reason && <p className="text-[12px] text-slate-500">{it.reason}</p>}
+              {it.article?.excerpt && (
+                <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
+                  <div className="mb-0.5 text-[10.5px] font-bold uppercase tracking-wide text-slate-400">AI-drafted article</div>
+                  <p className="m-0 line-clamp-4 text-[12.5px] text-slate-600" title={it.article.excerpt}>{it.article.excerpt}</p>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-slate-500">
                 {it.article?.category && <span className="rounded bg-slate-100 px-1.5 py-0.5">{it.article.category}</span>}
                 {it.tags.map((t) => <span key={t} className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-sky-700"><Tag size={10} />{t}</span>)}
@@ -280,9 +303,11 @@ export default function CapturedKnowledgePage() {
               </div>
               {canAuthor && (it.status === "review" || ["skipped", "failed", "discarded"].includes(it.status)) && (
                 <div className="flex justify-end gap-2 pt-1">
-                  {it.status === "review"
-                    ? <Btn variant="primary" onClick={() => setEditing(it)}>Review &amp; publish</Btn>
-                    : <Btn icon={<RotateCcw size={14} />} busy={busyId === it.id} onClick={() => retry(it)}>Capture anyway</Btn>}
+                  {it.status === "review" ? <>
+                    <Btn variant="danger" icon={<Trash2 size={14} />} disabled={busyId === it.id} onClick={() => discard(it)}>Discard</Btn>
+                    <Btn icon={<Pencil size={14} />} disabled={busyId === it.id} onClick={() => setEditing(it)}>Edit</Btn>
+                    <Btn variant="primary" icon={<CheckCircle2 size={14} />} busy={busyId === it.id} onClick={() => approve(it)}>Approve</Btn>
+                  </> : <Btn icon={<RotateCcw size={14} />} busy={busyId === it.id} onClick={() => retry(it)}>Capture anyway</Btn>}
                 </div>
               )}
             </div>
