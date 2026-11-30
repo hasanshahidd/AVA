@@ -4,15 +4,18 @@
 // builder). Layout follows enterprise galleries (Power Automate, Azure): a category rail on the
 // left, one toolbar (search + trigger filter + result count) above a card grid.
 // "Use template" creates the user's own copy, switched OFF, and opens it in the builder.
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  BookmarkCheck, ChevronDown, Clock, Globe, Hand, LayoutGrid, LayoutTemplate, Loader2, Search, Trash2, X, Zap,
+  BookmarkCheck, ChevronDown, ChevronLeft, ChevronRight, Clock, Globe, Hand, LayoutGrid, LayoutTemplate, Loader2, Search, Trash2, X, Zap,
 } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { workflowsApi, wfError, type Template, type TriggerType } from '@/lib/workflowsApi';
 import { ACCENT, ConfirmButton, EmptyBlock, inputCls } from '../../reports/shared';
+
+const PAGE_SIZE = 12;       // divides evenly into 2, 3 and 4 card columns
+const GROUPS_PER_PAGE = 4;  // overview: 4 categories × 3 cards = 12 cards a page
 
 const TRIGGER_ICON = { event: Zap, schedule: Clock, webhook: Globe, manual: Hand } as const;
 export const TRIGGER_LABEL: Record<TriggerType, string> = {
@@ -131,6 +134,9 @@ export default function TemplatesTab() {
   const [trig, setTrig] = useState('');
   const [sort, setSort] = useState<Sort>('az');
   const [busy, setBusy] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const topRef = useRef<HTMLDivElement>(null);
+  useEffect(() => setPage(1), [q, cat, trig, sort]);
   const { data, isLoading } = useQuery({ queryKey: ['wf-templates'], queryFn: workflowsApi.templates, staleTime: 300000 });
   const { data: catalog } = useQuery({ queryKey: ['wf-catalog'], queryFn: workflowsApi.catalog, staleTime: 300000 });
 
@@ -187,6 +193,13 @@ export default function TemplatesTab() {
 
   const title = cat === ALL ? 'All templates' : cat === MINE ? 'Saved by my team' : cat;
   const filtered = !!(q || trig || cat !== ALL);
+  // Overview (All, no search): a few cards per category. Anything else: one flat, paged list.
+  const overview = cat === ALL && !q && !trig;
+  const per = overview ? GROUPS_PER_PAGE : PAGE_SIZE;
+  const count = overview ? view.groups.length : view.rows.length;
+  const pages = Math.max(1, Math.ceil(count / per));
+  const pg = Math.min(page, pages);
+  const goTo = (n: number) => { setPage(n); topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   const card = (t: Template) => (
     <TemplateCard key={t.key} t={t} trigger={triggerText(t)} busy={busy === t.key}
       onUse={() => use(t)} onDelete={t.custom && t.id != null ? () => remove(t) : undefined} />
@@ -215,7 +228,7 @@ export default function TemplatesTab() {
           ))}
         </nav>
 
-        <div className="min-w-0 p-4 lg:p-5">
+        <div ref={topRef} className="min-w-0 scroll-mt-4 p-4 lg:p-5">
           {/* toolbar */}
           <div className="flex flex-wrap items-center gap-2">
             <ToolbarSearch value={q} onChange={setQ} placeholder="Search templates" />
@@ -243,26 +256,64 @@ export default function TemplatesTab() {
             <EmptyBlock icon={cat === MINE ? BookmarkCheck : Search} title={cat === MINE && !q && !trig ? 'No team templates yet' : 'No templates match'}>
               {cat === MINE ? 'Open any workflow and choose "Save as template" to share it with your team here.' : 'Try a different search or trigger.'}
             </EmptyBlock>
-          ) : cat === ALL ? (
-            view.groups.map(([mod, ts]) => (
+          ) : overview ? (
+            view.groups.slice((pg - 1) * per, pg * per).map(([mod, ts]) => (
               <div key={mod} className="mt-5">
                 <div className="mb-2.5 flex items-baseline gap-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-muted)]">{mod}</h4>
                   <span className="text-xs text-[var(--color-muted)]">{ts.length}</span>
-                  {!q && !trig && ts.length > 3 && (
+                  {ts.length > 3 && (
                     <button type="button" className="ml-auto text-xs font-medium hover:underline" style={{ color: ACCENT }} onClick={() => setCat(mod)}>
                       View all
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">{(q || trig ? ts : ts.slice(0, 3)).map(card)}</div>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">{ts.slice(0, 3).map(card)}</div>
               </div>
             ))
           ) : (
-            <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">{view.rows.map(card)}</div>
+            <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">{view.rows.slice((pg - 1) * per, pg * per).map(card)}</div>
+          )}
+          {!isLoading && (
+            <Pager page={pg} pages={pages} onPage={goTo}
+              label={overview ? `Categories ${(pg - 1) * per + 1}–${Math.min(pg * per, count)} of ${count}`
+                : `${(pg - 1) * per + 1}–${Math.min(pg * per, count)} of ${count} templates`} />
           )}
         </div>
       </div>
     </section>
+  );
+}
+
+
+/** Page buttons with gaps: 1 … 4 5 6 … 12 (first, last, current ±1). */
+function pageList(page: number, pages: number): (number | null)[] {
+  const keep = Array.from(new Set([1, page - 1, page, page + 1, pages])).filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+  // a gap of one page shows that page, not "…"
+  return keep.flatMap((n, i) => (!i || n - keep[i - 1] === 1 ? [n] : n - keep[i - 1] === 2 ? [n - 1, n] : [null, n]));
+}
+
+function Pager({ page, pages, onPage, label }: { page: number; pages: number; onPage: (n: number) => void; label: string }) {
+  if (pages <= 1) return null;
+  const btn = 'inline-flex h-8 min-w-8 items-center justify-center rounded-md px-2 text-sm tabular-nums disabled:opacity-40';
+  return (
+    <nav aria-label="Template pages" className="mt-5 flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] pt-4">
+      <span className="text-xs text-[var(--color-muted)]">{label}</span>
+      <div className="ml-auto flex items-center gap-1">
+        <button type="button" className={`${btn} hover:bg-[var(--color-subtle)]`} disabled={page === 1} onClick={() => onPage(page - 1)} aria-label="Previous page">
+          <ChevronLeft size={16} />
+        </button>
+        {pageList(page, pages).map((n, i) => n === null ? (
+          <span key={`gap${i}`} className="px-1 text-[var(--color-muted)]">…</span>
+        ) : (
+          <button key={n} type="button" onClick={() => onPage(n)} aria-current={n === page ? 'page' : undefined}
+            className={`${btn} ${n === page ? 'font-semibold text-white' : 'text-[var(--color-text)] hover:bg-[var(--color-subtle)]'}`}
+            style={n === page ? { background: ACCENT } : undefined}>{n}</button>
+        ))}
+        <button type="button" className={`${btn} hover:bg-[var(--color-subtle)]`} disabled={page === pages} onClick={() => onPage(page + 1)} aria-label="Next page">
+          <ChevronRight size={16} />
+        </button>
+      </div>
+    </nav>
   );
 }
