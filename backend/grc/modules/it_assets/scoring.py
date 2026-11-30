@@ -92,15 +92,18 @@ def score_inventory(db, tids, now=None):
     # are not inventory. Every section below derives from this list / asset_ids (vuln links, CIS
     # runs, assessments, lifecycle), so filtering once here scopes the whole scorecard.
     from sqlalchemy import func
-    from ..vuln_management._adhoc_filter import not_uncredentialed
-    assets = db.query(ITAsset).filter(
+    all_assets = db.query(ITAsset).filter(
         ITAsset.tenant_id.in_(tids),
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
-        *not_uncredentialed(),   # sweep hosts never connected are not inventory
     ).all()
+    # Sweep hosts never connected are not inventory. Only the fleet CIS rollup counts them, on the same
+    # every-row basis as the CIS page (such a host can still be CIS-scanned).
+    from ..vuln_management._adhoc_filter import is_uncredentialed_sweep
+    assets = [a for a in all_assets if not is_uncredentialed_sweep(a)]
     N = len(assets)
     asset_ids = {a.id for a in assets}
+    all_ids = {a.id for a in all_assets}
 
     def has_owner(a):
         return bool(getattr(a, "owner_id", None) or getattr(a, "primary_owner_id", None))
@@ -325,7 +328,7 @@ def score_inventory(db, tids, now=None):
                  # inventory: 2,590 orphaned runs made `has_cis` true, so the
                  # section reported "0% scanned" for a tenant that had never
                  # scanned anything, instead of n/a.
-                 CompliancePluginRun.asset_id.in_(asset_ids) if asset_ids
+                 CompliancePluginRun.asset_id.in_(all_ids) if all_ids
                  else CompliancePluginRun.asset_id.is_(None) & False,
                  ).order_by(
                      CompliancePluginRun.started_at.desc().nullslast(),
@@ -345,9 +348,12 @@ def score_inventory(db, tids, now=None):
     # results from a benchmark the asset is no longer matched to are dropped, so an asset whose only
     # results belong to a superseded benchmark reads 'awaiting scan' on both screens.
     try:
-        from grc.modules.compliance_plugins.services.strict_matcher import applicable_plugins_for_asset
-        _os_by_id = {a.id: (a.os_normalized, a.tenant_id) for a in assets if getattr(a, 'os_normalized', None)}
+        from grc.modules.compliance_plugins.services.strict_matcher import (
+            applicable_plugins_for_asset, manual_plugin_ids_for_asset)
+        _by_id = {a.id: a for a in all_assets}
+        _os_by_id = {a.id: (a.os_normalized, a.tenant_id) for a in all_assets if getattr(a, 'os_normalized', None)}
         _appl_cache = {}
+        _appl_by_id = {}
         for _aid in list(per_asset_latest):
             if _aid not in _os_by_id:
                 continue  # no OS mapping: kept as-is, as the CIS page does
@@ -355,6 +361,9 @@ def score_inventory(db, tids, now=None):
                 _pl, _ = applicable_plugins_for_asset(db, _os_by_id[_aid][1], _os_by_id[_aid][0])
                 _appl_cache[_os_by_id[_aid]] = {p.id for p in _pl}
             _appl = _appl_cache[_os_by_id[_aid]]
+            if _appl:  # manual attestations are verdicts too (one combined score)
+                _appl = _appl | manual_plugin_ids_for_asset(db, _os_by_id[_aid][1], _by_id[_aid])
+            _appl_by_id[_aid] = _appl
             if _appl:
                 _kept = {pid: st for pid, st in per_asset_latest[_aid].items() if pid in _appl}
                 if _kept:
@@ -363,6 +372,8 @@ def score_inventory(db, tids, now=None):
                     del per_asset_latest[_aid]
     except Exception:  # noqa: BLE001 — never break the inventory score over the CIS filter
         db.rollback()
+    fleet_latest = per_asset_latest   # every row, sweep hosts included (the CIS page basis)
+    per_asset_latest = {k: v for k, v in fleet_latest.items() if k in asset_ids}   # managed: the CIS section
     cis_passed = cis_failed = cis_error = 0
     for _pm in per_asset_latest.values():
         for _st in _pm.values():
@@ -375,7 +386,7 @@ def score_inventory(db, tids, now=None):
     cis_scanned_assets = len(per_asset_latest)
     cis_definitive = cis_passed + cis_failed
     cis_total_checks = cis_passed + cis_failed + cis_error
-    has_cis = len(cis_runs) > 0
+    has_cis = any(r.asset_id in asset_ids for r in cis_runs)   # managed runs only (cis_runs spans sweep hosts too)
     cis = [
         _cm("benchmark_pass_rate", "Benchmark checks passing", 0.55, cis_passed, cis_definitive,
             "CIS benchmark checks passed / checks with a definitive pass or fail"),
@@ -396,13 +407,12 @@ def score_inventory(db, tids, now=None):
     # Coverage beside the score (the score formula is unchanged): rules applicable to the asset, where known.
     _rules_by_id = {}
     try:
-        for _aid in per_asset_latest:
-            _key = _os_by_id.get(_aid)
-            if _key and _appl_cache.get(_key):
-                _rules_by_id[_aid] = len(_appl_cache[_key])
+        for _aid in fleet_latest:
+            if _appl_by_id.get(_aid):
+                _rules_by_id[_aid] = len(_appl_by_id[_aid])
     except NameError:  # the applicable-rule lookup above did not run
         pass
-    fleet_cis = fleet_cis_rollup(per_asset_latest, assets, _rules_by_id)
+    fleet_cis = fleet_cis_rollup(fleet_latest, all_assets, _rules_by_id)
 
     sections = {
         "hygiene": {"key": "hygiene", "label": "Inventory Hygiene", "weight": 0.18, "score": _sec(hygiene), "metrics": hygiene},

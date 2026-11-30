@@ -389,7 +389,7 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
       value: p?.score != null ? <span className="inline-flex items-baseline gap-2">{p.score.toFixed(1)}<span className="text-[12px] font-medium text-[#64748B]">/ 100</span><Pill tone={tone}>{tone.label}</Pill></span> : '—',
       sub: p?.score != null ? 'target 85 · see Risk posture' : inv.data ? 'not scored yet' : 'unavailable' },
     { key: 'onboarded', label: 'Onboarded from discovery', href: '/asset-discovery', loading: devices.isLoading,
-      value: devs.length ? `${pctOf(onboarded, devs.length)}%` : '—', sub: devices.data ? (devs.length ? `${nfmt(onboarded)} of ${nfmt(devs.length)} discovered` : 'nothing discovered yet') : 'unavailable' },
+      value: devs.length ? `${pctOf(onboarded, devs.length)}%` : '—', sub: devices.data ? (devs.length ? `${nfmt(onboarded)} of ${nfmt(devs.length)} discovered devices` : 'nothing discovered yet') : 'unavailable' },
     { key: 'seen', label: 'Seen in last 30 days', href: `${REG}&view=stale`, loading: estate.isLoading, f: { seen30: '1' }, n: d?.coverage.seen_30d,
       value: d?.total ? share(d.coverage.seen_30d, d.total) || '0%' : '—', sub: d ? `${nfmt(d.coverage.seen_30d)} of ${nfmt(d.total)} hosts` : 'unavailable' },
     { key: 'owner', label: 'Owner assigned', href: `${REG}&view=unowned`, loading: estate.isLoading, f: { owned: '1' }, n: d?.coverage.owner,

@@ -51,6 +51,11 @@ def not_uncredentialed(A=ITAsset):
     )
 
 
+def is_uncredentialed_sweep(a) -> bool:
+    """Python twin of ``not_uncredentialed`` for rows already loaded (True = the predicate drops it)."""
+    return (getattr(a, "origin_source", None) or "") == "network_sweep" and (getattr(a, "discovery_state", None) or "") != "managed"
+
+
 def exclude_adhoc(db: Session):
     """A SQLAlchemy filter condition keeping a vulnerability that is EITHER linked to a
     managed inventory asset OR has NO asset link at all (a deliberate MANUAL register

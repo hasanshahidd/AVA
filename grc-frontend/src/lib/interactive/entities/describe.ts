@@ -40,11 +40,19 @@ export function valueLabel(facet: Facet | undefined, value: string): string {
 
 export type Chip = { key: string; label: string; value: string; text: string };
 /** Chips for a filter set, in facet order; unknown keys last (shown raw so nothing is ever hidden). */
-export function chipsFor(entity: Pick<EntityDef, 'facets'> | undefined, filters: Filters): Chip[] {
+const INTERNAL = new Set(['raw']);   // plumbing keys (lib/interactive/api.ts ignores `raw` too), never a human filter
+const LIST_MAX = 5;                   // more picked values than this read as a count: "26 findings", not 26 ids
+export function chipsFor(entity: (Pick<EntityDef, 'facets'> & { plural?: string }) | undefined, filters: Filters): Chip[] {
   const facets = entity?.facets ?? [];
   const order = (k: string) => { const i = facets.findIndex((f) => f.key === k); return i === -1 ? 999 : i; };
-  return Object.keys(filters).filter((k) => !facets.find((f) => f.key === k)?.hidden).sort((a, b) => order(a) - order(b)).map((key) => {
+  return Object.keys(filters).filter((k) => !INTERNAL.has(k) && !facets.find((f) => f.key === k)?.hidden).sort((a, b) => order(a) - order(b)).map((key) => {
     const facet = facets.find((f) => f.key === key);
+    const picked = dec.include(filters[key]);
+    if (picked.length > LIST_MAX && !dec.exclude(filters[key]).length && (facet?.type === 'enum' || ['id', 'ids', 'finding'].includes(key))) {
+      const label = facet?.label ?? key;
+      const text = ['id', 'ids', 'finding'].includes(key) && entity?.plural ? `${picked.length} ${entity.plural}` : `${label}: ${picked.length} selected`;
+      return { key, label, value: `${picked.length} selected`, text };
+    }
     const value = valueLabel(facet, filters[key]);
     const label = facet?.label ?? ({ q: 'Search', match: 'Match on', sort: 'Sort' } as Record<string, string>)[key] ?? key;
     return { key, label, value, text: facet?.type === 'bool' ? value : `${label}: ${value}` };

@@ -241,7 +241,8 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
     return {
       distinct: d.total_vulnerabilities ?? null,   // distinct findings (dedup_key), the number every dashboard shows
       mttr: d.mttr_days,
-      slaRate: d.sla_compliance ? Math.round((Object.values(d.sla_compliance).reduce((s, x) => s + (x.compliance_rate || 0), 0) / Math.max(1, Object.values(d.sla_compliance).length))) : null,
+      // severities with nothing met or breached yet (compliance_rate null) do not pull the mean to 0
+      slaRate: (() => { const r = Object.values(d.sla_compliance ?? {}).map((x) => x.compliance_rate).filter((x): x is number => x != null); return r.length ? Math.round(r.reduce((s, x) => s + x, 0) / r.length) : null; })(),
     };
   }, [dashboard, all]);
 

@@ -234,8 +234,10 @@ function FieldTrackerView({ rows, entries, estate, period, assetCount, capped, i
 
   const cats = useMemo(() => CATEGORY_ORDER.map((c) => {
     const vs = views.filter((v) => catOf(v.track) === c);
-    return { c, total: vs.length, changed: vs.filter((v) => v.changes.length).length };
-  }).filter((x) => x.total > 0), [views]);
+    // tracked fields only (live readings are listed but never change), so the chips add up to the "Fields" KPI
+    const tr = vs.filter((v) => v.track.kind !== 'live');
+    return { c, listed: vs.length, total: tr.length, changed: tr.filter((v) => v.changes.length).length };
+  }).filter((x) => x.listed > 0), [views]);
   const active = cats.some((x) => x.c === category) ? category : (cats.find((x) => x.changed)?.c ?? cats[0]?.c ?? '');
 
   const needle = query.trim().toLowerCase();

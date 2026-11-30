@@ -51,6 +51,8 @@ export function registerLink(tree: QTree, ent: SchemaEntity): RegisterLink | nul
     else filters[hit[0]] = '';
   }
   for (const r of tree.relations) dropped.push(`${r.mode === 'have' ? 'has' : 'has no'} ${r.rel.replace(/_/g, ' ')}`);
-  const clean = Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
+  const clean: Filters = Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
+  // search counts every inventory row; the register defaults to managed hosts (sweep-only hosts hidden), so ask for all
+  if (ent.key === 'assets') clean.scope = 'all';
   return { href: kit.toRegisterUrl(clean, { q: tree.q || undefined }), dropped, entity: kit.key, filters: clean };
 }

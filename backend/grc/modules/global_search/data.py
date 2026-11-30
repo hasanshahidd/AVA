@@ -390,21 +390,27 @@ def _pentest_runs(ctx: Ctx) -> List[Row]:
 
 
 def _pentest_findings(ctx: Ctx) -> List[Row]:
-    from grc.models import PentestRunFinding as P
+    """One row per (run, finding) exactly as the AI Pentest Findings tab lists them: GET /pentest/runs/{id}/findings
+    (service.run_findings) over the newest 50 runs, as the tab loads them (cData.loadPentest). The raw
+    grc_pentest_run_findings table is only a per-run snapshot and is empty for runs without one, so reading it
+    made `type:pentestfinding` 0 while the tab listed 205. Row id = "run:finding", the tab's own row key."""
+    from grc.models import PentestRun as R
+    from grc.modules.pentest import service as pentest
 
-    q = ctx.db.query(P.id, P.run_id, P.asset_id, P.severity, P.exploit_status, P.exploitable, P.cve_id, P.title, P.port).filter(
-        P.tenant_id.in_(ctx.tids))
     out = []
-    for p in q.all():
-        sev = _s(p.severity).lower()
-        sev = sev if sev in SEVERITIES else "info"
-        cve = _s(p.cve_id).upper()
-        out.append({
-            "id": p.id, "title": _s(p.title) or f"Pentest finding #{p.id}", "subtitle": " · ".join(_vals(cve, f"run #{p.run_id}")),
-            "href": f"/pentest/runs/{p.run_id}", "sev": sev, "cve": [cve] if cve else [], "port": _num(p.port),
-            "exploitable": bool(p.exploitable), "status": _s(p.exploit_status), "run_id": p.run_id, "asset_id": p.asset_id,
-            "cells": {"sev": sev, "cve": cve, "port": "" if p.port is None else p.port, "status": _s(p.exploit_status).replace("_", " ")},
-        })
+    for (rid,) in ctx.db.query(R.id).filter(R.tenant_id.in_(ctx.tids)).order_by(R.created_at.desc()).limit(50).all():
+        for v in (pentest.run_findings(ctx.db, rid, list(ctx.tids)) or {}).get("findings") or []:
+            sev = _s(v.get("severity")).lower()
+            sev = sev if sev in SEVERITIES else "info"
+            cve = _s(v.get("cve_id")).upper()
+            status = _s(v.get("exploit_status")) or "not-exploitable"
+            out.append({
+                "id": f"{rid}:{v.get('finding_id')}", "title": _s(v.get("title")) or f"Pentest finding #{v.get('finding_id')}",
+                "subtitle": " · ".join(_vals(cve, f"run #{rid}")), "href": f"/pentest/runs/{rid}", "sev": sev,
+                "cve": [cve] if cve else [], "port": _num(v.get("port")), "exploitable": bool(v.get("exploitable")),
+                "status": status, "run_id": rid, "asset_id": v.get("asset_id"),
+                "cells": {"sev": sev, "cve": cve, "port": "" if v.get("port") is None else v.get("port"), "status": status.replace("-", " ")},
+            })
     return out
 
 

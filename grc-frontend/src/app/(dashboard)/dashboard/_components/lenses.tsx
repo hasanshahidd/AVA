@@ -52,6 +52,8 @@ export type RiskAsset = {
 };
 export type RiskDash = {
   assets: RiskAsset[];
+  /** uncredentialed sweep hosts: scored, but outside the roll-up (owner rule: not managed inventory) */
+  sweep_hosts?: RiskAsset[];
   summary: { asset_count: number; scored_count: number; avg_score: number | null; by_band: Record<string, number>; highest_score: number | null; highest_name?: string | null };
   weights?: Record<string, number>;
 };
@@ -64,7 +66,7 @@ export type Inventory = {
 export type AssetsDash = { total_assets: number; by_type?: Record<string, number> };
 export type CisOverview = {
   groups?: { label: string; count: number; assets: { has_connection?: boolean; matched_benchmark?: string | null; last_scan_at?: string | null }[] }[];
-  totals?: { assets: number; scanned: number; unscanned: number; avg_pass_rate: number; total_rules: number };
+  totals?: { assets: number; scanned: number; unscanned: number; avg_pass_rate: number | null; total_rules: number };
 };
 export type Easm = {
   summary?: { graded: number; ungraded: number; total: number; avg_score: number | null; avg_grade: string | null; grade_counts: Record<string, number> };
@@ -127,7 +129,7 @@ export function VulnExposure({ q }: { q: Qs<ExecSummary> }) {
   const sevTotal = sev.reduce((t, p) => t + p.n, 0);
   const intel = f.intel_checked > 0;
   const signals: Datum[] = [
-    { key: 'inet', label: 'Internet-facing assets', n: f.internet_exposed, of: on('internet_facing') ? undefined : f.open, filters: { internet_facing: '1' } },
+    { key: 'inet', label: 'On internet-facing assets', n: f.internet_exposed, of: on('internet_facing') ? undefined : f.open, filters: { internet_facing: '1' } },
     { key: 'cve', label: 'Carry a CVE', n: f.with_cve, of: on('has_cve') ? undefined : f.open, filters: { has_cve: '1' } },
     ...(intel ? [
       { key: 'exploit', label: 'Public exploit', hint: `(of ${nfmt(f.intel_checked)})`, n: f.public_exploit, filters: { has_exploit: '1' } },
@@ -183,7 +185,8 @@ export function TopAssets({ q, risk }: { q: Qs<ExecSummary>; risk: Qs<RiskDash> 
   const router = useRouter();
   // under a page filter the rows are recounted (with the asset filter itself lifted, so the list stays whole)
   const { pf, topAssets: rows, loading, busy, registerHref } = useFindingCounts(q);
-  const byId = new Map((risk.data?.assets ?? []).map((a) => [a.id, a]));
+  // sweep-only hosts are scored apart from the roll-up, but a host row still shows its own score
+  const byId = new Map([...(risk.data?.assets ?? []), ...(risk.data?.sweep_hosts ?? [])].map((a) => [a.id, a]));
   let body: ReactNode;
   if (loading) body = <Loading rows={6} />;
   else if (!q.data) body = <Unavailable what="Asset exposure" href="/assets" />;
@@ -274,7 +277,7 @@ export function AttackSurface({ devices, easm }: { devices: Qs<Devices>; easm: Q
   const runs = devices.data?.runs ?? [];
   const last = runs.find((r) => r.is_latest) ?? runs[0];
   const parts: Part[] = [
-    { key: 'inv', label: 'In inventory', n: inInv, c: T.base },
+    { key: 'inv', label: 'Devices in inventory', n: inInv, c: T.base },   // discovered DEVICES: several can map to one asset
     { key: 'ready', label: 'Login answered, not onboarded', n: ready, c: '#7FA7C9' },
     { key: 'rest', label: 'Not yet connected', n: total - inInv - ready, c: '#CBD5E1' },
   ];
@@ -404,8 +407,8 @@ export function PenTest({ q }: { q: Qs<ExecSummary> }) {
     body = (
       <div className="flex flex-1 flex-col">
         <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <Figure label="Penetration-test findings" value={<Num entity="findings" filters={PENTEST} count={openN} label="Open penetration-test findings">{nfmt(openN)}</Num>}
-            sub={pc.active ? 'open · match the page filter' : <>open of <Num entity="findings" filters={{ ...PENTEST, state: 'all' }} count={pt.findings.total} label="Penetration-test findings raised" className="!font-normal !text-inherit">{nfmt(pt.findings.total)}</Num> raised</>} />
+          <Figure label="AI Pentest findings in the register" value={<Num entity="findings" filters={PENTEST} count={openN} label="Open penetration-test findings">{nfmt(openN)}</Num>}
+            sub={pc.active ? 'open · match the page filter' : <>open of <Num entity="findings" filters={{ ...PENTEST, state: 'all' }} count={pt.findings.total} label="Penetration-test findings raised" className="!font-normal !text-inherit">{nfmt(pt.findings.total)}</Num> register records (the AI Pentest Findings tab counts them once per engagement)</>} />
           <Figure label="Targets tested" value={nfmt(pt.targets)} sub={pt.last_finding_at ? `last finding ${fmtDay(utc(pt.last_finding_at))}` : undefined} />
         </div>
         {partsTotal > 0 && (
@@ -533,7 +536,7 @@ export function CisCompliance({ q }: { q: Qs<CisOverview> }) {
     body = (
       <div className="flex flex-1 flex-col">
         <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <Figure label="Average pass rate" value={`${Math.round(t.avg_pass_rate)}%`} sub="passed ÷ (passed + failed)" />
+          <Figure label="Average pass rate" value={t.avg_pass_rate == null ? '—' : `${Math.round(t.avg_pass_rate)}%`} sub="passed ÷ (passed + failed)" />
           <Figure label="Assets scanned" value={`${nfmt(t.scanned)} / ${nfmt(t.assets)}`} sub={`${nfmt(t.total_rules)} rules in library`} />
         </div>
         <div className="mt-auto pt-3"><StackBar parts={parts} label="CIS scan coverage" /></div>

@@ -428,7 +428,11 @@ def asset_alerts(asset_id: int, db: Session = Depends(get_db),
             detail="Critical CVSS severity, not yet remediated.",
         ))
 
-    overdue = [v for v in active if getattr(v, "due_date", None) and v.due_date < now]
+    # the register's own basis + matcher (distinct findings, effective SLA due date), so this alert = the
+    # "past due" drill for this asset
+    from ..modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    from ..modules.vuln_management.finding_basis import load_basis, match_findings
+    overdue = match_findings(load_basis(db, [asset.tenant_id]), now, RESOLVED_STATUSES, overdue=True, asset=str(asset.id))
     if overdue:
         alerts.append(AlertOut(
             severity="warning", kind="sla",

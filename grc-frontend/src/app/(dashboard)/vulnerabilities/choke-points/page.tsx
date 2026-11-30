@@ -36,7 +36,7 @@ function ChainAssets({ ids, label, children, className }: { ids: number[]; label
   return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
 }
 const REACH: { key: string; label: string; hint: string }[] = [
-  { key: 'reachable', label: 'Ranked choke points', hint: 'at least one viable chain' },
+  { key: 'reachable', label: 'Viable chain', hint: 'distinct findings with at least one viable chain' },
   { key: 'not_calculated', label: 'No chain stored', hint: 'attack path not calculated yet (generation)' },
   { key: 'severed', label: 'Severed', hint: 'every way in is blocked on the asset: real posture' },
   { key: 'undeterminable', label: 'Cannot derive', hint: 'no CWE or CVSS vector to reason from: a data gap' },
@@ -148,6 +148,8 @@ export default function ChokePointsPage() {
           <span className="block mt-2 text-xs text-slate-400">The counters above open the findings in each state.</span>
         </div>
       ) : (
+        <>
+        <p className="m-0 text-[11.5px] text-slate-500">Ranked list: <b className="tabular-nums text-slate-700">{entries.length}</b> stored finding {entries.length === 1 ? 'record' : 'records'} with a viable chain, widest reach first. A finding found on several hosts or scans has one record each, so this can exceed the distinct count above. Each finding sits in one state above (viable chain first).</p>
         <div data-choke-list className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
           {entries.map((e) => (
             <div key={e.vulnerability_id}>
@@ -209,6 +211,7 @@ export default function ChokePointsPage() {
             </div>
           ))}
         </div>
+        </>
       )}
     </div>
   );
