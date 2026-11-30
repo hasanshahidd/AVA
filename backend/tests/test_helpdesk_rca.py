@@ -182,9 +182,11 @@ def test_without_an_ai_key_the_run_is_refused_cleanly(db, client, monkeypatch):
     assert db.query(HDRcaAnalysis).count() == 0
 
 
-def test_rca_runs_only_on_problems_and_major_incidents_of_the_tenant(db, client, ai, tenant):
-    plain = _ticket(db)
-    assert client.post(f"/helpdesk/tickets/{plain.id}/rca").status_code == 400
+def test_rca_runs_on_problems_and_incidents_of_the_tenant(db, client, ai, tenant):
+    # owner 30 Nov: every incident runs the full RCA itself; a service request never does
+    request = _ticket(db, process="service_request")
+    assert client.post(f"/helpdesk/tickets/{request.id}/rca").status_code == 400
+    assert client.post(f"/helpdesk/tickets/{_ticket(db).id}/rca").status_code < 300, "a plain incident runs it"
     problem = _problem(db)
     tenant["tid"] = 2
     assert client.get(f"/helpdesk/tickets/{problem.id}/rca").status_code == 404
@@ -290,7 +292,6 @@ def test_every_incident_gets_the_incident_report_drafted_by_ai_and_masked(db, cl
     from grc.modules.helpdesk_native.rca.incident_report import templates
     plain = _ticket(db, description=f"VPN drops every hour; key {SECRET} pasted by the user")
     base = f"/helpdesk/tickets/{plain.id}/rca"
-    assert client.post(base).status_code == 400  # the RCA itself: Problems and major incidents only
     got = client.get(f"{base}/report")
     assert got.status_code == 200 and got.json()["latest"] is None and got.json()["templates"]
 
@@ -314,3 +315,62 @@ def test_the_incident_report_is_refused_on_a_service_request_and_another_tenants
     incident = _ticket(db)
     tenant["tid"] = 2
     assert client.get(f"/helpdesk/tickets/{incident.id}/rca/report").status_code == 404
+
+
+# ─── rd-rca-kb D4: approving fills the Problem record, never overwriting unasked ─────────────────────
+from grc.modules.helpdesk_native.rca_fill import fill_plan  # noqa: E402
+
+
+def test_fill_plan_rules():
+    cur = {"root_cause": "<p>Known cause</p>", "workaround": "<p></p>", "problem_resolution": None}
+    new = {"root_cause": "<p>AI cause</p>", "workaround": "<p>Restart</p>", "problem_resolution": "<p>Patch</p>"}
+    assert fill_plan(cur, new, set()) == ({"workaround": "<p>Restart</p>", "problem_resolution": "<p>Patch</p>"},
+                                          ["root_cause"])  # an empty editor value counts as empty
+    assert fill_plan(cur, new, {"root_cause"})[0]["root_cause"] == "<p>AI cause</p>"
+    assert fill_plan({"root_cause": "<p>Same</p>"}, {"root_cause": "<p>Same</p>"}, set()) == ({}, [])
+    assert fill_plan({}, {"workaround": "  "}, set()) == ({}, [])
+
+
+def _approve(client, db, problem, **body):
+    client.post(f"/helpdesk/tickets/{problem.id}/rca")
+    run = client.get(f"/helpdesk/tickets/{problem.id}/rca").json()["analysis"]
+    return client.post(f"/helpdesk/tickets/{problem.id}/rca/{run['id']}/approve", json=body)
+
+
+def test_approving_fills_an_empty_problem_record(db, client, ai):
+    problem = _problem(db)
+    problem.workaround = None  # the fixture's problem has one
+    db.commit()
+    r = _approve(client, db, problem, root_cause="<p>Missing intermediate certificate</p>",
+                 workaround="<p>Route payments to pay-gw-02</p>", problem_resolution="<p>Install the chain</p>")
+    assert r.status_code == 200, r.text
+    assert (r.json()["filled"], r.json()["kept"]) == (["problem_resolution", "root_cause", "workaround"], [])
+    db.expire_all()
+    t = db.get(HDTicket, problem.id)
+    assert (t.root_cause, t.workaround, t.problem_resolution) == (
+        "<p>Missing intermediate certificate</p>", "<p>Route payments to pay-gw-02</p>", "<p>Install the chain</p>")
+    meta = client.get(f"/helpdesk/tickets/{problem.id}/rca").json()["analysis"]["report_meta"]
+    assert meta["record_filled"]["workaround"] == "<p>Route payments to pay-gw-02</p>"  # "Filled from approved RCA"
+
+
+def test_approving_keeps_recorded_text_unless_told_to_replace(db, client, ai):
+    problem = _problem(db)
+    problem.root_cause, problem.workaround = "<p>Written by the team</p>", "<p>Old workaround</p>"
+    db.commit()
+    r = _approve(client, db, problem, root_cause="<p>AI cause</p>", workaround="<p>New workaround</p>",
+                 replace=["workaround"])
+    assert r.status_code == 200, r.text
+    assert r.json()["kept"] == ["root_cause"]
+    db.expire_all()
+    t = db.get(HDTicket, problem.id)
+    assert (t.root_cause, t.workaround) == ("<p>Written by the team</p>", "<p>New workaround</p>")
+    log = db.query(AuditLog).filter(AuditLog.action == "rca.approve").one()
+    assert "record_kept" in str(log.changes)
+
+
+def test_approving_a_major_incidents_rca_writes_no_record(db, client, ai):
+    major = _ticket(db, is_major=True, root_cause=None)
+    r = _approve(client, db, major, root_cause="<p>Cause</p>", workaround="<p>W</p>")
+    assert r.status_code == 200 and r.json()["filled"] == []
+    db.expire_all()
+    assert db.get(HDTicket, major.id).workaround is None

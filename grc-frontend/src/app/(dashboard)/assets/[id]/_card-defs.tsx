@@ -243,14 +243,14 @@ export function Spec({ spec, children, className = '' }: { spec: SpecRef; childr
     e.preventDefault(); e.stopPropagation();
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     overlays.showMenu(x ?? r.left, y ?? r.bottom + 4, [
-      { label: `Assets with this ${what}`, hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value, spec.version)) },
-      ...(spec.version ? [{ label: 'Assets with any version of it', hint: 'Explore', onSelect: () => router.push(assetsWithHref(spec.kind, value)) }] : []),
-      { label: 'Open findings where it is installed', hint: 'Explore', onSelect: () => router.push(findingsOnAssetsWithHref(spec.kind, value, spec.version)) },
-      ...(['pkg', 'os', 'vendor', 'model', 'service', 'cpu', 'gpu'].includes(spec.kind) ? [{ label: 'Advisories that name it', hint: 'Explore', onSelect: () => router.push(advisoriesNamingHref(value)) }] : []),
+      { label: `Assets with this ${what}`, hint: 'Search', onSelect: () => router.push(assetsWithHref(spec.kind, value, spec.version)) },
+      ...(spec.version ? [{ label: 'Assets with any version of it', hint: 'Search', onSelect: () => router.push(assetsWithHref(spec.kind, value)) }] : []),
+      { label: 'Open findings where it is installed', hint: 'Search', onSelect: () => router.push(findingsOnAssetsWithHref(spec.kind, value, spec.version)) },
+      ...(['pkg', 'os', 'vendor', 'model', 'service', 'cpu', 'gpu'].includes(spec.kind) ? [{ label: 'Advisories that name it', hint: 'Search', onSelect: () => router.push(advisoriesNamingHref(value)) }] : []),
       { separator: true },
       { label: 'Findings on this asset that mention it', hint: 'here', onSelect: () => jumpInAsset({ tab: 'vulnerabilities', list: 'vulns', q: value }) },
       { label: 'Search this asset for it', hint: 'here', onSelect: () => updateUrl((p) => { p.set('a.q', value); p.set('a.open', '1'); }) },
-      { label: 'Assets matching this text', hint: 'Explore', onSelect: () => router.push(searchEverywhereHref(value)) },
+      { label: 'Assets matching this text', hint: 'Search', onSelect: () => router.push(searchEverywhereHref(value)) },
       { label: 'Search everywhere', hint: 'every module', onSelect: () => searchEverywhere(value) },
       { separator: true },
       { label: 'Copy value', onSelect: () => { void navigator.clipboard?.writeText(shown); } },

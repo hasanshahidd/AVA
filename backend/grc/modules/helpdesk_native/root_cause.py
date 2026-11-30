@@ -1,15 +1,15 @@
 """Where root cause analysis lives per ITIL process (rd-rca-kb, owner decision A).
 
-The RCA itself is unchanged (``rca/``): it runs on a Problem and on a declared major incident ("own").
-Everything else reaches it through a Problem ("problem"): "Find root cause" raises a Problem from the ticket
+The RCA itself is unchanged (``rca/``): it runs on a Problem and on every incident ("own"; owner 30 Nov: the full
+RCA on the incident itself). A failed change reaches it through a Problem ("problem"): "Find root cause" raises a Problem from the ticket
 (or links the ticket to an open one the agent picks or the system suggests), and runs the RCA on that Problem.
 One Problem's RCA covers all its linked tickets; the incident report of a linked incident is written from it
 (``rca/incident_report/facts.py``).
 
 Rules (``rules``; mirrored for the page in ``helpdesk/tickets/[name]/_rca_rules.ts``):
-  * Problem, major incident: their own RCA.
-  * Incident: "Find root cause" on request for any incident; the RCA tab shows for P1/P2 incidents and for
-    any incident linked to a problem.
+  * Problem, incident (any priority, major or not): their own RCA (Analyse -> Approve).
+  * Incident, optional third step: "Track as a problem" (find-root-cause) raises or links a Problem pre-filled
+    from the incident's approved RCA, for a recurring issue; ``find`` says whether that may run now.
   * Change: only one that failed or was rolled back (the post-implementation review's outcome).
   * Service request (and any other process): no RCA at all; convert it first.
   * A closed or cancelled ticket can only view an existing RCA, never start one.
@@ -85,12 +85,15 @@ def rules(ticket, linked: bool) -> dict:
     """What RCA this ticket gets. mode: own | problem | none; tab: the RCA tab shows; find: "Find root cause"
     may run now (``why`` says why not)."""
     process = (ticket.process or "incident").lower()
-    if process == "problem" or (process == "incident" and getattr(ticket, "is_major", False)):
+    if process == "problem":
         return {"mode": "own", "tab": True, "find": False, "why": None}
+    if process == "incident":  # its own RCA; find = "Track as a problem" may run now
+        why = WHY_ENDED if is_ended(ticket) else WHY_LINKED if linked else None
+        return {"mode": "own", "tab": True, "find": why is None, "why": why}
     if process not in ("incident", "change"):
         return {"mode": "none", "tab": False, "find": False, "why": WHY_REQUEST}
     eligible = process == "incident" or pir_outcome(ticket) in FAILED_CHANGE
-    tab = linked or (is_p1_p2(ticket) if process == "incident" else eligible)
+    tab = linked or eligible  # every incident; a change only once failed or rolled back
     why = (WHY_CHANGE if not eligible else WHY_ENDED if is_ended(ticket) else WHY_LINKED if linked else None)
     return {"mode": "problem", "tab": tab, "find": why is None, "why": why}
 
@@ -125,7 +128,7 @@ def candidates(db: Session, tid, ticket: HDTicket) -> list:
             .order_by(HDTicket.id.desc()).limit(MAX_CANDIDATES).all())
     rows = [p for p in rows if _open(p)]
     members = {i for p in rows for i in _linked_ids(p.linked_incident_ids)}
-    by_id = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(members))} \
+    by_id = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(list(members)))} \
         if members else {}
     out = []
     for p in rows:
@@ -163,7 +166,7 @@ def root_cause(db: Session, tid, ticket: HDTicket) -> dict:
     out = {"rules": r, "problem": None,
            "problems": [{"name": str(p.id), "subject": p.subject} for p in problems],
            "candidates": candidates(db, tid, ticket) if r["find"] else []}
-    if problems and r["mode"] == "problem":
+    if problems:  # an incident's linked problem (and its analysis) shows next to its own RCA
         p = problems[0]
         out["problem"] = {"name": str(p.id), "subject": p.subject, "status": p.status.label_agent if p.status else None,
                           "root_cause": p.root_cause, "known_error": bool(p.known_error),
@@ -222,7 +225,8 @@ def find_root_cause(db: Session, tid, name: str, problem_name: Optional[str], ac
     if src is None:
         raise HTTPException(status_code=404, detail="Ticket not found")
     r = rules(src, bool(linked_problems(db, tid, src.id)))
-    if r["mode"] == "own":
+    incident = (src.process or "incident") == "incident"
+    if r["mode"] == "own" and not incident:
         raise HTTPException(status_code=400, detail="This ticket runs its own root cause analysis: use Run RCA.")
     if not r["find"]:
         raise HTTPException(status_code=400, detail=r["why"])
@@ -236,12 +240,28 @@ def find_root_cause(db: Session, tid, name: str, problem_name: Optional[str], ac
         if not _open(problem):
             raise HTTPException(status_code=400, detail="That problem is resolved or closed: pick an open one or raise a new one.")
         _link(db, tid, problem, src)
-    started, note = _start_rca(db, tid, problem, actor)
+    # an incident tracked as a problem after its own RCA was approved: the problem starts from that RCA
+    prefilled = _prefill_from_rca(db, tid, problem, src) if incident else []
+    started, note = (False, None) if prefilled else _start_rca(db, tid, problem, actor)
     tickets._activity(db, tid, src, f"linked to problem #{problem.id} to find the root cause")
     hd_audit(db, tenant_id=tid, actor_email=actor, action="rca.find_root_cause", entity="ticket", entity_id=src.id,
-             after={"problem": problem.id, "created": created, "rca_started": started})
+             after={"problem": problem.id, "created": created, "rca_started": started, "prefilled": prefilled})
     db.commit()  # the request session rolls back at its end: the activity and audit rows must be committed
-    return {"ok": True, "problem": str(problem.id), "created": created, "rca_started": started, "note": note}
+    return {"ok": True, "problem": str(problem.id), "created": created, "rca_started": started, "note": note,
+            "prefilled": prefilled}
+
+
+def _prefill_from_rca(db: Session, tid, problem: HDTicket, src: HDTicket) -> list:
+    """The incident's approved RCA root cause goes into the problem record's empty root cause (never over text).
+    Returns the fields written; [] when the incident has no approved RCA (the problem then runs its own)."""
+    from ...models import HDRcaAnalysis
+    run = (db.query(HDRcaAnalysis).filter(HDRcaAnalysis.tenant_id == tid, HDRcaAnalysis.incident_id == src.id,
+                                         HDRcaAnalysis.approved_root_cause.isnot(None))
+           .order_by(HDRcaAnalysis.approved_at.desc()).first())
+    if run is None or (problem.root_cause or "").strip():
+        return []
+    done = tickets.update_ticket(db, tid, problem.id, {"root_cause": run.approved_root_cause})
+    return ["root_cause"] if done.get("ok") else []
 
 
 class FindIn(BaseModel):

@@ -1,10 +1,12 @@
 "use client";
 
-/** The RCA as the panel shows it (port of Avacom report-section.tsx, trust-sections.tsx, investigation-section.tsx):
- *  the probable cause with its graded confidence, impact and owner, the AI summary, the suggested fix, the
- *  hypotheses, leads, cause chains, timeline, findings, related tickets, how the AI investigated and blind spots. */
+/** The RCA as the panel shows it (port of Avacom report-section.tsx, trust-sections.tsx, investigation-section.tsx),
+ *  in the parts the RCA tab's sub-tabs show (rd-rca-kb D): Summary (the probable cause with its graded confidence,
+ *  impact and owner, the AI summary), Fix (the suggested steps), Evidence (what it shows, the timeline),
+ *  Investigation (hypotheses, leads, cause chains, how the AI investigated, blind spots) and History (related
+ *  past tickets). */
 import Link from "next/link";
-import { CircleCheck, CircleHelp, CircleX, Sparkles, Wrench } from "lucide-react";
+import { ChevronRight, CircleCheck, CircleHelp, CircleX, Info, Sparkles, Wrench } from "lucide-react";
 import type { BlindSpot, ConfidenceBasis, ConfidenceLevel, EvidenceBundle, Hypothesis, LookedAt, RcaReport, RcaReportMeta } from "./_rca_types";
 import { BLIND_SPOT_AREAS } from "./_rca_types";
 import {
@@ -54,7 +56,10 @@ function CauseCard({ cause, labels }: { cause: RcaReport["probable_cause"]; labe
       <div className="flex items-center justify-between gap-3">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-white/80">Probable cause</span>
         <span className="inline-flex flex-wrap items-center justify-end gap-2">
-          {claimed && <span className="text-[12px] text-white/90">AI said {claimed}</span>}
+          {claimed && (
+            <span title={`The AI said ${claimed} confidence; code graded it ${cause.confidence} from the evidence it cited`}
+              aria-label={`The AI said ${claimed}`} className="inline-flex cursor-help text-white/70"><Info size={14} /></span>
+          )}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 px-2.5 py-0.5 text-[12px] font-medium"
             title={cause.confidence_basis ? "Graded by code from the evidence the AI cited" : cause.confidence_reason}>
             <span className={`h-1.5 w-1.5 rounded-full ${CONFIDENCE_DOT[cause.confidence] ?? CONFIDENCE_DOT.low}`} aria-hidden />
@@ -64,7 +69,15 @@ function CauseCard({ cause, labels }: { cause: RcaReport["probable_cause"]; labe
       </div>
       <p className="text-[17px] font-semibold leading-snug">{localTimes(cause.statement)}<Citations claim={cause} labels={labels} inverse /></p>
       <p className="text-[13px] text-white/75">{cause.confidence_reason}</p>
-      {cause.confidence_basis && <ConfidenceBasisView basis={cause.confidence_basis} graded={cause.confidence} labels={labels} />}
+      {cause.confidence_basis && (
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center gap-1 text-[12px] font-semibold text-white/85 hover:text-white">
+            <ChevronRight size={13} className="transition-transform group-open:rotate-90" aria-hidden />
+            {cause.confidence === "high" ? "How the confidence was graded" : `Why ${cause.confidence}, not ${cause.confidence === "low" ? "higher" : "high"}`}
+          </summary>
+          <div className="mt-2"><ConfidenceBasisView basis={cause.confidence_basis} graded={cause.confidence} labels={labels} /></div>
+        </details>
+      )}
     </section>
   );
 }
@@ -202,33 +215,37 @@ const CALL_STATUS: Record<string, [string, string]> = {
   ok: ["answered", TONE.green], repeat: ["same as before", TONE.gray], skipped: ["not run", TONE.gray],
   refused: ["refused", TONE.amber], failed: ["failed", TONE.red],
 };
+const CALL_DOT: Record<string, string> = { ok: "bg-emerald-500", repeat: "bg-slate-300", skipped: "bg-slate-300", refused: "bg-amber-400", failed: "bg-rose-500" };
 /** What a query asked for, on one line: "hosts db-core-01 · start 18 Oct, 06:30:00". */
 const asked = (args: Record<string, unknown>) => Object.entries(args)
   .filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && v.length === 0))
   .map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(", ") : k === "start" || k === "end" ? whenAt(String(v)) : String(v)}`)
   .join(" · ");
 
-function InvestigationSection({ calls, reduced, labels }: { calls: LookedAt[]; reduced: boolean; labels: Map<string, string> }) {
+/** One line when no follow-up question brought anything back, saying why and what to do (owner item D3). */
+export function nothingReturned(calls: LookedAt[], evidence: EvidenceBundle | null): string | null {
+  if (!calls.length || calls.some((c) => c.status === "ok" && c.records > 0)) return null;
+  const named = !!(evidence?.entities.hosts.length || evidence?.entities.services.length);
+  return `${plural(calls.length, "follow-up question")}, none returned data: ${named
+    ? "the sources hold nothing for what was asked. Add a hint about where to look and analyse again."
+    : "the ticket names no host or service. Add the affected CI or a hint and analyse again."}`;
+}
+
+function InvestigationSection({ calls, reduced, labels, evidence }: { calls: LookedAt[]; reduced: boolean; labels: Map<string, string>; evidence: EvidenceBundle | null }) {
   const rounds = new Set(calls.map((c) => c.round)).size;
-  return (
-    <Block title="How the AI investigated" intro={<>
-      {calls.length === 0
-        ? "The AI wrote the analysis from the evidence collected, without asking the sources for more."
-        : `Before it wrote the analysis, the AI asked the evidence sources ${plural(calls.length, "question")} in ${plural(rounds, "round")}, in this order.`}
-      {reduced && calls.length > 0 && " What each one asked for and returned is shown to people who may query the evidence sources."}
-    </>}>
-      {calls.length > 0 && (
+  const none = nothingReturned(calls, evidence);
+  const list = calls.length > 0 && (
         <Rows as="ol">
           {calls.map((c) => {
-            const [label, cls] = CALL_STATUS[c.status] ?? [c.status, TONE.gray];
+            const [label] = CALL_STATUS[c.status] ?? [c.status];
             const question = c.arguments ? asked(c.arguments) : "";
             return (
               <li key={c.id} className={`${ROW} flex gap-3 text-[13px]`}>
                 <span className="w-7 shrink-0 font-mono text-[11px] leading-6 text-slate-400">{c.id}</span>
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
+                    <span className={`h-2 w-2 shrink-0 cursor-help rounded-full ${CALL_DOT[c.status] ?? "bg-slate-300"}`} title={`This question was ${label}`} aria-label={label} />
                     <span className="font-semibold text-slate-700">{TOOL_NAMES[c.tool] ?? c.tool}</span>
-                    <Pill cls={cls}>{label}</Pill>
                     {c.tool !== "past_incident" && c.tool !== "topology" && <span className="text-[12px] text-slate-400">{plural(c.records, "record")}</span>}
                     <span className="text-[12px] text-slate-400">round {c.round}</span>
                   </div>
@@ -241,46 +258,71 @@ function InvestigationSection({ calls, reduced, labels }: { calls: LookedAt[]; r
             );
           })}
         </Rows>
-      )}
+  );
+  return (
+    <Block title="How the AI investigated" intro={<>
+      {calls.length === 0
+        ? "The AI wrote the analysis from the evidence collected, without asking the sources for more."
+        : none ?? `Before it wrote the analysis, the AI asked the evidence sources ${plural(calls.length, "question")} in ${plural(rounds, "round")}, in this order.`}
+      {reduced && calls.length > 0 && " What each one asked for and returned is shown to people who may query the evidence sources."}
+    </>}>
+      {none ? (
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center gap-1 text-[12px] font-semibold text-[#005B96]">
+            <ChevronRight size={13} className="transition-transform group-open:rotate-90" aria-hidden /> Show the {plural(calls.length, "question")}
+          </summary>
+          <div className="mt-2">{list}</div>
+        </details>
+      ) : list}
     </Block>
   );
 }
 
 type ReportProps = { report: RcaReport; meta: RcaReportMeta | null; evidence: EvidenceBundle | null };
 
-/** The cause card with the Impact and Owner tiles and the AI summary, then every detail. */
-export function ReportSection({ report, meta, evidence }: ReportProps) {
-  const labels = useReportLabels(useCitationLabels(evidence, meta), report);
-  const redacted = Object.entries(meta?.redactions ?? {});
+const useLabels = ({ report, meta, evidence }: ReportProps) => useReportLabels(useCitationLabels(evidence, meta), report);
+
+/** Summary: the cause card with the Impact and Owner tiles, and the AI summary. */
+export function SummaryPart(props: ReportProps) {
+  const { report } = props;
+  const labels = useLabels(props);
   return (
     <>
       <div className="grid gap-2.5 lg:grid-cols-[1.4fr_1fr] [&>*]:min-w-0">
         <CauseCard cause={report.probable_cause} labels={labels} />
         <div className="flex flex-col gap-2.5">
-          <Tile label="Impact">{report.impact || "—"}</Tile>
+          <Tile label="Impact">{report.impact || "Not stated"}</Tile>
           <Tile label="Owner">
-            <span className="font-semibold">{report.owner?.team || "—"}</span>
+            <span className="font-semibold">{report.owner?.team || "Not named"}</span>
             {report.owner?.reason && <span className="mt-0.5 block text-[12px] text-slate-500">{report.owner.reason}</span>}
           </Tile>
         </div>
       </div>
-
       <section aria-label="Summary" className="flex flex-col gap-1.5 rounded-xl bg-[#005B96]/5 p-4">
         <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[#005B96]"><Sparkles size={13} aria-hidden /> AI summary</span>
         <p className="text-[13.5px] leading-relaxed text-slate-700">{localTimes(report.summary)}</p>
       </section>
+    </>
+  );
+}
 
-      <SuggestedFix report={report} labels={labels} />
-      {report.hypotheses && <HypothesesSection hypotheses={report.hypotheses} basis={report.probable_cause.confidence_basis ?? null} labels={labels} />}
-      {report.lead_review && <LeadsSection reviews={report.lead_review} labels={labels} />}
+/** Fix: the suggested steps with their risk. */
+export function FixStepsPart(props: ReportProps) {
+  const labels = useLabels(props);
+  return <SuggestedFix report={props.report} labels={labels} />;
+}
 
-      {/* a report where the AI built the chains shows them; any other, code's chains with the AI's verdicts */}
-      {report.cause_chains ? (
-        <CauseChainsSection chains={report.cause_chains} evidence={evidence} labels={labels} />
-      ) : evidence?.correlation ? (
-        <CorrelationSection correlation={evidence.correlation} evidence={evidence} labels={labels} reviews={report.correlation_review ?? []} />
-      ) : null}
-
+/** Evidence: what the evidence shows and the timeline. */
+export function FindingsPart(props: ReportProps) {
+  const { report } = props;
+  const labels = useLabels(props);
+  return (
+    <>
+      {report.findings.length > 0 && (
+        <Block title="What the evidence shows">
+          <Rows>{report.findings.map((f, i) => <li key={i} className={`${ROW} text-[13px] text-slate-700`}>{f.claim}<Citations claim={f} labels={labels} /></li>)}</Rows>
+        </Block>
+      )}
       {report.timeline.length > 0 && (
         <Block title="Timeline">
           <ol aria-label="What happened, as the analysis reads it" className={`${CARD} flex flex-col gap-0 px-4 py-2`}>
@@ -293,39 +335,59 @@ export function ReportSection({ report, meta, evidence }: ReportProps) {
           </ol>
         </Block>
       )}
+    </>
+  );
+}
 
-      {report.findings.length > 0 && (
-        <Block title="What the evidence shows">
-          <Rows>{report.findings.map((f, i) => <li key={i} className={`${ROW} text-[13px] text-slate-700`}>{f.claim}<Citations claim={f} labels={labels} /></li>)}</Rows>
-        </Block>
-      )}
-
-      {report.related_incidents.length > 0 && (
-        <Block title="Related past tickets">
-          <Rows>
-            {report.related_incidents.map((r) => (
-              <li key={r.id} className={`${ROW} flex flex-col text-[13px]`}>
-                <Link href={`/helpdesk/tickets/${encodeURIComponent(r.incident_id)}`} className="self-start font-medium text-[var(--color-base)] hover:underline">
-                  #{r.incident_id}{r.name ? ` · ${r.name}` : ""}
-                </Link>
-                <span className="text-slate-500">{r.reason}</span>
-              </li>
-            ))}
-          </Rows>
-        </Block>
-      )}
-
-      {report.looked_at && <InvestigationSection calls={report.looked_at} reduced={!!report.looked_at_reduced} labels={labels} />}
+/** Investigation: the hypotheses weighed, the leads, the cause chains, how the AI investigated and its blind spots. */
+export function InvestigationPart(props: ReportProps) {
+  const { report, evidence } = props;
+  const labels = useLabels(props);
+  return (
+    <>
+      {report.hypotheses && <HypothesesSection hypotheses={report.hypotheses} basis={report.probable_cause.confidence_basis ?? null} labels={labels} />}
+      {report.lead_review && <LeadsSection reviews={report.lead_review} labels={labels} />}
+      {/* a report where the AI built the chains shows them; any other, code's chains with the AI's verdicts */}
+      {report.cause_chains ? (
+        <CauseChainsSection chains={report.cause_chains} evidence={evidence} labels={labels} />
+      ) : evidence?.correlation ? (
+        <CorrelationSection correlation={evidence.correlation} evidence={evidence} labels={labels} reviews={report.correlation_review ?? []} />
+      ) : null}
+      {report.looked_at && <InvestigationSection calls={report.looked_at} reduced={!!report.looked_at_reduced} labels={labels} evidence={evidence} />}
       {report.blind_spots && <BlindSpotsSection spots={report.blind_spots} />}
       {!report.blind_spots && report.gaps.length > 0 && <Caveats title="What the analysis could not establish" items={report.gaps} />}
-
-      {meta && (
-        <p className="text-[11.5px] text-slate-400">
-          Written by CAIVA AI at {whenAt(meta.generated_at)} from the evidence below.
-          {redacted.length > 0 && ` Masked before sending: ${maskedList(redacted)}.`}
-          {meta.citations_dropped.length > 0 && ` ${meta.citations_dropped.length} citations to unknown evidence were removed.`}
-        </p>
-      )}
     </>
+  );
+}
+
+/** History: the past tickets the RCA found related. */
+export function RelatedPart({ report }: { report: RcaReport }) {
+  if (!report.related_incidents.length) return null;
+  return (
+    <Block title="Related past tickets">
+      <Rows>
+        {report.related_incidents.map((r) => (
+          <li key={r.id} className={`${ROW} flex flex-col text-[13px]`}>
+            <Link href={`/helpdesk/tickets/${encodeURIComponent(r.incident_id)}`} className="self-start font-medium text-[var(--color-base)] hover:underline">
+              #{r.incident_id}{r.name ? ` · ${r.name}` : ""}
+            </Link>
+            <span className="text-slate-500">{r.reason}</span>
+          </li>
+        ))}
+      </Rows>
+    </Block>
+  );
+}
+
+/** Who wrote it, when, and what was masked. */
+export function ReportMetaLine({ meta }: { meta: RcaReportMeta | null }) {
+  if (!meta) return null;
+  const redacted = Object.entries(meta.redactions ?? {});
+  return (
+    <p className="text-[11.5px] text-slate-400">
+      Written by CAIVA AI at {whenAt(meta.generated_at)} from the evidence collected.
+      {redacted.length > 0 && ` Masked before sending: ${maskedList(redacted)}.`}
+      {meta.citations_dropped.length > 0 && ` ${meta.citations_dropped.length} citations to unknown evidence were removed.`}
+    </p>
   );
 }

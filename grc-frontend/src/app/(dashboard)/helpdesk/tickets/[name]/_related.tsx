@@ -28,7 +28,11 @@ const PROCESS_CHIP: Record<string, string> = {
 };
 const titleize = (s?: string | null) => (s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
-function RefLink({ r }: { r: TicketRef }) {
+export const WhyTag = ({ why }: { why: string }) => (
+  <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{why}</span>
+);
+
+function RefLink({ r, why }: { r: TicketRef; why?: string }) {
   const proc = (r.process || "").toLowerCase();
   return (
     <Link href={`/helpdesk/tickets/${encodeURIComponent(r.name)}`}
@@ -36,16 +40,17 @@ function RefLink({ r }: { r: TicketRef }) {
       <span className="font-mono text-[11px] text-[var(--color-base)]">#{r.name}</span>
       <span className="min-w-0 flex-1 truncate text-slate-700">{r.subject || "(no subject)"}</span>
       {proc && <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${PROCESS_CHIP[proc] || "bg-slate-100 text-slate-600"}`}>{titleize(proc)}</span>}
+      {why && <WhyTag why={why} />}
     </Link>
   );
 }
 
-function Section({ title, items }: { title: string; items: TicketRef[] }) {
+function Section({ title, items, why }: { title: string; items: TicketRef[]; why: string }) {
   if (!items.length) return null;
   return (
     <div className="space-y-1">
       <div className="text-[11px] font-medium text-slate-400">{title}</div>
-      <div className="space-y-1">{items.map((r) => <RefLink key={r.name} r={r} />)}</div>
+      <div className="space-y-1">{items.map((r) => <RefLink key={r.name} r={r} why={why} />)}</div>
     </div>
   );
 }
@@ -88,7 +93,7 @@ function OriginSection({ name, origin, onChanged }: { name: string; origin: Tick
       <div className="text-[11px] font-medium text-slate-400">Raised from</div>
       {origin ? (
         <div className="flex items-center gap-1">
-          <div className="min-w-0 flex-1"><RefLink r={origin} /></div>
+          <div className="min-w-0 flex-1"><RefLink r={origin} why="Raised from" /></div>
           <button onClick={unlink} disabled={busy} title="Unlink origin"
             className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-rose-600 disabled:opacity-50">
             <Unlink size={13} />
@@ -132,9 +137,9 @@ export function RelatedTickets({ name, process, related, onChanged }: {
         <GitBranch size={13} /> Related
       </h3>
       {isChange && <OriginSection name={name} origin={rel.origin} onChanged={onChanged} />}
-      <Section title="Part of problem" items={rel.problems} />
-      <Section title="Linked incidents" items={rel.incidents} />
-      <Section title="Changes raised" items={rel.changes} />
+      <Section title="Part of problem" items={rel.problems} why="Tracked as this problem (Convert / Track as a problem)" />
+      <Section title="Linked incidents" items={rel.incidents} why="Linked to this problem" />
+      <Section title="Changes raised" items={rel.changes} why="Raised change" />
     </div>
   );
 }

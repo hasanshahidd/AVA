@@ -103,7 +103,7 @@ export const LEVELS: Level[] = [
   own('audit-log', 'Admin', 'Audit log', /^\/admin\/audit-logs$/, 'audit log entries'),
   L('admin-other', 'Admin', 'Other admin lists', /^\/(admin(\/usage|\/ai-usage|\/organization)?|users)$/, { scope: 'the list on this page' }),
 
-  own('explore', 'Explore', 'Explore', /^\/search$/, 'any record type, related to the others'),
+  own('explore', 'Search results', 'Search results', /^\/search$/, 'any record type, related to the others'),
 ];
 
 export function findLevel(pathname: string, params: URLSearchParams | null | undefined): { level: Level; m: RegExpMatchArray } | null {

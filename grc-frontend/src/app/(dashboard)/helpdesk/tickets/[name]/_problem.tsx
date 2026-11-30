@@ -17,6 +17,10 @@ import { Btn, FormError, Toggle, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
 import { humanize } from "@/lib/hdFormat";
 import { Card, Label } from "./_kit";
+import { useHd } from "../../_ui";
+import { useQueryParam } from "@/lib/useQueryParam";
+import { rcaBase } from "./_rca_parts"; // rd-rca-kb D4: what approving the RCA filled
+import type { RcaAnswer } from "./_rca_types";
 
 type Key = "symptom" | "root_cause" | "workaround" | "problem_resolution";
 const FIELDS: { key: Key; label: string; empty: string; placeholder: string }[] = [
@@ -26,14 +30,15 @@ const FIELDS: { key: Key; label: string; empty: string; placeholder: string }[] 
   { key: "problem_resolution", label: "Permanent fix", empty: "No permanent fix recorded.", placeholder: "The permanent fix, or the change that delivers it." },
 ];
 
-function Field({ label, value, empty, placeholder, canEdit, draft, onEdit, onDraft, onSave, onCancel, busy }: {
-  label: string; value?: string | null; empty: string; placeholder: string; canEdit: boolean;
+function Field({ label, value, empty, placeholder, canEdit, draft, onEdit, onDraft, onSave, onCancel, busy, fromRca }: {
+  label: string; value?: string | null; empty: string; placeholder: string; canEdit: boolean; fromRca?: boolean;
   draft: string | null; onEdit: () => void; onDraft: (v: string) => void; onSave: () => void; onCancel: () => void; busy: boolean;
 }) {
   return (
     <div className="min-w-0 rounded-lg border border-[#EEF1F5] bg-[#F9FAFC] p-3">
       <div className="flex items-center gap-2">
         <Label>{label}</Label>
+        {fromRca && <span title="Written by approving the root cause analysis; editing it here keeps your text" className="mb-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">From approved RCA</span>}
         {canEdit && draft === null && (
           <button onClick={onEdit} className="ml-auto mb-1 inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--color-base)] hover:underline">
             <Pencil size={11} /> {value ? "Edit" : "Add"}
@@ -57,18 +62,23 @@ function Field({ label, value, empty, placeholder, canEdit, draft, onEdit, onDra
   );
 }
 
-export function ProblemRecord({ t, onChanged, onRunRca }: { t: any; onChanged: () => void; onRunRca: () => void }) {
+export function ProblemRecord({ t, onChanged }: { t: any; onChanged: () => void }) {
   const { hasPermission } = usePermissions();
   const canManage = hasPermission("helpdesk:tickets:edit") && hasPermission("helpdesk:processes:manage");
-  const canRun = hasPermission("helpdesk:tickets:edit");
   const [drafts, setDrafts] = useState<Partial<Record<Key, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [ai, setAi] = useState(false);
+  const [fill, setFill] = useQueryParam<string>("fill", ""); // ?fill=1: the header AI menu's "Fill problem record"
+  const aiOpen = ai || fill === "1";
   const [panel, setPanel] = useState(false);
   const id = encodeURIComponent(t.name);
   const incidents = linkedIds(t.linked_incident_ids);
+  const { data: rca } = useHd<RcaAnswer>(rcaBase(t.name));
+  const filled = (rca?.analysis?.approved_by && rca.analysis.report_meta?.record_filled) || {};
+  // owner G3: say what the AI reads (ai_assist._problem_sources: up to 5 linked incidents + the approved RCA)
+  const uses = `Uses: this problem${incidents.length ? `, linked incident${incidents.length === 1 ? "" : "s"} ${incidents.slice(0, 5).map((i) => `#${i}`).join(", ")}${incidents.length > 5 ? " (the first 5)" : ""} and their notes` : " (no incidents linked yet)"}, and the RCA once it is approved.`;
 
   const put = async (body: Record<string, unknown>, what: string, done: string) => {
     setBusy(what); setErr(null); setNote(null);
@@ -96,15 +106,15 @@ export function ProblemRecord({ t, onChanged, onRunRca }: { t: any; onChanged: (
     <Card title={`Problem #${t.name}`} icon={<Bug size={14} className="text-slate-400" />}
       sub="The cause behind recurring incidents. Record what users see, find the root cause, then the workaround and the permanent fix."
       actions={<>
-        {canManage && <Btn variant={ai ? "subtle" : "ghost"} icon={<Sparkles size={14} className="text-[#005B96]" />} onClick={() => setAi((v) => !v)}
-          title="The AI reads this ticket and suggests the symptom, workaround, impact and urgency">Fill with AI</Btn>}
-        {canRun && <Btn variant="primary" icon={<Sparkles size={14} />} onClick={onRunRca} title="Find the root cause from the evidence">Run root-cause analysis</Btn>}
+        {canManage && <Btn variant={aiOpen ? "subtle" : "ghost"} icon={<Sparkles size={14} className="text-[#005B96]" />} onClick={() => { if (aiOpen) { setAi(false); if (fill) setFill(null, { replace: true }); } else setAi(true); }}
+          title={uses}>Fill with AI</Btn>}
         {canManage && <Btn icon={<SlidersHorizontal size={14} />} onClick={() => setPanel(true)} title="Impact, urgency and incident links">Edit all</Btn>}
       </>}>
       <FormError msg={err} />
       {note && <p className="m-0 mb-2 text-[12px] text-emerald-700" role="status">{note}</p>}
-      {ai && (
+      {aiOpen && (
         <div className="mb-3">
+          <p className="m-0 mb-1.5 text-[11.5px] text-slate-500">{uses}</p>
           <AiSuggest form="problem" ticket={t.name}
             text={{ subject: t.subject, description: t.description, symptom: drafts.symptom ?? t.symptom, root_cause: t.root_cause }}
             fields={{
@@ -130,7 +140,7 @@ export function ProblemRecord({ t, onChanged, onRunRca }: { t: any; onChanged: (
       <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
         {FIELDS.map((f) => (
           <Field key={f.key} label={f.label} value={t[f.key]} empty={f.empty} placeholder={f.placeholder} canEdit={canManage}
-            draft={drafts[f.key] ?? null} busy={busy === f.key}
+            draft={drafts[f.key] ?? null} busy={busy === f.key} fromRca={!!t[f.key] && filled[f.key] === t[f.key]}
             onEdit={() => setDrafts((d) => ({ ...d, [f.key]: t[f.key] || "" }))}
             onDraft={(v) => setDrafts((d) => ({ ...d, [f.key]: v }))}
             onSave={() => save(f.key, f.label)}

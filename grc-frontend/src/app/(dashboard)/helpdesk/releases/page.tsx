@@ -8,15 +8,15 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowLeft, CalendarDays, Rocket } from "lucide-react";
+import { Rocket } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
+import { ChangesNav } from "../changes/_nav";
 import { Btn, NewBtn } from "../_admin";
 import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "./_shared";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 
-const LINK = "inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]";
 
 export default function ReleasesPage() {
   const { data, loading, error, reload } = useHd<{ releases: any[] }>("/helpdesk/releases");
@@ -28,13 +28,12 @@ export default function ReleasesPage() {
 
   return (
     <div className="flex flex-col gap-4 text-[#0F172A]">
-      <PageHeader icon={Rocket} title="Releases" subtitle="Group changes that are deployed together and track whether they're ready"
+      <PageHeader icon={Rocket} title="Changes" subtitle="Group changes that are deployed together and track whether they're ready"
         actions={<>
-          <Link href="/helpdesk/changes" className={LINK}><ArrowLeft size={14} /> Changes</Link>
-          <Link href="/helpdesk/changes/calendar" className={LINK}><CalendarDays size={14} /> Calendar</Link>
           <ExportButtons name="releases" rows={rows} cols={[["Release", (r) => r.name], ["Version", (r) => r.version], ["Status", (r) => r.status], ["Planned start", (r) => r.planned_start], ["Planned end", (r) => r.planned_end], ["Changes", (r) => r.readiness?.total ?? 0], ["Ready", (r) => (r.readiness?.ready ? "Yes" : "No")], ["Release manager", (r) => r.release_manager]]} />
           {canManage && <NewBtn label="New release" onClick={() => setCreating(true)} />}
         </>} />
+      <ChangesNav />
 
       <HowThisWorks>
         A release bundles the changes that are deployed together in one window. Start with <b>New release</b>: give it a

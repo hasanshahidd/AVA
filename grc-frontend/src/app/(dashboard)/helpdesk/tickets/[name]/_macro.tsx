@@ -2,7 +2,7 @@
 
 /**
  * "Apply macro" on the ticket header. A macro is a saved reply with actions
- * (built in Canned responses & macros). Pick one → the server renders its reply
+ * (built in Saved replies & macros). Pick one → the server renders its reply
  * against this ticket and lists the actions that still apply → Apply sends the
  * reply (optional) and then runs the actions.
  *   GET  /helpdesk/canned-responses
@@ -26,9 +26,9 @@ export function ApplyMacro({ name, onDone }: { name: string; onDone: (msg: strin
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button onClick={() => setOpen(true)} title="Apply macro: send a saved reply and run its actions in one go" aria-label="Apply macro"
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50">
-        <Wand2 size={14} /> <span className="hidden min-[1420px]:inline">Apply macro</span>
+      <button type="button" onClick={() => setOpen(true)} title="Apply macro: send a saved reply and run its actions in one go"
+        className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-800">
+        <Wand2 size={14} /> Apply macro
       </button>
       {open && <MacroDialog name={name} onClose={() => setOpen(false)} onDone={(m) => { setOpen(false); onDone(m); }} />}
     </>
@@ -88,7 +88,7 @@ function MacroDialog({ name, onClose, onDone }: { name: string; onClose: () => v
         <p className="m-0 rounded-lg bg-slate-50 px-3 py-2 text-[12px] text-slate-600">
           A macro sends a saved reply and updates the ticket in one step (status, priority, team, assignee, tags, internal note).
           Check the preview below, then Apply. Build and edit macros under{" "}
-          <Link href="/helpdesk/canned" className="font-medium text-[#005B96] hover:underline">Canned responses &amp; macros</Link>.
+          <Link href="/helpdesk/canned" className="font-medium text-[#005B96] hover:underline">Saved replies &amp; macros</Link>.
         </p>
         <Field label="Macro">
           <Select value={pick} onChange={(e) => choose(e.target.value)} disabled={loading || busy} autoFocus>

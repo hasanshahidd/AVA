@@ -4,14 +4,15 @@
 import type { ReactNode } from "react";
 import { ShieldCheck } from "lucide-react";
 import { AreaShell } from "../../_kit";
-import { GOVERNANCE, GOVERNANCE_NAV } from "../../_subpages";
+import { GOVERNANCE_NAV } from "../../_subpages";
+import { SETTINGS_ICONS } from "../../settings/_registry";
 import { GOVERNANCE_ICONS } from "./_tabs";
 
 export default function GovernanceLayout({ children }: { children: ReactNode }) {
   return (
-    <AreaShell area="Governance & Org Mapping" areaHref={`${GOVERNANCE}/priority-matrix`} icon={ShieldCheck}
-      groups={GOVERNANCE_NAV} icons={GOVERNANCE_ICONS}
-      subtitle="The rules every ticket follows, and how Help Desk departments, roles and groups map to CAIVA. Items with an arrow are managed in Settings.">
+    <AreaShell area="Help Desk settings" areaHref="/helpdesk/settings/general" icon={ShieldCheck}
+      groups={GOVERNANCE_NAV} icons={{ ...SETTINGS_ICONS, ...GOVERNANCE_ICONS }}
+      subtitle="One place to set up the service desk: people, service levels, approvals and escalations, channels and tickets. Items with an arrow open a page outside Settings.">
       {children}
     </AreaShell>
   );

@@ -20,7 +20,7 @@ from .html_sanitize import html_to_text
 
 SOURCE = "knowledge base"
 MAX_CANDIDATES = 400        # newest published articles / resolved tickets compared
-SOLUTION_FIELDS = ("workaround", "solution", "resolution", "steps")  # text fields a KB solution may fill
+SOLUTION_FIELDS = ("workaround", "solution", "resolution", "steps", "notes")  # notes: the Resolve dialog  # text fields a KB solution may fill
 _CATEGORY_COLUMN = {"incident": "incident_category_id", "problem": "problem_category_id",
                     "change": "change_category_id"}
 
@@ -67,6 +67,7 @@ def _ticket_candidates(db: Session, tid, t: HDTicket, parents: dict) -> dict:
         "team": t.team.name if t.team is not None else "",
         "ticket_type": t.ticket_type.name if t.ticket_type else "",
         "priority": t.priority.name if t.priority else "",
+        "code": t.resolution_code or "",  # the Resolve dialog: how that same problem ended
     }
     solution = html_to_text(t.workaround or t.resolution_details or "")
     for k in SOLUTION_FIELDS:

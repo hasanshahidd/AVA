@@ -11,7 +11,7 @@ import {
   Layers, Network, Building2, Users, CalendarDays, Gauge, Sparkles, Tags,
 } from "lucide-react";
 import {
-  GeneralSection, AgentsSection, AgentStatusesSection, TicketTypesSection,
+  GeneralSection, AgentStatusesSection, TicketTypesSection,
   PrioritiesSection, FeedbackSection, SlaSection,
 } from "./_sections";
 import { TemplatesSection } from "./_templates";
@@ -25,12 +25,16 @@ import { ChannelPostsSection } from "./_channel_posts";
 import { SlaTargetsSection } from "./_sla_targets";
 import { HolidayListsSection } from "./_holidays";
 import { SlaKpis } from "./_sla_kpis";
+import ApprovalChains from "../admin/approvals/_page";
+import EscalationRules from "../admin/escalations/_page";
+import Channels from "../admin/channels/_page";
+import { MovedPage } from "../_redirect";
 
 export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
   general: () => <GeneralSection />,
   "email-rules": () => <EmailTabs />,
   notifications: () => <ChannelPostsSection />,
-  agents: () => <AgentsSection />,
+  agents: () => <MovedPage />, // rd-flows: one Agents & access page (/helpdesk/agents)
   "agent-statuses": () => <AgentStatusesSection />,
   "ticket-statuses": () => <TicketStatusesSection />,
   "ticket-types": () => <TicketTypesSection />,
@@ -43,6 +47,10 @@ export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
   holidays: () => <HolidayListsSection />,
   feedback: () => <FeedbackSection />,
   rca: () => <div className="flex flex-col gap-6"><RcaSettingsSection /><AiAssistSettingsSection /></div>,
+  // rd-flows: moved in from Service Desk Admin (the old /helpdesk/admin/* links redirect here)
+  "approval-chains": () => <ApprovalChains />,
+  escalations: () => <EscalationRules />,
+  whatsapp: () => <Channels />,
 };
 
 export const SETTINGS_ICONS: Record<string, LucideIcon> = {
@@ -50,5 +58,6 @@ export const SETTINGS_ICONS: Record<string, LucideIcon> = {
   "agent-statuses": CircleDot, departments: Building2, "ticket-statuses": ListChecks, "ticket-types": Tag,
   priorities: Flag, "priority-matrix": Layers, categories: Network, tags: Tags, templates: FileText,
   "custom-fields": FileText, sla: Timer, "sla-targets": Gauge, holidays: CalendarDays, "support-groups": Users,
-  feedback: Star, rca: Sparkles,
+  feedback: Star, rca: Sparkles, roles: UserCog, cab: Users, transitions: ListChecks, "change-types": Tag, "risk-matrix": Gauge,
+  kpis: Gauge, "approval-chains": ListChecks, escalations: BellRing, whatsapp: Inbox, teams: Users,
 };

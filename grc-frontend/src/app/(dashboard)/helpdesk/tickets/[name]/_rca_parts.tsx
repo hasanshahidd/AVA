@@ -193,9 +193,9 @@ export function Citations({ claim, labels, inverse = false }: { claim: CitedClai
     <span className="ml-1 inline-flex flex-wrap items-center gap-1 align-middle">
       {(claim.citations ?? []).map((id) => <EvidenceChip key={id} id={id} labels={labels} inverse={inverse} />)}
       {!claim.supported && (
-        <span title="The AI cited no evidence for this"
-          className={`rounded-full border border-dashed px-1.5 text-[11px] leading-4 ${inverse ? "border-white/40 text-white/80" : "border-slate-300 text-slate-400"}`}>
-          unsupported
+        <span title="Unsupported: the AI cited no evidence for this" aria-label="unsupported"
+          className={`grid h-4 w-4 cursor-help place-items-center rounded-full border border-dashed text-[10px] leading-none ${inverse ? "border-white/40 text-white/80" : "border-slate-300 text-slate-400"}`}>
+          ?
         </span>
       )}
       {claim.verified === true && <span title="Rests on verified, tamper-evident audit records"><BadgeCheck size={14} className={inverse ? "text-emerald-300" : "text-emerald-600"} /></span>}

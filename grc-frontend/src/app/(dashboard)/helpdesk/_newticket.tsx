@@ -46,6 +46,8 @@ import { applyTemplatePrefill } from "./_template_prefill";
 import { useSessionDraft } from "./_use_draft";
 import { confirmDialog } from "./_confirm";
 import { fromLocalInput, windowError } from "./_datetime";
+import { FLOWS } from "./_flows";
+import { NewTicketReview } from "./_newticket_review";
 
 type Dept = { id: number; name: string; enabled: boolean; default_team?: string | null };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
@@ -193,6 +195,8 @@ export function NewTicketDialog({
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // owner 30 Nov: a guided creation: 1 Describe (AI fills it, knowledge base first) -> 2 Review & create
+  const [reviewing, setReviewing] = useState(false);
   const router = useRouter();
   const [files, setFiles] = useState<File[]>([]);
   // Set when the ticket exists but some evidence failed to upload: never offer a second Create.
@@ -271,6 +275,7 @@ export function NewTicketDialog({
   const applyTemplate = (t: Tpl) => applyTemplatePrefill(t, { process, setProcess, setDepartmentId, setSubject, setDescription, setCategory, setSubcategory, setImpact, setUrgency, setTeam, setCatId, setSubcatId });
 
   const reset = () => {
+    setReviewing(false);
     setProcess("incident");
     setDepartmentId(""); setSubject(""); setDescription(""); setContact(""); setCustomerId("");
     setAssignee(""); setTeam(""); setSupportGroup(""); setCi(null); setLocationId(""); setCf({});
@@ -323,10 +328,18 @@ export function NewTicketDialog({
     onClose();
   };
 
-  const submit = async () => {
+  /** Step 1 -> 2: the same checks as Create, so the review never shows something that can't be created. */
+  const review = () => {
     if (!subject.trim()) { setErr(SUBJECT_REQUIRED); return; }
     const badWindow = process === "change" ? windowError(plannedStart, plannedEnd) : null;
     if (badWindow) { setErr(badWindow); return; }
+    setErr(null); setReviewing(true);
+  };
+
+  const submit = async () => {
+    if (!subject.trim()) { setErr(SUBJECT_REQUIRED); setReviewing(false); return; }
+    const badWindow = process === "change" ? windowError(plannedStart, plannedEnd) : null;
+    if (badWindow) { setErr(badWindow); setReviewing(false); return; }
     setBusy(true); setErr(null);
 
     const payload: Record<string, unknown> = {
@@ -415,12 +428,19 @@ export function NewTicketDialog({
             </Btn>
           </>
         ) : (
-          <>
-            <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
-            <Btn variant="primary" onClick={submit} busy={busy}>
-              {process === "change" ? "Create draft change" : "Create ticket"}
-            </Btn>
-          </>
+          reviewing ? (
+            <>
+              <Btn variant="ghost" onClick={() => setReviewing(false)} disabled={busy}>Back to edit</Btn>
+              <Btn variant="primary" onClick={submit} busy={busy}>
+                {process === "change" ? "Create draft change" : `Create ${FLOWS[process].noun}`}
+              </Btn>
+            </>
+          ) : (
+            <>
+              <Btn variant="ghost" onClick={close} disabled={busy}>Cancel</Btn>
+              <Btn variant="primary" onClick={review}>Next: review</Btn>
+            </>
+          )
         )
       }
     >
@@ -434,8 +454,24 @@ export function NewTicketDialog({
           </button>
         </div>
       )}
-      {/* Locked once the ticket exists: edits could no longer be saved. */}
-      <fieldset disabled={!!createdName}
+      <ol aria-label="Steps" className="m-0 mb-3 flex list-none flex-wrap items-center gap-2 p-0 text-[12px]">
+        {["Describe it (the AI fills the form, knowledge base first)", "Review and create"].map((label, i) => {
+          const on = (i === 1) === reviewing;
+          return (
+            <li key={label} aria-current={on ? "step" : undefined} className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-semibold ${on ? "border-[#005B96] bg-[#005B96]/10 text-[#005B96]" : "border-[#E2E5EC] text-[#64748B]"}`}>
+              <span className={`grid h-4 w-4 place-items-center rounded-full text-[10px] ${on ? "bg-[#005B96] text-white" : "bg-[#EEF1F5]"}`}>{i + 1}</span>{label}
+            </li>
+          );
+        })}
+      </ol>
+      {reviewing && (
+        <NewTicketReview process={process} subject={subject} description={description}
+          department={deptList.find((d) => String(d.id) === departmentId)?.name} priority={derived}
+          team={team} assignee={assignee} ci={ci?.name || null} files={files.length}
+          extra={process === "change" ? [["Change type", changeType], ["Risk", changeRisk]] : process === "service_request" ? [["Catalogue item", [category, subcategory].filter(Boolean).join(" › ")]] : []} />
+      )}
+      {/* Locked once the ticket exists: edits could no longer be saved. Hidden (kept) on the review step. */}
+      <fieldset disabled={!!createdName} hidden={reviewing}
         className={`m-0 flex min-w-0 flex-col gap-3.5 border-0 p-0 ${createdName ? "pointer-events-none opacity-60" : ""}`}>
         {/* Step 1 — process (hidden when the dialog is locked to one process,
             e.g. opened from a dedicated Incidents/Problems/Changes page) */}

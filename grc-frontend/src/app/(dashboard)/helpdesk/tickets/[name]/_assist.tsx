@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * AI assist on the ticket page (ai-kb): "Summarise thread" and "Draft reply from
- * knowledge". The draft is only shown: "Use in reply" puts it in the reply
+ * The ticket's one inline AI result area (owner #27): what the header AI menu's "Summarise the thread" and
+ * "Draft a reply" (knowledge base first, owner #28) return. The draft is only shown: "Use in reply" puts it in the reply
  * composer for the agent to edit and send; nothing is ever sent from here.
  *   GET  /helpdesk/ai/kb-status
  *   POST /helpdesk/tickets/{name}/ai/summary
@@ -10,20 +10,24 @@
  */
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, FileText, MessageSquareText, Sparkles, X } from "lucide-react";
+import { BookOpen, FileText, Sparkles, X } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, hdCall } from "../../_admin";
+import { markdownToHtml } from "@/components/editor/content";
+import { RichView } from "@/components/editor/RichView";
 
 type Summary = { summary: string; needs: string; done: string; next_step: string };
-type Draft = { reply: string; articles: { name: string; title: string; url?: string }[] };
+type Draft = { reply: string; articles: { name: string; title: string; url?: string }[]; basis?: "knowledge base" | "ai" };
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-// plain text -> composer HTML: blank lines split paragraphs, single newlines become <br>
-const toHtml = (text: string) => text.split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
+// owner F3: the AI writes Markdown (numbered steps, **bold**, `code`, ``` blocks); it goes into the composer as rich
+// content through the same renderer the KB uses, so lists, bold and code survive and pick up the house email style
+const toHtml = (text: string) => markdownToHtml(text);
 
 /** `trigger`: the header's AI menu asks for a summary or a reply draft (rd-ticket); `at` makes each ask new. */
-export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
+export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {
   name: string; onUseReply: (html: string) => void; trigger?: { kind: "summary" | "reply"; at: number } | null;
+  /** owner F4: what the summary reads, e.g. "description + 3 replies + 2 internal notes" */
+  basis?: string;
   onTriggered?: () => void; // the ask was handled: the page drops it so a remount never asks the AI again
 }) {
   const status = useHd<{ ai: boolean; note: string }>("/helpdesk/ai/kb-status");
@@ -45,12 +49,13 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
   useEffect(() => {
     if (!trigger || ai === undefined) return;
     onTriggered?.();
-    box.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     if (ai) run(trigger.kind); else setErr(status.data?.note || "AI is not connected: an admin can connect a provider in Settings → AI.");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trigger?.at, ai]);
 
-  if (status.loading || status.error) return null;
+  // the result area appears with the ask: bring it into view then (it isn't rendered before)
+  useEffect(() => { if (busy) box.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [busy]);
+  if (status.error) return null;
   const use = async () => {
     if (!draft) return;
     onUseReply(toHtml(draft.reply));
@@ -58,49 +63,48 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
     setDraft(null);
   };
 
+  // owner #27: no standing bar; this is the inline result of the header AI menu, shown only while it has something
+  if (!busy && !err && !summary && !draft) return null;
+  const kb = !!draft && draft.basis !== "ai" && draft.articles.length > 0;
   return (
-    <div ref={box} className="rounded-xl border border-[#005B96]/15 bg-[#F5F9FC]/60 p-4">
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-          <Sparkles size={13} /> AI assist
-        </span>
-        {status.data?.ai && <>
-          <Btn icon={<FileText size={14} />} busy={busy === "summary"} disabled={!!busy} onClick={() => run("summary")}>Summarise thread</Btn>
-          <Btn icon={<MessageSquareText size={14} />} busy={busy === "reply"} disabled={!!busy} onClick={() => run("reply")}>Draft reply from knowledge</Btn>
-        </>}
+    <div ref={box} className="rounded-xl border border-[#005B96]/15 bg-[#F5F9FC]/60 p-4" aria-live="polite">
+      <div className="mb-1 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+        <Sparkles size={13} /> AI on this ticket
+        <button onClick={() => { setSummary(null); setDraft(null); setErr(null); }} title="Close" aria-label="Close the AI result"
+          className="ml-auto text-slate-400 hover:text-slate-600"><X size={14} /></button>
       </div>
-      {!status.data?.ai ? (
-        <p className="text-[11.5px] text-slate-400">{status.data?.note}</p>
-      ) : !summary && !draft && !err && (
-        <p className="text-[11.5px] text-slate-400">
-          Summarise a long thread before you pick it up, or let the AI draft a reply from your published KB articles.
-          Names, emails and phone numbers are masked first. A draft goes into the reply box for you to edit and send.
-        </p>
-      )}
-      {err && <p className="text-[12px] text-rose-600">{err}</p>}
+      {busy && <p className="m-0 text-[12px] text-slate-500">{busy === "summary" ? "Summarising the thread…" : "Searching the knowledge base, then drafting a reply…"}</p>}
+      {err && <p className="m-0 text-[12px] text-rose-600">{err}</p>}
       {summary && (
-        <div className="relative mt-2 rounded-lg bg-slate-50 p-3 text-[12.5px] leading-relaxed text-slate-700">
-          <button onClick={() => setSummary(null)} title="Close summary" className="absolute right-2 top-2 text-slate-400 hover:text-slate-600"><X size={14} /></button>
-          <p className="pr-5">{summary.summary}</p>
-          <p className="mt-1.5"><span className="font-semibold">Needs:</span> {summary.needs}</p>
-          <p><span className="font-semibold">Done so far:</span> {summary.done}</p>
-          <p><span className="font-semibold">Next step:</span> {summary.next_step}</p>
+        <div className="mt-1 rounded-lg bg-white p-3 text-[12.5px] leading-relaxed text-slate-700 shadow-[0_0_0_1px_#E2E5EC]">
+          <div className="mb-1 inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500"><FileText size={12} /> Summary</div>
+          {basis && <p className="m-0 mb-1.5 text-[11.5px] text-slate-500">Based on: {basis} (knowledge base not used).</p>}
+          <p className="m-0">{summary.summary}</p>
+          <p className="m-0 mt-1.5"><span className="font-semibold">What they need:</span> {summary.needs}</p>
+          <p className="m-0"><span className="font-semibold">What&apos;s been done:</span> {summary.done}</p>
+          <p className="m-0"><span className="font-semibold">Suggested next step:</span> {summary.next_step}</p>
         </div>
       )}
       {draft && (
-        <div className="mt-2 rounded-lg border border-sky-100 bg-sky-50/50 p-3">
-          <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-700">{draft.reply}</p>
-          {draft.articles.length > 0 ? (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px] text-slate-500">
-              <BookOpen size={12} /> Based on:
+        <div className="mt-2 rounded-lg border border-sky-100 bg-white p-3">
+          {/* owner #28: say where the draft comes from */}
+          {kb ? (
+            <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-emerald-700">
+              <BookOpen size={12} /> Based on KB:
               {draft.articles.map((a) => (
-                <Link key={a.name} href={`/helpdesk/kb/${encodeURIComponent(a.name)}`} className="font-medium text-[var(--color-base)] hover:underline">{a.title}</Link>
+                <Link key={a.name} href={`/helpdesk/kb/${encodeURIComponent(a.name)}`} className="text-[var(--color-base)] hover:underline">{a.title}</Link>
               ))}
             </div>
-          ) : <p className="mt-2 text-[11.5px] text-slate-500">No KB article matched, so this draft asks for the details needed.</p>}
+          ) : (
+            <div className="mb-1.5 text-[11.5px]">
+              <span className="text-slate-500">No knowledge base article matches this ticket.</span>{" "}
+              <span className="rounded-full bg-amber-50 px-1.5 py-px font-semibold text-amber-800">AI draft (no KB article found)</span>
+            </div>
+          )}
+          <div className="text-[12.5px] leading-relaxed text-slate-700"><RichView value={toHtml(draft.reply)} /></div>
           <div className="mt-2 flex justify-end gap-2">
-            <Btn onClick={() => setDraft(null)}>Discard</Btn>
-            <Btn variant="primary" onClick={use}>Use in reply</Btn>
+            <Btn onClick={() => setDraft(null)} title="Throw this draft away">Discard</Btn>
+            <Btn variant="primary" onClick={use} title="Put it in the reply box for you to edit and send">Use in reply</Btn>
           </div>
         </div>
       )}

@@ -1,15 +1,34 @@
 // Which tabs and header actions a ticket page shows, per process and state (pure, so it is self-checked in node:
 // scripts/ticketView.selfcheck.mjs). Private file: not a route.
+// rd-rca-kb: RCA per ITIL process (incident / failed change via a Problem) lives in _rca_rules.ts
+import type { RcaRules } from "./_rca_rules"; // type-only: the node self-check runs this file without a bundler
 
 export type TabId = "conversation" | "problem" | "rca" | "report" | "change" | "approvals" | "related" | "details" | "activity";
 
 export const TAB_LABEL: Record<TabId, string> = {
-  conversation: "Conversation", problem: "Problem record", rca: "Root cause (RCA)", report: "Incident report",
-  change: "Change", approvals: "Approvals", related: "Related", details: "Details", activity: "Activity",
+  conversation: "Conversation", problem: "Problem record", rca: "Root cause", report: "Incident report",
+  change: "Change steps", approvals: "Approvals",
+  related: "Related", details: "Details", activity: "Activity",
+};
+
+/** owner F5: one line under each tab saying what it holds (no tab repeats another's fields). */
+export const TAB_SUB: Record<TabId, string> = {
+  conversation: "The description, replies to the requester and internal notes, in one timeline.",
+  problem: "The official problem record: root cause, workaround, permanent fix and known error.",
+  rca: "Analyse with AI, approve, and the approved cause fills the official problem record.",
+  report: "Lives in Reports; this opens it for this ticket.",
+  change: "Plan, risk, CAB approval, schedule, implementation, review and close, one numbered step at a time.",
+  approvals: "Who has to approve, in which order, and how each one voted.",
+  related: "Parent and child tickets, the linked problem or change, and similar incidents, each with why it is here.",
+  details: "Every other field on this ticket: requester, location, custom fields, watchers, time and external sync.",
+  activity: "Who changed what and when: status, assignment and SLA events.",
 };
 export const ALL_TABS = Object.keys(TAB_LABEL) as TabId[];
 
-export type ViewTicket = { process?: string | null; status_category?: string | null; status?: string | null };
+export type ViewTicket = {
+  process?: string | null; status_category?: string | null; status?: string | null; priority?: string | null;
+  agent?: string | null; team?: string | null; first_responded_on?: string | null;
+};
 
 export const processOf = (t: ViewTicket) => (t.process || "incident").toLowerCase();
 
@@ -22,27 +41,40 @@ export function processLabel(p?: string | null): string {
 export const isFinished = (t: ViewTicket) =>
   (t.status_category || "").toLowerCase() === "resolved" || /^(resolved|closed|cancelled)$/i.test(t.status || "");
 
-/** RCA runs on Problems and declared major incidents; any other incident gets the incident report alone. */
-export const hasRca = (t: ViewTicket, isMajor: boolean) => processOf(t) === "problem" || isMajor;
+/** Closed or cancelled / rejected: an RCA can be viewed, not started (same rule as _rca_rules.isEnded). */
+const isEnded = (t: ViewTicket) => /^(closed|cancelled|canceled|rejected)$/i.test((t.status || "").trim());
 
-export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: boolean } = {}): TabId[] {
+/** RCA runs on Problems and on every incident (owner 30 Nov); a failed change reaches it through a Problem.
+ *  `isMajor` is kept for callers: a major incident is an incident. */
+export const hasRca = (t: ViewTicket, isMajor: boolean) => processOf(t) === "problem" || processOf(t) === "incident";
+
+export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: boolean; rcaTab?: boolean } = {}): TabId[] {
   const p = processOf(t);
+  // owner G6: on a problem the RCA comes first and holds the problem record (Analyse -> Approve -> Record), one tab
+  if (p === "problem") return ["rca", "conversation", "related", "details"];
   const tabs: TabId[] = ["conversation"];
-  if (p === "problem") tabs.push("problem");
-  if (hasRca(t, !!o.isMajor)) tabs.push("rca");
-  else if (p === "incident") tabs.push("report");
+  // owner #26: the incident report lives in Reports (opened from the header More menu), not in a ticket tab
+  if (hasRca(t, !!o.isMajor) || o.rcaTab) tabs.push("rca"); // rcaTab: the linked problem's RCA (rd-rca-kb)
+  // owner 30 Nov: a change's plan, AI risk, CAB approval, schedule and release are numbered steps in the main
+  // column (Change steps), not the rail
   if (p === "change") tabs.push("change");
-  if (p === "change" || o.hasApproval) tabs.push("approvals");
-  tabs.push("related", "details", "activity");
+  else if (o.hasApproval) tabs.push("approvals");
+  tabs.push("related", "details"); // owner #32: system activity is a filter of the one timeline, not a tab
   return tabs;
 }
 
-/** A tab from the URL that this ticket does not have falls back to the conversation. */
-export const pickTab = (tab: string | null | undefined, tabs: TabId[]): TabId =>
-  tabs.includes(tab as TabId) ? (tab as TabId) : "conversation";
+/** A tab from the URL that this ticket does not have falls back to its first tab; the old ?tab=problem opens the
+ *  Root cause tab that holds the problem record now. */
+export const pickTab = (tab: string | null | undefined, tabs: TabId[]): TabId => {
+  const want = tab === "problem" ? "rca" : tab;
+  return tabs.includes(want as TabId) ? (want as TabId) : tabs[0];
+};
+
+/** A tab's label on this ticket (an incident's root cause is its own RCA too). */
+export const tabLabel = (k: TabId, _t: ViewTicket) => TAB_LABEL[k];
 
 export type ActionId =
-  | "reply" | "escalate" | "macro" | "convert_problem" | "raise_change" | "declare_major" | "run_rca" | "incident_report";
+  | "reply" | "escalate" | "macro" | "convert_problem" | "raise_change" | "declare_major" | "run_rca" | "find_root_cause" | "incident_report";
 
 /** Closed or cancelled: nothing more happens on it except Reopen (where the workflow allows) and reading. */
 export const isClosed = (t: ViewTicket) =>
@@ -51,7 +83,7 @@ export const isClosed = (t: ViewTicket) =>
 /** The header actions that can actually be used on this process in this state (Resolve / Close / Reopen follow
  *  the server's next_statuses and can_resolve). Finished tickets keep only reading actions (and Reply while
  *  resolved, to talk to the requester); closed or cancelled ones keep none of these. */
-export function headerActions(t: ViewTicket, o: { isMajor?: boolean; isChild?: boolean; canEdit?: boolean; canManage?: boolean; rcaApproved?: boolean }): ActionId[] {
+export function headerActions(t: ViewTicket, o: { isMajor?: boolean; isChild?: boolean; canEdit?: boolean; canManage?: boolean; rcaApproved?: boolean; rca?: RcaRules }): ActionId[] {
   const out: ActionId[] = [];
   const p = processOf(t);
   const open = !isFinished(t);
@@ -60,25 +92,91 @@ export function headerActions(t: ViewTicket, o: { isMajor?: boolean; isChild?: b
   if (o.canManage && open && p === "incident") out.push("convert_problem");
   if (o.canManage && open && (p === "incident" || p === "problem")) out.push("raise_change");
   if (o.canManage && p === "incident" && open && !o.isMajor && !o.isChild) out.push("declare_major");
-  if (o.canEdit && open && hasRca(t, !!o.isMajor)) out.push("run_rca");
-  if (hasRca(t, !!o.isMajor) && o.rcaApproved) out.push("incident_report");
+  if (o.canEdit && p === "problem" && !isEnded(t)) out.push("run_rca"); // closed / cancelled: view only
+  // "Find root cause": on an incident it opens Root cause and runs the analysis on the incident itself;
+  // on a failed change it raises the problem that analyses it (rd-rca-kb)
+  if (p === "incident" ? o.canEdit && !isEnded(t) : o.canManage && !!o.rca?.find && p === "change") out.push("find_root_cause");
+  // one link to Reports → Incident reports, per rd-rca-kb's rule
+  if ((hasRca(t, !!o.isMajor) && o.rcaApproved) || (p === "incident" && o.rca?.tab)) out.push("incident_report");
   return out;
 }
 
-export type AiItem = { id: "reply" | "summary" | "resolution" | "rca" | "kb"; label: string; hint: string; disabled?: string };
+export const isP1P2 = (t: ViewTicket) => /^P[12]\b/i.test((t.priority || "").trim());
+
+/** Reports → Incident reports pre-filled with this ticket (the Reports builder owns that page). */
+export const incidentReportHref = (name: string) => `/helpdesk/reports/incident-reports?ticket=${encodeURIComponent(name)}`;
+
+const NOT_STARTED = ["", "new", "open", "draft", "submitted", "assigned", "pending approval"];
+
+export type NextStep = { title: string; text: string; cta: "assign_me" | "start" | "resolve" | "close" | null; note?: string };
+
+/** owner #24: the stepper's call to action: what happens next on this ticket and who does it. */
+export function nextStep(t: ViewTicket, o: { canResolve?: boolean; autoCloseDays?: number | null; fromAlert?: boolean }): NextStep | null {
+  if (processOf(t) === "change") return null; // a change moves through its own approval lifecycle (Change tab)
+  if (isClosed(t)) return null;
+  const alert = o.fromAlert
+    ? "This ticket was opened by a monitoring alert: it resolves itself when the alert's recovery arrives (if the integration allows it)."
+    : "Nothing resolves this ticket on its own: only tickets opened by a monitoring alert auto-resolve, when the alert recovers.";
+  if (isFinished(t)) {
+    return {
+      title: "Next: Close",
+      text: o.autoCloseDays
+        ? `It closes automatically after ${o.autoCloseDays} day${o.autoCloseDays === 1 ? "" : "s"} unless the requester replies or reopens it. Close it now once they confirm the fix.`
+        : "Close it once the requester confirms the fix. Until then they can reopen it.",
+      cta: "close",
+    };
+  }
+  if (!t.agent) {
+    return {
+      title: "Next: Assign",
+      text: t.team
+        ? `The ${t.team} team has it, but no person yet. Pick someone in Assignee (right), or take it yourself.`
+        : "Pick a team and a person in the Properties panel (right), or take it yourself.",
+      cta: "assign_me",
+    };
+  }
+  const label = (t.status || "").toLowerCase();
+  if (!t.first_responded_on && NOT_STARTED.includes(label) && (t.status_category || "").toLowerCase() !== "paused") {
+    return { title: "Next: Start work", text: "Reply to the requester, or move it to In progress so everyone sees it is being worked.", cta: "start", note: alert };
+  }
+  return {
+    title: "Next: Resolve",
+    text: "When the fix is done, click Resolve: you add a resolution code and notes, and the requester is told.",
+    cta: o.canResolve ? "resolve" : null, note: alert,
+  };
+}
+
+export type AiItem = { id: "reply" | "summary" | "resolution" | "rca" | "fill_record" | "kb"; label: string; hint: string; disabled?: string };
 
 /** The AI menu: every AI action on the ticket in one place; one that does not apply says why instead of hiding. */
-export function aiMenu(t: ViewTicket, o: { isMajor?: boolean; canEdit?: boolean; canResolve?: boolean }): AiItem[] {
+export function aiMenu(t: ViewTicket, o: { isMajor?: boolean; canEdit?: boolean; canResolve?: boolean; canManage?: boolean; rca?: RcaRules }): AiItem[] {
   const done = isFinished(t);
+  const via = o.rca?.mode === "problem"; // rd-rca-kb: found through a Problem
+  const rcaOff = o.rca?.mode === "none" ? o.rca.why! : via ? (o.rca!.why ?? (!o.canManage ? "You need problem-management rights to raise or link a problem." : undefined))
+    : !hasRca(t, !!o.isMajor) ? "Runs on problems and major incidents." : isEnded(t) ? "This ticket is closed or cancelled: you can view its RCA, not run a new one."
+      : !o.canEdit ? "You need edit rights to run it." : undefined;
+  if (processOf(t) === "problem") {
+    // owner G2: a problem has no requester to reply to; its AI works on the investigation
+    const off = isEnded(t) ? "This problem is closed or cancelled." : !o.canManage ? "You need problem-management rights." : undefined;
+    return [
+      isEnded(t) ? { id: "rca", label: "View root cause", hint: "Closed or cancelled: opens its analysis and record to read." }
+        : { id: "rca", label: "Run root-cause analysis", hint: "Reads the linked incidents, alerts and changes and drafts the cause for you to approve.", disabled: rcaOff },
+      { id: "fill_record", label: "Fill problem record from linked incidents", hint: "Suggests the symptom and workaround from the linked incidents, their notes and the approved RCA.", disabled: off },
+      { id: "summary", label: "Summarise linked incidents", hint: "Who is affected, how often, and the latest updates across the linked incidents (knowledge base not used)." },
+      { id: "kb", label: "Draft a knowledge article", hint: "Turns the symptom, workaround and fix into a draft KB article.",
+        disabled: done ? undefined : "Available once the problem is resolved." },
+    ];
+  }
   const items: AiItem[] = [
-    { id: "reply", label: "Suggest a reply", hint: "Drafts a reply from your knowledge base into the reply box.",
+    { id: "reply", label: "Draft a reply", hint: "Searches the knowledge base first and drafts from the best article (cited); with no match, an AI draft.",
       disabled: isClosed(t) ? "This ticket is closed: reopen it to reply." : undefined },
-    { id: "summary", label: "Summarise the thread", hint: "A short summary: what is needed, done so far, next step." },
+    { id: "summary", label: "Summarise the thread", hint: "From the description, replies and internal notes (knowledge base not used): what they need, what's been done, the next step." },
     { id: "resolution", label: "Suggest a resolution", hint: "Opens Resolve with the AI's resolution code and notes.",
       disabled: done ? "This ticket is already resolved." : !o.canResolve ? "This ticket can't be resolved from here yet." : undefined },
-    { id: "rca", label: "Run root-cause analysis", hint: "Collects the evidence and writes a draft RCA for review.",
-      disabled: !hasRca(t, !!o.isMajor) ? "Runs on problems and major incidents." : !o.canEdit ? "You need edit rights to run it."
-        : done ? "This ticket is finished: reopen it to run a new analysis." : undefined },
+    via && !o.rca!.find && o.rca!.tab ? { id: "rca", label: "View root cause", hint: "Opens the root cause analysis of the problem that covers this ticket." }
+      : via ? { id: "rca", label: "Find root cause", hint: "Raises a problem from this ticket (or links an open one) and runs the RCA on it.", disabled: rcaOff }
+        : hasRca(t, !!o.isMajor) && isEnded(t) ? { id: "rca", label: "View root cause", hint: "Closed or cancelled: opens its analysis to read; a new one can't start." }
+          : { id: "rca", label: "Run root-cause analysis", hint: "Runs the AI analysis on this ticket itself: evidence, likely cause and fix, for you to approve.", disabled: rcaOff },
     { id: "kb", label: "Draft a knowledge article", hint: "Turns the symptom and resolution into a draft KB article.",
       disabled: done ? undefined : "Available once the ticket is resolved." },
   ];

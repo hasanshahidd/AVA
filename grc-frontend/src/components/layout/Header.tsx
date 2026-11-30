@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, LogOut, UserCircle, Users } from 'lucide-react';
+import { BellRing, ChevronDown, LogOut, UserCircle, Users } from 'lucide-react';
+import { usePermissions } from '@/hooks/usePermissions';
 import Link from 'next/link';
 import { apiClient } from '@/lib/api';
 import GlobalSearch from '@/components/search/GlobalSearch';
@@ -62,7 +63,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle?: string; section?: 
   '/vulnerabilities/departments': { title: 'Department Management' },
   '/vulnerabilities/exceptions': { title: 'Exception Queue', subtitle: 'Cross-tenant exception review and approval workflow' },
   '/dashboard': { title: 'Performance', section: 'Cybersecurity Assurance' },
-  '/search': { title: 'Explore', subtitle: 'Search across modules and relate what you find' },
+  '/search': { title: 'Search results', subtitle: 'Everything that matches your search, and what it relates to' },
   '/cyber-security': { title: 'Cyber Security', subtitle: 'Application security and security-operations maturity assessments' },
   '/nca': { title: 'NCA', subtitle: 'National Cybersecurity Authority — DCC, registers and audit plan' },
   '/governance': { title: 'Governance Overview', subtitle: 'Real-time policy, framework, and review posture' },
@@ -193,6 +194,8 @@ export default function Header() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Help Desk (rd-flows): personal notification preferences live in the user menu, not the Help Desk sidebar
+  const canHelpDesk = usePermissions().hasPermission('helpdesk:tickets:view');
   const handleLogout = async () => {
     try {
       await apiClient.post('/auth/logout');
@@ -422,6 +425,20 @@ export default function Header() {
                   >
                     <UserCircle size={16} className="text-[var(--color-text-muted)]" />
                     Admin Users
+                  </button>
+                )}
+
+                {canHelpDesk && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      router.push('/helpdesk/my-notifications');
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[var(--color-text)] transition-colors hover:bg-[var(--color-subtle)]"
+                  >
+                    <BellRing size={16} className="text-[var(--color-text-muted)]" />
+                    My notification settings
                   </button>
                 )}
 

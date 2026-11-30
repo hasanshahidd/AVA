@@ -31,18 +31,19 @@ assert.equal(legacyTarget("integrations", ""), "/helpdesk/integrations/connector
 assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/sla")?.key, "sla");
 assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/sla-targets")?.key, "sla-targets", "longest match wins");
 assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/settings/email")?.key, "email");
-assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/admin/governance/departments"), null);
+// rd-flows: Settings and Governance are ONE hub: one nav, every concept once, governance pages highlighted in it
+assert.equal(GOVERNANCE_NAV, SETTINGS_NAV);
+assert.equal(activeItem(SETTINGS_NAV, "/helpdesk/admin/governance/departments")?.label, "Service departments");
 assert.equal(activeItem(GOVERNANCE_NAV, "/helpdesk/admin/governance/cab")?.key, "cab");
-
-// one home per concept: a key managed in one area is only a link in the other
-const own = (nav) => new Set(nav.flatMap((x) => x.items).filter((i) => !i.elsewhere).map((i) => i.key));
-const sOwn = own(SETTINGS_NAV), gOwn = own(GOVERNANCE_NAV);
-for (const k of sOwn) assert.ok(!gOwn.has(k), `${k} is managed in both Settings and Governance`);
-for (const it of [...SETTINGS_NAV, ...GOVERNANCE_NAV].flatMap((x) => x.items).filter((i) => i.elsewhere)) {
-  assert.ok((it.elsewhere === "Governance" ? gOwn : sOwn).has(it.key), `${it.key} links to an area that does not manage it`);
-}
-for (const k of ["priorities", "sla"]) assert.ok(sOwn.has(k));
-for (const k of ["priority-matrix", "categories", "departments", "support-groups"]) assert.ok(gOwn.has(k));
+const all = SETTINGS_NAV.flatMap((x) => x.items);
+assert.equal(new Set(all.map((i) => i.href)).size, all.length, "no page listed twice");
+assert.deepEqual(SETTINGS_NAV.map((x) => x.label), ["Workspace", "People", "Service levels", "Approvals & escalations", "Channels", "Tickets", "Feedback, AI and KPIs"]);
+const group = (label) => SETTINGS_NAV.find((x) => x.label === label).items.map((i) => i.key);
+assert.deepEqual(group("Service levels"), ["priorities", "priority-matrix", "sla-targets", "sla", "holidays"], "priorities, targets, SLA and the matrix in one area");
+assert.deepEqual(group("Approvals & escalations"), ["approval-chains", "cab", "transitions", "escalations", "change-types", "risk-matrix"]);
+assert.deepEqual(group("Channels"), ["email", "email-rules", "notifications", "whatsapp"]);
+assert.ok(all.filter((i) => i.elsewhere).every((i) => i.href.startsWith("/helpdesk/") && !i.href.startsWith("/helpdesk/settings")), "arrows only for pages outside the hub");
+assert.equal(legacyTarget("settings", "?tab=agents"), "/helpdesk/agents", "one Agents & access page");
 
 assert.equal(categoryLabel("easm_source"), "External attack surface");
 assert.equal(categoryLabel("new_kind"), "New kind");

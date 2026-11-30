@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ...models import GRCUser, get_db
 from ...routers.auth_router import require_auth
-from . import kb_ai, ticket_kb
+from . import ai_relevance, kb_ai, ticket_kb
 from .common import _require_any, require_requester, tenant_id
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk KB suggestions (native)"])
@@ -32,6 +32,9 @@ def for_ticket(db: Session, tid, ticket, limit: int = 5) -> dict:
                         include_internal=True)  # rd-rca-kb: agents see agents-only articles too
     if ranked is None:
         return {"suggestions": ticket_kb.suggest(db, tid, ticket, limit), "ai": False}
+    # rd-flows: the relevance floor. The ranker always fills its top N, so a generic how-to ("Raise a ticket from a
+    # vulnerability") rode along on unrelated tickets; an article must share a word (3+ letters, not a stopword) with the ticket.
+    ranked = [a for a in ranked if ai_relevance.overlap(f"{a.get('title') or ''} {a.get('category') or ''}", text) > 0]
     return {"suggestions": ranked, "ai": True}
 
 

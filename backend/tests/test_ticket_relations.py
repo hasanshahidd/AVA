@@ -142,6 +142,8 @@ def test_problem_related_shows_incidents_and_changes(db):
     rel = relations.related_block(db, TENANT, prob)["related"]
     assert [i["name"] for i in rel["incidents"]] == [str(inc.id)]
     assert [c["name"] for c in rel["changes"]] == [str(chg.id)]
+    # rd-flows G2: the problem's conversation shows who each incident affects and when it last moved
+    assert {"requester", "created", "modified"} <= set(rel["incidents"][0])
 
 
 def test_related_block_is_tenant_isolated(db):
