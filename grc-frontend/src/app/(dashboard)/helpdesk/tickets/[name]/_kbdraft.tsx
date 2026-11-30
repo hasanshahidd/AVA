@@ -13,12 +13,12 @@ import { BookPlus } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { hdCall } from "../../_admin";
 
-export function CreateKbArticle({ t, onDone }: { t: any; onDone: (msg: string) => void }) {
+/** The draft-an-article action, shared by the AI menu (rd-ticket). `ready`: the ticket is resolved. */
+export function useCreateKbArticle(t: any, onDone: (msg: string) => void) {
   const router = useRouter();
   const canAuthor = usePermissions().hasPermission("helpdesk:kb:author");
   const [busy, setBusy] = useState(false);
-  if (t.status_category !== "Resolved" && !/resolved|closed/i.test(t.status || "")) return null;
-
+  const ready = t.status_category === "Resolved" || /resolved|closed/i.test(t.status || "");
   const create = async () => {
     setBusy(true);
     const r = await hdCall("post", `/helpdesk/tickets/${encodeURIComponent(t.name)}/kb-draft`);
@@ -29,7 +29,12 @@ export function CreateKbArticle({ t, onDone }: { t: any; onDone: (msg: string) =
     onDone(r.data?.existing ? `This ticket already has draft KB article #${id} under Knowledge. A KB author reviews and publishes it.`
       : `Draft KB article #${id} created and linked under Knowledge. A KB author reviews and publishes it.`);
   };
+  return { ready, busy, create };
+}
 
+export function CreateKbArticle({ t, onDone }: { t: any; onDone: (msg: string) => void }) {
+  const { ready, busy, create } = useCreateKbArticle(t, onDone);
+  if (!ready) return null;
   return (
     <button onClick={create} disabled={busy}
       title="Turn this ticket's symptom and resolution into a draft knowledge-base article"

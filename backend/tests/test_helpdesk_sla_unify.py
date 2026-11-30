@@ -278,3 +278,34 @@ def test_priority_preview_matches_create_and_the_engine(db, monkeypatch):
     assert got["hint"]                                            # plain requester wording
     none = sla_unify.priority_preview(impact="bogus", urgency="low", process="incident", db=db, _=True)
     assert none["priority"] is None
+
+
+def test_policy_list_shows_the_calendar_the_engine_uses_per_priority(db):
+    """Settings -> SLA policies and Priority targets must say the same thing: a 24x7 target
+    runs its policy row round the clock, every other row uses the policy's working days."""
+    _legacy_priorities(db)
+    _live_like_targets(db)
+    ids = {p.code: p.id for p in db.query(HDTicketPriority)}
+    _policy(db, "incident", [ids[c] for c in ("P1", "P2", "P3", "P4")])
+    sla_unify.unify(db, T)
+
+    pol = next(s for s in sla.list_sla(db, T)["slas"] if s["process"] == "incident")
+    flags = {p["code"]: p["round_the_clock"] for p in pol["priorities"]}
+    assert flags == {"P1": True, "P2": True, "P3": False, "P4": False, "P5": False}
+    for code, always in flags.items():   # the listing agrees with the engine, ticket by ticket
+        tk = HDTicket(tenant_id=T, subject="x", process="incident", priority_id=ids[code])
+        db.add(tk); db.flush()
+        s = db.get(HDServiceLevelAgreement, int(pol["name"]))
+        assert sla_unify.round_the_clock(db, tk, s) is always, code
+
+
+def test_policy_without_a_process_condition_never_claims_24x7(db):
+    _legacy_priorities(db)
+    _live_like_targets(db)
+    ids = {p.code: p.id for p in db.query(HDTicketPriority)}
+    s = HDServiceLevelAgreement(tenant_id=T, service_level="Gold", enabled=True, condition="doc.vip == 1",
+                                apply_sla_for_resolution=True)
+    s.priorities = [HDServiceLevelPriority(priority_id=ids["P1"], response_time=60.0, resolution_time=600.0)]
+    db.add(s); db.commit()
+    gold = next(x for x in sla.list_sla(db, T)["slas"] if x["service_level"] == "Gold")
+    assert gold["process"] is None and gold["priorities"][0]["round_the_clock"] is False

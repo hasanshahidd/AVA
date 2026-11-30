@@ -8,12 +8,16 @@
  * removed. The list table shows which policies use each list.
  */
 import { useState } from "react";
-import { CalendarDays, Pencil, Trash2 } from "lucide-react";
+import { CalendarDays, Pencil, Trash2, X } from "lucide-react";
 import { Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, hdCall, useConfirmDelete } from "../_admin";
 import { HowThisWorks } from "../_how";
 import { confirmDialog } from "../_confirm";
 import { fmtDate } from "../_dates";
+import { Card, EmptyCta } from "../_kit";
+import { HouseDateInput } from "../_house_date";
+import { useQueryParam } from "@/lib/useQueryParam";
+import { holidaysInYear } from "./_sla_calendar";
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 type Holiday = { id: number; holiday_date: string; description?: string | null; weekly_off: boolean };
@@ -40,6 +44,11 @@ export function HolidayListsSection() {
     if (r.ok) reload(); else setActErr(r.error || "That didn't work. Please try again.");
   };
   const current = rows.find((h) => h.name === dates) || null;
+  // ?year=2026 (the SLA "Holidays in 2026" tile): exactly that year's public holidays, and only the lists holding them
+  const [yearParam, setYear] = useQueryParam<string>("year", "", (v) => /^\d{4}$/.test(v));
+  const year = yearParam ? Number(yearParam) : null;
+  const inYear = year ? holidaysInYear(rows, year) : [];
+  const shown = year ? rows.filter((h) => inYear.some((x) => x.list === h.name)) : rows;
 
   return (
     <Section title="Holiday lists" description="Non-working dates that pause SLA clocks: weekly offs and public holidays."
@@ -58,11 +67,36 @@ export function HolidayListsSection() {
       )}
       <FormError msg={actErr} />
       {error && <ErrorBanner msg={error} />}
+      {year && !loading && (
+        <Card title={`Public holidays in ${year}`}
+          subtitle={inYear.length ? `${inYear.length} date${inYear.length === 1 ? "" : "s"} across ${shown.length} list${shown.length === 1 ? "" : "s"}; weekly offs are not counted` : "Weekly offs are not counted"}
+          actions={<button type="button" onClick={() => setYear(null)} className="inline-flex items-center gap-1 rounded-full bg-[#005B96]/10 px-2.5 py-1 text-[12px] font-semibold text-[#005B96] hover:bg-[#005B96]/20">
+            Year {year} <X size={12} aria-label="Show every list" /></button>}>
+          {inYear.length === 0 ? (
+            <EmptyCta icon={CalendarDays} title={`No public holidays dated ${year} yet`}
+              hint={`SLA clocks run on every ${year} date until you add them. Create a ${year} list, or open a list and add ${year} dates with Holidays.`}
+              action={<NewBtn label={`New ${year} list`} onClick={() => setOpen(true)} />} />
+          ) : (
+            <Table head={["Date", "Holiday", "List"]}>
+              {inYear.map((h) => (
+                <tr key={`${h.list}-${h.date}-${h.name}`} className="hover:bg-[#F9FAFC]">
+                  <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtDate(h.date)}</td>
+                  <td className="px-4 py-2.5 font-medium text-[#0F172A]">{h.name}</td>
+                  <td className="px-4 py-2.5 text-[12.5px]">
+                    <button type="button" onClick={() => setDates(h.list)} className="font-semibold text-[#005B96] hover:underline">{h.listName}</button>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Card>
+      )}
       {loading ? <Loading what="holiday lists" />
+        : year && shown.length === 0 ? null
         : rows.length === 0 ? <Empty icon={CalendarDays} title="No holiday lists yet" hint="Create your first list, add its public holidays and weekly offs, then pick it on an SLA policy." />
         : (
           <Table head={["Name", "From", "To", "Weekly off", "Dates", "Used by", ""]}>
-            {rows.map((h) => {
+            {shown.map((h) => {
               const used = usedBy(h.name);
               const count = h.total_holidays ?? (h.holidays || []).length;
               return (
@@ -70,7 +104,7 @@ export function HolidayListsSection() {
                   <td className="px-4 py-2.5 font-medium text-[#0F172A]">{h.holiday_list_name}</td>
                   <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtDate(h.from_date)}</td>
                   <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtDate(h.to_date)}</td>
-                  <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.weekly_off || "—"}</td>
+                  <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{h.weekly_off || <span className="text-[#94A3B8]">None</span>}</td>
                   <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{count}</td>
                   <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">
                     {used.length ? used.join(", ") : <span className="text-amber-700">No policy</span>}
@@ -139,7 +173,7 @@ function HolidaysDialog({ list, onClose, onChanged }: { list: HolidayList; onClo
           {named.map((h) => (
             <tr key={h.id} className="hover:bg-[#F9FAFC]">
               <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtDate(h.holiday_date)}</td>
-              <td className="px-4 py-2.5 font-medium text-[#0F172A]">{h.description || "—"}</td>
+              <td className="px-4 py-2.5 font-medium text-[#0F172A]">{h.description || "Holiday"}</td>
               <td className="px-4 py-2.5">
                 <div className="flex justify-end gap-1">
                   <button title="Edit" onClick={() => setEdit(h)} className="grid h-7 w-7 place-items-center rounded-lg text-[#64748B] hover:bg-[#F6F7FB]"><Pencil size={14} /></button>
@@ -174,10 +208,10 @@ function HolidayForm({ base, row, onCancel, onSaved }: { base: string; row: Holi
     <div className="mb-4 rounded-xl border border-[#E2E5EC] bg-[#F9FAFC] p-4">
       <FormError msg={err} />
       <div className={`grid grid-cols-1 gap-3 ${row ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
-        <Field label={row ? "Date" : "First day"} required><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        <Field label={row ? "Date" : "First day"} required><HouseDateInput label={row ? "Date" : "First day"} value={date} onChange={setDate} /></Field>
         {!row && (
           <Field label="Last day" hint="Only for a holiday of several days, e.g. Eid.">
-            <Input type="date" value={end} min={date || undefined} onChange={(e) => setEnd(e.target.value)} />
+            <HouseDateInput label="Last day" value={end} min={date || undefined} onChange={setEnd} />
           </Field>
         )}
         <Field label="Name" required><Input value={name} maxLength={140} onChange={(e) => setName(e.target.value)} placeholder="e.g. Independence Day" /></Field>
@@ -216,12 +250,12 @@ function HolidayListForm({ onClose, onSaved }: { onClose: () => void; onSaved: (
       <div className="flex flex-col gap-3.5">
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. 2026 Public Holidays" autoFocus /></Field>
         <div className="grid grid-cols-2 gap-3.5">
-          <Field label="From date"><Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} /></Field>
-          <Field label="To date"><Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} /></Field>
+          <Field label="From date"><HouseDateInput label="From date" value={fromDate} onChange={setFromDate} /></Field>
+          <Field label="To date"><HouseDateInput label="To date" value={toDate} min={fromDate || undefined} onChange={setToDate} /></Field>
         </div>
         <Field label="Weekly off day" hint="After creating the list, use “Add weekly offs” to fill in this day across the date range, and “Holidays” to add public holidays.">
           <Select value={weeklyOff} onChange={(e) => setWeeklyOff(e.target.value)}>
-            <option value="">— None —</option>
+            <option value="">None</option>
             {WEEKDAYS.map((d) => <option key={d} value={d}>{d}</option>)}
           </Select>
         </Field>

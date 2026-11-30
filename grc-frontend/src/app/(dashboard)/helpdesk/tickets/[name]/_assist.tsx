@@ -9,7 +9,7 @@
  *   POST /helpdesk/tickets/{name}/ai/reply-draft (+ /used to audit the accept)
  */
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpen, FileText, MessageSquareText, Sparkles, X } from "lucide-react";
 import { useHd } from "../../_ui";
 import { Btn, hdCall } from "../../_admin";
@@ -21,7 +21,11 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 // plain text -> composer HTML: blank lines split paragraphs, single newlines become <br>
 const toHtml = (text: string) => text.split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
 
-export function AgentAssist({ name, onUseReply }: { name: string; onUseReply: (html: string) => void }) {
+/** `trigger`: the header's AI menu asks for a summary or a reply draft (rd-ticket); `at` makes each ask new. */
+export function AgentAssist({ name, onUseReply, trigger, onTriggered }: {
+  name: string; onUseReply: (html: string) => void; trigger?: { kind: "summary" | "reply"; at: number } | null;
+  onTriggered?: () => void; // the ask was handled: the page drops it so a remount never asks the AI again
+}) {
   const status = useHd<{ ai: boolean; note: string }>("/helpdesk/ai/kb-status");
   const id = encodeURIComponent(name);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -29,7 +33,6 @@ export function AgentAssist({ name, onUseReply }: { name: string; onUseReply: (h
   const [busy, setBusy] = useState<"summary" | "reply" | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  if (status.loading || status.error) return null;
   const run = async (kind: "summary" | "reply") => {
     setBusy(kind); setErr(null);
     const r = await hdCall("post", `/helpdesk/tickets/${id}/ai/${kind === "summary" ? "summary" : "reply-draft"}`);
@@ -37,6 +40,17 @@ export function AgentAssist({ name, onUseReply }: { name: string; onUseReply: (h
     if (!r.ok) return setErr(r.error || "The AI could not answer. Try again.");
     if (kind === "summary") setSummary(r.data); else setDraft(r.data);
   };
+  const box = useRef<HTMLDivElement>(null);
+  const ai = status.data?.ai;
+  useEffect(() => {
+    if (!trigger || ai === undefined) return;
+    onTriggered?.();
+    box.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (ai) run(trigger.kind); else setErr(status.data?.note || "AI is not connected: an admin can connect a provider in Settings → AI.");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trigger?.at, ai]);
+
+  if (status.loading || status.error) return null;
   const use = async () => {
     if (!draft) return;
     onUseReply(toHtml(draft.reply));
@@ -45,7 +59,7 @@ export function AgentAssist({ name, onUseReply }: { name: string; onUseReply: (h
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
+    <div ref={box} className="rounded-xl border border-[#005B96]/15 bg-[#F5F9FC]/60 p-4">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
           <Sparkles size={13} /> AI assist

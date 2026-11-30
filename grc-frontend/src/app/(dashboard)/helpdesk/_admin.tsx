@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X, Plus, Loader2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { alertDialog, confirmDialog } from "./_confirm";
+import { AiFieldChip, AiFillButton, AiFillScope } from "./_ai_scope"; // rd-forms: Fill with AI in every form
 
 // ── apiClient mutation wrapper ──────────────────────────────────────────────
 /** POST/PUT/DELETE a helpdesk endpoint; returns {ok,data} or {ok:false,error}. */
@@ -117,6 +118,7 @@ export function Modal({
   if (fullscreen) {
     // Full-screen working view (owner: no side windows); form stays at a readable width.
     return (
+      <AiFillScope header>
       <div ref={fullRef} tabIndex={-1} className="fixed inset-0 z-50 flex flex-col bg-[#F6F7FB] outline-none" role="dialog" aria-modal="true" aria-label={title}>
         <div className="border-b border-[#EEF1F5] bg-white">
           <div className="mx-auto flex max-w-5xl items-start justify-between gap-4 px-6 py-4">
@@ -124,9 +126,12 @@ export function Modal({
               <h2 className="m-0 text-[17px] font-semibold text-[#0F172A]">{title}</h2>
               {subtitle && <p className="m-0 mt-0.5 text-[12.5px] text-[#64748B]">{subtitle}</p>}
             </div>
-            <button onClick={onClose} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
-              <X size={18} />
-            </button>
+            <div className="flex items-center gap-2">
+              <AiFillButton />
+              <button onClick={onClose} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
+                <X size={18} />
+              </button>
+            </div>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">
@@ -140,9 +145,11 @@ export function Modal({
           </div>
         )}
       </div>
+      </AiFillScope>
     );
   }
   return (
+    <AiFillScope header>
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 sm:p-8" onClick={onClose}>
       <div
         className={`mt-4 w-full ${wide ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white shadow-2xl`}
@@ -154,14 +161,18 @@ export function Modal({
             <h2 id={titleId} className="m-0 text-[15px] font-semibold text-[#0F172A]">{title}</h2>
             {subtitle && <p className="m-0 mt-0.5 text-[12px] text-[#64748B]">{subtitle}</p>}
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
-            <X size={16} />
-          </button>
+          <div className="flex items-center gap-2">
+            <AiFillButton />
+            <button type="button" onClick={onClose} aria-label="Close" className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
+              <X size={16} />
+            </button>
+          </div>
         </div>
         <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
         {footer && <div className="flex items-center justify-end gap-2 border-t border-[#EEF1F5] px-5 py-3">{footer}</div>}
       </div>
     </div>
+    </AiFillScope>
   );
 }
 
@@ -174,6 +185,7 @@ export function Field({ label, required, hint, children }: { label: string; requ
         {required && <span className="text-rose-500"> *</span>}
       </span>
       {children}
+      <AiFieldChip label={label} />
       {hint && <span className="mt-1 block text-[11px] text-[#94A3B8]">{hint}</span>}
     </label>
   );

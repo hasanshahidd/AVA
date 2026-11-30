@@ -4,7 +4,7 @@
  *  and run-history.tsx). Shows the latest analysis (polled while it runs), the RCA report, the on-call's
  *  questions and hints, the run history, the fix plan, similar past tickets, the evidence, and in a second tab the
  *  incident report. Running an analysis takes helpdesk:tickets:edit; reading only helpdesk:tickets:view. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, FormError, Modal, Textarea, hdCall } from "../../_admin";
@@ -23,6 +23,7 @@ import { IncidentReport } from "./_rca_incident_report";
 import { DeliverySection } from "./_rca_delivery";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { HowThisWorks } from "../../_how";
+import { useQueryParam } from "@/lib/useQueryParam";
 
 const POLL_MS = 4000;
 const AI_OFF = "AI is not configured on the server";
@@ -170,6 +171,18 @@ function Analysis({ name, canEdit, canDecide, onChanged }: { name: string; canEd
     if (!r.ok) setErr(r.error || "Could not start the analysis.");
     reload();
   };
+  // rd-ticket: "Run RCA" in the header, the AI menu or the Problem panel lands here with ?run=1: start once, then
+  // drop the flag in place so a reload or Back never starts another run.
+  const [runFlag, setRunFlag] = useQueryParam<string>("run", "");
+  const fired = useRef(false);
+  useEffect(() => {
+    if (runFlag !== "1") { fired.current = false; return; } // re-armed for the next ask
+    if (!data || fired.current) return;
+    fired.current = true;
+    setRunFlag(null, { replace: true });
+    if (canEdit && data.ai_configured !== false && data.analysis?.status !== "running") start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runFlag, data]);
 
   if (error) return <Callout tone="red" title="Could not load the analysis">{error}</Callout>;
   if (!data) return <p className="text-[13px] text-slate-400">Loading the analysis…</p>;
@@ -177,7 +190,7 @@ function Analysis({ name, canEdit, canDecide, onChanged }: { name: string; canEd
   const aiOff = data.ai_configured === false;
   const button = canEdit ? (
     <Btn variant="primary" icon={<Sparkles size={14} />} busy={starting || running} disabled={aiOff} title={aiOff ? AI_OFF : undefined} onClick={start}>
-      {analysis ? "Analyse again" : "Run RCA"}
+      {analysis ? "Analyse again" : "Run root-cause analysis"}
     </Btn>
   ) : null;
   const warnings = (
@@ -191,14 +204,22 @@ function Analysis({ name, canEdit, canDecide, onChanged }: { name: string; canEd
     return (
       <div className="flex flex-col gap-3">
         {warnings}
-        <div className={`${CARD} flex flex-col items-center gap-3 px-4 py-8 text-center`}>
-          <Sparkles size={26} className="text-slate-300" />
-          <p className="font-medium text-slate-600">No analysis yet</p>
-          <p className="max-w-lg text-[13px] text-slate-400">
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-[#E2E5EC] bg-[#F9FAFC] px-4 py-8 text-center">
+          <Sparkles size={26} className="text-[#005B96]/40" />
+          <p className="m-0 text-[14px] font-semibold text-slate-700">{canEdit ? "Run root-cause analysis" : "No root-cause analysis yet"}</p>
+          <p className="m-0 max-w-lg text-[12.5px] text-slate-500">
             {canEdit
-              ? "Collect what CAIVA's evidence sources recorded about this ticket's assets, services and users, and have the AI write its root cause analysis."
-              : "The root cause analysis shows here once it has run."}
+              ? "The AI collects what CAIVA's evidence sources recorded about this ticket's assets, services and users, and writes a draft root cause for you to check."
+              : "The root cause analysis shows here once an agent has run it."}
           </p>
+          <ol aria-label="How an RCA goes" className="m-0 flex list-none flex-wrap items-center justify-center gap-1.5 p-0 text-[11.5px] font-semibold text-slate-500">
+            {["Run", "Review the draft", "Approve", "Incident report"].map((step, i) => (
+              <li key={step} className="flex items-center gap-1.5">
+                {i > 0 && <span aria-hidden className="text-slate-300">→</span>}
+                <span className="rounded-full bg-white px-2 py-0.5 shadow-[0_0_0_1px_#E2E5EC]">{i + 1}. {step}</span>
+              </li>
+            ))}
+          </ol>
           {button}
         </div>
         <SimilarIncidents name={name} />
@@ -247,7 +268,7 @@ function Panel({ name, onChanged }: { name: string; onChanged?: () => void }) {
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission("helpdesk:tickets:edit");
   const canDecide = canEdit && hasPermission("helpdesk:processes:manage");
-  const [tab, setTab] = useState<"rca" | "report">("rca");
+  const [tab, setTab] = useQueryParam<"rca" | "report">("view", "rca", ["rca", "report"]); // rd-ticket: in the URL, so Back is exact
   const tabCls = (on: boolean) => `rounded-md px-2.5 py-1 text-[12.5px] font-semibold ${on ? "bg-[#005B96]/10 text-[#005B96]" : "text-slate-500 hover:bg-slate-50"}`;
   return (
     <div className={`${CARD} p-4`}>

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from typing import Optional
+from typing import Literal, Optional
 
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, HTTPException
@@ -45,12 +45,13 @@ from ...routers.auth_router import require_auth
 from .attachments import article_attachments
 from .audit import hd_audit
 from .html_sanitize import clean_rich  # rte
+from .kb_visibility import VISIBILITIES, is_public, public_only, requester_may_read  # rd-rca-kb
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
 
 GENERAL = "General"
 
 
-def list_articles(db: Session, tid: int, published_only: bool = True) -> dict:
+def list_articles(db: Session, tid: int, published_only: bool = True, include_internal: bool = False) -> dict:
     """§A10. Per-article helpful/not_helpful have no native store yet (the model
     map defers HD Article Feedback), so they serialize as 0 — exactly what the
     proxy returns for an article with no feedback rows. `categories` is the
@@ -59,10 +60,14 @@ def list_articles(db: Session, tid: int, published_only: bool = True) -> dict:
     SECURITY (audit M1 — KB draft leak): `published_only` defaults to True so a
     requester/portal caller never sees Draft/Archived titles, authors or metadata.
     The agent-console caller that manages drafts must pass published_only=False
-    explicitly (it is tickets:view/kb:view gated, so only staff reach it)."""
+    explicitly (it is tickets:view/kb:view gated, so only staff reach it).
+    rd-rca-kb: the published view is also public-only (agents-only articles stay off the portal) unless an
+    agent-side caller passes include_internal=True."""
     q = db.query(HDArticle).filter(HDArticle.tenant_id == tid)
     if published_only:
         q = q.filter(HDArticle.status == "Published")
+        if not include_internal:
+            q = q.filter(public_only())
     rows = q.order_by(HDArticle.updated_at.desc()).all()
     cats: Counter = Counter()
     articles = []
@@ -78,6 +83,7 @@ def list_articles(db: Session, tid: int, published_only: bool = True) -> dict:
             "author": a.author,
             "modified": iso(a.updated_at),
             "views": a.views or 0,
+            "visibility": "public" if is_public(a) else "internal",  # rd-rca-kb
             "helpful": 0,
             "not_helpful": 0,
         })
@@ -169,7 +175,7 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
     a = _get_article(db, tid, name)
     if not a:
         raise HTTPException(status_code=404, detail="not found")
-    if not _is_agent(db, tid, email) and a.status != "Published":
+    if not _is_agent(db, tid, email) and not requester_may_read(a):  # rd-rca-kb: + agents-only articles
         raise HTTPException(status_code=403, detail="Access denied")
     feedback = (
         db.query(HDArticleFeedback.feedback)
@@ -183,6 +189,7 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
         "author": a.author,  # GAP: Frappe returned an avatar-info dict (see header)
         "creation": iso(a.created_at),
         "status": a.status,
+        "visibility": "public" if is_public(a) else "internal",  # rd-rca-kb
         "published_on": iso(a.published_on),
         "modified": iso(a.updated_at),
         "category_name": a.category.category_name if a.category else None,
@@ -194,7 +201,7 @@ def get_article(db: Session, tid: int, name: str, email: Optional[str]) -> dict:
     }
 
 
-def get_categories(db: Session, tid: int, include_empty: bool = False) -> dict:
+def get_categories(db: Session, tid: int, include_empty: bool = False, include_internal: bool = True) -> dict:
     """knowledge_base.get_categories: published counts, drop empties, sort desc.
     include_empty keeps categories with no published article (KB admin move target)."""
     rows = (
@@ -204,13 +211,9 @@ def get_categories(db: Session, tid: int, include_empty: bool = False) -> dict:
     )
     out = []
     for c in rows:
-        count = (
-            db.query(HDArticle)
-            .filter(HDArticle.tenant_id == tid,
-                    HDArticle.category_id == c.id,
-                    HDArticle.status == "Published")
-            .count()
-        )
+        q = db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.category_id == c.id,
+                                       HDArticle.status == "Published")
+        count = (q if include_internal else q.filter(public_only())).count()
         if count > 0 or include_empty:
             out.append({
                 "name": str(c.id),
@@ -222,18 +225,14 @@ def get_categories(db: Session, tid: int, include_empty: bool = False) -> dict:
     return {"categories": out}
 
 
-def get_category_articles(db: Session, tid: int, category: str) -> dict:
+def get_category_articles(db: Session, tid: int, category: str, include_internal: bool = True) -> dict:
     """knowledge_base.get_category_articles: published articles, 100-char text preview."""
     cat = _get_category(db, tid, category)
     if not cat:
         return {"articles": []}
-    rows = (
-        db.query(HDArticle)
-        .filter(HDArticle.tenant_id == tid,
-                HDArticle.category_id == cat.id,
-                HDArticle.status == "Published")
-        .all()
-    )
+    q = db.query(HDArticle).filter(HDArticle.tenant_id == tid, HDArticle.category_id == cat.id,
+                                   HDArticle.status == "Published")
+    rows = (q if include_internal else q.filter(public_only())).all()
     return {"articles": [{
         "name": str(a.id),
         "title": a.title,
@@ -256,7 +255,7 @@ def get_article_stats(db: Session, tid: int, name: str, email: Optional[str]) ->
     a = _get_article(db, tid, name)
     if not a:
         raise HTTPException(status_code=404, detail="not found")
-    if not _is_agent(db, tid, email) and a.status != "Published":
+    if not _is_agent(db, tid, email) and not requester_may_read(a):  # rd-rca-kb: + agents-only articles
         raise HTTPException(status_code=403, detail="Access denied")
     likes = (
         db.query(HDArticleFeedback)
@@ -305,6 +304,7 @@ def create_article(db: Session, tid: int, email: Optional[str], payload: dict) -
         status=payload.get("status") or "Draft",
         content=clean_rich(payload.get("content")),  # rte
         author=email,
+        visibility=payload.get("visibility") if payload.get("visibility") in VISIBILITIES else "public",  # rd-rca-kb
     )
     _apply_save_hooks(a)
     db.add(a)
@@ -332,6 +332,8 @@ def update_article(db: Session, tid: int, name: str, email: Optional[str],
         a.content = clean_rich(payload["content"])  # rte
     if payload.get("status") is not None:
         a.status = payload["status"]
+    if payload.get("visibility") in VISIBILITIES:  # rd-rca-kb
+        a.visibility = payload["visibility"]
 
     _apply_save_hooks(a)
     db.commit()
@@ -471,6 +473,7 @@ class ArticleBody(BaseModel):
     content: Optional[str] = None
     status: Optional[str] = None
     category_id: Optional[int] = None
+    visibility: Optional[Literal["public", "internal"]] = None  # rd-rca-kb: internal = agents only
 
 
 class CategoryCreate(BaseModel):
@@ -564,7 +567,8 @@ def r_get_categories(all: bool = False, db: Session = Depends(get_db),
     tid = tenant_id(db)
     # empty (draft-only) categories are staff detail; requesters keep the published view
     from .dashboard import _is_manager  # lazy: dashboard → analytics → … import order
-    return get_categories(db, tid, include_empty=all and (_is_agent(db, tid, user.email) or _is_manager(db, user)))
+    agent = _is_agent(db, tid, user.email)
+    return get_categories(db, tid, include_empty=all and (agent or _is_manager(db, user)), include_internal=agent)
 
 
 @kb_write_router.get("/kb/categories/{category}/title")
@@ -573,8 +577,10 @@ def r_category_title(category: str, db: Session = Depends(get_db), _: bool = Dep
 
 
 @kb_write_router.get("/kb/categories/{category}/articles")
-def r_category_articles(category: str, db: Session = Depends(get_db), _: bool = Depends(require_kb_view)):
-    return get_category_articles(db, tenant_id(db), category)
+def r_category_articles(category: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                        _: bool = Depends(require_kb_view)):
+    tid = tenant_id(db)
+    return get_category_articles(db, tid, category, include_internal=_is_agent(db, tid, user.email))  # rd-rca-kb
 
 
 @kb_write_router.post("/kb/categories")

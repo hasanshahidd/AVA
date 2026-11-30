@@ -292,6 +292,14 @@ def round_the_clock(db: Session, ticket, sla) -> bool:
     return bool(t and (t[0] or "").strip().lower() in ROUND_THE_CLOCK)
 
 
+def round_the_clock_codes(db: Session, tid: int) -> set:
+    """{(process, priority code)} whose target says 24x7: the same rule round_the_clock()
+    applies per ticket, so Settings can show each policy row's real calendar."""
+    rows = (db.query(HDSLATarget.process, HDSLATarget.priority_code, HDSLATarget.service_window)
+            .filter(HDSLATarget.tenant_id == tid, HDSLATarget.priority_code.isnot(None)).all())
+    return {(p, c) for p, c, w in rows if (w or "").strip().lower() in ROUND_THE_CLOCK}
+
+
 def unify(db: Session, tid: int) -> int:
     """Boot heal: canonical priorities, renamed references, one target row per
     process x code, policies mirrored from targets. Idempotent; commits."""

@@ -82,7 +82,7 @@ def suggest(db: Session, tid: int, ticket, limit: int = 5) -> list:
         return []
     already = _linked_ids(db, tid, ticket.id)
     scored = []
-    for a in kb.list_articles(db, tid, published_only=True)["articles"]:
+    for a in kb.list_articles(db, tid, published_only=True, include_internal=True)["articles"]:  # agents: both
         try:
             if int(a["name"]) in already:
                 continue

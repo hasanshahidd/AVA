@@ -1044,7 +1044,7 @@ def _build_service_day_rows(payload_list) -> list:
 _SLA_SCALARS = (
     "service_level", "description", "enabled", "default_sla", "rank",
     "condition", "condition_json", "apply_sla_for_resolution",
-    "holiday_list_id", "default_priority_id",
+    "default_priority_id",
     "default_ticket_status_id", "ticket_reopen_status_id",
 )
 
@@ -1053,6 +1053,9 @@ def _apply_sla_scalars(sla, payload: dict) -> None:
     for f in _SLA_SCALARS:
         if f in payload and payload[f] is not None:
             setattr(sla, f, payload[f])
+    # null is a real choice here ("no holiday list"), so a sent None clears it
+    if "holiday_list_id" in payload:
+        sla.holiday_list_id = payload["holiday_list_id"]
     if "start_date" in payload:
         sla.start_date = _parse_date(payload.get("start_date"))
     if "end_date" in payload:
@@ -1121,7 +1124,19 @@ def list_sla(db: Session, tid: int) -> dict:
                   HDServiceLevelAgreement.service_level.asc())
         .all()
     )
-    return {"slas": [_sla_detail(s) for s in rows]}
+    # Each row says which calendar the engine really uses (recompute: a 24x7 target on a
+    # process policy runs round the clock; everything else uses the policy's working days).
+    always = sla_unify.round_the_clock_codes(db, tid)
+    out = []
+    for s in rows:
+        d, proc = _sla_detail(s), sla_unify.policy_process(s)
+        d["process"] = proc
+        codes = {p.id: (p.priority.code if p.priority else None) for p in s.priorities}
+        for p in d["priorities"]:
+            p["code"] = codes.get(p["id"])
+            p["round_the_clock"] = bool(proc) and (proc, p["code"]) in always
+        out.append(d)
+    return {"slas": out}
 
 
 def get_sla_config(db: Session, tid: int, name: str) -> dict:
@@ -1129,6 +1144,16 @@ def get_sla_config(db: Session, tid: int, name: str) -> dict:
     if not sla:
         raise HTTPException(status_code=404, detail="not found")
     return _sla_detail(sla)
+
+
+def _check_holiday_list(db: Session, tid: int, payload: dict) -> None:
+    """A holiday list picked on a policy must be one of this tenant's lists (checked only when sent)."""
+    hid = payload.get("holiday_list_id")
+    if hid is not None and not (
+            db.query(HDServiceHolidayList.id)
+            .filter(HDServiceHolidayList.id == hid, HDServiceHolidayList.tenant_id == tid).first()):
+        raise HTTPException(status_code=400,
+                            detail="That holiday list no longer exists. Pick another one.")
 
 
 def _validate_and_finalize_sla(db, tid, sla, apply_resolution, before) -> List[str]:
@@ -1145,6 +1170,7 @@ def _validate_and_finalize_sla(db, tid, sla, apply_resolution, before) -> List[s
 
 
 def create_sla(db: Session, tid: int, payload: dict) -> dict:
+    _check_holiday_list(db, tid, payload)
     sla = HDServiceLevelAgreement(tenant_id=tid, service_level=payload.get("service_level"))
     _apply_sla_scalars(sla, payload)
     sla.priorities = _build_priority_rows(payload.get("priorities"))
@@ -1167,6 +1193,7 @@ def update_sla(db: Session, tid: int, name: str, payload: dict) -> dict:
         "default_sla": bool(sla.default_sla),
         "enabled": bool(sla.enabled),
     }
+    _check_holiday_list(db, tid, payload)
     _apply_sla_scalars(sla, payload)
     if payload.get("priorities") is not None:
         sla.priorities = _build_priority_rows(payload["priorities"])
@@ -1487,7 +1514,8 @@ def create_sla_ep(body: SLAConfigIn, db: Session = Depends(get_db),
 @config_router.put("/sla/{name}")
 def update_sla_ep(name: str, body: SLAConfigIn, db: Session = Depends(get_db),
                   _: bool = Depends(require_settings_manage)):
-    return update_sla(db, tenant_id(db), name, body.model_dump())
+    # only the fields sent: a partial edit (the list's holiday-list picker) keeps the rest
+    return update_sla(db, tenant_id(db), name, body.model_dump(exclude_unset=True))
 
 
 @config_router.delete("/sla/{name}")

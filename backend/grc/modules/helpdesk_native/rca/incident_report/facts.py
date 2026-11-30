@@ -275,6 +275,10 @@ def build_facts(tenant_id: str, incident_id: UUID | str, now: datetime.datetime 
         # an incident resolved without an end time ended when it was last seen, as in the overview
         ended = (incident.end_time or incident.last_seen_time) if resolved else None
         analysis = latest_rca(session, tenant_id, incident.id)
+        if analysis is None:  # CAIVA rd-rca-kb: a linked incident's RCA is its problem's (root_cause.py)
+            from grc.modules.helpdesk_native.root_cause import linked_problems
+            analysis = next(filter(None, (latest_rca(session, tenant_id, p.id)
+                                          for p in linked_problems(session, tenant_id, incident.id))), None)
         rca = _rca(analysis, m)
         fix = _fix(tenant_id, incident.id, session, m)
         deliveries = _deliveries(session, tenant_id, incident.id, m)

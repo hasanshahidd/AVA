@@ -27,11 +27,14 @@ Idiom (mirrors catalogue_admin.py / cmdb_admin.py):
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func, or_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -50,7 +53,10 @@ from ...models import (
     HDTicket,
     HDTicketPriority,
     HDTicketStatus,
+    Role,
+    RolePermission,
     Team,
+    UserRole,
     get_db,
 )
 from .common import iso, require_settings_manage, require_settings_view, tenant_id
@@ -58,6 +64,8 @@ from .audit import hd_audit
 from . import sla_unify
 from .html_sanitize import RICH_MAX, clean_rich  # ui-polish
 from ...routers.auth_router import require_auth
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/helpdesk/admin/governance", tags=["Help Desk Governance Admin (native)"])
 
@@ -1106,11 +1114,42 @@ def _role_row(r: HDRoleMap) -> dict:
     }
 
 
+def _ava_roles(db: Session, tid: int) -> dict:
+    """{CAIVA role name: {name, permissions, members}}: what a Help Desk role's rbac_preset
+    (= Role.name, see approvals._user_role_codes) grants and how many people hold it here.
+    A tenant role overrides a system role of the same name."""
+    try:
+        with db.begin_nested():  # savepoint: a missing RBAC table must not abort the request
+            roles = (db.query(Role.id, Role.name, Role.tenant_id)
+                     .filter(or_(Role.tenant_id == tid, Role.tenant_id.is_(None))).all())
+            perms = dict(db.query(RolePermission.role_id, func.count(RolePermission.id))
+                         .group_by(RolePermission.role_id).all())
+            members = dict(db.query(UserRole.role_id, func.count(func.distinct(UserRole.user_id)))
+                           .filter(UserRole.tenant_id == tid).group_by(UserRole.role_id).all())
+    except SQLAlchemyError:
+        logger.warning("helpdesk governance: CAIVA role lookup failed tenant=%s", tid, exc_info=True)
+        return {}
+    out: dict = {}
+    for rid, name, rtid in sorted(roles, key=lambda r: r[2] is not None):  # system first, tenant wins
+        prev = out.get(name, {})
+        out[name] = {"name": name, "permissions": int(perms.get(rid, 0)),
+                     "members": int(members.get(rid, 0)) + prev.get("members", 0)}
+    return out
+
+
 def list_roles(db: Session, tid: int) -> dict:
     rows = (
         db.query(HDRoleMap).filter(HDRoleMap.tenant_id == tid).order_by(HDRoleMap.code.asc()).all()
     )
-    return {"roles": [_role_row(r) for r in rows]}
+    ava = _ava_roles(db, tid)
+    out = []
+    for r in rows:
+        d, hit = _role_row(r), ava.get(r.rbac_preset or "")
+        # None = unmapped or the mapped CAIVA role no longer exists (the screen says which)
+        d["permissions"] = hit["permissions"] if hit else None
+        d["members"] = hit["members"] if hit else None
+        out.append(d)
+    return {"roles": out, "ava_roles": sorted(ava.values(), key=lambda x: x["name"].lower())}
 
 
 def update_role(db: Session, tid: int, rid: int, body: RoleMapUpdate) -> dict:

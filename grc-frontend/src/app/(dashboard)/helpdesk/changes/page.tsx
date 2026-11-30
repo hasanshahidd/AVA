@@ -9,7 +9,7 @@
 import Link from "next/link";
 import { useMemo, useRef } from "react";
 import { CalendarDays, GitPullRequest, Inbox, Rocket, Search, ShieldAlert } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, slaNotApplicable, slaStatusLabel, timeAgo, useHd, utcDate } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, slaNotApplicable, slaPaused, slaStatusLabel, timeAgo, useHd, utcDate } from "../_ui";
 import { Btn } from "../_admin";
 import { ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
@@ -102,7 +102,7 @@ export default function HelpDeskChanges() {
               <td className="px-4 py-2.5 text-[12.5px] capitalize text-[#475569]">{t.change_type || "—"}</td>
               <td className="px-4 py-2.5"><PlannedWindow start={t.planned_start} end={t.planned_end} /></td>
               <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
-              <td className="px-4 py-2.5"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} waiting={changeSlaWaiting(t)} na={slaNotApplicable(t)} /></td>
+              <td className="px-4 py-2.5"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} waiting={changeSlaWaiting(t)} na={slaNotApplicable(t)} paused={slaPaused(t)} /></td>
               <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
               <td className="px-4 py-2.5 text-right"><ChangeActions change={t} onChanged={reload} /></td>
             </tr>

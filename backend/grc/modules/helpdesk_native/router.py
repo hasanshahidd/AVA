@@ -395,6 +395,8 @@ helpdesk_native_router.include_router(service_request.router)               # /h
 helpdesk_native_router.include_router(itsm_seed.router)                     # /helpdesk/itsm/seed (per-tenant ITSM seeder)
 helpdesk_native_router.include_router(request_templates.router)             # /helpdesk/request-templates + /helpdesk/sla-preview
 helpdesk_native_router.include_router(portal.router)                        # /helpdesk/portal/* (end-user requester surface)
+from . import portal_home  # noqa: E402 — rd-portal: portal AI status, popular items, approval history
+helpdesk_native_router.include_router(portal_home.router)                   # /helpdesk/portal/ai-status|popular|my-approvals/history
 helpdesk_native_router.include_router(attachments.router)                   # /helpdesk/tickets/{id}/attachments + download (persisted files)
 helpdesk_native_router.include_router(ticket_cis.router)                     # /helpdesk/tickets/{id}/impacted-cis (Batch 4 linkage B)
 helpdesk_native_router.include_router(convert.router)                        # /helpdesk/tickets/{id}/convert (B13/B19 → problem/change)
@@ -440,3 +442,6 @@ helpdesk_native_router.include_router(change_risk_ai.router)                 # /
 from . import holidays, routing_setup  # noqa: E402 — r5-ops: named holidays + routing setup checklist
 helpdesk_native_router.include_router(holidays.router)                       # /helpdesk/holiday-lists/{id}/holidays (r5-ops)
 helpdesk_native_router.include_router(routing_setup.router)                  # /helpdesk/routing-setup (r5-ops)
+from . import root_cause, incident_reports  # noqa: E402 — rd-rca-kb: RCA per ITIL process; Reports → Incident reports
+helpdesk_native_router.include_router(root_cause.router)                     # /helpdesk/tickets/{id}/root-cause + find-root-cause (rd-rca-kb)
+helpdesk_native_router.include_router(incident_reports.router)               # /helpdesk/incident-reports (+ /eligible) (rd-rca-kb)

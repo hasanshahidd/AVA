@@ -572,7 +572,7 @@ export default function CatalogueAdminPage() {
 
       {tab === "categories" && (
         <EntityTab noun="Category" icon={FolderTree} rows={categories} loading={cats.loading} path="/categories"
-          fields={categoryFields} columns={categoryCols} reloadAll={reloadAll} />
+          fields={categoryFields} columns={categoryCols} reloadAll={reloadAll} ai="catalogue_category" />
       )}
       {tab === "services" && (
         <EntityTab noun="Business service" icon={Layers} rows={services} loading={svcs.loading} path="/services"

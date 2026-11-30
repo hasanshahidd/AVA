@@ -65,8 +65,9 @@ export default function KbArticle() {
         Published ones in the portal. The eye and thumb counts are reader views and helpful / not helpful votes. To change the text,
         category or status, go back to the Knowledge Base list and use Edit on this article.
       </HowThisWorks>
-      <article className="prose prose-sm max-w-none rounded-2xl border border-slate-200 bg-white p-6">
-        <RichView value={a.content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></RichView>
+      {/* qa7 #11: no typography plugin here, so Markdown gets the editor's document styles too (numbered steps) */}
+      <article className="max-w-none rounded-2xl border border-slate-200 bg-white p-6">
+        <RichView value={a.content} className="rte-sm"><div className="rte-content rte-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></div></RichView>
       </article>
       <KbAttachments files={a.attachments} />
     </div>

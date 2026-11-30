@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 from ...models import GRCUser, HDAiSuggestion, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import ai_assist_forms as forms
-from . import ai_relevance
+from . import ai_kb_first, ai_relevance
 from .audit import hd_audit
 from .html_sanitize import html_to_text  # ui-polish
 from .common import _require_any, current_user_email, require_edit, require_settings_manage, require_settings_view, \
@@ -222,13 +222,22 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
                 confidence, ai_relevance.overlap(about, ctx.get("text") or ""))
             if confidence < MIN_CONFIDENCE:
                 continue
+        elif f.kind == "choice" and not _named(f, label, ctx):
+            # qa7 #17: the shown confidence follows the evidence, not the AI's habit of rating everything 0.9:
+            # words the option shares with the text set it; a pure judgement call stays below "High"
+            opt = next((o for o in opts if str(o[0]) == str(value)), (value, label))
+            rel = ai_relevance.overlap(" ".join(str(x) for x in opt[1:]), ctx.get("text") or "")  # name + what it handles
+            confidence = ai_relevance.matched_confidence(confidence, rel) if rel > 0                 else min(confidence, ai_relevance.JUDGED_MAX)
+            if confidence < MIN_CONFIDENCE:
+                continue
         if f.grounded and not ai_relevance.grounded(value, ctx.get("text") or ""):
             continue  # e.g. a supplier the title never names
         if confidence > MAX_INFERRED and not _named(f, label, ctx):
             confidence = MAX_INFERRED
         reason = " ".join(str(item.get("reason") or "").split())[:MAX_REASON]
         picked[f.key] = {"field": f.key, "field_label": f.label, "value": value, "label": label,
-                         "confidence": round(confidence, 2), "reason": redact.text(reason) if redact else reason}
+                         "confidence": round(confidence, 2), "reason": redact.text(reason) if redact else reason,
+                         "source": "ai"}
     if consistent:
         picked = consistent(picked, ctx.get("parts"))
     merged = {**values, **{k: _norm(s["value"]) for k, s in picked.items()}}
@@ -272,15 +281,19 @@ def _value(f: forms.Field, opts, raw: str, redact) -> Optional[tuple]:
 
 
 def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection=None,
-        switch: str = "ai_form_suggestions", wanted=None) -> dict:
+        switch: str = "ai_form_suggestions", wanted=None, ticket_id: Optional[int] = None) -> dict:
     """Suggestions for one form, as the API returns them, unless the tenant turned ``switch`` off.
-    ``connection``: for tests."""
+    A ``kb_first`` form takes what a strong knowledge-base match settles first (``kb_match`` names it); the AI
+    is asked only for the fields it left open. ``connection``: for tests."""
     from .rca.ai import client as ai_client
     from .rca.rca.redaction import Redactor
 
     text, values = _clean(spec, text, values)
     out: dict = {"configured": True, "enabled": True, "suggestions": []}
-    if sum(len(v.strip()) for v in text.values()) < MIN_TEXT:
+    # qa7 #6: what the person wrote in the form's own text fields (a title) counts too
+    typed = sum(len(v.strip()) for v in text.values()) + sum(
+        len(values.get(f.key, "")) for f in spec.fields if f.kind == "text" and f.key not in text)
+    if typed < MIN_TEXT:
         return out
     if spec.local:
         local = [{**s, "field_label": next(f.label for f in spec.fields if f.key == s["field"]),
@@ -304,6 +317,18 @@ def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection
         offered = _offered(db, tid, spec, ctx, wanted)
         if not offered:  # e.g. no saved replies to pick from: say so instead of an empty panel
             return {**out, "note": NOTHING_TO_PICK}
+        if spec.kb_first:
+            match = ai_kb_first.find(db, tid, ctx["text"], exclude_ticket=ticket_id)
+            from_kb = ai_kb_first.fill(db, tid, offered, values, match, ctx) if match else []
+            if from_kb:
+                out["kb_match"] = from_kb[0]["kb"]
+                out["suggestions"] = out["suggestions"] + from_kb
+                settled = {s["field"] for s in from_kb}
+                values = {**values, **{s["field"]: _norm(s["value"]) for s in from_kb}}
+                ctx = {**ctx, "values": values}
+                offered = [(f, o) for f, o in offered if f.key not in settled]
+                if not offered:
+                    return out  # the knowledge base settled every field: no AI call
         redact = Redactor(extra=connection.masks)
         try:
             raw = _ask(connection, _prompt(spec, offered, text, values, redact), spec.plain)
@@ -490,7 +515,8 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
             raise HTTPException(status_code=404, detail="Ticket not found.")
         text["ticket"] = _thread(db, tid, t) if spec.thread else \
             f"{t.subject or ''}\n{_category_line(db, tid, t)}{(t.description or '')[:MAX_TEXT]}"
-    return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None)
+    return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None,
+               ticket_id=int(body.ticket) if body.ticket and body.ticket.isdigit() else None)
 
 
 def _thread(db: Session, tid, t: HDTicket) -> str:

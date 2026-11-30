@@ -35,6 +35,7 @@ from ...models import (
     HDRequestItem,
     HDServiceCategory,
     HDTicket,
+    HDTicketActivity,
     HDTicketFeedbackOption,
 )
 from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe
@@ -175,7 +176,15 @@ def my_requests(status: Optional[str] = None, q: Optional[str] = None,
                 _: bool = Depends(require_requester)):
     """List ONLY the caller's own requests (raised_by filtered at the SQL layer
     in list_tickets — never trusting a client-supplied owner)."""
-    return tickets.list_tickets(db, tenant_id(db), status, q, raised_by=email)
+    tid = tenant_id(db)
+    out = tickets.list_tickets(db, tid, status, q, raised_by=email)
+    # rd-portal: whether the team has replied yet, so the list says the next target (reply, then fix)
+    ids = [int(r["name"]) for r in out.get("tickets", []) if str(r.get("name") or "").isdigit()]
+    answered = {i for (i,) in db.query(HDTicket.id).filter(
+        HDTicket.tenant_id == tid, HDTicket.id.in_(ids or [-1]), HDTicket.first_responded_on.isnot(None))}
+    for r in out.get("tickets", []):
+        r["first_responded"] = str(r.get("name") or "").isdigit() and int(r["name"]) in answered
+    return out
 
 
 def _approval_summary(db: Session, tid: int, ticket_id: int, viewer: str) -> Optional[dict]:
@@ -196,6 +205,10 @@ def _approval_summary(db: Session, tid: int, ticket_id: int, viewer: str) -> Opt
     viewer_voted = (db.query(HDApprovalVote)
                     .filter_by(approval_id=ap.id, approver=viewer).first() is not None)
     t = db.query(HDTicket).filter_by(id=ticket_id, tenant_id=tid).first()
+    from .portal_home import name_of, person_names
+    votes = (db.query(HDApprovalVote).filter_by(approval_id=ap.id)
+             .order_by(HDApprovalVote.voted_at.asc(), HDApprovalVote.id.asc()).all())
+    names = person_names(db, [v.approver for v in votes])
     is_raiser = bool(t and (t.raised_by or "").lower() == (viewer or "").lower())
     return {
         "id": ap.id, "kind": ap.kind, "state": ap.state,
@@ -206,6 +219,10 @@ def _approval_summary(db: Session, tid: int, ticket_id: int, viewer: str) -> Opt
         "decided_at": ap.decided_at.isoformat() if ap.decided_at else None,
         # who it waits on, by name (the requester sees who will sign, not their emails)
         "waiting_on": [w["name"] for w in approver_resolve.waiting_on(db, tid, ap)],
+        # rd-portal: each decision so far, by name (the requester never sees approvers' addresses)
+        "votes": [{"name": name_of(names, v.approver), "decision": v.decision, "comment": v.comment,
+                   "at": v.voted_at.isoformat() if v.voted_at else None} for v in votes],
+        "stages": [s.get("label") for s in (ap.stages or []) if isinstance(s, dict)],
         # a requester can never approve their own request (segregation of duties)
         "can_vote": ap.state == "pending" and not viewer_voted and not is_raiser
         and (not ap.stages or (viewer or "").strip().lower() in approvals.stage_approver_emails(db, tid, ap)),
@@ -227,6 +244,7 @@ def request_detail(name: str, db: Session = Depends(get_db),
     detail["reopen_until"] = until.isoformat() if until else None
     if detail.get("ticket"):
         detail["ticket"]["feedback_rating"] = ticket.feedback_rating
+        detail["ticket"]["feedback_comment"] = ticket.feedback_extra  # rd-forms: their own comment, for "Change rating"
     return detail
 
 
@@ -361,7 +379,7 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket = _own_ticket(db, tid, name, email)
     if (ticket.status_category or "") != "Resolved":
         raise HTTPException(status_code=400, detail="You can rate a request once it's resolved.")
-    if (ticket.resolution_code or "") == "Cancelled by requester":
+    if (ticket.resolution_code or "") == "Cancelled by requester" or getattr(ticket, "cancelled_on", None):
         raise HTTPException(status_code=400, detail="A cancelled request has nothing to rate.")
     opt = (db.query(HDTicketFeedbackOption)
            .filter(HDTicketFeedbackOption.tenant_id == tid,
@@ -370,6 +388,10 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket.feedback_rating = body.rating
     ticket.feedback_id = opt.id if opt else None
     ticket.feedback_extra = (body.comment or "").strip() or None
+    # qa7 #7: a feedback event on the agent's timeline, with the comment when there is one
+    stars = max(1, min(5, int(round(float(body.rating or 0) * 5))))
+    note = f'{email} rated this request {stars}/5' + (f': "{ticket.feedback_extra[:400]}"' if ticket.feedback_extra else "")
+    db.add(HDTicketActivity(tenant_id=tid, ticket_id=ticket.id, action=note))
     db.commit()
     from .csat_followup import maybe_open_followup  # night-a: low rating -> follow-up ticket
     maybe_open_followup(db, tid, ticket, actor_email=email)
@@ -473,6 +495,10 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
     cats = db.query(HDServiceCategory).filter_by(tenant_id=tid, enabled=True).all()
     svcs = db.query(HDBusinessService).filter_by(tenant_id=tid, enabled=True).all()
     reqs = db.query(HDRequestItem).filter_by(tenant_id=tid, enabled=True).all()
+    from ...models import Team
+    from .portal_home import approver_label
+    team_ids = {r.fulfilment_team_id for r in reqs if r.fulfilment_team_id}
+    teams = dict(db.query(Team.id, Team.name).filter(Team.tenant_id == tid, Team.id.in_(team_ids)).all())         if team_ids else {}
     return {
         "categories": [{"id": c.id, "name": c.name, "description": c.description,
                         "parent_id": c.parent_id} for c in cats],
@@ -481,7 +507,10 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
         "requests": [{"id": r.id, "code": r.code, "name": r.name, "description": r.description,
                       "category_id": r.category_id, "business_service_id": r.business_service_id,
                       "approval_required": r.approval_required, "sla_hours": r.sla_hours,
-                      "cost": r.cost} for r in reqs],
+                      "cost": r.cost,
+                      # rd-portal: who signs it off, in words (never a ROLE-* code), and who fulfils it
+                      "approver": approver_label(db, tid, r.approver_role) if r.approval_required else None,
+                      "team": teams.get(r.fulfilment_team_id)} for r in reqs],
     }
 
 
@@ -500,7 +529,11 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
     if voted:
         q = q.filter(~HDApproval.id.in_(voted))
     out = []
-    for ap in q.order_by(HDApproval.id.desc()).all():
+    from .portal_home import name_of, person_names
+    rows = q.order_by(HDApproval.id.desc()).all()
+    names = person_names(db, [r for (r,) in db.query(HDTicket.raised_by).filter(
+        HDTicket.tenant_id == tid, HDTicket.id.in_([a.ticket_id for a in rows] or [-1]))])
+    for ap in rows:
         t = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
         # segregation of duties: the server rejects a vote on your own request
         if t is not None and (t.raised_by or "").strip().lower() == (email or "").strip().lower():
@@ -527,7 +560,7 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
             "subject": t.subject if t else None,
             "description": t.description if t else None,
             "process": t.process if t else None,
-            "requested_by": t.raised_by if t else None,
+            "requested_by": name_of(names, t.raised_by) if t else None,  # rd-portal: a name, not an email
             "ci": ci, "cost": cost, "risk": risk,
             "opened_at": ap.opened_at.isoformat() if ap.opened_at else None,
             "required_quorum": ap.required_quorum, "approve_count": approve_count,

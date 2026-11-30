@@ -17,6 +17,7 @@ import {
   Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, hdCall, useConfirmDelete,
 } from "../_admin";
 import { HowThisWorks } from "../_how";
+import { businessHoursOf } from "./_sla_calendar";
 
 const G = "/helpdesk/admin/governance/sla-targets";
 export const SLA_PROCESSES: [string, string][] = [
@@ -25,10 +26,10 @@ export const SLA_PROCESSES: [string, string][] = [
 const TYPE_ROWS: Record<string, string> = {
   incident: "Incident types", problem: "Problem types", change: "Change types", service_request: "Request types",
 };
-const WINDOWS: [string, string][] = [["24x7", "24x7 (round the clock)"], ["business hours", "Business hours (policy working days)"]];
-export const procLabel = (p?: string | null) => SLA_PROCESSES.find((x) => x[0] === p)?.[1] || p || "—";
+const WINDOWS: [string, string][] = [["24x7", "24×7 (round the clock)"], ["business hours", "Business hours (the policy's working days)"]];
+export const procLabel = (p?: string | null) => SLA_PROCESSES.find((x) => x[0] === p)?.[1] || p || "Not set";
 export function fmtMin(m?: number | null): string {
-  if (m === null || m === undefined) return "—";
+  if (m === null || m === undefined) return "Not tracked";
   if (m < 60) return `${m}m`;
   if (m < 1440) { const h = Math.floor(m / 60); const r = m % 60; return r ? `${h}h ${r}m` : `${h}h`; }
   const d = Math.floor(m / 1440); const h = Math.floor((m % 1440) / 60);
@@ -47,10 +48,11 @@ export function orderWarnings(prio: any[]): string[] {
   return out;
 }
 const numOrNull = (s: string) => (s.trim() && Number.isFinite(Number(s)) ? Number(s) : null);
-const windowLabel = (w?: string | null) => WINDOWS.find((x) => x[0] === (w || "").toLowerCase())?.[1] || w || "—";
+const isAlways = (w?: string | null) => ["24x7", "24/7"].includes((w || "").trim().toLowerCase());
 
 export function SlaTargetsSection() {
   const { data, loading, error, reload } = useHd<{ targets: any[] }>(G);
+  const slas = useHd<{ slas: any[] }>("/helpdesk/sla");  // the same policy calendar Settings → SLA policies shows
   const [edit, setEdit] = useState<{ target: any | null } | null>(null);
   const del = useConfirmDelete();
   const groups = useMemo(() => {
@@ -69,12 +71,23 @@ export function SlaTargetsSection() {
       )}
     </div>
   );
+  // Business hours = the process policy's working days, read from the policy itself so this page and
+  // SLA policies always say the same thing (sla.recompute: 24x7 → round the clock, else the policy calendar).
+  const windowCell = (t: any) => {
+    if (isAlways(t.service_window)) return <span className="font-medium text-[#005B96]">24×7 (round the clock)</span>;
+    const hours = slas.data ? businessHoursOf(slas.data.slas || [], t.process) : null;
+    return (
+      <span title="Counts only the working days and hours of this process's SLA policy, skipping its holiday list">
+        Business hours{hours ? <span className="text-[#64748B]">: {hours}</span> : slas.data ? <span className="text-amber-700">: no enabled {procLabel(t.process).toLowerCase()} policy</span> : null}
+      </span>
+    );
+  };
   const cells = (t: any) => (
     <>
-      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{windowLabel(t.service_window)}</td>
+      <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{windowCell(t)}</td>
       <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtMin(t.response_minutes)}</td>
       <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{fmtMin(t.resolution_minutes)}</td>
-      <td className="max-w-[240px] truncate px-4 py-2.5 text-[12.5px] text-[#64748B]" title={t.notes || ""}>{t.notes || "—"}</td>
+      <td className="max-w-[240px] truncate px-4 py-2.5 text-[12.5px] text-[#64748B]" title={t.notes || ""}>{t.notes || ""}</td>
       <td className="px-4 py-2.5">{rowActions(t)}</td>
     </>
   );
@@ -85,8 +98,8 @@ export function SlaTargetsSection() {
       <HowThisWorks id="settings-sla-targets">
         Every ticket has one of five priorities, <b>P1 – Critical</b> to <b>P5 – Planning</b>, the same names the portal,
         the ticket and reports show. <b>The priority sets the clock</b>: its row here gives the response and resolution
-        time for that process. A 24x7 row counts round the clock; a business-hours row counts only the working days and
-        holidays of the process&apos;s SLA policy above. Edit a row and new tickets get the new time straight away
+        time for that process. A 24×7 row counts round the clock; a business-hours row counts only the working days and
+        holidays of the process&apos;s policy in SLA policies (its hours are shown in the row). Edit a row and new tickets get the new time straight away
         (existing tickets pick it up the next time they change). Change, request and problem <b>types</b> (Emergency,
         Normal, Standard) are listed under their own heading: they describe the kind of work, not its priority.
       </HowThisWorks>
@@ -117,6 +130,12 @@ export function SlaTargetsSection() {
                         </tr>
                       ))}
                     </Table>
+                  )}
+                  {p === "change" && (
+                    <p className="m-0 mt-2 text-[12px] text-[#64748B]">
+                      Every change type (Standard, Normal, Major, Emergency) is timed by the change&apos;s priority in the table
+                      above; a type has no clock of its own.{types.length > 0 && " The type rows below are reference times kept from your ITSM workbook."}
+                    </p>
                   )}
                   {types.length > 0 && (
                     <div className="mt-2">
@@ -153,7 +172,7 @@ function SupportTiers() {
         a team in Governance → Support groups. Extra rules (notify, reassign, raise priority) live on the Escalations page.
       </p>
       <div className="mt-2 flex flex-wrap gap-3 text-[12.5px] font-medium">
-        <Link href="/helpdesk/admin/governance" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Support groups <ArrowRight size={13} /></Link>
+        <Link href="/helpdesk/admin/governance/support-groups" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Support groups <ArrowRight size={13} /></Link>
         <Link href="/helpdesk/admin/escalations" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Escalation rules <ArrowRight size={13} /></Link>
       </div>
     </div>

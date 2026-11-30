@@ -13,14 +13,16 @@
  * teams for routing/assignment, it no longer keeps its own team table.
  */
 import { useState } from "react";
-import { Pencil, Trash2, Check, Minus } from "lucide-react";
+import { Pencil, Trash2, Check, Minus, Timer } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
 import {
   Modal, Field, Input, Textarea, Select, Toggle, Btn, NewBtn,
   FormError, Note, Section, hdCall, useConfirmDelete,
 } from "../_admin";
-import { SlaTargetsSection } from "./_sla_targets";
-import { HolidayListsSection } from "./_holidays";
+import Link from "next/link";
+import { fmtMin } from "./_sla_targets";
+import { calendarLines } from "./_sla_calendar";
+import { EmptyCta } from "../_kit";
 import { RoutingSetupCard } from "./_routing_setup";
 import { CsatFollowupCard } from "./_csat";
 import { HowThisWorks } from "../_how";
@@ -51,94 +53,10 @@ export function RowActions({ onEdit, onDelete, deleting, editDisabled, deleteDis
   );
 }
 
+// a word, not only an icon: "Yes" / "No" reads the same in every table
 const yesNo = (v: boolean) =>
-  v ? <Check size={14} className="text-emerald-600" /> : <Minus size={14} className="text-[#CBD5E1]" />;
-
-// ════════════════════════════════════════════════════════════════════════════
-// DEPARTMENTS  (full CRUD + default team)
-// ════════════════════════════════════════════════════════════════════════════
-export function DepartmentsSection() {
-  const { data, loading, error, reload } = useHd<{ departments: any[] }>("/helpdesk/departments");
-  const teams = useHd<{ teams: any[] }>("/helpdesk/teams");
-  const [edit, setEdit] = useState<any | null>(null);
-  const [open, setOpen] = useState(false);
-  const del = useConfirmDelete();
-  const rows = data?.departments || [];
-  const teamList = teams.data?.teams || [];
-
-  const start = (row?: any) => { setEdit(row || null); setOpen(true); };
-
-  return (
-    <Section title="Departments" description="Generic service-desk groups (Sales, Finance, IT…). Tickets routed to a department flow to its default team."
-      action={<NewBtn label="New department" onClick={() => start()} />}>
-      <HowThisWorks id="settings-departments">
-        A department is what a requester or agent picks when raising a ticket (Sales, Finance, IT...). Give each one a
-        default team: a new ticket for that department is put on that team, then auto-assignment picks one of the
-        team&apos;s active agents. A team picked by hand on the New ticket form wins over the department&apos;s default.
-        Changing the default team only affects tickets raised after you save. Start by creating your teams in
-        Administration → Teams, then add a department here and choose its default team.
-      </HowThisWorks>
-      {error && <ErrorBanner msg={error} />}
-      <Note>Teams are managed in Administration → Teams.</Note>
-      {loading ? <Loading what="departments" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No departments yet" hint="Add your first department with New department so new tickets can be routed to a team." />
-        : (
-          <Table head={["Name", "Description", "Default team", "Enabled", ""]}>
-            {rows.map((d) => (
-              <tr key={d.id} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{d.name}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{d.description || "—"}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{d.default_team || "—"}</td>
-                <td className="px-4 py-2.5">{yesNo(d.enabled)}</td>
-                <td className="px-4 py-2.5">
-                  <RowActions onEdit={() => start(d)} deleting={del.pending === String(d.id)}
-                    onDelete={() => del.run(String(d.id), d.name, () => hdCall("delete", `/helpdesk/departments/${d.id}`), reload)} />
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      {open && <DepartmentForm row={edit} teams={teamList} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
-    </Section>
-  );
-}
-
-function DepartmentForm({ row, teams, onClose, onSaved }: { row: any | null; teams: any[]; onClose: () => void; onSaved: () => void }) {
-  const [name, setName] = useState(row?.name || "");
-  const [description, setDescription] = useState(row?.description || "");
-  const [defaultTeamId, setDefaultTeamId] = useState(row?.default_team_id ? String(row.default_team_id) : "");
-  const [enabled, setEnabled] = useState(row?.enabled ?? true);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const save = async () => {
-    if (!name.trim()) { setErr("Name is required."); return; }
-    setBusy(true); setErr(null);
-    const body = { name: name.trim(), description: description.trim() || null, default_team_id: defaultTeamId ? Number(defaultTeamId) : null, enabled };
-    const r = row ? await hdCall("put", `/helpdesk/departments/${row.id}`, body) : await hdCall("post", "/helpdesk/departments", body);
-    setBusy(false);
-    r.ok ? onSaved() : setErr(r.error || "Save failed.");
-  };
-
-  return (
-    <Modal open onClose={() => !busy && onClose()} title={row ? "Edit department" : "New department"}
-      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Save</Btn></>}>
-      <FormError msg={err} />
-      <div className="flex flex-col gap-3.5">
-        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. IT Support" autoFocus /></Field>
-        <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
-        <AiSuggest form="department" text={{ name, description }} fields={{ description: [description, setDescription], default_team: [defaultTeamId, setDefaultTeamId] }} />
-        <Field label="Default team" hint="Tickets for this department route here, then the assignment engine picks an agent.">
-          <Select value={defaultTeamId} onChange={(e) => setDefaultTeamId(e.target.value)}>
-            <option value="">— None —</option>
-            {teams.map((t) => <option key={t.id} value={t.id}>{t.team_name}</option>)}
-          </Select>
-        </Field>
-        <Toggle checked={enabled} onChange={setEnabled} label="Enabled" />
-      </div>
-    </Modal>
-  );
-}
+  v ? <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-emerald-700"><Check size={13} /> Yes</span>
+    : <span className="inline-flex items-center gap-1 text-[12.5px] text-[#94A3B8]"><Minus size={13} /> No</span>;
 
 // ════════════════════════════════════════════════════════════════════════════
 // AGENTS  (list + invite/create + active/availability toggle)
@@ -313,99 +231,7 @@ function AgentStatusForm({ row, onClose, onSaved }: { row: any | null; onClose: 
   );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// TICKET STATUSES  (list + create + edit + disable)
-// ════════════════════════════════════════════════════════════════════════════
-export function TicketStatusesSection() {
-  const { data, loading, error, reload } = useHd<{ ticket_statuses: any[] }>("/helpdesk/ticket-statuses");
-  const [edit, setEdit] = useState<any | null>(null);
-  const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState<string | null>(null);
-  const rows = data?.ticket_statuses || [];
-
-  const disable = async (s: any) => {
-    if (!(await confirmDialog({ message: `Disable the “${s.label_agent}” status?`, confirmLabel: "Disable", danger: true }))) return;
-    setPending(s.name);
-    const r = await hdCall("post", `/helpdesk/ticket-statuses/${s.name}/disable`);
-    setPending(null);
-    if (r.ok) reload(); else void alertDialog(r.error || "The status could not be disabled. Please try again.", "Could not disable");
-  };
-
-  return (
-    <Section title="Ticket statuses" description="The workflow states a ticket moves through. Each belongs to a category (Open / Paused / Resolved)."
-      action={<NewBtn label="New status" onClick={() => { setEdit(null); setOpen(true); }} />}>
-      <HowThisWorks id="settings-ticket-statuses">
-        A status&apos;s category decides what it means: Open statuses keep the SLA clock running, Paused statuses stop
-        it until the ticket moves on, and Resolved statuses end it. A new ticket starts at the enabled Open status
-        with the lowest order for its process, so set the order to put your statuses in sequence. Statuses are
-        disabled rather than deleted; a disabled status is no longer offered, and one used as a default or reopen
-        status by an SLA policy or the General settings can&apos;t be disabled.
-      </HowThisWorks>
-      {error && <ErrorBanner msg={error} />}
-      {loading ? <Loading what="statuses" />
-        : rows.length === 0 ? <Empty icon={Pencil} title="No ticket statuses yet" hint="Add your first status with New status, starting with an Open one such as New." />
-        : (
-          <Table head={["Agent label", "Category", "Order", "Enabled", ""]}>
-            {rows.map((s) => (
-              <tr key={s.name} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{s.label_agent}</td>
-                <td className="px-4 py-2.5"><Chip value={s.category} /></td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{s.order ?? "—"}</td>
-                <td className="px-4 py-2.5">{yesNo(s.enabled)}</td>
-                <td className="px-4 py-2.5">
-                  <div className="flex items-center justify-end gap-1">
-                    <button onClick={() => { setEdit(s); setOpen(true); }} className="grid h-7 w-7 place-items-center rounded-lg text-[#64748B] hover:bg-[#F6F7FB]"><Pencil size={14} /></button>
-                    {s.enabled && <Btn busy={pending === s.name} onClick={() => disable(s)}>Disable</Btn>}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      {open && <TicketStatusForm row={edit} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); reload(); }} />}
-    </Section>
-  );
-}
-
-function TicketStatusForm({ row, onClose, onSaved }: { row: any | null; onClose: () => void; onSaved: () => void }) {
-  const [labelAgent, setLabelAgent] = useState(row?.label_agent || "");
-  const [labelCustomer, setLabelCustomer] = useState(row?.label_customer || "");
-  const [category, setCategory] = useState(row?.category || "Open");
-  const [order, setOrder] = useState<string>(row?.order != null ? String(row.order) : "");
-  const [color, setColor] = useState(row?.color || "");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const save = async () => {
-    if (!labelAgent.trim()) { setErr("Agent label is required."); return; }
-    setBusy(true); setErr(null);
-    const body: any = { label_agent: labelAgent.trim(), category, label_customer: labelCustomer.trim() || null, color: color.trim() || null, order: order === "" ? null : Number(order) };
-    const r = row ? await hdCall("put", `/helpdesk/ticket-statuses/${row.name}`, body) : await hdCall("post", "/helpdesk/ticket-statuses", body);
-    setBusy(false);
-    r.ok ? onSaved() : setErr(r.error || "Save failed.");
-  };
-
-  return (
-    <Modal open onClose={() => !busy && onClose()} title={row ? "Edit ticket status" : "New ticket status"}
-      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" onClick={save} busy={busy}>Save</Btn></>}>
-      <FormError msg={err} />
-      <div className="flex flex-col gap-3.5">
-        <Field label="Agent label" required><Input value={labelAgent} onChange={(e) => setLabelAgent(e.target.value)} placeholder="e.g. In Progress" autoFocus /></Field>
-        <Field label="Customer label"><Input value={labelCustomer} onChange={(e) => setLabelCustomer(e.target.value)} placeholder="What the customer sees" /></Field>
-        <AiSuggest form="ticket_status" text={{ label_agent: labelAgent }} fields={{ category: [category, setCategory], label_customer: [labelCustomer, setLabelCustomer] }} />
-        <div className="grid grid-cols-2 gap-3.5">
-          <Field label="Category" required>
-            <Select value={category} onChange={(e) => setCategory(e.target.value)}>
-              {["Open", "Paused", "Resolved"].map((c) => <option key={c} value={c}>{c}</option>)}
-            </Select>
-          </Field>
-          <Field label="Order"><Input type="number" value={order} onChange={(e) => setOrder(e.target.value)} /></Field>
-        </div>
-        <Field label="Colour" hint="Any CSS colour or token."><Input value={color} onChange={(e) => setColor(e.target.value)} placeholder="#2563EB" /></Field>
-      </div>
-    </Modal>
-  );
-}
+// Ticket statuses: see ./_statuses.tsx
 
 // ════════════════════════════════════════════════════════════════════════════
 // TICKET TYPES  (full CRUD — list carries id; system types can't be deleted)
@@ -433,7 +259,7 @@ export function TicketTypesSection() {
             {rows.map((t) => (
               <tr key={t.id} className="hover:bg-[#F9FAFC]">
                 <td className="px-4 py-2.5 font-medium text-[#0F172A]">{t.name}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.description || "—"}</td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{t.description || <span className="text-[#94A3B8]">No description</span>}</td>
                 <td className="px-4 py-2.5">{yesNo(!!t.is_system)}</td>
                 <td className="px-4 py-2.5">{yesNo(!!t.disabled)}</td>
                 <td className="px-4 py-2.5">
@@ -493,12 +319,16 @@ export function PrioritiesSection() {
 
   return (
     <Section title="Priorities" description="The five priorities tickets carry, P1 – Critical to P5 – Planning, from your ITSM workbook."
-      action={<NewBtn label="New priority" onClick={() => { setEdit(null); setOpen(true); }} />}>
+      action={<div className="flex items-center gap-2">
+        <Link href="/helpdesk/admin/governance/priority-matrix" className="inline-flex h-8 items-center rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">Priority matrix</Link>
+        <NewBtn label="New priority" onClick={() => { setEdit(null); setOpen(true); }} />
+      </div>}>
       <HowThisWorks id="settings-priorities">
         Every ticket carries one of these priorities, and the same name shows everywhere: the portal, the ticket,
-        lists, reports, emails and SLA targets. When an agent or requester gives impact and urgency, the priority
-        matrix (Service Desk Admin → Governance) picks the priority. The priority sets the SLA clock: its response and
-        resolution times are in Settings → SLA &amp; business hours → Priority targets. Support tiers L1/L2/L3 are not
+        lists, reports, emails and SLA targets. When an agent or requester gives impact and urgency, the{" "}
+        <Link href="/helpdesk/admin/governance/priority-matrix" className="font-semibold text-[#005B96] hover:underline">priority matrix</Link>{" "}
+        (in Governance) picks the priority. The priority sets the SLA clock: its response and resolution times are the{" "}
+        <Link href="/helpdesk/settings/sla-targets" className="font-semibold text-[#005B96] hover:underline">Priority targets</Link>. Support tiers L1/L2/L3 are not
         priorities; they are who the ticket escalates to. A priority you add takes a Severity from the P1–P5 scale, so an
         escalation that raises the priority moves tickets in the right order. Disabling a priority hides it from new choices; tickets
         that already have it keep it.
@@ -511,8 +341,8 @@ export function PrioritiesSection() {
             {[...rows].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)).map((p) => (
               <tr key={p.id} className="hover:bg-[#F9FAFC]">
                 <td className="px-4 py-2.5 font-medium text-[#0F172A]">{p.name}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{p.code || "—"}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{p.description || "—"}</td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{p.code || <span className="text-[#94A3B8]">Not on the P1–P5 scale</span>}</td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{p.description || <span className="text-[#94A3B8]">No description</span>}</td>
                 <td className="px-4 py-2.5">{yesNo(!!p.disabled)}</td>
                 <td className="px-4 py-2.5">
                   <RowActions onEdit={() => { setEdit(p); setOpen(true); }} deleting={del.pending === String(p.id)}
@@ -592,7 +422,7 @@ export function FeedbackSection() {
           <Table head={["Label", "Rating", "Disabled", ""]}>
             {rows.map((o) => (
               <tr key={o.name} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{o.label || "—"}</td>
+                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{o.label || <span className="font-normal text-[#94A3B8]">No label</span>}</td>
                 <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{o.rating}</td>
                 <td className="px-4 py-2.5">{yesNo(!!o.disabled)}</td>
                 <td className="px-4 py-2.5">
@@ -647,6 +477,15 @@ function FeedbackForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
 // read-only summary that links here.
 // ════════════════════════════════════════════════════════════════════════════
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+/** qa7 #5: the SLA policy's "Fill with AI" suggests one of these working patterns (ai_assist_forms.SLA_PATTERNS). */
+type Day = { workday: string; on: boolean; start: string; end: string };
+const PATTERNS: Record<string, (i: number) => Omit<Day, "workday">> = {
+  business: (i) => ({ on: i < 5, start: "09:00", end: "17:00" }),
+  extended: (i) => ({ on: i < 6, start: "08:00", end: "20:00" }),
+  "24x7": () => ({ on: true, start: "00:00", end: "23:59" }),
+};
+const patternOf = (days: Day[]) =>
+  Object.keys(PATTERNS).find((k) => days.every((d, i) => { const p = PATTERNS[k](i); return d.on === p.on && (!d.on || (d.start === p.start && d.end === p.end)); })) || "";
 const hrs = (secs?: number | null) => (secs == null ? "" : String(Math.round((secs / 3600) * 100) / 100));
 
 export function SlaSection() {
@@ -654,42 +493,100 @@ export function SlaSection() {
   const holidays = useHd<{ holiday_lists: any[] }>("/helpdesk/holiday-lists");
   const priorities = useHd<{ priorities: any[] }>("/helpdesk/priorities");
   const [edit, setEdit] = useState<{ row: any | null } | null>(null);
+  const [picking, setPicking] = useState<string | null>(null);
+  const [pickMsg, setPickMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const del = useConfirmDelete();
   const slas = data?.slas || [];
+  const lists = holidays.data?.holiday_lists || [];
 
   // The /helpdesk/priorities catalogue is the source for the SLA priority pickers.
   const priorityMap = (priorities.data?.priorities || []).map((p) => ({ id: p.id, label: p.name }));
 
+  // the list's holiday picker: a partial save, so Default / Enabled / targets stay as they are
+  const pickHolidays = async (s: any, value: string) => {
+    setPicking(s.name); setPickMsg(null);
+    const r = await hdCall("put", `/helpdesk/sla/${s.name}`, { service_level: s.service_level, holiday_list_id: value ? Number(value) : null });
+    setPicking(null);
+    const list = lists.find((h) => String(h.name) === value);
+    setPickMsg(r.ok
+      ? { ok: true, text: list ? `${s.service_level} now skips the dates in ${list.holiday_list_name}.` : `${s.service_level} no longer uses a holiday list: public holidays count as working days.` }
+      : { ok: false, text: r.error || "The holiday list was not changed. Please try again." });
+    if (r.ok) reload();
+  };
+
   return (
-    <Section title="SLA policies & business hours" description="Response/resolution targets per priority, the working days they're measured against, and holiday lists."
+    <Section title="SLA policies" description="Response and resolution targets per priority, the working days they're measured against, and the holiday list each one skips."
       action={<NewBtn label="New SLA policy" onClick={() => setEdit({ row: null })} disabled={priorityMap.length === 0} />}>
       <HowThisWorks id="settings-sla">
         The priority sets the clock; the support tiers are who gets the ticket when the clock runs out. Each process
-        (Incident, Service request, Change, Problem) has a policy whose times per priority are the Priority targets
-        further down: edit either one and the other follows, so the ticket, the portal and this screen always agree.
-        A policy counts only its working days and hours and skips its holiday list, unless the priority&apos;s target is
-        24x7. Deadlines are worked out when a ticket is created and again when its status or other fields change.
+        (Incident, Service request, Change, Problem) has a policy whose times per priority are the{" "}
+        <Link href="/helpdesk/settings/sla-targets" className="font-semibold text-[#005B96] hover:underline">Priority targets</Link>:
+        edit either one and the other follows, so the ticket, the portal and this screen always agree.
+        A policy counts only its working days and hours and skips its holiday list, except for a priority whose target is
+        24×7: that priority&apos;s clock runs round the clock, every day. The <b>Clock runs</b> column shows exactly which
+        priorities run on which calendar. Each process policy applies to tickets of its own process. A policy marked
+        Default would catch any ticket no other policy matches; with no Default, such a ticket is timed straight from its
+        process&apos;s priority target. Change types (Standard, Normal, Major, Emergency) do not have clocks of their own: a
+        change is timed by its priority in the Change SLA. Deadlines are worked out when a ticket is created and again when its status or other fields change.
         Pre-breach warnings alert the assignee before a deadline is missed; a missed deadline escalates the ticket to
-        the next support tier (L1 → L2 → L3, see the bottom of this page).
+        the next support tier (L1 → L2 → L3, set in{" "}
+        <Link href="/helpdesk/admin/governance/support-groups" className="font-semibold text-[#005B96] hover:underline">Governance → Support groups</Link>).
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
-      {priorityMap.length === 0 && (
+      {priorityMap.length === 0 && !priorities.loading && (
         <Note>Create at least one <b>Priority</b> first — an SLA policy sets a target for each priority to track.</Note>
       )}
+      {pickMsg && (
+        <div role="status" className={`rounded-lg border px-3 py-2 text-[12.5px] ${pickMsg.ok ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-rose-200 bg-rose-50 text-rose-700"}`}>{pickMsg.text}</div>
+      )}
 
+      {!loading && slas.length > 0 && !slas.some((s) => s.default_sla) && (
+        <Note>No policy is marked <b>Default</b>. That is fine while every ticket belongs to a process with its own policy:
+          a ticket that matches no policy (for example one with no process) is timed straight from its process&apos;s
+          priority target, round the clock. Mark a policy Default only if you want it to catch those tickets instead.</Note>
+      )}
+      <div id="sla-policies" />
       {loading ? <Loading what="SLA policies" />
-        : slas.length === 0 ? <Empty icon={Pencil} title="No SLA policies yet" hint="Add your first policy with New SLA policy and mark it Default." />
-        : (
-          <Table head={["Policy", "Default", "Targets (response / resolution)", "Working days", "Holiday list", "Enabled", ""]}>
+        : slas.length === 0 ? (
+          <EmptyCta icon={Timer} title="No SLA policies yet" hint="A policy gives every priority a response and resolution time. Add one and mark it Default."
+            action={<NewBtn label="New SLA policy" onClick={() => setEdit({ row: null })} disabled={priorityMap.length === 0} />} />
+        ) : (
+          <Table head={["Policy", "Default", "Targets (response / resolution)", "Clock runs", "Holiday list", "Enabled", ""]}>
             {slas.map((s) => (
-              <tr key={s.name} className="hover:bg-[#F9FAFC]">
-                <td className="px-4 py-2.5 font-medium text-[#0F172A]">{s.service_level}</td>
-                <td className="px-4 py-2.5">{yesNo(!!s.default_sla)}</td>
-                <td className="px-4 py-2.5 text-[12px] text-[#475569]">
-                  {(s.priorities || []).map((p: any) => `${p.priority || "?"} ${hrs(p.response_time)}h / ${p.resolution_time != null ? `${hrs(p.resolution_time)}h` : "—"}`).join(" · ") || "—"}
+              <tr key={s.name} className="align-top hover:bg-[#F9FAFC]">
+                <td className="px-4 py-2.5">
+                  <div className="font-medium text-[#0F172A]">{s.service_level}</div>
+                  {s.description && <div className="text-[12px] text-[#64748B]">{s.description}</div>}
                 </td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{(s.service_days || []).length}</td>
-                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">{s.holiday_list || "—"}</td>
+                <td className="px-4 py-2.5">{s.default_sla ? yesNo(true) : <span className="text-[12.5px] text-[#94A3B8]" title={s.process ? `Applies to ${s.process.replace(/_/g, " ")} tickets` : "Applies when its condition matches"}>No</span>}</td>
+                <td className="px-4 py-2.5 text-[12px] text-[#475569]">
+                  {(s.priorities || []).length === 0 ? <span className="text-amber-700">No priorities tracked</span> : (
+                    <ul className="m-0 list-none space-y-0.5 p-0">
+                      {(s.priorities || []).map((p: any) => (
+                        <li key={p.priority_id ?? p.priority}>
+                          <span className="font-medium text-[#334155]">{p.priority || "Priority removed"}</span>{" "}
+                          {fmtMin(secMin(p.response_time))} / {p.resolution_time != null ? fmtMin(secMin(p.resolution_time)) : "not tracked"}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </td>
+                <td className="px-4 py-2.5 text-[12.5px] text-[#475569]">
+                  <ul className="m-0 list-none space-y-0.5 p-0">
+                    {calendarLines(s).map((l) => (
+                      <li key={l.who}><span className="font-medium text-[#334155]">{l.who}:</span>{" "}
+                        <span className={l.always ? "font-medium text-[#005B96]" : ""}>{l.when}</span></li>
+                    ))}
+                  </ul>
+                </td>
+                <td className="w-44 px-4 py-2">
+                  <Select value={s.holiday_list_id != null ? String(s.holiday_list_id) : ""} disabled={picking === s.name || holidays.loading}
+                    aria-label={`Holiday list for ${s.service_level}`} title="Dates in this list do not count towards the SLA clock"
+                    onChange={(e) => pickHolidays(s, e.target.value)}>
+                    <option value="">No holiday list</option>
+                    {lists.map((h) => <option key={h.name} value={String(h.name)}>{h.holiday_list_name}</option>)}
+                  </Select>
+                </td>
                 <td className="px-4 py-2.5">{yesNo(!!s.enabled)}</td>
                 <td className="px-4 py-2.5">
                   <RowActions onEdit={() => setEdit({ row: s })} deleting={del.pending === s.name}
@@ -699,19 +596,21 @@ export function SlaSection() {
             ))}
           </Table>
         )}
+      {lists.length === 0 && !holidays.loading && slas.length > 0 && (
+        <Note>No holiday lists yet, so deadlines can fall on public holidays.{" "}
+          <Link href="/helpdesk/settings/holidays" className="font-semibold text-[#005B96] hover:underline">Create a holiday list</Link>, then pick it here.</Note>
+      )}
 
-      {edit && <SlaForm row={edit.row} priorities={priorityMap} holidayLists={holidays.data?.holiday_lists || []} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
+      {edit && <SlaForm row={edit.row} priorities={priorityMap} holidayLists={lists} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
 
-      <div className="mt-6"><SlaWarningsCard /></div>
-      <div className="mt-6"><SlaTargetsSection /></div>
-      <div className="mt-6">
-        <HolidayListsSection />
-      </div>
+      <div className="mt-4"><SlaWarningsCard /></div>
     </Section>
   );
 }
 
-function SlaWarningsCard() {
+const secMin = (secs?: number | null) => (secs == null ? null : Math.round(secs / 60));
+
+export function SlaWarningsCard() {
   const { data, loading, reload } = useHd<any>("/helpdesk/settings");
   const [draft, setDraft] = useState<{ w1: string; w2: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -803,6 +702,11 @@ function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Policy name" required><Input value={serviceLevel} onChange={(e) => setServiceLevel(e.target.value)} placeholder="e.g. Standard" autoFocus /></Field>
+        <AiSuggest form="sla_policy" text={{ service_level: serviceLevel }} fields={{
+          working_pattern: [patternOf(days), (v: string) => PATTERNS[v] && setDays(WEEKDAYS.map((d, i) => ({ workday: d, ...PATTERNS[v](i) })))],
+          apply_sla_for_resolution: [applyResolution, (v: boolean) => setApplyResolution(!!v)],
+          holiday_list_id: [holidayListId, (v: string) => setHolidayListId(String(v ?? ""))],
+        }} />
         <div className="flex flex-wrap gap-5">
           <Toggle checked={enabled} onChange={setEnabled} label="Enabled" />
           <Toggle checked={defaultSla} onChange={setDefaultSla} label="Default policy" />
@@ -850,7 +754,7 @@ function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any
 
         <Field label="Holiday list">
           <Select value={holidayListId} onChange={(e) => setHolidayListId(e.target.value)}>
-            <option value="">— None —</option>
+            <option value="">No holiday list (holidays count as working days)</option>
             {holidayLists.map((h) => <option key={h.name} value={h.name}>{h.holiday_list_name}</option>)}
           </Select>
         </Field>

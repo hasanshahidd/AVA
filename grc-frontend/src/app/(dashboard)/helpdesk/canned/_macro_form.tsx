@@ -12,6 +12,7 @@ import { useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
 import { AiSuggest } from "../_ai_assist";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
+import { toEditorHtml } from "@/components/editor/content";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 export type MacroAction = { action_type: string; value: string };
@@ -89,7 +90,7 @@ export function MacroForm({ row, onClose, onSaved }: { row: any | null; onClose:
           <RichEditor value={message} onChange={setMessage} placeholders minHeight={150}
             placeholder="Hi, thanks for reporting {{ subject }}. Could you send us the logs from the last hour?" />
         </Field>
-        <AiSuggest form="macro" text={{ message }} fields={{ title: [title, setTitle] }} />
+        <AiSuggest form="macro" text={{ message, title }} fields={{ title: [title, setTitle], message: [message, (v: string) => setMessage(toEditorHtml(v))] }} />
         <div>
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[11.5px] font-semibold text-[#475569]">Actions (run in order after the reply is sent)</span>

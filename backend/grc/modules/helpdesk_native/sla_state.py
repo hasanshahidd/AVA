@@ -61,7 +61,7 @@ def live_status(t, now: Optional[datetime] = None) -> Optional[str]:
         return "Failed"
     if is_cancelled(t):
         return NOT_APPLICABLE
-    if not (t.response_by or t.resolution_by):
+    if not (getattr(t, "response_by", None) or getattr(t, "resolution_by", None)):  # row dicts/fakes may omit them
         return t.agreement_status
     finished = t.status_category == "Resolved"
     probe = _Probe(t)

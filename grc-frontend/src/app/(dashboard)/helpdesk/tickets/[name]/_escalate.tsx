@@ -36,9 +36,9 @@ export function EscalateButton({ t, esc, onDone }: {
 
   return (
     <>
-      <button onClick={() => setOpen(true)} title={`Currently support tier L${esc.level} (escalation)`}
+      <button onClick={() => setOpen(true)} title={`Escalate: currently support tier L${esc.level}`} aria-label="Escalate"
         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-[13px] font-medium text-amber-700 hover:bg-amber-100">
-        <ArrowUpCircle size={14} /> Escalate
+        <ArrowUpCircle size={14} /> <span className="hidden min-[1420px]:inline">Escalate</span>
       </button>
       {open && (
         <Modal open onClose={() => { if (!busy) setOpen(false); }} title={`Escalate #${t.name} to support tier L${esc.level + 1}`}
