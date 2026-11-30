@@ -443,6 +443,52 @@ def score_inventory(db, tids, now=None):
             for m in s.get("metrics", []):
                 m["score"] = None
 
+    # ── Records behind each section score (the drawer of a dimension row) ─────
+    from .inventory_gaps import build_gaps
+
+    def _assets_of(vs):
+        return {aid for v in vs for aid in vuln_to_assets.get(v.id, set()) if aid in asset_ids}
+    _overdue_a = _assets_of([v for v in open_vulns if getattr(v, "due_date", None) and v.due_date < now])
+    _kev_open_a = _assets_of([v for v in kev if getattr(v, "status", None) not in ("resolved", "closed", "verified", "accepted")])
+    _danger_a = _assets_of([v for v in open_vulns if getattr(v, "kev_flag", None) or (getattr(v, "public_exploit_count", 0) or 0) > 0
+                            or (getattr(v, "epss_score", 0) or 0) >= 0.5])
+    _severe_unrem_a = _assets_of([v for v in severe_actionable if (getattr(v, "status", None) or "") not in _VULN_DONE])
+    _unrem_a = _assets_of([v for v in actionable if (getattr(v, "status", None) or "") not in _VULN_DONE])
+    _sla_missed_a = _assets_of([v for v in sla_dated if v.resolved_at > v.due_date])
+    _bad_exc_a = _assets_of([v for v in excepted if _bad_exception(v)])
+    _cis_fail = {aid: sum(1 for st in pm.values() if st == "failed") for aid, pm in per_asset_latest.items()}
+    _cis_err = {aid: sum(1 for st in pm.values() if st == "error") for aid, pm in per_asset_latest.items()}
+    _high_ids = {a.id for a in high_assets}
+    _managed = lambda a: getattr(a, "status", None) == "active" or getattr(a, "lifecycle_state", None) in ("active", "maintenance")
+    gaps = build_gaps(assets, {
+        "hygiene": [("No owner", lambda a: not has_owner(a)), ("No asset type", lambda a: not getattr(a, "asset_type", None)),
+                    ("No criticality", lambda a: not getattr(a, "criticality", None)),
+                    ("No data classification", lambda a: not getattr(a, "data_classification", None)),
+                    ("C/I/A not rated", lambda a: not cia(a)), ("No business function", lambda a: not getattr(a, "business_function", None))],
+        "criticality": [("Not in a criticality tier", lambda a: not getattr(a, "criticality", None)),
+                        ("No approved criticality assessment", lambda a: a.id not in assessed_ids),
+                        ("No derived criticality score", lambda a: getattr(a, "criticality_score", None) is None),
+                        ("High/critical but not assessed", lambda a: a.id in _high_ids and a.id not in assessed_ids)],
+        "vulnerability": [("Open critical/high finding", lambda a: a.id in assets_with_severe),
+                          ("Overdue open finding", lambda a: a.id in _overdue_a),
+                          ("Known-exploited (KEV) finding not resolved", lambda a: a.id in _kev_open_a),
+                          ("Open finding with a public exploit, KEV or EPSS >= 0.5", lambda a: a.id in _danger_a)],
+        "vuln_health": [("Findings not remediated", lambda a: a.id in _unrem_a),
+                        ("Critical/high not remediated", lambda a: a.id in _severe_unrem_a),
+                        ("Remediated after its SLA date", lambda a: a.id in _sla_missed_a),
+                        ("Expired or unapproved exception", lambda a: a.id in _bad_exc_a)],
+        "cis": [("Not CIS-scanned", lambda a: has_cis and a.id not in per_asset_latest),
+                ("CIS checks failing", lambda a: _cis_fail.get(a.id, 0) > 0),
+                ("CIS checks errored", lambda a: _cis_err.get(a.id, 0) > 0)],
+        "scan": [("Not seen by a scan in 30 days", stale),
+                 ("No OS profile", lambda a: not (getattr(a, "os_family", None) or getattr(a, "os_normalized", None))),
+                 ("No monitoring source", lambda a: not getattr(a, "last_seen_source", None))],
+        "lifecycle": [("Not actively managed", lambda a: not _managed(a)),
+                      ("Internet-facing without owner + criticality + assessment",
+                       lambda a: bool(getattr(a, "internet_facing", None)) and not (has_owner(a) and getattr(a, "criticality", None) and a.id in assessed_ids)),
+                      ("CDE asset not rated + assessed", lambda a: bool(getattr(a, "cde_environment", None)) and not (cia(a) and a.id in assessed_ids))],
+    })
+
     # ── Rolled-up ASSET BASIS for the headline governance counts ──────────────
     # One registrable (apex) domain = ONE managed asset (its subdomains fold in);
     # internal assets stay flat. This is the basis the Performance dashboard and the
@@ -455,7 +501,7 @@ def score_inventory(db, tids, now=None):
     for a in assets:
         u = _units.get(_unit_key(a))
         if u is None:
-            u = {"owner": False, "assessed": False, "cde": False, "stale": True, "external": _is_external(a)}
+            u = {"owner": False, "assessed": False, "cde": False, "stale": True, "external": _is_external(a), "rep": a.id}
             _units[_unit_key(a)] = u
         if has_owner(a):
             u["owner"] = True
@@ -502,6 +548,14 @@ def score_inventory(db, tids, now=None):
         "performance": {"score": perf, "grade": grade, "components": comps},
         "fleet_cis": fleet_cis,
         "sections": sections,
+        # the assets behind each section score, with the reason per asset (build_gaps)
+        "gaps": gaps,
+        # one asset id per rolled-up unit behind the attention counts (a drawer of exactly that many)
+        "attention_ids": {
+            "without_owner": [u["rep"] for u in _units.values() if not u["owner"]],
+            "unassessed": [u["rep"] for u in _units.values() if not u["assessed"]],
+            "stale": [u["rep"] for u in _units.values() if u["stale"]],
+        },
         "attention_queue": {
             # Rolled to the same managed-asset basis as counts.assets (one apex = one asset).
             "assets_without_owner": rolled_without_owner,

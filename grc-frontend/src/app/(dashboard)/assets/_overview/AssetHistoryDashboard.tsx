@@ -285,7 +285,7 @@ function AssetsCard({ items, totalAssets, days, changedIds }: { items: ChangeEnt
                   <Link href={`/assets/${a.id}/history`} title={a.type ? `${a.name} (${a.type})` : a.name}
                     className={`font-semibold truncate hover:underline rounded-sm ${FOCUS}`} style={{ color: BRAND }}>{a.name}</Link>
                   <span className="ml-auto tabular-nums whitespace-nowrap" style={{ color: SEC }}>
-                    <b style={{ color: INK }}><C f={{ days: String(days), asset: String(a.id) }} n={a.n} label={`Changes to ${a.name}`} /></b> change{a.n === 1 ? '' : 's'} · {a.fields.toLocaleString()} fields
+                    <b style={{ color: INK }}><C f={{ days: String(days), asset: String(a.id) }} n={a.n} label={`Changes to ${a.name}`} /></b> change{a.n === 1 ? '' : 's'} · <Link href={`/assets/${a.id}/history`} title={`The ${a.fields} field changes of ${a.name}, field by field`} className="underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{a.fields.toLocaleString()}</Link> fields
                   </span>
                 </div>
                 {/* Category mix of this asset's changes: one stacked bar + its legend. */}
@@ -293,7 +293,8 @@ function AssetsCard({ items, totalAssets, days, changedIds }: { items: ChangeEnt
                   {mix.map((c) => <span key={c} style={{ width: `${((a.cats.get(c) ?? 0) / sum) * 100}%`, background: categoryMeta(c).color }} />)}
                 </div>
                 <div className="flex flex-wrap gap-x-2.5 mt-1 text-[11.5px]" style={{ color: SEC }}>
-                  {mix.map((c) => <span key={c}><Dot color={categoryMeta(c).color} />{categoryMeta(c).label} {a.cats.get(c)}</span>)}
+                  {/* field tallies per category: each opens the asset's field-by-field history */}
+                  {mix.map((c) => <Link key={c} href={`/assets/${a.id}/history`} title={`${a.cats.get(c)} ${categoryMeta(c).label} field changes on ${a.name}: open its field history`} className="hover:text-[#005B96]"><Dot color={categoryMeta(c).color} />{categoryMeta(c).label} <span className="underline decoration-dotted underline-offset-[3px]">{a.cats.get(c)}</span></Link>)}
                   <span className="ml-auto" style={{ color: MUTED }}>last {relTime(a.last)}{a.type ? ` · ${a.type}` : ''}</span>
                 </div>
               </li>

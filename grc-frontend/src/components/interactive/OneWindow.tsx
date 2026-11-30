@@ -25,7 +25,12 @@ export function OneWindow({ children, className = '', style }: { children: React
     ro.observe(main);
     if (el.parentElement) ro.observe(el.parentElement); // something above grew (chips, a sub-tab row)
     window.addEventListener('resize', fit);
-    return () => { ro.disconnect(); window.removeEventListener('resize', fit); };
+    // something mounted ABOVE this region later (the module search bar after its count loads) moves its top without
+    // resizing main or the parent: refit on DOM changes in main, once per frame (was 22px over on CIS / History)
+    let raf = 0;
+    const mo = new MutationObserver(() => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; fit(); }); });
+    mo.observe(main, { childList: true, subtree: true });
+    return () => { ro.disconnect(); mo.disconnect(); if (raf) cancelAnimationFrame(raf); window.removeEventListener('resize', fit); };
   });
   return (
     <div ref={ref} data-one-window className={`scrollbar-thin ${className}`} style={{ position: 'relative', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', ...style }}>

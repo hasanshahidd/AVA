@@ -13,7 +13,7 @@
  * Tiles pass `pf.filters` to their queries. It is URL state, so it is per page by nature: another
  * route has another query string. Entity-agnostic: keys are facet keys of whatever the page shows.
  */
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
 import { exclude as excludeIn, selection as selectionIn, toggle as toggleIn, type Filters } from './filters';
 import { useUrlFilters } from './useUrlFilters';
 
@@ -49,3 +49,12 @@ export function usePageFilters(): PageFilterApi {
   if (!v) throw new Error('usePageFilters must be used inside <InteractiveRoot> (mounted in the dashboard layout).');
   return v;
 }
+
+/* A page whose figures drill with scope 'none' (each names its own basis) can still take Ctrl+click as a page
+   filter for ONE entity: it registers that entity here while mounted, and <Drill> toggles the datum into the
+   page filter for drills of that entity (the page shows the chip and honours it in its drawers). */
+let pageEntity: string | null = null;
+export function usePageEntity(entity: string) {
+  useEffect(() => { pageEntity = entity; return () => { if (pageEntity === entity) pageEntity = null; }; }, [entity]);
+}
+export const currentPageEntity = () => pageEntity;

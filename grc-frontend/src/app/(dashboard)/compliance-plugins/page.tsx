@@ -13,6 +13,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { useTabParam } from '@/lib/useTabParam';
 import { useUrlState } from '@/lib/interactive/nav';
 import { navigate } from '@/lib/interactive/nav';
+import { Drill } from '@/components/interactive/Drill';
 
 const CisIngestPage = lazy(() => import('./ingest/page'));
 const AssetsPanel = lazy(() => import('./_assets-panel'));
@@ -640,8 +641,9 @@ export default function CompliancePluginsPage() {
           </div>
           <div className={`text-2xl font-semibold mt-1 ${cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? 'text-gray-400' : 'text-blue-700'}`}
             data-your-pass-rate={kpi.passRate ?? ''} data-cis-low={cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? '1' : '0'} title={cisCoverage(kpi.assessed, kpi.passRateDenominator).note || undefined}>
-            {kpi.passRate !== null ? `${kpi.passRate}%` : '—'}
-            {kpi.passRate !== null && <span className="ml-1.5 text-[11px] font-normal text-gray-500">of {kpi.assessed.toLocaleString()} assessed{cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? ' · provisional' : ''}</span>}
+            {/* pass rate opens the passed results (numerator); "of N assessed" opens every assessed result (denominator) */}
+            {kpi.passRate !== null ? <Drill entity="cisResults" scope="none" filters={{ status: 'passed' }} label="Passed CIS checks (the pass rate's numerator)" variant="text" as="span">{`${kpi.passRate}%`}</Drill> : '—'}
+            {kpi.passRate !== null && <span className="ml-1.5 text-[11px] font-normal text-gray-500">of <Drill entity="cisResults" scope="none" filters={{ status: 'passed,failed' }} label="Assessed CIS checks (pass or fail)" variant="text" as="span">{kpi.assessed.toLocaleString()}</Drill> assessed{cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? ' · provisional' : ''}</span>}
           </div>
           <div className="text-xs text-gray-400 mt-1" title="Numerator = distinct rules whose latest run-by-you passed. Denominator = total approved rules. The All-team / Mine toggle drives only the Teammates panel below; this card always reflects your own coverage.">
             {kpi.assessed > 0 ? (

@@ -217,6 +217,9 @@ app.include_router(risks_router)
 app.include_router(governance_router)
 app.include_router(documents_router)
 app.include_router(assets_router)
+# Records behind dashboard figures without a list endpoint (interactive dashboards)
+from grc.routers.idash_drills_router import router as idash_drills_router
+app.include_router(idash_drills_router)
 
 # Smart asset import (Excel/CSV mapping wizard) — isolated module: grc/modules/asset_import
 from grc.modules.asset_import.router import router as asset_import_router

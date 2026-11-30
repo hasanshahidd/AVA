@@ -198,6 +198,7 @@ export default function RiskPostureWorkspace() {
     ...(pf.filters.department ? { department: pf.filters.department } : {}),
   }, {}, { tab: 'inventory' });
   const vulnIds = assets.filter((a) => (a.active_vulns ?? 0) > 0).map((a) => a.id);
+  const vulnIdsRisk = vulnIds.join(',');   // Ctrl+click on a findings figure filters the page to these hosts
 
   // A FINDINGS number: counted by the findings entity itself (distinct findings, the register's basis), so the pill
   // equals the drawer it opens. Summing each host's own count would count a finding shared by two hosts twice.
@@ -261,7 +262,7 @@ export default function RiskPostureWorkspace() {
               <>No asset has a risk score yet — connect telemetry or run a scan to measure posture across <N f={R} v={total} label="All managed assets" /> assets{hostNote}.</>
             ) : (
               <>Mean asset risk is <Drill entity="riskAssets" filters={{ ...R, scored: '1' }} label="Scored assets behind the mean risk" title="Scored assets, highest risk first" variant="text" as="span" className="font-semibold text-[#0F172A]">{avg}</Drill>/100 (<BandWord k={avgBand} />) across <N f={R} v={total} label="All managed assets" /> assets{hostNote} — <N f={{ ...R, band: 'severe' }} v={severe} label="Severe assets" /> severe, <N f={{ ...R, band: 'elevated' }} v={elevated} label="Elevated assets" /> elevated.
-                {' '}External <N f={{ ...R, side: 'external' }} v={extCount} label="External assets" /> avg <Hl>{D.extAvg ?? '—'}</Hl> · internal <N f={{ ...R, side: 'internal' }} v={intCount} label="Internal assets" /> avg <Hl>{D.intAvg ?? '—'}</Hl>.
+                {' '}External <N f={{ ...R, side: 'external' }} v={extCount} label="External assets" /> avg <Drill entity="riskAssets" filters={{ ...R, side: 'external', scored: '1' }} label="External scored assets behind this average" variant="text" as="span" className="font-semibold text-[#0F172A]">{D.extAvg ?? '—'}</Drill> · internal <N f={{ ...R, side: 'internal' }} v={intCount} label="Internal assets" /> avg <Drill entity="riskAssets" filters={{ ...R, side: 'internal', scored: '1' }} label="Internal scored assets behind this average" variant="text" as="span" className="font-semibold text-[#0F172A]">{D.intAvg ?? '—'}</Drill>.
                 {sweep.length > 0 && <>{' '}<Drill entity="assets" scope="none" filters={{ id: sweep.map((a) => a.id).join(',') }} count={sweep.length} label="Sweep-only hosts (scored, outside this roll-up)" variant="text" as="span" className="font-semibold text-[#0F172A]">{nfmt(sweep.length)}</Drill> sweep-only {sweep.length === 1 ? 'host is' : 'hosts are'} scored on {sweep.length === 1 ? 'its' : 'their'} own page ({sweep.map((a) => `${a.name} ${a.score ?? '—'}`).join(', ')}) but not counted here: never logged into, so not managed inventory.</>}</>
             )}
           </p>
@@ -460,7 +461,9 @@ export default function RiskPostureWorkspace() {
           <div className="flex flex-1 flex-col">
             <Insight>Scores blend five dimensions on your tenant's policy. Any dimension with no evidence drops out, so every asset is judged only on what's actually measured.</Insight>
             {weightRows.length ? (
-              <div className="flex-1"><BarList rows={weightRows} max={100} labelWidth={150} color={T.base} fill /></div>
+              /* every weight row opens the weight settings (the same drawer as Tune weights) */
+              <div className="idr flex-1 rounded-[8px]" data-variant="row" role="button" tabIndex={0} title="Open the weight settings for these dimensions"
+                onClick={tuneWeights} onKeyDown={(e) => { if (e.key === 'Enter') tuneWeights(); }}><BarList rows={weightRows} max={100} labelWidth={150} color={T.base} fill /></div>
             ) : <Empty compact title="Using default weights" />}
             <p className="m-0 mt-3 rounded-[8px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#64748B]">
               External assets use a fixed <b className="font-medium text-[#334155]">outside-in</b> model — exposure, exploitability, hygiene and business impact — not these weights.
@@ -509,13 +512,13 @@ export default function RiskPostureWorkspace() {
           <div className="flex flex-1 flex-col">
             <Insight>
               {D.avgDQ != null
-                ? <>The risk picture is <Hl>{D.avgDQ}%</Hl> complete on average. Hardening is measured on <Hl>{nfmt(n({ dim: 'cis', side: 'internal' }))}</Hl> of {nfmt(n({ side: 'internal' }))} internal hosts; the vulnerability dimension on <Hl>{nfmt(n({ dim: 'vuln' }))}</Hl> of {nfmt(hosts)} hosts.</>
+                ? <>The risk picture is <Hl>{D.avgDQ}%</Hl> complete on average. Hardening is measured on <N f={{ dim: 'cis', side: 'internal' }} v={n({ dim: 'cis', side: 'internal' })} label="Internal hosts with CIS hardening measured" /> of <N f={{ side: 'internal' }} v={n({ side: 'internal' })} label="Internal hosts" /> internal hosts; the vulnerability dimension on <N f={{ dim: 'vuln' }} v={n({ dim: 'vuln' })} label="Hosts scored on vulnerabilities" /> of <N f={{}} v={hosts} label="All scored hosts" /> hosts.</>
                 : <>Nothing is scored yet — connect telemetry or run a scan to start measuring coverage.</>}
             </Insight>
             <div className="flex flex-1 flex-col justify-between gap-2.5 py-1">
-              <CoverageBar label="CIS hardening scanned" f={{ dim: 'cis', side: 'internal' }} n={n({ dim: 'cis', side: 'internal' })} d={n({ side: 'internal' })} />
-              <CoverageBar label="Vulnerability dimension scored (internal model)" f={{ dim: 'vuln' }} n={n({ dim: 'vuln' })} d={hosts} />
-              <CoverageBar label="External hosts graded" f={{ side: 'external', scored: '1' }} n={n({ side: 'external', scored: '1' })} d={n({ side: 'external' })} />
+              <CoverageBar label="CIS hardening scanned" f={{ dim: 'cis', side: 'internal' }} n={n({ dim: 'cis', side: 'internal' })} d={n({ side: 'internal' })} df={{ side: 'internal' }} />
+              <CoverageBar label="Vulnerability dimension scored (internal model)" f={{ dim: 'vuln' }} n={n({ dim: 'vuln' })} d={hosts} df={{}} />
+              <CoverageBar label="External hosts graded" f={{ side: 'external', scored: '1' }} n={n({ side: 'external', scored: '1' })} d={n({ side: 'external' })} df={{ side: 'external' }} />
             </div>
             <div className="flex flex-wrap gap-1.5 pt-3">
               <GapPill f={{ criticality: 'na' }} n={n({ criticality: 'na' })} label="criticality not assessed" tone="warn" />
@@ -523,11 +526,14 @@ export default function RiskPostureWorkspace() {
               <GapPill f={{ scored: '0' }} n={n({ scored: '0' })} label="not yet scored" tone="muted" />
               {/* a FINDINGS number: opens the open findings on the hosts that carry them */}
               {vulnIds.length
-                ? <Drill entity="findings" scope="none" filters={{ asset: vulnIds.join(',') }} count={openFindings} label="Open findings linked to the scored hosts" title="Open findings on the scored hosts" variant="none"
+                ? <Drill entity="findings" scope="none" pageFilter={{ id: vulnIdsRisk }} filters={{ asset: vulnIds.join(',') }} count={openFindings} label="Open findings linked to the scored hosts" title="Open findings on the scored hosts" variant="none"
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E5EC] bg-white px-2.5 py-1 text-[11px] hover:bg-[#F6F7FB]">
                     <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">{openFindings == null ? '…' : nfmt(openFindings)}</b><span className="text-[#5B6673]">open findings on scored hosts</span><span className="text-[#C6CDD4]">›</span>
                   </Drill>
-                : <GapPill n={0} label="open findings on scored hosts" tone="danger" />}
+                : <Drill entity="findings" scope="none" filters={{ asset: '0' }} count={0} label="Open findings on scored hosts (none)" variant="none"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E5EC] bg-white px-2.5 py-1 text-[11px] hover:bg-[#F6F7FB]">
+                    <span className="h-[7px] w-[7px] rounded-full" style={{ background: '#B91C1C' }} /><b className="tabular-nums text-[#0F172A]">0</b><span className="text-[#5B6673]">open findings on scored hosts</span>
+                  </Drill>}
             </div>
           </div>
         </Card>
@@ -552,20 +558,21 @@ function Shell({ weightsOpen, setWeightsOpen, children }: { weightsOpen: boolean
   );
 }
 
-function CoverageBar({ label, n, d, f }: { label: string; n: number; d: number; f: Filters }) {
+/** the whole bar opens its numerator hosts; "of N" opens the denominator (df) */
+function CoverageBar({ label, n, d, f, df }: { label: string; n: number; d: number; f: Filters; df: Filters }) {
   const pct = d > 0 ? Math.round((n / d) * 100) : null;
   const full = pct != null && pct >= 90;
   const col = pct == null ? '#CBD5E1' : pct >= 75 ? '#047857' : pct >= 40 ? '#B45309' : '#B91C1C';
   return (
-    <div>
+    <Drill as="div" variant="row" entity="riskAssets" filters={f} count={n} label={label}>
       <div className="flex items-baseline justify-between text-[11.5px]">
         <span className="text-[#334155]">{label}</span>
-        <span className="tabular-nums text-[#64748B]">{d === 0 ? 'none in scope' : <><Drill entity="riskAssets" filters={f} count={n} label={label} variant="text" as="span" className="font-semibold text-[#0F172A]">{nfmt(n)}</Drill> of {nfmt(d)}{pct != null && <span className="ml-1 text-[#94A3B8]">· {pct}%{full ? '' : ''}</span>}</>}</span>
+        <span className="tabular-nums text-[#64748B]">{d === 0 ? 'none in scope' : <><b className="font-semibold text-[#0F172A]">{nfmt(n)}</b> of <Drill entity="riskAssets" filters={df} count={d} label={`${label}: all hosts in scope (the denominator)`} variant="text" as="span">{nfmt(d)}</Drill>{pct != null && <span className="ml-1 text-[#94A3B8]">· {pct}%{full ? '' : ''}</span>}</>}</span>
       </div>
       <div className="mt-1 h-[8px] overflow-hidden rounded-[4px] bg-[#EEF1F5]">
         {pct != null && <i className="block h-full rounded-[4px]" style={{ width: `${Math.max(pct, n > 0 ? 3 : 0)}%`, background: col }} />}
       </div>
-    </div>
+    </Drill>
   );
 }
 

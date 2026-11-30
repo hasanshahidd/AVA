@@ -2770,7 +2770,8 @@ export default function AssetDiscoveryPage() {
     <div ref={rootRef} className="asset-suite discovery-suite as-fadeup" style={{ padding: '4px 2px', zoom: 0.8, height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', boxSizing: 'border-box' }}>
       <div className="disc-cc" style={{ flexShrink: 0 }}><nav className="tabs" style={{ marginBottom: 18 }}>
         {TABS.map((t) => (
-          <a key={t.id} className={t.id === tab ? 'active' : ''} onClick={() => setTab(t.id)}>
+          <a key={t.id} role="tab" aria-selected={t.id === tab} tabIndex={0} title={t.id === 'inbox' && inboxN > 0 ? `The ${inboxN} hosts waiting for review` : undefined}
+            className={t.id === tab ? 'active' : ''} onClick={() => setTab(t.id)} onKeyDown={(e) => { if (e.key === 'Enter') setTab(t.id); }}>
             {t.label}{t.id === 'inbox' && inboxN > 0 && <span className="count">{inboxN}</span>}
           </a>
         ))}

@@ -44,7 +44,7 @@ import {
 import { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Drill, useRechartsDrill } from '@/components/interactive';
+import { Drill, FilterChips, useRechartsDrill } from '@/components/interactive';
 import { FindingsNum, FindingsTotal } from '@/components/interactive/FindingsNum';
 import { AssetsNum } from '@/components/interactive/AssetsNum';
 import type { Filters } from '@/lib/interactive/filters';
@@ -1053,6 +1053,9 @@ export default function VulnerabilityDashboardPage() {
   // â”€â”€ Render â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   return (
     <div data-olddash className="h-full overflow-y-auto space-y-4 sm:space-y-5 px-1 sm:px-2 pt-1">
+      {/* Ctrl+click on any figure filters the page: the chip is removable and every drawer opened from this page
+          honours it (the classic tiles themselves keep the whole-estate numbers, as the label says) */}
+      <FilterChips entity="findings" label="Drawers filtered by (tiles show the whole estate)" />
 
       {/* -- Header -- */}
       <div className="flex items-start justify-between gap-3 flex-wrap">

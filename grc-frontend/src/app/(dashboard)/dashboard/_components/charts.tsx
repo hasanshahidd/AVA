@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Drill } from '@/components/interactive';
 import type { Filters } from '@/lib/interactive/filters';
+import type { EntityKey } from '@/lib/interactive/entities';
 import { BAND, SEV, SEV_ORDER, T, alpha, day, fmtDay, nfmt, pctOf, share, type Sev } from './kit';
 
 /* ---------- semicircle gauge, 0-100 (risk: higher = worse) ---------- */
@@ -73,8 +74,11 @@ export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { 
    width: dashed empty track + muted "—", reason in the tooltip and the a11y label.
    `fill` spreads the rows over the card height. */
 export type BarRow = { key: string; label: ReactNode; n: number | null; c?: string; value?: string; title?: string };
-export function BarList({ rows, max, target, color = T.base, labelWidth = 132, missing = 'Not measured yet', stacked, fill }: {
+export type BarDrill = (r: BarRow) => { entity: EntityKey; filters: Filters; count?: number | null; label: string } | null;
+export function BarList({ rows, max, target, color = T.base, labelWidth = 132, missing = 'Not measured yet', stacked, fill, drillOf }: {
   rows: BarRow[]; max?: number; target?: number; color?: string; labelWidth?: number; missing?: string; stacked?: boolean; fill?: boolean;
+  /** each row opens the records behind it (a score row: the assets pulling it down) */
+  drillOf?: BarDrill;
 }) {
   const top = max ?? Math.max(1, ...rows.map((r) => r.n ?? 0));
   // sizing differs by mode: flex-1 in a row; w-full when stacked (flex-1 in the stacked
@@ -99,13 +103,17 @@ export function BarList({ rows, max, target, color = T.base, labelWidth = 132, m
             <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate text-[#334155]">{r.label}</span>{value(r)}</span>
             {track(r, 'w-full')}
           </li>
-        ) : (
-          <li key={r.key} className="flex items-center gap-2.5 text-[12px]" title={tip}>
+        ) : (() => {
+          const body = (<>
             <span className="min-w-0 truncate text-[#334155]" style={{ flex: `0 1 ${labelWidth}px` }}>{r.label}</span>
             {track(r, 'min-w-[40px] flex-1')}
             {value(r, 'w-[46px]')}
-          </li>
-        );
+          </>);
+          const d = drillOf?.(r);
+          return d
+            ? <Drill key={r.key} as="li" variant="row" scope="none" entity={d.entity} filters={d.filters} count={d.count} label={d.label} className="flex items-center gap-2.5 text-[12px]">{body}</Drill>
+            : <li key={r.key} className="flex items-center gap-2.5 text-[12px]" title={tip}>{body}</li>;
+        })();
       })}
     </ul>
   );
@@ -128,7 +136,9 @@ export type FlowDrill = (w: Week, kind: 'added' | 'resolved') => { filters: Filt
    findings first detected / resolved that week; Ctrl+click or a click-drag across weeks (`onBrush`)
    cross-filters the page by that date range; `inBrush` tints the selected weeks. Without those props it
    is the plain chart (Help Desk lens). */
-export function FlowChart({ weeks, drillOf, onBrush, inBrush }: {
+export function FlowChart({ weeks, drillOf, onBrush, inBrush, entity = 'findings' }: {
+  /** what a bar opens (default the findings first detected / resolved that week; Help Desk: tickets) */
+  entity?: EntityKey;
   weeks: Week[]; drillOf?: FlowDrill; onBrush?: (from: string, to: string) => void; inBrush?: (w: Week) => boolean;
 }) {
   const [hi, setHi] = useState<number | null>(null);
@@ -151,13 +161,13 @@ export function FlowChart({ weeks, drillOf, onBrush, inBrush }: {
     const style = { height: `${(n / top) * 100}%`, minHeight: n ? 2 : 0, background: kind === 'added' ? NEW_C : RES_C };
     if (!drillOf || !n) return <i className={cls} style={style} />;
     const d = drillOf(w, kind);
-    return <Drill as="i" variant="mark" peek={false} entity="findings" filters={d.filters} pageDatum={d.pageDatum} count={n} title={d.title}
+    return <Drill as="i" variant="mark" peek={false} entity={entity} filters={d.filters} pageDatum={d.pageDatum} count={n} title={d.title}
       label={`${range(w)}: ${kind === 'added' ? 'new' : 'resolved'}`} className={cls} style={style} />;
   };
   const cell = (w: Week, kind: 'added' | 'resolved') => {
     if (!drillOf) return nfmt(w[kind]);
     const d = drillOf(w, kind);
-    return <Drill as="span" variant="text" entity="findings" filters={d.filters} pageDatum={d.pageDatum} count={w[kind]} title={d.title} label={`${range(w)}: ${kind === 'added' ? 'new' : 'resolved'}`}>{nfmt(w[kind])}</Drill>;
+    return <Drill as="span" variant="text" entity={entity} filters={d.filters} pageDatum={d.pageDatum} count={w[kind]} title={d.title} label={`${range(w)}: ${kind === 'added' ? 'new' : 'resolved'}`}>{nfmt(w[kind])}</Drill>;
   };
   const top = niceCeil(Math.max(1, ...weeks.map((w) => Math.max(w.added, w.resolved))));
   const peak = weeks.reduce((b, w, i) => (w.added > weeks[b].added ? i : b), 0);

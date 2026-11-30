@@ -137,8 +137,10 @@ const riskAssets: EntityDef<RiskRow> = {
   groups: async (f, by, o) => {
     const out = new Map<string, GroupCount>();
     for (const a of applyRiskFilters(await loadRisk(), f, o?.q, o?.matchOn)) {
-      const key = groupKey(a, by);
-      out.set(key, { key, label: groupLabel(key, by), count: (out.get(key)?.count ?? 0) + 1 });
+      // dim is multi-valued (every dimension the host is measured on): count the host under each, as the filter matches
+      for (const key of by === 'dim' ? (a.known_dimensions ?? []) : [groupKey(a, by)]) {
+        out.set(key, { key, label: by === 'dim' ? (RISK_DIM[key] ?? key) : groupLabel(key, by), count: (out.get(key)?.count ?? 0) + 1 });
+      }
     }
     return Array.from(out.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   },

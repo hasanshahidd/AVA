@@ -235,15 +235,16 @@ export default function PerformancePage() {
         <Kpi icon={<ShieldAlert size={15} />} label="External posture grade" href="/asset-discovery" loading={easm.isLoading} busy={busyOf(easm)} unfiltered
           value={easm.data?.summary?.graded ? (easm.data.summary.avg_grade ?? '—') : '—'}
           sub={easm.data?.summary?.graded
-            ? <>avg {easm.data.summary.avg_score ?? '—'}/100 · <AssetNum ids={(easm.data.assets ?? []).map((a) => a.asset_id)} n={easm.data.summary.graded} label="Graded external hosts" className="!font-medium !text-inherit">{nfmt(easm.data.summary.graded)}</AssetNum> of {nfmt(easm.data.summary.total)} hosts graded</>
+            ? <>avg <AssetNum ids={(easm.data.assets ?? []).map((a) => a.asset_id)} n={easm.data.summary.graded} label="Graded external hosts behind the average score" className="!font-medium !text-inherit">{String(easm.data.summary.avg_score ?? '—')}</AssetNum>/100 · <AssetNum ids={(easm.data.assets ?? []).map((a) => a.asset_id)} n={easm.data.summary.graded} label="Graded external hosts" className="!font-medium !text-inherit">{nfmt(easm.data.summary.graded)}</AssetNum> of <Drill entity="assets" scope="none" filters={{ scope: 'all', side: 'external' }} label="External hosts (graded or not)" variant="text" as="span">{nfmt(easm.data.summary.total)}</Drill> hosts graded</>
             : easm.data ? <Link href="/asset-discovery"><Cta>No external scan yet · Run one</Cta></Link> : 'unavailable'} />
         <Kpi icon={<Activity size={15} />} label="Severe & elevated risk" href="/risk-posture" loading={risk.isLoading} loadingNote="scoring assets…" busy={busyOf(risk)} unfiltered
           value={risk.data?.summary ? <BandNum units={units} bands={['severe', 'elevated']} n={(risk.data.summary.by_band.severe ?? 0) + (risk.data.summary.by_band.elevated ?? 0)} label="Assets at severe or elevated risk">{nfmt((risk.data.summary.by_band.severe ?? 0) + (risk.data.summary.by_band.elevated ?? 0))}</BandNum> : '—'}
-          sub={risk.data?.summary ? <><BandNum units={units} bands={['severe']} n={risk.data.summary.by_band.severe ?? 0} label="Assets at severe risk" sub>{nfmt(risk.data.summary.by_band.severe ?? 0)} severe</BandNum> · <BandNum units={units} bands={['elevated']} n={risk.data.summary.by_band.elevated ?? 0} label="Assets at elevated risk" sub>{nfmt(risk.data.summary.by_band.elevated ?? 0)} elevated</BandNum> of {nfmt(risk.data.summary.asset_count)}</> : 'unavailable'} />
+          sub={risk.data?.summary ? <><BandNum units={units} bands={['severe']} n={risk.data.summary.by_band.severe ?? 0} label="Assets at severe risk" sub>{nfmt(risk.data.summary.by_band.severe ?? 0)} severe</BandNum> · <BandNum units={units} bands={['elevated']} n={risk.data.summary.by_band.elevated ?? 0} label="Assets at elevated risk" sub>{nfmt(risk.data.summary.by_band.elevated ?? 0)} elevated</BandNum> of <Drill entity="riskAssets" scope="none" filters={{ rollup: '1' }} label="Assets scored for risk" variant="text" as="span">{nfmt(risk.data.summary.asset_count)}</Drill></> : 'unavailable'} />
         <Kpi icon={<ClipboardCheck size={15} />} label="CIS benchmark coverage" href="/assets?tab=cis" loading={cis.isLoading} busy={busyOf(cis)} unfiltered
-          value={cis.data?.totals?.scanned && cis.data.totals.avg_pass_rate != null ? `${Math.round(cis.data.totals.avg_pass_rate)}%` : '—'}
+          value={cis.data?.totals?.scanned && cis.data.totals.avg_pass_rate != null
+            ? <Drill entity="cisAssets" scope="none" filters={{ coverage: 'scanned' }} count={cis.data.totals.scanned} label="Scanned assets behind the average pass rate (each with its own pass rate)" variant="text" as="span">{`${Math.round(cis.data.totals.avg_pass_rate)}%`}</Drill> : '—'}
           sub={cis.data?.totals
-            ? (cis.data.totals.scanned ? `pass rate · ${nfmt(cis.data.totals.scanned)} of ${nfmt(cis.data.totals.assets)} assets scanned` : <Link href="/assets?tab=cis"><Cta>No CIS scan yet · Run a CIS scan</Cta></Link>)
+            ? (cis.data.totals.scanned ? <>pass rate · <Drill entity="cisAssets" scope="none" filters={{ coverage: 'scanned' }} count={cis.data.totals.scanned} label="CIS-scanned assets" variant="text" as="span">{nfmt(cis.data.totals.scanned)}</Drill> of <Drill entity="cisAssets" scope="none" filters={{}} count={cis.data.totals.assets} label="Assets in the CIS view" variant="text" as="span">{nfmt(cis.data.totals.assets)}</Drill> assets scanned</> : <Link href="/assets?tab=cis"><Cta>No CIS scan yet · Run a CIS scan</Cta></Link>)
             : 'unavailable'} />
         <Kpi icon={<Landmark size={15} />} label="PCI-scoped assets" href="/assets?tab=inventory&pci=1" loading={inv.isLoading} busy={busyOf(inv)} unfiltered
           value={I ? <AssetNum ids={units && unitIds(units.filter((u) => u.cde))} n={(I.counts as any)?.cde_scoped ?? 0} label="PCI-scoped assets">{nfmt((I.counts as any)?.cde_scoped ?? 0)}</AssetNum> : '—'}
@@ -403,7 +404,7 @@ function PostureHero({ risk, assetsN, units }: { risk: Qs<RiskDash>; assetsN: nu
           <Gauge value={s.avg_score} color={tone.c} label={`Average asset risk ${s.avg_score.toFixed(1)} of 100, band ${tone.label}`} />
           <div className="pointer-events-none absolute inset-x-0 bottom-[24px] flex flex-col items-center">
             <span className="pointer-events-auto text-[30px] font-semibold leading-none text-[#0F172A]">
-              <Num entity="assets" scope="none" filters={idFilter(unitIds(scored))} label="Scored assets" title="Scored assets, highest risk first" disabled={scored.length !== s.scored_count}>{s.avg_score.toFixed(1)}</Num>
+              <Num entity="riskAssets" scope="none" filters={{ scored: '1' }} label="Scored assets behind the average, highest risk first" title="Scored assets, highest risk first">{s.avg_score.toFixed(1)}</Num>
             </span>
             <span className="mt-1 text-[10.5px] text-[#94A3B8]">avg risk / 100</span>
           </div>
@@ -491,7 +492,7 @@ function FlowCard({ q, flow, history, historyLoading }: {
             <Num entity="findings" filters={NEW(flow.prev30.from, flow.prev30.to)} pageDatum={{ first: span(flow.prev30.from, flow.prev30.to) }} count={flow.prev30.added} label="Findings first detected in the 30 days before">{nfmt(flow.prev30.added)}</Num>
             the 30 days before
             <b className="font-semibold tabular-nums" style={{ color: delta > 0 ? SEV_INK_UP : delta < 0 ? T.success : T.muted }} title="Change in newly detected findings, period over period">
-              {delta > 0 ? '▲' : delta < 0 ? '▼' : '■'} {delta > 0 ? '+' : ''}{nfmt(delta)}
+              {delta > 0 ? '▲' : delta < 0 ? '▼' : '■'} <Num entity="findings" filters={NEW(flow.last30.from, flow.last30.to)} pageDatum={{ first: span(flow.last30.from, flow.last30.to) }} count={flow.last30.added} label={`Change ${delta > 0 ? '+' : ''}${delta}: the findings new in the last 30 days (against the 30 days before)`}>{`${delta > 0 ? '+' : ''}${nfmt(delta)}`}</Num>
             </b>
           </p>
         )}

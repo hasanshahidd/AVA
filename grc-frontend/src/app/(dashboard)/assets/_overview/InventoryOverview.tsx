@@ -44,8 +44,10 @@ import {
   alpha, nfmt, pctOf, plural, share, type Tone,
 } from '../../dashboard/_components/kit';
 import { BarList, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
-import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, type Datum, type Filters } from '@/components/interactive';
+import { Drill, FilterChips, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, type Datum, type Filters } from '@/components/interactive';
 import { ASSET_FACETS } from '@/lib/interactive/assetBasis';
+import { getEntity } from '@/lib/interactive/entities';
+import { usePageEntity } from '@/lib/interactive/pageFilters';
 
 /* ---------- API shapes (only the fields this page reads; all additive keys optional) ---------- */
 type Named = { label: string; n: number; gap?: boolean };
@@ -173,6 +175,8 @@ const MODAL_CSS = [
 ].join('');
 
 export default function InventoryOverview() {
+  // Ctrl+click on an asset figure filters this page (chip below); its asset drawers honour the filter
+  usePageEntity('assets');
   const qc = useQueryClient();
   const estateQ = useQuery<Estate>({ queryKey: KEYS.estate, queryFn: async () => (await apiClient.get('/estate-overview')).data });
   const invQ = useQuery<InvOverview | null>({
@@ -197,6 +201,7 @@ export default function InventoryOverview() {
     // them. 12-col so the matrix (8) can run wider than the attention list (4); everything else pairs 6/6.
     <div data-inv-overview className="mx-auto grid w-full max-w-[1950px] grid-cols-1 gap-3 text-[#0F172A] xl:grid-cols-12" style={{ fontFamily: FONT, zoom: 0.8 }}>
       <style>{SCOPE_CSS}</style>
+      <div className="xl:col-span-12 empty:hidden"><FilterChips entity="assets" label="Page filter (Ctrl+click · carried to the register; tiles show the whole estate)" /></div>
 
       <EstateHeader estate={estateQ} inv={invQ} devices={devicesQ} className="xl:col-span-12"
         stamp={
@@ -322,12 +327,13 @@ function body<X>(q: Q<X>, what: string, render: (d: X) => ReactNode, rows = 6): 
    Tenant-agnostic on purpose: every tenant (incl. a brand-new one) sees the same capabilities.
    Run state is derived ONLY from what this page already loads; a category with no signal here
    reads "Not run yet" — never a guessed "Run". `signal` names the one source that can prove a run. */
-type ScanCat = { label: string; href?: string; signal?: 'cis' | 'vuln' };
+type ScanCat = { label: string; href?: string; signal?: 'cis' | 'vuln'; /** pentest lanes that run this scan */ lanes?: string[] };
 const SCAN_MENU: { domain: string; cats: ScanCat[] }[] = [
   { domain: 'Compliance', cats: [{ label: 'CIS Benchmark', href: '/assets?tab=cis', signal: 'cis' }] },
   { domain: 'Vulnerability', cats: [{ label: 'Network / host vulnerability scan (Nessus / Nexpose)', href: '/vulnerabilities', signal: 'vuln' }] },
-  { domain: 'Application & repo security', cats: ['CI/CD', 'SAST (source code)', 'SCA (dependencies)', 'Secrets', 'IaC / config', 'Mobile'].map((label) => ({ label, href: '/pentest' })) },
-  { domain: 'Infrastructure', cats: ['Cloud', 'Kubernetes', 'Database', 'Storage', 'Virtualization', 'Network', 'Host'].map((label) => ({ label, href: '/pentest' })) },
+  { domain: 'Application & repo security', cats: ['CI/CD', 'SAST (source code)', 'SCA (dependencies)', 'Secrets', 'IaC / config', 'Mobile'].map((label) => ({ label, href: '/pentest', lanes: ['repo', 'code'] })) },
+  { domain: 'Infrastructure', cats: ([['Cloud', ['cloud']], ['Kubernetes', ['k8s', 'container']], ['Database', ['database']], ['Storage', ['storage']], ['Virtualization', ['virtualization']],
+    ['Network', ['network']], ['Host', ['windows', 'linux', 'internal', 'internal-host', 'ad', 'internal-ad']]] as const).map(([label, lanes]) => ({ label, href: '/pentest', lanes: [...lanes] })) },
 ];
 /** Self-check: missing data -> false, so a fresh tenant shows every category "Not run yet".
     Vulnerability only has the open critical/high count in scope, so 0 can't prove a run -> "Not run yet". */
@@ -339,6 +345,9 @@ function scanRan(signal: ScanCat['signal'], estate?: Estate | null, inv?: InvOve
 const RAN_TONE: Tone = { label: 'Run', c: T.success, ink: T.success, bg: '#E7F5EE' };
 const NOT_RAN_TONE: Tone = { label: 'Not run yet', c: GREY, ink: '#475569', bg: '#F1F5F9' };
 function ScanCoverageCard({ estate, inv, className }: { estate: Q<Estate>; inv: Q<InvOverview>; className: string }) {
+  // the engagements run per lane: a category that ran opens its runs; one that never ran offers Launch
+  const lanes = useQuery({ queryKey: ['idash', 'scan-menu-lanes'], queryFn: () => getEntity('pentestRuns')!.groups!({}, 'lane'), staleTime: 60_000 });
+  const runsOf = (c: ScanCat) => (c.lanes ?? []).reduce((n, l) => n + (lanes.data?.find((g) => g.key.toLowerCase() === l)?.count ?? 0), 0);
   const loading = estate.isLoading || inv.isLoading;
   return (
     <Box title="What we scan" sub="Every scan CAIVA can run — and whether it has run on this estate" icon={<Radar size={14} />} accent={T.base} className={className}>
@@ -349,6 +358,17 @@ function ScanCoverageCard({ estate, inv, className }: { estate: Q<Estate>; inv: 
               <Eyebrow>{g.domain}</Eyebrow>
               <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
                 {g.cats.map((c) => {
+                  if (c.lanes) {
+                    const n = runsOf(c);
+                    return (
+                      <li key={c.label} className="flex min-w-0 items-center justify-between gap-2 text-[12.5px] text-[#334155]">
+                        {n > 0
+                          ? <Drill entity="pentestRuns" scope="none" filters={{ lane: c.lanes.join(',') }} count={n} label={`${c.label}: its engagements`} variant="text" as="span" className="min-w-0 truncate font-medium text-[#005B96]">{c.label}</Drill>
+                          : <Go href="/pentest?new=run" title={`${c.label} has never run on this estate: launch an engagement`} className="min-w-0 truncate font-medium text-[#005B96] hover:text-[#014A81]">{c.label}</Go>}
+                        {n > 0 ? <Pill tone={{ ...RAN_TONE, label: `Run · ${n}` }} /> : <Go href="/pentest?new=run" title="Never run: launch an engagement" className="shrink-0 rounded-full bg-[#F1F5F9] px-2 py-[1px] text-[11px] font-semibold text-[#475569] hover:bg-[#E2E8F0]">Never run · Launch</Go>}
+                      </li>
+                    );
+                  }
                   const tone = scanRan(c.signal, estate.data, inv.data) ? RAN_TONE : NOT_RAN_TONE;
                   return (
                     <li key={c.label} className="flex min-w-0 items-center justify-between gap-2 text-[12.5px] text-[#334155]">

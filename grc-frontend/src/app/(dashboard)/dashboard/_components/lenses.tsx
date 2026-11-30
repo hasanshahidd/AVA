@@ -62,6 +62,10 @@ export type Inventory = {
   counts?: { assets: number; vulnerabilities: number; open_vulnerabilities: number };
   performance?: { score: number | null; grade: string | null; components: { key: string; label: string; score: number | null; weight: number; target: number }[] };
   attention_queue?: { assets_without_owner: number; assets_unassessed: number; open_critical_high_vulns: number; stale_assets: number; internet_facing_unassessed: number };
+  /** the assets behind each section score, with the reason per asset (backend inventory_gaps.build_gaps) */
+  gaps?: Record<string, { id: number; name: string; reasons: string[] }[]>;
+  /** one asset per rolled-up unit behind the attention counts */
+  attention_ids?: { without_owner?: number[]; unassessed?: number[]; stale?: number[] };
 };
 export type AssetsDash = { total_assets: number; by_type?: Record<string, number> };
 export type CisOverview = {
@@ -360,21 +364,22 @@ export function InventoryHealth({ inv, assets, units }: { inv: Qs<Inventory>; as
   else body = (
     <div className="flex flex-1 flex-col">
       <div className="flex items-center gap-3">
-        <p className="m-0 text-[24px] font-semibold leading-none text-[#0F172A]">{p.score.toFixed(1)}<span className="ml-1 text-[12px] font-medium text-[#94A3B8]">/100</span></p>
+        <p className="m-0 text-[24px] font-semibold leading-none text-[#0F172A]"><Drill entity="scoreGaps" scope="none" filters={{ section: 'all' }} count={d.gaps?.all?.length ?? null} label="Inventory score: the assets pulling it down, with the reason per asset" variant="text" as="span">{p.score.toFixed(1)}</Drill><span className="ml-1 text-[12px] font-medium text-[#94A3B8]">/100</span></p>
         {p.grade && <Pill tone={GRADE_TONE[p.grade] ?? SEV.info}>{GRADE_TONE[p.grade]?.label ?? p.grade}</Pill>}
         <span className="ml-auto text-[11px] text-[#64748B]">target {target}</span>
       </div>
       <div className="mt-3.5 flex flex-1 flex-col">
         <BarList max={100} target={target} labelWidth={150} fill
+          drillOf={(r) => ({ entity: 'scoreGaps', filters: { section: r.key }, count: d.gaps?.[r.key]?.length ?? null, label: `${typeof r.label === 'string' ? r.label : r.key}: the assets pulling it down` })}
           rows={(p.components ?? []).map((c) => ({ key: c.key, label: c.label, n: c.score == null ? null : c.score, c: c.score == null ? undefined : vsTarget(c.score, c.target ?? target), value: c.score == null ? undefined : c.score.toFixed(1), title: `${c.label}: weight ${Math.round(c.weight * 100)}%` }))} />
       </div>
       <p className="m-0 mt-2 flex items-center gap-1.5 text-[10.5px] text-[#94A3B8]"><i aria-hidden className="inline-block h-[10px] w-[2px] rounded-[1px] bg-[#0F172A] opacity-50" />target · green ≥ target, red &lt; 50</p>
       {aq && (
         <div className="mt-3 grid grid-cols-3 gap-3 border-t border-[#F1F3F7] pt-3">
-          <Figure label="No owner" value={<AssetNum ids={units && unitIds(units.filter((u) => !u.owned))} n={aq.assets_without_owner} label="Assets without an owner">{nfmt(aq.assets_without_owner)}</AssetNum>}
+          <Figure label="No owner" value={<AssetNum ids={d.attention_ids?.without_owner ?? (units && unitIds(units.filter((u) => !u.owned)))} n={aq.assets_without_owner} label="Assets without an owner">{nfmt(aq.assets_without_owner)}</AssetNum>}
             sub={<>of <AssetNum ids={units && unitIds(units)} n={d.counts?.assets ?? -1} label="Assets under management" className="!font-normal !text-inherit">{nfmt(d.counts?.assets)}</AssetNum></>} />
-          <Figure label="Not assessed" value={nfmt(aq.assets_unassessed)} sub="criticality" />
-          <Figure label="Stale" value={nfmt(aq.stale_assets)} sub="not seen 30d+" />
+          <Figure label="Not assessed" value={<AssetNum ids={d.attention_ids?.unassessed ?? null} n={aq.assets_unassessed} label="Assets without an approved criticality assessment">{nfmt(aq.assets_unassessed)}</AssetNum>} sub="criticality" />
+          <Figure label="Stale" value={<AssetNum ids={d.attention_ids?.stale ?? null} n={aq.stale_assets} label="Assets not seen for 30 days or more">{nfmt(aq.stale_assets)}</AssetNum>} sub="not seen 30d+" />
         </div>
       )}
       {types.length > 0 && <p className="m-0 mt-2 text-[11px] text-[#64748B]">{types.map(([k, n]) => `${nfmt(n)} ${k}`).join(' · ')}</p>}

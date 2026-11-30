@@ -21,7 +21,7 @@ import { clean, encodeTarget, merge, type DrillTarget, type Filters } from '@/li
 import { getEntity, multiKeysOf, titleFor, type EntityDef, type EntityKey } from '@/lib/interactive/entities';
 import { exportEntityCsv } from '@/lib/interactive/csv';
 import { useDrill } from '@/lib/interactive/drill';
-import { usePageFilters } from '@/lib/interactive/pageFilters';
+import { currentPageEntity, usePageFilters } from '@/lib/interactive/pageFilters';
 import { nfmt } from '@/lib/interactive/tokens';
 import type { MenuItem } from './ContextMenu';
 import { useOverlays } from './overlays';
@@ -46,6 +46,9 @@ export type DrillProps = {
   as?: string;
   /** 'page' (default) merges the page cross-filters under the datum; 'none' uses the datum alone. */
   scope?: 'page' | 'none';
+  /** Ctrl+click filter for a scope 'none' element whose records are another entity than the page filter's
+   *  (a findings card on Risk Posture filters the page by its hosts). */
+  pageFilter?: Filters;
   /** Extra context-menu items (module actions: Create ticket, Assign…), appended after a separator. */
   actions?: MenuItem[];
   /** Show a small "⋯" button on hover/focus that opens the context menu (for rows with room). */
@@ -83,7 +86,7 @@ export function useDrillMenu() {
   };
 }
 
-export function Drill({ entity: entityKey, filters, pageDatum, title, count, label, variant = 'row', as = 'button', scope = 'page', actions, more, peek = true, disabled, className = '', style, children, ...rest }: DrillProps) {
+export function Drill({ entity: entityKey, filters, pageDatum, title, count, label, variant = 'row', as = 'button', scope = 'page', pageFilter, actions, more, peek = true, disabled, className = '', style, children, ...rest }: DrillProps) {
   const entity = getEntity(entityKey);
   const drill = useDrill();
   const pf = usePageFilters();
@@ -140,7 +143,10 @@ export function Drill({ entity: entityKey, filters, pageDatum, title, count, lab
     onClick: (e: React.MouseEvent) => {
       if ((e.target as HTMLElement).closest('[data-idr-more]')) return;
       e.preventDefault(); e.stopPropagation();
-      if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageScoped && Object.keys(xf).length) { stopPeek(); pf.toggle(xf, multi); } else go();
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageScoped && Object.keys(xf).length) { stopPeek(); pf.toggle(xf, multi); }
+      else if ((e.ctrlKey || e.metaKey || e.shiftKey) && pageFilter && Object.keys(pageFilter).length) { stopPeek(); pf.toggle(clean(pageFilter)); }
+      else if ((e.ctrlKey || e.metaKey || e.shiftKey) && !pageScoped && currentPageEntity() === entityKey && Object.keys(datum).length) { stopPeek(); pf.toggle(datum, multi); }
+      else go();
     },
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault(); e.stopPropagation();
