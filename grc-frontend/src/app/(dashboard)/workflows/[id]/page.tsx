@@ -14,13 +14,14 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   ArrowDown, ArrowLeft, ArrowRight, BookmarkPlus, CheckCircle2, Clock, Copy, Flag, FlaskConical, GitBranch, GitFork, History, KeyRound, LayoutGrid,
-  CalendarClock, Download, Hourglass, Layers, Loader2, Lock, Play, Repeat, Save, ScrollText, Variable, Workflow as WorkflowIcon,
+  CalendarClock, Download, Hourglass, Layers, Loader2, Lock, Play, Redo2, Repeat, Save, ScrollText, StickyNote, Undo2, Variable,
+  Workflow as WorkflowIcon,
   ShieldCheck, Split, Trash2, UserCheck, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import {
-  downloadJson, workflowsApi, wfError, type ActionDef, type BusinessHours, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
+  downloadJson, workflowsApi, wfError, type ActionDef, type BusinessHours, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType, type WfIssue,
   type WfGraph, type WfNode, type WfUser, type Workflow,
 } from '@/lib/workflowsApi';
 import { NEXT, autoLayout, outputsOf } from '@/lib/workflowLayout';
@@ -49,9 +50,10 @@ const META: Record<NodeType, { icon: LucideIcon; color: string; title: string; h
   subflow: { icon: WorkflowIcon, color: '#4f46e5', title: 'Run workflow', hint: 'Run another workflow and use its results' },
   set_vars: { icon: Variable, color: '#9333ea', title: 'Set variables', hint: 'Compute values: dates, counts, text' },
   business_hours: { icon: CalendarClock, color: '#0891b2', title: 'Business hours', hint: 'Pause until business hours if outside them' },
+  note: { icon: StickyNote, color: '#ca8a04', title: 'Note', hint: 'A comment on the canvas for your team (never runs)' },
 };
 const ADDABLE: NodeType[] = ['action', 'condition', 'switch', 'wait', 'wait_until', 'business_hours', 'approval', 'parallel',
-  'for_each', 'subflow', 'set_vars', 'end'];
+  'for_each', 'subflow', 'set_vars', 'end', 'note'];
 // lookups 'Wait until' may poll (read-only, mirrors engine.CHECK_ACTIONS)
 const CHECK_ACTIONS = ['helpdesk.lookup_ticket', 'helpdesk.find_open_ticket', 'vulnerability.lookup', 'vulnerability.linked_ticket',
   'vulnerability.search', 'asset.lookup', 'asset.find', 'asset.search'];
@@ -60,16 +62,30 @@ const TIMEZONES: string[] = (() => {
 })();
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-type StepData = { node: WfNode; summary: string; invalid: boolean; dir: FlowDirection };
+type StepData = { node: WfNode; summary: string; invalid: boolean; dir: FlowDirection; issues?: string[] };
 
 function StepNode({ data, selected }: NodeProps<Node<StepData>>) {
   const n = data.node;
   const m = META[n.type];
   const outs = outputsOf(n);
   const lr = data.dir === 'LR';
+  if (n.type === 'note') {
+    return (
+      <div className="w-[220px] rounded-md p-2.5 text-[12px] leading-snug shadow-sm"
+        style={{ background: '#fef9c3', border: `${selected ? 2 : 1}px solid ${selected ? ACCENT : '#eab308'}`, color: '#422006' }}>
+        <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide opacity-70"><StickyNote size={11} /> Note</div>
+        <div className="whitespace-pre-wrap break-words">{String(n.config.text || 'Empty note: write it in the panel on the right.')}</div>
+      </div>
+    );
+  }
   return (
     <div className="relative min-w-[190px] max-w-[240px] rounded-lg border bg-[var(--color-surface)] shadow-sm"
-      style={{ borderColor: selected ? ACCENT : data.invalid ? 'var(--color-danger)' : 'var(--color-border)', borderWidth: selected ? 2 : 1 }}>
+      title={data.issues?.length ? `Needs fixing: ${data.issues.join(' · ')}` : undefined}
+      style={{ borderColor: selected ? ACCENT : data.invalid ? 'var(--color-danger)' : 'var(--color-border)', borderWidth: selected || data.invalid ? 2 : 1 }}>
+      {data.invalid && (
+        <span className="absolute -right-2 -top-2 z-10 flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold text-white"
+          style={{ background: 'var(--color-danger)' }} aria-label="This step needs fixing">!</span>
+      )}
       {n.type !== 'trigger' && <Handle type="target" position={lr ? Position.Left : Position.Top} style={{ background: m.color }} />}
       <div className="flex items-center gap-2 rounded-t-lg px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-white" style={{ background: m.color }}>
         <m.icon size={12} /> {m.title}
@@ -326,6 +342,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
+  const [issues, setIssues] = useState<WfIssue[]>([]);
   const [runId, setRunId] = useState<number | null>(null);
   const [sample, setSample] = useState('');
   const sampleRef = useRef<HTMLTextAreaElement>(null);
@@ -336,6 +353,13 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   const [historyOpen, setHistoryOpen] = useState(false);
   const [panel, setPanel] = useState<'access' | 'activity' | null>(null);
   const [fitPending, setFitPending] = useState(false);
+  // undo / redo: snapshots of the canvas + settings; typing within 800 ms counts as one step
+  type Snap = { nodes: Node<StepData>[]; edges: Edge[]; meta: WfMeta };
+  const past = useRef<Snap[]>([]);
+  const future = useRef<Snap[]>([]);
+  const lastRecord = useRef(0);
+  const current = useRef<Snap | null>(null);
+  const [, setHistTick] = useState(0);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
   const { data: allWorkflows } = useQuery({ queryKey: ['wf-list'], queryFn: workflowsApi.list, staleTime: 60000 });
@@ -349,6 +373,21 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wf.id]);
 
+  // what needs fixing, per step (red mark + tooltip); checked when the builder opens and after every save
+  useEffect(() => {
+    if (wf.system) return;
+    workflowsApi.validate(wf.id).then((v) => { setErrors(v.errors); setIssues(v.issues ?? []); }).catch(() => undefined);
+  }, [wf.id, wf.system]);
+  useEffect(() => {
+    const per = new Map<string, string[]>();
+    issues.forEach((i) => i.node_ids.forEach((id) => per.set(id, [...(per.get(id) ?? []), i.message.replace(/^'[^']*': /, '')])));
+    setNodes((ns) => ns.map((n) => {
+      const list = per.get(n.id);
+      return (n.data.invalid === !!list && (n.data.issues ?? []).join() === (list ?? []).join()) ? n
+        : { ...n, data: { ...n.data, invalid: !!list, issues: list } };
+    }));
+  }, [issues, setNodes]);
+
   // keep node summaries current
   useEffect(() => {
     setNodes((ns) => ns.map((n) => ({ ...n, data: { ...n.data, summary: summarize(n.data.node, catalog, meta) } })));
@@ -356,18 +395,57 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
 
   const selNode = nodes.find((n) => n.id === selected)?.data.node;
 
+  current.current = { nodes, edges, meta };
+  const record = (coalesce = false) => {
+    const now = Date.now();
+    if (coalesce && now - lastRecord.current < 800) return;
+    lastRecord.current = now;
+    if (current.current) past.current = [...past.current.slice(-49), current.current];
+    future.current = [];
+    setHistTick((t) => t + 1);
+  };
+  const travel = (from: React.MutableRefObject<Snap[]>, to: React.MutableRefObject<Snap[]>) => {
+    const snap = from.current[from.current.length - 1];
+    if (!snap || !current.current) return;
+    from.current = from.current.slice(0, -1);
+    to.current = [...to.current, current.current];
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setMeta(snap.meta);
+    setDirty(true);
+    lastRecord.current = 0;
+    setHistTick((t) => t + 1);
+  };
+  const undo = () => travel(past, future);
+  const redo = () => travel(future, past);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)) return;  // let fields undo text
+      if (!(e.ctrlKey || e.metaKey) || readOnly) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const updateNode = (id: string, patch: Partial<WfNode>) => {
+    record(true);
     setNodes((ns) => ns.map((n) => (n.id === id
       ? { ...n, data: { ...n.data, node: { ...n.data.node, ...patch, config: { ...n.data.node.config, ...(patch.config ?? {}) } } } }
       : n)));
     setDirty(true);
   };
   const setConfig = (id: string, config: Record<string, unknown>) => {
+    record(true);
     setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, data: { ...n.data, node: { ...n.data.node, config } } } : n)));
     setDirty(true);
   };
 
   const addNode = (type: NodeType) => {
+    record();
     const id = `${type}_${Date.now().toString(36)}`;
     const base = nodes.find((n) => n.id === selected) ?? nodes[nodes.length - 1];
     const defaults: Record<string, Record<string, unknown>> = {
@@ -380,13 +458,14 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
         rules: [{ field: '', op: 'eq', value: 'Closed' }], every_minutes: 15, timeout_hours: 72 },
       subflow: { workflow_id: null, payload: {}, wait: true },
       set_vars: { assignments: [{ name: 'due_date', formula: 'add_days(now(), 7)' }] },
+      note: { text: '' },
     };
     const node: WfNode = { id, type, label: META[type].title, config: defaults[type] ?? {} };
     const bx = base?.position.x ?? 0;
     const by = base?.position.y ?? 0;
     setNodes((ns) => [...ns, { id, type: 'step', position: dir === 'LR' ? { x: bx + 320, y: by + 40 } : { x: bx + 40, y: by + 170 },
       data: { node, summary: '', invalid: false, dir } }]);
-    if (base && outputsOf(base.data.node).includes(NEXT) && !edges.some((e) => e.source === base.id && e.sourceHandle === NEXT)) {
+    if (type !== 'note' && base && outputsOf(base.data.node).includes(NEXT) && !edges.some((e) => e.source === base.id && e.sourceHandle === NEXT)) {
       setEdges((es) => [...es, { id: edgeId(base.id, NEXT, id), source: base.id, target: id, sourceHandle: NEXT, markerEnd: { type: MarkerType.ArrowClosed } }]);
     }
     setSelected(id);
@@ -394,18 +473,21 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   };
 
   const onConnect = useCallback((c: Connection) => {
+    record();
     const h = c.sourceHandle ?? NEXT;
     setEdges((es) => addEdge({ ...c, id: edgeId(c.source!, h, c.target!), label: h === NEXT ? undefined : h,
       markerEnd: { type: MarkerType.ArrowClosed }, style: h === 'error' ? { stroke: 'var(--color-danger)' } : undefined },
     // one edge per output handle: replace an existing one
     es.filter((e) => !(e.source === c.source && (e.sourceHandle ?? NEXT) === h))));
     setDirty(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setEdges]);
 
   const body = (): Partial<Workflow> => ({ ...meta, graph: fromFlow(nodes, edges, dir) });
 
   // lay the whole flow out in a direction (also the "Auto-arrange" button)
   const arrange = (d: FlowDirection) => {
+    record();
     setDir(d);
     setNodes((ns) => autoLayout(ns, edges, d));
     setDirty(true);
@@ -446,6 +528,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
       await workflowsApi.update(wf.id, body());
       const v = await workflowsApi.validate(wf.id);
       setErrors(v.errors);
+      setIssues(v.issues ?? []);
       setDirty(false);
       qc.invalidateQueries({ queryKey: ['wf', wf.id] });
       qc.invalidateQueries({ queryKey: ['wf-list'] });
@@ -551,7 +634,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
     return () => clearTimeout(t);
   }, []);
 
-  const setMetaD = (patch: Partial<WfMeta>) => { setMeta((m) => ({ ...m, ...patch })); setDirty(true); };
+  const setMetaD = (patch: Partial<WfMeta>) => { record(true); setMeta((m) => ({ ...m, ...patch })); setDirty(true); };
 
   return (
     <div className="space-y-3">
@@ -620,6 +703,11 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
         {/* canvas */}
         <div className="relative h-[68vh] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
           <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-sm">
+            <button type="button" disabled={readOnly || !past.current.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"
+              className="rounded-md p-1 text-[var(--color-text)] hover:bg-[var(--color-subtle)] disabled:opacity-40"><Undo2 size={14} /></button>
+            <button type="button" disabled={readOnly || !future.current.length} onClick={redo} title="Redo (Ctrl+Y)" aria-label="Redo"
+              className="rounded-md p-1 text-[var(--color-text)] hover:bg-[var(--color-subtle)] disabled:opacity-40"><Redo2 size={14} /></button>
+            <span className="mx-0.5 h-4 w-px bg-[var(--color-border)]" />
             <span className="px-1 text-[11px] text-[var(--color-muted)]">Layout</span>
             {([['TB', 'Vertical', ArrowDown], ['LR', 'Horizontal', ArrowRight]] as const).map(([d, label, Icon]) => (
               <button key={d} type="button" disabled={readOnly} onClick={() => arrange(d)} aria-pressed={dir === d}
@@ -635,8 +723,11 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
             </button>
           </div>
           <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView minZoom={MIN_ZOOM} fitViewOptions={{ maxZoom: 1, minZoom: MIN_ZOOM, padding: 0.2 }}
-            onNodesChange={readOnly ? undefined : (c) => { onNodesChange(c); if (c.some((x) => x.type !== 'select' && x.type !== 'dimensions')) setDirty(true); }}
-            onEdgesChange={readOnly ? undefined : (c) => { onEdgesChange(c); if (c.some((x) => x.type === 'remove')) setDirty(true); }}
+            onNodesChange={readOnly ? undefined : (c) => {
+              if (c.some((x) => x.type === 'remove')) record();
+              onNodesChange(c); if (c.some((x) => x.type !== 'select' && x.type !== 'dimensions')) setDirty(true); }}
+            onEdgesChange={readOnly ? undefined : (c) => { if (c.some((x) => x.type === 'remove')) record(); onEdgesChange(c); if (c.some((x) => x.type === 'remove')) setDirty(true); }}
+            onNodeDragStart={readOnly ? undefined : () => record()}
             onConnect={readOnly ? undefined : onConnect}
             onNodeClick={(_, n) => setSelected(n.id)}
             nodesDraggable={!readOnly} nodesConnectable={!readOnly} deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
@@ -657,7 +748,22 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
                 <span className="text-sm font-semibold text-[var(--color-text)]">{META[selNode.type].title}</span>
                 <span className="ml-auto font-mono text-[10px] text-[var(--color-muted)]">{selNode.id}</span>
               </div>
-              {selNode.type !== 'trigger' && (
+              {(() => {
+                const mine = issues.filter((i) => i.node_ids.includes(selNode.id));
+                return mine.length ? (
+                  <div className="mb-3 rounded-lg border p-2 text-xs" style={{ borderColor: 'var(--color-danger)', color: 'var(--color-danger)' }}>
+                    <b>Fix before enabling:</b>
+                    <ul className="ml-4 list-disc">{mine.map((i) => <li key={i.message}>{i.message.replace(/^'[^']*': /, '')}</li>)}</ul>
+                  </div>
+                ) : null;
+              })()}
+              {selNode.type === 'note' && (
+                <Field label="Note" help="Shown on the canvas for your team. Notes are never run and can't be connected.">
+                  <textarea className={`${inputCls} min-h-[120px]`} maxLength={2000} value={String(selNode.config.text ?? '')}
+                    onChange={(e) => setConfig(selNode.id, { ...selNode.config, text: e.target.value })} />
+                </Field>
+              )}
+              {selNode.type !== 'trigger' && selNode.type !== 'note' && (
                 <Field label="Step name">
                   <input className={inputCls} value={selNode.label ?? ''} onChange={(e) => updateNode(selNode.id, { label: e.target.value })} />
                 </Field>
@@ -939,7 +1045,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
 
               {selNode.type !== 'trigger' && (
                 <button type="button" className={`${btnRow} mt-2`} style={{ color: 'var(--color-danger)' }}
-                  onClick={() => { setNodes((ns) => ns.filter((n) => n.id !== selNode.id)); setEdges((es) => es.filter((e) => e.source !== selNode.id && e.target !== selNode.id)); setSelected(''); setDirty(true); }}>
+                  onClick={() => { record(); setNodes((ns) => ns.filter((n) => n.id !== selNode.id)); setEdges((es) => es.filter((e) => e.source !== selNode.id && e.target !== selNode.id)); setSelected(''); setDirty(true); }}>
                   <Trash2 size={12} /> Remove step
                 </button>
               )}
@@ -965,6 +1071,9 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
               This workflow is started by an event, so its steps need trigger data. Fill in real values below
               (for example an existing <code>ticket_id</code>), then click <b>Run now</b>.
             </p>
+          )}
+          {meta.trigger_type === 'event' && (
+            <RealEventPicker wfId={wf.id} event={meta.trigger_event} onPick={(p) => { setSample(JSON.stringify(p, null, 2)); setAskData(false); }} />
           )}
           <textarea ref={sampleRef} className={`${inputCls} min-h-[140px] font-mono text-xs`} value={sample}
             onChange={(e) => { setSample(e.target.value); setAskData(false); }} />
@@ -1004,6 +1113,24 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
       )}
       {tplOpen && <SaveTemplateDialog wf={wf} name={meta.name} description={meta.description ?? ''} onClose={() => setTplOpen(false)} />}
     </div>
+  );
+}
+
+function RealEventPicker({ wfId, event, onPick }: { wfId: number; event: string | null; onPick: (p: Record<string, unknown>) => void }) {
+  const { data } = useQuery({ queryKey: ['wf-sample-events', wfId, event], queryFn: () => workflowsApi.sampleEvents(wfId), enabled: !!event });
+  if (!data?.length) {
+    return <p className="mb-2 text-[11px] text-[var(--color-muted)]">No real &lsquo;{event ?? 'event'}&rsquo; has happened yet; fill the data by hand.</p>;
+  }
+  return (
+    <select className={`${inputCls} mb-2`} defaultValue="" aria-label="Use a recent real event"
+      onChange={(e) => { const ev = data.find((d) => String(d.id) === e.target.value); if (ev) onPick(ev.payload); }}>
+      <option value="" disabled>Use a recent real event…</option>
+      {data.map((d) => {
+        const p = d.payload;
+        const hint = String(p.subject ?? p.title ?? p.name ?? p.cve_id ?? p.ticket_id ?? p.asset_id ?? '').slice(0, 60);
+        return <option key={d.id} value={d.id}>{d.created_at ? new Date(`${d.created_at}Z`).toLocaleString() : `#${d.id}`}{hint ? ` · ${hint}` : ''}</option>;
+      })}
+    </select>
   );
 }
 

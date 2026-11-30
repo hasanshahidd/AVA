@@ -34,6 +34,12 @@ export const GAP = { rank: { TB: 170, LR: 320 }, across: { TB: 280, LR: 170 } } 
  * the other axis in output order (true before false, approved before rejected).
  * TB stacks ranks downwards, LR rightwards. Unconnected steps go after the last rank. */
 export function autoLayout<N extends LayoutNode>(nodes: N[], edges: LayoutEdge[], dir: FlowDirection): N[] {
+  const notes = nodes.filter((n) => n.data.node.type === 'note');  // comments stay where the user put them
+  if (notes.length) {
+    const laid = autoLayout(nodes.filter((n) => n.data.node.type !== 'note'), edges, dir);
+    const pos = new Map(laid.map((n) => [n.id, n]));
+    return nodes.map((n) => pos.get(n.id) ?? { ...n, data: { ...n.data, dir } });
+  }
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const order = (e: LayoutEdge) => {
     const src = byId.get(e.source);

@@ -34,7 +34,7 @@ from .triggers import EVENT_NAMES
 logger = logging.getLogger(__name__)
 
 NODE_TYPES = {"trigger", "condition", "switch", "action", "wait", "approval", "for_each", "end",
-              "parallel", "wait_until", "subflow", "set_vars", "business_hours"}
+              "parallel", "wait_until", "subflow", "set_vars", "business_hours", "note"}  # note: canvas comment, never runs
 MAX_PARALLEL_BRANCHES = 5
 MAX_SUBFLOW_DEPTH = 5
 # Wait-until may only poll read-only lookups (polling must never change anything)
@@ -192,6 +192,11 @@ def validate(wf_fields: dict) -> List[str]:
         t, c, name = n.get("type"), n.get("config") or {}, n.get("label") or n.get("id")
         if t not in NODE_TYPES:
             errs.append(f"'{name}': unknown node type '{t}'")
+        elif t == "note":
+            if any(n.get("id") in (e.get("source"), e.get("target")) for e in g.get("edges") or []):
+                errs.append(f"'{name}': a note can't be connected to steps")
+            if len(str(c.get("text") or "")) > 2000:
+                errs.append(f"'{name}': note is longer than 2000 characters")
         elif t == "action":
             a = A.ACTIONS.get(c.get("action"))
             if not a:
@@ -292,6 +297,18 @@ def validate(wf_fields: dict) -> List[str]:
         for nid in gated & seen:
             errs.append(f"'{by_id[nid].get('label') or nid}': must come after an Approval step's 'approved' output")
     return errs
+
+
+def issues(wf_fields: dict) -> List[dict]:
+    """validate(), with each problem tied to the step(s) it is about (for red marks on the canvas).
+    Step messages start with "'<label or id>': "; workflow-level ones get no step."""
+    nodes = (wf_fields.get("graph") or {}).get("nodes") or []
+    out = []
+    for msg in validate(wf_fields):
+        m = re.match(r"^'(.+?)': ", msg)
+        ids = [n.get("id") for n in nodes if m and m.group(1) in ((n.get("label") or n.get("id")), n.get("id"))]
+        out.append({"message": msg, "node_ids": ids})
+    return out
 
 
 def _reach(g: dict, starts: List[Optional[str]]) -> set:
@@ -550,6 +567,9 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
                 return "failed", None, result, f"{what} failed" + (f": {detail}" if detail else "")
             return "completed", run.resume_edge, result, None
         return _spawn(db, run, node, c, scope)
+
+    if t == "note":  # comments are never connected; harmless if one is ever reached
+        return "completed", "", None, None
 
     if t == "end":
         return "completed", None, None, None

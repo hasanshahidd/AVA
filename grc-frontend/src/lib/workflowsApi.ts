@@ -5,7 +5,8 @@ import apiClient from './api';
 
 export type TriggerType = 'event' | 'schedule' | 'manual' | 'webhook';
 export type NodeType = 'trigger' | 'condition' | 'switch' | 'action' | 'wait' | 'approval' | 'for_each' | 'end'
-  | 'parallel' | 'wait_until' | 'subflow' | 'set_vars' | 'business_hours';
+  | 'parallel' | 'wait_until' | 'subflow' | 'set_vars' | 'business_hours' | 'note';
+export interface WfIssue { message: string; node_ids: string[] }
 export interface BusinessHours { days: number[]; start: string; end: string; holidays?: string[]; schedule_only?: boolean }
 export type Op = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'contains' | 'not_contains' | 'exists' | 'not_exists';
 
@@ -113,7 +114,9 @@ export const workflowsApi = {
   create: (body: Partial<Workflow>) => apiClient.post<Workflow>('/workflows', body).then((r) => r.data),
   update: (id: number, body: Partial<Workflow>) => apiClient.put<Workflow>(`/workflows/${id}`, body).then((r) => r.data),
   remove: (id: number) => apiClient.delete(`/workflows/${id}`).then((r) => r.data),
-  validate: (id: number) => apiClient.post<{ errors: string[] }>(`/workflows/${id}/validate`).then((r) => r.data),
+  validate: (id: number) => apiClient.post<{ errors: string[]; issues: WfIssue[] }>(`/workflows/${id}/validate`).then((r) => r.data),
+  sampleEvents: (id: number) =>
+    apiClient.get<{ id: number; created_at: string | null; payload: Record<string, unknown> }[]>(`/workflows/${id}/sample-events`).then((r) => r.data),
   run: (id: number, payload: Record<string, unknown>, dryRun = false) =>
     apiClient.post<Run>(`/workflows/${id}/run`, { payload, dry_run: dryRun }).then((r) => r.data),
   resumeRun: (runId: number, skip = false) => apiClient.post<Run>(`/workflows/runs/${runId}/resume`, { skip }).then((r) => r.data),

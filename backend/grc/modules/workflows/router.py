@@ -30,7 +30,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 from . import actions as A
 from . import engine, runtime
 from . import formulas as F
-from .models import WfApproval, WfAudit, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
+from .models import WfApproval, WfAudit, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
 from .triggers import TRIGGERS
 
 router = APIRouter(prefix="/workflows", tags=["Workflows"])
@@ -662,6 +662,20 @@ def _walk_people(graph: dict, fn) -> None:
                     fn(holder, k)
 
 
+@router.get("/{wf_id}/sample-events")
+def sample_events(wf_id: int, limit: int = 10, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                  _: bool = Depends(can_view)):
+    """Recent real events of this workflow's trigger, to use as test data (workspace-scoped)."""
+    tid = _tenant(user, db)
+    wf = _wf(db, tid, wf_id)
+    if wf.trigger_type != "event" or not wf.trigger_event:
+        return []
+    rows = (db.query(WfEvent).filter(WfEvent.tenant_id == tid, WfEvent.name == wf.trigger_event)
+            .order_by(WfEvent.id.desc()).limit(max(1, min(limit, 25))).all())
+    return [{"id": e.id, "created_at": e.created_at.isoformat() if e.created_at else None, "payload": e.payload or {}}
+            for e in rows]
+
+
 @router.get("/{wf_id}/export")
 def export_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                     _: bool = Depends(can_view)):
@@ -836,7 +850,12 @@ def delete_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = D
 def validate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                       _: bool = Depends(can_view)):
     wf = _wf(db, _tenant(user, db), wf_id)
-    return {"errors": engine.validate(_ser_wf(wf)) + _subflow_errors(db, wf)}
+    sub = _subflow_errors(db, wf)
+    found = engine.issues(_ser_wf(wf))
+    nodes = (wf.graph or {}).get("nodes") or []
+    for msg in sub:  # same "'<label>': ..." shape
+        found.append({"message": msg, "node_ids": [n.get("id") for n in nodes if msg.startswith(f"'{n.get('label') or n.get('id')}'")]})
+    return {"errors": [i["message"] for i in found], "issues": found}
 
 
 def _ser_version(v: WfWorkflowVersion, full: bool = False) -> dict:

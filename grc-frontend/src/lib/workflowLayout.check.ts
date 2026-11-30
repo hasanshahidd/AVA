@@ -70,3 +70,12 @@ assert.deepEqual(outputsOf({ id: 'w', type: 'wait_until', config: {} }), ['met',
 assert.deepEqual(outputsOf({ id: 's', type: 'subflow', config: {} }), ['done', 'error']);
 assert.deepEqual(outputsOf({ id: 'v', type: 'set_vars', config: {} }), [NEXT, 'error']);
 console.log('outputs of new step types: all checks passed');
+
+// notes keep their place and don't take a rank
+const withNote = autoLayout([N('trigger', 'trigger'), { ...N('memo', 'note'), position: { x: 555, y: -40 } }, N('a', 'action')],
+  [E('trigger', 'a')], 'TB');
+assert.deepEqual(at(withNote, 'memo'), { x: 555, y: -40 });
+assert.equal(at(withNote, 'a').y, GAP.rank.TB);
+assert.equal(withNote.length, 3);
+assert.deepEqual(outputsOf({ id: 'n', type: 'note', config: {} }), []);
+console.log('notes in auto-arrange: all checks passed');
