@@ -127,10 +127,7 @@ export default function IdleLogout() {
     };
 
     armTimers();
-    };
-
-    armTimers();
-    const events: (keyof WindowEventMap)[] = [
+    const events: string[] = [ // visibilitychange is a document event that also reaches window
       'mousemove',
       'mousedown',
       'keydown',
