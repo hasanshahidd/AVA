@@ -110,3 +110,12 @@ def test_rca_article_has_every_section():
     assert "1. Raise maxclients `CONFIG SET maxclients 20000`\n2. Patch the pool leak" in body
     assert "1. Check connected_clients stays under 5000" in body
     assert kb_draft.rca_content(t, {}, None) is None                     # nothing to say: no article from it
+
+
+# ─── #24: a "cause" that only repeats the symptom is not a cause ─────────────
+def test_rca_cause_that_restates_the_symptom_is_flagged():
+    from grc.modules.helpdesk_native.rca.rca import report
+    said = "Users cannot log in to the core banking portal since 09:00"
+    assert report.restates_symptom("Users cannot log in to the core banking portal", said)
+    assert not report.restates_symptom("The LDAP bind certificate expired at 08:58, so authentication fails", said)
+    assert not report.restates_symptom("Portal down", "")  # nothing to compare with: left alone

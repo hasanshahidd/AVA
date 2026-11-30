@@ -841,6 +841,22 @@ def _capped(confidence: str, basis: dict, limiting: list[str]) -> tuple[str, dic
              "reasons": [note for note in basis["reasons"] if note["code"] != "claimed_lower"] + [reason]})
 
 
+INSUFFICIENT_CAUSE = "Insufficient evidence for a cause"
+_CAUSE_WORD = re.compile(r"[a-z0-9]{3,}")
+_CAUSE_STOP = frozenset("the and for are was were has have had not with from this that its into due because "
+                        "caused cause causing issue problem error users user".split())
+RESTATE_SHARE = 0.8  # this share of the cause's words already in the report = it adds nothing
+
+
+def restates_symptom(statement: str, people: str) -> bool:
+    """r13 (prod #24): the "cause" is the reported symptom again ("Users cannot log in" for "users can't log in"):
+    almost every meaningful word of it is already in what people wrote. Pure."""
+    def words(text: str) -> set:
+        return {w[:6] for w in _CAUSE_WORD.findall((text or "").lower()) if w not in _CAUSE_STOP}
+    said, cause = words(people), words(statement)
+    return len(cause) >= 2 and bool(said) and len(cause & said) / len(cause) >= RESTATE_SHARE
+
+
 def check(report: dict, evidence: dict, past: list[dict], shown: set[str] | None = None,
           people: str = "", ai_chains: bool = False) -> tuple[dict, list[str]]:
     """The report in its expected shape, with its citations checked against the ids the AI was
@@ -963,6 +979,12 @@ def check(report: dict, evidence: dict, past: list[dict], shown: set[str] | None
         confidence = "low"
         basis = {**basis, "supports": "low",
                  "reasons": basis["reasons"] + [{"code": code, "limit": "low", "ids": [], "text": text}]}
+    if restates_symptom(probable["statement"], people):  # r13 (prod #24): a cause that only repeats the symptom
+        probable = {**probable, "statement": INSUFFICIENT_CAUSE, "restated": probable["statement"]}
+        confidence = "low"
+        basis = {**basis, "supports": "low", "reasons": basis["reasons"] + [
+            {"code": "restates_symptom", "limit": "low", "ids": [],
+             "text": "The suggested cause only repeated what was reported, so no cause is claimed."}]}
     checked["probable_cause"] = {**probable, "claimed_confidence": probable["confidence"], "confidence": confidence,
                                  "confidence_basis": basis}
     checked["gaps"] = [spot["text"] for spot in ai_spots] + code_gaps
