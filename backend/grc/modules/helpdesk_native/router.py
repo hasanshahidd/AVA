@@ -61,6 +61,7 @@ class ReplyBody(BaseModel):
     internal: bool = False
     cc: Optional[str] = None
     bcc: Optional[str] = None
+    attachments: list[int] = Field(default_factory=list, max_length=20)  # r14 G3: ids from POST .../attachments
 
 
 class TicketUpdate(BaseModel):

@@ -1029,6 +1029,9 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         return {"ok": False, "error": "not found"}
     content = clean_rich(body.get("content") or body.get("body") or "")  # rte
     is_public = not body.get("internal")
+    files = _reply_files(db, tid, ticket, body.get("attachments"))  # r14 G3: files attached in the composer
+    if files:
+        content += "<p><strong>Attached:</strong> " + ", ".join(_html_escape(f.filename) for f in files) + "</p>"
     if body.get("internal"):
         db.add(HDTicketComment(
             tenant_id=tid, reference_ticket_id=ticket.id,
@@ -1036,7 +1039,10 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         ))
         _activity(db, tid, ticket, "added an internal note")
     else:
-        _public_reply(db, tid, ticket, content, sender)
+        comm = _public_reply(db, tid, ticket, content, sender)
+        db.flush()
+        for f in files:
+            f.reply_id = comm.id
     db.commit()
     hd_audit(
         db, tenant_id=tid, actor_email=sender,
@@ -1056,20 +1062,33 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
 
 
 def _public_reply(db: Session, tid: int, ticket: HDTicket, content: str,
-                  sender: Optional[str]) -> None:
+                  sender: Optional[str]) -> "HDCommunication":
     """Agent's public reply write (HDCommunication, Sent) + first/last-response
     stamping (§1.4). No commit — the caller owns the transaction, so a bulk
     reply can fan out across many tickets in one unit of work."""
     now = datetime.utcnow()
-    db.add(HDCommunication(
+    comm = HDCommunication(
         tenant_id=tid, reference_ticket_id=ticket.id,
         sent_or_received="Sent", sender=sender, content=content,
         communication_date=now,
-    ))
+    )
+    db.add(comm)
     if ticket.first_responded_on is None:
         ticket.first_responded_on = now
     ticket.last_agent_response = now
     _activity(db, tid, ticket, "replied")
+    return comm
+
+
+def _reply_files(db: Session, tid: int, ticket: HDTicket, ids) -> list:
+    """r14 G3: the composer's uploaded files (this ticket's own attachments, by id) that go with a reply or note.
+    Ids of other tickets / tenants are ignored, never linked."""
+    from ...models import HDAttachment  # lazy: keeps this module's import list unchanged
+    wanted = [int(i) for i in (ids or []) if str(i).isdigit()][:20]
+    if not wanted:
+        return []
+    return (db.query(HDAttachment).filter(HDAttachment.tenant_id == tid, HDAttachment.ticket_id == ticket.id,
+                                          HDAttachment.id.in_(wanted)).order_by(HDAttachment.id).all())
 
 
 def update(db: Session, tid: int, name: str, payload: dict,
