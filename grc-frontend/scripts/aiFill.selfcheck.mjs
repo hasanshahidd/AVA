@@ -1,6 +1,6 @@
 // Self-check for "Fill with AI" auto-fill: which suggestions are written into a form. Run: node scripts/aiFill.selfcheck.mjs
 import assert from "node:assert/strict";
-import { autoFillable, normFill } from "../src/app/(dashboard)/helpdesk/_ai_fill.ts";
+import { autoFillable, fillBefore, normFill } from "../src/app/(dashboard)/helpdesk/_ai_fill.ts";
 
 const s = (field, value, source = "ai") => ({ field, value, source });
 const ids = (xs) => xs.map((x) => x.field);
@@ -21,6 +21,9 @@ assert.deepEqual(ids(autoFillable([s("team", "Network")], { ...base, current: { 
 // a value already in place is not "filled" again; booleans and numbers compare as text
 assert.deepEqual(ids(autoFillable([s("sla", 4), s("approval", true)], { ...base, current: { sla: "4", approval: false }, initial: { sla: "", approval: "false" } })), ["approval"]);
 assert.equal(normFill(null), "");
+// deploy 4: Undo restores what the field held before the first fill, read at fill time
+assert.deepEqual(fillBefore(["impact", "department"], { impact: "", department: "3" }, {}, ""), { impact: "", department: "3" });
+assert.deepEqual(fillBefore(["impact"], { impact: "high" }, { impact: { before: "" } }, ""), { impact: "" });
 assert.equal(normFill("  x "), "x");
 
 // r13 (owner): the AI runs only on "Fill with AI": no timer-driven ask in the agent or the portal fill

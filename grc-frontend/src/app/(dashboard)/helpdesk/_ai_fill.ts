@@ -28,3 +28,12 @@ export function autoFillable<S extends FillSuggestion>(sugs: S[], o: {
     return o.fresh && cur === (o.initial[s.field] ?? "");
   });
 }
+
+/**
+ * deploy 4: what Undo puts back, read when the fill happens (not later, when the form already holds the AI's value).
+ * A field filled before keeps its first "before", so Undo after two fills still returns the person's own value.
+ */
+export function fillBefore<T>(fields: string[], current: Record<string, T>, filled: Record<string, { before: T }>,
+  empty: T): Record<string, T> {
+  return Object.fromEntries(fields.map((k) => [k, k in filled ? filled[k].before : (current[k] ?? empty)]));
+}
