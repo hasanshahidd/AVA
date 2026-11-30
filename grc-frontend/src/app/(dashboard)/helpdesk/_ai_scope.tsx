@@ -9,7 +9,12 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 
-export type AiChip = { value: string; confidence: number; reason: string; apply: () => void };
+/** One field's AI value. `filled`: already written into the field (auto-fill; `undo` puts the old value back);
+ *  otherwise a suggestion for a field the person changed (`apply` writes it). `source` "knowledge base" or "ai". */
+export type AiChip = {
+  value: string; confidence: number; reason: string; source?: string; filled?: boolean;
+  apply: () => void; undo?: () => void;
+};
 export type AiFill = {
   id: string;
   run: () => void;
@@ -46,20 +51,31 @@ export function AiFillButton({ className = "" }: { className?: string }) {
   );
 }
 
-/** Under a <Field>: the AI's value for this field, if it suggested one. */
+/** Under a <Field>: "AI" / "From knowledge base" when the field was filled for you (with Undo), or the AI's
+ *  value for a field you changed yourself (with Use). */
 export function AiFieldChip({ label }: { label: string }) {
   const c = useContext(AiFillCtx)?.fill?.chips[labelKey(label)];
   if (!c) return null;
+  const kb = c.source === "knowledge base";
   return (
     <span className="mt-1 flex flex-wrap items-center gap-1.5 rounded-lg bg-[#F0F6FB] px-2 py-1 text-[11.5px] text-[#334155]" title={c.reason || undefined}>
       <Sparkles size={12} className="shrink-0 text-[#005B96]" />
-      <span className="text-[#64748B]">AI suggests</span>
-      <span className="max-w-[22rem] truncate font-semibold text-[#0F172A]" title={c.value}>{c.value}</span>
-      <span className="rounded-full bg-[#005B96]/10 px-1.5 text-[10.5px] font-semibold text-[#005B96]">
-        {confidenceWord(c.confidence)} · {Math.round(c.confidence * 100)}%
-      </span>
-      <button type="button" onClick={(e) => { e.preventDefault(); c.apply(); }}
-        className="ml-auto rounded-md px-1.5 font-semibold text-[#005B96] hover:bg-[#005B96]/10">Use</button>
+      {c.filled ? (
+        <span className="rounded-full bg-[#005B96]/10 px-1.5 text-[10.5px] font-semibold text-[#005B96]">{kb ? "From knowledge base" : "AI"}</span>
+      ) : (
+        <>
+          <span className="text-[#64748B]">AI suggests</span>
+          <span className="max-w-[22rem] truncate font-semibold text-[#0F172A]" title={c.value}>{c.value}</span>
+        </>
+      )}
+      <span className="text-[10.5px] text-[#64748B]" title="How sure it is">{confidenceWord(c.confidence)} · {Math.round(c.confidence * 100)}%</span>
+      {c.filled ? (
+        c.undo && <button type="button" onClick={(e) => { e.preventDefault(); c.undo?.(); }}
+          className="ml-auto rounded-md px-1.5 font-semibold text-[#005B96] hover:bg-[#005B96]/10">Undo</button>
+      ) : (
+        <button type="button" onClick={(e) => { e.preventDefault(); c.apply(); }}
+          className="ml-auto rounded-md px-1.5 font-semibold text-[#005B96] hover:bg-[#005B96]/10">Use</button>
+      )}
     </span>
   );
 }

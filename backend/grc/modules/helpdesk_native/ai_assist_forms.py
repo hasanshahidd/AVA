@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from ...models import (
     HDAgent, HDAgentSkill, HDArticleCategory, HDBusinessService, HDChangeCategory, HDChangeType, HDCIType,
     HDConfigurationItem, HDCustomer, HDDepartment, HDIncidentCategory, HDProblemCategory, HDRequestItem, HDRoleMap,
-    HDSavedReply, HDServiceCategory, HDSupportGroupMap, HDTicketPriority, HDTicketTemplate, HDTicketType, Team,
+    HDSavedReply, HDServiceCategory, HDServiceHolidayList, HDSupportGroupMap, HDTicketPriority, HDTicketTemplate, HDTicketType, Team,
 )
 from .html_sanitize import html_to_text  # ui-polish
 from .ai_relevance import resolve_consistent
@@ -64,6 +64,7 @@ class Form:
     local: Optional[Callable] = None  # (db, tid, text, values) -> list[dict]
     thread: bool = False             # "ticket" is the whole masked thread (replies, notes, resolution), newest kept
     consistent: Optional[Callable] = None  # (picked {field: suggestion}) -> picked: drops answers that contradict
+    kb_first: bool = False           # ai_kb_first: a strong KB article / resolved-ticket match fills fields first
 
 
 def _fixed(opts: list[Opt]) -> Callable:
@@ -261,6 +262,17 @@ def service_categories(db: Session, tid: int, ctx: dict) -> list[Opt]:
     return [(str(c.id), c.name) for c in rows.limit(MAX_OPTIONS)]
 
 
+def holiday_lists(db: Session, tid: int, ctx: dict) -> list[Opt]:
+    rows = (db.query(HDServiceHolidayList).filter(HDServiceHolidayList.tenant_id == tid)
+            .order_by(HDServiceHolidayList.holiday_list_name))
+    return [(str(h.id), h.holiday_list_name) for h in rows.limit(MAX_OPTIONS)]
+
+
+SLA_PATTERNS: list[Opt] = [("business", "Business hours: Monday to Friday, 09:00 to 17:00"),
+                           ("extended", "Extended hours: Monday to Saturday, 08:00 to 20:00"),
+                           ("24x7", "Around the clock: every day, 24 hours")]
+
+
 def business_services(db: Session, tid: int, ctx: dict) -> list[Opt]:
     rows = db.query(HDBusinessService).filter(HDBusinessService.tenant_id == tid).order_by(HDBusinessService.name)
     return [(str(b.id), b.name + (f": {b.description[:60]}" if b.description else "")) for b in rows.limit(MAX_OPTIONS)]
@@ -318,7 +330,7 @@ _CATEGORISED = ("incident", "problem", "change")
 _RATED = ("incident", "problem", "service_request")
 
 FORMS: dict[str, Form] = {
-    "ticket": Form(EDIT, "An agent raising a new Help Desk ticket.", texts=("subject", "description"), fields=(
+    "ticket": Form(EDIT, "An agent raising a new Help Desk ticket.", texts=("subject", "description"), kb_first=True, fields=(
         Field("subject", "Subject", "text", hint="a short summary, under 12 words", max_chars=200),
         Field("process", "Process", source=_fixed(PROCESS_OPTS)),
         Field("department", "Department", source=departments,
@@ -346,7 +358,7 @@ FORMS: dict[str, Form] = {
         Field("support_group", "Support group", source=support_groups),
         Field("ci", "Affected CI", source=cis, hint="only a CI the text names"),
     )),
-    "portal_report": Form(REQUEST, "An employee reporting a problem in the self-service portal.", plain=True,
+    "portal_report": Form(REQUEST, "An employee reporting a problem in the self-service portal.", plain=True, kb_first=True,
                           texts=("subject", "description"), fields=(
         Field("subject", "What's the problem?", "text", hint="a short title in the employee's words", max_chars=120),
         Field("category", "What's it about?", source=incident_categories),
@@ -366,7 +378,7 @@ FORMS: dict[str, Form] = {
               max_chars=2500),
         Field("backout_plan", "Backout plan", "text", hint="how to roll back and how to check the rollback", max_chars=1500),
     )),
-    "problem": Form(PROCESSES_MANAGE, "A problem manager investigating the cause behind recurring incidents.",
+    "problem": Form(PROCESSES_MANAGE, "A problem manager investigating the cause behind recurring incidents.", kb_first=True,
                     texts=("subject", "description", "symptom", "root_cause"), fields=(
         Field("impact", "Impact", source=_fixed(LEVELS)),
         Field("urgency", "Urgency", source=_fixed(LEVELS)),
@@ -383,8 +395,11 @@ FORMS: dict[str, Form] = {
               max_chars=120),
         Field("category", "Category", source=kb_categories),
     )),
-    "macro": Form(KB_AUTHOR, "An agent writing a saved reply (macro) to reuse on tickets.", texts=("message",), fields=(
+    "macro": Form(KB_AUTHOR, "An agent writing a saved reply (macro) to reuse on tickets.", texts=("message", "title"), fields=(
         Field("title", "Title", "text", hint="short, says when to use it, e.g. Waiting on customer logs", max_chars=80),
+        # qa7 #6: a title alone is enough to draft the reply itself
+        Field("message", "Reply text", "text", hint="the reply to the requester, two to four sentences; may use "
+                                                     "{{ subject }} and {{ name }} placeholders", max_chars=1500),
     )),
     "macro_pick": Form(EDIT, "An agent choosing the saved reply that fits a ticket.", thread=True, texts=("ticket",), fields=(
         Field("macro", "Macro", source=macros, match=True,
@@ -402,7 +417,7 @@ FORMS: dict[str, Form] = {
                      texts=("title", "reference", "notes"), fields=(
         Field("kind", "Kind", source=_fixed([("supplier", "Supplier (vendor) contract"),
                                              ("customer", "Customer SLA"), ("internal", "Internal OLA")])),
-        Field("contract_type", "Type", source=_fixed([(k, k.replace("_", " ")) for k in (
+        Field("contract_type", "Type", source=_fixed([(k, k.replace("_", " ").capitalize()) for k in (
             "support", "maintenance", "managed_service", "warranty", "license", "other")])),
         Field("supplier_name", "Supplier", "text", hint="the vendor named in the title, if any", max_chars=120,
               after=("kind",), grounded=True),
@@ -511,6 +526,19 @@ FORMS.update({  # ai-rest: the remaining forms where AI has something real to su
         Field("category_id", "Category", source=service_categories),
         Field("criticality", "Criticality", source=_fixed(_CRIT), hint="how badly the business suffers when it is down"),
         Field("service_owner_role", "Service owner role", source=role_codes),
+    )),
+    # qa7 #5: the two dialogs QA found without Fill with AI
+    "sla_policy": Form(SETTINGS, "An admin creating an SLA policy; its name says the service level (e.g. Gold 24x7).",
+                       texts=("service_level",), fields=(
+        Field("working_pattern", "Service (working) days", source=_fixed(SLA_PATTERNS),
+              hint="the hours the clock runs: 24x7 only when the name says so"),
+        Field("apply_sla_for_resolution", "Track resolution time", "bool"),
+        Field("holiday_list_id", "Holiday list", source=holiday_lists, hint="only one whose name fits the policy"),
+    )),
+    "catalogue_category": Form(SETTINGS, "An admin adding a category of the service catalogue employees order from.",
+                               texts=("name", "description"), fields=(
+        Field("description", "Description", "text", hint="what employees find in it, one sentence", max_chars=500),
+        Field("parent_id", "Parent category", source=service_categories, hint="only when it is clearly a part of one"),
     )),
     "approval_chain": Form(SETTINGS, "An admin naming a multi-step approval chain for changes or service requests.",
                            texts=("name",), fields=(
