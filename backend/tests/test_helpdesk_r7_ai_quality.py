@@ -15,7 +15,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import HDIncidentCategory, HDRcaSettings, HDSavedReply, HDTicket, Tenant
+from grc.models import HDArticle, HDIncidentCategory, HDRcaSettings, HDSavedReply, HDTicket, Tenant
 from grc.modules.helpdesk_native import ai_assist, ai_relevance
 from grc.modules.helpdesk_native import ai_assist_forms as forms
 from grc.modules.helpdesk_native.rca.ai import client as ai_client
@@ -27,7 +27,7 @@ PRINTER = "Subject: Printer on floor 3 jams every page\nRequester: the printer j
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (Tenant, HDRcaSettings, HDSavedReply, HDIncidentCategory, HDTicket):
+    for m in (Tenant, HDRcaSettings, HDSavedReply, HDIncidentCategory, HDTicket, HDArticle):  # KB-first fill reads articles
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Bank A", slug="bank-a"))
