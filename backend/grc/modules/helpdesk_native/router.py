@@ -200,6 +200,10 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["family"] = ticket_family.block(db, tid, t)  # ui-polish: parent / child tickets
         detail["requester_vip"] = vip.detail_block(db, tid, t)  # r3-assign: header VIP chip
         detail["next_statuses"] = status_flow.next_statuses(db, tid, t)  # r4: the status picker's real options
+        from . import ticket_guide  # owner #23/#24: assignee eligibility + next-step guidance
+        detail["assign"] = ticket_guide.assign_block(db, tid, t)
+        detail["auto_close_days"] = ticket_guide.auto_close_days(db, tid)
+        detail["from_alert"] = ticket_guide.from_alert(db, tid, t)
     return detail
 
 
