@@ -35,7 +35,8 @@ import { confirmDialog } from "../../_confirm";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
 import { FOR_WHOM, HOW_SOON, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import {
-  CategoryIcon, ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, StepIndicator,
+  CategoryIcon, ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, RequiredLegend, StepIndicator,
+  showFirstInvalid,
 } from "../_portal_ui";
 import { readWizard, wizardSearch } from "./_wizard_url";
 import { GENERAL, groupCategories, normalise, searchItems, type Group, type Item } from "./_catalogue";
@@ -151,7 +152,7 @@ export default function RequestSomething() {
   };
   const next = () => {
     const v = validate(step);
-    if (v) { setErr(v); setErrAt(step); return; }
+    if (v) { setErr(v); setErrAt(step); showFirstInvalid(); return; }
     setErr(null); setErrAt(-1); setStep((s) => Math.min(s + 1, STEPS.length - 1));
   };
   // Going back to the step this history entry came from pops it (like browser Back), so the in-page Back
@@ -260,7 +261,7 @@ export default function RequestSomething() {
     if (!item) return;
     for (let s = 0; s < S_REVIEW; s++) {
       const v = validate(s);
-      if (v) { setErr(v); setErrAt(s); setStep(s); return; }
+      if (v) { setErr(v); setErrAt(s); setStep(s); showFirstInvalid(); return; }
     }
     setBusy(true); setErr(null);
     const lines = answerLines(); // the details box is editor HTML; field answers follow as escaped lines
@@ -316,6 +317,7 @@ export default function RequestSomething() {
 
         <div className="rounded-xl border border-[#E2E5EC] bg-white p-4">
           <FormError msg={errAt === step ? err : null} />
+          {item && (step === S_WHEN || (step === S_DETAILS && (item.key === OTHER_KEY || item.fields.some((f) => f.required)))) && <RequiredLegend />}
           {loading ? <Loading what="the catalogue" /> : items.length === 0 ? (
             <EmptyCta icon={Inbox} title="Nothing to request yet" hint="No request items are published for you yet. If something is broken, report it and the team will help."
               action={<Link href="/helpdesk/portal/report"><Btn variant="primary">Report an issue</Btn></Link>} />
