@@ -39,6 +39,22 @@ _PP_KEYS = ("fingerprint", "discovery_classification", "external_probe", "engine
 
 @router.get("")
 def estate_overview(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    return _overview(db, current_user)
+
+
+@router.get("/tags")
+def estate_tags(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """{asset id: the bucket it is counted under on every /estate-overview dimension} — the drill-down
+    membership of the overview tiles. Same loader + same summarize() pass as the tiles, so a tile
+    number and the assets listed for it agree by construction. Read-only; same permission as above.
+    ponytail: one small dict per asset (~0.2 KB); page it if an estate passes ~20k assets."""
+    tags: dict = {}
+    members: dict = {}   # {"software": {product key: [asset ids]}, "tech": {...}} for the top product rows
+    _overview(db, current_user, tags, members)
+    return {"tags": tags, **members}
+
+
+def _overview(db: Session, current_user: GRCUser, tags_out=None, members_out=None):
     now = datetime.utcnow()  # last_seen_at / eol_date are naive UTC
     tids = get_user_tenants(current_user, db)
     if not tids:
@@ -108,4 +124,17 @@ def estate_overview(db: Session = Depends(get_db), current_user: GRCUser = Depen
                 R.tenant_id.in_(tids), R.is_leaked.is_(False), R.asset_id.isnot(None)).distinct()}
         except Exception:  # noqa: BLE001 — CIS table not provisioned yet: nothing benchmarked
             db.rollback()
-    return summarize(assets, cis_ids, ports, dtypes, now)
+    out = summarize(assets, cis_ids, ports, dtypes, now, tags_out, members_out)
+    if tags_out is not None and ids:
+        # fa = "formally assessed": the asset's roll-up unit has an APPROVED criticality assessment on any of its
+        # names - the rule behind the overview's "Not formally assessed" count (it_assets.scoring), so that
+        # number and the assets it opens are the same units.
+        try:
+            from grc.models import InfoSystemCriticalityItem as ISCA, InfraAssetCriticalityItem as IACA
+            from grc.modules.it_assets.asset_rollup import mark_formally_assessed
+            items = [row for M in (ISCA, IACA) for row in db.query(M.linked_asset_id, M.approval_status).filter(
+                M.tenant_id.in_(tids), M.linked_asset_id.isnot(None))]
+            mark_formally_assessed(assets, items, tags_out)   # keyed by the same int id summarize() writes
+        except Exception:  # noqa: BLE001 - assessment tables not provisioned: nothing is formally assessed
+            db.rollback()
+    return out

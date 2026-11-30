@@ -2,11 +2,14 @@
 
 export const dynamic = 'force-dynamic';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { DataTable, MultiSelectDropdown, PageLoader } from '@/components/ui';
-import { adminApi } from '@/lib/api';
+import apiClient, { adminApi } from '@/lib/api';
+import { SmartSearch, EMPTY_SEARCH } from '@/components/interactive/SmartSearch';
+import { SavedViews } from '@/components/interactive/SavedViews';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 
 interface AuditLogEntry {
   id: number;
@@ -240,18 +243,46 @@ export default function AuditLogsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
-  const [actionFilter, setActionFilter] = useState('all');
-  const [moduleFilter, setModuleFilter] = useState('all');
-  const [dateFilter, setDateFilter] = useState('all');
+  // Search text and every filter live in the URL (?f.q= &f.action= &f.module= &f.date= &f.user= &f.action_eq=),
+  // so a copied link reopens the same slice of the log.
+  const url = useUrlFilters('f');
+  const actionFilter = url.text('action') || 'all';
+  const moduleFilter = url.text('module') || 'all';
+  const dateFilter = url.text('date') || 'all';
+  const searchText = url.text('q');
+  const userFilter = url.text('user');
+  const actionEq = url.text('action_eq');
+  const setActionFilter = (v: string) => url.set('action', v === 'all' ? null : v);
+  const setModuleFilter = (v: string) => url.set('module', v === 'all' ? null : v);
+  const setDateFilter = (v: string) => url.set('date', v === 'all' ? null : v);
+  const [topActors, setTopActors] = useState<{ key: string; label: string; count: number }[]>([]);
+  const [topActions, setTopActions] = useState<{ key: string; label: string; count: number }[]>([]);
+  const filterKey = JSON.stringify(url.filters);
+  const [groupsBusy, setGroupsBusy] = useState(false);   // the counts below are being recomputed: shown dimmed, never as if current
   const [availableActions, setAvailableActions] = useState<string[]>([]);
   const [availableModules, setAvailableModules] = useState<string[]>([]);
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
   const limit = 50;
+  const firstLoad = useRef(true);   // the full-page loader is for the first load only: later it would unmount the search box mid-typing
 
   useEffect(() => { fetchFilters(); }, []);
-  useEffect(() => { fetchLogs(); }, [page, actionFilter, moduleFilter, dateFilter]);
+  useEffect(() => { fetchLogs(); }, [page, filterKey]);
+  useEffect(() => { setPage(0); }, [filterKey]);
+  // "Most active" counts under the current filters, each with its own filter lifted (so a count equals the rows you get by clicking it).
+  useEffect(() => {
+    let off = false;
+    const dr = getDateRange() as Record<string, string>;
+    const base = { limit: 1, offset: 0, action: actionFilter !== 'all' ? actionFilter : undefined, module: moduleFilter !== 'all' ? moduleFilter : undefined, start_date: dr.start_date, end_date: dr.end_date, search: searchText || undefined };
+    setGroupsBusy(true);
+    Promise.all([
+      apiClient.get('/admin/audit-logs', { params: { ...base, action_eq: actionEq || undefined, group_by: 'user' } }).then((r) => { if (!off) setTopActors(r.data.groups ?? []); }).catch(() => { if (!off) setTopActors([]); }),
+      apiClient.get('/admin/audit-logs', { params: { ...base, user_id: userFilter || undefined, group_by: 'action' } }).then((r) => { if (!off) setTopActions(r.data.groups ?? []); }).catch(() => { if (!off) setTopActions([]); }),
+    ]).finally(() => { if (!off) setGroupsBusy(false); });
+    return () => { off = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey]);
 
   // v2 audit-AI: when the user opens a row, lazily fetch the AI summary
   // (cached server-side after first generation). Patches the row in the list
@@ -315,14 +346,17 @@ export default function AuditLogsPage() {
     try {
       setLoading(true);
       const dr = getDateRange();
-      const res = await adminApi.getAuditLogs({
+      const res = await apiClient.get('/admin/audit-logs', { params: {
         limit,
         offset: page * limit,
         action: actionFilter !== 'all' ? actionFilter : undefined,
         module: moduleFilter !== 'all' ? moduleFilter : undefined,
         start_date: (dr as Record<string, string>).start_date,
         end_date: (dr as Record<string, string>).end_date,
-      });
+        search: searchText || undefined,
+        action_eq: actionEq || undefined,
+        user_id: userFilter || undefined,
+      } });
       setLogs(res.data.logs);
       setTotal(res.data.total);
     } catch (err: unknown) {
@@ -330,6 +364,7 @@ export default function AuditLogsPage() {
       setError(e.response?.data?.detail || 'Failed to load audit logs');
     } finally {
       setLoading(false);
+      firstLoad.current = false;
     }
   };
 
@@ -619,7 +654,7 @@ export default function AuditLogsPage() {
 
   // ── Render ────────────────────────────────────────────────────────────────
 
-  if (loading && logs.length === 0) {
+  if (firstLoad.current && loading && logs.length === 0) {
     return <PageLoader className="h-64" />;
   }
 
@@ -637,7 +672,7 @@ export default function AuditLogsPage() {
   ];
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       {/* Title */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
@@ -649,8 +684,35 @@ export default function AuditLogsPage() {
         )}
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Search: person, action, module, record id, IP address (server-side, all pages) */}
+      <div data-list="audit" data-list-scope="audit log entries" role="search" aria-label="Search audit log entries">
+        <SmartSearch value={{ ...EMPTY_SEARCH, q: searchText }} onChange={(n) => url.set('q', n.q || null, 'replace')}
+          placeholder="Search audit log entries: person, action, module, record id, IP address…">
+          <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" aria-live="polite" data-list-count={logs.length} data-list-total={total} data-loading={loading || undefined}>
+            <b className="font-semibold text-[#0F172A]">{total.toLocaleString()}</b> entr{total === 1 ? 'y' : 'ies'}{url.active ? ' match' : ''}
+          </span>
+          <SavedViews scope="admin.audit-logs" current={url.filters} onApply={(p) => url.replaceAll(p as Record<string, string>)} />
+        </SmartSearch>
+      </div>
+      {(topActors.length > 0 || topActions.length > 0) && (
+        <div className={`flex flex-col gap-1.5 ${groupsBusy ? 'opacity-50' : ''}`} aria-busy={groupsBusy} data-audit-groups data-loading={groupsBusy || undefined}>
+          {([['Most active people', topActors, 'user', userFilter], ['Most frequent actions', topActions, 'action_eq', actionEq]] as const).map(([title, groups, key, cur]) => groups.length > 0 && (
+            <div key={key} className="flex flex-wrap items-center gap-1.5" aria-label={title}>
+              <span className="w-[150px] shrink-0 text-[11px] text-slate-500">{title}{url.active ? ' (in this view)' : ''}</span>
+              {groups.filter((g) => g.key !== '').slice(0, 8).map((g) => (
+                <button key={g.key} type="button" aria-pressed={cur === g.key} data-audit-group={key} data-count={g.count} onClick={() => url.set(key, cur === g.key ? null : g.key)}
+                  title={`${g.count.toLocaleString()} entries ${key === 'user' ? 'by' : 'with action'} ${g.label} — click to ${cur === g.key ? 'clear this filter' : 'list them'}`}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-[2px] text-[11.5px] font-medium hover:border-[#005B96] ${cur === g.key ? 'border-[#005B96] bg-[#EFF5FA] text-[#014A81]' : 'border-slate-200 bg-white text-slate-700'}`}>
+                  {key === 'action_eq' ? (ACTION_CFG[g.label]?.label ?? g.label) : g.label} <b className="tabular-nums">{g.count.toLocaleString()}</b>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Filters (the search bar's filters: data-bar-filters) */}
+      <div className="flex flex-wrap items-center gap-2" data-bar-filters>
         <MultiSelectDropdown
           title="Action"
           items={actionItems}
@@ -681,10 +743,10 @@ export default function AuditLogsPage() {
           placeholder="All Dates"
           size="md"
         />
-        {(actionFilter !== 'all' || moduleFilter !== 'all' || dateFilter !== 'all') && (
+        {url.active && (
           <button
             type="button"
-            onClick={() => { setActionFilter('all'); setModuleFilter('all'); setDateFilter('all'); setPage(0); }}
+            onClick={() => { url.clear(); setPage(0); }}
             className="text-xs text-slate-500 hover:text-slate-900 underline"
           >
             Clear filters
@@ -700,7 +762,7 @@ export default function AuditLogsPage() {
       )}
 
       {/* Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-lg overflow-auto flex-1 min-h-0">
         <DataTable data={logs} columns={columns} pageSize={limit} hidePagination />
         {loading && logs.length > 0 && (
           <div className="flex justify-center py-3 border-t border-slate-100">

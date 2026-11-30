@@ -436,3 +436,9 @@ def update_weights(
         "updated_by":  row.updated_by,
         **_easm_out(row),
     }
+
+
+# Connector telemetry: settings, preview and the Telemetry card (telemetry_router.py).
+from .telemetry_router import router as _telemetry_router  # noqa: E402
+
+router.include_router(_telemetry_router)

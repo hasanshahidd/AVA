@@ -143,6 +143,8 @@ def summarize(
             "by_severity": sev, "age_by_severity": age,
             "internet_exposed": exposed, "kev": kev, "public_exploit": exploit,
             "with_cve": cve, "high_epss": epss, "intel_checked": checked,
+            # the hosts that carry the critical/high findings ("9 critical or high ... on 2 assets")
+            "crit_high_asset_ids": sorted(a for a, c in per_asset.items() if c["critical"] or c["high"]),
             "by_source": [{"source": k, "open": n} for k, n in sorted(src.items(), key=lambda kv: -kv[1])],
         },
         "top_assets": top_assets,
@@ -185,6 +187,7 @@ if __name__ == "__main__":  # self-check on synthetic rows — no DB needed
     assert f["with_cve"] == 1 and f["high_epss"] == 1 and f["intel_checked"] == 1  # vuln 1 has an EPSS score
     assert f["by_source"][0]["open"] == 2 and {s["source"] for s in f["by_source"]} == {"manual", "ai-pentest:zap", "ai-pentest:pentestgpt"}
     assert [a["asset_id"] for a in out["top_assets"]] == [10, 11]  # critical outranks count
+    assert f["crit_high_asset_ids"] == [10, 11]  # the high on vuln 2 sits on both hosts
     assert out["top_assets"][0] == {"asset_id": 10, "name": "web-01", "internet_facing": True, "open": 2,
                                     "critical": 1, "high": 1, "medium": 0, "low": 0, "info": 0}
     p = out["pentest"]

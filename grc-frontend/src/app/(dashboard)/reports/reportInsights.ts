@@ -4,7 +4,7 @@
 
 export interface Slice { name: string; value: number }
 export type Breakdowns = Record<string, Slice[]>;
-export interface Kpi { label: string; value: string; tone?: 'danger' | 'warn' | 'good' }
+export interface Kpi { label: string; value: string; tone?: 'danger' | 'warn' | 'good'; /** the one breakdown slice this KPI is, so the tile opens its rows */ pick?: { col: string; name: string; n: number } }
 
 // Columns worth grouping by, per dataset (first two feed the charts). Anything not listed
 // falls back to its first badge-typed filterable columns.
@@ -65,6 +65,11 @@ export function sliceName(v: unknown): string {
   return String(v);
 }
 
+/** The single slice a KPI is made of (undefined when it sums several), so the tile can open exactly its rows. */
+const one = (b: Breakdowns, col: string, test: (name: string) => boolean) => {
+  const hit = (b[col] ?? []).filter((s) => test(s.name) && s.value > 0);
+  return hit.length === 1 ? { col, name: hit[0].name, n: hit[0].value } : undefined;
+};
 const sum = (slices: Slice[] | undefined, test: (name: string) => boolean) =>
   (slices ?? []).filter((s) => test(s.name.toLowerCase())).reduce((n, s) => n + s.value, 0);
 const is = (...names: string[]) => (n: string) => names.includes(n);
@@ -90,9 +95,9 @@ function assetKpis(total: number, b: Breakdowns): Kpi[] {
   const external = sum(b.internet_facing, yes);
   return [
     { label: 'Total assets', value: fmt(total) },
-    { label: 'External', value: fmt(external) },
-    { label: 'Internal', value: fmt(Math.max(0, total - external)) },
-    { label: 'PCI scope', value: fmt(sum(b.cde_environment, yes)) },
+    { label: 'External', value: fmt(external), pick: one(b, 'internet_facing', yes) },
+    { label: 'Internal', value: fmt(Math.max(0, total - external)), pick: (() => { const p = one(b, 'internet_facing', (n) => !yes(n)); return p && p.n === total - external ? p : undefined; })() },
+    { label: 'PCI scope', value: fmt(sum(b.cde_environment, yes)), pick: one(b, 'cde_environment', yes) },
   ];
 }
 

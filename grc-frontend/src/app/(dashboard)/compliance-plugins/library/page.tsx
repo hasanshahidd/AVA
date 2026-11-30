@@ -2,10 +2,14 @@
 
 export const dynamic = 'force-dynamic';
 
-import { useMemo, useState } from 'react';
+import { BackLink } from '@/components/interactive/BackLink';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { compliancePluginsApi } from '@/lib/api';
 import Link from 'next/link';
+import RuleSearch from './_rule-search';
+import { Drill } from '@/components/interactive';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { Library, ChevronRight, ChevronDown, FileText, Loader2, BookOpen, Folder, FolderOpen, ShieldCheck, Cpu, Target, X, Brain, Server, List } from 'lucide-react';
 
 // Rule Library
@@ -22,6 +26,15 @@ import { Library, ChevronRight, ChevronDown, FileText, Loader2, BookOpen, Folder
 //
 // The deepest two levels (sections/rules) are fetched lazily when the
 // user expands a benchmark — keeps the initial payload tiny.
+
+/** The rules under a tree node: a family folder is a library category; any other folder is the benchmarks filed under it. */
+function nodeFilter(n: LibNode): Record<string, string> {
+  if (n.kind === 'family' && n.key.startsWith('family::')) return { category: n.key.slice(8) };
+  const names: string[] = [];
+  const walk = (x: LibNode) => { (x.benchmarks ?? []).forEach((b) => names.push(b.label)); (x.children ?? []).forEach(walk); };
+  walk(n);
+  return { benchmark: names.join(',') || '-' };
+}
 
 type LibNode = {
   key: string;
@@ -64,6 +77,7 @@ export default function RuleLibraryPage() {
   const [search, setSearch] = useState('');
   const [showEol, setShowEol] = useState(false);
   const [drawerRuleId, setDrawerRuleId] = useState<number | null>(null);
+  const ruleSearchActive = useUrlFilters('f').active;   // a rule search replaces the benchmark tree with its results
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['compliance-plugins', 'library-tree'],
@@ -111,9 +125,10 @@ export default function RuleLibraryPage() {
   }, [tree, search, showEol]);
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="px-6 py-2 max-w-7xl mx-auto flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex items-start justify-between gap-3">
         <div>
+          <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-sm text-blue-600 hover:underline" />
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-gray-900">
             <Library className="h-6 w-6 text-blue-600" />
             Compliance Rules
@@ -151,19 +166,24 @@ export default function RuleLibraryPage() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <StatCard label="Total rules" value={totalRules} hint="approved + enabled" />
-        <StatCard label="Unique benchmarks" value={totalBenchmarks} hint="distinct CIS sources" />
+        <StatCard label="Total rules" value={<Drill entity="cisRules" scope="none" filters={{}} count={totalRules} label="Approved and enabled CIS rules" variant="text" as="span">{totalRules.toLocaleString()}</Drill>} hint="approved + enabled" />
+        <StatCard label="Unique benchmarks" value={<button type="button" title="Open the list: every benchmark, folded under its OS family in the tree below" className="cursor-pointer rounded-sm hover:text-[#005B96] hover:underline"
+          onClick={() => { setSearch(''); setShowEol(true); expandAll(); requestAnimationFrame(() => document.querySelector('[data-list="cis-tree"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>{totalBenchmarks.toLocaleString()}</button>} hint="distinct CIS sources" />
         {/* "OS targets" card hidden — counted second-level tree nodes
             (the legacy os_keys breakdown). Under the strict matcher the
             operator-owned mapping count is what matters, and that is
             now shown in admin/overview's per-benchmark coverage table. */}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+      <RuleSearch onOpenRule={setDrawerRuleId} />
+
+      {!ruleSearchActive && (
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm" role="search" aria-label="Filter the benchmark tree by name" data-list="cis-tree" data-list-scope="OS families, products and benchmarks in the tree">
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter by name (e.g. windows, cisco, 22H2)…"
+          aria-label="Filter the benchmark tree by family, product or benchmark name"
+          placeholder="Filter the tree by family, product or benchmark name (e.g. windows, cisco, 22H2)…"
           className="flex-1 rounded-md border border-gray-300 px-3 py-1.5 text-xs"
         />
         <label className="flex items-center gap-1 text-xs text-gray-700">
@@ -173,8 +193,9 @@ export default function RuleLibraryPage() {
         <button onClick={expandAll} className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">Expand all</button>
         <button onClick={collapseAll} className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">Collapse all</button>
       </div>
+      )}
 
-      {isLoading && (
+      {!ruleSearchActive && isLoading && (
         <div className="flex items-center gap-2 p-6 text-sm text-gray-500">
           <Loader2 className="h-4 w-4 animate-spin" /> Loading rule library…
         </div>
@@ -185,8 +206,8 @@ export default function RuleLibraryPage() {
         </div>
       )}
 
-      {!isLoading && filtered.length > 0 && (
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+      {!ruleSearchActive && !isLoading && filtered.length > 0 && (
+        <div className="overflow-auto flex-1 min-h-0 rounded-lg border border-gray-200 bg-white shadow-sm">
           <ul className="divide-y divide-gray-100">
             {filtered.map(node => (
               <TreeRow key={node.key} node={node} depth={0} expanded={expanded} onToggle={toggle} onClickRule={setDrawerRuleId} />
@@ -202,11 +223,11 @@ export default function RuleLibraryPage() {
   );
 }
 
-function StatCard({ label, value, hint }: { label: string; value: number; hint?: string }) {
+function StatCard({ label, value, hint }: { label: string; value: number | ReactNode; hint?: string }) {
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
       <div className="text-[10px] font-medium uppercase tracking-wide text-gray-500">{label}</div>
-      <div className="mt-1 text-2xl font-bold text-gray-900">{value.toLocaleString()}</div>
+      <div className="mt-1 text-2xl font-bold text-gray-900">{typeof value === 'number' ? value.toLocaleString() : value}</div>
       {hint && <div className="mt-0.5 text-[10px] text-gray-500">{hint}</div>}
     </div>
   );
@@ -229,8 +250,10 @@ function TreeRow({
   return (
     <>
       <li
-        className="flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-gray-50"
+        className={`flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-gray-50${hasKids ? ' cursor-pointer' : ''}`}
         style={{ paddingLeft: 8 + depth * 18 }}
+        onClick={hasKids ? (e) => { if (!(e.target as HTMLElement).closest('button,[data-drill]')) onToggle(node.key); } : undefined}
+        title={hasKids ? `${node.label}: ${node.rule_count.toLocaleString()} rules — click to ${isOpen ? 'collapse' : 'open the breakdown'}` : undefined}
       >
         {hasKids ? (
           <button onClick={() => onToggle(node.key)} className="rounded text-gray-500 hover:text-gray-900">
@@ -245,7 +268,7 @@ function TreeRow({
         {node.is_supported === false && (
           <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700">EOL</span>
         )}
-        <span className="ml-auto font-mono text-[11px] text-gray-600">{node.rule_count.toLocaleString()}&nbsp;rules</span>
+        <span className="ml-auto font-mono text-[11px] text-gray-600"><Drill entity="cisRules" scope="none" filters={nodeFilter(node)} disabled={(nodeFilter(node).benchmark ?? '').split(',').length > 50} count={node.rule_count} label={`${node.label} CIS rules`} variant="text" as="span">{node.rule_count.toLocaleString()}</Drill>&nbsp;rules</span>
       </li>
       {isOpen && (node.children || []).map(child => (
         <TreeRow key={child.key} node={child} depth={depth + 1} expanded={expanded} onToggle={onToggle} onClickRule={onClickRule} />
@@ -289,8 +312,10 @@ function BenchmarkRow({
   return (
     <>
       <li
-        className="flex items-center gap-2 bg-slate-50/40 px-3 py-1.5 text-xs hover:bg-slate-50"
+        className="flex cursor-pointer items-center gap-2 bg-slate-50/40 px-3 py-1.5 text-xs hover:bg-slate-50"
         style={{ paddingLeft: 8 + depth * 18 }}
+        onClick={(e) => { if (!(e.target as HTMLElement).closest('button,[data-drill]')) onToggle(key); }}
+        title={`${friendly.product}: ${ruleCount.toLocaleString()} rules — click to ${isOpen ? 'collapse' : 'open its sections'}`}
       >
         <button onClick={() => onToggle(key)} className="rounded text-gray-500 hover:text-gray-900">
           {isOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
@@ -300,7 +325,7 @@ function BenchmarkRow({
           <span className="font-medium text-gray-900">{friendly.product}</span>
           <code className="truncate text-[10px] text-gray-500">{friendly.suffix}</code>
         </div>
-        <span className="font-mono text-[11px] text-gray-600">{ruleCount.toLocaleString()}&nbsp;rules</span>
+        <span className="font-mono text-[11px] text-gray-600"><Drill entity="cisRules" scope="none" filters={{ benchmark: benchmarkName }} count={ruleCount} label={`${friendly.product} CIS rules`} variant="text" as="span">{ruleCount.toLocaleString()}</Drill>&nbsp;rules</span>
       </li>
       {isOpen && (
         <>

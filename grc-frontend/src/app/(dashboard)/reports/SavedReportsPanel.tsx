@@ -17,6 +17,12 @@ import {
 } from '@/lib/reportingExtrasApi';
 import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, datasetLabel, fmtDate, inputCls } from './shared';
 
+import { Drill, SmartSearch, useUrlSmartSearch } from '@/components/interactive';
+import { applyLocal, localCounterOf } from '@/lib/interactive/localEntity';
+import { toReportRows } from '@/lib/interactive/cData';
+import { REPORT_FACETS, REPORT_GET } from '@/lib/interactive/entities/reports';
+
+const SAVED_FACETS = REPORT_FACETS.filter((f) => ['dataset', 'shared', 'mine'].includes(f.key));
 const today = () => new Date().toISOString().slice(0, 10);
 const fileStem = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'report';
 
@@ -198,7 +204,13 @@ export default function SavedReportsPanel({
     }
   };
 
-  const list = reports ?? [];
+  // Search + facets in the URL (?f.*); the counters and the list use the reports entity's matcher.
+  const [s, setS] = useUrlSmartSearch('f');
+  const all = reports ?? [];
+  const rows = useMemo(() => toReportRows(all, []), [all]);
+  const n = (d: Record<string, string>) => applyLocal(rows, d, REPORT_FACETS, REPORT_GET).length;
+  const keep = new Set(applyLocal(rows, s.filters, REPORT_FACETS, REPORT_GET, s.q, s.matchOn).map((r) => r.key));
+  const list = all.filter((r) => keep.has(`saved:${r.slug}`));
   // a dataset-backed row also needs the server to list its dataset for this user (/reporting/datasets)
   const visibleStandard = STANDARD.filter((s) => (permsLoading || hasPermission(s.perm))
     && (!s.dataset || !datasets || available.has(s.dataset)));
@@ -223,11 +235,27 @@ export default function SavedReportsPanel({
           <div className="mt-5 flex items-center gap-2 text-sm text-[var(--color-danger)]">
             <AlertCircle size={15} /> {apiErrorMessage(error, 'Could not load saved reports.')}
           </div>
-        ) : list.length === 0 ? (
+        ) : all.length === 0 ? (
           <EmptyBlock icon={Bookmark} title="No saved reports yet">
             Set up a dataset, columns and filters in the Report builder, then press <strong>Save</strong> to keep it here.
           </EmptyBlock>
         ) : (
+          <>
+          <div className="mt-4 space-y-2" data-tile>
+            <div className="flex flex-wrap gap-2 text-[12px]">
+              {([['Saved reports', { kind: 'saved' }], ['Shared with the workspace', { kind: 'saved', shared: '1' }], ['Created by me', { kind: 'saved', mine: '1' }]] as const).map(([l, f]) => (
+                <Drill key={l} entity="reports" scope="none" filters={f} count={n(f)} label={l} variant="cell" className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-transparent px-2.5 py-1">
+                  <b className="tabular-nums">{n(f)}</b> <span className="text-[var(--color-muted)]">{l}</span>
+                </Drill>
+              ))}
+            </div>
+            <SmartSearch facets={SAVED_FACETS} counter={localCounterOf("reports", rows, s, REPORT_FACETS, REPORT_GET)} searchFields={[{ key: 'name', label: 'Name' }, { key: 'dataset', label: 'Dataset' }]} value={s} onChange={setS} placeholder="Search saved reports: name, dataset…">
+              <span className="whitespace-nowrap text-xs text-[var(--color-muted)]"><b data-register-total={list.length}>{list.length}</b> of {all.length}</span>
+            </SmartSearch>
+          </div>
+          {list.length === 0 && (
+            <p className="mt-4 text-sm text-[var(--color-muted)]" data-register-state="empty">No saved reports match. <button className="font-semibold underline" style={{ color: ACCENT }} onClick={() => setS({ q: '', matchOn: [], filters: {} })}>Clear filters</button></p>
+          )}
           <ul className="mt-4 divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
             {list.map((r) => {
               const runnable = !datasets || available.has(r.dataset);
@@ -293,6 +321,7 @@ export default function SavedReportsPanel({
               );
             })}
           </ul>
+          </>
         )}
       </PanelShell>
 

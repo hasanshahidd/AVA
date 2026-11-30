@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
+import { cisCoverage } from '@/lib/cisCoverage';
 import ScanProgressModal from './_scan-progress-modal';
 
 type AssetRow = {
@@ -25,7 +28,14 @@ type AssetRow = {
   failed: number;
   errored: number;
   pass_rate: number;
+  applicable_rules?: number;
 };
+
+/** The CIS pass % rule: passed / (passed + failed); null when nothing has a pass or fail verdict. */
+function passRate(a: { passed: number; failed: number }): number | null {
+  const n = (a.passed || 0) + (a.failed || 0);
+  return n > 0 ? Math.round(((a.passed || 0) / n) * 100) : null;
+}
 
 type AssetGroup = {
   os_family: string;
@@ -104,6 +114,23 @@ type ScanProgress = {
   total: number;
 };
 
+/** What the search on the CIS assets view looks through: the inventory assets with their CIS coverage. */
+const CIS_ASSETS: ListDef<AssetRow & { family: string; familyLabel: string }> = {
+  key: 'cis-assets', scope: 'assets and their CIS coverage',
+  fields: [
+    { key: 'name', label: 'Asset', get: (a) => a.name }, { key: 'host', label: 'Host / IP', get: (a) => [a.host_name, a.ip_address] },
+    { key: 'owner_name', label: 'Owner', get: (a) => a.owner_name }, { key: 'familyLabel', label: 'OS group', get: (a) => a.familyLabel },
+  ],
+  facets: [
+    { key: 'family', label: 'OS group', type: 'enum', get: (a) => a.familyLabel },
+    { key: 'criticality', label: 'Criticality', type: 'enum', get: (a) => a.criticality },
+    { key: 'scanned', label: 'CIS scan', type: 'bool', trueLabel: 'Scanned assets', falseLabel: 'Assets never scanned', get: (a) => !!a.last_scan_at },
+    { key: 'has_connection', label: 'Connection', type: 'bool', trueLabel: 'Assets with a saved connection', falseLabel: 'Assets with no connection', get: (a) => !!a.has_connection },
+    { key: 'has_failures', label: 'Failed rules', type: 'bool', trueLabel: 'Assets with failed rules', falseLabel: 'Assets with no failed rule', get: (a) => (a.failed ?? 0) > 0 },
+    { key: 'pass_rate', label: 'Pass rate', type: 'range', unit: '%', options: [{ value: '..50', label: 'Below 50 %' }, { value: '50..80', label: '50–80 %' }, { value: '80..', label: '80 % or more' }], get: (a) => passRate(a) ?? NaN },
+  ],
+};
+
 export default function AssetsPanel() {
   const qc = useQueryClient();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -167,6 +194,9 @@ export default function AssetsPanel() {
   }, [progress?.assetId, progress?.startedAtIso, qc]);
 
   const totalRules = q.data?.totals.total_rules ?? 424;
+  // mean of the per-asset pass rates, over assets that have at least one pass or fail
+  const rated = (q.data?.groups ?? []).flatMap((g) => g.assets).map(passRate).filter((r): r is number => r !== null);
+  const avgRate = rated.length ? Math.round(rated.reduce((s, r) => s + r, 0) / rated.length) : null;
 
   const scanMut = useMutation({
     mutationFn: (assetId: number) =>
@@ -186,7 +216,13 @@ export default function AssetsPanel() {
   });
 
   const totals = q.data?.totals;
-  const groups = q.data?.groups ?? [];
+  const allGroups = useMemo(() => q.data?.groups ?? [], [q.data]);
+  // One search over every asset of every OS group (URL: ?c.cis-assets.*); the groups below show what matches.
+  const flat = useMemo(() => allGroups.flatMap((g) => g.assets.map((a) => ({ ...a, family: g.os_family, familyLabel: g.label }))), [allGroups]);
+  const L = useListSearch(CIS_ASSETS, flat);
+  const groups = useMemo(() => allGroups
+    .map((g) => { const assets = L.rows.filter((a) => a.family === g.os_family); return { ...g, assets, count: assets.length }; })
+    .filter((g) => !L.active || g.assets.length > 0), [allGroups, L.rows, L.active]);
 
   // Asset name for the modal's "Currently scanning" line — looked up
   // from the overview groups so the modal labels the right host without
@@ -215,40 +251,43 @@ export default function AssetsPanel() {
       />
       {/* KPI strip */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+        {/* the total lists every asset below (clears the scanned / unscanned filter) */}
+        <button type="button" data-scan-tile="all" data-count={totals?.assets ?? ''} onClick={() => L.setS({ ...L.s, filters: Object.fromEntries(Object.entries(L.s.filters).filter(([k]) => k !== 'scanned')) })}
+          title={`${totals?.assets ?? 0} assets: click to list them all below`}
+          className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400">
           <div className="text-xs uppercase tracking-wide text-gray-500">Total Assets</div>
           <div className="mt-1 text-2xl font-semibold text-gray-900">
             {totals?.assets ?? '—'}
           </div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
-          <div className="text-xs uppercase tracking-wide text-gray-500">Scanned</div>
-          <div className="mt-1 text-2xl font-semibold text-green-700">
-            {totals?.scanned ?? '—'}
-          </div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
-          <div className="text-xs uppercase tracking-wide text-gray-500">Unscanned</div>
-          <div className="mt-1 text-2xl font-semibold text-amber-700">
-            {totals?.unscanned ?? '—'}
-          </div>
-        </div>
+        </button>
+        {([['1', 'Scanned', 'text-green-700', totals?.scanned], ['0', 'Unscanned', 'text-amber-700', totals?.unscanned]] as const).map(([v, label, color, n]) => (
+          <button key={v} type="button" data-scan-tile={v} data-count={n ?? ''} aria-pressed={L.s.filters.scanned === v} onClick={() => L.toggle('scanned', v)}
+            title={`${n ?? 0} ${label.toLowerCase()} assets — click to ${L.s.filters.scanned === v ? 'clear the filter' : 'list them below'}`}
+            className={`bg-white border rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400 ${L.s.filters.scanned === v ? 'border-blue-500 ring-1 ring-blue-300' : 'border-gray-200'}`}>
+            <div className="text-xs uppercase tracking-wide text-gray-500">{label}</div>
+            <div className={`mt-1 text-2xl font-semibold ${color}`}>{n ?? '—'}</div>
+          </button>
+        ))}
         <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
           <div className="text-xs uppercase tracking-wide text-gray-500">Avg Pass Rate</div>
-          <div className="mt-1 text-2xl font-semibold text-blue-700">
-            {totals ? `${totals.avg_pass_rate}%` : '—'}
+          <div className="mt-1 text-2xl font-semibold text-blue-700" data-avg-pass-rate={avgRate ?? ''}>
+            {avgRate !== null ? `${avgRate}%` : '—'}
           </div>
-          <div className="text-xs text-gray-500 mt-0.5">
-            {totals ? `of ${totals.total_rules} rules` : ''}
+          <div className="text-xs text-gray-500 mt-0.5" data-avg-basis={rated.length}>
+            {avgRate !== null ? `mean pass rate of the ${rated.length} asset${rated.length === 1 ? '' : 's'} with a pass or fail result` : 'no asset has a pass or fail result yet'}
+            <span className="block text-[10px] font-normal text-gray-500" data-cis-basis>host benchmark only; software-benchmark manual attestations are on each asset&apos;s Compliance tab</span>
           </div>
         </div>
       </div>
+
+      {flat.length > 0 && <ListBar def={CIS_ASSETS} list={L} slash />}
+      <ListEmpty def={CIS_ASSETS} list={L} />
 
       {q.isLoading && (
         <div className="text-sm text-gray-500">Loading assets…</div>
       )}
 
-      {!q.isLoading && groups.length === 0 && (
+      {!q.isLoading && allGroups.length === 0 && (
         <div className="bg-white border border-dashed border-gray-300 rounded-lg p-10 text-center">
           <div className="text-4xl mb-3">📋</div>
           <h3 className="text-lg font-medium text-gray-900 mb-1">
@@ -317,7 +356,7 @@ export default function AssetsPanel() {
                             href={`/compliance-plugins/asset/${a.id}`}
                             className="font-medium text-blue-700 hover:underline"
                           >
-                            {a.name}
+                            <Mark text={a.name} q={L.q} />
                           </Link>
                           {a.owner_name && (
                             <div className="text-xs text-gray-500 mt-0.5">
@@ -325,7 +364,7 @@ export default function AssetsPanel() {
                             </div>
                           )}
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs text-gray-700">
+                        <td className="px-4 py-3 font-mono text-xs text-gray-700 break-all">
                           {a.host_name || a.ip_address || (
                             <span className="text-gray-400 italic">—</span>
                           )}
@@ -362,17 +401,21 @@ export default function AssetsPanel() {
                               <div className="flex-1 bg-gray-200 rounded-full h-1.5 w-20 overflow-hidden">
                                 <div
                                   className={`h-full ${
-                                    a.pass_rate >= 80
+                                    cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low
+                                      ? 'bg-gray-400'
+                                      : (passRate(a) ?? 0) >= 80
                                       ? 'bg-green-500'
-                                      : a.pass_rate >= 50
+                                      : (passRate(a) ?? 0) >= 50
                                       ? 'bg-yellow-500'
                                       : 'bg-red-500'
                                   }`}
-                                  style={{ width: `${a.pass_rate}%` }}
+                                  style={{ width: `${passRate(a) ?? 0}%` }}
                                 />
                               </div>
-                              <span className="text-xs font-medium text-gray-700">
-                                {a.pass_rate}%
+                              <span className="text-xs font-medium text-gray-700" data-cis-coverage data-cis-low={cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low ? '1' : '0'}
+                                title={`${cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).text}. ${cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).note}`}>
+                                {passRate(a) !== null ? `${passRate(a)}%` : 'no pass or fail'}
+                                <span className="block text-[10px] font-normal text-gray-500">{cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).text}{cisCoverage(a.passed + a.failed, a.applicable_rules ?? 0).low ? ' · provisional' : ''}</span>
                               </span>
                             </div>
                           ) : (

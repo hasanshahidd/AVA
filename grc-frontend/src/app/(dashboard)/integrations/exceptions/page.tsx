@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { integrationsApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import {
   AlertTriangle,
   Loader2,
@@ -59,16 +60,23 @@ export default function ExceptionsPage() {
   const queryClient = useQueryClient();
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission('integrations:exceptions:edit');
-  const [statusFilter, setStatusFilter] = useState<string>('');
+  // The status filter lives in the URL (?r.status=) so a filtered view can be linked and Back undoes it.
+  const url = useUrlFilters('r');
+  const statusFilter = url.text('status') ?? '';
+  const setStatusFilter = (v: string) => url.set('status', v || null);
   const [reviewNotes, setReviewNotes] = useState<Record<number, string>>({});
   const [selectedDetail, setSelectedDetail] = useState<number | null>(null);
 
   const { data: exceptionsData, isLoading, isError } = useQuery({
-    queryKey: ['exceptions', statusFilter],
-    queryFn: () => integrationsApi.listExceptions({ status: statusFilter || undefined }),
+    queryKey: ['exceptions'],
+    queryFn: () => integrationsApi.listExceptions({}),
   });
 
-  const exceptions: ExceptionRequest[] = exceptionsData?.data?.records || [];
+  // Every request is loaded once and the status is applied here, so the three counters keep counting ALL
+  // requests while one status is selected (they used to drop to 0 for the other statuses).
+  const allExceptions: ExceptionRequest[] = exceptionsData?.data?.records || [];
+  const exceptions = statusFilter ? allExceptions.filter((e) => e.status === statusFilter) : allExceptions;
+  const countOf = (st: string) => allExceptions.filter((e) => e.status === st).length;
   const total: number = exceptionsData?.data?.total || 0;
 
   const { data: detailData } = useQuery({
@@ -157,25 +165,26 @@ export default function ExceptionsPage() {
       </div>
 
       <div className="grid grid-cols-3 gap-4">
-        <div className="bg-amber-50 rounded-xl border border-amber-200 p-4 text-center">
-          <div className="text-2xl font-bold text-amber-700">
-            {exceptions.filter(e => e.status === 'pending_approval').length}
-          </div>
-          <div className="text-xs text-amber-600">Pending Review</div>
-        </div>
-        <div className="bg-emerald-50 rounded-xl border border-emerald-200 p-4 text-center">
-          <div className="text-2xl font-bold text-emerald-700">
-            {exceptions.filter(e => e.status === 'approved').length}
-          </div>
-          <div className="text-xs text-emerald-600">Approved</div>
-        </div>
-        <div className="bg-rose-50 rounded-xl border border-rose-200 p-4 text-center">
-          <div className="text-2xl font-bold text-rose-700">
-            {exceptions.filter(e => e.status === 'rejected').length}
-          </div>
-          <div className="text-xs text-rose-600">Rejected</div>
-        </div>
+        {([
+          ['pending_approval', 'Pending Review', 'bg-amber-50 border-amber-200', 'text-amber-700', 'text-amber-600'],
+          ['approved', 'Approved', 'bg-emerald-50 border-emerald-200', 'text-emerald-700', 'text-emerald-600'],
+          ['rejected', 'Rejected', 'bg-rose-50 border-rose-200', 'text-rose-700', 'text-rose-600'],
+        ] as const).map(([st, label, box, num, sub]) => (
+          <button key={st} type="button" onClick={() => setStatusFilter(statusFilter === st ? '' : st)} aria-pressed={statusFilter === st}
+            title={`${countOf(st)} ${label.toLowerCase()} request${countOf(st) === 1 ? '' : 's'}. Click to ${statusFilter === st ? 'show all requests' : 'show only these'}.`}
+            data-status-tile={st} data-count={countOf(st)}
+            className={`rounded-xl border p-4 text-center transition hover:shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] ${box} ${statusFilter === st ? 'ring-2 ring-[#005B96]' : ''} ${statusFilter && statusFilter !== st ? 'opacity-50' : ''}`}>
+            <div className={`text-2xl font-bold ${num}`}>{countOf(st)}</div>
+            <div className={`text-xs ${sub}`}>{label}</div>
+          </button>
+        ))}
       </div>
+      {statusFilter && (
+        <div className="flex items-center gap-2 text-xs text-slate-600" data-filter-chips>
+          Filtered by status: <b>{statusFilter.replace(/_/g, ' ')}</b> · <span data-register-total={exceptions.length}>{exceptions.length}</span> of {allExceptions.length}
+          <button type="button" className="font-semibold text-primary-700 underline" onClick={() => setStatusFilter('')}>Clear</button>
+        </div>
+      )}
 
       <div className="space-y-3">
         {exceptions.map((exc) => {

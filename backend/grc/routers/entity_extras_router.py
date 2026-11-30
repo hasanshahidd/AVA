@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -59,6 +59,12 @@ class NoteOut(BaseModel):
     body: str
     author_name: Optional[str] = None
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _stored_as_utc(cls, v: datetime) -> datetime:
+        # stored naive UTC (utcnow): send the offset so a browser cannot read it as local time
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
 
     class Config:
         from_attributes = True
@@ -422,7 +428,11 @@ def asset_alerts(asset_id: int, db: Session = Depends(get_db),
             detail="Critical CVSS severity, not yet remediated.",
         ))
 
-    overdue = [v for v in active if getattr(v, "due_date", None) and v.due_date < now]
+    # the register's own basis + matcher (distinct findings, effective SLA due date), so this alert = the
+    # "past due" drill for this asset
+    from ..modules.vuln_management.dedup_count import RESOLVED_STATUSES
+    from ..modules.vuln_management.finding_basis import load_basis, match_findings
+    overdue = match_findings(load_basis(db, [asset.tenant_id]), now, RESOLVED_STATUSES, overdue=True, asset=str(asset.id))
     if overdue:
         alerts.append(AlertOut(
             severity="warning", kind="sla",

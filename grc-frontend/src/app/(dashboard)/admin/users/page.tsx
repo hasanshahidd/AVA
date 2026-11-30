@@ -2,10 +2,12 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { DataTable, IfPermission, SearchInput, PageLoader } from '@/components/ui';
+import { DataTable, IfPermission, PageLoader } from '@/components/ui';
 import { BarChart3, Edit2, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { adminApi, AdminUser, AdminRole } from '@/lib/api';
 import { authedFetch } from '@/lib/auth-fetch';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { ADMIN_USERS } from '@/lib/interactive/adminLists';
 
 async function ensureTenantContext(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
@@ -37,7 +39,6 @@ export default function UsersManagementPage() {
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState<AdminUser | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
   const [formData, setFormData] = useState({
     username: '',
     email: '',
@@ -294,15 +295,9 @@ export default function UsersManagementPage() {
     },
   ];
 
-  const filteredUsers = useMemo(() => {
-    if (!searchTerm.trim()) return users;
-    const q = searchTerm.toLowerCase();
-    return users.filter((u) =>
-      u.display_name?.toLowerCase().includes(q) ||
-      u.username?.toLowerCase().includes(q) ||
-      u.email?.toLowerCase().includes(q)
-    );
-  }, [users, searchTerm]);
+  // Search + filters over the loaded user accounts, in the URL (?c.users.q= &c.users.active= ...).
+  const list = useListSearch(ADMIN_USERS, users);
+  const filteredUsers = list.rows;
 
   if (loading) {
     return (
@@ -311,7 +306,7 @@ export default function UsersManagementPage() {
   }
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <h1 className="text-lg sm:text-xl font-semibold text-slate-900 tracking-tight">User Management</h1>
@@ -338,19 +333,10 @@ export default function UsersManagementPage() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex-1 min-w-[180px] sm:max-w-md">
-          <SearchInput
-            value={searchTerm}
-            onChange={setSearchTerm}
-            placeholder="Search users by name, email, username..."
-            size="md"
-          />
-        </div>
-      </div>
+      <ListBar def={ADMIN_USERS} list={list} slash />
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <DataTable data={filteredUsers} columns={columns} />
+      <div className="bg-white border border-slate-200 rounded-lg overflow-auto flex-1 min-h-0" ref={list.box}>
+        {list.active && !filteredUsers.length ? <ListEmpty def={ADMIN_USERS} list={list} /> : <DataTable data={filteredUsers} columns={columns} />}
       </div>
 
       {showModal && (

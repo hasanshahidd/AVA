@@ -5,6 +5,7 @@ import { PageLoader } from '@/components/ui';
 export const dynamic = 'force-dynamic';
 
 import { useQuery } from '@tanstack/react-query';
+import { findingsSummary } from '@/lib/interactive/api';
 import { vulnManagementApi } from '@/lib/api';
 import { Abbr } from '@/components/common/Abbr';
 import {
@@ -41,6 +42,32 @@ import {
   Treemap,
 } from 'recharts';
 import { useState, useMemo } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Drill, FilterChips, useRechartsDrill } from '@/components/interactive';
+import { FindingsNum, FindingsTotal } from '@/components/interactive/FindingsNum';
+import { AssetsNum } from '@/components/interactive/AssetsNum';
+import type { Filters } from '@/lib/interactive/filters';
+
+/* Interactive wiring (docs/interactive/KIT.md). Every count on this page is a count of findings: N() opens the
+   findings behind it and only becomes a control when that list holds exactly the number shown (FindingsNum).
+   The dashboard endpoints count distinct findings in every state (ALL); the threat-intel and heat-map cards
+   count open findings (no state filter). Chart marks carry their filters in `f` and open the same drawer. */
+const ALL: Filters = { state: 'all' };
+const N = ({ n, f, label }: { n: number; f: Filters; label: string }) => <FindingsNum n={n} filters={f} label={label} />;
+const markF = (d: any): Filters | null => d?.f ?? null;
+/** Cards the Vulnerabilities overview also shows: a link to that card (it cross-filters; this page does not). */
+const SameOnOverview = ({ what }: { what: string }) => (
+  <Link href="/vulnerabilities" data-overview-link title={`"${what}" on the Vulnerabilities overview: the same numbers, with page cross-filters`}
+    className="text-[10.5px] font-medium text-[#005B96] hover:underline whitespace-nowrap">Overview card →</Link>
+);
+/** A trend bucket (its first day) -> the inclusive date window 'from..to' of the first / resolved filters. */
+const bucketWindow = (day: string, bucket?: string) => {
+  const e = new Date(`${day.slice(0, 10)}T00:00:00Z`);
+  if (bucket === 'week') e.setUTCDate(e.getUTCDate() + 6);
+  else if (bucket === 'month') { e.setUTCMonth(e.getUTCMonth() + 1); e.setUTCDate(0); }
+  return `${day.slice(0, 10)}..${e.toISOString().slice(0, 10)}`;
+};
 
 // â”€â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -93,6 +120,7 @@ interface ThreatIntelDashboard {
     kev_flag: boolean;
     composite_priority?: number | null;
     linked_asset_count: number;
+    linked_asset_ids?: number[];
     status: string;
   }>;
   enrichment_coverage: {
@@ -327,7 +355,9 @@ const EPSS_BAND_COLOR = {
   low: '#3b82f6', negligible: '#94a3b8', unscored: '#cbd5e1',
 };
 
-function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
+function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard; heat?: AssetHeatmapResponse }) {
+  const rd = useRechartsDrill<any>('findings', markF);
+  const router = useRouter();
   if (!data) {
     return (
       <div className="bg-white border border-gray-200 rounded-xl p-4">
@@ -345,8 +375,8 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
   // otherwise the recharts donut renders as an empty grey blob.
   const kevData = kevExposure > 0
     ? [
-        { name: 'Actively exploited (CISA KEV)', value: data.kev_exposure.kev,     fill: KEV_COLORS.kev },
-        { name: 'Not currently exploited',        value: data.kev_exposure.non_kev, fill: KEV_COLORS.non_kev },
+        { name: 'Actively exploited (CISA KEV)', value: data.kev_exposure.kev,     fill: KEV_COLORS.kev,     f: { kev: '1' } },
+        { name: 'Not currently exploited',        value: data.kev_exposure.non_kev, fill: KEV_COLORS.non_kev, f: { kev: '0' } },
       ]
     : [];
 
@@ -356,6 +386,7 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
     name: k.charAt(0).toUpperCase() + k.slice(1),
     value: data.priority_buckets[k],
     fill: PRIORITY_COLORS[k],
+    f: { priority: k },
   }));
   const priorityTotal = priorityData.reduce((s, d) => s + d.value, 0);
 
@@ -365,10 +396,19 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
     name: EPSS_BAND_LABEL[k],
     value: data.epss_bands[k],
     fill: EPSS_BAND_COLOR[k],
+    f: { epss_band: k },
   }));
 
   // Asset matrix — pivot the rows into a recharts-friendly shape.
+  // a matrix row = the assets of one criticality (from the heat-map payload); a click opens the open findings
+  // of the clicked severity on those assets
+  // The overview's "Severity x asset criticality" grid is counted on the finding basis and drills per cell.
+  // This chart also counts findings on uncredentialed sweep hosts, which that basis leaves out, so a segment
+  // cannot promise a list of its own size: a click goes to the overview's grid instead of a list that may differ.
+  void heat;
+  const matrixClick = (_sev: string) => () => router.push('/vulnerabilities');
   const matrixData = (data.asset_criticality_matrix || []).map((row) => ({
+    key: row.asset_criticality,
     name: row.asset_criticality.charAt(0).toUpperCase() + row.asset_criticality.slice(1),
     critical: row.critical,
     high:     row.high,
@@ -388,9 +428,9 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
           Threat Intelligence &amp; Real-World Risk
         </h3>
         <div className="text-xs text-gray-500">
-          Enrichment coverage: <span className="font-semibold text-gray-700">{enriched}</span>/{totalOpen} open vulns ({enrichedPct}%)
+          Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings ({enrichedPct}%) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
           {data.enrichment_coverage.kev_count > 0 && (
-            <> · <span className="font-semibold text-red-700">{data.enrichment_coverage.kev_count}</span> actively exploited</>
+            <> · <span className="font-semibold text-red-700"><N n={data.enrichment_coverage.kev_count} f={{ kev: '1' }} label="Open findings in CISA KEV" /></span> actively exploited</>
           )}
         </div>
       </div>
@@ -421,7 +461,7 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
             <>
               <ResponsiveContainer width="100%" height={170}>
                 <PieChart>
-                  <Pie data={kevData} dataKey="value" innerRadius={45} outerRadius={70} paddingAngle={2}>
+                  <Pie data={kevData} dataKey="value" innerRadius={45} outerRadius={70} paddingAngle={2} {...rd.pie}>
                     {kevData.map((d, i) => <Cell key={i} fill={d.fill} />)}
                   </Pie>
                   <Tooltip />
@@ -430,11 +470,11 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
               <div className="flex items-center justify-between text-xs mt-1">
                 <span className="flex items-center gap-1.5 text-gray-700">
                   <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: KEV_COLORS.kev }} />
-                  <Abbr code="KEV" showIcon={false} /> <span className="font-semibold text-red-700">{data.kev_exposure.kev}</span>
+                  <Abbr code="KEV" showIcon={false} /> <span className="font-semibold text-red-700"><N n={data.kev_exposure.kev} f={{ kev: '1' }} label="Open findings in CISA KEV" /></span>
                 </span>
                 <span className="flex items-center gap-1.5 text-gray-500">
                   <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: KEV_COLORS.non_kev }} />
-                  Other <span className="font-semibold">{data.kev_exposure.non_kev}</span>
+                  Other <span className="font-semibold"><N n={data.kev_exposure.non_kev} f={{ kev: '0' }} label="Open findings not in CISA KEV" /></span>
                 </span>
               </div>
             </>
@@ -444,7 +484,7 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
         {/* Composite priority buckets */}
         <div className="bg-white border border-gray-200 rounded-xl p-4">
           <div className="mb-2">
-            <p className="text-xs font-semibold text-gray-700">Composite Priority</p>
+            <p className="text-xs font-semibold text-gray-700 flex items-center justify-between gap-2">Composite Priority <SameOnOverview what="Contextual priority" /></p>
             <p className="text-[11px] text-gray-500">
               Blends <Abbr code="CVSS" showIcon={false} />, <Abbr code="EPSS" showIcon={false} />, <Abbr code="KEV" showIcon={false} />, and the criticality of the assets each vuln affects.
             </p>
@@ -458,7 +498,7 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
                 <XAxis dataKey="name" tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
                 <Tooltip />
-                <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                <Bar dataKey="value" radius={[4, 4, 0, 0]} {...rd.bar} label={{ position: 'top', fontSize: 10, fill: '#475569' }}>
                   {priorityData.map((d, i) => <Cell key={i} fill={d.fill} />)}
                 </Bar>
               </BarChart>
@@ -482,7 +522,7 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
               <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
               <YAxis type="category" dataKey="name" tick={{ fontSize: 10 }} width={120} />
               <Tooltip />
-              <Bar dataKey="value" radius={[0, 4, 4, 0]}>
+              <Bar dataKey="value" radius={[0, 4, 4, 0]} {...rd.bar} label={{ position: 'right', fontSize: 10, fill: '#475569' }}>
                 {epssData.map((d, i) => <Cell key={i} fill={d.fill} />)}
               </Bar>
             </BarChart>
@@ -495,8 +535,8 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
         {/* Asset criticality × severity matrix — stacked bar */}
         <div className="bg-white border border-gray-200 rounded-xl p-4">
           <div className="mb-2">
-            <p className="text-xs font-semibold text-gray-700">Asset Criticality vs Vulnerability Severity</p>
-            <p className="text-[11px] text-gray-500">A critical-severity flaw on a low-criticality asset is meaningfully different from the same flaw on a production database.</p>
+            <p className="text-xs font-semibold text-gray-700 flex items-center justify-between gap-2">Asset Criticality vs Vulnerability Severity <SameOnOverview what="Severity × asset criticality" /></p>
+            <p className="text-[11px] text-gray-500">A critical-severity flaw on a low-criticality asset is meaningfully different from the same flaw on a production database. Click a segment for the drillable grid on the overview.</p>
           </div>
           {matrixData.length === 0 ? (
             <div className="h-44 flex items-center justify-center text-xs text-gray-400">
@@ -510,11 +550,9 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
                 <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: '10px' }} />
-                <Bar dataKey="critical" stackId="a" fill={SEV_COLORS.critical} />
-                <Bar dataKey="high"     stackId="a" fill={SEV_COLORS.high} />
-                <Bar dataKey="medium"   stackId="a" fill={SEV_COLORS.medium} />
-                <Bar dataKey="low"      stackId="a" fill={SEV_COLORS.low} />
-                <Bar dataKey="info"     stackId="a" fill={SEV_COLORS.info} />
+                {(['critical', 'high', 'medium', 'low', 'info'] as const).map((sv) => (
+                  <Bar key={sv} dataKey={sv} stackId="a" fill={SEV_COLORS[sv]} cursor="pointer" onClick={matrixClick(sv)} />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           )}
@@ -546,10 +584,10 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {data.top_priority_vulns.map((v, i) => (
-                    <tr key={v.id} className="hover:bg-gray-50">
+                    <tr key={v.id} className="ix-hit hover:bg-gray-50">{/* the whole row opens the finding */}
                       <td className="py-1.5 pr-2 text-gray-400 font-mono">{i + 1}</td>
                       <td className="py-1.5 pr-2">
-                        <a href={`/vulnerabilities/${v.id}`} className="text-blue-600 hover:underline truncate inline-block max-w-[160px]" title={v.title}>
+                        <a data-hit="" href={`/vulnerabilities/${v.id}`} className="text-blue-600 hover:underline truncate inline-block max-w-[160px]" title={v.title}>
                           {v.title}
                         </a>
                         {v.kev_flag && (
@@ -568,7 +606,7 @@ function ThreatIntelligenceSection({ data }: { data?: ThreatIntelDashboard }) {
                       <td className="py-1.5 pr-2 text-right text-gray-700">
                         {typeof v.epss_score === 'number' ? v.epss_score.toFixed(2) : '—'}
                       </td>
-                      <td className="py-1.5 pr-2 text-right text-gray-700">{v.linked_asset_count}</td>
+                      <td className="py-1.5 pr-2 text-right text-gray-700">{v.linked_asset_ids ? <AssetsNum ids={v.linked_asset_ids} label={`Assets carrying ${v.title}`} /> : v.linked_asset_count}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -623,8 +661,10 @@ interface TreemapContentProps {
 }
 
 function HeatmapNode(props: TreemapContentProps & { maxValue: number }) {
-  const { x = 0, y = 0, width = 0, height = 0, payload, maxValue } = props;
-  if (!payload) return null;
+  const { x = 0, y = 0, width = 0, height = 0, maxValue } = props;
+  // recharts passes the data row's fields on the node itself (the root node has none)
+  const payload = (props.payload ?? props) as AssetHeatmapRow;
+  if (payload?.asset_id == null) return null;
   const fill = _heatmapColor(payload.value, maxValue);
   const isKev = (payload.kev_count || 0) > 0;
   const labelFits = width > 60 && height > 30;
@@ -712,12 +752,27 @@ function HeatmapTooltip({ active, payload }: { active?: boolean; payload?: Array
   );
 }
 
+/** "Assets with open findings" on the ONE basis every page uses: distinct inventory assets that carry an open
+    finding of the register (the hosts the findings summary groups by) - the same number as the Vulnerabilities overview. */
+function AssetsWithFindings() {
+  const q = useQuery({ queryKey: ['idash', 'assets-with-open-findings'], queryFn: () => findingsSummary({}, 'asset'), staleTime: 60_000 });
+  const ids = (q.data?.groups ?? []).filter((g) => g.key !== 'none').map((g) => Number(g.key));
+  if (!q.data) return <span>…</span>;
+  return <><AssetsNum ids={ids} label="Assets with open findings" /> asset{ids.length === 1 ? '' : 's'} with open findings</>;
+}
+
 function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
+  // a tile is an asset: it opens that asset (its open-finding count is counted on this card's own basis)
+  const rd = useRechartsDrill<any>('assets', (d) => (d?.asset_id ? { id: String(d.asset_id) } : null), (d) => `Asset · ${d?.asset_name ?? ''}`);
   if (!data) {
     return null;
   }
   const rows = data.assets ?? [];
   const maxValue = rows.reduce((m, r) => Math.max(m, r.value), 0);
+  const kevRows = rows.filter((r) => (r.kev_count || 0) > 0);
+  const assetsDrill = (list: AssetHeatmapRow[], n: number, label: string) => (list.length === n
+    ? <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: list.map((r) => r.asset_id).join(',') || '0' }} count={n} label={label} title={label}>{n}</Drill>
+    : <span title="More assets than the heat map lists: the number does not open a list">{n}</span>);
 
   return (
     <div className="space-y-3">
@@ -727,9 +782,9 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
           Asset Risk Heatmap
         </h3>
         <div className="text-xs text-gray-500">
-          {data.summary.total_assets} asset{data.summary.total_assets === 1 ? '' : 's'} with open vulns
+          <SameOnOverview what="Where the risk concentrates" /> · <AssetsWithFindings /> · heat map: {assetsDrill(rows, data.summary.total_assets, 'Assets in the heat map: any stored vulnerability row, not de-duplicated')} asset{data.summary.total_assets === 1 ? '' : 's'} with any stored vulnerability row
           {data.summary.assets_with_kev && data.summary.assets_with_kev > 0 ? (
-            <> · <span className="font-semibold text-red-700">{data.summary.assets_with_kev}</span> with KEV exposure</>
+            <> · <span className="font-semibold text-red-700">{assetsDrill(kevRows, data.summary.assets_with_kev, 'Assets with a CISA KEV finding')}</span> with KEV exposure</>
           ) : null}
         </div>
       </div>
@@ -737,7 +792,7 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
       <div className="bg-white border border-gray-200 rounded-xl p-4">
         <p className="text-[11px] text-gray-500 mb-2">
           Rectangles sized by asset criticality, coloured by total open priority sum.
-          KEV-affected assets have a red outline. Hover for top vulns on each asset.
+          KEV-affected assets have a red outline. Hover for top vulns on each asset; click a rectangle to open the asset.
         </p>
         {rows.length === 0 ? (
           <div className="h-64 flex items-center justify-center text-xs text-gray-400">
@@ -751,6 +806,7 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
               stroke="#fff"
               isAnimationActive={false}
               content={<HeatmapNode maxValue={maxValue} /> as unknown as React.ReactElement}
+              onClick={(node: any) => rd.act(node?.payload ?? node)}
             >
               <Tooltip content={<HeatmapTooltip /> as unknown as React.ReactElement} />
             </Treemap>
@@ -763,7 +819,14 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
 
 
 export default function VulnerabilityDashboardPage() {
-  const [selectedSeverity, setSelectedSeverity] = useState<string | null>(null);
+  const rd = useRechartsDrill<any>('findings', markF);
+  const byAssigneeQ = useQuery({ queryKey: ['idash', 'olddash-assignee'], queryFn: () => findingsSummary(ALL, 'assignee'), staleTime: 60_000 });
+  const byDeptQ = useQuery({ queryKey: ['idash', 'olddash-dept'], queryFn: () => findingsSummary(ALL, 'department'), staleTime: 60_000 });
+  const byMitQ = useQuery({ queryKey: ['idash', 'olddash-mit'], queryFn: () => findingsSummary(ALL, 'mitigated'), staleTime: 60_000 });
+  // Severity Exposure Radar: REAL counts per severity on the finding basis (open vs closed distinct findings).
+  // It used to multiply each severity's total by the register-wide active / resolved ratio: an estimate.
+  const radarOpen = useQuery({ queryKey: ['idash', 'radar-open'], queryFn: () => findingsSummary({}), staleTime: 60_000 });
+  const radarClosed = useQuery({ queryKey: ['idash', 'radar-closed'], queryFn: () => findingsSummary({ state: 'closed' }), staleTime: 60_000 });
   const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>('90d');
   const [reportDownloading, setReportDownloading] = useState(false);
   // Custom date-range state — when both are set and validates, the trend
@@ -900,10 +963,10 @@ export default function VulnerabilityDashboardPage() {
   const slaPercent = useMemo(() => {
     const sla = dashboard?.sla_compliance;
     if (!sla) return 0;
-    const vals = Object.values(sla);
+    // compliance_rate is already 0-100 (null = nothing met or breached yet); average the judged buckets
+    const vals = Object.values(sla).map((v) => v.compliance_rate).filter((x): x is number => x != null);
     if (!vals.length) return 0;
-    // compliance_rate is already 0-100; just average across severity buckets
-    const avg = vals.reduce((s, v) => s + (v.compliance_rate ?? 0), 0) / vals.length;
+    const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
     return Math.min(100, Math.max(0, Math.round(avg)));
   }, [dashboard]);
 
@@ -920,6 +983,7 @@ export default function VulnerabilityDashboardPage() {
       name: k, value: v,
       pct: total > 0 ? Math.round((v / total) * 100) : 0,
       fill: SEV_COLORS[k] ?? '#94a3b8',
+      f: { ...ALL, severity: k } as Filters,
     }));
 
   // Status donut data
@@ -929,31 +993,35 @@ export default function VulnerabilityDashboardPage() {
       name: k.replace(/_/g, ' '), value: v,
       pct: total > 0 ? Math.round((v / total) * 100) : 0,
       fill: STATUS_COLORS[k] ?? '#94a3b8',
+      f: { ...ALL, status: k } as Filters,
     }));
 
   // Aging bars
+  const AGE_F: Record<string, string> = { '0-7 days': '..7', '8-30 days': '8..30', '31-90 days': '31..90', '90+ days': '91..' };
   const agingData = Object.entries(agingBuck).map(([k, v]) => ({
-    name: k, value: v,
+    name: k, value: v, f: (AGE_F[k] ? { age: AGE_F[k] } : null) as Filters | null,
     fill: k.startsWith('90') ? '#ef4444' : k.startsWith('31') ? '#f97316' : k.startsWith('8') ? '#eab308' : '#22c55e',
   }));
 
   // Assignee donut
-  const assigneeData = Object.entries(byAssignee)
-    .sort((a, b) => b[1] - a[1]).slice(0, 10)
-    .map(([name, count], i) => ({ name, value: count, fill: PALETTE[i % PALETTE.length] }));
+  // By assignee / department / mitigation: counted on the finding basis (distinct findings, every state),
+  // so each slice, bar and number is the total of the list it opens.
+  void byAssignee; void byDept;
+  const assigneeData = (byAssigneeQ.data?.groups ?? []).slice(0, 10)
+    .map((g, i) => ({ name: g.label, value: g.count, fill: PALETTE[i % PALETTE.length], f: { ...ALL, assignee: g.key } as Filters }));
+  const mitOf = (k: string) => (byMitQ.data?.groups ?? []).find((g) => g.key === k)?.count ?? (byMitQ.data ? 0 : (k === '1' ? mitCov.with_mitigations : mitCov.without_mitigations));
 
   // Mitigation donut
   const mitData = [
-    { name: 'With mitigations',    value: mitCov.with_mitigations,    pct: total > 0 ? Math.round((mitCov.with_mitigations / total) * 100) : 0, fill: '#22c55e' },
-    { name: 'Without mitigations', value: mitCov.without_mitigations, pct: total > 0 ? Math.round((mitCov.without_mitigations / total) * 100) : 0, fill: '#ef4444' },
+    { name: 'With mitigations',    value: mitOf('1'), pct: total > 0 ? Math.round((mitOf('1') / total) * 100) : 0, fill: '#22c55e', f: { ...ALL, mitigated: '1' } as Filters },
+    { name: 'Without mitigations', value: mitOf('0'), pct: total > 0 ? Math.round((mitOf('0') / total) * 100) : 0, fill: '#ef4444', f: { ...ALL, mitigated: '0' } as Filters },
   ].filter((d) => d.value > 0);
 
   // Dept bar
-  const deptData = Object.entries(byDept)
-    .sort((a, b) => b[1] - a[1]).slice(0, 8)
-    .map(([name, count], i) => ({
-      name: name.length > 16 ? name.slice(0, 15) + '...' : name,
-      count, fill: PALETTE[i % PALETTE.length],
+  const deptData = (byDeptQ.data?.groups ?? []).filter((g) => g.key !== 'none').slice(0, 8)
+    .map((g, i) => ({
+      name: g.label.length > 16 ? g.label.slice(0, 15) + '...' : g.label,
+      count: g.count, fill: PALETTE[i % PALETTE.length], f: { ...ALL, department: g.key } as Filters,
     }));
 
   // Gauge data
@@ -984,7 +1052,10 @@ export default function VulnerabilityDashboardPage() {
 
   // â”€â”€ Render â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   return (
-    <div className="space-y-4 sm:space-y-5 px-1 sm:px-2 pt-1">
+    <div data-olddash className="h-full overflow-y-auto space-y-4 sm:space-y-5 px-1 sm:px-2 pt-1">
+      {/* Ctrl+click on any figure filters the page: the chip is removable and every drawer opened from this page
+          honours it (the classic tiles themselves keep the whole-estate numbers, as the label says) */}
+      <FilterChips entity="findings" label="Drawers filtered by (tiles show the whole estate)" />
 
       {/* -- Header -- */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -1005,25 +1076,27 @@ export default function VulnerabilityDashboardPage() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white border border-gray-200 rounded-xl p-3 border-l-4 border-l-blue-500">
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Total</p>
-          <p className="text-2xl font-bold text-gray-900 mt-1">{total}</p>
-          <p className="text-xs text-gray-400 mt-1">vulnerabilities tracked</p>
+          <p className="text-2xl font-bold text-gray-900 mt-1"><N n={total} f={ALL} label="All findings (distinct, every state)" /></p>
+          <p className="text-xs text-gray-400 mt-1">distinct findings tracked, every state · <SameOnOverview what="Open findings" /></p>
         </div>
         <div className="bg-white border border-gray-200 rounded-xl p-3 border-l-4 border-l-red-500">
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Critical / High</p>
           <p className="text-2xl font-bold text-red-600 mt-1">
-            {(bySev['critical'] ?? 0) + (bySev['high'] ?? 0)}
+            <N n={(bySev['critical'] ?? 0) + (bySev['high'] ?? 0)} f={{ ...ALL, severity: 'critical,high' }} label="Critical and High findings (every state)" />
           </p>
           <p className="text-xs text-gray-400 mt-1">immediate attention</p>
         </div>
         <div className="bg-white border border-gray-200 rounded-xl p-3 border-l-4 border-l-amber-500">
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide"><Abbr code="MTTR" /></p>
-          <p className="text-2xl font-bold text-amber-600 mt-1">{mttr != null ? `${mttr}d` : '-'}</p>
-          <p className="text-xs text-gray-400 mt-1">mean time to remediate</p>
+          <p className="text-2xl font-bold text-amber-600 mt-1">
+            <Drill as="span" variant="text" scope="none" entity="findings" filters={{ state: 'closed' }} label="Closed findings: the ones the mean time to remediate is measured on" title="Closed findings · behind mean time to remediate">{mttr != null ? `${mttr}d` : '-'}</Drill>
+          </p>
+          <p className="text-xs text-gray-400 mt-1">mean time to remediate · opens the closed findings</p>
         </div>
         <div className="bg-white border border-gray-200 rounded-xl p-3 border-l-4" style={{ borderLeftColor: slaColor }}>
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide"><Abbr code="SLA" /> Compliance</p>
-          <p className="text-2xl font-bold mt-1" style={{ color: slaColor }}>{slaPercent}%</p>
-          <p className="text-xs text-gray-400 mt-1">{overdueCount} overdue</p>
+          <p className="text-2xl font-bold mt-1" style={{ color: slaColor }}><Link href="/vulnerabilities/sla" title="SLA compliance by severity - open the SLA breakdown" style={{ color: 'inherit' }}>{slaPercent}%</Link></p>
+          <p className="text-xs text-gray-400 mt-1"><N n={overdueCount} f={{ overdue: '1' }} label="Open findings past their due date" /> overdue</p>
         </div>
       </div>
 
@@ -1032,7 +1105,7 @@ export default function VulnerabilityDashboardPage() {
           asset criticality). The point: severity alone tells you "how bad
           IF exploited" — these charts show "how likely to be exploited" and
           "where the blast radius actually lands". */}
-      <ThreatIntelligenceSection data={threatIntel} />
+      <ThreatIntelligenceSection data={threatIntel} heat={assetHeatmap} />
 
       {/* ── Asset Risk Heatmap (treemap) ──────────────────────────────
           One screen tells you which assets to send the next patching
@@ -1134,11 +1207,15 @@ export default function VulnerabilityDashboardPage() {
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mb-3">
           <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
             <p className="text-[10px] uppercase tracking-wide text-gray-500">New</p>
-            <p className="text-lg font-bold text-rose-600">{trends?.summary?.total_discovered ?? 0}</p>
+            <p className="text-lg font-bold text-rose-600">{trends?.summary?.start
+              ? <N n={trends.summary.total_discovered ?? 0} f={{ ...ALL, first: `${trends.summary.start.slice(0, 10)}..${trends.summary.end.slice(0, 10)}` }} label="Findings first detected in the selected window" />
+              : (trends?.summary?.total_discovered ?? 0)}</p>
           </div>
           <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
             <p className="text-[10px] uppercase tracking-wide text-gray-500">Fixed</p>
-            <p className="text-lg font-bold text-emerald-600">{trends?.summary?.total_resolved ?? 0}</p>
+            <p className="text-lg font-bold text-emerald-600">{trends?.summary?.start
+              ? <N n={trends.summary.total_resolved ?? 0} f={{ ...ALL, raw: '1', resolved: `${trends.summary.start.slice(0, 10)}..${trends.summary.end.slice(0, 10)}` }} label="Finding records resolved in the selected window" />
+              : (trends?.summary?.total_resolved ?? 0)}</p>
           </div>
           <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
             <p className="text-[10px] uppercase tracking-wide text-gray-500">Net change</p>
@@ -1161,8 +1238,9 @@ export default function VulnerabilityDashboardPage() {
             </p>
           </div>
           <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
-            <p className="text-[10px] uppercase tracking-wide text-gray-500">Status changes</p>
-            <p className="text-lg font-bold text-indigo-600">{trends?.summary?.total_status_changes ?? 0}</p>
+            <p className="text-[10px] uppercase tracking-wide text-gray-500">Status changes · events</p>
+            <p className="text-lg font-bold text-indigo-600"><span title="Workflow events in the window. One finding can change status several times, so this is an activity count; the findings they happened on are the number on the right.">{trends?.summary?.total_status_changes ?? 0}</span>
+              {trends?.summary?.start && <span className="ml-1.5 text-[11px] font-medium text-gray-500">on <FindingsTotal filters={{ ...ALL, changed: `${trends.summary.start.slice(0, 10)}..${trends.summary.end.slice(0, 10)}` }} label="Findings whose status changed in the selected window" /> findings</span>}</p>
           </div>
         </div>
 
@@ -1176,6 +1254,7 @@ export default function VulnerabilityDashboardPage() {
                   date: d,
                   Discovered: trends?.discovered?.[i]?.count ?? 0,
                   Resolved: trends?.resolved?.[i]?.count ?? 0,
+                  win: bucketWindow(d, trends?.bucket),
                 }))}
                 margin={{ top: 4, right: 8, bottom: 0, left: -10 }}
               >
@@ -1189,8 +1268,8 @@ export default function VulnerabilityDashboardPage() {
                 <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="Discovered" fill="#ef4444" />
-                <Bar dataKey="Resolved" fill="#22c55e" />
+                <Bar dataKey="Discovered" fill="#ef4444" cursor="pointer" onClick={(en: any, _i: number, e: any) => rd.act({ f: { ...ALL, first: en?.payload?.win } }, e)} />
+                <Bar dataKey="Resolved" fill="#22c55e" cursor="pointer" onClick={(en: any, _i: number, e: any) => rd.act({ f: { ...ALL, raw: '1', resolved: en?.payload?.win } }, e)} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -1233,25 +1312,22 @@ export default function VulnerabilityDashboardPage() {
       {/* -- Severity Exposure Radar -- */}
       {(() => {
         const sevOrder = ['critical','high','medium','low','info'] as const;
-        const activeRatio  = total > 0 ? ((byStat['open'] ?? 0) + (byStat['in_progress'] ?? 0)) / total : 0;
-        const resolvedRatio = total > 0 ? RESOLVED_STATUSES.reduce((s, k) => s + (byStat[k] ?? 0), 0) / total : 0;
+        const openBy = radarOpen.data?.findings.by_severity ?? {};
+        const closedBy = radarClosed.data?.findings.by_severity ?? {};
         const radarData = sevOrder
-          .filter((s) => (bySev[s] ?? 0) > 0)
-          .map((sev) => {
-            const count = bySev[sev] ?? 0;
-            return {
-              subject: sev.charAt(0).toUpperCase() + sev.slice(1),
-              active:   Math.round(count * activeRatio),
-              resolved: Math.round(count * resolvedRatio),
-              total:    count,
-            };
-          });
+          .map((sev) => ({
+            subject: sev.charAt(0).toUpperCase() + sev.slice(1),
+            active: openBy[sev] ?? 0,          // counted, not estimated
+            resolved: closedBy[sev] ?? 0,
+            total: (openBy[sev] ?? 0) + (closedBy[sev] ?? 0),
+          }))
+          .filter((d) => d.total > 0);
         return (
           <div className="bg-white border border-gray-200 rounded-xl p-4">
             <div className="flex items-start justify-between mb-1">
               <div>
                 <h3 className="text-sm font-semibold text-gray-700">Severity Exposure Radar</h3>
-                <p className="text-xs text-gray-400 mt-0.5">Active vs resolved vulnerabilities across all severity levels</p>
+                <p className="text-xs text-gray-400 mt-0.5">Open vs resolved distinct findings per severity (counted)</p>
               </div>
               <div className="flex items-center gap-4 text-xs">
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: '#ef4444' }} />Active</span>
@@ -1287,9 +1363,9 @@ export default function VulnerabilityDashboardPage() {
                             <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: color }} />
                             {d.subject}
                           </span>
-                          <span className="text-gray-500">{d.total} total &nbsp;·&nbsp;
-                            <span style={{ color }}>{d.active} active</span> &nbsp;·&nbsp;
-                            <span className="text-emerald-600">{d.resolved} resolved</span>
+                          <span className="text-gray-500"><N n={d.total} f={{ ...ALL, severity: sev }} label={`${d.subject} findings, every state`} /> total &nbsp;·&nbsp;
+                            <span style={{ color }}><N n={d.active} f={{ severity: sev }} label={`Open ${d.subject} findings`} /> active</span> &nbsp;·&nbsp;
+                            <span className="text-emerald-600"><N n={d.resolved} f={{ state: 'closed', severity: sev }} label={`Closed ${d.subject} findings`} /> resolved</span>
                           </span>
                         </div>
                         <div className="h-2.5 rounded-full bg-gray-100 overflow-hidden flex">
@@ -1324,7 +1400,7 @@ export default function VulnerabilityDashboardPage() {
                         <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: SEV_COLORS[sev] }} />
                         {sev}
                       </span>
-                      <span className="text-gray-700 font-semibold">{val} <span className="text-gray-400 font-normal">({pct}%)</span></span>
+                      <span className="text-gray-700 font-semibold"><N n={val} f={{ ...ALL, severity: sev }} label={`${sev[0].toUpperCase() + sev.slice(1)} findings, every state`} /> <span className="text-gray-400 font-normal">({pct}%)</span></span>
                     </div>
                     <div className="h-3 rounded-full bg-gray-100 overflow-hidden">
                       <div className="h-full rounded-full transition-all duration-700" style={{ width: `${pct}%`, backgroundColor: SEV_COLORS[sev] }} />
@@ -1338,11 +1414,11 @@ export default function VulnerabilityDashboardPage() {
             <p className="text-xs font-medium text-gray-500 mb-3">By Status &amp; Coverage</p>
             <div className="space-y-2.5">
               {([
-                { label: 'Open',         color: '#ef4444', value: byStat['open'] ?? 0 },
-                { label: 'In Progress',  color: '#f97316', value: byStat['in_progress'] ?? 0 },
-                { label: 'Remediated',   color: '#22c55e', value: resolvedCount },
-                { label: 'Mitigated',    color: '#8b5cf6', value: mitCov.with_mitigations },
-              ] as { label: string; color: string; value: number }[]).map((item) => {
+                { label: 'Open',         color: '#ef4444', value: byStat['open'] ?? 0, f: { ...ALL, status: 'open' } },
+                { label: 'In Progress',  color: '#f97316', value: byStat['in_progress'] ?? 0, f: { ...ALL, status: 'in_progress' } },
+                { label: 'Remediated',   color: '#22c55e', value: resolvedCount, f: { state: 'closed' } },
+                { label: 'Mitigated',    color: '#8b5cf6', value: mitOf('1'), f: { ...ALL, mitigated: '1' } },
+              ] as { label: string; color: string; value: number; f: Filters }[]).map((item) => {
                 const pct = total > 0 ? Math.round((item.value / total) * 100) : 0;
                 return (
                   <div key={item.label}>
@@ -1351,7 +1427,7 @@ export default function VulnerabilityDashboardPage() {
                         <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: item.color }} />
                         {item.label}
                       </span>
-                      <span className="text-gray-700 font-semibold">{item.value} <span className="text-gray-400 font-normal">({pct}%)</span></span>
+                      <span className="text-gray-700 font-semibold"><N n={item.value} f={item.f} label={`${item.label} findings`} /> <span className="text-gray-400 font-normal">({pct}%)</span></span>
                     </div>
                     <div className="h-3 rounded-full bg-gray-100 overflow-hidden">
                       <div className="h-full rounded-full transition-all duration-700" style={{ width: `${pct}%`, backgroundColor: item.color }} />
@@ -1409,7 +1485,7 @@ export default function VulnerabilityDashboardPage() {
               <span className="text-xs text-gray-500 font-medium mt-0.5">overall SLA rate</span>
               {overdueCount > 0 && (
                 <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-600">
-                  {overdueCount} overdue
+                  <N n={overdueCount} f={{ overdue: '1' }} label="Open findings past their due date" /> overdue
                 </span>
               )}
             </div>
@@ -1431,7 +1507,8 @@ export default function VulnerabilityDashboardPage() {
         <div className="bg-white border border-gray-200 rounded-xl p-4">
           <div className="flex items-center gap-2 mb-4">
             <AlertTriangle size={15} className="text-gray-500" />
-            <h3 className="text-sm font-semibold text-gray-700">Severity Distribution</h3>
+            <h3 className="text-sm font-semibold text-gray-700 flex-1">Severity Distribution</h3>
+            <SameOnOverview what="Open by severity" />
           </div>
           {severityData.length === 0 ? (
             <div className="flex items-center justify-center h-40 text-gray-400 text-sm">No data yet</div>
@@ -1443,29 +1520,24 @@ export default function VulnerabilityDashboardPage() {
                     <Pie
                       data={severityData} cx="50%" cy="50%"
                       innerRadius={36} outerRadius={60} paddingAngle={3} dataKey="value"
-                      onClick={(e) => setSelectedSeverity(e.name === selectedSeverity ? null : e.name)}
+                      {...rd.pie}
                     >
                       {severityData.map((d, i) => (
-                        <Cell key={i} fill={d.fill} opacity={selectedSeverity && selectedSeverity !== d.name ? 0.3 : 1} className="cursor-pointer" />
+                        <Cell key={i} fill={d.fill} className="cursor-pointer" />
                       ))}
                     </Pie>
                     <Tooltip content={<PieTip />} />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-xl font-bold text-gray-900">{total}</span>
+                  <span className="text-xl font-bold text-gray-900 pointer-events-auto"><N n={total} f={ALL} label="All findings (distinct, every state)" /></span>
                   <span className="text-[10px] text-gray-400">total</span>
                 </div>
               </div>
               <div className="flex flex-col gap-2 flex-1 min-w-0">
                 {severityData.map((d) => (
-                  <button
-                    key={d.name}
-                    onClick={() => setSelectedSeverity(d.name === selectedSeverity ? null : d.name)}
-                    className={`flex items-center justify-between text-xs rounded px-2 py-1 transition-colors ${
-                      selectedSeverity === d.name ? 'bg-blue-50 ring-1 ring-blue-400' : 'hover:bg-gray-50'
-                    }`}
-                  >
+                  <Drill key={d.name} entity="findings" scope="none" filters={d.f} count={d.value} label={`${d.name[0].toUpperCase() + d.name.slice(1)} findings, every state`}
+                    className="flex items-center justify-between text-xs rounded px-2 py-1 transition-colors hover:bg-gray-50">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: d.fill }} />
                       <span className="text-gray-700 capitalize">{d.name}</span>
@@ -1474,7 +1546,7 @@ export default function VulnerabilityDashboardPage() {
                       <span className="font-bold text-gray-800">{d.value}</span>
                       <span className="text-gray-400">({d.pct}%)</span>
                     </div>
-                  </button>
+                  </Drill>
                 ))}
               </div>
             </div>
@@ -1485,7 +1557,8 @@ export default function VulnerabilityDashboardPage() {
         <div className="bg-white border border-gray-200 rounded-xl p-4">
           <div className="flex items-center gap-2 mb-4">
             <TrendingUp size={15} className="text-gray-500" />
-            <h3 className="text-sm font-semibold text-gray-700">Status Breakdown</h3>
+            <h3 className="text-sm font-semibold text-gray-700 flex-1">Status Breakdown</h3>
+            <SameOnOverview what="Remediation posture" />
           </div>
           {statusData.length === 0 ? (
             <div className="flex items-center justify-center h-40 text-gray-400 text-sm">No data yet</div>
@@ -1494,14 +1567,14 @@ export default function VulnerabilityDashboardPage() {
               <div className="relative w-[130px] h-[130px] flex-shrink-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
-                    <Pie data={statusData} cx="50%" cy="50%" innerRadius={36} outerRadius={60} paddingAngle={3} dataKey="value">
+                    <Pie data={statusData} cx="50%" cy="50%" innerRadius={36} outerRadius={60} paddingAngle={3} dataKey="value" {...rd.pie}>
                       {statusData.map((d, i) => (<Cell key={i} fill={d.fill} />))}
                     </Pie>
                     <Tooltip content={<PieTip />} />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-xl font-bold text-gray-900">{openCount}</span>
+                  <span className="text-xl font-bold text-gray-900 pointer-events-auto" title="Findings in status open or in progress">{openCount}</span>
                   <span className="text-[10px] text-gray-400">open</span>
                 </div>
               </div>
@@ -1513,7 +1586,7 @@ export default function VulnerabilityDashboardPage() {
                       <span className="text-gray-700 capitalize">{d.name}</span>
                     </div>
                     <div className="flex items-center gap-1">
-                      <span className="font-bold text-gray-800">{d.value}</span>
+                      <span className="font-bold text-gray-800"><N n={d.value} f={d.f} label={`Findings in status ${d.name}`} /></span>
                       <span className="text-gray-400">({d.pct}%)</span>
                     </div>
                   </div>
@@ -1541,14 +1614,14 @@ export default function VulnerabilityDashboardPage() {
               <div className="relative w-[110px] h-[110px] flex-shrink-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
-                    <Pie data={assigneeData} cx="50%" cy="50%" innerRadius={28} outerRadius={50} paddingAngle={2} dataKey="value">
+                    <Pie data={assigneeData} cx="50%" cy="50%" innerRadius={28} outerRadius={50} paddingAngle={2} dataKey="value" {...rd.pie}>
                       {assigneeData.map((d, i) => (<Cell key={i} fill={d.fill} />))}
                     </Pie>
                     <Tooltip formatter={(v: number) => [v, 'vulns']} />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-sm font-bold text-gray-800">{assigneeData.reduce((s, d) => s + d.value, 0)}</span>
+                  <span className="text-sm font-bold text-gray-800 pointer-events-auto"><N n={assigneeData.filter((d) => d.f.assignee !== 'none').reduce((s, d) => s + d.value, 0)} f={{ ...ALL, assignee: '!none' }} label="Findings assigned to someone" /></span>
                   <span className="text-[9px] text-gray-400">assigned</span>
                 </div>
               </div>
@@ -1559,7 +1632,7 @@ export default function VulnerabilityDashboardPage() {
                       <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: d.fill }} />
                       <span className="text-gray-600 truncate">{d.name}</span>
                     </div>
-                    <span className="font-semibold text-gray-800 ml-2 flex-shrink-0">{d.value}</span>
+                    <span className="font-semibold text-gray-800 ml-2 flex-shrink-0"><N n={d.value} f={d.f} label={`Findings · ${d.name}`} /></span>
                   </div>
                 ))}
               </div>
@@ -1580,7 +1653,7 @@ export default function VulnerabilityDashboardPage() {
               <div className="relative w-[130px] h-[130px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
-                    <Pie data={mitData} cx="50%" cy="50%" innerRadius={36} outerRadius={60} paddingAngle={4} dataKey="value">
+                    <Pie data={mitData} cx="50%" cy="50%" innerRadius={36} outerRadius={60} paddingAngle={4} dataKey="value" {...rd.pie}>
                       {mitData.map((d, i) => (<Cell key={i} fill={d.fill} />))}
                     </Pie>
                     <Tooltip content={<PieTip />} />
@@ -1588,7 +1661,7 @@ export default function VulnerabilityDashboardPage() {
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                   <span className="text-lg font-bold text-gray-900">
-                    {total > 0 ? Math.round((mitCov.with_mitigations / total) * 100) : 0}%
+                    {total > 0 ? Math.round((mitOf('1') / total) * 100) : 0}%
                   </span>
                   <span className="text-[10px] text-gray-400">covered</span>
                 </div>
@@ -1600,7 +1673,7 @@ export default function VulnerabilityDashboardPage() {
                       <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.fill }} />
                       <span className="text-gray-600">{d.name}</span>
                     </div>
-                    <span className="font-semibold text-gray-800">{d.value}</span>
+                    <span className="font-semibold text-gray-800"><N n={d.value} f={d.f} label={`Findings ${d.name.toLowerCase()}`} /></span>
                   </div>
                 ))}
               </div>
@@ -1622,7 +1695,7 @@ export default function VulnerabilityDashboardPage() {
                 <XAxis type="number" hide tick={{ fontSize: 10 }} />
                 <YAxis type="category" dataKey="name" width={104} tick={{ fontSize: 10, fill: '#6b7280' }} />
                 <Tooltip formatter={(v: number) => [v, 'Vulnerabilities']} cursor={{ fill: 'rgba(0,0,0,0.03)' }} />
-                <Bar dataKey="count" radius={[0, 4, 4, 0]}>
+                <Bar dataKey="count" radius={[0, 4, 4, 0]} {...rd.bar} label={{ position: 'right', fontSize: 10, fill: '#475569' }}>
                   {deptData.map((d, i) => (<Cell key={i} fill={d.fill} />))}
                 </Bar>
               </BarChart>
@@ -1636,7 +1709,7 @@ export default function VulnerabilityDashboardPage() {
 
         {/* Aging */}
         <div className="bg-white border border-gray-200 rounded-xl p-4">
-          <h3 className="text-sm font-semibold text-gray-700 mb-4">Vulnerability Age Distribution</h3>
+          <h3 className="text-sm font-semibold text-gray-700 mb-4 flex items-center justify-between gap-2">Vulnerability Age Distribution <SameOnOverview what="Open backlog age" /></h3>
           {agingData.every((d) => d.value === 0) ? (
             <div className="flex items-center justify-center h-44 text-gray-400 text-sm">No aging data</div>
           ) : (
@@ -1645,7 +1718,7 @@ export default function VulnerabilityDashboardPage() {
                 <XAxis type="number" tick={{ fill: '#9ca3af', fontSize: 11 }} allowDecimals={false} />
                 <YAxis type="category" dataKey="name" tick={{ fill: '#9ca3af', fontSize: 11 }} width={90} />
                 <Tooltip formatter={(v: number) => [v, 'Vulnerabilities']} />
-                <Bar dataKey="value" radius={[0, 6, 6, 0]}>
+                <Bar dataKey="value" radius={[0, 6, 6, 0]} {...rd.bar} label={{ position: 'right', fontSize: 10, fill: '#475569' }}>
                   {agingData.map((d, i) => (<Cell key={i} fill={d.fill} />))}
                 </Bar>
               </BarChart>
@@ -1665,7 +1738,7 @@ export default function VulnerabilityDashboardPage() {
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-medium text-gray-700 capitalize">{s.name}</span>
                     <span className="font-bold text-gray-800">
-                      {s.value} <span className="font-normal text-gray-400">({s.pct}%)</span>
+                      <N n={s.value} f={s.f} label={`Findings in status ${s.name}`} /> <span className="font-normal text-gray-400">({s.pct}%)</span>
                     </span>
                   </div>
                   <div className="h-2 rounded-full bg-gray-100 overflow-hidden">

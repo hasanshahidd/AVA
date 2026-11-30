@@ -96,7 +96,9 @@ export function IntegrationPlatformsCard() {
     queryFn: async () => {
       try {
         const r = await integrationsApi.listConnections();
-        return (r?.data || []) as Array<{ integration_type?: string }>;
+        // the endpoint answers { connections: [...] }; treating that object as an array crashed the whole page
+        const d = r?.data;
+        return (Array.isArray(d) ? d : d?.connections ?? []) as Array<{ integration_type?: string }>;
       } catch {
         return [];
       }
@@ -155,7 +157,7 @@ export function IntegrationPlatformsCard() {
                       </span>
                     )}
                   </p>
-                  <p className="text-xs text-slate-500 truncate">{p.description}</p>
+                  <p className="text-xs text-slate-500 truncate" title={p.description}>{p.description}</p>
                 </div>
               </div>
               <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${

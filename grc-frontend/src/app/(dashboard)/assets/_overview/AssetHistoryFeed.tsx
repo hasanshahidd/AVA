@@ -12,11 +12,15 @@
  *            asset and uses the same ChangeEntryCard as the per-asset history.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { entityExtrasApi } from '@/lib/api';
 import AssetChangesOverview from './AssetChangesOverview';
 import AssetHistoryDashboard from './AssetHistoryDashboard';
+import { FilterChips } from '@/components/interactive';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { useUrlState } from '@/lib/interactive/nav';
+import { applyChangeFilters } from '@/lib/interactive/entities/assetChanges';
 import {
   CategoryTabs, EmptyCard, FilterBar, KpiStrip, StateMessage, Timeline, csvOf, download, pickCategory,
 } from '../[id]/_components/change-history/ChangeHistory';
@@ -30,10 +34,14 @@ const FIELDS_LIMIT = 1000;  // Dashboard and Assets views count every change, so
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#19A8E6]';
 
 export default function AssetHistoryFeed() {
-  const [days, setDays] = useState('30');
-  const [mode, setMode] = useState<'dashboard' | 'assets' | 'activity'>('dashboard');
+  // ?f.* = filters handed over by a drill ("Open in register"): they open the Activity list, filtered, with removable chips.
+  const uf = useUrlFilters('f');
+  // Mode and window live in the URL (h.mode / h.days), so Back from an asset returns to the same list. A drill's
+  // f.* filters still open the Activity list on their own window until the user picks another.
+  const [days, setDays] = useUrlState<string>('h.days', ['7', '30', '90'].includes(uf.filters.days) ? uf.filters.days : '30', ['7', '30', '90']);
+  const [mode, setMode] = useUrlState<'dashboard' | 'assets' | 'activity'>('h.mode', uf.active ? 'activity' : 'dashboard', ['dashboard', 'assets', 'activity']);
   const [assetCategory, setAssetCategory] = useState<string | undefined>();   // set by a dashboard category click
-  const limit = mode === 'activity' ? LIMIT : FIELDS_LIMIT;
+  const limit = mode === 'activity' && !uf.active ? LIMIT : FIELDS_LIMIT;   // a drilled list reads what the dashboard counted
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const patch = (p: Partial<Filters>) => setFilters((f) => ({ ...f, ...p }));
 
@@ -43,8 +51,10 @@ export default function AssetHistoryFeed() {
   });
   const items = useMemo(() => q.data ?? [], [q.data]);
   const summary = useMemo(() => summarise(items), [items]);
-  const view = useMemo(() => ({ ...filters, category: pickCategory(summary, filters.category) }), [filters, summary]);
-  const shown = useMemo(() => applyFilters(items, view), [items, view]);
+  // Arriving with register filters (?f.*, e.g. "Open in register" from a drawer): the chips are the whole filter, so the
+  // per-category tab must not narrow the list any further (it used to show only the first category's changes).
+  const view = useMemo(() => ({ ...filters, category: uf.active ? 'all' : pickCategory(summary, filters.category) }), [filters, summary, uf.active]);
+  const shown = useMemo(() => applyChangeFilters(applyFilters(items, view), uf.filters), [items, view, uf.filters]);
 
   const switcher = (
     <div className="segwrap" role="group" aria-label="History view">
@@ -124,12 +134,17 @@ export default function AssetHistoryFeed() {
         { label: 'Fields changed', value: summary.fieldChanges, sub: `${summary.bySource.length} source${summary.bySource.length === 1 ? '' : 's'}` },
         { label: 'Last change', value: relTime(summary.last), sub: summary.last ? fmtDate(summary.last) : undefined },
       ]} />
-      <CategoryTabs summary={summary} value={view.category} onChange={(c) => patch({ category: c })} />
+      {!uf.active && <CategoryTabs summary={summary} value={view.category} onChange={(c) => patch({ category: c })} />}
       <FilterBar filters={view} patch={patch} summary={summary} showActor={false}
         placeholder="Search asset, field or value"
         period={period}
         shown={shown.length} total={items.length}
         onExport={() => download(`asset-history-${days}d.csv`, csvOf(shown, true))} />
+      {uf.active && (
+        <FilterChips entity="assetChanges" filters={uf.filters} onRemove={(k) => uf.set(k, null)} onClear={() => uf.clear()}>
+          <b data-register-total={q.isLoading ? undefined : shown.length}>{shown.length.toLocaleString()}</b> changes
+        </FilterChips>
+      )}
       {body}
     </div>
   );

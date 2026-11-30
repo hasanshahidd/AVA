@@ -8,6 +8,9 @@ import { vulnManagementApi } from '@/lib/api';
 import apiClient from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
+import { BackLink } from '@/components/interactive/BackLink';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { listFindings } from '@/lib/interactive/api';
 import { SearchInput, MultiSelectDropdown, PageLoader } from '@/components/ui';
 import NcaVulnRegisterTab from '@/components/vulnerabilities/NcaVulnRegisterTab';
 import NcaVulnQuickAddModal from '@/components/vulnerabilities/NcaVulnQuickAddModal';
@@ -303,6 +306,8 @@ export default function VulnerabilitiesPage() {
   const searchParams = useSearchParams();
   const ctemScopeId = Number(searchParams?.get('ctem_scope_id')) || null;
   const ctemScopeName = searchParams?.get('ctem_scope_name') || null;
+  // Interactive drill-down: `?f.<facet>=` filters carried by "Open in register" (docs/interactive/KIT.md).
+  const drillFilters = useUrlFilters('f');
 
   // When user toggles into the NCA template view, backfill bridges for any
   // legacy NCA entries that pre-date the bridge column. Without this, those
@@ -359,8 +364,15 @@ export default function VulnerabilitiesPage() {
   });
 
   const { data: vulnerabilities, isLoading, error } = useQuery({
-    queryKey: ['vulnerabilities', statusFilter, severityFilter, showClosed, registerType, exploitFilter, tacticsFilter, assetFilter, serverSearch, ctemScopeId],
+    queryKey: ['vulnerabilities', statusFilter, severityFilter, showClosed, registerType, exploitFilter, tacticsFilter, assetFilter, serverSearch, ctemScopeId, drillFilters.filters],
     queryFn: async () => {
+      // Arrived from a dashboard drill: the SAME facet filters on the SAME counting basis as the tile
+      // (distinct findings, see finding_basis.py), so this list's total equals the number that was clicked.
+      if (drillFilters.active) {
+        // (not vulnManagementApi.getAll: its param allow-list would silently drop the facet filters)
+        const res = await listFindings(drillFilters.filters, { skip: 0, limit: REGISTER_LIMIT }, ctemScopeId ? { ctem_scope_id: ctemScopeId } : {});
+        return res.rows as unknown as Vulnerability[];
+      }
       // Load the whole register (not the backend's default page of 100) so the triage-rail
       // counts, the click-filters and the table all cover every finding — otherwise the rail
       // tallies only the fetched page (e.g. "KEV 0" while 1 exists, "All findings 100" of 224).
@@ -1049,7 +1061,7 @@ export default function VulnerabilitiesPage() {
               {vulnerabilities ? ` (${vulnerabilities.length})` : ''}.
             </span>
             <span className="flex items-center gap-3">
-              <Link href="/vulnerabilities/ctem-scopes" className="font-medium text-primary-700 hover:underline">← Back to CTEM scopes</Link>
+              <BackLink fallback="/vulnerabilities/ctem-scopes" fallbackLabel="CTEM scopes" icon="←" className="font-medium text-primary-700 hover:underline" />
               <Link href="/vulnerabilities" className="text-primary-600 hover:underline">Show all findings</Link>
             </span>
           </div>
@@ -1433,7 +1445,7 @@ export default function VulnerabilitiesPage() {
                 <button 
                   type="submit" 
                   disabled={bulkAssignMutation.isPending} 
-                  className="cw-btn-primary disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                  className="cw-btn-primary disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap"
                 >
                   {bulkAssignMutation.isPending && <Loader2 size={16} className="animate-spin" />}
                   <CheckSquare size={16} />

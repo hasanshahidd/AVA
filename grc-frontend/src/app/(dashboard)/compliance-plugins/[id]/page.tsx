@@ -6,7 +6,11 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { PLUGIN_MAPPINGS, PLUGIN_RUNS } from '@/lib/interactive/pageLists';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi, assetsApi } from '@/lib/api';
+import { BackLink } from '@/components/interactive/BackLink';
 
 type Plugin = {
   id: number;
@@ -69,6 +73,7 @@ const RUN_STATUS: Record<string, string> = {
   skipped: 'bg-yellow-100 text-yellow-800',
 };
 
+/** What the run-history search on a rule's page looks through. */
 export default function CompliancePluginDetailPage() {
   const params = useParams<{ id: string }>();
   const pluginId = Number(params.id);
@@ -95,6 +100,9 @@ export default function CompliancePluginDetailPage() {
   const plugin = pluginQ.data;
   const runs = runsQ.data?.runs ?? [];
   const mappings = mappingsQ.data?.mappings ?? [];
+  // Search + filters over this rule's run history (URL: ?c.plugin-runs.*)
+  const runL = useListSearch(PLUGIN_RUNS, runs as any[]);
+  const mapL = useListSearch(PLUGIN_MAPPINGS, mappings as any[]);
 
   const summary = useMemo(() => {
     const totals = { passed: 0, failed: 0, error: 0, other: 0 };
@@ -166,7 +174,7 @@ export default function CompliancePluginDetailPage() {
   if (pluginQ.isError || !plugin) {
     return (
       <div className="p-6">
-        <Link href="/compliance/plugins" className="text-blue-600 hover:underline">← Back to plugins</Link>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-blue-600 hover:underline" />
         <div className="mt-4 text-red-600">Plugin not found.</div>
       </div>
     );
@@ -175,9 +183,7 @@ export default function CompliancePluginDetailPage() {
   return (
     <div className="p-6 space-y-6">
       <div>
-        <Link href="/compliance/plugins" className="text-sm text-blue-600 hover:underline">
-          ← Back to plugin library
-        </Link>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-sm text-blue-600 hover:underline" />
         <div className="mt-2 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-xs text-gray-500">
@@ -349,12 +355,15 @@ export default function CompliancePluginDetailPage() {
         ) : mappings.length === 0 ? (
           <div className="text-sm text-gray-500">No control mappings yet. Map this plugin to a framework control to cascade pass/fail into compliance scoring.</div>
         ) : (
+          <>
+          <ListBar def={PLUGIN_MAPPINGS} list={mapL} className="mb-2" />
+          <ListEmpty def={PLUGIN_MAPPINGS} list={mapL} />
           <table className="w-full text-sm">
             <thead className="text-xs text-gray-500 uppercase">
               <tr><th className="text-left py-1">Framework</th><th className="text-left py-1">Control</th><th className="text-left py-1">Weight</th></tr>
             </thead>
             <tbody>
-              {mappings.map(m => (
+              {(mapL.rows as typeof mappings).map(m => (
                 <tr key={m.id} className="border-t">
                   <td className="py-1.5">{m.framework_name || (m.normalized_control_id ? `Normalized #${m.normalized_control_id}` : (m.framework_control_id ? `FC #${m.framework_control_id}` : '—'))}</td>
                   <td className="py-1.5 font-mono">{m.control_code || '—'}</td>
@@ -363,6 +372,7 @@ export default function CompliancePluginDetailPage() {
               ))}
             </tbody>
           </table>
+          </>
         )}
       </Section>
 
@@ -372,6 +382,9 @@ export default function CompliancePluginDetailPage() {
         ) : runs.length === 0 ? (
           <div className="text-sm text-gray-500">No runs yet. Execute this plugin against an asset or connection to capture evidence.</div>
         ) : (
+          <>
+          <ListBar def={PLUGIN_RUNS} list={runL} slash className="mb-2" />
+          <ListEmpty def={PLUGIN_RUNS} list={runL} />
           <table className="w-full text-sm">
             <thead className="text-xs text-gray-500 uppercase">
               <tr>
@@ -385,7 +398,7 @@ export default function CompliancePluginDetailPage() {
               </tr>
             </thead>
             <tbody>
-              {runs.map(r => (
+              {(runL.rows as typeof runs).map(r => (
                 <tr key={r.id} className="border-t align-top">
                   <td className="py-1.5">
                     <span className={`px-2 py-0.5 text-xs rounded ${RUN_STATUS[r.status] || 'bg-gray-100 text-gray-700'}`}>{r.status}</span>
@@ -393,7 +406,7 @@ export default function CompliancePluginDetailPage() {
                   <td className="py-1.5 text-xs text-gray-600">{r.started_at ? new Date(r.started_at).toLocaleString() : '—'}</td>
                   <td className="py-1.5 text-xs">
                     {r.connection_name && <div>conn: {r.connection_name}</div>}
-                    {r.asset_name && <div>asset: {r.asset_name}</div>}
+                    {r.asset_name && <div>asset: <Mark text={r.asset_name} q={runL.q} /></div>}
                     {!r.connection_name && !r.asset_name && '—'}
                   </td>
                   <td className="py-1.5 text-xs text-gray-600">
@@ -421,6 +434,7 @@ export default function CompliancePluginDetailPage() {
               ))}
             </tbody>
           </table>
+          </>
         )}
       </Section>
     </div>

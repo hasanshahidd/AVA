@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { RefreshCw, Loader2, Zap, AlertTriangle, Filter, Maximize2, Info } from 'lucide-react';
 
 export interface TrajectoryFilters {
@@ -59,16 +60,17 @@ export function TrajectoryToolbar({
         <div className="flex items-center gap-3 pr-3 mr-1 border-r border-slate-200">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Snapshot</span>
           <span className="text-[10px] text-slate-600">
-            <span className="font-semibold text-slate-900">{stats.open_vulns}</span> vulns
+            <span className="font-semibold text-slate-900" data-trajectory-open={stats.open_vulns} title="Open findings on this asset, counted once each (duplicates from several scanners folded, advisories excluded): the same number as the Vulnerabilities tab"><Link href="?tab=vulnerabilities" className="underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{stats.open_vulns}</Link></span> open findings
             {stats.kev_count > 0 && (
-              <> · <span className="font-semibold text-rose-700">{stats.kev_count}</span> KEV</>
+              <> · <Link href="?tab=vulnerabilities" title="Open findings on this asset (the KEV ones are flagged)" className="font-semibold text-rose-700 underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{stats.kev_count}</Link> KEV</>
             )}
-            {' · '}<span className="font-semibold text-slate-900">{stats.vulns_with_risk_path}</span> with risk path
-            {' · '}<span className="font-semibold text-slate-900">{totalRisks}</span> risks
-            {' '}(<span className="text-rose-700">{stats.risks_direct}</span>↑direct
-            {' / '}<span className="text-blue-700">{stats.risks_transitive}</span>↑via ctrl)
+            {/* the map below draws each of these; the counts open the lists they come from */}
+            {' · '}<Link href="?tab=vulnerabilities" title="Findings on this asset (the ones with a path to a risk are drawn on the map)" className="font-semibold text-slate-900 underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{stats.vulns_with_risk_path}</Link> with risk path
+            {' · '}<Link href="?tab=risks" title="The risks linked to this asset (Risk & Controls)" className="font-semibold text-slate-900 underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{totalRisks}</Link> risks
+            {' '}(<Link href="?tab=risks" title="Risks linked to this asset directly" className="text-rose-700 underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{stats.risks_direct}</Link>↑direct
+            {' / '}<Link href="?tab=risks" title="Risks reached through a control" className="text-blue-700 underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{stats.risks_transitive}</Link>↑via ctrl)
             {stats.max_residual > 0 && (
-              <> · max residual <span className="font-semibold text-rose-700 tabular-nums">{stats.max_residual}</span></>
+              <> · max residual <Link href="?tab=risks" title="The risks linked to this asset (highest residual first)" className="font-semibold text-rose-700 tabular-nums underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{stats.max_residual}</Link></>
             )}
           </span>
         </div>

@@ -36,6 +36,12 @@
  * Must render inside a <RoomScanProvider> (../page.tsx does today).
  */
 
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { cisCoverage } from '@/lib/cisCoverage';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { Drill } from '@/components/interactive';
+import { SCAN_ACTIVITY, SCAN_RUNS } from '@/lib/interactive/pageLists';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -125,11 +131,11 @@ function KV({ k, children }: { k: React.ReactNode; children: React.ReactNode }) 
 }
 
 // mock header ring — r=52 in a 120 viewBox, rendered at 66px, rotated -90°.
-function ScoreRing({ pct }: { pct: number | null }) {
+function ScoreRing({ pct, muted = false }: { pct: number | null; /** provisional score (too few rules assessed): grey, never green */ muted?: boolean }) {
   const r = 52;
   const c = 2 * Math.PI * r;
   const v = Math.max(0, Math.min(100, pct ?? 0));
-  const stroke = pct == null ? '#C8CFD8' : pct >= 75 ? '#1F7A54' : '#9A6410';
+  const stroke = pct == null || muted ? '#C8CFD8' : pct >= 75 ? '#1F7A54' : '#9A6410';
   return (
     <div style={{ width: 66, height: 66, position: 'relative', flex: 'none' }}>
       <svg viewBox="0 0 120 120" style={{ width: '100%', height: '100%', transform: 'rotate(-90deg)' }}>
@@ -137,7 +143,7 @@ function ScoreRing({ pct }: { pct: number | null }) {
         <circle cx="60" cy="60" r={r} fill="none" stroke={stroke} strokeWidth="12" strokeLinecap="round" strokeDasharray={c} strokeDashoffset={pct == null ? c : c * (1 - v / 100)} />
       </svg>
       <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>
-        <b className={MONO} style={{ fontSize: 17, fontWeight: 600, color: pct == null ? '#AEB8C2' : '#0F1F2B' }}>{pct == null ? '—' : `${pct}%`}</b>
+        <b className={MONO} style={{ fontSize: 17, fontWeight: 600, color: pct == null ? '#AEB8C2' : muted ? '#8A95A1' : '#0F1F2B' }}>{pct == null ? '—' : `${pct}%`}</b>
       </div>
     </div>
   );
@@ -292,6 +298,8 @@ const relTime = (ms: number): string => {
   return `${Math.floor(s / 86400)}d ago`;
 };
 
+const PART = 'cursor-pointer border-0 bg-transparent p-0 text-[11px] text-[#3A4653] underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]';
+
 const totalsOf = (rs: any[]) =>
   rs.reduce(
     (a: any, r: any) => {
@@ -311,7 +319,10 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [cTab, setCTab] = useState<'grp' | 'bench' | 'sess' | 'act' | 'manual'>('grp');
   const [noBenchOpen, setNoBenchOpen] = useState(false);
-  const [ruleFilter, setRuleFilter] = useState('');
+  // the rule filter lives in the URL (?c.rules-to-run.q=) so a link reopens the same narrowed list
+  const ruleUrl = useUrlFilters('c.rules-to-run');
+  const ruleFilter = ruleUrl.text('q');
+  const setRuleFilter = (v: string) => ruleUrl.set('q', v || null, 'replace');
   const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
   const [hasInteracted, setHasInteracted] = useState(false);
   const [detailRun, setDetailRun] = useState<any>(null);  // scan-result row → "why" modal
@@ -547,8 +558,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   // so runs[0] could be an old run (showed a stale "last scan Xh ago").
   const lastRun = runs.length
     ? runs.reduce((m: any, r: any) =>
-        new Date(r?.started_at || r?.created_at || 0).getTime() >
-        new Date(m?.started_at || m?.created_at || 0).getTime() ? r : m)
+        parseTs(r?.started_at || r?.created_at || 0).getTime() >
+        parseTs(m?.started_at || m?.created_at || 0).getTime() ? r : m)
     : undefined;
   const formatTime = (iso?: string | null) => {
     if (!iso) return '-';
@@ -613,8 +624,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   const sessions = useMemo(() => {
     if (!runs || runs.length === 0) return [];
     const sorted = [...runs].sort((a, b) => {
-      const ta = new Date(a.started_at || a.created_at || 0).getTime() || (a.id ?? 0);
-      const tb = new Date(b.started_at || b.created_at || 0).getTime() || (b.id ?? 0);
+      const ta = parseTs(a.started_at || a.created_at || 0).getTime() || (a.id ?? 0);
+      const tb = parseTs(b.started_at || b.created_at || 0).getTime() || (b.id ?? 0);
       return tb - ta;
     });
     const GAP_MS = 5 * 60 * 1000;
@@ -622,7 +633,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     let current: typeof groups[0] | null = null;
     let prevT = 0;
     for (const r of sorted) {
-      const t = new Date(r.started_at || r.created_at || 0).getTime();
+      const t = parseTs(r.started_at || r.created_at || 0).getTime();
       if (!current || (prevT - t) > GAP_MS) {
         current = { id: 's-' + r.id, runs: [r], startedAt: t, endedAt: t };
         groups.push(current);
@@ -635,6 +646,17 @@ export default function CompliancePanel({ asset }: { asset: any }) {
     }
     return groups;
   }, [runs]);
+
+  // Scan sessions: the search looks through the rule results of this asset's scans (?c.scan-runs.*);
+  // a session keeps only its matching results, and sessions with none are hidden.
+  const runL = useListSearch(SCAN_RUNS, runs as any[]);
+  const runHits = useMemo(() => new Set(runL.rows.map((r: any) => r.id)), [runL.rows]);
+  // Activity: one row per scan session (?c.scan-activity.*).
+  const activityRows = useMemo(() => sessions.map((s) => {
+    const t = totalsOf(s.runs);
+    return { id: s.id, startedAt: s.startedAt, when: new Date(s.startedAt).toLocaleString(), outcome: t.running > 0 ? 'running' : 'completed', passed: t.passed, failed: t.failed, error: t.error };
+  }), [sessions]);
+  const actL = useListSearch(SCAN_ACTIVITY, activityRows);
 
   const pluginLabel = (run: any): string => {
     if (run.plugin_title) return run.plugin_title;
@@ -703,6 +725,9 @@ export default function CompliancePanel({ asset }: { asset: any }) {
   // a real verdict for the blended score.
   const scored = scanStats.scanned > 0 || scanStats.evaluated > 0;
   const headScore = scored ? scanStats.passRate : null;
+  // How much of the benchmark the score rests on: 2 manual passes out of 562 rules is "100%" but not "compliant".
+  const cov = cisCoverage(scanStats.evaluated, blendedRuleCount);
+  const manualAssessed = scanStats.manualPassed + scanStats.manualFailed;
   const bench = splitBenchmark(benchmark);
   const canScan = applyTotal > 0 && !scanMutation.isPending && !scanProgress.running;
   const scanTitle = applyTotal === 0
@@ -904,7 +929,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
       {/* ══ HEADER CARD ══ */}
       <article className={CARD}>
         <div className="flex items-center gap-4 px-[18px] py-3.5 flex-wrap">
-          <ScoreRing pct={headScore} />
+          <span title={cov.note || undefined} data-cis-score={headScore ?? ''} data-cis-low={cov.low ? '1' : '0'}><ScoreRing pct={headScore} muted={cov.low} /></span>
           <div className="flex-1 min-w-[260px]">
             <b className="text-[12.5px] font-semibold">
               {bench.title}{' '}
@@ -925,9 +950,13 @@ export default function CompliancePanel({ asset }: { asset: any }) {
             <div className="text-[11px] text-[#8A95A1] mt-0.5">
               {scored ? (
                 <>
-                  <b className={'text-[#1F7A54] font-semibold ' + MONO}>{scanStats.passed}</b> pass ·{' '}
-                  <b className={'text-[#B23A3A] font-semibold ' + MONO}>{scanStats.failed}</b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}>{scanStats.errored}</b> error</>} ·{' '}
-                  <span className={MONO}>{blendedRuleCount.toLocaleString()}</span> rules · last scan {lastRun ? relTime(parseTs(lastRun.started_at || lastRun.created_at).getTime()) : '—'}
+                  <b className={'text-[#1F7A54] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset" variant="text" as="span">{scanStats.passed}</Drill></b> pass ·{' '}
+                  <b className={'text-[#B23A3A] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'failed' }} count={scanStats.failed} label="Failed CIS checks on this asset" variant="text" as="span">{scanStats.failed}</Drill></b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'error' }} count={scanStats.errored} label="Errored CIS checks on this asset" variant="text" as="span">{scanStats.errored}</Drill></b> error</>} ·{' '}
+                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}>{scanStats.passRate}%</b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
+                  {/* the parts of that total, so the 537 on the host row reconciles; each part opens its rules */}
+                  {' · '}<button type="button" data-cis-part="benchmark" data-count={ruleCount} onClick={() => setCTab('bench')} title={`Open the ${ruleCount.toLocaleString()} rules of ${bench.title} that run on this asset`} className={PART}>host benchmark {ruleCount.toLocaleString()} ({(scanStats.evaluated - manualAssessed).toLocaleString()} assessed)</button>
+                  {(manualCount ?? 0) > 0 && <>{' + '}<button type="button" data-cis-part="manual" data-count={manualCount ?? 0} onClick={() => setCTab('manual')} title={`Open the ${(manualCount ?? 0).toLocaleString()} manual attestation checks of this asset`} className={PART}>manual attestations {(manualCount ?? 0).toLocaleString()} ({manualAssessed.toLocaleString()} assessed)</button></>}
+                  {cov.low && <span className="ml-1.5 inline-flex items-center rounded-full border border-[#E4E8EC] bg-[#F1F4F6] px-2 py-[1px] text-[10px] font-semibold text-[#5B6673] align-middle" title={cov.note}>Provisional</span>} · last scan {lastRun ? relTime(parseTs(lastRun.started_at || lastRun.created_at).getTime()) : '—'}
                 </>
               ) : (
                 <>
@@ -1007,7 +1036,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
               </span>
             </div>
             {scored
-              ? <Pill tone={scanStats.passRate >= 75 ? 'ok' : 'warn'}>{scanStats.passRate}%</Pill>
+              ? <Pill tone={cov.low ? 'neutral' : scanStats.passRate >= 75 ? 'ok' : 'warn'} title={cov.low ? `${cov.note} ${cov.text}.` : cov.text}>{scanStats.passRate}%{cov.low ? ' · provisional' : ''}</Pill>
               : <Pill tone="warn">Not scanned</Pill>}
             {scanBtn(scored ? 'Rescan' : 'Set up scan', true)}
           </div>
@@ -1285,10 +1314,12 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                         <input
                           value={ruleFilter}
                           onChange={(e) => setRuleFilter(e.target.value)}
-                          placeholder="Filter by id or title…"
-                          className="h-[27px] w-[180px] max-w-full rounded-[8px] border border-[#E4E8EC] bg-white px-2.5 text-[11px] text-[#0F1F2B] placeholder:text-[#AEB8C2] focus:border-[#005B96] focus:outline-none"
+                          type="search" role="searchbox" aria-label="Search the CIS rules that will run on this asset" data-list-input="rules-to-run"
+                          title="Searches the CIS rules that will run on this asset (rule id or title)"
+                          placeholder="Search rules that will run: id or title…"
+                          className="h-[27px] w-[260px] max-w-full rounded-[8px] border border-[#E4E8EC] bg-white px-2.5 text-[11px] text-[#0F1F2B] placeholder:text-[#AEB8C2] focus:border-[#005B96] focus:outline-none"
                         />
-                        <span className={'text-[10px] text-[#8A95A1] shrink-0 ' + MONO}>
+                        <span className={'text-[10px] text-[#8A95A1] shrink-0 ' + MONO} data-list="rules-to-run" data-list-scope="CIS rules that will run on this asset" data-list-shown={shown.length}>
                           {shown.length.toLocaleString()}{q ? ` / ${allRules.length.toLocaleString()}` : ` of ${ruleCount.toLocaleString()}`}
                         </span>
                       </>
@@ -1347,6 +1378,10 @@ export default function CompliancePanel({ asset }: { asset: any }) {
             </div>
           )}
 
+          <div className="px-4 py-2.5 border-b border-[#F0F3F5]">
+            {runs.length > 0 && <ListBar def={SCAN_RUNS} list={runL} />}
+            <ListEmpty def={SCAN_RUNS} list={runL} />
+          </div>
           {runsQuery.isLoading ? (
             <div className="px-[18px] py-6 text-[12px] text-[#8A95A1] flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />Loading runs…</div>
           ) : sessions.length === 0 ? (
@@ -1356,17 +1391,20 @@ export default function CompliancePanel({ asset }: { asset: any }) {
               <p className="text-[11.5px] text-[#8A95A1] mt-1">Results will appear here on the next agent tick or scheduled scan — or run one now.</p>
             </div>
           ) : sessions.map((session: any) => {
-            const isOpen = effectiveOpen.has(session.id);
+            const hits: any[] = runL.active ? session.runs.filter((r: any) => runHits.has(r.id)) : session.runs;
+            if (runL.active && !hits.length) return null;
+            const isOpen = runL.active || effectiveOpen.has(session.id);
             const t = totalsOf(session.runs);
             const spanSec = Math.round(Math.max(0, session.startedAt - session.endedAt) / 1000);
             const rate = t.total ? Math.round((t.passed / t.total) * 100) : 0;
-            const shown = session.runs.slice(0, 100);
+            // shortcut: at most 500 matching rows are drawn per session; the footer says so when more match.
+            const shown = hits.slice(0, runL.active ? 500 : 100);
             return (
               <div key={session.id} className="border-t border-[#F0F3F5] first:border-t-0">
                 <button type="button" onClick={() => toggleSession(session.id)} className="flex w-full items-center gap-2.5 px-4 py-3 text-[12.5px] font-semibold text-[#3A4653] hover:bg-[#F7FBFA] text-left">
                   <span className="text-[#9BA6B2] transition-transform shrink-0" style={{ transform: isOpen ? 'rotate(90deg)' : 'none' }}><Ic size={14}><path d="M9 6l6 6-6 6" /></Ic></span>
                   <span className="flex-1 min-w-0 truncate">Scan at {formatTime(new Date(session.startedAt).toISOString())}</span>
-                  <span className="text-[10px] text-[#AEB8C2] shrink-0">{t.total.toLocaleString()} rules · {spanSec}s</span>
+                  <span className="text-[10px] text-[#AEB8C2] shrink-0">{runL.active ? `${hits.length.toLocaleString()} of ` : ''}{t.total.toLocaleString()} rules · {spanSec}s</span>
                   <span className="ml-2 shrink-0"><Pill tone="ok">PASS {t.passed}</Pill></span>
                   <span className="ml-1.5 shrink-0"><Pill tone="red">FAIL {t.failed}</Pill></span>
                   {t.error > 0 && <span className="ml-1.5 shrink-0"><Pill tone="warn">ERR {t.error}</Pill></span>}
@@ -1388,12 +1426,13 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       <b className={'text-[10.5px] font-semibold ' + MONO}>{rate}%</b>
                     </div>
                     {shown.map((run: any) => {
-                      const rt = new Date(run.started_at || run.created_at || 0).getTime();
+                      const rt = parseTs(run.started_at || run.created_at || 0).getTime();
                       const off = Math.max(0, Math.round((rt - session.endedAt) / 1000));
                       const st = (run.status || '').toLowerCase();
                       return (
                         <div
                           key={run.id}
+                          data-scan-run
                           role="button"
                           tabIndex={0}
                           onClick={() => setDetailRun(run)}
@@ -1403,8 +1442,8 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                           style={{ gridTemplateColumns: 'minmax(0,1fr) 92px 56px 14px' }}
                         >
                           <div className="min-w-0">
-                            <b className="font-semibold leading-snug">{pluginLabel(run)}</b>
-                            {run.result_summary && <span className="block text-[10px] text-[#8A95A1] line-clamp-1">{run.result_summary}</span>}
+                            <b className="font-semibold leading-snug"><Mark text={pluginLabel(run)} q={runL.q} /></b>
+                            {run.result_summary && <span className="block text-[10px] text-[#8A95A1] line-clamp-1"><Mark text={run.result_summary} q={runL.q} /></span>}
                           </div>
                           <span className="justify-self-start">
                             {st === 'passed' ? <Pill tone="ok">✓ Passed</Pill>
@@ -1419,7 +1458,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       );
                     })}
                     <div className="px-4 py-2.5 border-t border-[#F0F3F5] text-[11px] text-[#8A95A1]">
-                      {session.runs.length > shown.length && <>Showing first {shown.length} of {session.runs.length.toLocaleString()} · </>}
+                      {hits.length > shown.length && <>Showing first {shown.length} of {hits.length.toLocaleString()} · </>}
                       Sample outcomes per benchmark shown · full results arrive via the asset API
                     </div>
                   </>
@@ -1440,16 +1479,20 @@ export default function CompliancePanel({ asset }: { asset: any }) {
             </div>
             <Pill tone="neutral">{sessions.length} event{sessions.length === 1 ? '' : 's'}</Pill>
           </div>
+          <div className="px-4 py-2.5 border-b border-[#F0F3F5]">
+            {sessions.length > 0 && <ListBar def={SCAN_ACTIVITY} list={actL} sortMenu />}
+            <ListEmpty def={SCAN_ACTIVITY} list={actL} />
+          </div>
           {sessions.length === 0 ? (
             <div className="px-5 py-[30px] text-center">
               <b className="text-[12.5px] font-semibold">No recorded activity for this asset</b>
               <p className="text-[11.5px] text-[#8A95A1] mt-1">Scan runs appear here once a CIS scan has been run against it.</p>
             </div>
-          ) : sessions.map((session: any) => {
-            const t = totalsOf(session.runs);
-            const running = t.running > 0;
+          ) : actL.rows.map((t: any) => {
+            const session = t;
+            const running = t.outcome === 'running';
             return (
-              <div key={session.id} className="flex items-center gap-[11px] px-[18px] py-[13px] border-b border-[#F0F3F5] last:border-b-0">
+              <div key={session.id} data-scan-activity className="flex items-center gap-[11px] px-[18px] py-[13px] border-b border-[#F0F3F5] last:border-b-0">
                 <span className="w-[9px] h-[9px] rounded-full shrink-0" style={{ background: running ? '#D8A93B' : '#014A81' }} />
                 <div className="flex-1 min-w-0">
                   <b className="text-[12px] font-semibold">Compliance scan — {running ? 'running' : 'completed'}</b>

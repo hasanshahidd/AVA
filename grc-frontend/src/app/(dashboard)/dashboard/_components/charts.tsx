@@ -6,7 +6,10 @@
  * reachable without hover (legends / direct labels / table view).
  */
 import Link from 'next/link';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Drill } from '@/components/interactive';
+import type { Filters } from '@/lib/interactive/filters';
+import type { EntityKey } from '@/lib/interactive/entities';
 import { BAND, SEV, SEV_ORDER, T, alpha, day, fmtDay, nfmt, pctOf, plural, share, type Sev } from './kit';
 
 /* ---------- semicircle gauge, 0-100 (risk: higher = worse) ---------- */
@@ -56,7 +59,7 @@ export function StackBar({ parts, label, height = 12 }: { parts: Part[]; label: 
 /** Legend rows for a StackBar: key · label · count · share. `fill` spreads the rows over the card height. */
 export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { hint?: string })[]; total: number; cols?: number; fill?: boolean }) {
   return (
-    <ul className={`m-0 grid list-none gap-x-5 gap-y-1.5 p-0 ${fill ? 'flex-1 content-between' : ''}`} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` }}>
+    <ul className={`m-0 grid list-none gap-x-5 gap-y-1.5 p-0 `} data-fill={fill || undefined} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` }}>
       {parts.map((p) => {
         const body = (<>
           <i aria-hidden className="inline-block h-[9px] w-[9px] shrink-0 rounded-[2px]" style={{ background: p.c }} />
@@ -81,8 +84,11 @@ export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { 
    width: dashed empty track + muted "—", reason in the tooltip and the a11y label.
    `fill` spreads the rows over the card height. */
 export type BarRow = { key: string; label: ReactNode; n: number | null; c?: string; value?: string; title?: string; href?: string };
-export function BarList({ rows, max, target, color = T.base, labelWidth = 132, missing = 'Not measured yet', stacked, fill }: {
+export type BarDrill = (r: BarRow) => { entity: EntityKey; filters: Filters; count?: number | null; label: string } | null;
+export function BarList({ rows, max, target, color = T.base, labelWidth = 132, missing = 'Not measured yet', stacked, fill, drillOf }: {
   rows: BarRow[]; max?: number; target?: number; color?: string; labelWidth?: number; missing?: string; stacked?: boolean; fill?: boolean;
+  /** each row opens the records behind it (a score row: the assets pulling it down) */
+  drillOf?: BarDrill;
 }) {
   const top = max ?? Math.max(1, ...rows.map((r) => r.n ?? 0));
   // sizing differs by mode: flex-1 in a row; w-full when stacked (flex-1 in the stacked
@@ -99,7 +105,7 @@ export function BarList({ rows, max, target, color = T.base, labelWidth = 132, m
     <b className={`shrink-0 text-right tabular-nums ${r.n == null ? 'font-medium text-[#94A3B8]' : 'font-semibold text-[#0F172A]'} ${cls}`}>{r.n == null ? '—' : (r.value ?? nfmt(r.n))}</b>
   );
   return (
-    <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-3' : 'gap-[9px]'} ${fill ? 'flex-1 justify-between' : ''}`}>
+    <ul className={`m-0 flex list-none flex-col p-0 ${stacked ? 'gap-3' : 'gap-[9px]'}`} data-fill={fill || undefined}>
       {rows.map((r) => {
         const tip = [r.title ?? (typeof r.label === 'string' ? r.label : null), r.n == null ? missing : null].filter(Boolean).join(' — ') || undefined;
         return stacked ? (
@@ -107,21 +113,17 @@ export function BarList({ rows, max, target, color = T.base, labelWidth = 132, m
             <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate text-[#334155]">{r.label}</span>{value(r)}</span>
             {track(r, 'w-full')}
           </li>
-        ) : (
-          <li key={r.key} className="flex items-center gap-2.5 text-[12px]" title={tip}>
-            {r.href ? (
-              <Link href={r.href} className={`${LINK_ROW} gap-2.5`}>
-                <span className="min-w-0 truncate text-[#334155]" style={{ flex: `0 1 ${labelWidth}px` }}>{r.label}</span>
-                {track(r, 'min-w-[40px] flex-1')}
-                {value(r, 'w-[46px]')}
-              </Link>
-            ) : (<>
-              <span className="min-w-0 truncate text-[#334155]" style={{ flex: `0 1 ${labelWidth}px` }}>{r.label}</span>
-              {track(r, 'min-w-[40px] flex-1')}
-              {value(r, 'w-[46px]')}
-            </>)}
-          </li>
-        );
+        ) : (() => {
+          const body = (<>
+            <span className="min-w-0 truncate text-[#334155]" style={{ flex: `0 1 ${labelWidth}px` }}>{r.label}</span>
+            {track(r, 'min-w-[40px] flex-1')}
+            {value(r, 'w-[46px]')}
+          </>);
+          const d = drillOf?.(r);
+          return d
+            ? <Drill key={r.key} as="li" variant="row" scope="none" entity={d.entity} filters={d.filters} count={d.count} label={d.label} className="flex items-center gap-2.5 text-[12px]">{body}</Drill>
+            : <li key={r.key} className="flex items-center gap-2.5 text-[12px]" title={tip}>{r.href ? <Link href={r.href} className={`${LINK_ROW} gap-2.5`}>{body}</Link> : body}</li>;
+        })();
       })}
     </ul>
   );
@@ -137,8 +139,46 @@ export const niceCeil = (v: number) => {
 };
 const range = (w: Week) => `${fmtDay(day(w.from))} – ${fmtDay(day(w.to))}`;
 
-export function FlowChart({ weeks }: { weeks: Week[] }) {
+/** What a bar drills into: `filters` = the records behind it, `pageDatum` = what Ctrl+click adds to the page filter. */
+export type FlowDrill = (w: Week, kind: 'added' | 'resolved') => { filters: Filters; pageDatum?: Filters; title: string };
+
+/* INTERACTIVE when `drillOf` is given (Performance): every bar and every table number drills into the
+   findings first detected / resolved that week; Ctrl+click or a click-drag across weeks (`onBrush`)
+   cross-filters the page by that date range; `inBrush` tints the selected weeks. Without those props it
+   is the plain chart (Help Desk lens). */
+export function FlowChart({ weeks, drillOf, onBrush, inBrush, entity = 'findings' }: {
+  /** what a bar opens (default the findings first detected / resolved that week; Help Desk: tickets) */
+  entity?: EntityKey;
+  weeks: Week[]; drillOf?: FlowDrill; onBrush?: (from: string, to: string) => void; inBrush?: (w: Week) => boolean;
+}) {
   const [hi, setHi] = useState<number | null>(null);
+  const [drag, setDrag] = useState<{ a: number; b: number } | null>(null);
+  const dragRef = useRef<{ a: number; b: number } | null>(null);
+  const dragging = drag != null;
+  useEffect(() => {
+    if (!dragging) return;
+    const up = () => {
+      const d = dragRef.current;
+      dragRef.current = null; setDrag(null);
+      if (d && d.a !== d.b) onBrush?.(weeks[Math.min(d.a, d.b)].from, weeks[Math.max(d.a, d.b)].to);
+    };
+    window.addEventListener('mouseup', up);
+    return () => window.removeEventListener('mouseup', up);
+  }, [dragging, onBrush, weeks]);
+  const lit = (i: number) => (drag ? i >= Math.min(drag.a, drag.b) && i <= Math.max(drag.a, drag.b) : !!inBrush?.(weeks[i]));
+  const bar = (w: Week, kind: 'added' | 'resolved', cls: string, top: number) => {
+    const n = w[kind];
+    const style = { height: `${(n / top) * 100}%`, minHeight: n ? 2 : 0, background: kind === 'added' ? NEW_C : RES_C };
+    if (!drillOf || !n) return <i className={cls} style={style} />;
+    const d = drillOf(w, kind);
+    return <Drill as="i" variant="mark" peek={false} entity={entity} filters={d.filters} pageDatum={d.pageDatum} count={n} title={d.title}
+      label={`${range(w)}: ${kind === 'added' ? 'new' : 'resolved'}`} className={cls} style={style} />;
+  };
+  const cell = (w: Week, kind: 'added' | 'resolved') => {
+    if (!drillOf) return nfmt(w[kind]);
+    const d = drillOf(w, kind);
+    return <Drill as="span" variant="text" entity={entity} filters={d.filters} pageDatum={d.pageDatum} count={w[kind]} title={d.title} label={`${range(w)}: ${kind === 'added' ? 'new' : 'resolved'}`}>{nfmt(w[kind])}</Drill>;
+  };
   const top = niceCeil(Math.max(1, ...weeks.map((w) => Math.max(w.added, w.resolved))));
   const peak = weeks.reduce((b, w, i) => (w.added > weeks[b].added ? i : b), 0);
   const HALF = 66;
@@ -157,15 +197,18 @@ export function FlowChart({ weeks }: { weeks: Week[] }) {
           <i aria-hidden className="absolute inset-x-0 bottom-0 h-px bg-[#EEF1F5]" />
           <div className="absolute inset-0 flex gap-[3px]">
             {weeks.map((w, i) => (
-              <div key={w.from} tabIndex={0} role="img" aria-label={`${range(w)}: ${w.added} new, ${w.resolved} resolved`}
-                onMouseEnter={() => setHi(i)} onMouseLeave={() => setHi(null)} onFocus={() => setHi(i)} onBlur={() => setHi(null)}
-                className="relative flex h-full min-w-0 flex-1 flex-col items-center rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#005B96]"
-                style={{ background: hi === i ? 'rgba(0,91,150,.06)' : undefined }}>
+              <div key={w.from} {...(drillOf ? { role: 'group' } : { tabIndex: 0, role: 'img' })} aria-label={`${range(w)}: ${w.added} new, ${w.resolved} resolved`}
+                data-flow-week={w.from}
+                onMouseDown={onBrush ? (e) => { if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) { dragRef.current = { a: i, b: i }; setDrag({ a: i, b: i }); } } : undefined}
+                onMouseEnter={() => { setHi(i); if (dragRef.current) { dragRef.current = { a: dragRef.current.a, b: i }; setDrag(dragRef.current); } }}
+                onMouseLeave={() => setHi(null)} onFocus={() => setHi(i)} onBlur={() => setHi(null)}
+                className={`relative flex h-full min-w-0 flex-1 select-none flex-col items-center rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#005B96] ${onBrush ? 'cursor-crosshair' : ''}`}
+                style={{ background: lit(i) ? 'rgba(0,91,150,.14)' : hi === i ? 'rgba(0,91,150,.06)' : undefined }}>
                 <div className="flex w-full flex-1 items-end justify-center">
-                  <i className="block w-[70%] max-w-[22px] rounded-t-[4px]" style={{ height: `${(w.added / top) * 100}%`, minHeight: w.added ? 2 : 0, background: NEW_C }} />
+                  {bar(w, 'added', 'block w-[70%] max-w-[22px] rounded-t-[4px]', top)}
                 </div>
                 <div className="flex w-full flex-1 items-start justify-center">
-                  <i className="block w-[70%] max-w-[22px] rounded-b-[4px]" style={{ height: `${(w.resolved / top) * 100}%`, minHeight: w.resolved ? 2 : 0, background: RES_C }} />
+                  {bar(w, 'resolved', 'block w-[70%] max-w-[22px] rounded-b-[4px]', top)}
                 </div>
                 {i === peak && w.added > 0 && (
                   <span aria-hidden className="absolute whitespace-nowrap text-[10.5px] font-semibold tabular-nums text-[#0F172A]" style={{ bottom: `calc(50% + ${(w.added / top) * 50}% + 3px)` }}>{nfmt(w.added)}</span>
@@ -173,12 +216,13 @@ export function FlowChart({ weeks }: { weeks: Week[] }) {
               </div>
             ))}
           </div>
-          {hw && hi != null && (
+          {hw && hi != null && !drag && (
             <div role="tooltip" className="pointer-events-none absolute top-[-6px] z-10 w-max rounded-[10px] border border-[#E2E5EC] bg-white px-3 py-2 text-[11.5px] shadow-[0_6px_20px_rgba(15,23,42,.12)]"
               style={{ left: `${((hi + 0.5) / weeks.length) * 100}%`, transform: `translateX(${hi < 2 ? '-10%' : hi > weeks.length - 3 ? '-90%' : '-50%'})` }}>
               <div className="mb-1 text-[11px] text-[#64748B]">{range(hw)}</div>
               <div className="flex items-center gap-2"><i className="inline-block h-[2px] w-3" style={{ background: NEW_C }} /><b className="tabular-nums text-[#0F172A]">{nfmt(hw.added)}</b><span className="text-[#64748B]">new</span></div>
               <div className="flex items-center gap-2"><i className="inline-block h-[2px] w-3" style={{ background: RES_C }} /><b className="tabular-nums text-[#0F172A]">{nfmt(hw.resolved)}</b><span className="text-[#64748B]">resolved</span></div>
+              {drillOf && <div className="mt-1 border-t border-[#F1F3F7] pt-1 text-[10.5px] text-[#94A3B8]">Click a bar to list · Ctrl+click or drag to filter the page</div>}
             </div>
           )}
         </div>
@@ -196,8 +240,8 @@ export function FlowChart({ weeks }: { weeks: Week[] }) {
             {weeks.map((w) => (
               <tr key={w.from}>
                 <td style={tdS}>{range(w)}</td>
-                <td style={{ ...tdS, textAlign: 'right' }}>{nfmt(w.added)}</td>
-                <td style={{ ...tdS, textAlign: 'right' }}>{nfmt(w.resolved)}</td>
+                <td style={{ ...tdS, textAlign: 'right' }}>{cell(w, 'added')}</td>
+                <td style={{ ...tdS, textAlign: 'right' }}>{cell(w, 'resolved')}</td>
                 <td style={{ ...tdS, textAlign: 'right' }}>{w.added - w.resolved > 0 ? '+' : ''}{nfmt(w.added - w.resolved)}</td>
               </tr>
             ))}

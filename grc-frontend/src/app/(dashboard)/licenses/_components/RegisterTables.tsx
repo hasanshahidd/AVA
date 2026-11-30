@@ -111,7 +111,9 @@ const iconBtn =
 
 /* ─── 1. entitlements ───────────────────────────────────────────────────── */
 
-export function EntitlementsTable({ rows, sort, onSort, canEdit, canDelete, deletingId, onOpen, onDelete }: {
+export function EntitlementsTable({ rows, sort, onSort, canEdit, canDelete, deletingId, onOpen, onDelete, onConsumed }: {
+  /** the Consumed figure opens the assets behind it (the product's license position) */
+  onConsumed?: (e: LicenseEntitlement) => void;
   rows: LicenseEntitlement[];
   sort: SortState;
   onSort: (k: SortKey) => void;
@@ -167,7 +169,11 @@ export function EntitlementsTable({ rows, sort, onSort, canEdit, canDelete, dele
               <td style={{ ...TD, ...NUM }}>
                 {uncounted ? <NotCounted />
                   : e.consumed == null ? <span style={MUTED}>—</span>
-                    : <>{nfmt(e.consumed)}<UseBar used={e.consumed} owned={pool ?? owned} /></>}
+                    : <>{onConsumed
+                      ? <button type="button" data-license-consumed={e.consumed} title={`Show the assets consuming ${e.product} (its license position)`}
+                        onClick={(ev) => { ev.stopPropagation(); onConsumed(e); }}
+                        className="cursor-pointer border-0 bg-transparent p-0 underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]" style={{ font: 'inherit' }}>{nfmt(e.consumed)}</button>
+                      : nfmt(e.consumed)}<UseBar used={e.consumed} owned={pool ?? owned} /></>}
               </td>
               <td style={{ ...TD, ...NUM }}>{uncounted ? <NotCounted /> : <Position value={e.position} />}</td>
               <td style={TD}>{e.status ? <StatusPill status={e.status} /> : <span style={MUTED}>—</span>}</td>
@@ -204,10 +210,10 @@ export function EntitlementsTable({ rows, sort, onSort, canEdit, canDelete, dele
 
 /* ─── 2. effective license position ─────────────────────────────────────── */
 
-const posKey = (p: LicensePosition) => `${p.publisher}|${p.product}|${p.edition ?? ''}|${p.license_metric}`;
+export const posKey = (p: Pick<LicensePosition, 'publisher' | 'product' | 'edition' | 'license_metric'>) => `${p.publisher}|${p.product}|${p.edition ?? ''}|${p.license_metric}`;
 
-export function PositionsTable({ rows, currency }: { rows: LicensePosition[]; currency: string }) {
-  const [open, setOpen] = useState<Record<string, boolean>>({});
+export function PositionsTable({ rows, currency, openKey }: { rows: LicensePosition[]; currency: string; /** a position to show expanded (arriving from an entitlement's Consumed figure) */ openKey?: string }) {
+  const [open, setOpen] = useState<Record<string, boolean>>(openKey ? { [openKey]: true } : {});
   const toggle = (k: string) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   return (
     <table className="w-full" style={{ borderCollapse: 'separate', borderSpacing: 0, minWidth: 1040 }}>
@@ -236,7 +242,7 @@ export function PositionsTable({ rows, currency }: { rows: LicensePosition[]; cu
           const shortfall = statusKey(p.status) === 'over_deployed';
           return (
             <Fragment key={k}>
-              <tr onClick={expandable ? () => toggle(k) : undefined} className={expandable ? 'cursor-pointer hover:bg-[#F7FAFD]' : undefined}>
+              <tr data-position={k} data-consumed={p.consumed} onClick={expandable ? () => toggle(k) : undefined} className={expandable ? 'cursor-pointer hover:bg-[#F7FAFD]' : undefined}>
                 <td style={{ ...TD, width: 30, paddingRight: 0 }}>
                   {expandable && (
                     <button type="button" className={iconBtn} aria-expanded={isOpen}

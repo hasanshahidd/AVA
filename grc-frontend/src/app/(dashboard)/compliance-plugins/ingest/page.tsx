@@ -1,7 +1,11 @@
 'use client';
 
+import { BackLink } from '@/components/interactive/BackLink';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { INGEST_JOBS, REVIEW_QUEUE } from '@/lib/interactive/pageLists';
+import { Mark } from '@/lib/interactive/mark';
 import { compliancePluginsApi } from '@/lib/api';
 
 type Job = {
@@ -75,6 +79,9 @@ export default function CisIngestPage() {
         )
       ).data as { plugins: ReviewPlugin[]; total_pending?: number; limit?: number },
   });
+  // Search + filters over the ingest jobs and over the review queue (URL: ?c.ingest-jobs.* / ?c.review-queue.*)
+  const jobL = useListSearch(INGEST_JOBS, (jobsQ.data?.jobs ?? []) as any[]);
+  const reviewL = useListSearch(REVIEW_QUEUE, (reviewQ.data?.plugins ?? []) as any[]);
 
   const uploadM = useMutation({
     mutationFn: (f: File) => compliancePluginsApi.ingestPdf(f),
@@ -234,6 +241,7 @@ export default function CisIngestPage() {
     <div className="space-y-5">
       {/* Header */}
       <div>
+        <BackLink fallback="/compliance-plugins" fallbackLabel="CIS Benchmark Plugins" icon="←" className="text-sm text-blue-600 hover:underline" />
         <h1 className="text-xl font-semibold text-gray-900">Import CIS Benchmark PDF</h1>
         <p className="text-sm text-gray-600 mt-1">
           Drop a PDF and the pipeline extracts every rule, synthesises check
@@ -352,6 +360,8 @@ export default function CisIngestPage() {
           )}
         </div>
         <div className="overflow-x-auto">
+        {(jobsQ.data?.jobs ?? []).length > 0 && <ListBar def={INGEST_JOBS} list={jobL} slash className="mb-2" />}
+        <ListEmpty def={INGEST_JOBS} list={jobL} />
         <table className="w-full text-sm min-w-[1000px]" data-testid="cis-jobs-table">
           <thead className="text-left text-gray-500 border-b">
             <tr>
@@ -375,7 +385,7 @@ export default function CisIngestPage() {
                 </td>
               </tr>
             )}
-            {(jobsQ.data?.jobs ?? []).map((j) => {
+            {(jobL.rows as Job[]).map((j) => {
               const isSelected = selectedJobId === j.id;
               return (
                 <tr
@@ -387,7 +397,7 @@ export default function CisIngestPage() {
                   onClick={() => setSelectedJobId(isSelected ? null : j.id)}
                   title="Click to filter the review queue to this job"
                 >
-                  <td className="py-2 font-mono text-xs">{j.original_filename}</td>
+                  <td className="py-2 font-mono text-xs"><Mark text={j.original_filename} q={jobL.q} /></td>
                   <td className="text-xs">{j.benchmark_label ?? '—'}</td>
                   <td>
                     <span
@@ -464,9 +474,10 @@ export default function CisIngestPage() {
         </div>
       </section>
 
-      <section className="border rounded-lg p-4 bg-white">
+      <section id="review-queue" className="border rounded-lg p-4 bg-white">
         <h2 className="font-medium mb-3">
-          Review queue ({reviewQ.data?.total_pending ?? reviewQ.data?.plugins?.length ?? 0})
+          {/* the count of the queue listed right below: it takes you to that list */}
+          Review queue (<a href="#review-queue" className="text-inherit hover:underline" title="The plugins waiting for review, listed below">{reviewQ.data?.total_pending ?? reviewQ.data?.plugins?.length ?? 0}</a>)
           {(reviewQ.data?.total_pending ?? 0) > (reviewQ.data?.plugins?.length ?? 0) && (
             <span className="ml-2 text-xs font-normal text-amber-600">
               · showing first {reviewQ.data?.plugins?.length}
@@ -486,11 +497,13 @@ export default function CisIngestPage() {
             ? 'Rules below are from the selected ingest job only. Click another row above (or "Show review queue for all jobs") to change the scope.'
             : 'These rules were extracted with low confidence (missing sections or auto-generated check). Click a job above to filter the queue to that upload.'}
         </p>
+        {(reviewQ.data?.plugins ?? []).length > 0 && <ListBar def={REVIEW_QUEUE} list={reviewL} className="mb-3" />}
+        <ListEmpty def={REVIEW_QUEUE} list={reviewL} />
         <div className="space-y-3" data-testid="cis-review-list">
           {(reviewQ.data?.plugins ?? []).length === 0 && (
             <div className="text-sm text-gray-400">Nothing pending review.</div>
           )}
-          {(reviewQ.data?.plugins ?? []).map((p) => {
+          {(reviewL.rows as ReviewPlugin[]).map((p) => {
             const isOpen = expandedReviewId === p.id;
             const ed = editors[p.id];
             const err = editorErrors[p.id];

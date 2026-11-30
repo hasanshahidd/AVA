@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { riskPostureApi } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { usePermissions } from '@/hooks/usePermissions';
+import TelemetrySettings from './_telemetry/TelemetrySettings';
 
 type WeightsResponse = {
   weight_cis: number;
@@ -275,6 +276,9 @@ export default function WeightsPanel({ open, onClose }: Props) {
           dimensions instead of the internal five. (The subdomain-exposure rollup keeps
           a fixed structural weight.)
         </p>
+
+        {/* Connector telemetry: its own section, preview and save (PUT /risk-posture/telemetry/config) */}
+        <TelemetrySettings canEdit={canEdit} />
 
         {q.data?.data?.updated_at && (
           <p className="text-[11px] text-slate-400 mt-3 text-center">

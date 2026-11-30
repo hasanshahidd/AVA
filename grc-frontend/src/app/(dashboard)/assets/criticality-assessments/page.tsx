@@ -38,6 +38,37 @@ import { ActivityPanel } from './_components/ActivityPanel';
 import { CommentsPanel } from './_components/CommentsPanel';
 import { EvidencePanel } from './_components/EvidencePanel';
 import { useToast } from '@/components/ui/ToastProvider';
+import { Drill, FilterChips, type Filters } from '@/components/interactive';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { CRIT_BANDS, CRIT_BAND_COLOR, applyCritFilters, critBand, critRows, type CritRow } from '@/lib/interactive/entities/critAssessments';
+import { useUrlState } from '@/lib/interactive/nav';
+
+/* ---------- drill filters + band counters ----------
+   ?f.* (band, status, overdue, linked, asset, id, kind, q) narrows both lists with the same rule the
+   drill drawer uses, so "Open in register" from a drawer lands on exactly its rows. */
+const critFiltered = <T,>(rows: T[] | undefined, kind: 'isca' | 'iaca', f: Filters): T[] =>
+  applyCritFilters((rows ?? []).map((r) => ({ ...(r as object), kind })) as unknown as CritRow[], f) as unknown as T[];
+/** Counts by criticality band for one list; each opens those assessments. */
+function BandStrip({ kind, rows, f }: { kind: 'isca' | 'iaca'; rows: unknown[]; f: Filters }) {
+  const all = rows as CritRow[];
+  if (!all.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-slate-600" aria-label="Assessments by criticality band">
+      <Drill entity="critAssessments" scope="none" variant="text" as="span" filters={{ ...f, kind }} count={all.length} label={`${kind.toUpperCase()} assessments listed`} className="font-semibold text-slate-900">{all.length}</Drill>
+      {all.length === 1 ? 'assessment' : 'assessments'}
+      {CRIT_BANDS.map((b) => {
+        const n = all.filter((r) => critBand(r) === b).length;
+        return n ? (
+          <Drill key={b} entity="critAssessments" scope="none" variant="cell" filters={{ ...f, kind, band: b }} count={n} label={`${b === 'none' ? 'Not scored' : b.replace(/_/g, ' ')} ${kind.toUpperCase()} assessments`}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-[2px]">
+            <i aria-hidden className="inline-block h-[8px] w-[8px] rounded-[2px]" style={{ background: CRIT_BAND_COLOR[b] }} />
+            <span className="capitalize">{b === 'none' ? 'Not scored' : b.replace(/_/g, ' ')}</span><b className="tabular-nums text-slate-900">{n}</b>
+          </Drill>
+        ) : null;
+      })}
+    </div>
+  );
+}
 
 // ── Drawer tab discriminator (only used when editing an existing item) ──
 type DrawerTab = 'fields' | 'comments' | 'evidence' | 'activity';
@@ -97,11 +128,21 @@ const TABS: Array<{ key: TabKey; label: string; icon: typeof FileText; hint: str
 ];
 
 export default function CriticalityAssessmentsPage() {
-  const [activeTab, setActiveTab] = useState<TabKey>('info-system');
+  // the tab lives in ?tab=; a click is a history entry, a tab chosen by a deep link is not
+  const [activeTab, setTabUrl] = useUrlState<TabKey>('tab', 'info-system', ['info-system', 'infra-asset']);
+  const setActiveTab = (t: TabKey, mode: 'push' | 'replace' = 'replace') => setTabUrl(t, mode);
   // Deep-link triggers — driven by `?open=KIND:ID` and `?create=KIND&asset=N`.
   // Resolved once on mount; the URL is cleared so refresh doesn't replay.
   const [pendingOpen, setPendingOpen] = useState<{ kind: 'isca' | 'iaca'; id: number } | null>(null);
   const [pendingCreate, setPendingCreate] = useState<{ kind: 'isca' | 'iaca'; assetId?: number } | null>(null);
+  // Filters handed over in the URL by a drill ("Open in register"): shown as removable chips, applied to both lists.
+  const uf = useUrlFilters('f');
+  const iscaAll = useQuery<IscaItem[]>({ queryKey: ['criticality.isca.list'], queryFn: async () => (await criticalityApi.infoSystem.list()).data, enabled: uf.active });
+  const iacaAll = useQuery<IacaItem[]>({ queryKey: ['criticality.iaca.list'], queryFn: async () => (await criticalityApi.infraAsset.list()).data, enabled: uf.active });
+  const matchN = uf.active && iscaAll.data && iacaAll.data ? applyCritFilters(critRows(iscaAll.data, iacaAll.data), uf.filters).length : undefined;
+  useEffect(() => {
+    if (uf.filters.kind === 'iaca') setActiveTab('infra-asset'); else if (uf.filters.kind === 'isca') setActiveTab('info-system');
+  }, [uf.filters.kind]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -126,7 +167,7 @@ export default function CriticalityAssessmentsPage() {
     if (openRaw || createRaw) {
       // Strip params so a refresh doesn't re-trigger the action.
       const url = new URL(window.location.href);
-      url.search = '';
+      for (const k of ['open', 'create', 'asset']) url.searchParams.delete(k);
       window.history.replaceState({}, '', url.toString());
     }
   }, []);
@@ -165,7 +206,7 @@ export default function CriticalityAssessmentsPage() {
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => setActiveTab(tab.key, 'push')}
                 title={tab.hint}
                 className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
                   active
@@ -181,8 +222,15 @@ export default function CriticalityAssessmentsPage() {
         </nav>
       </div>
 
+      {uf.active && (
+        <FilterChips entity="critAssessments" filters={uf.filters} onRemove={(k) => uf.set(k, null)} onClear={() => uf.clear()}>
+          <b data-register-total={matchN}>{matchN ?? '…'}</b> assessments across both lists
+        </FilterChips>
+      )}
+
       {activeTab === 'info-system' && (
         <IscaPanel
+          urlFilters={uf.filters}
           pendingOpenId={pendingOpen?.kind === 'isca' ? pendingOpen.id : null}
           pendingCreateAssetId={pendingCreate?.kind === 'isca' ? (pendingCreate.assetId ?? null) : null}
           onConsumeAction={() => { setPendingOpen(null); setPendingCreate(null); }}
@@ -190,6 +238,7 @@ export default function CriticalityAssessmentsPage() {
       )}
       {activeTab === 'infra-asset' && (
         <IacaPanel
+          urlFilters={uf.filters}
           pendingOpenId={pendingOpen?.kind === 'iaca' ? pendingOpen.id : null}
           pendingCreateAssetId={pendingCreate?.kind === 'iaca' ? (pendingCreate.assetId ?? null) : null}
           onConsumeAction={() => { setPendingOpen(null); setPendingCreate(null); }}
@@ -316,8 +365,9 @@ void shared;
 // ─── ISCA panel ──────────────────────────────────────────────────────────
 
 function IscaPanel({
-  pendingOpenId, pendingCreateAssetId, onConsumeAction,
+  pendingOpenId, pendingCreateAssetId, onConsumeAction, urlFilters = {},
 }: {
+  urlFilters?: Filters;
   pendingOpenId?: number | null;
   pendingCreateAssetId?: number | null;
   onConsumeAction?: () => void;
@@ -369,14 +419,17 @@ function IscaPanel({
     onSuccess: () => qc.invalidateQueries({ queryKey: ['criticality.isca.list'] }),
   });
 
-  const items = listQ.data ?? [];
+  const items = critFiltered(listQ.data, 'isca', urlFilters);
 
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-slate-900">
-          Information System Criticality Assessment
-        </h2>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Information System Criticality Assessment
+          </h2>
+          <BandStrip kind="isca" rows={items} f={Object.fromEntries(Object.entries(urlFilters).filter(([k]) => k !== 'kind'))} />
+        </div>
         <button
           type="button"
           onClick={() => setShowCreate(true)}
@@ -492,8 +545,9 @@ function IscaPanel({
 // ─── IACA panel ──────────────────────────────────────────────────────────
 
 function IacaPanel({
-  pendingOpenId, pendingCreateAssetId, onConsumeAction,
+  pendingOpenId, pendingCreateAssetId, onConsumeAction, urlFilters = {},
 }: {
+  urlFilters?: Filters;
   pendingOpenId?: number | null;
   pendingCreateAssetId?: number | null;
   onConsumeAction?: () => void;
@@ -543,14 +597,17 @@ function IacaPanel({
     onSuccess: () => qc.invalidateQueries({ queryKey: ['criticality.iaca.list'] }),
   });
 
-  const items = listQ.data ?? [];
+  const items = critFiltered(listQ.data, 'iaca', urlFilters);
 
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-slate-900">
-          Infrastructure Asset Criticality Assessment
-        </h2>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Infrastructure Asset Criticality Assessment
+          </h2>
+          <BandStrip kind="iaca" rows={items} f={Object.fromEntries(Object.entries(urlFilters).filter(([k]) => k !== 'kind'))} />
+        </div>
         <button
           type="button"
           onClick={() => setShowCreate(true)}

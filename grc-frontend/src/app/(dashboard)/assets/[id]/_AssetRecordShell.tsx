@@ -8,6 +8,7 @@
  */
 
 import Link from 'next/link';
+import { BackLink } from '@/components/interactive/BackLink';
 import '../inventory-redesign.css'; // .inv2 tokens (Poppins, mint-teal)
 
 type Sig = { label?: string; value?: string; text?: string; tone?: string };
@@ -81,7 +82,7 @@ function criticalityBadge(a: any): { label: string; tone: string } | null {
 export default function AssetRecordShell({
   asset, overviewData, displayName, sections, activeTab, onTab, tabCounts,
   canEdit, canDelete, getIcon, onAssessRisk, assessing, onEdit, onLifecycle,
-  onCisScans, onRiskPosture, onRunSurfacePentest, onDelete, children,
+  onCisScans, onRiskPosture, onRunSurfacePentest, onDelete, children, search,
 }: any) {
   const signals: Sig[] = Array.isArray(overviewData?.security?.signals) ? overviewData.security.signals : [];
   // External (EASM / domain) asset: warm brown/amber identity + globe, an
@@ -95,17 +96,18 @@ export default function AssetRecordShell({
   const idline = overviewData?.header?.idline || asset?.description || asset?.ip_address || '';
 
   return (
-    <div className="inv2" style={{ margin: '-16px', background: '#F4F6F7', minHeight: '100vh' }}>
+    <div className="inv2" data-one-window style={{ margin: '-16px', background: '#F4F6F7', height: 'calc(100vh - 48px)', overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
       {/* slim back link — the global top bar now carries the breadcrumb, so no second bar */}
       <div style={{ padding: '10px 18px 0' }}>
-        <Link href="/assets?tab=inventory" style={{ fontSize: 11.5, color: '#8A95A1', display: 'inline-flex', alignItems: 'center', gap: 4 }}>‹ Back to register</Link>
+        <BackLink fallback="/assets?tab=inventory" fallbackLabel="Inventory register" style={{ fontSize: 11.5, color: '#8A95A1' }} />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 16, padding: '10px 18px 14px', alignItems: 'start' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 16, padding: '10px 18px 14px', alignItems: 'stretch', flex: 1, minHeight: 0 }}>
         {/* ── LEFT RAIL ── */}
-        <aside style={{ position: 'sticky', top: 14, display: 'flex', flexDirection: 'column', gap: 11, minWidth: 0 }}>
+        <aside style={{ display: 'flex', flexDirection: 'column', gap: 11, minWidth: 0, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
           {/* identity */}
-          <div style={{ ...CARD, overflow: 'hidden' }}>
+          {/* flexShrink 0 on every rail card: at 1366×768 the rail is short and flex shrank the identity card under the next one (V4 F38) */}
+          <div style={{ ...CARD, overflow: 'hidden', flexShrink: 0 }}>
             <div style={{ height: 62, background: external ? 'linear-gradient(120deg,#B45309,#8A4A0F)' : 'linear-gradient(120deg,#005B96,#014A81)' }} />
             <div style={{ padding: '0 14px 14px', marginTop: -24 }}>
               <div style={{ width: 46, height: 46, borderRadius: 12, background: '#fff', border: '3px solid #fff', boxShadow: '0 3px 8px rgba(16,24,40,.12)', display: 'grid', placeItems: 'center', color: external ? '#9A6410' : '#2E63A8' }}>{external ? GLOBE : (getIcon ? getIcon(asset?.asset_type) : null)}</div>
@@ -139,18 +141,18 @@ export default function AssetRecordShell({
 
           {/* security snapshot / external posture (from real overview signals) */}
           {signals.length > 0 && (
-            <div style={CARD}>
+            <div style={{ ...CARD, flexShrink: 0 }}>
               <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>{external ? 'External posture' : 'Security snapshot'}</h4></div>
               <div style={{ padding: '5px 14px 10px' }}>
                 {signals.map((s, i) => (
-                  <div key={i} style={KV}><span style={{ color: '#8A95A1' }}>{s.label}</span><b style={{ fontWeight: 600, textAlign: 'right', color: toneColor(s.tone) }}>{s.value ?? s.text ?? ''}</b></div>
+                  <div key={i} style={KV}><span style={{ color: '#8A95A1' }}>{s.label}</span><b style={{ fontWeight: 600, textAlign: 'right', color: toneColor(s.tone) }}>{(s as any).href ? <Link href={(s as any).href} title={`${s.label}: open the list`} style={{ color: 'inherit' }}>{s.value ?? s.text ?? ''}</Link> : (s.value ?? s.text ?? '')}</b></div>
                 ))}
               </div>
             </div>
           )}
 
           {/* ownership (real asset fields only) */}
-          <div style={CARD}>
+          <div style={{ ...CARD, flexShrink: 0 }}>
             <div style={CHEAD}><h4 style={{ fontSize: 12, fontWeight: 600, margin: 0 }}>Ownership</h4></div>
             <div style={{ padding: '5px 14px 10px' }}>
               <div style={KV}><span style={{ color: '#8A95A1' }}>Owner</span><b style={{ fontWeight: 600, color: asset?.owner_name ? '#0F1F2B' : '#AEB8C2' }}>{asset?.owner_name || 'Not set'}</b></div>
@@ -162,7 +164,7 @@ export default function AssetRecordShell({
           </div>
 
           {/* quick actions */}
-          <div style={CARD}>
+          <div style={{ ...CARD, flexShrink: 0 }}>
             <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 3 }}>
               <button type="button" onClick={onCisScans} style={RAILLINK}>CIS scans →</button>
               <button type="button" onClick={onRiskPosture} style={RAILLINK}>Risk posture →</button>
@@ -174,8 +176,9 @@ export default function AssetRecordShell({
         </aside>
 
         {/* ── MAIN ── */}
-        <div style={{ minWidth: 0 }}>
-          <div style={{ ...CARD, display: 'flex', gap: 2, padding: '0 8px', overflowX: 'auto', marginBottom: 12 }}>
+        <div style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          {search}
+          <div style={{ ...CARD, display: 'flex', flexWrap: 'wrap', gap: 2, padding: '0 8px', marginBottom: 12 }}>{/* tabs wrap to a second row: never a sideways scroll */}
             {(sections || []).map((s: any) => {
               const active = activeTab === s.id;
               const count = tabCounts?.[s.id];
@@ -188,7 +191,8 @@ export default function AssetRecordShell({
               );
             })}
           </div>
-          {children}
+          {/* the one region of the page that scrolls: the active tab */}
+          <div data-asset-scroll style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2, position: 'relative' }}>{children}</div>
         </div>
       </div>
     </div>

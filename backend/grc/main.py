@@ -213,6 +213,9 @@ app.include_router(risks_router)
 app.include_router(governance_router)
 app.include_router(documents_router)
 app.include_router(assets_router)
+# Records behind dashboard figures without a list endpoint (interactive dashboards)
+from grc.routers.idash_drills_router import router as idash_drills_router
+app.include_router(idash_drills_router)
 
 # Smart asset import (Excel/CSV mapping wizard) — isolated module: grc/modules/asset_import
 from grc.modules.asset_import.router import router as asset_import_router
@@ -235,6 +238,8 @@ app.include_router(report_scheduler_router)
 # Performance (exec) dashboard read-only aggregates — isolated module: grc/modules/exec_dashboard
 from grc.modules.exec_dashboard.router import router as exec_dashboard_router
 app.include_router(exec_dashboard_router)
+# Interactive dashboards kit: saved views (grc_ui_saved_views) - isolated module: grc/modules/interactive
+from grc.modules.interactive.router import router as interactive_ui_router; app.include_router(interactive_ui_router)
 # IT Asset Inventory Overview estate composition (read-only) — isolated module: grc/modules/estate_overview
 from grc.modules.estate_overview.router import router as estate_overview_router; app.include_router(estate_overview_router)
 # AI Pentest assessments (isolated module: grc/modules/pentest)
@@ -274,6 +279,8 @@ from .modules.connectors.router import router as connectors_router  # noqa: E402
 app.include_router(connectors_router)
 # Phase 9 — cross-domain power search + exception-aging analytics.
 app.include_router(search_router)
+from .modules.global_search.router import router as global_search_router  # noqa: E402
+app.include_router(global_search_router)
 # Teams — admin CRUD for org teams + asset owning-team dropdown.
 app.include_router(teams_router)
 # Notes, History, derived Alerts for assets + vulnerabilities.

@@ -23,11 +23,12 @@ import {
 import { licensesApi, type LicenseEntitlement, type LicenseImportResult, type UnlicensedSoftware } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useToast } from '@/components/ui/ToastProvider';
 import { CARD_SHADOW, FONT, Loading, Skel, T, alpha, money, nfmt } from '../dashboard/_components/kit';
 import { EntitlementDrawer } from './_components/EntitlementDrawer';
 import { ImportDrawer } from './_components/ImportDrawer';
-import { EntitlementsTable, PositionsTable, UnlicensedTable } from './_components/RegisterTables';
+import { EntitlementsTable, PositionsTable, UnlicensedTable, posKey } from './_components/RegisterTables';
 import {
   EXPIRY_OPTIONS, LICENSE_PERMS, apiErrorMessage, compareEntitlements, dominantCurrency, matchesExpiry,
   normStatus, statusRank, statusTone,
@@ -36,6 +37,8 @@ import {
 
 type View = 'entitlements' | 'positions' | 'unlicensed';
 const VIEWS: readonly View[] = ['entitlements', 'positions', 'unlicensed'];
+/** What the search box looks through in each view, in words (also its aria-label and data-list-scope). */
+const SEARCH_SCOPE: Record<View, string> = { entitlements: 'license entitlements', positions: 'license positions (owned against installed)', unlicensed: 'installed software with no license record' };
 type DrawerState = { key: number; mode: 'create' | 'edit'; entitlement?: LicenseEntitlement; prefill?: Partial<EntitlementForm> };
 
 /** Rendering thousands of rows into one scroll box helps nobody; search / filters narrow the rest. */
@@ -110,10 +113,26 @@ export default function LicensesPage() {
   const canDelete = hasPermission(LICENSE_PERMS.delete);
 
   const [view, setView] = useTabParam<View>('entitlements', VIEWS, 'view');
-  const [term, setTerm] = useState('');
-  const [statusF, setStatusF] = useState('all');
-  const [publisherF, setPublisherF] = useState('all');
-  const [expiryF, setExpiryF] = useState<ExpiryFilter>('any');
+  // Search text and filters live in the URL (?f.q= &f.status= &f.publisher= &f.expiry=): a copied link reopens the same view.
+  const lf = useUrlFilters('f');
+  const term = lf.text('q');
+  const statusF = lf.text('status') || 'all';
+  const publisherF = lf.text('publisher') || 'all';
+  const expiryF = (lf.text('expiry') || 'any') as ExpiryFilter;
+  const setTerm = (v: string) => lf.set('q', v || null, 'replace');
+  const setStatusF = (v: string) => lf.set('status', v === 'all' ? null : v);
+  const setPublisherF = (v: string) => lf.set('publisher', v === 'all' ? null : v);
+  const setExpiryF = (v: ExpiryFilter) => lf.set('expiry', v === 'any' ? null : v);
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {   // "/" focuses this page's search
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || (el && /INPUT|TEXTAREA|SELECT/.test(el.tagName))) return;
+      e.preventDefault(); searchBox.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   // Worst-first by default: over-deployed and expired lines are what a reviewer opens this for.
   const [sort, setSort] = useState<SortState>({ key: 'status', dir: 'asc' });
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
@@ -185,12 +204,12 @@ export default function LicensesPage() {
   [unlicensed, publisherF, t]);
 
   const anyFilter = !!t || statusF !== 'all' || publisherF !== 'all' || expiryF !== 'any';
-  const clearFilters = () => { setTerm(''); setStatusF('all'); setPublisherF('all'); setExpiryF('any'); };
+  const clearFilters = () => lf.clear();
   const changeView = (v: View) => {
     if (v === view) return;
     setView(v);
     // status / publisher options differ per view — a stale choice would silently hide everything
-    setStatusF('all'); setPublisherF('all');
+    lf.patch({ status: null, publisher: null });
   };
   const onSort = (key: SortKey) => setSort((p) => (p.key === key ? { key, dir: p.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }));
 
@@ -238,7 +257,7 @@ export default function LicensesPage() {
 
   const tiles = (
     <nav aria-label="License indicators" className="grid shrink-0 grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
-      <Tile icon={<BadgeCheck size={15} />} label="License compliance" loading={sumLoading}
+      <Tile icon={<BadgeCheck size={15} />} label="License compliance" loading={sumLoading} onClick={s ? () => changeView('positions') : undefined}
         value={s && tracked && s.compliance_pct != null ? `${Math.round(s.compliance_pct)}%` : none}
         sub={s ? (tracked
           ? `${nfmt(s.compliant)} of ${nfmt(tracked)} products compliant${unmeasurable ? ` · ${nfmt(unmeasurable)} not measurable` : ''}`
@@ -247,17 +266,18 @@ export default function LicensesPage() {
       <Tile icon={<ShieldAlert size={15} />} label="Unlicensed software" tone={T.danger} loading={sumLoading}
         value={s ? nfmt(s.unlicensed_count) : none} valueColor={s && s.unlicensed_count > 0 ? T.danger : T.text}
         sub={s ? 'installs with no entitlement on record' : 'unavailable'}
-        onClick={s && s.unlicensed_count > 0 ? () => changeView('unlicensed') : undefined} title="Open the unlicensed software list" />
+        onClick={s ? () => changeView('unlicensed') : undefined} title="Open the unlicensed software list" />
       <Tile icon={<Layers size={15} />} label="Over-deployed products" tone={T.danger} loading={sumLoading}
         value={s ? nfmt(s.over_deployed) : none} valueColor={s && s.over_deployed > 0 ? T.danger : T.text}
         sub={s ? (s.over_deployed === 0 ? 'no product exceeds its entitlement'
           : priced > 0 ? `≈ ${money(priced, cur, true)} to cover${unpriced ? ` · ${nfmt(unpriced)} unpriced` : ''}`
             : unpriced ? `${nfmt(unpriced)} unpriced — add unit costs` : 'installs exceed entitlement') : 'unavailable'}
-        onClick={s && s.over_deployed > 0 ? () => changeView('positions') : undefined} title="Open the license position view" />
+        onClick={s ? () => changeView('positions') : undefined} title="Open the license position view" />
       <Tile icon={<CalendarClock size={15} />} label="Expiring within 30 days" tone={T.warning} loading={sumLoading}
         value={s ? nfmt(s.expiring_30) : none} valueColor={s && s.expiring_30 > 0 ? T.warning : T.text}
         sub={s ? `60 days: ${nfmt(s.expiring_60)} · 90 days: ${nfmt(s.expiring_90)}${s.expired_lines ? ` · ${nfmt(s.expired_lines)} already expired` : ''}` : 'unavailable'}
-        title="Live entitlements whose licence or support ends inside the window. The windows are cumulative: 90 days includes the 30 and 60." />
+        onClick={s ? () => changeView('entitlements') : undefined}
+        title="Open the entitlements register. Live entitlements whose licence or support ends inside the window. The windows are cumulative: 90 days includes the 30 and 60." />
       <Tile icon={<Wallet size={15} />} label="Annual license spend" loading={sumLoading}
         value={s && s.annual_spend > 0 ? money(s.annual_spend, cur, true) : none}
         sub={s ? (s.annual_spend > 0 ? `renewals due in 90 days: ${s.renewal_cost_90d > 0 ? money(s.renewal_cost_90d, cur, true) : none}` : tracked ? 'no unit costs recorded' : 'no entitlements recorded yet') : 'unavailable'}
@@ -265,7 +285,8 @@ export default function LicensesPage() {
       <Tile icon={<PiggyBank size={15} />} label="Reclaimable seats" tone={T.success} loading={sumLoading}
         value={s ? nfmt(s.reclaimable_count) : none}
         sub={s ? (s.reclaimable_count > 0 && s.reclaimable_savings > 0 ? `≈ ${money(s.reclaimable_savings, cur, true)} potential savings` : 'surplus or idle seats found') : 'unavailable'}
-        title="Estimated from surplus entitlements and stale or decommissioned hosts — not from usage metering" />
+        onClick={s ? () => changeView('positions') : undefined}
+        title="Open the license position view. Estimated from surplus entitlements and stale or decommissioned hosts — not from usage metering" />
     </nav>
   );
 
@@ -298,11 +319,13 @@ export default function LicensesPage() {
   /* ── toolbar ── */
   const toolbar = (
     <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-      <div className="relative">
+      <div className="relative" role="search" data-list={`licenses-${view}`} aria-label={`Search ${SEARCH_SCOPE[view]}`}
+        data-list-scope={SEARCH_SCOPE[view]}>
         <Search size={13} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
-        <input value={term} onChange={(e) => setTerm(e.target.value)} aria-label="Search licenses"
-          placeholder={view === 'unlicensed' ? 'Search software…' : 'Search publisher, product, PO…'}
-          className="h-8 w-[220px] rounded-[9px] border border-[#E2E5EC] bg-white pl-8 pr-7 text-[12px] text-[#0F172A] placeholder-[#94A3B8] focus:border-[#005B96] focus:outline-none focus:ring-1 focus:ring-[#005B96]" />
+        <input ref={searchBox} value={term} onChange={(e) => setTerm(e.target.value)} aria-label={`Search ${SEARCH_SCOPE[view]}`} aria-keyshortcuts="/"
+          title={`Searches ${SEARCH_SCOPE[view]}`}
+          placeholder={view === 'unlicensed' ? 'Search unlicensed software: name, publisher…' : view === 'positions' ? 'Search license positions: publisher, product…' : 'Search entitlements: publisher, product, PO…'}
+          className="h-8 w-[300px] rounded-[9px] border border-[#E2E5EC] bg-white pl-8 pr-7 text-[12px] text-[#0F172A] placeholder-[#94A3B8] focus:border-[#005B96] focus:outline-none focus:ring-1 focus:ring-[#005B96]" />
         {term && (
           <button type="button" aria-label="Clear search" onClick={() => setTerm('')}
             className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 cursor-pointer place-items-center rounded border-0 bg-transparent text-[#94A3B8] hover:text-[#0F172A]"><X size={12} /></button>
@@ -361,7 +384,8 @@ export default function LicensesPage() {
     else if (!filteredEntitlements.length) body = filteredNothing('entitlements');
     else body = (
       <EntitlementsTable rows={filteredEntitlements.slice(0, ROW_CAP)} sort={sort} onSort={onSort}
-        canEdit={canEdit} canDelete={canDelete} deletingId={deletingId} onOpen={openEdit} onDelete={confirmDelete} />
+        canEdit={canEdit} canDelete={canDelete} deletingId={deletingId} onOpen={openEdit} onDelete={confirmDelete}
+        onConsumed={(e) => { setView('positions'); lf.replaceAll({ q: e.product, open: posKey(e) }); }} />
     );
     footer = (
       <>
@@ -378,7 +402,7 @@ export default function LicensesPage() {
         action={canCreate ? <button type="button" className={BTN_PRIMARY} onClick={openCreate}><Plus size={14} aria-hidden />Add entitlement</button> : undefined} />
     );
     else if (!filteredPositions.length) body = filteredNothing('products');
-    else body = <PositionsTable rows={filteredPositions.slice(0, ROW_CAP)} currency={cur} />;
+    else body = <PositionsTable key={lf.text('open')} openKey={lf.text('open') || undefined} rows={filteredPositions.slice(0, ROW_CAP)} currency={cur} />;
     footer = (
       <>
         <span>Showing <b className="tabular-nums text-[#334155]">{nfmt(Math.min(filteredPositions.length, ROW_CAP))}</b> of <b className="tabular-nums text-[#334155]">{nfmt(positions.length)}</b> products</span>
