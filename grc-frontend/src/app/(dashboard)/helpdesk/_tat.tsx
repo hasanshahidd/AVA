@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { CalendarClock, Download, FileSpreadsheet, Inbox } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { Card, Empty, Loading, T, nfmt } from "../dashboard/_components/kit";
+import { Card, Empty, Loading, T, nfmt, plural } from "../dashboard/_components/kit";
 import ScheduleModal, { type ScheduleEditor } from "../reports/ScheduleModal";
 import { Btn } from "./_admin";
 import { Nil, fmtH } from "./_dash";
@@ -137,10 +137,10 @@ export function TatCard({ q, periodDays, periodLabel, drill }: { q: string; peri
                 const cell = (href: string | undefined, body: ReactNode, tip?: string) => href
                   ? <Link href={href} className="rounded-[4px] px-0.5 hover:bg-[#F6F7FB] hover:underline" title={tip}>{body}</Link> : <span title={tip}>{body}</span>;
                 const fr = go({ has: "response" }, r.responded), res = go({ has: "resolution" }, r.resolved);
-                const frTip = `Over ${nfmt(r.responded)} answered tickets`, resTip = `Over ${nfmt(r.resolved)} resolved tickets`;
+                const frTip = `Over ${plural(r.responded, "answered ticket")}`, resTip = `Over ${plural(r.resolved, "resolved ticket")}`;
                 return (
                   <tr key={r.agent || r.group} className="border-t border-[#F1F3F7] tabular-nums text-[#334155]">
-                    <td className="max-w-[220px] truncate py-1.5 pr-2 text-[#0F172A]">{cell(go({}, r.tickets), r.group, `Open the ${nfmt(r.tickets)} tickets`)}</td>
+                    <td className="max-w-[220px] truncate py-1.5 pr-2 text-[#0F172A]">{cell(go({}, r.tickets), r.group, `Open the ${plural(r.tickets, "ticket")}`)}</td>
                     <td className="py-1.5 text-right">{cell(go({}, r.tickets), nfmt(r.tickets))}</td>
                     <td className="py-1.5 text-right">{cell(fr, hrsCell(r.avg_first_response_hours, "No replies"), frTip)}</td>
                     <td className="py-1.5 text-right">{cell(fr, hrsCell(r.median_first_response_hours, "No replies"), frTip)}</td>

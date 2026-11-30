@@ -7,7 +7,7 @@
  */
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
-import { BAND, SEV, SEV_ORDER, T, alpha, day, fmtDay, nfmt, pctOf, share, type Sev } from './kit';
+import { BAND, SEV, SEV_ORDER, T, alpha, day, fmtDay, nfmt, pctOf, plural, share, type Sev } from './kit';
 
 /* ---------- semicircle gauge, 0-100 (risk: higher = worse) ---------- */
 export function Gauge({ value, color, label, width = 212 }: { value: number | null; color: string; label: string; width?: number }) {
@@ -66,7 +66,7 @@ export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { 
         </>);
         return (
           <li key={p.key} className="flex min-w-0 items-center gap-2 text-[12px]">
-            {p.href ? <Link href={p.href} className={LINK_ROW} title={`Open the ${nfmt(p.n)} tickets: ${p.label}`}>{body}</Link> : body}
+            {p.href ? <Link href={p.href} className={LINK_ROW} title={`Open the ${plural(p.n, 'ticket')}: ${p.label}`}>{body}</Link> : body}
           </li>
         );
       })}
