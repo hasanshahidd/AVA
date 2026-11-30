@@ -15,6 +15,8 @@ import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
+import { isHtml } from "@/components/editor/content";
+import { planSteps, stepsAsHtml } from "./_steps";
 import { fmtDateTime } from "../_dates";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
@@ -26,7 +28,9 @@ function TextBlock({ label, text }: { label: string; text?: string | null }) {
     <div>
       <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
       <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
-        {text?.trim() ? <RichView value={text} /> : dash}
+        {!text?.trim() ? dash : !isHtml(text) && planSteps(text).length
+          ? <ol className="m-0 list-decimal space-y-0.5 pl-5">{planSteps(text).map((x, i) => <li key={i}>{x}</li>)}</ol>
+          : <RichView value={text} />}
       </div>
     </div>
   );
@@ -94,7 +98,7 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
       <div className="mt-3.5 space-y-3.5">
         <Field label="Implementation plan"><RichEditor value={impl} onChange={setImpl} minHeight={120} placeholder="Steps to implement the change…" /></Field>
         <Field label="Backout plan"><RichEditor value={backout} onChange={setBackout} minHeight={120} placeholder="How to roll back if it goes wrong…" /></Field>
-        <AiSuggest form="change_plan" text={{ subject: t.subject, description: t.description, implementation_plan: impl, backout_plan: backout }} fields={{ implementation_plan: [impl, setImpl], backout_plan: [backout, setBackout] }} />
+        <AiSuggest form="change_plan" text={{ subject: t.subject, description: t.description, implementation_plan: impl, backout_plan: backout }} fields={{ implementation_plan: [impl, (v: string) => setImpl(stepsAsHtml(v))], backout_plan: [backout, (v: string) => setBackout(stepsAsHtml(v))] }} />
       </div>
     </Modal>
   );
