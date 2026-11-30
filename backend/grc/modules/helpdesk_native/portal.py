@@ -227,6 +227,7 @@ def request_detail(name: str, db: Session = Depends(get_db),
     detail["reopen_until"] = until.isoformat() if until else None
     if detail.get("ticket"):
         detail["ticket"]["feedback_rating"] = ticket.feedback_rating
+        detail["ticket"]["feedback_comment"] = ticket.feedback_extra  # rd-forms: their own comment, for "Change rating"
     return detail
 
 
@@ -361,7 +362,7 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket = _own_ticket(db, tid, name, email)
     if (ticket.status_category or "") != "Resolved":
         raise HTTPException(status_code=400, detail="You can rate a request once it's resolved.")
-    if (ticket.resolution_code or "") == "Cancelled by requester":
+    if (ticket.resolution_code or "") == "Cancelled by requester" or getattr(ticket, "cancelled_on", None):
         raise HTTPException(status_code=400, detail="A cancelled request has nothing to rate.")
     opt = (db.query(HDTicketFeedbackOption)
            .filter(HDTicketFeedbackOption.tenant_id == tid,

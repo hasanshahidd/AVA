@@ -15,6 +15,7 @@ import { Chip, ErrorBanner, Empty, Loading, PageHeader, Table, timeAgo, slaNotAp
 import { Btn } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { fmtDateTime } from "../../_dates";
+import { Stars, canRate, starIndex, useRatingScale } from "./_rate";
 
 // Agent statuses → requester-friendly words.
 const FRIENDLY_STATUS: Record<string, string> = {
@@ -47,6 +48,7 @@ export default function MyRequestsPage() {
 function MyRequests() {
   const { data, loading, error } = useHd<{ tickets: any[] }>("/helpdesk/portal/my-requests");
   const all = data?.tickets || [];
+  const scale = useRatingScale();
   // filters live in the URL so Back/refresh/share keep them
   const params = useSearchParams();
   const router = useRouter();
@@ -81,7 +83,7 @@ function MyRequests() {
         This list shows everything you have reported or requested, and only yours. The status tells you where each one
         is: Received means it is with the team, Awaiting your reply means we asked you something, and Resolved means we
         think it is fixed. “We'll respond” is the time the team aims to get back to you. Open a request to read our
-        replies, answer us, add a file, or cancel it if you no longer need it.
+        replies, answer us, add a file, or cancel it if you no longer need it. Once a request is resolved, press Rate in Your rating to tell us how we did (1 to 5 stars and a comment).
       </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
@@ -113,7 +115,7 @@ function MyRequests() {
               </div>
             </>
       ) : (
-        <Table head={["#", "Issue", "Status", "Approval", "We'll respond", "Raised"]}>
+        <Table head={["#", "Issue", "Status", "Approval", "We'll respond", "Your rating", "Raised"]}>
           {rows.map((t) => {
             const done = doneRe.test(t.status || "");
             const sla = slaState(t.response_by, done, false, t.agreement_status === "Failed", null, slaNotApplicable(t));
@@ -143,6 +145,15 @@ function MyRequests() {
                 <td className="px-4 py-2">
                   {done ? <span className="text-xs font-medium text-emerald-600">Done</span>
                         : <span className={`text-xs font-medium ${sla.cls}`}>{sla.label === "—" ? "As soon as we can" : sla.label.replace(/^in /, "within ")}</span>}
+                </td>
+                <td className="px-4 py-2">
+                  {!canRate(t) ? <span className="text-xs text-[#94A3B8]" title="You can rate a request once it is resolved">—</span>
+                    : t.feedback_rating == null
+                      ? <Link href={`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}#rate`} title="Tell the team how we did"
+                          className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[12px] font-semibold text-amber-800 hover:bg-amber-100">Rate</Link>
+                      : <Link href={`/helpdesk/portal/my-requests/${encodeURIComponent(t.name)}#rate`} title="Change your rating">
+                          <Stars opts={scale} value={starIndex(scale, t.feedback_rating)} size={13} />
+                        </Link>}
                 </td>
                 <td className="px-4 py-2 text-[11.5px] text-[#94A3B8]" title={fmtDateTime(t.created)}>{timeAgo(t.created)}</td>
               </tr>
