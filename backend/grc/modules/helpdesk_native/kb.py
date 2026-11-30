@@ -45,6 +45,8 @@ from ...routers.auth_router import require_auth
 from .attachments import article_attachments
 from .audit import hd_audit
 from .html_sanitize import clean_rich  # rte
+from . import kb_visibility
+from .kb_ai import summary as kb_summary
 from .kb_visibility import VISIBILITIES, is_public, public_only, requester_may_read  # rd-rca-kb
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
 
@@ -84,6 +86,7 @@ def list_articles(db: Session, tid: int, published_only: bool = True, include_in
             "modified": iso(a.updated_at),
             "views": a.views or 0,
             "visibility": "public" if is_public(a) else "internal",  # rd-rca-kb
+            "summary": kb_summary(a.content),  # r13: the article's own first sentence, never AI's
             "helpful": 0,
             "not_helpful": 0,
         })
@@ -306,6 +309,7 @@ def create_article(db: Session, tid: int, email: Optional[str], payload: dict) -
         author=email,
         visibility=payload.get("visibility") if payload.get("visibility") in VISIBILITIES else "public",  # rd-rca-kb
     )
+    kb_visibility.enforce(db, a)  # r13: platform how-to / agent guides stay agents-only
     _apply_save_hooks(a)
     db.add(a)
     db.commit()
@@ -334,6 +338,7 @@ def update_article(db: Session, tid: int, name: str, email: Optional[str],
         a.status = payload["status"]
     if payload.get("visibility") in VISIBILITIES:  # rd-rca-kb
         a.visibility = payload["visibility"]
+    kb_visibility.enforce(db, a)  # r13: platform how-to / agent guides stay agents-only
 
     _apply_save_hooks(a)
     db.commit()

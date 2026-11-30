@@ -30,7 +30,7 @@ export default function KbArticle() {
   if (loading) return <div className="p-6"><Loading what="the article" /></div>;
   if (!a || error) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 p-6">
+      <div className="w-full space-y-3">
         <BackLink fallback="/helpdesk/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
         {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Article not found.</div>}
       </div>
@@ -38,7 +38,7 @@ export default function KbArticle() {
   }
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-4 p-6 text-[var(--color-text)]">
+    <div className="flex w-full flex-col gap-3 text-[var(--color-text)]">
       <BackLink fallback="/helpdesk/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -66,7 +66,7 @@ export default function KbArticle() {
         category or status, go back to the Knowledge Base list and use Edit on this article.
       </HowThisWorks>
       {/* qa7 #11: no typography plugin here, so Markdown gets the editor's document styles too (numbered steps) */}
-      <article className="max-w-none rounded-2xl border border-slate-200 bg-white p-6">
+      <article className="max-w-none rounded-xl border border-slate-200 bg-white p-4">
         <RichView value={a.content} className="rte-sm"><div className="rte-content rte-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></div></RichView>
       </article>
       <KbAttachments files={a.attachments} />

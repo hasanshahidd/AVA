@@ -151,7 +151,7 @@ def test_kb_search_ai_ranked_published_only(client, monkeypatch):
     fake = _ai(monkeypatch, {"matches": [{"id": 12, "reason": "draft"}, {"id": 11, "reason": "VPN disconnects"}]})
     out = client.post("/helpdesk/portal/kb/search", json={"text": "vpn keeps dropping"}).json()
     assert out["ai"] is True and out["configured"] is True
-    assert [(a["name"], a["reason"]) for a in out["articles"]] == [("11", "VPN disconnects")]
+    assert [(a["name"], a.get("reason")) for a in out["articles"]] == [("11", None)]  # r13: no AI words shown
     assert "secret draft" not in fake.prompts[0]
 
 
