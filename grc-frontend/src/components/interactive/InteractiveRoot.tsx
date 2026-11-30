@@ -30,6 +30,25 @@ export function InteractiveRoot({ children }: { children: ReactNode }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // Truncated text is always readable on hover (V4 F32): every ellipsis-clipped label without a title gets its
+  // full text as one. Scans only the elements styled to truncate, throttled after DOM changes.
+  useEffect(() => {
+    let t = 0;
+    const scan = () => {
+      t = 0;
+      document.querySelectorAll<HTMLElement>('.truncate,.text-ellipsis,[style*="text-overflow"],[style*="ellipsis"]').forEach((el) => {
+        if (el.closest('[title]') || el.scrollWidth <= el.clientWidth + 1) return;
+        const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (text) el.title = text;
+      });
+    };
+    const kick = () => { if (!t) t = window.setTimeout(scan, 400); };
+    const mo = new MutationObserver(kick);
+    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    window.addEventListener('resize', kick);
+    kick();
+    return () => { mo.disconnect(); window.removeEventListener('resize', kick); if (t) window.clearTimeout(t); };
+  }, []);
   return (
     <DrillProvider>
       <PageFilterProvider>

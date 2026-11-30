@@ -17,12 +17,14 @@
  * filtering of a few thousand rows is far inside one frame. <Mark> (re-exported) highlights the hits.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, Globe, ListFilter, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Globe, ListFilter, Search, SlidersHorizontal, X } from 'lucide-react';
 import { clean, dec, enc, type Filters } from '@/lib/interactive/filters';
-import { chipsFor, getEntity, type EntityKey, type Facet, type FacetOption } from '@/lib/interactive/entities';
+import { chipsFor, getEntity, type EntityKey, type Facet } from '@/lib/interactive/entities';
 import { Mark, matches } from '@/lib/interactive/mark';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { useOverlays } from './overlays';
+import { FacetPicker, type FacetCounter } from './FacetPicker';
+export type { FacetCounter };
 import { carry, openEverywhere } from '@/lib/interactive/searchFilters';
 import { plainText } from '@/lib/interactive/specLinks';
 
@@ -58,12 +60,41 @@ export function applySmartSearch<Row>(rows: Row[], s: SmartSearchState, facets: 
       const inc = dec.include(raw).map((x) => x.toLowerCase()), exc = dec.exclude(raw).map((x) => x.toLowerCase());
       return (v: unknown) => { const x = String(v ?? '').toLowerCase(); return (!inc.length || inc.includes(x)) && !exc.includes(x); };
     }
-    return (v: unknown) => matches(raw, v as string);
+    const parts = splitOr(raw, facets.find((f) => f.key === key));
+    return (v: unknown) => parts.some((p) => matches(p, v as string));
   });
   const keys = Object.keys(s.filters);
   return rows.filter((row) =>
     matches(s.q, ...fields.map((f) => get.text(row, f) as string)) &&
     tests.every((t, i) => t(get.value ? get.value(row, keys[i]) : get.text(row, keys[i]))));
+}
+
+/** several values picked for a text facet are OR-ed (the picker writes them with the facet's separator) */
+export const splitOr = (raw: string, f?: Facet) => (raw.includes(f?.sep ?? ',') && !f?.free ? raw.split(f?.sep ?? ',').map((x) => x.trim()).filter(Boolean) : [raw]);
+
+/** A FacetCounter over rows already in memory: the same test as applySmartSearch, so count = rows after picking. */
+export function localCounter<Row>(id: string, rows: Row[], s: SmartSearchState, facets: Facet[], get: {
+  text: (row: Row, field: string) => unknown; value?: (row: Row, facetKey: string) => unknown; fields: string[];
+}): FacetCounter {
+  const val = (r: Row, k: string) => (get.value ? get.value(r, k) : get.text(r, k));
+  return {
+    id: `${id}|${rows.length}|${s.q}|${s.matchOn.join(',')}`,
+    total: async (f) => applySmartSearch(rows, { ...s, filters: f }, facets, get).length,
+    values: async (k, f) => {
+      const facet = facets.find((x) => x.key === k);
+      const out = new Map<string, { key: string; label: string; count: number }>();
+      for (const r of applySmartSearch(rows, { ...s, filters: f }, facets, get)) {
+        const v = val(r, k);
+        for (const x of facet?.type === 'bool' ? [v ? '1' : '0'] : Array.isArray(v) ? v : [v]) {
+          const key = String(x ?? '').trim();
+          if (!key) continue;
+          const label = facet?.options?.find((o) => o.value.toLowerCase() === key.toLowerCase())?.label ?? key;
+          out.set(key.toLowerCase(), { key, label, count: (out.get(key.toLowerCase())?.count ?? 0) + 1 });
+        }
+      }
+      return Array.from(out.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    },
+  };
 }
 
 // `/` focuses the most recently mounted search box (so the Drill Drawer's box wins while it is open).
@@ -80,7 +111,7 @@ if (typeof window !== 'undefined') {
 
 const btn = 'inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#E2E5EC] bg-white px-2.5 text-[12px] font-medium text-[#334155] hover:bg-[#F6F7FB] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]';
 
-export function SmartSearch({ value, onChange, entity, facets: facetsProp, searchFields: fieldsProp, placeholder, slash = true, chips = true, everywhere = true, className = '', children }: {
+export function SmartSearch({ value, onChange, entity, facets: facetsProp, searchFields: fieldsProp, placeholder, slash = true, chips = true, everywhere = true, className = '', children, counter: counterProp }: {
   value: SmartSearchState; onChange: (next: SmartSearchState) => void;
   /** Take facets + search fields from a registered entity… */
   entity?: EntityKey;
@@ -91,6 +122,8 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
   everywhere?: boolean;
   /** Extra controls on the right of the bar (Group by, Export…). */
   children?: ReactNode;
+  /** Value counts for the "+ Filter" picker of a bar that is not an entity (see localCounter). */
+  counter?: FacetCounter;
 }) {
   const def = entity ? getEntity(entity) : undefined;
   const facets = facetsProp ?? def?.facets ?? [];
@@ -116,6 +149,13 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
     return () => { slashStack.splice(slashStack.indexOf(focus), 1); };
   }, [slash]);
 
+  // the picker lists the values that exist under the bar's other filters and text, with counts
+  const counter: FacetCounter | undefined = counterProp ?? (def ? {
+    id: `${def.key}|${value.q}|${value.matchOn.join(',')}`,
+    groupable: def.groupBys.map((g) => g.key),
+    values: def.groups ? (k, f) => def.groups!(f, k, { q: value.q || undefined, matchOn: value.matchOn }) : undefined,
+    total: async (f) => (await def.fetch(f, { skip: 0, limit: 1, q: value.q || undefined, matchOn: value.matchOn })).total,
+  } : undefined);
   const setFilter = (key: string, v: string | null) => onChange({ ...value, q: text, filters: clean({ ...value.filters, [key]: v ?? '' }) });
   const list = chipsFor({ facets }, value.filters);
   const nFilters = list.length;   // the chips shown (a hidden basis filter is not one the user picked)
@@ -161,7 +201,7 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
             <button type="button" className={btn} onClick={() => setPicker((o) => !o)} aria-haspopup="dialog" aria-expanded={picker} data-bar-filters title="Filter this list">
               <SlidersHorizontal size={13} aria-hidden />Filters{nFilters > 0 && <span className="rounded-full bg-[#005B96] px-1.5 text-[10.5px] leading-[16px] text-white">{nFilters}</span>}
             </button>
-            {picker && <FacetPicker facets={facets} filters={value.filters} onSet={setFilter} onClose={() => setPicker(false)} />}
+            {picker && <FacetPicker facets={facets} filters={value.filters} onSet={setFilter} onClose={() => setPicker(false)} counter={counter} />}
           </span>
         )}
         {children}
@@ -184,93 +224,5 @@ export function SmartSearch({ value, onChange, entity, facets: facetsProp, searc
         </div>
       )}
     </div>
-  );
-}
-
-/** The "Add filter" popover: pick a facet on the left, set its value on the right. Applies immediately. */
-function FacetPicker({ facets, filters, onSet, onClose }: { facets: Facet[]; filters: Filters; onSet: (key: string, v: string | null) => void; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [key, setKey] = useState(facets[0]?.key);
-  const facet = facets.find((f) => f.key === key);
-  const cur = facet ? filters[facet.key] ?? '' : '';
-  const [draft, setDraft] = useState('');
-  const [lo, setLo] = useState('');
-  const [hi, setHi] = useState('');
-  useEffect(() => { setDraft(facet?.type === 'text' || facet?.type === 'date' ? cur : ''); const r = dec.range(cur); setLo(r?.min != null ? String(r.min) : ''); setHi(r?.max != null ? String(r.max) : ''); }, [key, cur, facet?.type]);
-  useEffect(() => {
-    const away = (e: MouseEvent) => { if (!ref.current?.parentElement?.contains(e.target as Node)) onClose(); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
-    window.addEventListener('mousedown', away, true);
-    window.addEventListener('keydown', esc, true);
-    ref.current?.querySelector<HTMLElement>('button')?.focus();
-    return () => { window.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); };
-  }, [onClose]);
-
-  const row = 'flex w-full cursor-pointer items-center gap-2 rounded-[7px] border-0 bg-transparent px-2 py-[5px] text-left text-[12px] text-[#0F172A] hover:bg-[#F2F6FA] outline-none focus-visible:bg-[#EAF2F8]';
-  const field = 'h-[28px] w-full rounded-[7px] border border-[#E2E5EC] px-2 text-[12px] outline-none focus:border-[#005B96]';
-  const apply = 'h-[28px] cursor-pointer rounded-[7px] border-0 bg-[#005B96] px-3 text-[12px] font-semibold text-white hover:bg-[#014A81]';
-  let body: ReactNode = null;
-  if (facet?.type === 'enum') {
-    const inc = dec.include(cur), exc = dec.exclude(cur);
-    const flip = (v: string) => onSet(facet.key, enc.list([...(inc.includes(v) ? inc.filter((x) => x !== v) : [...inc, v]), ...exc.map((x) => `!${x}`)]) || null);
-    const opts: FacetOption[] = facet.options?.length ? facet.options : inc.map((v) => ({ value: v, label: v }));
-    body = opts.map((o) => (
-      <button key={o.value} type="button" role="menuitemcheckbox" aria-checked={inc.includes(o.value)} className={row} onClick={() => flip(o.value)}>
-        <span className={`grid h-[15px] w-[15px] shrink-0 place-items-center rounded-[4px] border ${inc.includes(o.value) ? 'border-[#005B96] bg-[#005B96] text-white' : 'border-[#CBD5E1] bg-white'}`}>{inc.includes(o.value) && <Check size={11} />}</span>
-        {o.color && <i aria-hidden className="inline-block h-[8px] w-[8px] shrink-0 rounded-[2px]" style={{ background: o.color }} />}
-        <span className="truncate">{o.label}</span>
-      </button>
-    ));
-    if (!facet.options?.length) body = <TextValue value={draft} onChange={setDraft} onApply={() => onSet(facet.key, draft.trim() || null)} field={field} apply={apply} hint="Comma-separated values" />;
-  } else if (facet?.type === 'bool') {
-    body = ([['1', facet.trueLabel ?? 'Yes'], ['0', facet.falseLabel ?? 'No']] as const).map(([v, l]) => (
-      <button key={v} type="button" role="menuitemradio" aria-checked={cur === v} className={row} onClick={() => onSet(facet.key, cur === v ? null : v)}>
-        <span className={`grid h-[15px] w-[15px] shrink-0 place-items-center rounded-full border ${cur === v ? 'border-[#005B96]' : 'border-[#CBD5E1]'}`}>{cur === v && <i className="block h-[7px] w-[7px] rounded-full bg-[#005B96]" />}</span>{l}
-      </button>
-    ));
-  } else if (facet?.type === 'range') {
-    body = (
-      <>
-        {facet.options?.map((o) => (
-          <button key={o.value} type="button" role="menuitemradio" aria-checked={cur === o.value} className={row} onClick={() => onSet(facet.key, cur === o.value ? null : o.value)}>
-            <span className={`grid h-[15px] w-[15px] shrink-0 place-items-center rounded-full border ${cur === o.value ? 'border-[#005B96]' : 'border-[#CBD5E1]'}`}>{cur === o.value && <i className="block h-[7px] w-[7px] rounded-full bg-[#005B96]" />}</span>{o.label}
-          </button>
-        ))}
-        <form className="mt-1.5 flex items-center gap-1.5 px-2" onSubmit={(e) => { e.preventDefault(); onSet(facet.key, lo === '' && hi === '' ? null : enc.range(lo === '' ? null : Number(lo), hi === '' ? null : Number(hi))); }}>
-          <input aria-label={`${facet.label} from`} inputMode="decimal" value={lo} onChange={(e) => setLo(e.target.value.replace(/[^\d.-]/g, ''))} placeholder="from" className={field} />
-          <span className="text-[#94A3B8]">–</span>
-          <input aria-label={`${facet.label} to`} inputMode="decimal" value={hi} onChange={(e) => setHi(e.target.value.replace(/[^\d.-]/g, ''))} placeholder="to" className={field} />
-          <button type="submit" className={apply}>Apply</button>
-        </form>
-      </>
-    );
-  } else if (facet) {
-    body = <TextValue value={draft} onChange={setDraft} onApply={() => onSet(facet.key, draft.trim() || null)} field={field} apply={apply} date={facet.type === 'date'} />;
-  }
-
-  return (
-    <div ref={ref} role="dialog" aria-label="Add filter" className="absolute right-0 top-[calc(100%+6px)] z-[80] flex w-[420px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[12px] border border-[#E2E5EC] bg-white text-[12px] shadow-[0_14px_36px_-10px_rgba(15,23,42,.30)]">
-      <div className="max-h-[300px] w-[168px] shrink-0 overflow-y-auto border-r border-[#F1F3F7] bg-[#FAFBFC] p-1">
-        {facets.map((f) => (
-          <button key={f.key} type="button" onClick={() => setKey(f.key)} className={`${row} ${f.key === key ? '!bg-[#EAF2F8] font-semibold text-[#014A81]' : ''}`}>
-            <span className="min-w-0 flex-1 truncate">{f.label}</span>
-            {filters[f.key] && <i aria-label="active" className="block h-[6px] w-[6px] shrink-0 rounded-full bg-[#005B96]" />}
-          </button>
-        ))}
-      </div>
-      <div className="max-h-[300px] min-w-0 flex-1 overflow-y-auto p-1.5" role="group" aria-label={facet?.label}>
-        {body}
-        {cur && <button type="button" onClick={() => onSet(facet!.key, null)} className="mt-1 cursor-pointer border-0 bg-transparent px-2 py-1 text-[11.5px] font-medium text-[#64748B] hover:text-[#0F172A] hover:underline">Clear {facet!.label.toLowerCase()}</button>}
-      </div>
-    </div>
-  );
-}
-
-function TextValue({ value, onChange, onApply, field, apply, hint, date }: { value: string; onChange: (v: string) => void; onApply: () => void; field: string; apply: string; hint?: string; date?: boolean }) {
-  return (
-    <form className="flex flex-col gap-1.5 p-1.5" onSubmit={(e) => { e.preventDefault(); onApply(); }}>
-      <div className="flex gap-1.5"><input aria-label="Filter value" type={date ? 'date' : 'text'} value={value} onChange={(e) => onChange(e.target.value)} className={field} /><button type="submit" className={apply}>Apply</button></div>
-      {hint && <span className="text-[10.5px] text-[#94A3B8]">{hint}</span>}
-    </form>
   );
 }

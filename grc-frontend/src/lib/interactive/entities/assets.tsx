@@ -34,12 +34,12 @@ const SORTS: Record<string, (a: AssetRec, b: AssetRec) => number> = {
 };
 const BASIS_KEYS = ['rollup', 'scope'];
 
-/** "Assets · Type: Host · Without an owner" + the basis in words, so the drawer always says what it counts. */
+/** "Assets · Type: Host · Without an owner". The basis (one per domain, sweep-only included) is said once, by the
+ *  drawer's chips; repeating it in the heading and breadcrumb said the filter three times (V4 F34). */
 function title(f: Filters): string {
   const chips = chipsFor({ facets: ASSET_FACETS }, Object.fromEntries(Object.entries(f).filter(([k]) => !BASIS_KEYS.includes(k)))).map((c) => c.text);
   const head = dec.bool(f.rollup) ? 'Assets' : f.scope === 'all' ? 'Hosts' : 'Managed hosts';
-  const basis = [dec.bool(f.rollup) ? 'one per domain' : '', f.scope === 'all' ? 'sweep-only included' : ''].filter(Boolean).join(', ');
-  return [chips.length ? `${head} · ${chips.join(' · ')}` : `All ${head.toLowerCase()}`, basis ? `(${basis})` : ''].filter(Boolean).join(' ');
+  return chips.length ? `${head} · ${chips.join(' · ')}` : `All ${head.toLowerCase()}`;
 }
 const seenText = (a: AssetRec) => {
   const d = utc(a.last_seen_at);

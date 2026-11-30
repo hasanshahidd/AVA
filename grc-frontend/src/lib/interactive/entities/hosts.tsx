@@ -78,6 +78,7 @@ export function hostValues(d: HostRow, key: string): string[] {
   const list = (Array.isArray(v) ? v : [v]).map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean);
   return list.length ? list : ['none'];
 }
+export const hostValueLabel = (key: string, value: string) => label(key, value);
 const label = (key: string, value: string) => {
   const dim = DIM.get(key);
   if (dim?.type === 'bool') return (value === '1' ? dim.trueLabel : dim.falseLabel) ?? value;
@@ -132,7 +133,7 @@ export function loadHosts(): Promise<HostRow[]> {
 export const HOST_FACETS: Facet[] = [
   { key: 'view', label: 'List', type: 'enum', options: [{ value: 'login', label: 'Can log in' }, { value: 'adopt', label: 'Adopt-only' }, { value: 'inventory', label: 'In inventory' }] },
   ...DIMS.map(({ key, label: l, type, options, trueLabel, falseLabel }) => ({ key, label: l, type, options, trueLabel, falseLabel })),
-  { key: 'id', label: 'Device', type: 'text' as const },
+  { key: 'id', label: 'Device', type: 'text' as const, pick: false as const },
 ];
 const nameOf = (d: HostRow) => d.host_name || d.name || d.ip_address || `Device ${d.observation_id}`;
 const SORTS: Record<string, (a: HostRow, b: HostRow) => number> = {

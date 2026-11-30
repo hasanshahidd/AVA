@@ -69,7 +69,7 @@ export const CRIT_FACETS: Facet[] = [
   { key: 'overdue', label: 'Approval SLA', type: 'bool', trueLabel: `Over ${CRIT_SLA_DAYS} days in review`, falseLabel: 'Within SLA / not in review' },
   { key: 'linked', label: 'Inventory asset', type: 'bool', trueLabel: 'Linked to an asset', falseLabel: 'No linked asset' },
   { key: 'asset', label: 'Asset', type: 'text' },
-  { key: 'id', label: 'Assessment', type: 'text' },
+  { key: 'id', label: 'Assessment', type: 'text', pick: false },
 ];
 const RANK = ['none', 'low', 'moderate', 'high', 'mission_critical'];
 const SORTS: Record<string, (a: CritRow, b: CritRow) => number> = {

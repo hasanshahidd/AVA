@@ -42,7 +42,10 @@ export function applyLocal<Row>(rows: Row[], filters: Filters, facets: Facet[], 
       // a row may carry several values for one key (e.g. the CVEs of an advisory): any-of semantics
       return (r: Row) => { const v = get.value(r, key); const xs = Array.isArray(v) ? v.map(norm) : [norm(v)]; return (!inc.length || xs.some((x) => inc.includes(x))) && !xs.some((x) => exc.includes(x)); };
     }
-    return (r: Row) => matches(raw, String(get.value(r, key) ?? ''));
+    // several values picked in the "+ Filter" list are OR-ed
+    const f = facets.find((x) => x.key === key);
+    const parts = raw.includes(f?.sep ?? ',') && !f?.free ? raw.split(f?.sep ?? ',').map((x) => x.trim()).filter(Boolean) : [raw];
+    return (r: Row) => parts.some((p) => matches(p, String(get.value(r, key) ?? '')));
   });
   return rows.filter((r) => tests.every((t) => t(r)) && matches(q, ...fields.map((f) => String(get.text(r, f) ?? ''))));
 }
@@ -100,5 +103,25 @@ export function cached<T>(load: () => Promise<T>, ms = 15_000): () => Promise<T>
       hit = { at: Date.now(), p };
     }
     return hit.p;
+  };
+}
+
+/** The "+ Filter" picker's value counts over rows already in memory, with applyLocal's own test (count = rows after picking). */
+export function localCounterOf<Row>(id: string, rows: Row[], s: { q: string; matchOn: string[] }, facets: Facet[], get: LocalGet<Row>) {
+  return {
+    id: `${id}|${rows.length}|${s.q}|${s.matchOn.join(',')}`,
+    total: async (f: Filters) => applyLocal(rows, f, facets, get, s.q, s.matchOn).length,
+    values: async (k: string, f: Filters): Promise<GroupCount[]> => {
+      const facet = facets.find((x) => x.key === k);
+      const out = new Map<string, GroupCount>();
+      for (const r of applyLocal(rows, f, facets, get, s.q, s.matchOn)) {
+        const v = get.value(r, k);
+        for (const key of facet?.type === 'bool' ? [v ? '1' : '0'] : Array.isArray(v) ? v.map(norm) : [norm(v)]) {
+          const label = facet?.type === 'bool' ? (key === '1' ? facet.trueLabel ?? 'Yes' : facet.falseLabel ?? 'No') : facet?.options?.find((o) => o.value.toLowerCase() === key)?.label ?? (key === 'none' ? 'Not set' : key);
+          out.set(key, { key, label, count: (out.get(key)?.count ?? 0) + 1 });
+        }
+      }
+      return Array.from(out.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    },
   };
 }

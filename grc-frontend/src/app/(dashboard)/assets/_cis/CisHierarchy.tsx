@@ -157,7 +157,7 @@ export default function CisHierarchy() {
       {/* Stat cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12, maxWidth: 520, marginBottom: 14 }}>
         <StatCard label="Total rules" value={totalRules} hint="approved + enabled" drill />
-        <StatCard label="Unique benchmarks" value={totalBenchmarks} hint="distinct CIS sources" />
+        <StatCard label="Unique benchmarks" value={totalBenchmarks} hint="distinct CIS sources" href="#cis-tree" />
       </div>
 
       {/* Toolbar */}
@@ -191,7 +191,7 @@ export default function CisHierarchy() {
       )}
 
       {!isLoading && filtered.length > 0 && (
-        <div style={{ ...CARD, overflow: 'hidden' }}>
+        <div id="cis-tree" style={{ ...CARD, overflow: 'hidden' }}>
           <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {filtered.map((node) => (
               <TreeRow key={node.key} node={node} depth={0} expanded={expanded} onToggle={toggle} onClickRule={setDrawerRuleId} />
@@ -218,12 +218,13 @@ const toolBtn: CSSProperties = {
   background: '#fff', color: SEC, fontSize: 11.5, fontWeight: 500, cursor: 'pointer',
 };
 
-function StatCard({ label, value, hint, drill }: { label: string; value: number; hint?: string; drill?: boolean }) {
+function StatCard({ label, value, hint, drill, href }: { label: string; value: number; hint?: string; drill?: boolean; /** the list on this page that the number counts */ href?: string }) {
   return (
     <div style={{ ...CARD, padding: '12px 14px' }}>
       <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.05em', color: FAINT }}>{label}</div>
       <div className="num" style={{ marginTop: 3, fontSize: 22, fontWeight: 700, color: INK }}>
-        {drill ? <Drill entity="cisRules" scope="none" variant="text" as="span" filters={{}} count={value} label={label}>{value.toLocaleString()}</Drill> : value.toLocaleString()}
+        {drill ? <Drill entity="cisRules" scope="none" variant="text" as="span" filters={{}} count={value} label={label}>{value.toLocaleString()}</Drill>
+          : href ? <a href={href} title={`The ${value.toLocaleString()} ${label.toLowerCase()}, listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{value.toLocaleString()}</a> : value.toLocaleString()}
       </div>
       {hint && <div style={{ marginTop: 1, fontSize: 10, color: '#9BA6B2' }}>{hint}</div>}
     </div>

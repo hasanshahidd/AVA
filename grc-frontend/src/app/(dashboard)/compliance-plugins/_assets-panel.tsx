@@ -251,12 +251,15 @@ export default function AssetsPanel() {
       />
       {/* KPI strip */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+        {/* the total lists every asset below (clears the scanned / unscanned filter) */}
+        <button type="button" data-scan-tile="all" data-count={totals?.assets ?? ''} onClick={() => L.setS({ ...L.s, filters: Object.fromEntries(Object.entries(L.s.filters).filter(([k]) => k !== 'scanned')) })}
+          title={`${totals?.assets ?? 0} assets: click to list them all below`}
+          className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm text-left cursor-pointer hover:border-blue-400">
           <div className="text-xs uppercase tracking-wide text-gray-500">Total Assets</div>
           <div className="mt-1 text-2xl font-semibold text-gray-900">
             {totals?.assets ?? '—'}
           </div>
-        </div>
+        </button>
         {([['1', 'Scanned', 'text-green-700', totals?.scanned], ['0', 'Unscanned', 'text-amber-700', totals?.unscanned]] as const).map(([v, label, color, n]) => (
           <button key={v} type="button" data-scan-tile={v} data-count={n ?? ''} aria-pressed={L.s.filters.scanned === v} onClick={() => L.toggle('scanned', v)}
             title={`${n ?? 0} ${label.toLowerCase()} assets — click to ${L.s.filters.scanned === v ? 'clear the filter' : 'list them below'}`}
@@ -361,7 +364,7 @@ export default function AssetsPanel() {
                             </div>
                           )}
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs text-gray-700">
+                        <td className="px-4 py-3 font-mono text-xs text-gray-700 break-all">
                           {a.host_name || a.ip_address || (
                             <span className="text-gray-400 italic">—</span>
                           )}

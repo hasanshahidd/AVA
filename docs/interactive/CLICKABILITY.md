@@ -3,14 +3,28 @@
 The owner's rule: every dashboard, every card and every field inside a card is clickable. A number opens the
 list it counts (the drawer total is the number), its heading says what it counts, and its filters live in the URL.
 
-**How this is proven.** `idash-tools/flows/ui-dead.mjs` loads each page. It lists every visible numeric text in `<main>`
-that is not inside a control (a drill, link, button, tab, input, or anything with a pointer cursor), plus every
-chart mark that is not clickable. Each such "dead" number is checked against the table below. A page passes when
-**unjustified dead = 0**. Runs: 1440×900 and 1366×768, every route in `flows/ui2-routes.txt`.
+**The rule (owner, 30 Nov 2026): every field, scores, percentages and ratios included.** Every number opens what
+it is made of:
+- a count opens its records (the drawer total is the number; a 0 opens an honest empty drawer);
+- a score opens its breakdown and the records driving it (Inventory Hygiene 25.0 opens the assets failing hygiene);
+- a percentage opens its numerator records, with the denominator one click away;
+- a dimension bar opens the hosts contributing to it, ranked by points;
+- an average (first response, resolution) opens the records behind it, sorted by time;
+- a list counter ("6 engagements") opens the same records in the drawer;
+- a scan type with no run opens "never run" with its Launch action; a weight opens that weight's settings.
 
-A number may stay plain only when it is not a count of records: a score, an identifier, a pager or list counter
-for the list directly under it, a ratio, a target, a date or duration, or an attribute of a single device.
-Wherever such a number has a breakdown, the card or row around it still opens that breakdown.
+Only true identifiers (IP, CVE id, version strings, rule numbers), dates, and the pager position of the list directly
+under it stay plain. Nothing else may be justified: `idash-tools/flows/click-rules.mjs` ignores every row below whose
+kind is not `identifier`, `date` or `pager` (rows of other kinds are kept as history; they no longer excuse anything).
+
+**Visible.** A clickable number shows it: a dotted underline at rest, the product accent and a solid underline on
+hover; a row or cell shows a tint, a ring and a "→" on hover; every drill has a focus ring and a tooltip saying what
+it opens ("Open the 9 critical + high findings"). This lives once in the kit (`styles.ts` DRILL_CSS, `Drill.tsx`).
+
+**How this is proven.** `idash-tools/flows/ui-dead.mjs` with `STRICT=1` loads each page and lists every visible
+numeric text in `<main>` that is not inside its own control (a drill, link, button, tab or input). A pointer cursor
+inherited from a whole-card link does NOT count. Each such "dead" number is checked against the table below. A page
+passes when **unjustified dead = 0**, at 1440×900 and 1366×768.
 
 ## Justified exceptions
 

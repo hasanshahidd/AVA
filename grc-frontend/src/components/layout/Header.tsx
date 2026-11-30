@@ -209,9 +209,9 @@ export default function Header() {
           if (!info && /^\/assets\/[^/]+$/.test(pathname ?? '')) {
             return (
               <div className="flex items-center gap-1.5 min-w-0 text-sm leading-none">
-                <span className="font-medium text-[var(--color-muted)] truncate">Cybersecurity Assurance</span>
+                <span className="font-medium text-[var(--color-muted)] truncate" title="Cybersecurity Assurance">Cybersecurity Assurance</span>
                 <span className="text-[var(--color-muted)]">/</span>
-                <Link href="/assets" className="font-semibold text-[var(--color-text)]">IT Asset Inventory</Link>
+                <Link href="/assets" className="shrink-0 whitespace-nowrap font-semibold text-[var(--color-text)]">IT Asset Inventory</Link>
               </div>
             );
           }
@@ -283,15 +283,16 @@ export default function Header() {
             // deliberately don't repeat the title here (no double heading).
             return (
               <div className="flex items-center min-w-0 text-sm leading-none">
-                <span className="font-medium text-[var(--color-muted)] truncate">{info.section}</span>
+                <span className="font-medium text-[var(--color-muted)] truncate" title={info.section}>{info.section}</span>
               </div>
             );
           }
           return (
             <div className="flex items-baseline gap-2 min-w-0">
-              <span className="text-[15px] font-bold text-[var(--color-text)] truncate leading-none">{info.title}</span>
+              {/* the title never truncates: the subtitle gives way first (V4 F15 "Exception …", "Assets Ri…") */}
+              <span className="shrink-0 whitespace-nowrap text-[15px] font-bold text-[var(--color-text)] leading-none">{info.title}</span>
               {info.subtitle && (
-                <span className="hidden xl:block text-[11px] text-[var(--color-muted)] truncate">{info.subtitle}</span>
+                <span className="hidden min-w-0 xl:block text-[11px] text-[var(--color-muted)] truncate" title={info.subtitle}>{info.subtitle}</span>
               )}
             </div>
           );

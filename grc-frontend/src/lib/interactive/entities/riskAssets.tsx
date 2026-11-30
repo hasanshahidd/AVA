@@ -117,7 +117,7 @@ export const RISK_FACETS: Facet[] = [
   { key: 'no_controls', label: 'Controls', type: 'bool', trueLabel: 'No controls mapped', falseLabel: 'Controls mapped' },
   { key: 'rollup', label: 'Roll-up', type: 'bool', trueLabel: 'One row per domain', falseLabel: 'Every host' },
   { key: 'unit', label: 'Domain', type: 'text' },
-  { key: 'id', label: 'Asset', type: 'text' },
+  { key: 'id', label: 'Asset', type: 'text', pick: false },
   { key: 'department', label: 'Department', type: 'enum' },
 ];
 const groupKey = (a: RiskRow, by: string) => (by === 'band' ? riskBand(a) : by === 'criticality' ? riskCrit(a) : by === 'side' ? side(a) : by === 'department' ? riskDept(a) : unitOf(a));

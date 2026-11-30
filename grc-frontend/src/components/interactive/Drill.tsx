@@ -132,6 +132,8 @@ export function Drill({ entity: entityKey, filters, pageDatum, title, count, lab
     'data-dimmed': sel === 'dimmed' ? '' : undefined,
     'aria-label': `${what}${count != null ? `: ${nfmt(count)} ${count === 1 ? entity.label : entity.plural}` : ''}. Press Enter to open the list.`,
     'aria-pressed': sel === 'selected' ? true : undefined,
+    // says what a click opens (owner, 30 Nov: "I can't tell what is clickable")
+    title: `Open ${count != null ? `the ${nfmt(count)} ` : ''}${what.replace(/^./, (c) => c.toLowerCase())}`,
     'aria-haspopup': 'dialog',
     'aria-keyshortcuts': 'Enter Shift+F10',
     ...(as === 'button' ? { type: 'button' } : { role: 'button', tabIndex: 0 }),

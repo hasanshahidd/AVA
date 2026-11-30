@@ -15,6 +15,7 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { getEntity, type EntityKey } from '@/lib/interactive/entities';
 import { without, type Filters } from '@/lib/interactive/filters';
 import { useDrill } from '@/lib/interactive/drill';
+import { Drill } from './Drill';
 import { openHref, wantsNewTab } from '@/lib/interactive/nav';
 import { SmartSearch, useUrlSmartSearch } from './SmartSearch';
 import { TileMenu } from './TileMenu';
@@ -57,7 +58,8 @@ export function EntityRegister({ entity: key, ns = 'f', fixed, placeholder, chil
     <div className="flex h-full min-h-0 flex-col gap-2" data-entity-register={key} data-tile>
       <SmartSearch entity={key} value={s} onChange={setS} placeholder={placeholder ?? `Search ${entity.plural}…`}>
         <span className="whitespace-nowrap text-[12px] text-[#64748B]" aria-live="polite">
-          <b className="font-semibold tabular-nums text-[#0F172A]" data-register-total={q.isFetching ? undefined : total}>{q.isLoading ? '…' : total.toLocaleString()}</b> {total === 1 ? entity.label : entity.plural}
+          {/* the total opens the same records in the drawer (with a search typed it stays a counter: the drawer has no text) */}
+          <b className="font-semibold tabular-nums text-[#0F172A]" data-register-total={q.isFetching ? undefined : total}>{q.isLoading ? '…' : <Drill entity={key} scope="none" filters={filters} count={total} disabled={!!s.q} label={entity.plural.replace(/^./, (c) => c.toUpperCase())} variant="text" as="span">{total.toLocaleString()}</Drill>}</b> {total === 1 ? entity.label : entity.plural}
         </span>
         <TileMenu entity={key} filters={filters} title={entity.plural.replace(/^./, (c) => c.toUpperCase())} />
         {children}

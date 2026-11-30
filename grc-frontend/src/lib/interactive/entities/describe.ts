@@ -33,7 +33,9 @@ export function valueLabel(facet: Facet | undefined, value: string): string {
     return [inc.join(' or '), exc.length ? `not ${exc.join(', ')}` : ''].filter(Boolean).join(' · ');
   }
   if (facet.key === 'ids') return `${value.split(',').length} selected`;
-  return nameOf(facet.key, value);   // id-valued text facets read as names once known (names.ts)
+  // id-valued text facets read as names once known (names.ts); several picked values read "a or b"
+  const sep = facet.sep ?? ',';
+  return !facet.free && value.includes(sep) ? value.split(sep).map((v) => nameOf(facet.key, v.trim())).join(' or ') : nameOf(facet.key, value);
 }
 
 export type Chip = { key: string; label: string; value: string; text: string };

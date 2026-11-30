@@ -586,7 +586,9 @@ export default function VulnCommandCenter({
             <NotFiltered />
           </div>
           {m.fixFirst.length === 0 ? <Empty pad>Nothing open right now — the queue is clear.</Empty> : (
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            /* fixed layout: the title column gets the room left after score / CVE / asset (was crushed to one letter) */
+            <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+              <colgroup><col style={{ width: 70 }} /><col /><col style={{ width: 128 }} /><col style={{ width: 132 }} /><col style={{ width: 34 }} /></colgroup>
               <tbody>
                 {m.fixFirst.map((v) => {
                   const score = ctx(v); const sc = normSev(v.severity); const assets = v.linked_assets || [];
@@ -597,16 +599,20 @@ export default function VulnCommandCenter({
                       <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, width: 56 }}>
                         <span style={{ display: 'inline-block', minWidth: 40, textAlign: 'center', background: `${tone}16`, color: tone, borderRadius: 8, padding: '4px 6px', fontFamily: MONO, fontWeight: 700, fontSize: 12.5, ...TNUM }}>{score ?? '—'}</span>
                       </td>
-                      <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, maxWidth: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
+                      <td style={{ padding: '8px 10px', borderBottom: `1px solid ${BORDER2}` }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                           <span style={{ width: 8, height: 8, borderRadius: 2, background: SEV[sc].c, flex: 'none' }} />
-                          <span style={{ fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.title}>{shortenVulnTitle(v.title)}</span>
-                          {dr.slice(0, 2).map((d) => <span key={d.t} style={{ fontSize: 9, fontWeight: 700, color: d.c, background: `${d.c}16`, borderRadius: 999, padding: '1px 7px', flex: 'none', whiteSpace: 'nowrap' }}>{d.t}</span>)}
-                          {dr.length > 2 && <span style={{ fontSize: 9.5, color: FAINT, flex: 'none' }}>+{dr.length - 2}</span>}
+                          <span style={{ fontSize: 12.5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.title}>{shortenVulnTitle(v.title)}</span>
                         </div>
+                        {dr.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3, paddingLeft: 16 }}>
+                            {dr.slice(0, 2).map((d) => <span key={d.t} style={{ fontSize: 9, fontWeight: 700, color: d.c, background: `${d.c}16`, borderRadius: 999, padding: '1px 7px', whiteSpace: 'nowrap' }}>{d.t}</span>)}
+                            {dr.length > 2 && <span style={{ fontSize: 9.5, color: FAINT }} title={dr.slice(2).map((d) => d.t).join(', ')}>+{dr.length - 2}</span>}
+                          </div>
+                        )}
                       </td>
-                      <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, fontFamily: MONO, fontSize: 10.5, color: FAINT, whiteSpace: 'nowrap' }}>{v.cve_id || `VULN-${v.id}`}</td>
-                      <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, fontSize: 12, color: assets.length ? SEC : FAINT, maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={assets.join(', ')}>{assets.length ? `${assets[0]}${assets.length > 1 ? ` +${assets.length - 1}` : ''}` : '—'}</td>
+                      <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, fontFamily: MONO, fontSize: 10.5, color: FAINT, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.cve_id || `VULN-${v.id}`}>{v.cve_id || `VULN-${v.id}`}</td>
+                      <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, fontSize: 12, color: assets.length ? SEC : FAINT, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={assets.join(', ')}>{assets.length ? `${assets[0]}${assets.length > 1 ? ` +${assets.length - 1}` : ''}` : '—'}</td>
                       <td style={{ padding: '10px 14px', borderBottom: `1px solid ${BORDER2}`, textAlign: 'right', width: 20 }}><ArrowRight size={13} color={FAINT} /></td>
                     </tr>
                   );

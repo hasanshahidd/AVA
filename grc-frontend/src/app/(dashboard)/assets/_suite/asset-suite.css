@@ -22,7 +22,7 @@
   --as-input: #DDDDD4;
   /* text (near-black hierarchy) */
   --as-ink: #0F172A;
-  --as-primary: #1E1B4B;
+  --as-primary: #005B96;
   --as-secondary: #334155;
   --as-muted: #64748B;
   --as-faint: #94A3B8;
@@ -149,7 +149,7 @@
   --as-row: #f0eee6;
   --as-input: #d8d6cc;
   --as-ink: #0F172A;
-  --as-primary: #1E1B4B;
+  --as-primary: #005B96;
   --as-secondary: #334155;
   --as-muted: #64748B;
   --as-faint: #94A3B8;

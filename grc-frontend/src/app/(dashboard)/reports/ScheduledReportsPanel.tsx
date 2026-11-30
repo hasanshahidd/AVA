@@ -11,7 +11,7 @@ import { apiErrorMessage, reportSchedulesApi, type ReportSchedule } from '@/lib/
 import { ACCENT, Chip, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from './shared';
 
 import { Drill, SmartSearch, useUrlSmartSearch } from '@/components/interactive';
-import { applyLocal } from '@/lib/interactive/localEntity';
+import { applyLocal, localCounterOf } from '@/lib/interactive/localEntity';
 import { toReportRows } from '@/lib/interactive/cData';
 import { REPORT_FACETS, REPORT_GET } from '@/lib/interactive/entities/reports';
 
@@ -154,7 +154,7 @@ export default function ScheduledReportsPanel({
               </Drill>
             ))}
           </div>
-          <SmartSearch facets={SCHED_FACETS} searchFields={[{ key: 'name', label: 'Name' }, { key: 'dataset', label: 'Dataset' }]} value={s} onChange={setS} placeholder="Search schedules: name, dataset…">
+          <SmartSearch facets={SCHED_FACETS} counter={localCounterOf("reports", rows, s, REPORT_FACETS, REPORT_GET)} searchFields={[{ key: 'name', label: 'Name' }, { key: 'dataset', label: 'Dataset' }]} value={s} onChange={setS} placeholder="Search schedules: name, dataset…">
             <span className="whitespace-nowrap text-xs text-[var(--color-muted)]"><b data-register-total={schedules.length}>{schedules.length}</b> of {all.length}</span>
           </SmartSearch>
         </div>

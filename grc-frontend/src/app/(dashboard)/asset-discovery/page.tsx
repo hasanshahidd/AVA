@@ -21,7 +21,7 @@ import { useTabParam } from '@/lib/useTabParam';
 import { Drill, FilterChips, SavedViews, SmartSearch, updateUrl, useUrlSmartSearch, type Filters } from '@/components/interactive';
 import { writeNs } from '@/lib/interactive/filters';
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
-import { HOST_VIEWS, applyHostFilters, credInv, isExternalHost, subnetOf } from '@/lib/interactive/entities/hosts';
+import { HOST_VIEWS, applyHostFilters, credInv, hostValueLabel, hostValues, isExternalHost, subnetOf } from '@/lib/interactive/entities/hosts';
 import { obsKind, setObsTierRule } from '@/lib/interactive/entities/discoveryObservations';
 import ConnectWizardPage, { PLATFORMS, PLATFORM_GROUPS, type Platform } from '../admin/integrations/connect/page';
 import AgentsAdminPage from '../admin/agents/page';
@@ -2226,6 +2226,19 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
   // dead-end (e.g. "Windows host" never appears under Adopt-only).
   const types = Array.from(new Set(devices.filter(segMatch).map(discType))).sort();
   const urlIds = uf.active ? new Set(applyHostFilters(devices, uf.filters).map((d: any) => d.observation_id)) : null;
+  // the "+ Filter" picker counts within this view (tab, status, type, typed text), so count = rows after picking
+  const viewRows = devices.filter((d) => segMatch(d) && (!fstatus || qStatus(d) === fstatus) && (!ftype || discType(d) === ftype)
+    && (!search.trim() || [d.name, d.host_name, d.ip_address, d.mac_address, d.vendor, discType(d), ...(d.other_ips || []), ...(d.other_macs || [])].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase())));
+  const hostCounter = {
+    id: `hosts-view|${seg}|${fstatus}|${ftype}|${search}|${devices.length}`,
+    groupable: ['status', 'side', 'platform', 'method', 'subnet', 'run', 'port', 'source', 'list'],
+    total: async (f: Filters) => applyHostFilters(viewRows, f).length,
+    values: async (k: string, f: Filters) => {
+      const m = new Map<string, { key: string; label: string; count: number }>();
+      for (const d of applyHostFilters(viewRows, f)) for (const v of hostValues(d, k)) m.set(v, { key: v, label: hostValueLabel(k, v), count: (m.get(v)?.count ?? 0) + 1 });
+      return Array.from(m.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    },
+  };
   const shown = devices.filter((d) => {
     if (urlIds && !urlIds.has(d.observation_id)) return false;
     if (!segMatch(d)) return false;
@@ -2378,7 +2391,7 @@ function DiscoveredQueue({ seg, setSeg, counts }: {
         {seg === 'logins' ? <Credentials /> : (<>
         <div className="cq-actionbar">
           <div style={{ flex: '1 1 380px', minWidth: 260, zoom: 1.1 }}>
-            <SmartSearch entity="hosts" value={hostSearch} onChange={(v) => { if (!ur.text('view')) ur.set('view', seg, 'replace'); setHostSearch(v); }} placeholder="Search hosts: IP, name, MAC, vendor, port, OS…  ( / )" chips={false}>
+            <SmartSearch entity="hosts" counter={hostCounter} value={hostSearch} onChange={(v) => { if (!ur.text('view')) ur.set('view', seg, 'replace'); setHostSearch(v); }} placeholder="Search hosts: IP, name, MAC, vendor, port, OS…  ( / )" chips={false}>
               <SavedViews scope="hosts.register" current={{ f: uf.filters, r: ur.filters }}
                 onApply={(v) => updateUrl((u) => { writeNs(u, 'f', (v.f ?? {}) as Filters); writeNs(u, 'r', (v.r ?? {}) as Filters); })} />
             </SmartSearch>

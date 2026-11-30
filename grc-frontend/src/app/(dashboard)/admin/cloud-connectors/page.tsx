@@ -79,7 +79,7 @@ export default function CloudConnectorsAdminPage() {
     queryFn: () => cloudConnectorsApi.list().then((r) => r.data),
   });
   const list = useLocalSearch(connectors ?? [], {
-    noun: 'cloud connectors', placeholder: 'Search cloud connectors: name, provider, account, status…',
+    noun: 'cloud connectors', drill: { entity: 'connectors', filters: { kind: 'cloud' } }, placeholder: 'Search cloud connectors: name, provider, account, status…',
     fields: [{ key: 'all', label: 'Name, provider, account' }],
     facets: [{ key: 'provider', label: 'Provider', type: 'enum' }, { key: 'status', label: 'Status', type: 'enum' }],
     text: (c, f) => (f === 'all' ? Object.values(c as unknown as Record<string, unknown>).filter((v) => typeof v === 'string').join(' ') : (c as unknown as Record<string, unknown>)[f]),

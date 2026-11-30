@@ -24,6 +24,7 @@ export type Level = {
   rows?: string;                           // CSS selector of the listed rows (default: the largest table)
 };
 
+// V3 F3: each bar states what it counts; `scope` must name the record type of `types` (no "on this page" for another type)
 const L = (id: string, module: string, sub: string, path: RegExp, rest: Partial<Level> & { scope: string }): Level => ({ id, module, sub, path, ...rest });
 const own = (id: string, module: string, sub: string, path: RegExp, scope: string, when?: Level['when']): Level => ({ id, module, sub, path, scope, when, own: true });
 const VULN = ['findings', 'cves', 'advisories'];
@@ -37,11 +38,11 @@ export const LEVELS: Level[] = [
   L('vuln-ctem', 'Vulnerabilities', 'CTEM', /^\/vulnerabilities$/, { when: { pane: ['ctem'] }, mode: 'records', scope: 'the vulnerabilities CTEM works on', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-overview', 'Vulnerabilities', 'Overview', /^\/vulnerabilities$/, { mode: 'records', scope: 'vulnerabilities, CVEs and advisories behind this overview', types: VULN }),
   L('vuln-sla', 'Vulnerabilities', 'SLA', /^\/vulnerabilities\/sla$/, { scope: 'the SLA list on this page', noun: 'vulnerabilities', types: ['findings'] }),
-  L('vuln-exceptions', 'Vulnerabilities', 'Exceptions', /^\/vulnerabilities\/exceptions$/, { scope: 'the exceptions on this page', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-exceptions', 'Vulnerabilities', 'Exceptions', /^\/vulnerabilities\/exceptions$/, { scope: 'all vulnerabilities (open one to raise or review its exception)', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-departments', 'Vulnerabilities', 'Departments', /^\/vulnerabilities\/departments$/, { scope: 'departments and their vulnerabilities', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-choke', 'Vulnerabilities', 'Choke points', /^\/vulnerabilities\/choke-points$/, { scope: 'choke points: the assets and vulnerabilities behind them', types: ['findings', 'assets'] }),
-  L('vuln-ctem-scopes', 'Vulnerabilities', 'CTEM scopes', /^\/vulnerabilities\/ctem-scopes$/, { scope: 'CTEM scopes on this page', noun: 'vulnerabilities', types: ['findings'] }),
-  L('vuln-reports', 'Vulnerabilities', 'Reports', /^\/vulnerabilities\/reports$/, { scope: 'vulnerability reports on this page', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-ctem-scopes', 'Vulnerabilities', 'CTEM scopes', /^\/vulnerabilities\/ctem-scopes$/, { scope: 'all vulnerabilities (the records CTEM scopes are built from)', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-reports', 'Vulnerabilities', 'Reports', /^\/vulnerabilities\/reports$/, { scope: 'all vulnerabilities (the records the reports cover)', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-detail', 'Vulnerabilities', 'Vulnerability detail', /^\/vulnerabilities\/(\d+)$/, { mode: 'records', scope: 'the assets this vulnerability is on', noun: 'assets with this vulnerability', types: ['assets'], base: (m) => `has:findings(id=${m[1]})` }),
   L('vuln-dashboard', 'Vulnerabilities', 'Dashboard (classic)', /^\/vulnerabilities\/dashboard$/, { mode: 'records', scope: 'vulnerabilities behind this dashboard', types: VULN }),
 
@@ -49,14 +50,14 @@ export const LEVELS: Level[] = [
   L('risk-asset', 'Risk Posture', 'Asset detail', /^\/risk-posture\/asset\/(\d+)$/, { mode: 'records', scope: "this asset's open vulnerabilities", noun: 'vulnerabilities on this asset', types: ['findings'], base: (m) => `has:assets(id=${m[1]})` }),
 
   own('inv-register', 'Inventory', 'Register', /^\/assets$/, 'assets in the inventory register', { tab: ['inventory'] }),
-  L('inv-cis', 'Inventory', 'CIS', /^\/assets$/, { when: { tab: ['cis'] }, scope: 'CIS results listed here', noun: 'CIS rules', types: ['cis_rules'] }),
-  L('inv-history', 'Inventory', 'History', /^\/assets$/, { when: { tab: ['history'] }, scope: 'asset changes listed here', noun: 'assets', types: ['assets'] }),
+  L('inv-cis', 'Inventory', 'CIS', /^\/assets$/, { when: { tab: ['cis'] }, scope: 'the CIS rule library', noun: 'CIS rules', types: ['cis_rules'] }),
+  L('inv-history', 'Inventory', 'History', /^\/assets$/, { when: { tab: ['history'] }, scope: 'assets (open one for its change history)', noun: 'assets', types: ['assets'] }),
   L('inv-agents', 'Inventory', 'Agents', /^\/assets$/, { when: { tab: ['agents'] }, scope: 'agents listed here', noun: 'agents', types: ['agents'] }),
   L('inv-overview', 'Inventory', 'Overview', /^\/assets$/, { mode: 'records', scope: 'the inventory: assets, their software, services and agents', types: ['assets', 'packages', 'services', 'agents'] }),
   own('asset-detail', 'Inventory', 'Asset detail (tabs and cards)', /^\/assets\/\d+$/, 'this asset, each tab and each card'),
   L('asset-history', 'Inventory', 'Asset history', /^\/assets\/\d+\/history$/, { scope: "this asset's change history" }),
   L('crit-assessments', 'Inventory', 'Criticality assessments', /^\/assets\/criticality-assessments$/, { scope: 'criticality assessments listed here', noun: 'assets', types: ['assets'] }),
-  L('licenses', 'Inventory', 'Licenses', /^\/licenses$/, { scope: 'license entitlements and positions', noun: 'software', types: ['packages'] }),
+  L('licenses', 'Inventory', 'Licenses', /^\/licenses$/, { scope: 'installed software packages (licence positions)', noun: 'installed packages', types: ['packages'] }),
 
   L('disc-overview', 'Discovery', 'Overview', /^\/asset-discovery$/, { when: { tab: ['', 'overview'] }, mode: 'records', scope: 'discovery: hosts found on your networks and the assets they became', types: ['hosts', 'assets'] }),
   L('disc-tabs', 'Discovery', 'Discover · Connections · Inbox · Runs', /^\/asset-discovery$/, { scope: 'the discovery list on this tab', noun: 'hosts', types: ['hosts'] }),

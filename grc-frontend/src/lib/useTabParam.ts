@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useUrlState } from '@/lib/interactive/nav';
 
 /**
@@ -18,5 +19,9 @@ export function useTabParam<T extends string>(
 ): [T, (t: T) => void] {
   const [tab, set] = useUrlState<T>(key, defaultTab, valid);
   const select = useCallback((t: T) => set(t), [set]);
+  // the tab is always explicit in the URL (NAVIGATION.md §2): written on first load, without a history entry
+  const sp = useSearchParams();
+  const missing = !sp?.get(key);
+  useEffect(() => { if (missing) set(tab, 'replace'); }, [missing]);   // eslint-disable-line react-hooks/exhaustive-deps
   return [tab, select];
 }

@@ -263,9 +263,10 @@ function FieldTrackerView({ rows, entries, estate, period, assetCount, capped, i
   return (
     <div className="space-y-2.5">
       <KpiStrip items={[
-        { label: 'Fields', value: tracked.length, sub: estate && assetCount !== undefined ? `Across ${assetCount} assets` : `${cats.length} categories` },
-        { label: 'Changed', value: changed.length, sub: per.value === 'all' ? 'All time' : `Last ${perLabel}` },
-        estate ? { label: 'Assets changed', value: assetsChanged } : { label: 'No change', value: tracked.length - changed.length },
+        // each count shows its fields in the list below (all / changed only)
+        { label: 'Fields', value: tracked.length, sub: estate && assetCount !== undefined ? `Across ${assetCount} assets` : `${cats.length} categories`, open: { title: 'Show every tracked field below', run: () => setChangedOnly(false) } },
+        { label: 'Changed', value: changed.length, sub: per.value === 'all' ? 'All time' : `Last ${perLabel}`, open: { title: 'Show only the changed fields below', run: () => setChangedOnly(true) } },
+        estate ? { label: 'Assets changed', value: assetsChanged, open: { title: 'Show the changed fields below', run: () => setChangedOnly(true) } } : { label: 'No change', value: tracked.length - changed.length, open: { title: 'Show every field below (the unchanged ones read "No change")', run: () => setChangedOnly(false) } },
         { label: 'Last change', value: relTime(lastAt), sub: lastAt ? fmtDate(lastAt) : undefined },
       ]} />
       <div role="tablist" aria-label="Field categories" className="flex flex-wrap gap-x-4 gap-y-1 border-b border-[#e8ecee] px-0.5">

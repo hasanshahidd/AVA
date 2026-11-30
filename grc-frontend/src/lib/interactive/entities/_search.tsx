@@ -35,7 +35,7 @@ export function searchEntity(cfg: { key: EntityKey; type: string; label: string;
       { key: 'second', label: cfg.second, width: 150, text: (r) => r.subtitle, render: (r) => <span className="text-[#334155]">{r.subtitle || '—'}</span> },
       { key: 'assets', label: 'Assets', width: 60, align: 'right', sort: 'assets', text: (r) => String(assets(r)), render: (r) => <Num n={assets(r)} /> },
     ],
-    facets: [{ key: 'query', label: 'Search', type: 'text' }, { key: 'asset', label: 'Asset', type: 'enum' }],
+    facets: [{ key: 'query', label: 'Search', type: 'text', pick: false }, { key: 'asset', label: 'Asset', type: 'enum' }],
     groupBys: [], searchFields: [],
     title: (f) => `${cfg.plural.replace(/^./, (c) => c.toUpperCase())}${f.asset ? ` · asset #${f.asset}` : ''}`,
   };

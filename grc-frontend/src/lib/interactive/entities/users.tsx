@@ -29,7 +29,7 @@ function loadAll(): Promise<UserRow[]> {
 const FACETS: Facet[] = [
   { key: 'active', label: 'Status', type: 'bool', trueLabel: 'Active users', falseLabel: 'Inactive users' },
   { key: 'department', label: 'Department', type: 'enum' },
-  { key: 'role', label: 'Role (contains)', type: 'text' },
+  { key: 'role', label: 'Role (contains)', type: 'text', free: true },
   { key: 'never', label: 'Never signed in', type: 'bool', trueLabel: 'Users who never signed in', falseLabel: 'Users who have signed in' },
 ];
 const roleText = (u: UserRow) => (u.roles ?? []).map((r) => r.name).join(', ');

@@ -902,7 +902,8 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     }
     if (probe && Array.isArray(probe.dns_mx) && probe.dns_mx.length) out.push({ label: 'Email security', value: `${probe.spf ? 'SPF ✓' : 'SPF ✗'} · ${probe.dmarc ? 'DMARC ✓' : 'DMARC ✗'}`, tone: probe.spf && probe.dmarc ? 'ok' : 'warn' });
     const svc = extExposedServices(probe);
-    if (svc.length) out.push({ label: 'Exposed services', value: String(svc.length) });
+    // opens the overview's "Exposed services" table (Web, TLS & Exposure pane), which lists exactly these
+    if (svc.length) out.push({ label: 'Exposed services', value: String(svc.length), href: '?a.ov=g:web' });
     const of = K.openFindings ?? 0;
     out.push({ label: 'Open findings', value: highCount ? `${of} · ${highCount} high` : String(of), tone: of ? (highCount ? 'bad' : 'warn') : 'ok' });
     return out;

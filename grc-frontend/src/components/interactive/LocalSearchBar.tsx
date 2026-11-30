@@ -10,8 +10,10 @@
  * Enum facets without `options` get their options from the rows, so the filter menu only offers real values.
  */
 import { useMemo, type ReactNode } from 'react';
-import type { Facet } from '@/lib/interactive/entities';
-import { SmartSearch, applySmartSearch, useUrlSmartSearch } from './SmartSearch';
+import type { EntityKey, Facet } from '@/lib/interactive/entities';
+import type { Filters } from '@/lib/interactive/filters';
+import { Drill } from './Drill';
+import { SmartSearch, applySmartSearch, localCounter, useUrlSmartSearch } from './SmartSearch';
 
 export function useLocalSearch<Row>(rows: Row[], cfg: {
   noun: string; placeholder: string; ns?: string;
@@ -20,6 +22,8 @@ export function useLocalSearch<Row>(rows: Row[], cfg: {
   facets?: Facet[];
   value?: (row: Row, facetKey: string) => unknown;
   children?: ReactNode;
+  /** the same records as an entity: the count opens them in the drawer (when no search or filter narrows the list) */
+  drill?: { entity: EntityKey; filters: Filters };
 }) {
   const [s, setS] = useUrlSmartSearch(cfg.ns ?? 'f');
   const value = cfg.value ?? cfg.text;
@@ -30,8 +34,9 @@ export function useLocalSearch<Row>(rows: Row[], cfg: {
   const active = !!s.q || Object.keys(s.filters).length > 0;
   const clear = () => setS({ q: '', matchOn: [], filters: {} });
   const bar = (
-    <SmartSearch facets={facets} searchFields={cfg.fields} value={s} onChange={setS} placeholder={cfg.placeholder}>
-      <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={shown.length}>{shown.length}</b>{active ? ` of ${rows.length}` : ''} {cfg.noun}</span>
+    <SmartSearch facets={facets} searchFields={cfg.fields} value={s} onChange={setS} placeholder={cfg.placeholder}
+      counter={localCounter(cfg.noun, rows, s, facets, { fields: cfg.fields.map((f) => f.key), text: cfg.text, value })}>
+      <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={shown.length}>{cfg.drill ? <Drill entity={cfg.drill.entity} scope="none" filters={cfg.drill.filters} count={shown.length} disabled={active} label={cfg.noun.replace(/^./, (c) => c.toUpperCase())} variant="text" as="span">{shown.length}</Drill> : shown.length}</b>{active ? ` of ${rows.length}` : ''} {cfg.noun}</span>
       {cfg.children}
     </SmartSearch>
   );

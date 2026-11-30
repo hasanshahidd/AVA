@@ -161,7 +161,8 @@ function Head({ title, right }: { title: string; right?: React.ReactNode }) {
   return <div className="ch"><h4>{title}</h4>{right}</div>;
 }
 function Count({ n }: { n: number }) {
-  return <span className="chip" style={{ background: '#EEF1F3', color: '#6B7787' }}>{n}</span>;
+  // the count of the list directly below: it takes you to that list
+  return <span className="chip" style={{ background: '#EEF1F3', color: '#6B7787' }}><a href="#asset-rel-list" title={`The ${n} relationships listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{n}</a></span>;
 }
 function Empty({ text, hint }: { text: string; hint?: string }) {
   return (
@@ -370,6 +371,7 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
       )}
 
       {/* ===== relationships table ===== */}
+      <div id="asset-rel-list" />
       <Card>
         <Head
           title="All relationships"

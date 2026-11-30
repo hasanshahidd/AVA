@@ -132,7 +132,7 @@ export default function ConnectionsPage() {
   });
   const connections: Connection[] = connectionsData?.data?.connections || [];
   const connSearch = useLocalSearch(connections, {
-    noun: 'connections', placeholder: 'Search scanner connections: name, scanner, console URL…',
+    noun: 'connections', drill: { entity: 'connectors', filters: { kind: 'scanner' } }, placeholder: 'Search scanner connections: name, scanner, console URL…',
     fields: [{ key: 'connection_name', label: 'Name' }, { key: 'integration_type', label: 'Scanner' }, { key: 'console_url', label: 'Console URL' }],
     facets: [{ key: 'integration_type', label: 'Scanner', type: 'enum' }, { key: 'status', label: 'Status', type: 'enum' }],
     text: (c, f) => (c as unknown as Record<string, unknown>)[f],

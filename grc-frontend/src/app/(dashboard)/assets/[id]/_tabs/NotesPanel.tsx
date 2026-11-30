@@ -92,7 +92,7 @@ export default function NotesPanel({ entityType, entityId }: { entityType: Entit
   return (
     <div style={{ background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 15, boxShadow: '0 1px 2px rgba(16,24,40,.04)', overflow: 'hidden', fontFamily: "'Poppins',system-ui,sans-serif", fontSize: 13.5, color: INK }}>
       {/* Header — icon + title + guide markers + count badge */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '13px 16px', borderBottom: `1px solid ${BORDER2}` }}>
+      <div id="asset-notes-list" style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '13px 16px', borderBottom: `1px solid ${BORDER2}` }}>
         <MessageSquare className="h-4 w-4 flex-shrink-0" style={{ color: AC_STRONG }} strokeWidth={1.8} />
         <span style={{ fontSize: 12.5, fontWeight: 600 }}>Notes</span>
         <GuideMarker id={`${gPrefix}.notesWhy`} n={1} />
@@ -101,7 +101,7 @@ export default function NotesPanel({ entityType, entityId }: { entityType: Entit
           className="tabular-nums"
           style={{ marginLeft: 'auto', fontSize: 11, fontWeight: 600, color: MUTED, background: BORDER2, borderRadius: 999, padding: '2px 9px' }}
         >
-          {items.length}
+          <a href="#asset-notes-list" title={`The ${items.length} notes listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{items.length}</a>
         </span>
       </div>
 

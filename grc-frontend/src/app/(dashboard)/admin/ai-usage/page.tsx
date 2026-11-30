@@ -2,6 +2,7 @@
 
 import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { AiCalls, type CallsDrill } from './_calls';
+import { OneWindow } from '@/components/interactive/OneWindow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   adminApi,
@@ -12,15 +13,16 @@ import {
 
 /* ------------------------------------------------------------------ tokens */
 const C = {
-  pageBg: '#F4F3EE', card: '#FFFFFF', cardBorder: '#E3E2D9', rowBorder: '#F2F1E9',
-  subtle: '#FAF9F4', subtle2: '#FCFBF7', ink: '#1C221F', ink2: '#39423C', muted: '#5B655F',
-  faint: '#77807A', disabled: '#9BA69F', track: '#EDECE4', inputBorder: '#DDDDD4',
-  green: '#0E5A46', greenHover: '#0A483A', amber: '#B08420', rust: '#A33B1F',
-  rustBg: '#F7E4DC', rustBorder: '#E4BCA9', rustText: '#7A2D17', sep: '#C6CBC6',
-  slateFallback: '#55606B',
+  pageBg: '#F4F6F7', card: '#FFFFFF', cardBorder: '#E7EBF0', rowBorder: '#EEF1F5',
+  subtle: '#F8FAFC', subtle2: '#FBFCFD', ink: '#0F172A', ink2: '#334155', muted: '#64748B',
+  faint: '#8A95A1', disabled: '#AEB8C2', track: '#EEF1F5', inputBorder: '#D8DEE4',
+  green: '#005B96', greenHover: '#014A81', amber: '#9A6410', rust: '#B23A3A',
+  rustBg: '#FBEAEA', rustBorder: '#F0C9C9', rustText: '#7F1D1D', sep: '#CBD5E1',
+  slateFallback: '#64748B',
 };
-const SANS = '"IBM Plex Sans", system-ui, -apple-system, Segoe UI, sans-serif';
-const MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+// the product's own type (V4 F46: the page had its own IBM Plex + green/beige palette)
+const SANS = 'inherit';
+const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const GRID = 'minmax(170px,1fr) 84px 72px minmax(90px,120px) 60px';
 
 /* ------------------------------------------------------------------ format */
@@ -76,16 +78,6 @@ export default function TokenUsagePage() {
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [live, setLive] = useState(true);
   const firstPaint = useRef(true);
-
-  // Load IBM Plex at runtime (progressive enhancement; falls back to system fonts).
-  useEffect(() => {
-    const id = 'ibm-plex-fonts';
-    if (document.getElementById(id)) return;
-    const link = document.createElement('link');
-    link.id = id; link.rel = 'stylesheet';
-    link.href = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap';
-    document.head.appendChild(link);
-  }, []);
 
   const load = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true); else setLoading(true);
@@ -186,7 +178,8 @@ export default function TokenUsagePage() {
         @keyframes tuBar{from{transform:scaleY(0)}to{transform:scaleY(1)}}
         @keyframes tuFade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
         @keyframes tuPulse{0%,100%{opacity:1}50%{opacity:.3}}
-        .tu-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+        .tu-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+        .tu-click{cursor:pointer}.tu-click:hover{border-color:#B3CDE0!important}
         .tu-row2{display:grid;grid-template-columns:2fr 1fr;gap:14px}
         @media(max-width:1100px){.tu-row2{grid-template-columns:1fr}}
         @media(max-width:720px){.tu-cards{grid-template-columns:repeat(2,1fr)}}
@@ -200,22 +193,14 @@ export default function TokenUsagePage() {
         .tu-bar{transform-origin:bottom;animation:tuBar .5s ease both}
       `}</style>
 
-      <div style={{ maxWidth: 1240, margin: '0 auto', padding: '2px 2px 20px' }}>
-        {/* breadcrumb */}
-        <div style={{ fontSize: 12.5, color: C.faint, display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span>Administration</span>
-          <span style={{ color: C.sep }}>/</span>
-          <span style={{ color: C.ink, fontWeight: 500 }}>Token usage</span>
-        </div>
-
-        {/* header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 10, flexWrap: 'wrap' }}>
+      <div style={{ maxWidth: 1240, margin: '0 auto', padding: '2px 2px 0' }}>
+        {/* header (the app's header band carries the breadcrumb and the title) */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 26, fontWeight: 600, letterSpacing: '-0.4px' }}>Token usage</h1>
-            <p style={{ margin: '6px 0 0', fontSize: 13.5, color: C.muted }}>
+            <p style={{ margin: 0, fontSize: 13, color: C.muted }}>
               AI token consumption across modules · {data?.range_label ?? '—'}
             </p>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginTop: 7 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginTop: 4 }}>
               <span style={{ width: 7, height: 7, borderRadius: '50%', background: live ? C.green : C.disabled, animation: live && !refreshing ? 'tuPulse 1.8s ease-in-out infinite' : undefined }} />
               <span style={{ fontSize: 12, color: C.faint }}>
                 {refreshing ? 'Refreshing…' : live ? 'Live' : 'Paused'}
@@ -261,7 +246,8 @@ export default function TokenUsagePage() {
         {loading || !data ? (
           <div style={{ padding: '80px 0', textAlign: 'center', color: C.faint, fontSize: 14 }}>Loading token usage…</div>
         ) : (
-          <>
+          /* one window: the page never scrolls as a whole, this region scrolls inside itself */
+          <OneWindow style={{ marginTop: 10, paddingBottom: 12 }}>
             {/* alert banner */}
             {data.alert && (
               <div style={{ marginTop: 20, background: C.rustBg, border: `1px solid ${C.rustBorder}`, borderRadius: 10, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, animation: animate ? 'tuFade .4s ease both' : undefined }}>
@@ -271,9 +257,9 @@ export default function TokenUsagePage() {
               </div>
             )}
 
-            {/* summary cards */}
-            <div className="tu-cards" style={{ marginTop: 14, animation: animate ? 'tuFade .45s ease .05s both' : undefined }}>
-              <SummaryCard label="Tokens used">
+            {/* summary cards: each opens the AI calls of the period behind its figures */}
+            <div className="tu-cards" style={{ marginTop: data.alert ? 12 : 0, animation: animate ? 'tuFade .45s ease .05s both' : undefined }}>
+              <SummaryCard label="Tokens used" onOpen={() => openCalls({ title: `AI calls · ${data.range_label}`, from: rangeDateFrom() })}>
                 <BigNum>{fmtTokens(data.summary.total_tokens)}</BigNum>
                 <div style={{ marginTop: 12, height: 6, background: C.track, borderRadius: 3, overflow: 'hidden' }}>
                   <div style={{ height: '100%', borderRadius: 3, width: `${Math.min(data.quota.cycle_pct, 100)}%`, background: data.quota.cycle_pct > 85 ? C.rust : C.green }} />
@@ -281,44 +267,43 @@ export default function TokenUsagePage() {
                 <Caption>{data.quota.cycle_pct}% of {fmtTokens(data.quota.monthly_quota)} monthly quota</Caption>
               </SummaryCard>
 
-              <SummaryCard label="Estimated cost">
+              <SummaryCard label="Estimated cost" onOpen={() => openCalls({ title: `AI calls · ${data.range_label}`, from: rangeDateFrom() })}>
                 <BigNum>{data.cost_configured ? money(data.summary.total_cost) : '—'}</BigNum>
                 <Caption style={{ marginTop: 25 }}>
                   {data.cost_configured ? `Blended rate ${money(data.blended_rate_per_million)} / 1M tokens` : 'Rate not configured'}
                 </Caption>
               </SummaryCard>
 
-              <SummaryCard label="Daily average">
+              <SummaryCard label="Daily average" onOpen={() => openCalls({ title: `AI calls · ${data.range_label}`, from: rangeDateFrom() })}>
                 <BigNum>{fmtTokens(data.summary.daily_average)}</BigNum>
                 <Caption style={{ marginTop: 12 }}>
                   <Trend v={data.summary.trend_pct} /> <span style={{ color: C.muted }}>vs previous period</span>
                 </Caption>
               </SummaryCard>
 
-              {/* top module — inverted */}
-              <div style={{ background: C.ink, border: `1px solid ${C.ink}`, borderRadius: 12, padding: '18px 20px', color: C.pageBg }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#9BA69F', textTransform: 'uppercase', letterSpacing: '0.6px' }}>Top module</div>
+              {/* top module: a product card like its neighbours (was an off-palette black tile) */}
+              <SummaryCard label="Top module" onOpen={() => openCalls({ title: `AI calls · ${data.range_label}`, from: rangeDateFrom() })}>
                 {data.top_module ? (
                   <>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 }}>
                       <span style={{ width: 9, height: 9, borderRadius: 3, background: data.top_module.color, flex: 'none' }} />
                       <span style={{ fontSize: 16, fontWeight: 600 }}>{data.top_module.label}</span>
                     </div>
-                    <div style={{ fontSize: 12.5, color: '#9BA69F', marginTop: 10 }}>
-                      <b style={{ fontFamily: MONO, fontSize: 14, fontWeight: 600, color: C.pageBg }}>{fmtTokens(data.top_module.tokens)}</b> · {data.top_module.share}% of all usage
+                    <div style={{ fontSize: 12.5, color: C.muted, marginTop: 10 }}>
+                      <b style={{ fontFamily: MONO, fontSize: 14, fontWeight: 600, color: C.ink }}>{fmtTokens(data.top_module.tokens)}</b> · {data.top_module.share}% of all usage
                     </div>
                   </>
-                ) : <div style={{ marginTop: 12, color: '#9BA69F', fontSize: 13 }}>No usage yet</div>}
-              </div>
+                ) : <div style={{ marginTop: 12, color: C.faint, fontSize: 13 }}>No usage yet</div>}
+              </SummaryCard>
             </div>
 
             {/* chart row */}
-            <div className="tu-row2" style={{ marginTop: 14, animation: animate ? 'tuFade .45s ease .12s both' : undefined }}>
+            <div className="tu-row2" style={{ marginTop: 12, animation: animate ? 'tuFade .45s ease .12s both' : undefined }}>
               {/* usage over time */}
               <Card>
                 <CardHead title="Usage over time" hint="stacked by module · click a bar to list its AI calls · click legend to isolate" />
                 <div style={{ padding: '14px 20px 16px' }}>
-                  <div style={{ height: 180, display: 'flex', alignItems: 'flex-end', gap: (chart && chart.totals.length > 40) ? 2 : 4 }}>
+                  <div style={{ height: 150, display: 'flex', alignItems: 'flex-end', gap: (chart && chart.totals.length > 40) ? 2 : 4 }}>
                     {chart && chart.totals.map((tot, i) => {
                       const pt = data.series[i];
                       const dateLabel = fmtAxis(pt.date);
@@ -356,7 +341,7 @@ export default function TokenUsagePage() {
                         <button key={m.module_key} className="tu-legend"
                           onClick={() => setHidden((p) => ({ ...p, [m.module_key]: !p[m.module_key] }))}
                           style={{ display: 'flex', alignItems: 'center', gap: 6, border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 99, padding: '3px 8px', fontSize: 12, fontFamily: SANS, color: off ? C.disabled : C.ink2, textDecoration: off ? 'line-through' : 'none' }}>
-                          <span style={{ width: 9, height: 9, borderRadius: 3, background: off ? '#D5D4CA' : m.color }} />
+                          <span style={{ width: 9, height: 9, borderRadius: 3, background: off ? '#CBD5E1' : m.color }} />
                           {m.label}
                         </button>
                       );
@@ -374,7 +359,10 @@ export default function TokenUsagePage() {
                       No module budgets set. <button onClick={() => setShowBudgets(true)} className="tu-link" style={{ background: 'none', border: 'none', color: C.green, cursor: 'pointer', fontWeight: 600, fontFamily: SANS, fontSize: 12.5 }}>Set budgets →</button>
                     </div>
                   ) : data.utilization.map((u) => (
-                    <div key={u.module_key} style={{ padding: '11px 0', borderBottom: `1px solid ${C.rowBorder}` }}>
+                    <div key={u.module_key} role="button" tabIndex={0} className="tu-click" title={`List the AI calls of ${u.label} in this period`}
+                      onClick={() => openCalls({ title: `AI calls of ${u.label} · ${data.range_label}`, module: u.module_key, from: rangeDateFrom() })}
+                      onKeyDown={(e) => { if (e.key === 'Enter') openCalls({ title: `AI calls of ${u.label} · ${data.range_label}`, module: u.module_key, from: rangeDateFrom() }); }}
+                      style={{ padding: '11px 0', borderBottom: `1px solid ${C.rowBorder}` }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, color: C.ink2 }}>
                           <span style={{ width: 8, height: 8, borderRadius: '50%', background: u.color }} />{u.label}
@@ -389,7 +377,8 @@ export default function TokenUsagePage() {
                       </div>
                     </div>
                   ))}
-                  <div style={{ borderTop: data.utilization.length ? `1px solid #EFEEE6` : 'none', marginTop: 4, padding: '12px 0 8px', fontSize: 12, color: C.muted }}>
+                  <div role="button" tabIndex={0} className="tu-click" title="List the AI calls of this period" onClick={() => openCalls({ title: `AI calls · ${data.range_label}`, from: rangeDateFrom() })}
+                    style={{ borderTop: data.utilization.length ? `1px solid #EEF1F5` : 'none', marginTop: 4, padding: '12px 0 8px', fontSize: 12, color: C.muted }}>
                     Projected month-end usage:{' '}
                     <b style={{ fontFamily: MONO, color: data.projection_note.over ? C.rust : C.ink2 }}>{fmtTokens(data.projection_note.value)}</b>{' '}
                     of {fmtTokens(data.projection_note.quota)} quota
@@ -399,7 +388,7 @@ export default function TokenUsagePage() {
             </div>
 
             {/* table row */}
-            <div className="tu-row2" style={{ marginTop: 14, animation: animate ? 'tuFade .45s ease .2s both' : undefined }}>
+            <div className="tu-row2" style={{ marginTop: 12, animation: animate ? 'tuFade .45s ease .2s both' : undefined }}>
               {/* usage by module */}
               <Card>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '13px 20px', borderBottom: `1px solid ${C.rowBorder}`, flexWrap: 'wrap' }}>
@@ -444,14 +433,16 @@ export default function TokenUsagePage() {
                           <span style={{ textAlign: 'right' }}><Trend v={m.trend} /></span>
                         </div>
                         {open && m.features.map((f) => (
-                          <div key={f.feature_key} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '7px 22px', borderTop: `1px solid ${C.rowBorder}`, background: C.subtle2, alignItems: 'center' }}>
+                          <div key={f.feature_key} className="tu-row" title={`List the AI calls of ${f.label} in this period`}
+                            onClick={() => openCalls({ title: `AI calls of ${m.label} › ${f.label} · ${data.range_label}`, module: m.module_key, feature: f.feature_key, from: rangeDateFrom() })}
+                            style={{ cursor: 'pointer', display: 'grid', gridTemplateColumns: GRID, gap: 12, padding: '7px 22px', borderTop: `1px solid ${C.rowBorder}`, background: C.subtle2, alignItems: 'center' }}>
                             <span style={{ paddingLeft: 27, fontSize: 12.5, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.label}</span>
                             <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12, color: C.ink2 }}>
                               <button type="button" data-usage-mark="feature" data-tokens={f.tokens} title={`List the AI calls of ${f.label} in this period`} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}
                                 onClick={() => openCalls({ title: `AI calls of ${m.label} › ${f.label} · ${data.range_label}`, module: m.module_key, feature: f.feature_key, from: rangeDateFrom() })}>{fmtTokens(f.tokens)}</button>
                             </span>
                             <span style={{ textAlign: 'right', fontFamily: MONO, fontSize: 12, color: C.muted }}>{data.cost_configured ? money(f.cost) : '—'}</span>
-                            <ShareCell share={f.share} color="#C9C8BE" thin />
+                            <ShareCell share={f.share} color="#B3CDE0" thin />
                             <span style={{ textAlign: 'right' }}><Trend v={f.trend} /></span>
                           </div>
                         ))}
@@ -492,7 +483,8 @@ export default function TokenUsagePage() {
                       </div>
                     );
                   })}
-                  <div style={{ padding: '13px 0', fontSize: 12, color: C.muted }}>
+                  <div role="button" tabIndex={0} className="tu-click" title="List the AI calls of this period" onClick={() => openCalls({ title: `AI calls · ${data.range_label}`, from: rangeDateFrom() })}
+                    style={{ padding: '13px 0', fontSize: 12, color: C.muted }}>
                     {fmtFull(data.active_user_count)} active user{data.active_user_count === 1 ? '' : 's'} consumed tokens this period.
                   </div>
                 </div>
@@ -501,10 +493,10 @@ export default function TokenUsagePage() {
 
             {drillOpen && <AiCalls drill={drillOpen} onClose={() => dr.clear()} />}
 
-            <div style={{ marginTop: 16, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
+            <div style={{ marginTop: 12, fontSize: 11.5, color: C.disabled, textAlign: 'center' }}>
               Token counts are captured per provider call · cost estimated at the configured blended rate · trends compare against the immediately preceding window.
             </div>
-          </>
+          </OneWindow>
         )}
       </div>
 
@@ -525,9 +517,11 @@ function CardHead({ title, hint }: { title: string; hint?: string }) {
     </div>
   );
 }
-function SummaryCard({ label, children }: { label: string; children: React.ReactNode }) {
+function SummaryCard({ label, children, onOpen }: { label: string; children: React.ReactNode; onOpen?: () => void }) {
   return (
-    <div style={{ background: C.card, border: `1px solid ${C.cardBorder}`, borderRadius: 12, padding: '18px 20px' }}>
+    <div role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} className={onOpen ? 'tu-click' : undefined}
+      title={onOpen ? 'List the AI calls behind this figure' : undefined} onClick={onOpen} onKeyDown={onOpen ? (e) => { if (e.key === 'Enter') onOpen(); } : undefined}
+      style={{ background: C.card, border: `1px solid ${C.cardBorder}`, borderRadius: 12, padding: '14px 18px' }}>
       <div style={{ fontSize: 12, fontWeight: 600, color: C.faint, textTransform: 'uppercase', letterSpacing: '0.6px' }}>{label}</div>
       {children}
     </div>

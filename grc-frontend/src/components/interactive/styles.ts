@@ -16,7 +16,12 @@ export const DRILL_CSS = `
 .idr[data-variant="cell"]:hover,.idr[data-variant="cell"][data-peek]{box-shadow:inset 0 0 0 2px #005B96}
 .idr[data-variant="mark"]:hover,.idr[data-variant="mark"][data-peek]{filter:brightness(1.12) saturate(1.1);box-shadow:0 0 0 2px #fff,0 0 0 4px rgba(0,91,150,.55)}
 svg .idr[data-variant="mark"]:hover{filter:brightness(1.12);stroke:#0F172A;stroke-width:1.5}
-.idr[data-variant="text"]{border-radius:4px}
+.idr[data-variant="text"]{border-radius:4px;text-decoration:underline dotted rgba(0,91,150,.5);text-decoration-thickness:1px;text-underline-offset:3px}
+/* visible at rest and on hover (owner, 30 Nov): a row shows a tint + an arrow, a cell a ring + an arrow */
+.idr[data-variant="row"]:not(tr),.idr[data-variant="cell"]{position:relative}
+.idr[data-variant="row"]:not(tr):not([data-hit]):hover::after,.idr[data-variant="cell"]:not([data-hit]):hover::after{content:"→";position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#005B96;pointer-events:none;background:rgba(255,255,255,.85);border-radius:4px;padding:0 2px}
+.idr[data-variant="cell"]:hover{background:rgba(0,91,150,.05)}
+tr.idr:hover>td:last-child{box-shadow:inset -3px 0 0 #005B96}
 .idr[data-variant="text"]:hover,.idr[data-variant="text"][data-peek]{color:#005B96;text-decoration:underline;text-underline-offset:2px}
 .idr[data-selected]{background:rgba(0,91,150,.10)}
 .idr[data-variant="cell"][data-selected],.idr[data-variant="mark"][data-selected]{box-shadow:inset 0 0 0 2px #005B96}

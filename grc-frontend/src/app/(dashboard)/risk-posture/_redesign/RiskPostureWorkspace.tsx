@@ -352,22 +352,23 @@ export default function RiskPostureWorkspace() {
                   ? <><Hl>{D.topIntDriver.label}</Hl> is the biggest driver of internal risk (<Hl>{D.topIntDriver.value}</Hl> avg pts).</>
                   : <>External exposure is the only scored dimension so far.</>}
               </Insight>
-              <div className="flex flex-1 flex-col gap-3">
+              <div className="flex flex-col gap-4">
                 {[
                   { show: D.int.length > 0 && D.intDrivers.length > 0, label: 'Internal', k: 'internal' as const, c: '#475569', bg: '#F1F5F9', note: 'tunable weights', rows: D.intDrivers },
                   { show: D.ext.length > 0 && D.extDrivers.length > 0, label: 'External', k: 'external' as const, c: T.base, bg: alpha(T.base, 0.07), note: 'outside-in model', rows: D.extDrivers },
                 ].filter((g) => g.show).map((g) => {
                   const max = Math.max(1, ...g.rows.map((r) => r.n ?? 0));
                   return (
-                    <div key={g.label} className="flex flex-1 flex-col">
+                    <div key={g.label} className="flex flex-col">
                       <div className="flex items-center gap-2 rounded-[8px] py-[6px] pl-3 pr-2.5" style={{ background: g.bg, boxShadow: `inset 3px 0 0 ${g.c}` }}>
                         <h3 className="m-0 whitespace-nowrap font-semibold !text-[12px] !leading-[1.3]" style={{ color: g.c }}>{g.label} assets</h3>
                         <Drill entity="riskAssets" filters={{ side: g.k }} count={n({ side: g.k })} label={`${g.label} hosts`} variant="text" className="shrink-0 rounded-full border-0 bg-white px-[7px] text-[10.5px] font-semibold leading-[18px] tabular-nums" style={{ color: g.c }}>{nfmt(n({ side: g.k }))}</Drill>
                         <span className="ml-auto text-[10.5px] text-[#64748B]">{g.note}</span>
                       </div>
-                      <div className="flex flex-1 flex-col pl-3 pt-2.5">
+                      {/* rows sit together under their group (owner: no stretched gaps between bars) */}
+                      <div className="flex flex-col pl-3 pt-2">
                         {/* bar = avg points the dimension adds; the drill lists the hosts measured on it, ranked by their points */}
-                        <ul className="m-0 flex flex-1 list-none flex-col justify-between gap-[3px] p-0">
+                        <ul className="m-0 flex list-none flex-col gap-[2px] p-0">
                           {g.rows.slice(0, 4).map((r) => {
                             const measured = n({ dim: r.key, side: g.k });
                             return (

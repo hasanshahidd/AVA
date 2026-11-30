@@ -169,7 +169,7 @@ export const ASSET_FACETS: Facet[] = [
   ...DIMS.map(({ key, label, type, options, trueLabel, falseLabel }) => ({ key, label, type, options, trueLabel, falseLabel })),
   { key: 'rollup', label: 'Roll-up', type: 'bool', trueLabel: 'One row per domain', falseLabel: 'Every host' },
   { key: 'scope', label: 'Scope', type: 'enum', options: [{ value: 'all', label: 'All hosts, sweep-only included' }] },
-  { key: 'id', label: 'Asset', type: 'text' },
+  { key: 'id', label: 'Asset', type: 'text', pick: false },
 ];
 
 /** A row's value on a dimension as the filter string that selects it ('none' = no value; bool = '1' / '0'). */

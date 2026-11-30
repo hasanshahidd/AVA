@@ -24,6 +24,8 @@ type PageFilterApi = {
   toggle: (datum: Filters, multiKeys?: string[]) => void;
   exclude: (key: string, value: string, isBool?: boolean) => void;
   remove: (key: string) => void; clear: () => void;
+  /** replace one key's value (a chip edited in the "+ Filter" picker); null removes it */
+  set: (key: string, value: string | null) => void;
   selection: (datum: Filters, multiKeys?: string[]) => 'selected' | 'dimmed' | null;
 };
 const Ctx = createContext<PageFilterApi | null>(null);
@@ -35,6 +37,7 @@ export function PageFilterProvider({ children }: { children: ReactNode }) {
     toggle: (datum, multiKeys = []) => url.replaceAll(toggleIn(url.filters, datum, multiKeys)),
     exclude: (key, value, isBool = false) => url.replaceAll(excludeIn(url.filters, key, value, isBool)),
     remove: (key) => url.set(key, null),
+    set: (key, value) => url.set(key, value),
     clear: () => url.clear(),
     selection: (datum, multiKeys = []) => selectionIn(url.filters, datum, multiKeys),
   }), [url]);

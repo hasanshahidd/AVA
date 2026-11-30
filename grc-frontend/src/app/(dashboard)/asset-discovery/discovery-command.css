@@ -8,7 +8,7 @@
   --ink:#0F172A;--ink2:#334155;--muted:#64748B;--faint:#94A3B8;
   --line:#E2E5EC;--line2:#EEF1F6;
   --mint:#005B96;--mint2:#014A81;--mint-soft:#EFF5FA;
-  --dark:#1E1B4B;
+  --dark:#005B96;/* product accent (was indigo #1E1B4B, V4 F46) */
   --slate:#3C5F86;--slate-soft:#EAF0F5;
   --amber:#9A6A16;--amber-soft:#F6EFDD;
   --red:#AE3B47;--red-soft:#F7E9EA;
@@ -58,7 +58,7 @@
 .disc-cc .estate-track{height:8px;border-radius:999px;background:var(--line2);overflow:hidden}
 .disc-cc .estate-track i{display:block;height:100%;border-radius:999px;transition:width .4s ease}
 .disc-cc .estate-track .bar-net{background:var(--slate)}
-.disc-cc .estate-track .bar-easm{background:#8b5cf6}
+.disc-cc .estate-track .bar-easm{background:#6A54C9}
 .disc-cc .estate-track .bar-linked{background:var(--mint)}
 .disc-cc .estate-track .bar-conn{background:var(--mint2)}
 .disc-cc .estate-track .bar-wait{background:var(--amber)}

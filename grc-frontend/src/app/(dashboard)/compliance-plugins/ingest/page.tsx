@@ -474,9 +474,10 @@ export default function CisIngestPage() {
         </div>
       </section>
 
-      <section className="border rounded-lg p-4 bg-white">
+      <section id="review-queue" className="border rounded-lg p-4 bg-white">
         <h2 className="font-medium mb-3">
-          Review queue ({reviewQ.data?.total_pending ?? reviewQ.data?.plugins?.length ?? 0})
+          {/* the count of the queue listed right below: it takes you to that list */}
+          Review queue (<a href="#review-queue" className="text-inherit hover:underline" title="The plugins waiting for review, listed below">{reviewQ.data?.total_pending ?? reviewQ.data?.plugins?.length ?? 0}</a>)
           {(reviewQ.data?.total_pending ?? 0) > (reviewQ.data?.plugins?.length ?? 0) && (
             <span className="ml-2 text-xs font-normal text-amber-600">
               · showing first {reviewQ.data?.plugins?.length}

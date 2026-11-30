@@ -18,7 +18,7 @@
  */
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, MoreHorizontal } from 'lucide-react';
-import { SmartSearch, applySmartSearch, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from '@/components/interactive/SmartSearch';
+import { SmartSearch, applySmartSearch, localCounter, useUrlSmartSearch, EMPTY_SEARCH, type SmartSearchState } from '@/components/interactive/SmartSearch';
 import { useOverlays } from '@/components/interactive/overlays';
 import { SavedViews } from '@/components/interactive/SavedViews';
 import type { EntityDef, Facet } from './entities/types';
@@ -93,7 +93,7 @@ export function useListSearch<R>(def: ListDef<R>, all: R[]) {
     if (!active) { el.style.minHeight = ''; tall.current = el.offsetHeight; } else if (tall.current) el.style.minHeight = `${tall.current}px`;
   });
   return {
-    s, setS, rows, total: all.length, facets, active, box, sort, setSort,
+    s, setS, rows, all, total: all.length, facets, active, box, sort, setSort,
     q: s.q,
     clear: () => setS(EMPTY_SEARCH),
     /** one-click filter from a summary count: toggles `key = value` */
@@ -122,7 +122,8 @@ export function ListBar<R>({ def, list, className = '', slash = false, views, so
   };
   return (
     <div className={className} data-list={def.key} data-list-scope={def.scope} role="search" aria-label={`Search ${def.scope}`}>
-      <SmartSearch facets={list.facets} searchFields={def.fields.map(({ key, label }) => ({ key, label }))} value={list.s} onChange={list.setS} slash={slash} placeholder={`Search ${def.scope}…`}>
+      <SmartSearch facets={list.facets} searchFields={def.fields.map(({ key, label }) => ({ key, label }))} value={list.s} onChange={list.setS} slash={slash}
+        counter={localCounter(def.key, list.all, list.s, def.facets ?? [], { fields: def.fields.map((f) => f.key), text: (r, k) => cell(def.fields.find((f) => f.key === k)?.get(r)), value: (r, k) => def.facets?.find((f) => f.key === k)?.get(r) })} placeholder={`Search ${def.scope}…`}>
         <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" aria-live="polite" title={`${list.rows.length} of ${list.total} ${def.scope}`}
           data-list-count={list.rows.length} data-list-total={list.total}>
           <b className="font-semibold text-[#0F172A]">{list.rows.length.toLocaleString()}</b> of {list.total.toLocaleString()}

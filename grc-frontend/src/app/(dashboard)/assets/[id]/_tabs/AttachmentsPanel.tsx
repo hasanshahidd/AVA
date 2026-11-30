@@ -113,7 +113,7 @@ export default function AttachmentsPanel({
           <FileCheck className="h-[18px] w-[18px] text-[#014A81] shrink-0" />
           <div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap">
             <h4 className="text-[12.5px] font-semibold text-[#0F1F2B]">Attachments</h4>
-            <span className="text-[#AEB8C2] font-medium text-[12.5px]">· {linked.length}</span>
+            <span className="text-[#AEB8C2] font-medium text-[12.5px]">· <a id="asset-attach-list" href="#asset-attach-list" title={`The ${linked.length} attachments listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{linked.length}</a></span>
             <GuideMarker id="asset.evidenceWhy" n={1} />
             <GuideMarker id="asset.evidenceModuleLink" n={2} />
           </div>

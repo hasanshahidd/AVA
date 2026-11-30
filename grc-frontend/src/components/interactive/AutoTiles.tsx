@@ -145,13 +145,15 @@ export function AutoTiles() {
           return !!at && (at === el || (el.contains(at) && !at.closest('button,a,input,select,th,td,[role="button"]')
             && !Array.from(at.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? '').trim())));
         };
+        // the whole 26px button box must be free, not just its centre (V4 F37: "10 fiel⋯", "1 asse⋯")
+        const boxFree = (cx: number, cy: number) => [-11, 0, 11].every((dx) => [-11, 0, 11].every((dy) => freeAt(cx + dx, cy + dy)));
         const small = !big(el, MENU_W, MENU_H);
-        const top = freeAt(r.right - 15, r.top + 15);
-        if (!small) holder.setAttribute('data-auto-menu', top ? '' : 'hover');
+        const top = boxFree(r.right - 17, r.top + 17);
+        if (!small && top) holder.setAttribute('data-auto-menu', '');
         else {
           // a small tile never carries a resting "⋯": on hover in a free corner (top right, else bottom right);
           // with both corners in use it shows on keyboard focus only, and the right-click menu serves the mouse
-          const bottom = !top && freeAt(r.right - 15, r.bottom - 15);
+          const bottom = !top && boxFree(r.right - 17, r.bottom - 17);
           holder.setAttribute('data-auto-menu', top || bottom ? 'hover' : 'focus');
           if (bottom) holder.setAttribute('data-auto-pos', 'br');
         }

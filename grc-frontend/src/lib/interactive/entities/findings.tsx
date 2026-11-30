@@ -66,14 +66,14 @@ const FACETS: Facet[] = [
   { key: 'cve', label: 'CVE', type: 'text' },
   { key: 'ai_pentest', label: 'AI pentest', type: 'bool', trueLabel: 'Raised by AI pentest', falseLabel: 'Not from AI pentest' },
   { key: 'priority', label: 'Contextual priority', type: 'enum', options: ['critical', 'high', 'medium', 'low', 'unscored'].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })) },
-  { key: 'family', label: 'Finding type', type: 'text' },   // ';'-separated plugin families ('uncategorized' = none)
-  { key: 'status', label: 'Status', type: 'text' },
+  { key: 'family', label: 'Finding type', type: 'text', sep: ';' },   // ';'-separated plugin families ('uncategorized' = none)
+  { key: 'status', label: 'Status', type: 'text', single: true },
   { key: 'analysable', label: 'Analysable', type: 'bool', trueLabel: 'Real vulnerability (CVE, CWE or CVSS vector)', falseLabel: 'Informational (nothing to analyse)' },
-  { key: 'scope', label: 'CTEM scope', type: 'text' },      // scope id: findings on that scope's assets
-  { key: 'ids', label: 'Selected findings', type: 'text' }, // csv of finding ids (a counter that names its findings)
-  { key: 'first_scan', label: 'First seen by scan run', type: 'text' },   // scan job id
-  { key: 'last_scan', label: 'Last seen by scan run', type: 'text' },     // scan job id
-  { key: 'report', label: 'Imported from report', type: 'text' },         // uploaded report id
+  { key: 'scope', label: 'CTEM scope', type: 'text', pick: false },      // scope id: findings on that scope's assets
+  { key: 'ids', label: 'Selected findings', type: 'text', pick: false }, // csv of finding ids (a counter that names its findings)
+  { key: 'first_scan', label: 'First seen by scan run', type: 'text', pick: false },   // scan job id
+  { key: 'last_scan', label: 'Last seen by scan run', type: 'text', pick: false },     // scan job id
+  { key: 'report', label: 'Imported from report', type: 'text', pick: false },         // uploaded report id
   { key: 'reach', label: 'Reachability', type: 'enum', options: REACH_OPTIONS },
   { key: 'assignee', label: 'Assignee', type: 'text' },                   // user id list, 'none' = unassigned
   { key: 'mitigated', label: 'Mitigation', type: 'bool', trueLabel: 'With mitigations', falseLabel: 'Without mitigations' },

@@ -21,6 +21,14 @@ export type Facet = {
   unit?: string;                                // range unit shown in chips: 'days', '%'
   trueLabel?: string; falseLabel?: string;      // bool wording in chips ("Internet-facing" / "Not internet-facing")
   hidden?: boolean;                             // an internal basis the user did not pick: never shown as a chip
+  /** false = an id a drill sets (selected ids, a scan run, a CTEM scope): not offered in the "+ Filter" picker */
+  pick?: false;
+  /** text facets the picker lists values for: one value only (the server takes one) */
+  single?: boolean;
+  /** separator for several picked values of a text facet (default ',' = OR) */
+  sep?: string;
+  /** genuinely free text (title, description): the picker offers a "contains…" box, not a value list */
+  free?: boolean;
 };
 
 export type CellCtx = { q: string };

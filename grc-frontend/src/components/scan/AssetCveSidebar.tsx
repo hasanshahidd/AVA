@@ -9,6 +9,7 @@
  */
 import { useMemo, useState } from 'react';
 import { Server, Globe, Search, ChevronDown, ChevronRight } from 'lucide-react';
+import { AssetsNum } from '@/components/interactive/AssetsNum';
 
 export interface SidebarAsset {
   id: number;
@@ -111,7 +112,7 @@ export function AssetCveSidebar({
       <div style={{ padding: '11px 13px', borderBottom: `1px solid ${BORDER}` }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 9 }}>
           <span style={{ fontSize: 12.5, fontWeight: 700, color: INK }}>{title}</span>
-          <span style={{ fontSize: 11, color: FAINT }}>{assets.length}</span>
+          <span style={{ fontSize: 11, color: FAINT }}><AssetsNum ids={assets.map((a) => a.id)} label={`${title}: the assets in this list`}>{assets.length}</AssetsNum></span>
         </div>
         <div style={{ position: 'relative' }}>
           <Search size={14} style={{ position: 'absolute', left: 9, top: 9, color: FAINT }} />

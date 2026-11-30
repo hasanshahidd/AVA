@@ -124,7 +124,7 @@ const ASSET_FACETS: Facet[] = [
   { key: 'family', label: 'OS family', type: 'enum' },
   { key: 'benchmark', label: 'Benchmark', type: 'enum' },
   { key: 'has_failures', label: 'Failing checks', type: 'bool', trueLabel: 'Has failing checks', falseLabel: 'No failing checks' },
-  { key: 'id', label: 'Asset', type: 'text' },
+  { key: 'id', label: 'Asset', type: 'text', pick: false },
 ];
 const ASSET_SORTS: Record<string, (a: CisAssetRow, b: CisAssetRow) => number> = {
   rate: (a, b) => (cisRateOf(a) ?? 101) - (cisRateOf(b) ?? 101),

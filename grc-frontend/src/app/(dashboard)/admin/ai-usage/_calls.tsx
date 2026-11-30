@@ -16,23 +16,23 @@ import { AI_CALLS } from '@/lib/interactive/pageLists';
 export type CallsDrill = { title: string; module?: string; feature?: string; user?: string; from: string; to?: string };
 
 const LIMIT = 500;   // the events endpoint's own maximum
-const TH = 'border-b border-[#E3E2D9] bg-[#FAF9F4] px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.4px] text-[#77807A]';
-const TD = 'border-b border-[#F2F1E9] px-3 py-1.5 text-[12.5px] text-[#39423C]';
+const TH = 'border-b border-[#E7EBF0] bg-[#F8FAFC] px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.4px] text-[#8A95A1]';
+const TD = 'border-b border-[#EEF1F5] px-3 py-1.5 text-[12.5px] text-[#334155]';
 
 /** Pure view over already-loaded calls (the fixture page renders this with fixture rows). */
 export function AiCallsList({ title, rows, total, loading = false, onClose }: { title: string; rows: any[]; total: number; loading?: boolean; onClose?: () => void }) {
   const L = useListSearch(AI_CALLS, rows);
   const tokens = L.rows.reduce((s: number, e: any) => s + (e.total_tokens || 0), 0);
   return (
-    <section data-ai-calls className="mt-[14px] overflow-hidden rounded-[12px] border border-[#E3E2D9] bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2F1E9] px-5 py-3">
+    <section data-ai-calls className="mt-[14px] overflow-hidden rounded-[12px] border border-[#E7EBF0] bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF1F5] px-5 py-3">
         <div>
-          <div className="text-[14.5px] font-semibold text-[#1C221F]" data-ai-calls-title>{title}</div>
-          <div className="mt-0.5 text-[12px] text-[#77807A]" data-ai-calls-total={total} data-ai-calls-tokens={tokens}>
+          <div className="text-[14.5px] font-semibold text-[#0F172A]" data-ai-calls-title>{title}</div>
+          <div className="mt-0.5 text-[12px] text-[#8A95A1]" data-ai-calls-total={total} data-ai-calls-tokens={tokens}>
             {loading ? 'Loading…' : <>{total.toLocaleString()} AI call{total === 1 ? '' : 's'}{total > rows.length ? ` (the newest ${rows.length.toLocaleString()} are listed)` : ''} · {tokens.toLocaleString()} tokens in the rows listed</>}
           </div>
         </div>
-        {onClose && <button type="button" onClick={onClose} className="cursor-pointer rounded-[8px] border border-[#DDDDD4] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#39423C] hover:bg-[#FAF9F4]">Close</button>}
+        {onClose && <button type="button" onClick={onClose} className="cursor-pointer rounded-[8px] border border-[#D8DEE4] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#334155] hover:bg-[#F8FAFC]">Close</button>}
       </div>
       <div className="px-4 py-2.5">
         {rows.length > 0 && <ListBar def={AI_CALLS} list={L} />}
@@ -79,6 +79,6 @@ export function AiCalls({ drill, onClose }: { drill: CallsDrill; onClose: () => 
       date_from: drill.from, date_to: drill.to, module_key: drill.module, feature_key: drill.feature, username: drill.user, limit: LIMIT,
     })).data,
   });
-  if (q.isError) return <p className="mt-3 text-[12.5px] text-[#A33B1F]" data-ai-calls-error>Could not load the AI calls behind this figure. <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-semibold underline" onClick={() => q.refetch()}>Try again</button></p>;
+  if (q.isError) return <p className="mt-3 text-[12.5px] text-[#B23A3A]" data-ai-calls-error>Could not load the AI calls behind this figure. <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-semibold underline" onClick={() => q.refetch()}>Try again</button></p>;
   return <AiCallsList title={drill.title} rows={(q.data?.items ?? []) as any[]} total={q.data?.total ?? 0} loading={q.isLoading} onClose={onClose} />;
 }
