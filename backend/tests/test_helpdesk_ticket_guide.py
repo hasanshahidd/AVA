@@ -60,7 +60,22 @@ def test_only_eligible_team_agents_are_offered(db):
     no_role = _user(db, "viewer@bank", role=False)
     not_agent = _user(db, "boss@bank", agent=False)
     out = ticket_guide.assign_block(db, T, _ticket(db, ok, no_role, not_agent))
-    assert out == {"team": "IT Helpdesk", "eligible": [{"email": "nadia@bank", "name": "Nadia"}], "reason": None}
+    assert {k: out[k] for k in ("team", "eligible", "reason")} ==         {"team": "IT Helpdesk", "eligible": [{"email": "nadia@bank", "name": "Nadia"}], "reason": None}
+    # r13 #28: the other team members are listed with why they can't take tickets and a fix link
+    assert [(b["email"], b["why"]) for b in out["blocked"]] == [("viewer@bank", "no ticket access"),
+                                                                ("boss@bank", "no agent access")]
+    assert out["blocked"][1]["fix"].startswith("/helpdesk/agents?team=") and "q=boss%40bank" in out["blocked"][1]["fix"]
+
+
+def test_inactive_and_switched_off_members_say_so(db):
+    ok = _user(db, "nadia@bank")
+    dormant = _user(db, "carol@bank")
+    db.query(HDAgent).filter(HDAgent.user == "carol@bank").update({"is_active": False})
+    gone = _user(db, "bob@bank")
+    gone.is_active = False
+    db.commit()
+    out = ticket_guide.assign_block(db, T, _ticket(db, ok, dormant, gone))
+    assert {b["email"]: b["why"] for b in out["blocked"]} == {"carol@bank": "inactive", "bob@bank": "sign-in switched off"}
 
 
 @pytest.mark.parametrize("case, words", [
