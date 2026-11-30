@@ -355,7 +355,8 @@ export default function RiskPostureWorkspace() {
             <div className="flex flex-1 flex-col">
               <Insight>
                 {D.topIntDriver
-                  ? <><Hl>{D.topIntDriver.label}</Hl> is the biggest driver of internal risk (<Hl>{D.topIntDriver.value}</Hl> avg pts).</>
+                  ? <><Hl>{D.topIntDriver.label}</Hl> is the biggest driver of internal risk (<Drill entity="riskAssets" filters={{ dim: D.topIntDriver.key, side: 'internal' }} count={n({ dim: D.topIntDriver.key, side: 'internal' })}
+                    label={`${D.topIntDriver.label}, internal hosts measured (the average is over these)`} variant="text" as="span"><Hl>{D.topIntDriver.value}</Hl></Drill> avg pts).</>
                   : <>External exposure is the only scored dimension so far.</>}
               </Insight>
               <div className="flex flex-col gap-4">
