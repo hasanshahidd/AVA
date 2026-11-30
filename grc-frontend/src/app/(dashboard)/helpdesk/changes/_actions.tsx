@@ -14,16 +14,21 @@
 import { useState, type ElementType } from "react";
 import { Ban, CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, Play, Send, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import { Modal, Field, Input, Textarea, Select, Toggle, Btn, FormError, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 import { RowActionsMenu, type RowAction } from "../../assets/_workspace/RowActionsMenu";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { toEditorHtml } from "@/components/editor/content";
+import { fromLocalInput, toLocalInput, windowError } from "../_datetime";
+import { useMyEmail } from "../_me";
 
 // approval_state → the transitions allowed from it (mirrors change.py's map).
 type ChangeModal = "schedule" | "pir" | "complete";
-type Step = { action: string; label: string; icon: ElementType; modal?: ChangeModal; danger?: boolean };
+type Step = { action: string; label: string; icon: ElementType; modal?: ChangeModal; danger?: boolean; vote?: boolean };
 export const NEXT_STEPS: Record<string, Step[]> = {
   draft: [{ action: "submit", label: "Submit for approval", icon: Send }],
   pending_approval: [
-    { action: "approve", label: "Approve", icon: CheckCircle2 },
-    { action: "reject", label: "Reject", icon: XCircle, danger: true },
+    { action: "approve", label: "Approve", icon: CheckCircle2, vote: true },
+    { action: "reject", label: "Reject", icon: XCircle, danger: true, vote: true },
   ],
   approved: [{ action: "schedule", label: "Schedule…", icon: CalendarClock, modal: "schedule" }],
   scheduled: [{ action: "start", label: "Start implementation", icon: Play }],
@@ -80,6 +85,10 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
   const state = String(change.approval_state || "draft").toLowerCase();
   const steps = NEXT_STEPS[state] || [];
   const canCancel = !TERMINAL.has(state);
+  // segregation of duties (change.vote enforces it): the raiser can't vote on their own change
+  const me = useMyEmail();
+  const isRaiser = !!me && me === String(change.raised_by || "").trim().toLowerCase();
+  const SOD = "You raised this change, so someone else must approve or reject it (segregation of duties).";
 
   const run = async (action: string) => {
     setBusy(true); setErr(null); setNotice(null);
@@ -97,6 +106,7 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
   const actions: RowAction[] = [
     ...steps.map((s): RowAction => ({
       key: s.action, label: s.label, icon: s.icon, variant: s.danger ? "danger" : "default",
+      disabled: s.vote && isRaiser, reason: SOD,
       onClick: () => { setErr(null); if (s.modal) setModal(s.modal); else run(s.action); },
     })),
     { key: "cancel", label: "Cancel change", icon: Ban, variant: "danger", hidden: !canCancel, onClick: () => run("cancel") },
@@ -107,6 +117,7 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
     <div className="inline-block text-left">
       {busy ? <Btn variant="ghost" busy>Actions</Btn> : <RowActionsMenu actions={actions} label="Actions" title="Change actions" />}
       {err && <p className="mt-1 max-w-[220px] text-[11px] text-rose-600">{err}</p>}
+      {isRaiser && state === "pending_approval" && <p className="mt-1 max-w-[220px] text-[11px] text-slate-500">Waiting for the approvers. {SOD}</p>}
       {notice && (
         <div className="mt-1 inline-flex max-w-xs items-start gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-left text-[11px] font-medium text-amber-800">
           <ShieldAlert size={12} className="mt-0.5 shrink-0" /> {notice}
@@ -119,20 +130,6 @@ export function ChangeActions({ change, onChanged }: { change: any; onChanged: (
   );
 }
 
-function toIso(local: string): string | null {
-  if (!local) return null;
-  const d = new Date(local);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-/** ISO/naive datetime → the value a datetime-local input expects (yyyy-MM-ddThh:mm). */
-function toLocalInput(v?: string | null): string {
-  if (!v) return "";
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () => void; onDone: () => void }) {
   const [start, setStart] = useState(toLocalInput(change.planned_start));
   const [end, setEnd] = useState(toLocalInput(change.planned_end));
@@ -141,11 +138,12 @@ function ScheduleModal({ change, onClose, onDone }: { change: any; onClose: () =
 
   const submit = async () => {
     if (!start || !end) { setErr("Both a planned start and end are required."); return; }
-    if (new Date(end) <= new Date(start)) { setErr("The planned end must be after the start."); return; }
+    const bad = windowError(start, end);
+    if (bad) { setErr(bad); return; }
     setBusy(true); setErr(null);
     const r = await post(`/helpdesk/changes/${encodeURIComponent(change.name)}/schedule`, {
-      planned_start: toIso(start),
-      planned_end: toIso(end),
+      planned_start: fromLocalInput(start),
+      planned_end: fromLocalInput(end),
     }, "Could not schedule this change.");
     setBusy(false);
     if (r.error) { setErr(r.error); return; }
@@ -226,8 +224,9 @@ function PirModal({ change, onClose, onDone }: { change: any; onClose: () => voi
       </div>
       <div className="mt-3.5">
         <Field label="Lessons learned">
-          <Textarea value={lessons} maxLength={10000} onChange={(e) => setLessons(e.target.value)} placeholder="What went well, what to do differently next time" />
+          <RichEditor value={lessons} onChange={setLessons} minHeight={120} placeholder="What went well, what to do differently next time" />
         </Field>
+        <div className="mt-3"><AiSuggest form="pir" ticket={String(change.name)} text={{ lessons_learned: lessons }} fields={{ outcome: [outcome, setOutcome], lessons_learned: [lessons, (v: string) => setLessons(toEditorHtml(v))] }} /></div>
       </div>
     </Modal>
   );

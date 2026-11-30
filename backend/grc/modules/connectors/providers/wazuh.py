@@ -1,22 +1,31 @@
 """Wazuh adapter — SIEM inbound.
 
-Pulls security alerts from Wazuh API (`/security`/`/alerts` or v4
-`/agents/...` endpoints). Beta — `fetch_events()` shape is calibrated
-against Wazuh 4.x default schemas but custom decoders may produce
-fields this adapter doesn't yet flatten.
+Wazuh 4.x splits two APIs:
+  * the manager API (:55000, JWT from /security/user/authenticate), used by
+    test_connection to prove the manager credentials;
+  * the Wazuh indexer (OpenSearch, :9200, HTTP basic), where alerts actually
+    live in the `wazuh-alerts-*` indices. The manager API has NO alerts
+    endpoint, so events are pulled with an indexer `_search`.
+
+Only alerts at or above `min_rule_level` (default 7) are pulled, newest first, paged
+with from/size; vulnerability detector alerts carry their CVE in
+`data.vulnerability.cve`, network alerts their source address in `data.srcip`.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._common import find_cves, http_error, iso_z, parse_ts
 
 logger = logging.getLogger(__name__)
+
+_PAGE = 500
 
 
 class WazuhAdapter(SiemAdapter):
@@ -50,6 +59,7 @@ class WazuhAdapter(SiemAdapter):
         return {"Authorization": f"Bearer {self._token()}"}
 
     def test_connection(self) -> ConnectionTestResult:
+        self.oauth_tokens.pop("jwt", None)  # manager JWTs expire in 15 min; never reuse a stored one
         try:
             resp = requests.get(
                 f"{self.console_url}/",
@@ -59,9 +69,17 @@ class WazuhAdapter(SiemAdapter):
             )
             if resp.status_code == 200:
                 api_version = (resp.json().get("data") or {}).get("api_version")
+                # Alerts come from the indexer, so prove that login too.
+                url, auth = self._indexer()
+                idx = requests.get(f"{url}/", auth=auth, verify=self.verify_ssl, timeout=20)
+                if idx.status_code != 200:
+                    return ConnectionTestResult(
+                        success=False,
+                        message=f"Wazuh manager OK, but the indexer returned {idx.status_code}.",
+                    )
                 return ConnectionTestResult(
                     success=True,
-                    message="Wazuh manager reachable.",
+                    message="Wazuh manager and indexer reachable.",
                     server_version=str(api_version) if api_version else None,
                 )
             return ConnectionTestResult(
@@ -71,46 +89,66 @@ class WazuhAdapter(SiemAdapter):
         except Exception as exc:
             return ConnectionTestResult(success=False, message=str(exc))
 
+    def _indexer(self):
+        url = (self.config.get("indexer_url") or "").rstrip("/")
+        pwd = self.credentials.get("indexer_password")
+        if not url or not pwd:
+            raise RuntimeError("Wazuh indexer URL and password are required to pull alerts")
+        return url, (self.credentials.get("indexer_username") or "admin", pwd)
+
     def fetch_events(
         self,
         *,
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
-        # Wazuh stores alerts in Elasticsearch/Indexer; the REST API
-        # exposes `/manager/api/...` and `/alerts` depending on version.
-        # Beta path uses /alerts which exists on Indexer-fronted deployments.
-        params: Dict[str, Any] = {"limit": min(limit, 500)}
+        url, auth = self._indexer()
+        try:
+            min_level = int(self.config.get("min_rule_level") or 7)
+        except (TypeError, ValueError):
+            min_level = 7
+        filters: List[Dict[str, Any]] = [{"range": {"rule.level": {"gte": min_level}}}]
         if since:
-            params["timestamp"] = f">={since.isoformat()}"
-        resp = requests.get(
-            f"{self.console_url}/alerts",
-            headers=self._headers(),
-            params=params,
-            verify=self.verify_ssl,
-            timeout=60,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Wazuh /alerts failed ({resp.status_code}): {resp.text[:200]}"
+            filters.append({"range": {"timestamp": {"gt": iso_z(since)}}})
+        limit = max(1, limit)
+        hits: List[Dict[str, Any]] = []
+        while len(hits) < limit:  # from/size paging (OpenSearch _search)
+            size = min(_PAGE, limit - len(hits))
+            resp = requests.post(
+                f"{url}/wazuh-alerts-*/_search",
+                auth=auth,
+                json={"from": len(hits), "size": size, "sort": [{"timestamp": {"order": "desc"}}],
+                      "query": {"bool": {"filter": filters}}},
+                verify=self.verify_ssl,
+                timeout=60,
             )
-        items = (resp.json().get("data") or {}).get("affected_items") or []
-        events: List[SecurityEvent] = []
-        for it in items:
-            rule = it.get("rule") or {}
-            sev = _sev_from_level(rule.get("level"))
-            events.append(SecurityEvent(
-                source_event_id=str(it.get("id") or it.get("timestamp")),
-                timestamp=_parse_ts(it.get("timestamp")),
-                severity=sev,
-                rule_name=rule.get("description") or "wazuh_alert",
-                cve_ids=list(rule.get("cve") or []),
-                affected_host=(it.get("agent") or {}).get("name"),
-                affected_ip=(it.get("agent") or {}).get("ip"),
-                message=it.get("full_log") or it.get("description"),
-                raw=it,
-            ))
-        return events
+            if resp.status_code != 200:
+                raise http_error("Wazuh indexer search", resp)
+            batch = ((resp.json() or {}).get("hits") or {}).get("hits") or []
+            hits.extend(batch)
+            if len(batch) < size:
+                break
+        return [_hit_to_event(h) for h in hits[:limit]]
+
+
+def _hit_to_event(hit: Dict[str, Any]) -> SecurityEvent:
+    it = hit.get("_source") or {}
+    rule = it.get("rule") or {}
+    data = it.get("data") or {}
+    vuln = data.get("vulnerability") or {}
+    agent = it.get("agent") or {}
+    return SecurityEvent(
+        source_event_id=str(it.get("id") or hit.get("_id")),
+        timestamp=parse_ts(it.get("timestamp")),
+        severity=_sev_from_level(rule.get("level")),
+        rule_name=rule.get("description") or "wazuh_alert",
+        cve_ids=find_cves(vuln.get("cve"), rule.get("description")),
+        affected_host=agent.get("name"),
+        affected_ip=data.get("srcip"),  # decoded source address; agent.ip is the host itself, not the source
+        message=it.get("full_log") or rule.get("description"),
+        user=data.get("srcuser") or data.get("dstuser"),
+        raw=it,
+    )
 
 
 def _sev_from_level(level: Any) -> str:
@@ -123,15 +161,6 @@ def _sev_from_level(level: Any) -> str:
     if lvl >= 7:  return "medium"
     if lvl >= 4:  return "low"
     return "info"
-
-
-def _parse_ts(value: Any) -> datetime:
-    if not value:
-        return datetime.now(timezone.utc)
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except Exception:
-        return datetime.now(timezone.utc)
 
 
 META = ProviderMeta(
@@ -148,6 +177,18 @@ META = ProviderMeta(
                       kind="text", required=False, placeholder="wazuh"),
         ProviderField(key="password", label="Password",
                       kind="password", required=True),
+        ProviderField(key="indexer_url", label="Wazuh indexer URL",
+                      kind="url", placeholder="https://wazuh-indexer.example.com:9200",
+                      help_text="Alerts are stored in the indexer (wazuh-alerts-*), not the manager API.",
+                      is_credential=False),
+        ProviderField(key="indexer_username", label="Indexer username",
+                      kind="text", required=False, placeholder="admin"),
+        ProviderField(key="indexer_password", label="Indexer password",
+                      kind="password", required=True),
+        ProviderField(key="min_rule_level", label="Minimum rule level",
+                      kind="text", required=False, placeholder="7",
+                      help_text="Only alerts at or above this Wazuh rule level are pulled.",
+                      is_credential=False),
     ],
     adapter_cls=WazuhAdapter,
     docs_url="https://documentation.wazuh.com/current/user-manual/api/reference.html",

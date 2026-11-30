@@ -19,7 +19,8 @@
  * are recounted under the page filter; asset numbers are rolled up per apex domain and drill only when
  * the ids add up to the number shown (ix.tsx). A tile that cannot apply the filter says "not filtered".
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useScrollRestore } from '../helpdesk/_scroll';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -173,10 +174,13 @@ export default function PerformancePage() {
   // One click refetches every source on the page — active or not, loaded or errored — and
   // marks the shared keys stale for the module pages too.
   const refresh = () => { [...ALL_KEYS, [...EXTRAS_KEYS.helpdesk]].forEach((queryKey) => qc.invalidateQueries({ queryKey, refetchType: 'all' })); };
+  // Back from a drill (e.g. the Help Desk card's "resolved in the window") lands where the page was scrolled.
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, mine.every((q) => !q.isLoading));
 
   return (
     <OneWindow>
-    <div data-exec-dash className="mx-auto w-full max-w-[1950px] text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 /* one knob: page at 80% so a window shows more; max-w = 1560/0.8 */ }}>
+    <div ref={rootRef} data-exec-dash className="mx-auto w-full max-w-[1950px] text-[#0F172A]" style={{ fontFamily: FONT, zoom: 0.8 /* one knob: page at 80% so a window shows more; max-w = 1560/0.8 */ }}>
       {/* Slightly greyer canvas on this page only, so the white cards lift off it. */}
       <style>{'main:has([data-exec-dash]){background:#EDF0F5}'}</style>
       {/* The page cross-filter: floats under the header, takes no height, stays while the page scrolls. */}

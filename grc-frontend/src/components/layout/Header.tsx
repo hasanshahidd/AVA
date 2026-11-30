@@ -106,6 +106,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle?: string; section?: 
   '/scan-flows/hosted': { title: 'Scan', subtitle: 'CAIVA drives your Nessus against IT inventory assets' },
   '/tasks': { title: 'Task Board' },
   '/reports': { title: 'Reports', subtitle: 'Explore datasets, build and share reports' },
+  '/workflows': { title: 'Workflows', subtitle: 'Automate CAIVA: triggers, steps, approvals and run history' },
   '/reports/saved': { title: 'Saved Reports', subtitle: 'Manage, share and organize your report library' },
   '/admin': { title: 'Administration' },
   '/is-projects': { title: 'IS Projects', subtitle: 'Track and manage information security projects across the organization' },
@@ -140,7 +141,11 @@ export default function Header() {
   // Real workflow in-app notifications
   const { data: notifData, refetch: refetchNotifs } = useQuery({
     queryKey: ['workflow-notifications'],
-    queryFn: () => apiClient.get('/workflow-engine/notifications/in-app?limit=20').then((r) => r.data),
+    queryFn: () => apiClient.get('/workflows/notifications?limit=20').then((r) => ({
+      items: (r.data?.items ?? []).map((n: { id: number; title: string; message: string | null; level: string; read: boolean; created_at: string }) => ({
+        id: n.id, subject: n.title, message: n.message ?? '', notification_type: n.level, is_read: n.read, created_at: n.created_at,
+      })),
+    })),
     refetchInterval: 30000, // poll every 30s
     enabled: !!currentUser,
   });
@@ -151,14 +156,14 @@ export default function Header() {
 
   const markAllRead = async () => {
     try {
-      await apiClient.post('/workflow-engine/notifications/in-app/read-all');
+      await apiClient.post('/workflows/notifications/read-all');
       refetchNotifs();
     } catch {/* ignore */}
   };
 
   const markOneRead = async (id: number) => {
     try {
-      await apiClient.post(`/workflow-engine/notifications/in-app/${id}/read`);
+      await apiClient.post(`/workflows/notifications/${id}/read`);
       refetchNotifs();
     } catch {/* ignore */}
   };
@@ -248,11 +253,13 @@ export default function Header() {
             else if (seg === 'admin') { section = 'Service Desk Admin'; crumb = LABEL[id] || ''; }
             else if (seg === 'settings') { section = 'Service Desk Admin'; crumb = 'Settings'; }
             else if (seg === 'integrations') { section = 'Service Desk Admin'; crumb = 'Integrations'; }
+            else if (seg === 'customers' || seg === 'contacts') section = 'Service Desk Admin';
+            else if (seg === 'changes' && id === 'calendar') crumb = 'Change calendar';
             else if (seg === 'tickets' && id) crumb = `Ticket #${id}`;
             else if (['incidents', 'problems', 'changes', 'service-requests'].includes(seg) && id) crumb = `${LABEL[seg]} #${id}`;
             return (
               <div className="flex items-center gap-1.5 min-w-0 text-sm leading-none">
-                <Link href="/helpdesk/dashboard" className="font-medium text-[var(--color-muted)] truncate">Help Desk</Link>
+                <Link href="/helpdesk" className="font-medium text-[var(--color-muted)] truncate">Help Desk</Link>
                 <span className="text-[var(--color-muted)]">/</span>
                 <span className="font-medium text-[var(--color-muted)] truncate">{section}</span>
                 {crumb && <><span className="text-[var(--color-muted)]">/</span><span className="font-semibold text-[var(--color-text)] truncate">{crumb}</span></>}

@@ -1,0 +1,53 @@
+/* Rich text: the same look in the editor (RichEditor) and every read-only view
+   (RichView, ticket timeline). Tailwind preflight resets lists/headings, so the
+   document styles live here, scoped to .rte-content. */
+.rte-content { font-size: 11pt; line-height: 1.5; color: #1f2937; word-wrap: break-word; overflow-wrap: anywhere; }
+.rte-content > :first-child { margin-top: 0; }
+.rte-content > :last-child { margin-bottom: 0; }
+.rte-content p { margin: 0 0 0.55em; }
+.rte-content h1 { font-size: 16pt; font-weight: 600; color: #2f5496; margin: 0.8em 0 0.35em; line-height: 1.25; }
+.rte-content h2 { font-size: 13pt; font-weight: 600; color: #2f5496; margin: 0.75em 0 0.3em; line-height: 1.3; }
+.rte-content h3 { font-size: 12pt; font-weight: 600; color: #1f3763; margin: 0.7em 0 0.3em; }
+.rte-content h4, .rte-content h5, .rte-content h6 { font-size: 11pt; font-weight: 600; margin: 0.6em 0 0.25em; }
+.rte-content ul { list-style: disc; padding-left: 1.6em; margin: 0 0 0.55em; }
+.rte-content ul ul { list-style: circle; }
+.rte-content ul ul ul { list-style: square; }
+.rte-content ol { list-style: decimal; padding-left: 1.8em; margin: 0 0 0.55em; }
+.rte-content ol[type="a"] { list-style-type: lower-alpha; }
+.rte-content ol[type="i"] { list-style-type: lower-roman; }
+.rte-content li > p { margin: 0.1em 0; }
+.rte-content a { color: #185abd; text-decoration: underline; }
+.rte-content blockquote { border-left: 3px solid #cbd5e1; margin: 0 0 0.55em; padding: 0.1em 0 0.1em 0.9em; color: #475569; }
+.rte-content code { background: #f1f5f9; border-radius: 3px; padding: 0.05em 0.3em; font-family: Consolas, "Courier New", monospace; font-size: 0.92em; }
+.rte-content pre { background: #0f172a; color: #e2e8f0; border-radius: 6px; padding: 0.7em 0.9em; margin: 0 0 0.55em; overflow-x: auto; white-space: pre; }
+.rte-content pre code { background: none; color: inherit; padding: 0; font-size: 0.9em; }
+.rte-content hr { border: 0; border-top: 1px solid #cbd5e1; margin: 0.9em 0; }
+.rte-content img { max-width: 100%; height: auto; border-radius: 2px; }
+.rte-content mark { border-radius: 1px; padding: 0 1px; color: inherit; }
+.rte-content table { border-collapse: collapse; margin: 0 0 0.6em; table-layout: fixed; width: 100%; overflow: hidden; }
+.rte-content th, .rte-content td { border: 1px solid #94a3b8; padding: 4px 7px; vertical-align: top; position: relative; min-width: 2em; }
+.rte-content th { background: #f1f5f9; font-weight: 600; text-align: left; }
+.rte-content td > p, .rte-content th > p { margin: 0; }
+.rte-content ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
+.rte-content ul[data-type="taskList"] li { display: flex; gap: 0.5em; align-items: flex-start; }
+.rte-content ul[data-type="taskList"] li > label { margin-top: 0.2em; flex: none; }
+.rte-content ul[data-type="taskList"] li > div { flex: 1; }
+.rte-content ul[data-type="taskList"] li[data-checked="true"] > div { color: #64748b; text-decoration: line-through; }
+.rte-content [dir="rtl"] { text-align: right; }
+
+/* editor-only */
+.ProseMirror-rte { outline: none; min-height: inherit; }
+.ProseMirror-rte p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; color: #94a3b8; pointer-events: none; height: 0; }
+.ProseMirror-rte .selectedCell::after { content: ""; position: absolute; inset: 0; background: rgba(43, 124, 211, 0.15); pointer-events: none; }
+.ProseMirror-rte .column-resize-handle { position: absolute; right: -2px; top: 0; bottom: -2px; width: 4px; background: #2b7cd3; pointer-events: none; }
+.ProseMirror-rte.resize-cursor { cursor: col-resize; }
+.ProseMirror-rte img.ProseMirror-selectednode { outline: 2px solid #2b7cd3; }
+.ProseMirror-rte hr.ProseMirror-selectednode { border-top-color: #2b7cd3; }
+.rte-find { background: #fde68a; border-radius: 1px; }
+.rte-find-current { background: #f59e0b; color: #111827; }
+.rte-show-marks .ProseMirror-rte p::after,
+.rte-show-marks .ProseMirror-rte h1::after,
+.rte-show-marks .ProseMirror-rte h2::after,
+.rte-show-marks .ProseMirror-rte h3::after { content: "¶"; color: #94a3b8; margin-left: 2px; font-weight: 400; }
+.rte-painting .ProseMirror-rte { cursor: copy; }
+.ProseMirror-rte { flex: 1 1 auto; }  /* editor only: fill the page so clicks below the text still focus */

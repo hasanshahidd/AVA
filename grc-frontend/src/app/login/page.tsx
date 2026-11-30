@@ -89,6 +89,8 @@ export default function LoginPage() {
   // the heading (keeps subdomain login visually identical to localhost).
   const [tenantFromQuery, setTenantFromQuery] = useState(false);
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  // Directory (AD) passwords accepted for this workspace: same public probe as Microsoft SSO.
+  const [ldapHint, setLdapHint] = useState(false);
 
   // Intro curtain plays on EVERY load, staged so the fast movements (mascot
   // walk-off at 1.6s, panel slide at 3.8s — timings mirrored in login.css)
@@ -167,6 +169,22 @@ export default function LoginPage() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (!tenantSlug) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/sso/availability', { headers: { 'X-Tenant-Slug': tenantSlug }, credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) setLdapHint(Boolean(data?.ldap));
+      } catch {
+        // no hint
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [tenantSlug]);
 
   // If the user comes BACK from the Microsoft page (browser back button /
   // bfcache restore), the redirecting card would otherwise be stuck on
@@ -383,6 +401,7 @@ export default function LoginPage() {
           tenantSlug={tenantSlug}
           onSwitch={clearTenantContext}
           registrationOpen={registrationOpen}
+          ldapHint={ldapHint}
         />
       )}
 
@@ -469,7 +488,7 @@ function AuthSlider(props: {
   onSubmit: (e: FormEvent) => void; onMicrosoft: () => void; pending: boolean;
   error: string; info: string; passwordInvalid: boolean;
   tenantFromQuery: boolean; tenantName: string | null; tenantSlug: string | null;
-  onSwitch: () => void; registrationOpen: boolean;
+  onSwitch: () => void; registrationOpen: boolean; ldapHint: boolean;
 }) {
   const brandLeft = props.mode === 'register';
   // Slower, eased glide so the frosted sweep reads like the reference clip.
@@ -671,7 +690,7 @@ function SignInForm(props: {
   onSubmit: (e: FormEvent) => void; onMicrosoft: () => void; pending: boolean;
   error: string; info: string; passwordInvalid: boolean;
   tenantFromQuery: boolean; tenantName: string | null; tenantSlug: string | null;
-  onSwitch: () => void; registrationOpen: boolean;
+  onSwitch: () => void; registrationOpen: boolean; ldapHint: boolean;
 }) {
   const input =
     'w-full rounded-[14px] border border-white/80 bg-white/70 py-[clamp(.5rem,1.5vh,.78rem)] text-[.92rem] text-[#0A0B1A] outline-none transition-all duration-200 ' +
@@ -712,6 +731,14 @@ function SignInForm(props: {
         </div>
       )}
 
+      {props.ldapHint && (
+        <div className="mb-[clamp(.4rem,1.4vh,.85rem)] flex items-start gap-2 rounded-[14px] border border-[#DCE9F3] bg-[#EFF5FA] px-3.5 py-2.5 text-[#014A81]">
+          <Lock size={14} className="mt-0.5 shrink-0" />
+          <span className="text-[.76rem] leading-relaxed">
+            This workspace accepts your network (Active Directory) password. Sign in with your work email.
+          </span>
+        </div>
+      )}
       <form onSubmit={props.onSubmit}>
         <label htmlFor="email" className="mb-1 ml-0.5 block text-[.78rem] font-medium text-[#334155]">Email</label>
         <div className="relative mb-[clamp(.4rem,1.3vh,.85rem)]">

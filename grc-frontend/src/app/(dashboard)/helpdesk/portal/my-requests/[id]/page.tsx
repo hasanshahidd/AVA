@@ -13,9 +13,14 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Send, MessageSquareText, Paperclip, Download, Server, Users, ShieldCheck } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { Chip, ErrorBanner, Loading, SlaBadge, TimelineItem, useHd, utcDate } from "../../../_ui";
+import { Chip, ErrorBanner, Loading, TimelineItem, slaState, useHd, utcDate } from "../../../_ui";
+import { RequestActions } from "./_actions";
+import { HowThisWorks } from "../../../_how";
+import { BackLink } from "../../../_back";
+import { RichComposer } from "../../../RichText";
+import { fmtDateTime } from "../../../_dates";
 
-const fmt = (v?: string | null) => (v && !isNaN(utcDate(v).getTime()) ? utcDate(v).toLocaleString() : "—");
+const fmt = (v?: string | null) => fmtDateTime(v);
 const doneRe = /resolved|closed/i;
 
 const FRIENDLY_STATUS: Record<string, string> = {
@@ -97,7 +102,7 @@ export default function MyRequestDetail() {
   if (loading) return <div className="p-6"><Loading what="your request" /></div>;
   if (!t) return (
     <div className="mx-auto max-w-3xl space-y-4 p-6">
-      <Link href="/helpdesk/portal/my-requests" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /> My Requests</Link>
+      <BackLink fallback="/helpdesk/portal/my-requests" label="My Requests" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
       {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">We couldn't find that request.</div>}
     </div>
   );
@@ -107,7 +112,7 @@ export default function MyRequestDetail() {
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 text-[#0F172A]">
       <div>
-        <Link href="/helpdesk/portal/my-requests" className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /> My Requests</Link>
+        <BackLink fallback="/helpdesk/portal/my-requests" label="My Requests" className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-xs text-slate-400">#{t.name || id}</span>
           <Chip value={friendly(t.status)} />
@@ -115,7 +120,7 @@ export default function MyRequestDetail() {
         <h1 className="mt-1 text-xl font-semibold text-[#0F172A]">{t.subject || `Request ${id}`}</h1>
         {!done && t.response_by && (
           <p className="mt-1 flex items-center gap-1.5 text-sm text-[#64748B]">
-            We'll respond by <SlaBadge due={t.response_by} /> <span className="text-slate-300">·</span> raised {fmt(t.created || t.creation)}
+            <RespondLine due={t.response_by} /> <span className="text-slate-300">·</span> raised {fmt(t.created || t.creation)}
           </p>
         )}
         {(t.ci?.name || t.team) && (
@@ -126,13 +131,21 @@ export default function MyRequestDetail() {
         )}
       </div>
 
+      <HowThisWorks>
+        This is your request and the conversation with the support team. Our replies appear below; type in “Add a reply”
+        and press Send reply to answer, or attach a file. If the status says Awaiting your reply, the team is waiting
+        for you before they can carry on. Once it is resolved you can rate how we did, and if it is not really fixed you
+        can reopen it for 7 days. You can cancel a request while it is still open if you no longer need it.
+      </HowThisWorks>
+
       {data?.approval && <ApprovalBanner ap={data.approval} />}
 
       {note && <div className="rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
+      <RequestActions id={id} done={done} reopenUntil={data?.reopen_until} onDone={(m) => { setNote(m); reload(); }} />
 
       <div className="space-y-4 rounded-2xl border border-[#EEF1F5] bg-white p-5">
         {replies.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-300">No messages yet.</div>
+          <div className="py-8 text-center text-xs text-slate-400">{done ? "No messages on this request." : "No messages yet. The team will reply here; you can add more details below in the meantime."}</div>
         ) : replies.map((m, i) => <TimelineItem key={i} m={m} />)}
         {attachments.length > 0 && (
           <div className="border-t border-[#EEF1F5] pt-3">
@@ -154,7 +167,7 @@ export default function MyRequestDetail() {
 
       {done ? (
         <div className="flex flex-col gap-3">
-          <FeedbackCard id={id} rating={t.feedback_rating ?? null} onDone={reload} />
+          {t.resolution_code !== "Cancelled by requester" && <FeedbackCard id={id} rating={t.feedback_rating ?? null} onDone={reload} />}
           <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-4 text-center text-sm text-slate-500">
             This request is {friendly(t.status).toLowerCase()}. Need more help?{" "}
             <Link href="/helpdesk/portal/report" className="font-medium text-[#005B96] hover:underline">Report a new issue</Link>.
@@ -165,13 +178,7 @@ export default function MyRequestDetail() {
           <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-[#475569]">
             <MessageSquareText size={14} /> Add a reply
           </div>
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            rows={4}
-            placeholder="Type your reply to our team…"
-            className="w-full resize-y rounded-[9px] border border-[#E2E5EC] bg-white p-3 text-[13px] text-[#0F172A] outline-none placeholder:text-[#94A3B8] focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15"
-          />
+          <RichComposer value={draft} onChange={setDraft} ticket={id} placeholder="Type your reply to our team…" />
           <div className="mt-2 flex items-center justify-between">
             <input ref={fileInputRef} type="file" className="hidden"
               accept=".pdf,.png,.jpg,.jpeg,.txt,.csv,.docx,.xlsx" onChange={onPickFile} />
@@ -189,6 +196,14 @@ export default function MyRequestDetail() {
   );
 }
 
+/** "We'll respond within 18h" / "Our reply is overdue by 2h", from the response deadline. */
+function RespondLine({ due }: { due?: string | null }) {
+  const s = slaState(due);
+  const text = s.label.startsWith("in ") ? `We'll respond within ${s.label.slice(3)}`
+    : s.label.startsWith("Overdue ") ? `Our reply is overdue by ${s.label.slice(8)}` : "We'll respond as soon as we can";
+  return <span className={`font-medium ${s.cls}`}>{text}</span>;
+}
+
 /** Requester-facing approval status for their own request (they can't vote — SoD). */
 function ApprovalBanner({ ap }: { ap: any }) {
   const state = String(ap?.state || "pending").toLowerCase();
@@ -203,6 +218,9 @@ function ApprovalBanner({ ap }: { ap: any }) {
   return (
     <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px] ${m.cls}`}>
       <ShieldCheck size={14} className="shrink-0" /> {m.label}
+      {state === "pending" && Array.isArray(ap?.waiting_on) && ap.waiting_on.length > 0 && (
+        <span className="text-[12px] opacity-90">· with {ap.waiting_on.slice(0, 3).join(", ")}{ap.waiting_on.length > 3 ? ` and ${ap.waiting_on.length - 3} more` : ""}</span>
+      )}
     </div>
   );
 }

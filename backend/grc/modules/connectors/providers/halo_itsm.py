@@ -22,20 +22,25 @@ API reference: https://halo.haloservicedesk.com/apidoc/info
 """
 from __future__ import annotations
 
+import base64
 import logging
+import re
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import (
     ConnectionTestResult,
+    ExternalComment,
+    ExternalRecord,
     TicketingAdapter,
     TicketRequest,
     TicketStatus,
 )
 from ..registry import ProviderField, ProviderMeta
+from ..url_guard import check_url
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +85,11 @@ _STATUS_CONFIG_KEYS = (
 
 class HaloAdapter(TicketingAdapter):
     provider = "halo_itsm"
+    # Halo has no plain resolution field: resolution notes go out as a comment (action).
+    readable = writable = frozenset({"status", "priority", "assignee", "group"})
+    supports_attachments = True
+    status_defaults = {"new": "1", "in_progress": "2", "on_hold": "3", "resolved": "8"}
+    priority_defaults = {k: str(v) for k, v in _OUR_SEV_TO_HALO_PRIORITY.items()}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -108,7 +118,7 @@ class HaloAdapter(TicketingAdapter):
         if not client_id or not client_secret:
             raise RuntimeError("Halo credentials missing client_id/client_secret")
         resp = requests.post(
-            self._auth_url(),
+            check_url(self._auth_url(), "Halo auth URL"),
             data={
                 "grant_type": "client_credentials",
                 "client_id": client_id,
@@ -121,9 +131,7 @@ class HaloAdapter(TicketingAdapter):
         )
         if resp.status_code != 200:
             # Never echo the request body — it carries the client secret.
-            raise RuntimeError(
-                f"Halo token request failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise RuntimeError(f"Halo token request failed ({resp.status_code}) — check the client id/secret")
         body = resp.json()
         token = body.get("access_token")
         if not token:
@@ -143,7 +151,7 @@ class HaloAdapter(TicketingAdapter):
         return self._fetch_token()
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
-        url = f"{self._resource_url()}{path}"
+        url = check_url(f"{self._resource_url()}{path}", "Halo")  # SSRF guard
         extra_headers = kwargs.pop("headers", None)
         resp: Optional[requests.Response] = None
         # One retry: a 401 usually means the cached token was revoked or
@@ -210,10 +218,7 @@ class HaloAdapter(TicketingAdapter):
                     message="Authenticated to Halo ITSM successfully.",
                     details={"endpoint": "/api/Tickets"},
                 )
-            return ConnectionTestResult(
-                success=False,
-                message=f"Halo returned {resp.status_code}: {resp.text[:200]}",
-            )
+            return ConnectionTestResult(success=False, message=f"Halo returned {resp.status_code}")
         except Exception as exc:
             logger.exception("Halo test_connection failed")
             return ConnectionTestResult(success=False, message=str(exc))
@@ -235,13 +240,12 @@ class HaloAdapter(TicketingAdapter):
         team = request.assignment_group or self._default_team()
         if team:
             ticket["team"] = team
-        ticket.update(request.extra_fields or {})
+        # CAIVA's own references (vuln_id / cve_id) are not Halo fields.
+        ticket.update({k: v for k, v in (request.extra_fields or {}).items() if k not in ("vuln_id", "cve_id")})
 
         resp = self._request("POST", "/api/Tickets", json=[ticket])
         if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"Halo create_ticket failed ({resp.status_code}): {resp.text[:300]}"
-            )
+            raise RuntimeError(f"Halo create_ticket failed ({resp.status_code})")
         body = resp.json()
         # Halo returns either the created object or a one-element array.
         record = body[0] if isinstance(body, list) and body else body
@@ -254,42 +258,99 @@ class HaloAdapter(TicketingAdapter):
         payload = {"id": _as_int(external_id)}
         payload.update(fields)
         resp = self._request("POST", "/api/Tickets", json=[payload])
-        return 200 <= resp.status_code < 300
+        if not 200 <= resp.status_code < 300:
+            raise RuntimeError(f"Halo update_ticket failed ({resp.status_code})")
+        return True
 
     def close_ticket(self, external_id: str, resolution_note: str) -> bool:
-        return self.update_ticket(external_id, {
-            "status_id": self._closed_status_id(),
-            "details": resolution_note,
-        })
+        # The note goes on as an action; writing `details` would overwrite the ticket body.
+        if resolution_note:
+            resp = self._request("POST", "/api/Actions", json=[{
+                "ticket_id": _as_int(external_id), "note": resolution_note}])
+            if not 200 <= resp.status_code < 300:
+                raise RuntimeError(f"Halo add action failed ({resp.status_code})")
+        return self.update_ticket(external_id, {"status_id": self._closed_status_id()})
 
     def fetch_statuses(self, external_ids: List[str]) -> List[TicketStatus]:
         out: List[TicketStatus] = []
+        # shortcut: one GET per ticket (Halo has no fetch-by-id-list); fine at itsm_service's 500-link cap.
         for ext in external_ids:
-            try:
-                resp = self._request("GET", f"/api/Tickets/{ext}")
-                if resp.status_code == 404:
-                    continue
-                if resp.status_code != 200:
-                    logger.warning(
-                        "Halo fetch status %s returned %s", ext, resp.status_code
-                    )
-                    continue
-                row = resp.json() or {}
-                status_id = row.get("status_id")
-                raw_status = str(row.get("status_name") or status_id or "")
-                normalised = self._normalise_status(status_id)
-                out.append(TicketStatus(
-                    external_id=str(ext),
-                    status=raw_status,
-                    normalised_status=normalised,
-                    last_updated_at=_parse_halo_dt(row.get("lastactiondate")),
-                    resolved_at=_parse_halo_dt(row.get("dateclosed")),
-                    resolution_note=row.get("resolution"),
-                    extra={"halo_status_id": status_id},
-                ))
-            except Exception:
-                logger.exception("Halo fetch status failed for %s", ext)
+            resp = self._request("GET", f"/api/Tickets/{ext}")
+            if resp.status_code == 404:
+                continue  # deleted in Halo
+            if resp.status_code != 200:
+                raise RuntimeError(f"Halo fetch_statuses failed ({resp.status_code})")
+            row = resp.json() or {}
+            status_id = row.get("status_id")
+            raw_status = str(row.get("status_name") or status_id or "")
+            out.append(TicketStatus(
+                external_id=str(ext),
+                status=raw_status,
+                normalised_status=self._normalise_status(status_id),
+                last_updated_at=_parse_halo_dt(row.get("lastactiondate")),
+                resolved_at=_parse_halo_dt(row.get("dateclosed")),
+                extra={"halo_status_id": status_id},
+            ))
         return out
+
+
+    # ─── Two-way sync ───────────────────────────────────────────────
+
+    def _ok(self, resp: requests.Response, action: str) -> requests.Response:
+        if not 200 <= resp.status_code < 300:
+            raise RuntimeError(f"Halo {action} failed ({resp.status_code})")
+        return resp
+
+    def get_record(self, external_id: str) -> Optional[ExternalRecord]:
+        resp = self._request("GET", f"/api/Tickets/{external_id}", params={"includedetails": "true"})
+        if resp.status_code == 404:
+            return None
+        row = self._ok(resp, "read").json() or {}
+        acts = self._ok(self._request("GET", "/api/Actions", params={"ticket_id": external_id, "excludesys": "true"}),
+                        "read actions").json() or {}
+        email = None
+        if row.get("agent_id"):
+            email = (self._ok(self._request("GET", f"/api/Agent/{row['agent_id']}"), "read agent").json() or {}).get("email")
+        sid = row.get("status_id")
+        return ExternalRecord(
+            external_id=external_id, status=str(sid) if sid is not None else None,
+            normalised_status=self._normalise_status(sid),
+            priority=str(row["priority_id"]) if row.get("priority_id") is not None else None,
+            assignee=email, group=row.get("team") or None, updated_at=_parse_halo_dt(row.get("lastactiondate")),
+            comments=[ExternalComment(id=str(a.get("id")), body=_text(a.get("note")), public=not a.get("hiddenfromuser"),
+                                      author=a.get("who"), created_at=_parse_halo_dt(a.get("datetime")))
+                      for a in (acts.get("actions") or []) if _text(a.get("note"))],
+        )
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        fields: Dict[str, Any] = {f"{k}_id": _as_int(changes[k]) for k in ("status", "priority") if k in changes}
+        if "group" in changes:
+            fields["team"] = changes["group"]
+        if "assignee" in changes:
+            agents = self._ok(self._request("GET", "/api/Agent", params={"search": changes["assignee"]}), "find agent").json()
+            match = next((a for a in agents or [] if (a.get("email") or "").lower() == changes["assignee"].lower()), None)
+            if not match:
+                raise RuntimeError("Halo: no agent with that email")
+            fields["agent_id"] = match["id"]
+        if fields:
+            self._ok(self._request("POST", "/api/Tickets", json=[{"id": _as_int(external_id), **fields}]), "update")
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        self._ok(self._request("POST", "/api/Actions", json=[{
+            "ticket_id": _as_int(external_id), "note": text, "hiddenfromuser": not public}]), "add action")
+
+    def add_attachment(self, external_id: str, filename: str, content: bytes, content_type: str) -> None:
+        self._ok(self._request("POST", "/api/Attachment", json=[{
+            "ticket_id": _as_int(external_id), "filename": filename,
+            "data_base64": base64.b64encode(content).decode()}]), "attach")
+
+    def record_url(self, external_id: str) -> Optional[str]:
+        return f"{self._resource_url()}/ticket?id={external_id}"
+
+
+def _text(value: Any) -> str:
+    """Halo action notes are HTML: strip tags for the comment text."""
+    return re.sub(r"<[^>]+>", " ", str(value or "")).replace("&nbsp;", " ").strip()
 
 
 def _as_int(value: Any) -> Optional[int]:
@@ -319,7 +380,7 @@ META = ProviderMeta(
     label="Halo ITSM",
     category="ticketing",
     description="Two-way ticket sync. Push vulnerabilities as Halo ITSM tickets; resolutions sync back.",
-    auth_method="oauth2",
+    auth_method="client_credentials",  # app-only token, no consent popup
     fields=[
         ProviderField(key="resource_url", label="Resource / API URL",
                       kind="url",

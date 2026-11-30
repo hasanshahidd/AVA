@@ -88,6 +88,11 @@ celery_app = Celery(
         # Help Desk email -> ticket inbox poll, beat-driven.
         "grc.tasks.helpdesk_mail",
         "grc.tasks.contracts_renewal",
+        # Help Desk preventive maintenance (recurring scheduled tickets), beat-driven.
+        "grc.tasks.helpdesk_maintenance",
+        "grc.tasks.helpdesk_digest",  # Help Desk per-agent daily digest email (night-b)
+        "grc.tasks.helpdesk_itsm_sync",  # Help Desk two-way ITSM sync poll (itsm-sync)
+        "grc.tasks.helpdesk_directory_sync",  # Help Desk scheduled directory sync: Entra or AD/LDAP (mail-ldap, r5)
     ],
 )
 
@@ -175,6 +180,10 @@ celery_app.conf.update(
         "grc.tasks.helpdesk_escalation.*": {"queue": "parsing"},
         "grc.tasks.helpdesk_mail.*": {"queue": "parsing"},
         "grc.tasks.contracts_renewal.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_maintenance.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_digest.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_itsm_sync.*": {"queue": "parsing"},
+        "grc.tasks.helpdesk_directory_sync.*": {"queue": "parsing"},
     },
 
     # ── Beat schedule ────────────────────────────────────────────────────────
@@ -275,6 +284,33 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_mail.poll_inboxes",
             "schedule": 2 * 60,
             "options": {"queue": "parsing", "expires": 110},
+        },
+        # Help Desk preventive maintenance. Every 5 minutes; the run ledger's unique
+        # (schedule, occurrence) key makes each occurrence create exactly one ticket.
+        "helpdesk-maintenance-run": {
+            "task": "grc.tasks.helpdesk_maintenance.run_schedules",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing", "expires": 280},
+        },
+        # Help Desk daily digest: every 15 minutes; each agent's digest goes out in their chosen
+        # hour (tenant time zone), once a day (digest_last_sent_on). No-op without a mailbox.
+        "helpdesk-daily-digest": {
+            "task": "grc.tasks.helpdesk_digest.send_digests",
+            "schedule": 15 * 60,
+            "options": {"queue": "parsing", "expires": 840},
+        },
+        # Help Desk two-way ITSM sync: every 5 minutes pull changes from external ticketing tools
+        # (and push any the after-commit hook missed). Webhooks make it faster where supported.
+        "helpdesk-itsm-sync-poll": {
+            "task": "grc.tasks.helpdesk_itsm_sync.poll_all",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing", "expires": 280},
+        },
+        # Help Desk directory sync: tenants that chose an hourly/daily Entra ID or AD/LDAP sync run when due.
+        "helpdesk-directory-sync": {
+            "task": "grc.tasks.helpdesk_directory_sync.run_due",
+            "schedule": 15 * 60,
+            "options": {"queue": "parsing", "expires": 14 * 60},
         },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {

@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+    JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
     UniqueConstraint,
 )
 
@@ -62,6 +62,31 @@ class Contract(Base):
     notes = Column(Text, nullable=True)
     last_alert_at = Column(DateTime, nullable=True)            # last renewal alert sent
 
+    # rfp-b (KMBL Legal). Existing tenant DBs get these from itsm_seed._CONTRACT_ALTER_COLUMNS.
+    parent_id = Column(Integer, ForeignKey("grc_contracts.id", ondelete="SET NULL"), nullable=True, index=True)
+    relation = Column(String(20), nullable=True)               # addendum | renewal (children only)
+    primary_contact = Column(JSON, nullable=True)              # {name, email, phone, role}
+    secondary_contact = Column(JSON, nullable=True)
+    # Owner = user | team | department. owner_user_id is kept as the legacy mirror of an
+    # accountable USER; a row with only owner_user_id reads as accountable = that user.
+    accountable_type = Column(String(20), nullable=True)
+    accountable_id = Column(Integer, nullable=True)
+    responsible_type = Column(String(20), nullable=True)
+    responsible_id = Column(Integer, nullable=True)
+    alert_days = Column(String(40), nullable=True)             # "90,60,30"; NULL = 90,60,30
+    alerts_sent = Column(JSON, nullable=True)                  # ["<end YYYY-MM-DD>:<days>", ...] fire-once ledger
+
+    # night-f: pre-paid hours bank (hours.py). NULL hours_total = no bank. Billable worklogs on
+    # covered tickets draw it down. Existing tenant DBs get these from itsm_seed._CONTRACT_ALTER_COLUMNS.
+    hours_total = Column(Float, nullable=True)                 # allowance per period, in hours
+    hours_period = Column(String(10), nullable=True)           # one_off | monthly | yearly
+    hours_rollover = Column(Boolean, nullable=False, default=False)  # unused hours carry into the next period
+    hours_alerts_sent = Column(JSON, nullable=True)            # ["<period start>:<80|100>", ...] fire-once ledger
+
+    # r3-reports (RFP row 29): the purchase order behind the contract. itsm_seed ALTERs them in.
+    po_number = Column(String(120), nullable=True)
+    po_date = Column(DateTime, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by = Column(String(255), nullable=True)
@@ -83,3 +108,22 @@ class ContractAsset(Base):
     __table_args__ = (
         UniqueConstraint("contract_id", "asset_id", name="uq_contract_asset"),
     )
+
+
+class ContractDocument(Base):
+    """A file in the contract's document repository (signed contract, addendum, ...).
+    Bytes live on disk in the Help Desk attachment store (random storage_key, tenant dir),
+    never in the DB. `version` counts up per contract and doc_type."""
+    __tablename__ = "grc_contract_documents"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    contract_id = Column(Integer, ForeignKey("grc_contracts.id", ondelete="CASCADE"), nullable=False, index=True)
+    doc_type = Column(String(20), nullable=False, default="contract")   # contract | addendum | other
+    version = Column(Integer, nullable=False, default=1)
+    filename = Column(String(255), nullable=False)
+    content_type = Column(String(140), nullable=True)
+    size_bytes = Column(Integer, nullable=True)
+    storage_key = Column(String(64), nullable=False)
+    uploaded_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

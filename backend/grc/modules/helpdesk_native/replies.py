@@ -36,7 +36,7 @@ from typing import Optional
 import jinja2
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
@@ -62,6 +62,8 @@ from ...models import (
 )
 from ...routers.auth_router import require_auth
 from . import tickets  # read-only reuse of the ticket-update path (§ field sets)
+from .audit import hd_audit
+from .html_sanitize import clean_rich  # rte
 from .common import iso, require_edit, require_view, tenant_id
 
 
@@ -371,6 +373,7 @@ def list_saved_replies(db: Session, tid: int, user: Optional[GRCUser] = None) ->
         "name": str(r.id),
         "title": r.title or str(r.id),
         "message": r.message or "",
+        "actions": parse_actions(r.actions),
         "owner": None,          # no owner column natively (user→grc_users deferred)
         "modified": iso(r.updated_at),
     } for r in rows]}
@@ -388,12 +391,31 @@ def list_canned_responses(db: Session, tid: int, user: Optional[GRCUser] = None)
         "name": str(r.id),
         "title": r.title or str(r.id),
         "message": r.message or "",
+        "actions": parse_actions(r.actions),
         "owner": None,
     } for r in rows]}
 
 
 # ─── writes ───────────────────────────────────────────────────────────────────
-def create_saved_reply(db: Session, tid: int, payload: dict) -> dict:
+def _title_taken(db: Session, tid: int, title: str, own_id: Optional[int] = None) -> None:
+    """Titles are unique per tenant (uq_hd_saved_reply_title): a clean 400, not a 500."""
+    q = db.query(HDSavedReply.id).filter(HDSavedReply.tenant_id == tid, HDSavedReply.title == title)
+    if own_id is not None:
+        q = q.filter(HDSavedReply.id != own_id)
+    if q.first():
+        raise HTTPException(status_code=400, detail=f"A reply titled '{title}' already exists")
+
+
+def _audit_reply(db: Session, tid: int, actor_email: Optional[str], action: str, reply_id: int,
+                 actions: Optional[list] = None) -> None:
+    """Record ids + the action TYPES a macro carries (never the message text), then commit."""
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action=action, entity="saved_reply",
+             entity_id=reply_id,
+             after=None if actions is None else {"actions": [a.get("action_type") for a in actions]})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+
+
+def create_saved_reply(db: Session, tid: int, payload: dict, actor_email: Optional[str] = None) -> dict:
     """§A17. Tags tenant_id so the reply stays tenant-scoped. Also persists scope,
     validated actions, and the teams child when supplied (message reqd non-null → "")."""
     actions = (
@@ -401,10 +423,12 @@ def create_saved_reply(db: Session, tid: int, payload: dict) -> dict:
         if payload.get("actions") is not None
         else None
     )
+    title = (payload.get("title") or "").strip() or "Untitled"
+    _title_taken(db, tid, title)
     reply = HDSavedReply(
         tenant_id=tid,
-        title=payload.get("title") or "Untitled",
-        message=payload.get("message") or "",
+        title=title,
+        message=clean_rich(payload.get("message") or "", allow_placeholders=True),  # rte
         scope=payload.get("scope") or "Global",
         actions=actions,
     )
@@ -412,10 +436,12 @@ def create_saved_reply(db: Session, tid: int, payload: dict) -> dict:
     db.flush()  # need the PK before wiring the teams child
     _set_teams(db, tid, reply, payload.get("teams"))
     db.commit()
-    return {"ok": True}
+    _audit_reply(db, tid, actor_email, "saved_reply.create", reply.id, actions)
+    return {"ok": True, "name": str(reply.id)}
 
 
-def update_saved_reply(db: Session, tid: int, name: str, payload: dict) -> dict:
+def update_saved_reply(db: Session, tid: int, name: str, payload: dict,
+                       actor_email: Optional[str] = None) -> dict:
     """§A18. In-tenant guard first (404 on a cross-tenant id), then write. Scope,
     actions (re-validated against the previous value) and the teams child are
     updated when present."""
@@ -423,9 +449,11 @@ def update_saved_reply(db: Session, tid: int, name: str, payload: dict) -> dict:
     if not r:
         raise HTTPException(status_code=404, detail="not found")
     if payload.get("title") is not None:
-        r.title = payload["title"]
+        title = payload["title"].strip() or r.title
+        _title_taken(db, tid, title, r.id)
+        r.title = title
     if payload.get("message") is not None:
-        r.message = payload["message"]
+        r.message = clean_rich(payload["message"], allow_placeholders=True)  # rte
     if payload.get("scope"):
         r.scope = payload["scope"]
     if payload.get("actions") is not None:
@@ -433,16 +461,20 @@ def update_saved_reply(db: Session, tid: int, name: str, payload: dict) -> dict:
     db.flush()
     _set_teams(db, tid, r, payload.get("teams"))
     db.commit()
+    _audit_reply(db, tid, actor_email, "saved_reply.update", r.id, r.actions)
     return {"ok": True}
 
 
-def delete_saved_reply(db: Session, tid: int, name: str) -> dict:
+def delete_saved_reply(db: Session, tid: int, name: str, actor_email: Optional[str] = None) -> dict:
     """§A19. In-tenant guard first (404 on a cross-tenant id), then delete."""
     r = _get_reply(db, tid, name)
     if not r:
         raise HTTPException(status_code=404, detail="not found")
+    reply_id = r.id
+    db.query(HDSavedReplyTeam).filter_by(saved_reply_id=reply_id).delete()
     db.delete(r)
     db.commit()
+    _audit_reply(db, tid, actor_email, "saved_reply.delete", reply_id)
     return {"ok": True}
 
 
@@ -506,23 +538,44 @@ def get_rendered_saved_reply(db: Session, tid: int, ticket_id: str,
     (has_permission), renders the body as a template against ticket+user, and
     returns only the still-valid actions (stale ones are dropped so an agent never
     stages one that fails after the email is already sent)."""
+    reply = _readable_reply(db, tid, saved_reply_id, user)
+    ticket = tickets._get_ticket(db, tid, ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="ticket not found")
+    actions = [a for a in parse_actions(reply.actions)
+               if is_action_valid(db, tid, a.get("action_type"), a.get("value"))]
+    _require_assign_if_needed(db, user, actions)  # refuse before the reply email goes out
+    return {
+        "title": reply.title,
+        "message": _render(reply.message or "", _render_context(ticket, user)),
+        "actions": [serialize_action(db, tid, a) for a in actions],
+    }
+
+
+def _readable_reply(db: Session, tid: int, saved_reply_id, user: Optional[GRCUser]) -> HDSavedReply:
     reply = _get_reply(db, tid, saved_reply_id)
     if not reply:
         raise HTTPException(status_code=404, detail="saved reply not found")
     if not can_read_saved_reply(db, tid, reply, user):
         raise HTTPException(status_code=403, detail="not permitted")
-    ticket = tickets._get_ticket(db, tid, ticket_id)
-    if not ticket:
-        raise HTTPException(status_code=404, detail="ticket not found")
-    return {
-        "title": reply.title,
-        "message": _render(reply.message or "", _render_context(ticket, user)),
-        "actions": [
-            serialize_action(db, tid, a)
-            for a in parse_actions(reply.actions)
-            if is_action_valid(db, tid, a.get("action_type"), a.get("value"))
-        ],
-    }
+    return reply
+
+
+_ASSIGN_REFUSED = ("This macro assigns the ticket, and you don't have the Help Desk "
+                   "'assign tickets' permission. Nothing was applied.")
+
+
+def _can_assign(db: Session, user: Optional[GRCUser]) -> bool:
+    if user is None:
+        return False
+    from ...routers.admin_router import check_permission
+    return bool(check_permission(user, db, "helpdesk:tickets:assign"))
+
+
+def _require_assign_if_needed(db: Session, user: Optional[GRCUser], actions: list[dict]) -> None:
+    """Assign Agent / Assign to Me need the same gate as POST /assign (require_tickets_assign)."""
+    if any(ACTIONS.get(a.get("action_type"), {}).get("kind") == "assignment" for a in actions)             and not _can_assign(db, user):
+        raise HTTPException(status_code=403, detail=_ASSIGN_REFUSED)
 
 
 def _assign_agent(db: Session, tid: int, ticket, agent: str) -> None:
@@ -571,20 +624,23 @@ def _apply_tags(db: Session, tid: int, ticket, added: list[str], removed: list[s
 def _add_comment(db: Session, tid: int, ticket, content: str, author: Optional[str]) -> None:
     """Native HD Ticket.new_comment: an internal note (HDTicketComment) + activity."""
     db.add(HDTicketComment(
-        tenant_id=tid, reference_ticket_id=ticket.id, content=content, commented_by=author,
+        tenant_id=tid, reference_ticket_id=ticket.id, content=clean_rich(content), commented_by=author,  # rte
     ))
     db.add(HDTicketActivity(tenant_id=tid, ticket_id=ticket.id, action="added an internal note"))
     db.commit()
 
 
 def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
-                              actions, user: Optional[GRCUser]) -> dict:
-    """api/saved_replies.py:apply_saved_reply_actions. Apply the actions AFTER the
-    reply email is sent: now-invalid or duplicate actions are SKIPPED (not raised)
-    because the email is already out. Field sets go through the ticket-update path
-    in one save, the agent assignment runs after that save, then tags, then the
-    comment."""
-    parsed = parse_actions(actions)
+                              saved_reply_id, user: Optional[GRCUser]) -> dict:
+    """api/saved_replies.py:apply_saved_reply_actions. Runs the actions STORED on the
+    saved reply (never client-supplied ones), AFTER the reply email is sent:
+    now-invalid or duplicate actions are SKIPPED (not raised) because the email is
+    already out. An assignment action without helpdesk:tickets:assign refuses the
+    whole macro (403) before anything changes. Field sets go through the
+    ticket-update path in one save, the agent assignment runs after that save,
+    then tags, then the comment."""
+    parsed = parse_actions(_readable_reply(db, tid, saved_reply_id, user).actions)
+    _require_assign_if_needed(db, user, parsed)
     ticket = tickets._get_ticket(db, tid, ticket_id)
     if not ticket:
         return {"applied": [], "skipped": [], "error": "ticket not found"}
@@ -610,6 +666,11 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
             continue
         seen.add(key)
         if action_type == "Assign Agent":
+            from .workable import can_work  # r5-ops: never hand a ticket to a role that can't work it
+            if not can_work(db, value):
+                skipped.append({"action_type": action_type, "value": value,
+                                "reason": "that agent's role has no Help Desk ticket access"})
+                continue
             assign_to = value
         elif action_type == "Assign to Me":
             if not me or not db.query(HDAgent).filter_by(tenant_id=tid, user=me, is_active=True).first():
@@ -629,7 +690,13 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
     # field sets in one save (status runs its SLA/resolution hooks, team runs the
     # membership cleanup — both via the native ticket-update path)
     if field_payload:
-        tickets.update(db, tid, str(ticket.id), field_payload)
+        res = tickets.update(db, tid, str(ticket.id), field_payload, actor_email=me,
+                             require_resolution=True)  # r9: a macro can't resolve without a record
+        if isinstance(res, dict) and res.get("ok") is False:
+            # the update is all-or-nothing (e.g. an illegal status transition): report every field set as skipped
+            moved = [a for a in applied if ACTIONS[a["action_type"]]["kind"] == "field"]
+            applied = [a for a in applied if a not in moved]
+            skipped += [{**a, "reason": res.get("error")} for a in moved]
     # assignment after save: an explicit assignment wins over the team-change cleanup
     if assign_to:
         _assign_agent(db, tid, ticket, assign_to)
@@ -637,6 +704,11 @@ def apply_saved_reply_actions(db: Session, tid: int, ticket_id: str,
         _apply_tags(db, tid, ticket, added_tags, removed_tags)
     if comment:
         _add_comment(db, tid, ticket, comment, me)
+    if applied:
+        hd_audit(db, tenant_id=tid, actor_email=me, action="ticket.macro_apply", entity="ticket",
+                 entity_id=ticket.id, after={"applied": [a["action_type"] for a in applied],
+                                             "skipped": [s["action_type"] for s in skipped]})
+        db.commit()  # persist the audit row
     return {"applied": applied, "skipped": skipped}
 
 
@@ -645,7 +717,7 @@ actions_router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 
 
 class ApplyActionsBody(BaseModel):
-    actions: list[dict] = []
+    saved_reply_id: str = Field(..., min_length=1, max_length=20)  # actions come from the stored reply
 
 
 @actions_router.get("/saved-replies/{saved_reply_id}/rendered")
@@ -661,7 +733,7 @@ def apply_actions(ticket_id: str, body: ApplyActionsBody,
                   db: Session = Depends(get_db),
                   current_user: GRCUser = Depends(require_auth),
                   _: bool = Depends(require_edit)):
-    return apply_saved_reply_actions(db, tenant_id(db), ticket_id, body.actions, current_user)
+    return apply_saved_reply_actions(db, tenant_id(db), ticket_id, body.saved_reply_id, current_user)
 
 
 if __name__ == "__main__":  # pure validation/scope logic (no DB needed)

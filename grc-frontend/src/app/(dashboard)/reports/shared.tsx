@@ -5,6 +5,7 @@
 // page file may not export extra components.
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
+import { fmtDateTimeIn } from './dates';
 
 export const ACCENT = 'var(--color-base)';
 
@@ -39,6 +40,15 @@ export const DATASET_LABELS: Record<string, string> = {
   ctem_scopes: 'CTEM Scopes',
   sbp_inventory: 'SBP Offsite IT Asset Inventory',
   helpdesk_tickets: 'Help Desk Tickets',
+  helpdesk_tat: 'Help Desk TAT (MIS)',
+  hd_std_open_by_team: 'Help Desk: Open tickets by team and priority',
+  hd_std_sla_breaches: 'Help Desk: SLA breaches this month',
+  hd_std_daily_flow: 'Help Desk: Tickets created vs resolved per day (last 30 days)',
+  hd_std_agent_performance: 'Help Desk: Agent performance (last 30 days)',
+  hd_std_change_success: 'Help Desk: Change success rate',
+  hd_std_problem_register: 'Help Desk: Problem and known-error register',
+  hd_std_contract_expiry: 'Help Desk: Contracts expiring in the next 90 days',
+  hd_std_csat: 'Help Desk: CSAT summary',
   licenses: 'Licenses',
 };
 /** Display label for a dataset key (saved/scheduled report cards). */
@@ -59,12 +69,12 @@ export const btnRow =
 
 export const fieldLabel = 'mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]';
 
-/** Date + time in the viewer's locale. API timestamps are UTC ISO strings. */
-export function fmtWhen(iso: string | null | undefined): string {
+/** Date + time in the viewer's locale (or in `timeZone`, e.g. the workspace zone). API timestamps are UTC ISO strings. */
+export function fmtWhen(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return fmtDateTimeIn(d, timeZone);
 }
 
 // Date helpers live in ./dates (pure, unit-checked). Re-exported so existing

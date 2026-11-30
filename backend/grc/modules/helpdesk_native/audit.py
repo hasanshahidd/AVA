@@ -44,10 +44,9 @@ from ...models import AuditLog, GRCUser
 
 logger = logging.getLogger(__name__)
 
-# TODO bank-phase2: append-only / hash-chain (or DB WORM) at the DB/infra layer
-# for tamper-evidence. This helper writes a plain, mutable INSERT; cryptographic
-# tamper-evidence is out of scope for the application layer and is tracked as a
-# bank phase-2 infrastructure item.
+# Known limit (infrastructure, not this module): rows are plain INSERTs. Tamper
+# evidence (append-only grants, a hash chain or WORM storage) belongs at the DB /
+# infra layer and is tracked as a bank phase-2 infrastructure item.
 
 # Secrets are redacted outright; reuse the platform's key set so the policy
 # stays consistent with the HTTP middleware and rich_audit.

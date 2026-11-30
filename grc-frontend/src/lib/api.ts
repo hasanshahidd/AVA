@@ -3078,9 +3078,11 @@ export interface ConnectorProviderField {
 export interface ConnectorProviderMeta {
   provider: string;
   label: string;
-  category: 'ticketing' | 'siem' | 'pentest' | 'collab' | 'transcribe';
+  category: 'ticketing' | 'siem' | 'edr' | 'identity' | 'pentest' | 'collab' | 'transcribe'
+    | 'easm_source' | 'cmdb' | 'directory';
   description: string;
-  auth_method: 'api_key' | 'basic' | 'oauth2' | 'token';
+  // oauth2 = user-consent popup after save; client_credentials = app-only OAuth2 (no popup).
+  auth_method: 'api_key' | 'basic' | 'oauth2' | 'client_credentials' | 'token';
   beta: boolean;
   docs_url?: string;
   oauth_scopes?: string[];
@@ -4049,6 +4051,8 @@ export const ssoApi = {
     apiClient.post<{ ok: boolean; sample_count: number; message: string }>('/sso/ldap/test', { bind_password }),
   syncLdap: (bind_password: string) =>
     apiClient.post<{ created: number; updated: number; skipped: number; total_imported: number }>('/sso/ldap/sync', { bind_password }),
+  testLdapSignin: (username: string, password: string) =>
+    apiClient.post<{ ok: boolean; reason: string; login_enabled?: boolean }>('/sso/ldap/test-signin', { username, password }),
 };
 
 export interface LdapConfig {
@@ -4058,6 +4062,10 @@ export interface LdapConfig {
   ldap_base_dn?: string | null;
   ldap_bind_dn?: string | null;
   ldap_user_filter?: string | null;
+  ldap_login_enabled?: boolean;
+  ldap_jit_enabled?: boolean;
+  ldap_jit_role_id?: number | null;
+  ldap_jit_group_dn?: string | null;
   allowed_email_domains?: string[];
   last_tested_at?: string | null;
   last_test_status?: string | null;
@@ -4161,84 +4169,6 @@ export const integrationsApi = {
     apiClient.get('/integrations/analytics/scanner-coverage', { params }),
   analyticsConnectionStats: (params?: Record<string, unknown>) =>
     apiClient.get('/integrations/analytics/connection-stats', { params }),
-};
-
-export const workflowEngineApi = {
-  definitions: {
-    list: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/definitions', { params }),
-    getById: (id: number) => apiClient.get(`/workflow-engine/definitions/${id}`),
-    create: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/definitions', data),
-    update: (id: number, data: Record<string, unknown>) => apiClient.put(`/workflow-engine/definitions/${id}`, data),
-    delete: (id: number) => apiClient.delete(`/workflow-engine/definitions/${id}`),
-    listVersions: (id: number) => apiClient.get(`/workflow-engine/definitions/${id}/versions`),
-    rollback: (id: number, versionId: number) => apiClient.post(`/workflow-engine/definitions/${id}/rollback/${versionId}`),
-  },
-  executions: {
-    trigger: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/executions/trigger', data),
-    listInstances: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/executions/instances', { params }),
-    getInstance: (id: number) => apiClient.get(`/workflow-engine/executions/instances/${id}`),
-    resumeInstance: (id: number) => apiClient.post(`/workflow-engine/executions/instances/${id}/resume`),
-    decideApproval: (approvalRequestId: number, data: Record<string, unknown>) => apiClient.post(`/workflow-engine/executions/approvals/${approvalRequestId}/decision`, data),
-    inbox: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/executions/approvals/inbox', { params }),
-  },
-  catalog: {
-    nodeTypes: () => apiClient.get('/workflow-engine/catalog/node-types'),
-    nodeConfigOptions: () => apiClient.get('/workflow-engine/catalog/node-config-options'),
-    nodeParamSchemas: () => apiClient.get('/workflow-engine/catalog/node-param-schemas'),
-    lookup: (entity: string, q?: string) => apiClient.get(`/workflow-engine/catalog/lookup/${encodeURIComponent(entity)}`, { params: q ? { q } : {} }),
-    templatesLibrary: () => apiClient.get('/workflow-engine/catalog/templates/library'),
-    integrationPoints: () => apiClient.get('/workflow-engine/catalog/integrations'),
-    users: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/catalog/actors/users', { params }),
-    roles: () => apiClient.get('/workflow-engine/catalog/actors/roles'),
-  },
-  templates: {
-    list: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/templates', { params }),
-    create: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/templates', data),
-    instantiate: (templateId: number, name?: string) => apiClient.post(`/workflow-engine/templates/${templateId}/instantiate`, undefined, {
-      params: name ? { name } : {},
-    }),
-  },
-  links: {
-    list: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/links', { params }),
-    create: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/links', data),
-    delete: (id: number) => apiClient.delete(`/workflow-engine/links/${id}`),
-  },
-  escalationConfigs: {
-    list: () => apiClient.get('/workflow-engine/escalation-configs'),
-    create: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/escalation-configs', data),
-    update: (id: number, data: Record<string, unknown>) => apiClient.patch(`/workflow-engine/escalation-configs/${id}`, data),
-    delete: (id: number) => apiClient.delete(`/workflow-engine/escalation-configs/${id}`),
-  },
-  integrations: {
-    listSchedules: () => apiClient.get('/workflow-engine/integrations/schedules'),
-    createSchedule: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/integrations/schedules', data),
-    listWebhooks: () => apiClient.get('/workflow-engine/integrations/webhooks'),
-    createWebhook: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/integrations/webhooks', data),
-    publishExternal: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/integrations/events/publish-external', data),
-  },
-  analytics: {
-    overview: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/analytics/overview', { params }),
-    bottlenecks: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/analytics/bottlenecks', { params }),
-    liveStatus: (params?: Record<string, unknown>) => apiClient.get('/workflow-engine/analytics/live-status', { params }),
-  },
-  ai: {
-    suggestions: () => apiClient.get('/workflow-engine/ai/suggestions'),
-    naturalLanguage: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/ai/natural-language', data),
-    optimize: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/ai/optimize', data),
-    intelligentRouting: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/ai/intelligent-routing', data),
-    anomalies: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/ai/anomalies', data),
-  },
-  events: {
-    publish: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/events/publish', data),
-  },
-  notifications: {
-    checkSetup: () => apiClient.get('/workflow-engine/notifications/check-setup'),
-    listEmailConfigs: () => apiClient.get('/workflow-engine/notifications/email-config'),
-    createEmailConfig: (data: Record<string, unknown>) => apiClient.post('/workflow-engine/notifications/email-config', data),
-    updateEmailConfig: (id: number, data: Record<string, unknown>) => apiClient.patch(`/workflow-engine/notifications/email-config/${id}`, data),
-    testEmailConfig: (id: number, testEmail: string) =>
-      apiClient.post(`/workflow-engine/notifications/email-config/${id}/test`, undefined, { params: { test_email: testEmail } }),
-  },
 };
 
 // ── Issue Management ────────────────────────────────────────────────────

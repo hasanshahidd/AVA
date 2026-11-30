@@ -114,6 +114,7 @@ def add_link(db: Session, tid: int, name: str, article_id: int,
         db.commit()
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="ticket.kb_link.add",
                  entity="ticket", entity_id=ticket.id, after={"article_id": article.id})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 
@@ -132,6 +133,7 @@ def remove_link(db: Session, tid: int, name: str, article_id: int,
         db.commit()
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="ticket.kb_link.remove",
                  entity="ticket", entity_id=ticket.id, after={"article_id": article_id})
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 
@@ -156,8 +158,9 @@ def get_kb_suggestions(name: str, db: Session = Depends(get_db),
     tid = tenant_id(db)
     ticket = tickets._get_ticket(db, tid, name)
     if not ticket:
-        return {"suggestions": []}
-    return {"suggestions": suggest(db, tid, ticket)}
+        return {"suggestions": [], "ai": False}
+    from .kb_suggest import for_ticket  # ai-kb: AI-ranked, keyword fallback
+    return for_ticket(db, tid, ticket)
 
 
 @router.post("/tickets/{name}/kb-links")

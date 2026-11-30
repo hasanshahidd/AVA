@@ -277,6 +277,8 @@ _EVIDENCE_SOURCE = {
     # the host, not a fingerprint protocol, so the UI can show "found via Shodan".
     "crt.sh": "Certificate Transparency", "certspotter": "Certificate Transparency",
     "shodan": "Shodan", "censys": "Censys", "securitytrails": "SecurityTrails",
+    "virustotal": "VirusTotal", "otx": "AlienVault OTX", "binaryedge": "BinaryEdge",
+    "fullhunt": "FullHunt", "fofa": "FOFA", "netlas": "Netlas.io", "urlscan": "urlscan.io",
 }
 
 

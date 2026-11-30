@@ -29,6 +29,10 @@ class ItsmApiKey(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_used_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
+    # r5-ops: where this key's tickets route (team wins; else the department's default team).
+    # itsm_seed ALTERs them into existing tenant DBs.
+    default_department_id = Column(Integer, nullable=True)
+    default_team_id = Column(Integer, nullable=True)
 
 
 class ItsmAlertLink(Base):
@@ -50,7 +54,7 @@ class ItsmAlertLink(Base):
 class ItsmDirectorySync(Base):
     """Help Desk directory sync settings (one row per tenant). The LDAP server, base DN,
     bind DN and filter come from Administration's LDAP connection; the bind password is
-    supplied per run and never stored."""
+    typed per run or, for scheduled runs, saved encrypted (bind_secret_enc) and never returned."""
     __tablename__ = "grc_itsm_directory_sync"
 
     id = Column(Integer, primary_key=True)
@@ -60,6 +64,13 @@ class ItsmDirectorySync(Base):
     last_run_at = Column(DateTime, nullable=True)
     last_result = Column(JSON, nullable=True)
     updated_by = Column(String(255), nullable=True)
+    source = Column(String(10), nullable=True, default="ldap")          # mail-ldap: ldap | entra
+    entra_connection_id = Column(Integer, nullable=True)                # mail-ldap: grc_integration_connections.id
+    schedule = Column(String(10), nullable=True, default="off")         # mail-ldap: off | hourly | daily (entra only)
+    last_status = Column(String(20), nullable=True)                     # mail-ldap: ok | blocked | failed
+    last_error = Column(Text, nullable=True)                            # mail-ldap
+    last_trigger = Column(String(20), nullable=True)                    # mail-ldap: manual | schedule
+    bind_secret_enc = Column(Text, nullable=True)  # r5-directory: encrypted LDAP bind password (connector encryption); never returned
 
 
 class ItsmDirectoryPerson(Base):
@@ -75,6 +86,8 @@ class ItsmDirectoryPerson(Base):
     agent_managed = Column(Boolean, nullable=False, default=False)   # this sync activated the agent row
     in_directory = Column(Boolean, nullable=False, default=True)
     last_seen = Column(DateTime, nullable=True)
+    department = Column(String(255), nullable=True)      # mail-ldap
+    manager_email = Column(String(255), nullable=True)   # mail-ldap
 
     __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_itsm_dir_person"),)
 

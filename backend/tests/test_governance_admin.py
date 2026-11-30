@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
     HDCABConfig,
+    HDTicket,
     HDChangeRiskMatrix,
     HDChangeType,
     HDDepartment,
@@ -26,6 +27,9 @@ from grc.models import (
     HDTicketPriority,
     HDTicketStatus,
     Team,
+    AuditLog,
+    HDServiceLevelAgreement,
+    HDServiceLevelPriority,
 )
 from grc.modules.helpdesk_native import governance_admin as ga
 
@@ -46,7 +50,11 @@ ALL_TABLES = (
     HDDepartment,
     HDRoleMap,
     HDSupportGroupMap,
+    HDTicket,
     HDKPI,
+    AuditLog,
+    HDServiceLevelAgreement,
+    HDServiceLevelPriority,
 )
 
 
@@ -163,8 +171,11 @@ def test_sla_target_patch_and_delete(db):
     # patching into another existing key collides -> 409
     ga.create_sla_target(db, TENANT, ga.SLATargetCreate(process="incident", priority_label="P3", service_window="24x7"))
     _raises(409, ga.update_sla_target, db, TENANT, sid, ga.SLATargetUpdate(priority_label="P3"))
-    ga.delete_sla_target(db, TENANT, sid)
-    _raises(404, ga.update_sla_target, db, TENANT, sid, ga.SLATargetUpdate(notes="x"))
+    # a priority row is permanent (one per P-code); a type row can be deleted
+    _raises(409, ga.delete_sla_target, db, TENANT, sid)
+    tid_ = ga.create_sla_target(db, TENANT, ga.SLATargetCreate(process="change", priority_label="Standard"))["target"]["id"]
+    ga.delete_sla_target(db, TENANT, tid_)
+    _raises(404, ga.update_sla_target, db, TENANT, tid_, ga.SLATargetUpdate(notes="x"))
 
 
 # ─── change types ──────────────────────────────────────────────────────────
@@ -386,3 +397,51 @@ def test_tenant_isolation_across_areas(db):
     ga.put_priority_cell(db, OTHER, ga.PriorityMatrixPut(impact="h", urgency="h", priority_id=p2.id))
     ga.create_department(db, OTHER, ga.DepartmentCreate(name="IT"))
     assert db.query(HDPriorityMatrix).count() == 2
+# ─── support groups: create, L1/L2/L3 ladder, delete ───────────────────────
+def _who():
+    from types import SimpleNamespace
+    return SimpleNamespace(email="admin@x")
+
+
+def test_support_group_create_validates_and_refuses_duplicates(db, monkeypatch):
+    monkeypatch.setattr(ga, "tenant_id", lambda _db: TENANT)
+    t = _team(db)
+    out = ga.r_create_support_group(ga.SupportGroupCreate(code="GRP-NET", name="Network", team_id=t.id), db, _who(), True)
+    assert out["support_group"]["code"] == "GRP-NET" and out["support_group"]["team"] == "Network"
+    _raises(409, ga.r_create_support_group, ga.SupportGroupCreate(code="GRP-NET", name="Again"), db, _who(), True)
+    _raises(400, ga.r_create_support_group, ga.SupportGroupCreate(code="GRP-X", name="X", team_id=999), db, _who(), True)
+    import pydantic
+    for bad in ("NET", "grp-net", "GRP-NET-L4", "GRP-"):
+        with pytest.raises(pydantic.ValidationError):
+            ga.SupportGroupCreate(code=bad, name="x")
+
+
+def test_support_tier_setup_creates_the_escalation_ladder_all_or_nothing(db, monkeypatch):
+    monkeypatch.setattr(ga, "tenant_id", lambda _db: TENANT)
+    l1, l2 = _team(db, "Helpdesk"), _team(db, "Rotation")
+    out = ga.r_setup_support_tiers(ga.SupportTierSetup(stem="SD", label="Service Desk", l1_team_id=l1.id,
+                                                       l2_team_id=l2.id, l3_team_id=l2.id), db, _who(), True)
+    assert [g["code"] for g in out["support_groups"]] == ["GRP-SD-L1", "GRP-SD-L2", "GRP-SD-L3"]
+    assert [g["team"] for g in out["support_groups"]] == ["Helpdesk", "Rotation", "Rotation"]
+    from grc.modules.helpdesk_native.escalation import next_tier_code  # the engine walks the ladder
+    assert next_tier_code("GRP-SD-L1", 2) == "GRP-SD-L2"
+    # a second ladder with the same stem is refused and leaves nothing half-made
+    db.rollback()
+    before = len(ga.list_support_groups(db, TENANT)["support_groups"])
+    _raises(409, ga.r_setup_support_tiers, ga.SupportTierSetup(stem="SD", label="Again", l1_team_id=l1.id,
+                                                                l2_team_id=l2.id, l3_team_id=l2.id), db, _who(), True)
+    db.rollback()
+    assert len(ga.list_support_groups(db, TENANT)["support_groups"]) == before
+
+
+def test_support_group_delete_refused_while_open_tickets_use_it(db, monkeypatch):
+    monkeypatch.setattr(ga, "tenant_id", lambda _db: TENANT)
+    t = _team(db)
+    gid = ga.r_create_support_group(ga.SupportGroupCreate(code="GRP-NET-L1", name="Net L1", team_id=t.id),
+                                    db, _who(), True)["support_group"]["id"]
+    db.add(HDTicket(tenant_id=TENANT, subject="x", support_group_code="GRP-NET-L1", status_category="Open"))
+    db.commit()
+    _raises(409, ga.r_delete_support_group, gid, db, _who(), True)
+    db.query(HDTicket).update({"status_category": "Resolved"}); db.commit()
+    assert ga.r_delete_support_group(gid, db, _who(), True) == {"ok": True}
+    assert ga.list_support_groups(db, TENANT)["support_groups"] == []

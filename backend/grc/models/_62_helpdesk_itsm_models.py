@@ -287,6 +287,9 @@ class HDConfigurationItem(Base):
     owner = Column(String(255), nullable=True)             # owning user/team email
     ava_asset_id = Column(Integer, nullable=True, index=True)  # soft link to AVA discovered IT asset (no cross-module FK)
     attributes = Column(JSON, nullable=True)               # values keyed by HDCIAttribute.name
+    # Help Desk site › building › floor node: soft link to grc_hd_location (that table is created
+    # after this one, and locations.py refuses to delete a node in use). Boot-healed in itsm_seed (ui-polish).
+    location_id = Column(Integer, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -465,6 +468,10 @@ class HDApproval(Base):
     opened_by = Column(String(255), nullable=True)
     opened_at = Column(DateTime, default=datetime.utcnow)
     decided_at = Column(DateTime, nullable=True)
+    # multi-step chain (wave-b): snapshot of the matched chain's stages + the active
+    # stage index. NULL = classic single-stage approval (unchanged behaviour).
+    stages = Column(JSON, nullable=True)
+    current_stage = Column(Integer, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -490,6 +497,7 @@ class HDApprovalVote(Base):
     approver_role = Column(String(60), nullable=True)      # ROLE-* code they voted as
     decision = Column(String(20), nullable=False)          # approve | reject | abstain
     comment = Column(Text, nullable=True)
+    stage = Column(Integer, nullable=True)                 # chain stage index (wave-b); NULL = single-stage
     voted_at = Column(DateTime, default=datetime.utcnow)
 
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -39,7 +39,10 @@ from ...models import (
     HDTicketPriority,
     get_db,
 )
+from ...routers.auth_router import require_auth
+from .audit import hd_audit
 from .common import iso, require_view, require_masterdata_view, tenant_id
+from . import sla_unify
 try:  # Agent-1 adds this to common.py; resolves at runtime, fallback pre-merge
     from .common import require_settings_manage
 except ImportError:  # pragma: no cover
@@ -477,17 +480,30 @@ def _handle_agreement_status(ticket, sla, now):
 
 
 # ─── public entry points ─────────────────────────────────────────────────────
+def refresh_agreement_status(ticket, now: datetime) -> None:
+    """Re-derive ONLY agreement_status from the stored deadlines (no deadline
+    recompute): the beat sweep's breach write. A policy ticket uses the Frappe
+    rule, an ITSM-target ticket the ITSM one; a ticket with no clock is untouched."""
+    if ticket.sla is not None:
+        _handle_agreement_status(ticket, ticket.sla, now)
+    elif ticket.response_by or ticket.resolution_by:
+        _itsm_agreement_status(ticket, now)
+
+
 def compute_sla_block(db: Session, ticket) -> dict:
     """§A4 nested `sla` block from the ticket's persisted SLA fields + policy.
     FE derives badge state from the timestamps, breach colour from `breached`
     (= status Failed). Safe when no SLA attaches (all null)."""
-    status = ticket.agreement_status
+    from . import sla_state  # lazy: sla_state imports this module
+    status = sla_state.live_status(ticket)  # the list/dashboard rule: finished = verdict, cancelled = N/A
     return {
         "policy": ticket.sla.service_level if ticket.sla else None,
         "agreement_status": status,
+        "cancelled": sla_state.is_cancelled(ticket),
         "breached": status == "Failed",
         "first_responded_on": iso(ticket.first_responded_on),
         "resolution_date": iso(ticket.resolution_date),
+        "cancelled_on": iso(getattr(ticket, "cancelled_on", None)),  # r10: when a cancelled ticket ended
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "on_hold_since": iso(ticket.on_hold_since),
@@ -641,6 +657,8 @@ def recompute(db: Session, ticket, *, prev_status_category: Optional[str] = None
     ticket.sla_id = sla.id
     holidays = _holidays(sla)
     workdays = _workdays(sla)
+    if sla_unify.round_the_clock(db, ticket, sla):  # the priority target says 24x7
+        holidays, workdays = set(), sla_unify._ALL_DAY
     tz = _sla_tz()
 
     # 1. set_default_priority
@@ -749,13 +767,15 @@ def config(db: Session, tid: int) -> dict:
 
 
 def sla_preview(db: Session, tid: int, process: Optional[str] = None,
-                priority: str = "Medium") -> dict:
+                priority: str = "P3 – Medium") -> dict:
     """§A5 — the SLA that WOULD apply to a new ticket of this `process`, for the
     given `priority` (default Medium). Matches the per-process SLA by evaluating
     each enabled SLA's `condition` against a doc carrying only `process` (so the
     seeded `doc.process == '<x>'` policies match), falling back to the default
     SLA. 200-safe: nulls when nothing matches or the priority has no target row."""
-    priority = priority or "Medium"
+    priority = priority or "P3 – Medium"
+    # accept the canonical name, the code or a legacy name ('Medium' -> 'P3 – Medium')
+    want = {priority, sla_unify.canonical_name(priority)}
     slas = (
         db.query(HDServiceLevelAgreement)
         .filter(HDServiceLevelAgreement.tenant_id == tid,
@@ -779,7 +799,7 @@ def sla_preview(db: Session, tid: int, process: Optional[str] = None,
     if not chosen:
         return {"policy": None, "response": None, "resolution": None}
     prow = next((p for p in chosen.priorities
-                 if ((p.priority.name or p.priority.level) if p.priority else None) == priority),
+                 if ((p.priority.name or p.priority.level) if p.priority else None) in want),
                 None)
     if not prow:
         prow = next((p for p in chosen.priorities if p.default_priority), None)
@@ -1154,6 +1174,7 @@ def update_sla(db: Session, tid: int, name: str, payload: dict) -> dict:
         sla.service_days = _build_service_day_rows(payload["service_days"])
     warns = _validate_and_finalize_sla(
         db, tid, sla, bool(sla.apply_sla_for_resolution), before=before)
+    sla_unify.sync_targets_from_policy(db, tid, sla)  # keep Priority targets identical
     db.commit()
     return {"ok": True, "name": str(sla.id), "warnings": warns}
 
@@ -1375,6 +1396,26 @@ def clear_holidays(db: Session, tid: int, name: str) -> dict:
     return {"ok": True, "name": str(hl.id)}
 
 
+def delete_sla(db: Session, tid: int, name: str, actor_email: Optional[str] = None) -> dict:
+    """Delete a policy. Refused while open tickets run on it (disable it instead);
+    resolved tickets keep their SLA timestamps and metrics, only the link is dropped."""
+    sla = _get_sla_row(db, tid, name)
+    if not sla:
+        raise HTTPException(status_code=404, detail="not found")
+    n = _open_ticket_count(db, tid, sla.id)
+    if n:
+        raise HTTPException(status_code=409, detail=f"{n} open ticket(s) use this SLA policy. "
+                            "Disable it instead, or resolve/move those tickets first.")
+    (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.sla_id == sla.id)
+     .update({HDTicket.sla_id: None}, synchronize_session=False))
+    hd_audit(db, tenant_id=tid, actor_email=actor_email, action="sla_policy.delete",
+             entity="sla_policy", entity_id=sla.id,
+             before={"service_level": sla.service_level, "default_sla": bool(sla.default_sla)}, after={})
+    db.delete(sla)
+    db.commit()
+    return {"ok": True}
+
+
 # ─── request bodies + router (main session mounts config_router) ──────────────
 class SLAPriorityIn(BaseModel):
     priority_id: int
@@ -1449,6 +1490,12 @@ def update_sla_ep(name: str, body: SLAConfigIn, db: Session = Depends(get_db),
     return update_sla(db, tenant_id(db), name, body.model_dump())
 
 
+@config_router.delete("/sla/{name}")
+def delete_sla_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
+                  _: bool = Depends(require_settings_manage)):
+    return delete_sla(db, tenant_id(db), name, actor_email=current_user.email)
+
+
 @config_router.get("/holiday-lists")
 def list_holiday_lists_ep(db: Session = Depends(get_db), _: bool = Depends(require_masterdata_view)):
     return list_holiday_lists(db, tenant_id(db))
@@ -1479,15 +1526,25 @@ def delete_holiday_list_ep(name: str, db: Session = Depends(get_db),
 
 
 @config_router.post("/holiday-lists/{name}/weekly-off")
-def generate_weekly_off_ep(name: str, db: Session = Depends(get_db),
+def generate_weekly_off_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
                            _: bool = Depends(require_settings_manage)):
-    return generate_weekly_off(db, tenant_id(db), name)
+    tid = tenant_id(db)
+    res = generate_weekly_off(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="holiday_list.weekly_off",
+             entity="holiday_list", entity_id=name, after={"total_holidays": res["total_holidays"]})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @config_router.post("/holiday-lists/{name}/clear")
-def clear_holidays_ep(name: str, db: Session = Depends(get_db),
+def clear_holidays_ep(name: str, db: Session = Depends(get_db), current_user=Depends(require_auth),
                       _: bool = Depends(require_settings_manage)):
-    return clear_holidays(db, tenant_id(db), name)
+    tid = tenant_id(db)
+    res = clear_holidays(db, tid, name)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="holiday_list.clear",
+             entity="holiday_list", entity_id=name, after={"total_holidays": 0})
+    db.commit()
+    return res
 
 
 if __name__ == "__main__":

@@ -21,12 +21,24 @@
  * step auto-advances so the user never sees a pointless one-option page.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { readWizard, wizardSearch } from "./_wizard_url";
 import Link from "next/link";
 import { ClipboardList, CheckCircle2, ArrowLeft, ArrowRight, Check, Search, FolderOpen, Layers, Inbox, BookOpen, ShieldCheck, Clock } from "lucide-react";
 import { Empty, Loading, PageHeader, useHd } from "../../_ui";
 import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_admin";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
+import { LocationSelect } from "../../_location";
+import { HowThisWorks } from "../../_how";
+import { AiRequestFinder, AiSuggest } from "../../_ai_assist";
+import { PriorityHint } from "../../_priority_hint";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
+import { htmlToText, isEmptyHtml, isHtml, textToHtml, toEditorHtml } from "@/components/editor/content";
+import { matchArticles } from "../../_kb_match";
+
+// Catalogue / template descriptions may be editor HTML (or older plain text): cards and search use the text.
+const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
 
 type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 type Item = {
@@ -57,7 +69,7 @@ const GENERAL = "__general";
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
   { value: "medium", label: "Soon — it's slowing me down" },
-  { value: "high", label: "Urgent — I can't work without it" },
+  { value: "high", label: "Right away — I can't work without it" },
 ];
 const urgencyLabel = (v: string) => URGENCY.find((u) => u.value === v)?.label || v;
 
@@ -192,8 +204,11 @@ export default function RequestSomething() {
   const [notes, setNotes] = useState("");
   const [urgency, setUrgency] = useState("medium");
   const [asset, setAsset] = useState<PickedAsset | null>(null);
+  const [locationId, setLocationId] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // the step a message belongs to: a message only shows on the step where Next / Submit was tried
+  const [errAt, setErrAt] = useState(-1);
   const [doneId, setDoneId] = useState<string | null>(null);
   const [needsApproval, setNeedsApproval] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -208,21 +223,15 @@ export default function RequestSomething() {
       (i) =>
         i.categoryKey === categoryKey &&
         i.serviceKey === serviceKey &&
-        (!s || [i.name, i.description].some((v) => (v || "").toLowerCase().includes(s))),
+        (!s || [i.name, plain(i.description || "")].some((v) => (v || "").toLowerCase().includes(s))),
     );
   }, [items, categoryKey, serviceKey, search]);
 
-  // KB suggestions: published articles whose title shares a word with the chosen request.
-  const suggestions = useMemo(() => {
-    if (!item) return [];
-    const words = item.name.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
-    if (words.length === 0) return [];
-    const arts: any[] = Array.isArray(kb.data?.articles) ? kb.data!.articles : [];
-    return arts
-      .filter((a) => !/draft|archiv/i.test(a.status || ""))
-      .filter((a) => words.some((w) => (a.title || "").toLowerCase().includes(w)))
-      .slice(0, 3);
-  }, [item, kb.data]);
+  // KB suggestions: published articles whose title fits the chosen request (two words when it has two)
+  const suggestions = useMemo(
+    () => (item ? matchArticles(item.name, Array.isArray(kb.data?.articles) ? kb.data!.articles : []) : []),
+    [item, kb.data],
+  );
 
   const pickCategory = (c: Group) => {
     setCategoryKey(c.key); setCategoryName(c.name);
@@ -249,15 +258,15 @@ export default function RequestSomething() {
   // at triage (keeps the taxonomy clean; no free-typed categories). Reuses the same
   // request_category/request_subcategory plumbing every real item already uses.
   const OTHER_KEY = "__other";
-  const makeOther = (): Item => ({
+  const makeOther = (cKey = categoryKey, cName = categoryName, sKey = serviceKey, sName = serviceName): Item => ({
     key: OTHER_KEY,
     requestItemId: null,
-    name: `Something else${categoryName ? ` in ${categoryName}` : ""}`,
+    name: `Something else${cName ? ` in ${cName}` : ""}`,
     description: "",
-    categoryKey: categoryKey || `n:${categoryName}`,
-    category: categoryName,
-    serviceKey: serviceKey || GENERAL,
-    service: serviceName,
+    categoryKey: cKey || `n:${cName}`,
+    category: cName,
+    serviceKey: sKey || GENERAL,
+    service: sName,
     approvalRequired: false,
     slaHours: null,
     cost: null,
@@ -285,20 +294,86 @@ export default function RequestSomething() {
   };
   const next = () => {
     const v = validate(step);
-    if (v) { setErr(v); return; }
+    if (v) { setErr(v); setErrAt(step); return; }
     setErr(null); setStep((s) => Math.min(s + 1, STEPS.length - 1));
   };
-  const back = () => {
+  // Going back to the step this history entry came from pops it (like browser Back), so the
+  // in-page Back button and the browser Back button walk the same history.
+  const stepBackTo = (target: number) => {
     setErr(null);
+    if (window.history.state?.hdWizFrom === target) window.history.back();
+    else setStep(target);
+  };
+  const back = () => {
     // if the service step was auto-skipped (single service), skip it going back too
-    if (step === 2 && services.length === 1) { setStep(0); return; }
-    setStep((s) => Math.max(s - 1, 0));
+    stepBackTo(step === 2 && services.length === 1 ? 0 : Math.max(step - 1, 0));
   };
   const jump = (i: number) => {
     if (i >= step) return;
-    if (i === 1 && services.length === 1) { setErr(null); setStep(0); return; }
-    setErr(null); setStep(i);
+    stepBackTo(i === 1 && services.length === 1 ? 0 : i);
   };
+
+  // ── step + choices live in the URL: browser Back = previous step, reload = same step ──
+  // Restore from the URL (first load, Back/Forward). Anything the URL names that no longer exists
+  // drops back to the last valid step, and the URL is corrected in place.
+  const restoreFromUrl = (fresh: boolean) => {
+    const w = readWizard(window.location.search);
+    let s = w.step;
+    const c = w.cat ? categories.find((x) => x.key === w.cat) : undefined;
+    const svc = c && w.svc ? servicesFor(c.key).find((x) => x.key === w.svc) : undefined;
+    const sName = svc ? (svc.name === "General" ? "" : svc.name) : "";
+    const it = c && svc && w.item
+      ? (w.item === OTHER_KEY ? makeOther(c.key, c.name, svc.key, sName)
+        : items.find((i) => i.key === w.item && i.categoryKey === c.key && i.serviceKey === svc.key))
+      : undefined;
+    if (!c) s = 0;
+    else if (s >= 2 && !svc) s = 1;
+    else if (s >= 3 && !it) s = 2;
+    setCategoryKey(c?.key ?? null); setCategoryName(c?.name ?? "");
+    setServiceKey(svc?.key ?? null); setServiceName(sName);
+    if (fresh || (it?.key ?? null) !== (item?.key ?? null)) { if (it) pickItem(it); else setItem(null); }
+    setErr(null); setStep(s);
+    const fixed = wizardSearch(window.location.search, { step: s, cat: c?.key ?? null, svc: svc?.key ?? null, item: it?.key ?? null });
+    if (fixed !== window.location.search) window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${window.location.pathname}${fixed}`);
+  };
+  const restoreRef = useRef(restoreFromUrl);
+  restoreRef.current = restoreFromUrl;
+  const doneRef = useRef(doneId);
+  doneRef.current = doneId;
+  const [urlReady, setUrlReady] = useState(false);
+  useEffect(() => {
+    if (loading || urlReady) return;
+    restoreRef.current(false);
+    setUrlReady(true);
+  }, [loading, urlReady]);
+  useEffect(() => {
+    const onPop = () => {
+      // Back from the "submitted" screen starts a fresh request at that step (no double submit)
+      const fresh = !!doneRef.current;
+      if (fresh) reset();
+      restoreRef.current(fresh);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Write each change back: a new step is a new history entry; a new choice on the same step is not.
+  useEffect(() => {
+    if (!urlReady || doneId) return;
+    const { pathname, search } = window.location;
+    const want = wizardSearch(search, { step, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
+    if (want === search) return;
+    const from = readWizard(search).step;
+    if (from !== step) {
+      // a pick usually advances the step in the same render: record it in the entry being left
+      // too, so Back lands on that step with the choice still selected
+      const left = wizardSearch(search, { step: from, cat: categoryKey, svc: serviceKey, item: item?.key ?? null });
+      if (left !== search) window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${left}`);
+      window.history.pushState({ hdWizFrom: from }, "", `${pathname}${want}`);
+    }
+    // keep this entry's "came from" marker (no Next internals here, so Next still sees the new URL)
+    else window.history.replaceState({ hdWizFrom: window.history.state?.hdWizFrom }, "", `${pathname}${want}`);
+  }, [urlReady, doneId, step, categoryKey, serviceKey, item?.key]);
 
   // Bring the top of the wizard into view whenever the step changes (not on first paint).
   const topRef = useRef<HTMLDivElement | null>(null);
@@ -320,10 +395,13 @@ export default function RequestSomething() {
     if (!item) return;
     for (let s = 0; s < 4; s++) {
       const v = validate(s);
-      if (v) { setErr(v); setStep(s); return; }
+      if (v) { setErr(v); setErrAt(s); setStep(s); return; }
     }
     setBusy(true); setErr(null);
-    const description = [notes.trim() || item.defaultDescription, ...answerLines()].filter(Boolean).join("\n");
+    // the details box is editor HTML; field answers follow as escaped lines
+    const lines = answerLines();
+    const description = (isEmptyHtml(notes) ? toEditorHtml(item.defaultDescription) : notes)
+      + (lines.length ? textToHtml(lines.join("\n")) : "");
     const body: Record<string, unknown> = {
       subject: item.name,
       description: description || null,
@@ -337,19 +415,22 @@ export default function RequestSomething() {
     if (item.departmentId != null) body.department_id = item.departmentId;
     if (item.requestItemId != null) body.request_item_id = item.requestItemId;
     if (asset) body.ci_id = asset.id;
+    if (locationId) body.location_id = Number(locationId);
     const r = await hdCall("post", "/helpdesk/portal/requests", body);
-    if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
+    if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); setErrAt(step); return; }
     const name = String(r.data.name);
     const failed = files.length ? await uploadTicketEvidence(name, files) : [];
     setBusy(false);
     setAttachNote(failed.length ? evidenceFailureText(name, failed) : null);
     setNeedsApproval(item.approvalRequired);
     setDoneId(name);
+    // the request is in: a reload starts a fresh one instead of reopening the review step
+    window.history.replaceState(null, "", window.location.pathname);
   };
 
   const reset = () => {
     setDoneId(null); setStep(0); setCategoryKey(null); setCategoryName(""); setServiceKey(null); setServiceName("");
-    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setUrgency("medium"); setAsset(null); setErr(null); setNeedsApproval(false);
+    setSearch(""); setItem(null); setAnswers({}); setNotes(""); setUrgency("medium"); setAsset(null); setLocationId(""); setErr(null); setNeedsApproval(false);
     setFiles([]); setAttachNote(null);
   };
 
@@ -417,10 +498,18 @@ export default function RequestSomething() {
         subtitle="Pick what you need and we'll take care of the rest."
       />
 
+      <HowThisWorks>
+        Use this page to ask for something new, such as equipment, software or access. Choose a category, then the
+        item you need, fill in the few details it asks for, and check everything on the last step before you submit.
+        If nothing in the list fits, pick “Something else” and describe it in your own words. Items marked “Needs
+        approval” go to an approver first; you will see their decision on the request in My Requests. To report
+        something that is broken, use Report an issue instead.
+      </HowThisWorks>
+
       <Stepper step={step} onJump={jump} />
 
       <div className="rounded-2xl border border-[#EEF1F5] bg-white p-5 sm:p-6">
-        <FormError msg={err} />
+        <FormError msg={errAt === step ? err : null} />
 
         {loading ? (
           <Loading what="the catalogue" />
@@ -443,6 +532,7 @@ export default function RequestSomething() {
             {step === 0 && (
               <div className="flex flex-col gap-4">
                 <StepHead title="What kind of request is it?" hint="Choose a category and we'll show you the services in it." />
+                <AiRequestFinder onPick={(k) => { const i = items.find((x) => x.key === k); if (i) { setCategoryKey(i.categoryKey); setCategoryName(i.category); setServiceKey(i.serviceKey); setServiceName(i.service); pickItem(i); setStep(3); } }} />
                 <div className="grid gap-3 sm:grid-cols-2">
                   {categories.map((c) => {
                     const sel = categoryKey === c.key;
@@ -538,7 +628,7 @@ export default function RequestSomething() {
                             </span>
                             <span className="block font-semibold text-[#0F172A]">{i.name}</span>
                             {i.description && (
-                              <span className="mt-1 line-clamp-3 block text-xs text-slate-500">{i.description}</span>
+                              <span className="mt-1 line-clamp-3 block text-xs text-slate-500">{plain(i.description)}</span>
                             )}
                             <span className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                               {i.approvalRequired && (
@@ -584,7 +674,7 @@ export default function RequestSomething() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold">{item.name}</div>
-                    {item.description && <p className="mt-0.5 text-xs text-slate-500">{item.description}</p>}
+                    {item.description && <RichView value={item.description} className="mt-0.5 text-xs text-slate-500"><p className="mt-0.5 text-xs text-slate-500">{item.description}</p></RichView>}
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                       <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">{item.category}</span>
                       {item.service && <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">{item.service}</span>}
@@ -655,12 +745,10 @@ export default function RequestSomething() {
 
                 <div className="flex flex-col gap-4 border-t border-[#EEF1F5] pt-5">
                   <Field label="Anything else we should know?" hint="Why you need it, who it's for, when you need it by.">
-                    <Textarea
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder={item.defaultDescription || "Add any details…"}
-                    />
+                    <RichEditor value={notes} onChange={setNotes} compact minHeight={110}
+                      placeholder={plain(item.defaultDescription) || "Add any details…"} />
                   </Field>
+                  <AiSuggest form="portal_request_details" plain text={{ notes: isEmptyHtml(notes) ? "" : htmlToText(notes), request: isEmptyHtml(notes) ? "" : item.name }} fields={{ urgency: [urgency, setUrgency] }} />
 
                   <Field label="Attachments" hint="Optional — screenshots or documents that support the request.">
                     <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
@@ -669,6 +757,7 @@ export default function RequestSomething() {
                   <Field label="Is this about one of your assets?" hint="Optional — link the device or system so the team has its details.">
                     <AssetPicker value={asset} onChange={setAsset} />
                   </Field>
+                  <Field label="Where are you?" hint="Optional — site, building and floor."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
 
                   <div>
                     <span id="request-urgency-label" className="mb-1.5 block text-[11.5px] font-semibold text-[#475569]">
@@ -699,6 +788,7 @@ export default function RequestSomething() {
                         );
                       })}
                     </div>
+                    <PriorityHint impact={item.impact} urgency={urgency} process="service_request" />
                   </div>
                 </div>
               </div>
@@ -721,7 +811,7 @@ export default function RequestSomething() {
                       onEdit={() => jump(3)}
                     />
                   ))}
-                  <ReviewRow label="Details" value={notes.trim() || "—"} onEdit={() => jump(3)} />
+                  <ReviewRow label="Details" value={isEmptyHtml(notes) ? "—" : htmlToText(notes)} onEdit={() => jump(3)} />
                   <ReviewRow label="Attachments" value={files.length ? files.map((f) => f.name).join(", ") : "—"} onEdit={() => jump(3)} />
                   <ReviewRow label="Urgency" value={urgencyLabel(urgency)} onEdit={() => jump(3)} />
                 </dl>

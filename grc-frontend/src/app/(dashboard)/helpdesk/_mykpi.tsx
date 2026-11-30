@@ -11,44 +11,44 @@
 import Link from "next/link";
 import { useMemo } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Clock, Gauge, Inbox, Star, Sun, Timer } from "lucide-react";
-import { Card, Empty, Loading, T, nfmt } from "../dashboard/_components/kit";
-import { ComplianceGauge, type DeltaInfo, Kpi, fmtD, fmtH } from "./_dash";
+import { Card, Empty, Loading, T, nfmt, plural } from "../dashboard/_components/kit";
+import { ComplianceGauge, type DeltaInfo, Kpi, NoData, fmtD, fmtH, isOpenT } from "./_dash";
+import { averageOf, percentOf, type DrillFn } from "./_drill";
 import { Chip, PRIORITY_CHIP, SlaBadge, utcDate, useHd } from "./_ui";
 
 type NumberCard = {
-  title: string; value: number | null; delta: number | null;
+  title: string; value: number | null; delta: number | null; previous?: number | null;
   deltaSuffix?: string; negativeIsBetter?: boolean; deltaCaption?: string;
 };
 type ChartCfg = { key: string; data: any[] };
 
 const ME = encodeURIComponent("@me");
-const isOpen = (s?: string) => !/resolved|closed|cancelled/i.test(s || "");
+const DAY = 86400000;
 
-function startOfToday(): number {
-  const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime();
-}
-function startOfWeek(): number { // Monday 00:00 local
-  const d = new Date(); d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d.getTime();
+/** UTC calendar days, like the dashboard window and the list's created_from filter. */
+export function utcDays(now = Date.now()) {
+  const today = new Date(Math.floor(now / DAY) * DAY);
+  const monday = new Date(today.getTime() - ((today.getUTCDay() + 6) % 7) * DAY);
+  return { today: today.toISOString().slice(0, 10), monday: monday.toISOString().slice(0, 10), todayMs: today.getTime(), mondayMs: monday.getTime() };
 }
 
-/** My queue: open / opened today / opened this week / overdue (open, SLA failed or past resolution-by). */
+/** My queue: open / created today / created this week (UTC days) / overdue (open, sla_state breached). */
 export function myQueue(tickets: any[], email: string, now = Date.now()) {
   const me = email.toLowerCase();
   // No signed-in email -> empty queue (otherwise unassigned tickets would match "").
   const mine = me ? tickets.filter((t) => (t.agent || "").toLowerCase() === me) : [];
-  const open = mine.filter((t) => isOpen(t.status));
+  const open = mine.filter(isOpenT);
+  const d = utcDays(now);
   const since = (ms: number) => mine.filter((t) => utcDate(t.created).getTime() >= ms).length;
   const dueMs = (t: any) => { const ms = utcDate(t.resolution_by).getTime(); return Number.isNaN(ms) ? Infinity : ms; };
-  const overdue = open
-    .filter((t) => t.agreement_status === "Failed" || dueMs(t) < now)
-    .sort((a, b) => dueMs(a) - dueMs(b));
-  return { open: open.length, today: since(startOfToday()), week: since(startOfWeek()), overdue };
+  const overdue = open.filter((t) => t.sla_state === "breached").sort((a, b) => dueMs(a) - dueMs(b));
+  return { open: open.length, today: since(d.todayMs), week: since(d.mondayMs), overdue };
 }
 
-export function MyPerformance({ q, periodLabel, tickets, ticketsLoading }: {
+export function MyPerformance({ q, periodLabel, tickets, ticketsLoading, dw, dn }: {
   q: string; periodLabel: string; tickets: any[]; ticketsLoading: boolean;
+  /** drill links: dw = my tickets created in the window, dn = live (any age) */
+  dw: DrillFn; dn: DrillFn;
 }) {
   const me = useHd<{ email?: string; user?: { email?: string } }>("/auth/me");
   const cards = useHd<NumberCard[]>(`/helpdesk/dashboard-data?type=number_card&agent=${ME}&${q}`);
@@ -58,7 +58,7 @@ export function MyPerformance({ q, periodLabel, tickets, ticketsLoading }: {
   const queue = useMemo(() => myQueue(tickets, email), [tickets, email]);
   const card = (title: string) => (cards.data || []).find((c) => c.title === title);
   const delta = (c?: NumberCard): DeltaInfo | null =>
-    c ? { delta: c.delta, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
+    c ? { delta: c.delta, previous: c.previous, suffix: c.deltaSuffix, negativeIsBetter: c.negativeIsBetter, caption: c.deltaCaption } : null;
 
   const assigned = card("Tickets");
   const sla = card("% SLA Fulfilled");
@@ -76,15 +76,17 @@ export function MyPerformance({ q, periodLabel, tickets, ticketsLoading }: {
   }
   const busy = me.loading || cards.loading || trend.loading || (ticketsLoading && !tickets.length);
 
+  const mine = { agent: "__me" };
+  const days = utcDays();
   const kpis = [
-    { icon: <Inbox size={15} />, label: "My open tickets", value: nfmt(queue.open), sub: "assigned to me now" },
-    { icon: <Sun size={15} />, label: "Assigned today", value: nfmt(queue.today), sub: "opened today · on my queue" },
-    { icon: <CalendarDays size={15} />, label: "Assigned this week", value: nfmt(queue.week), sub: "opened since Monday · on my queue" },
-    { icon: <CheckCircle2 size={15} />, label: "Resolved", value: nfmt(resolved ?? 0), sub: `of ${nfmt(assigned?.value ?? 0)} assigned · last ${periodLabel}`, delta: null },
-    { icon: <Gauge size={15} />, label: "SLA attainment", value: sla?.value == null ? "—" : `${sla.value}%`, sub: "resolved within SLA", delta: delta(sla) },
-    { icon: <Clock size={15} />, label: "Avg first response", value: fmtH(frt?.value), sub: "time to first reply", delta: delta(frt) },
-    { icon: <Timer size={15} />, label: "Avg resolution", value: fmtD(res?.value), sub: "time to resolve", delta: delta(res) },
-    { icon: <Star size={15} />, label: "CSAT", value: csat?.value == null ? "—" : `${csat.value}/5`, sub: "avg feedback on my tickets", delta: delta(csat) },
+    { icon: <Inbox size={15} />, label: "My open tickets", value: nfmt(queue.open), sub: "assigned to me now, any age", href: dn({ ...mine, status: "__open" }) },
+    { icon: <Sun size={15} />, label: "Assigned today", value: nfmt(queue.today), sub: "created today (UTC) · on my queue", href: dn({ ...mine, created_from: days.today }) },
+    { icon: <CalendarDays size={15} />, label: "Assigned this week", value: nfmt(queue.week), sub: "created since Monday (UTC) · on my queue", href: dn({ ...mine, created_from: days.monday }) },
+    { icon: <CheckCircle2 size={15} />, label: "Resolved", value: nfmt(resolved ?? 0), sub: `of ${nfmt(assigned?.value ?? 0)} assigned · last ${periodLabel}`, delta: null, href: dw({ ...mine, status_category: "Resolved" }) },
+    { icon: <Gauge size={15} />, label: "SLA attainment", value: sla?.value == null ? <NoData>No verdicts yet</NoData> : `${sla.value}%`, sub: "met ÷ (met + breached)", delta: delta(sla), href: dw({ ...mine, ...percentOf("verdict") }) },
+    { icon: <Clock size={15} />, label: "Avg first response", value: frt?.value == null ? <NoData>No replies yet</NoData> : fmtH(frt.value), sub: "time to first reply", delta: delta(frt), href: dw({ ...mine, ...averageOf("response") }) },
+    { icon: <Timer size={15} />, label: "Avg resolution", value: res?.value == null ? <NoData>None resolved yet</NoData> : fmtD(res.value), sub: "time to resolve", delta: delta(res), href: dw({ ...mine, ...averageOf("resolution") }) },
+    { icon: <Star size={15} />, label: "CSAT", value: csat?.value == null ? <NoData>No ratings yet</NoData> : `${csat.value}/5`, sub: "avg feedback on my tickets", delta: delta(csat), href: dw({ ...mine, has: "rating" }) },
   ];
 
   return (
@@ -92,16 +94,16 @@ export function MyPerformance({ q, periodLabel, tickets, ticketsLoading }: {
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         {busy
           ? Array.from({ length: 8 }, (_, i) => <div key={i} className="h-[92px] animate-pulse rounded-[12px] border border-[#E2E5EC] bg-white" />)
-          : kpis.map((k) => <Kpi key={k.label} icon={k.icon} label={k.label} value={k.value} sub={k.sub} delta={k.delta} href="/helpdesk/tickets" />)}
+          : kpis.map((k) => <Kpi key={k.label} icon={k.icon} label={k.label} value={k.value} sub={k.sub} delta={k.delta} href={k.href} />)}
       </div>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card title="My SLA attainment" sub={`Resolved within SLA · last ${periodLabel}`}>
+        <Card title="My SLA attainment" sub={`met ÷ (met + breached) · my tickets created in the last ${periodLabel}`} href={dw({ ...mine, ...percentOf("verdict") })} cta="Open these tickets" ctaIcon>
           {busy ? <Loading rows={5} /> : (
             <div className="flex flex-1 items-center justify-center py-1"><ComplianceGauge value={sla?.value ?? null} /></div>
           )}
         </Card>
-        <Card title="My overdue tickets" sub="Open · SLA breached or past resolution due" href="/helpdesk/tickets" cta="All tickets" className="xl:col-span-2">
+        <Card title="My overdue tickets" sub={`Open · SLA breached · ${plural(queue.overdue.length, "ticket")}`} href={dn({ ...mine, status: "__open", sla: "breached" })} cta={`All ${nfmt(queue.overdue.length)}`} className="xl:col-span-2">
           {busy ? <Loading rows={5} /> : queue.overdue.length === 0 ? (
             <Empty icon={<AlertTriangle size={16} />} title="Nothing overdue" body="None of your open tickets is past its resolution due time." compact />
           ) : (

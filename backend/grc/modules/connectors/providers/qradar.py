@@ -1,25 +1,33 @@
 """IBM QRadar adapter — SIEM inbound.
 
-Pulls offenses + recent events via the QRadar REST API
-(`/api/siem/offenses`, `/api/ariel/searches`). Beta — verify the AQL
-query and offense schema against your QRadar build before promoting
-to scheduled sync.
+Pulls open offenses via the QRadar REST API (`GET /api/siem/offenses`),
+newest-updated first. Paging uses QRadar's `Range: items=a-b` HEADER (a
+query-string Range is ignored, which silently returned only the default page),
+page by page until the `Content-Range: items a-b/<total>` total is reached.
+CVE ids are harvested from the offense description when present.
 
 Auth: SEC token issued via the QRadar admin UI, sent as `SEC: <token>`.
 """
 from __future__ import annotations
 
 import logging
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, SecurityEvent, SiemAdapter
 from ..registry import ProviderField, ProviderMeta
+from ._common import epoch, find_cves, http_error
 
 logger = logging.getLogger(__name__)
+
+_PAGE = 100
+# offense_type ids (GET /api/siem/offense_types): 0 Source IP, 1 Destination IP, 3 Username,
+# 7 Hostname, 11 Source IPv6, 12 Destination IPv6.
+_SOURCE_IP_TYPES = {0, 11}
+_HOST_TYPES = {1, 7, 12}
+_USERNAME_TYPE = 3
 
 
 class QRadarAdapter(SiemAdapter):
@@ -32,7 +40,7 @@ class QRadarAdapter(SiemAdapter):
         return {
             "SEC": token,
             "Accept": "application/json",
-            "Version": self.config.get("api_version", "16.0"),
+            "Version": str(self.config.get("api_version") or "16.0"),
         }
 
     def test_connection(self) -> ConnectionTestResult:
@@ -50,10 +58,7 @@ class QRadarAdapter(SiemAdapter):
                     message="QRadar reachable.",
                     server_version=body.get("release_name"),
                 )
-            return ConnectionTestResult(
-                success=False,
-                message=f"QRadar /api/system/about returned {resp.status_code}",
-            )
+            return ConnectionTestResult(success=False, message=str(http_error("QRadar", resp)))
         except Exception as exc:
             return ConnectionTestResult(success=False, message=str(exc))
 
@@ -63,37 +68,54 @@ class QRadarAdapter(SiemAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[SecurityEvent]:
-        params: Dict[str, Any] = {"Range": f"items=0-{limit - 1}"}
         flt = ["status=OPEN"]
         if since:
-            flt.append(f"last_updated_time>={int(since.timestamp()*1000)}")
-        params["filter"] = " AND ".join(flt)
-        resp = requests.get(
-            f"{self.console_url}/api/siem/offenses",
-            headers=self._headers(),
-            params=params,
-            verify=self.verify_ssl,
-            timeout=60,
-        )
-        if resp.status_code not in (200, 206):
-            raise RuntimeError(
-                f"QRadar /siem/offenses failed ({resp.status_code}): {resp.text[:200]}"
+            flt.append(f"last_updated_time>={int(epoch(since) * 1000)}")
+        params: Dict[str, Any] = {"filter": " AND ".join(flt), "sort": "-last_updated_time"}
+        limit = max(1, limit)
+        rows: List[Dict[str, Any]] = []
+        while len(rows) < limit:  # Range: items=a-b; Content-Range: items a-b/total
+            lo = len(rows)
+            hi = lo + min(_PAGE, limit - lo) - 1
+            resp = requests.get(
+                f"{self.console_url}/api/siem/offenses",
+                headers={**self._headers(), "Range": f"items={lo}-{hi}"},
+                params=params,
+                verify=self.verify_ssl,
+                timeout=60,
             )
-        events: List[SecurityEvent] = []
-        for it in resp.json() or []:
-            sev = _qradar_sev(it.get("severity"))
-            events.append(SecurityEvent(
-                source_event_id=str(it.get("id")),
-                timestamp=_ms_to_dt(it.get("last_updated_time")),
-                severity=sev,
-                rule_name=it.get("description") or "qradar_offense",
-                cve_ids=[],  # QRadar doesn't surface CVE on offense; pull via rule custom prop if configured
-                affected_host=it.get("offense_source"),
-                affected_ip=None,
-                message=it.get("offense_type"),
-                raw=it,
-            ))
-        return events
+            if resp.status_code not in (200, 206):
+                raise http_error("QRadar /siem/offenses", resp)
+            batch = [r for r in resp.json() or [] if isinstance(r, dict)]
+            rows.extend(batch)
+            total = _range_total(resp.headers.get("Content-Range"))
+            if len(batch) < hi - lo + 1 or (total is not None and len(rows) >= total):
+                break
+        return [_offense_to_event(r) for r in rows[:limit]]
+
+
+def _offense_to_event(it: Dict[str, Any]) -> SecurityEvent:
+    kind, source = it.get("offense_type"), it.get("offense_source")
+    return SecurityEvent(
+        source_event_id=str(it.get("id")),
+        timestamp=_ms_to_dt(it.get("start_time") or it.get("last_updated_time")),
+        severity=_qradar_sev(it.get("severity")),
+        rule_name=it.get("description") or "qradar_offense",
+        cve_ids=find_cves(it.get("description"), it.get("categories")),
+        # offense_source is typed by offense_type: the offense is indexed on that property.
+        affected_host=source if kind in _HOST_TYPES else None,
+        affected_ip=source if kind in _SOURCE_IP_TYPES else None,
+        user=source if kind == _USERNAME_TYPE else None,
+        message=(it.get("description") or "").strip() or None,
+        raw=it,
+    )
+
+
+def _range_total(value: Optional[str]) -> Optional[int]:
+    try:
+        return int(str(value).rsplit("/", 1)[1])
+    except (IndexError, ValueError):
+        return None
 
 
 def _qradar_sev(level: Any) -> str:

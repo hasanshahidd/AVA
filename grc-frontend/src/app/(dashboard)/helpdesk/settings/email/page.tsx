@@ -16,6 +16,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Mail, Plus, RefreshCw, Save, Send, Trash2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { HowThisWorks } from "../../_how";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 interface EmailAccount {
   id: number;
@@ -36,10 +38,15 @@ interface EmailAccount {
   imap_use_ssl: boolean;
   imap_folder: string | null;
   has_imap_password: boolean;
+  account_type: "smtp_imap" | "graph";
+  graph_tenant_id: string | null;
+  graph_client_id: string | null;
+  has_graph_client_secret: boolean;
   last_polled_at: string | null;
 }
 
-type AccountForm = Partial<EmailAccount> & { smtp_password?: string; imap_password?: string };
+type AccountForm = Partial<EmailAccount> & { smtp_password?: string; imap_password?: string; graph_client_secret?: string };
+type TestPart = { ok: boolean; error?: string } | null;
 
 interface TemplateField {
   content: string | null;
@@ -58,7 +65,6 @@ const TEMPLATE_LABELS: Record<string, string> = {
 };
 const FLAG_LABELS: Record<string, string> = {
   skip_email_workflow: "Skip the email workflow entirely (no outbound mail)",
-  instantly_send_email: "Send agent replies instantly (don't queue)",
   send_acknowledgement_email: "Send an acknowledgement email on new tickets",
   enable_reply_email_via_agent: "Email the customer when an agent replies",
   enable_reply_email_to_agent: "Email the assigned agent when the customer replies",
@@ -92,6 +98,7 @@ function Toggle({ checked, onChange, text }: { checked: boolean; onChange: (v: b
 
 const EMPTY_FORM: AccountForm = {
   name: "",
+  account_type: "smtp_imap",
   enable_incoming: false,
   enable_outgoing: false,
   default_outgoing: false,
@@ -139,10 +146,11 @@ export default function HelpDeskEmailSettings() {
   }, []);
 
   const set = (patch: Partial<AccountForm>) => setForm((f) => ({ ...(f || {}), ...patch }));
+  const graph = form?.account_type === "graph";
 
   const edit = (a: EmailAccount) => {
     const { ...rest } = a;
-    setForm({ ...rest, smtp_password: "", imap_password: "" });
+    setForm({ ...rest, smtp_password: "", imap_password: "", graph_client_secret: "" });
     setMsg(null);
   };
 
@@ -158,6 +166,7 @@ export default function HelpDeskEmailSettings() {
       const body: AccountForm = { ...form };
       if (!body.smtp_password) delete body.smtp_password;
       if (!body.imap_password) delete body.imap_password;
+      if (!body.graph_client_secret) delete body.graph_client_secret;
       if (form.id) await apiClient.put(`/helpdesk/email-accounts/${form.id}`, body);
       else await apiClient.post("/helpdesk/email-accounts", body);
       setForm(null);
@@ -183,12 +192,10 @@ export default function HelpDeskEmailSettings() {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await apiClient.post<{ smtp: { ok: boolean; error?: string } | null; imap: { ok: boolean; error?: string } | null }>(
-        `/helpdesk/email-accounts/${id}/test`,
-      );
-      const part = (name: string, v: { ok: boolean; error?: string } | null) =>
+      const r = await apiClient.post<{ smtp: TestPart; imap: TestPart; graph: TestPart }>(`/helpdesk/email-accounts/${id}/test`);
+      const part = (name: string, v: TestPart) =>
         v == null ? `${name}: not configured` : v.ok ? `${name}: OK` : `${name}: ${v.error || "failed"}`;
-      setMsg(`${part("SMTP", r.data.smtp)} · ${part("IMAP", r.data.imap)}`);
+      setMsg(r.data.graph ? part("Microsoft 365", r.data.graph) : `${part("SMTP", r.data.smtp)} · ${part("IMAP", r.data.imap)}`);
     } catch {
       setMsg("Test failed.");
     } finally {
@@ -249,6 +256,17 @@ export default function HelpDeskEmailSettings() {
         </button>
       </div>
 
+      <HowThisWorks>
+        A mailbox is the address the Help Desk sends from and reads from. Add one with Add mailbox (SMTP/IMAP, or
+        Microsoft 365 through Microsoft Graph), then press Test to check the login before relying on it. With outgoing
+        on, acknowledgements, replies and notifications are sent from the default sender; with incoming on, the
+        mailbox is checked every 2 minutes and each new email becomes a ticket or a reply on an existing one (Poll
+        now checks straight away). A reply is matched to its ticket by the email&apos;s Message-ID headers, so it still
+        threads when the sender edits the subject or removes the [#id] tag; it only joins the ticket when it comes from
+        the requester, a contact or the assigned agent, otherwise it opens a new ticket. Which emails are sent, the
+        wording and the inbound rules are set under Settings →
+        Email. Passwords and secrets are stored but never shown again.
+      </HowThisWorks>
       {msg && <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700">{msg}</div>}
 
       {/* Accounts */}
@@ -262,7 +280,7 @@ export default function HelpDeskEmailSettings() {
 
         {accounts.length === 0 && !form && (
           <div className={`${card} text-sm text-slate-500`}>
-            No mailbox configured. Email sending and inbound polling stay off until you add one.
+            No mailbox yet. Add one with Add mailbox to start sending Help Desk email and turning incoming mail into tickets.
           </div>
         )}
 
@@ -273,7 +291,9 @@ export default function HelpDeskEmailSettings() {
                 {a.name} {a.default_outgoing && <span className="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-700">default sender</span>}
               </div>
               <div className="text-slate-500">
-                {a.email_id || "—"} · {a.enable_outgoing ? `SMTP ${a.smtp_host || "?"}` : "outbound off"} · {a.enable_incoming ? `IMAP ${a.imap_host || "?"}` : "inbound off"}
+                {a.email_id || "—"} · {a.account_type === "graph"
+                  ? `Microsoft 365 · ${a.enable_outgoing ? "outbound on" : "outbound off"} · ${a.enable_incoming ? "inbound on" : "inbound off"}`
+                  : <>{a.enable_outgoing ? `SMTP ${a.smtp_host || "?"}` : "outbound off"} · {a.enable_incoming ? `IMAP ${a.imap_host || "?"}` : "inbound off"}</>}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -296,7 +316,7 @@ export default function HelpDeskEmailSettings() {
               <Field label="Name">
                 <input className={input} value={form.name || ""} onChange={(e) => set({ name: e.target.value })} />
               </Field>
-              <Field label="From address (email_id)">
+              <Field label={graph ? "Mailbox address" : "From address (email_id)"}>
                 <input className={input} value={form.email_id || ""} onChange={(e) => set({ email_id: e.target.value })} />
               </Field>
               <Field label="From name">
@@ -304,6 +324,45 @@ export default function HelpDeskEmailSettings() {
               </Field>
             </div>
 
+            <Field label="Account type">
+              <select className={`${input} sm:w-72`} value={form.account_type || "smtp_imap"}
+                onChange={(e) => set({ account_type: e.target.value as EmailAccount["account_type"] })}>
+                <option value="smtp_imap">SMTP / IMAP</option>
+                <option value="graph">Microsoft 365 (Exchange Online, via Microsoft Graph)</option>
+              </select>
+            </Field>
+
+            {graph ? (
+              <>
+                <div className="rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-[12.5px] leading-relaxed text-slate-600">
+                  <b>Azure setup</b> (Entra admin center):
+                  <ol className="ml-4 list-decimal">
+                    <li>App registrations → New registration (single tenant, no redirect URI).</li>
+                    <li>API permissions → Microsoft Graph → <b>Application</b> permissions: <b>Mail.Send</b> and <b>Mail.ReadWrite</b> → Grant admin consent.</li>
+                    <li>Certificates &amp; secrets → New client secret; paste its <b>Value</b> below (not the Secret ID).</li>
+                    <li>Copy the Directory (tenant) ID and Application (client) ID from the Overview page.</li>
+                    <li>Recommended: limit the app to the help desk mailbox with an Exchange <b>ApplicationAccessPolicy</b> (New-ApplicationAccessPolicy -AccessRight RestrictAccess).</li>
+                  </ol>
+                  The server needs outbound HTTPS to login.microsoftonline.com and graph.microsoft.com. Use Test after saving.
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Field label="Directory (tenant) ID">
+                    <input className={input} value={form.graph_tenant_id || ""} onChange={(e) => set({ graph_tenant_id: e.target.value.trim() })} />
+                  </Field>
+                  <Field label="Application (client) ID">
+                    <input className={input} value={form.graph_client_id || ""} onChange={(e) => set({ graph_client_id: e.target.value.trim() })} />
+                  </Field>
+                  <Field label={form.id && form.has_graph_client_secret ? "Client secret (set — blank keeps it)" : "Client secret value"}>
+                    <input className={input} type="password" autoComplete="new-password" value={form.graph_client_secret || ""} onChange={(e) => set({ graph_client_secret: e.target.value })} />
+                  </Field>
+                </div>
+                <div className="flex flex-wrap gap-4">
+                  <Toggle checked={!!form.enable_outgoing} onChange={(v) => set({ enable_outgoing: v })} text="Enable outbound (send)" />
+                  <Toggle checked={!!form.enable_incoming} onChange={(v) => set({ enable_incoming: v })} text="Enable inbound (poll inbox)" />
+                  <Toggle checked={!!form.default_outgoing} onChange={(v) => set({ default_outgoing: v })} text="Default sender" />
+                </div>
+              </>
+            ) : (<>
             {/* Gmail / Google Workspace preset: fills servers, ports and security; the
                 person still types the app password (never prefilled or stored client-side). */}
             <div className="flex flex-wrap items-center gap-3 rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-[12.5px] text-slate-600">
@@ -367,6 +426,7 @@ export default function HelpDeskEmailSettings() {
                 <Toggle checked={form.imap_use_ssl !== false} onChange={(v) => set({ imap_use_ssl: v })} text="IMAP uses SSL" />
               </div>
             </div>
+            </>)}
 
             <div className="flex items-center gap-2">
               <button className={`${btn} !bg-[#005B96] !text-white hover:!bg-[#004a7a]`} onClick={saveAccount} disabled={busy}>
@@ -404,12 +464,8 @@ export default function HelpDeskEmailSettings() {
           {Object.entries(settings.templates).map(([k, t]) => (
             <div key={k} className={`${card} flex flex-col gap-2`}>
               <span className="text-sm font-medium text-slate-700">{TEMPLATE_LABELS[k] || k}</span>
-              <textarea
-                className={`${input} min-h-[140px] font-mono text-xs`}
-                value={t.content ?? ""}
-                placeholder={t.default}
-                onChange={(e) => setTemplate(k, e.target.value)}
-              />
+              <RichEditor value={t.content ?? ""} onChange={(v) => setTemplate(k, v)} placeholders minHeight={140}
+                placeholder="Blank: the built-in default email is sent." />
               <span className="text-xs text-slate-400">
                 Leave blank to use the built-in default. Placeholders: {"{{ doc.name }}, {{ doc.subject }}, {{ message }}, {{ ticket_url }}, {{ url }}"}.
               </span>

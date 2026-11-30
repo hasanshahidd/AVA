@@ -25,15 +25,20 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-import requests
+from .. import guarded_http as requests
 
 from ..base import (
     ConnectionTestResult,
+    ExternalComment,
+    ExternalRecord,
     TicketingAdapter,
     TicketRequest,
     TicketStatus,
 )
 from ..registry import ProviderField, ProviderMeta
+from ..url_guard import check_url
+from ._saas_http import parse_dt as _dt
+from ._saas_http import ticket_text
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +64,7 @@ _DEFAULT_INCIDENT_NUMBER_FIELD = "Incident Number"
 
 _HTTP_TIMEOUT = 30
 _QUERY_PAGE_SIZE = 100  # Helix entry-query page size for offset pagination.
+_CAIVA_REFS = ("vuln_id", "cve_id")
 
 
 def _impact(sev: str) -> str:
@@ -79,8 +85,17 @@ def _urgency(sev: str) -> str:
     }.get((sev or "").lower(), "3-Medium")
 
 
+_WORKLOG_FORM = "HPD:WorkLog"
+_SYNC = {"status": None, "priority": "Urgency", "group": "Assigned Group"}  # status uses status_field
+
+
 class BmcRemedyAdapter(TicketingAdapter):
     provider = "bmc_remedy"
+    # Helix derives Priority from Impact x Urgency, so priority syncs as Urgency; the
+    # assignee is a Remedy login (not an email), so only the assigned group syncs.
+    readable = writable = frozenset({"status", "priority", "group", "resolution"})
+    status_defaults = {"new": "New", "in_progress": "In Progress", "on_hold": "Pending", "resolved": "Resolved"}
+    priority_defaults = {k: _urgency(k) for k in ("critical", "high", "medium", "low")}
 
     # ─── Config accessors ───────────────────────────────────────────
 
@@ -125,16 +140,13 @@ class BmcRemedyAdapter(TicketingAdapter):
         if not (user and pwd):
             raise RuntimeError("BMC Helix credentials missing username/password")
         resp = requests.post(
-            f"{self.console_url}/api/jwt/login",
+            check_url(f"{self.console_url}/api/jwt/login", "BMC Helix"),
             data={"username": user, "password": pwd},
             verify=self.verify_ssl,
             timeout=_HTTP_TIMEOUT,
         )
         if resp.status_code != 200 or not resp.text.strip():
-            # Never echo the credentials; only the server's own reply.
-            raise RuntimeError(
-                f"BMC Helix login failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise RuntimeError(f"BMC Helix login failed ({resp.status_code}) — check the username/password")
         token = resp.text.strip()
         self.oauth_tokens["ar_jwt"] = token
         return token
@@ -145,7 +157,7 @@ class BmcRemedyAdapter(TicketingAdapter):
             return
         try:
             requests.post(
-                f"{self.console_url}/api/jwt/logout",
+                check_url(f"{self.console_url}/api/jwt/logout", "BMC Helix"),
                 headers={"Authorization": f"AR-JWT {token}"},
                 verify=self.verify_ssl,
                 timeout=_HTTP_TIMEOUT,
@@ -155,7 +167,7 @@ class BmcRemedyAdapter(TicketingAdapter):
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         """Issue an authed request, re-logging-in + retrying once on 401."""
-        url = f"{self.console_url}{path}"
+        url = check_url(f"{self.console_url}{path}", "BMC Helix")  # SSRF guard
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         headers.update(kwargs.pop("headers", None) or {})
         kwargs.setdefault("timeout", _HTTP_TIMEOUT)
@@ -191,24 +203,30 @@ class BmcRemedyAdapter(TicketingAdapter):
     def create_ticket(self, request: TicketRequest) -> str:
         form = self._create_form()
         num_field = self._incident_number_field()
+        # HPD:IncidentInterface_Create field names: "Description" is the short summary,
+        # "Detailed_Decription" (sic, BMC's spelling) the notes; z1D_Action=CREATE fires the create.
         values: Dict[str, Any] = {
-            "Summary": (request.summary or "")[:254],
-            "Description": request.description,
+            "z1D_Action": "CREATE",
+            "Description": (request.summary or "")[:100],
+            "Detailed_Decription": ticket_text(request),
             "Impact": _impact(request.severity),
             "Urgency": _urgency(request.severity),
             "Status": self.config.get("status_open") or "New",
             "Reported Source": "Other",
             "Service_Type": "Infrastructure Event",
-            "External_ID": request.external_id,
         }
+        for key, field in (("customer_first_name", "First_Name"), ("customer_last_name", "Last_Name")):
+            if self.config.get(key):
+                values[field] = self.config[key]
         company = self.config.get("company")
         if company:
             values["Company"] = company
         ag = self._assignment_group(request.assignment_group)
         if ag:
             values["Assigned Group"] = ag
-        # Operator-supplied field overrides win (required fields differ per instance).
-        values.update(request.extra_fields or {})
+        # Extra AR fields win (required fields differ per instance); CAIVA's own references
+        # (vuln_id / cve_id) are already in the notes and are not AR fields.
+        values.update({k: v for k, v in (request.extra_fields or {}).items() if k not in _CAIVA_REFS})
 
         resp = self._request(
             "POST",
@@ -217,9 +235,7 @@ class BmcRemedyAdapter(TicketingAdapter):
             json={"values": values},
         )
         if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"BMC Helix create_ticket failed ({resp.status_code}): {resp.text[:300]}"
-            )
+            raise RuntimeError(f"BMC Helix create_ticket failed ({resp.status_code}): {_ar_error(resp)}")
         body = resp.json() if resp.text else {}
         number = (body.get("values") or {}).get(num_field)
         if not number:
@@ -229,11 +245,27 @@ class BmcRemedyAdapter(TicketingAdapter):
             raise RuntimeError("BMC Helix returned no Incident Number / entry id")
         return number
 
+    def _entry_id(self, external_id: str) -> Optional[str]:
+        """Incident Number -> the interface form's entry id (from the entry's self link)."""
+        resp = self._request("GET", f"/api/arsys/v1/entry/{self._query_form()}", params={
+            "q": f"'{self._incident_number_field()}' = \"{_escape(external_id)}\"", "limit": "1"})
+        if resp.status_code != 200:
+            raise RuntimeError(f"BMC Helix ticket lookup failed ({resp.status_code})")
+        for entry in (resp.json() or {}).get("entries") or []:
+            href = (((entry.get("_links") or {}).get("self") or [{}])[0]).get("href") or ""
+            if href:
+                return href.rstrip("/").rsplit("/", 1)[-1]
+        return None
+
     def update_ticket(self, external_id: str, fields: Dict[str, Any]) -> bool:
         form = self._query_form()
+        entry_id = self._entry_id(external_id)
+        if not entry_id:
+            logger.warning("BMC Helix update_ticket: incident %s not found", external_id)
+            return False
         resp = self._request(
             "PUT",
-            f"/api/arsys/v1/entry/{form}/{external_id}",
+            f"/api/arsys/v1/entry/{form}/{entry_id}",
             json={"values": fields},
         )
         if resp.status_code in (200, 204):
@@ -241,9 +273,7 @@ class BmcRemedyAdapter(TicketingAdapter):
         if resp.status_code == 404:
             logger.warning("BMC Helix update_ticket: entry %s not found", external_id)
             return False
-        raise RuntimeError(
-            f"BMC Helix update_ticket failed ({resp.status_code}): {resp.text[:300]}"
-        )
+        raise RuntimeError(f"BMC Helix update_ticket failed ({resp.status_code}): {_ar_error(resp)}")
 
     def close_ticket(self, external_id: str, resolution_note: str) -> bool:
         # Remedy workflow usually forbids a direct jump to Closed, so we set the
@@ -284,10 +314,7 @@ class BmcRemedyAdapter(TicketingAdapter):
                 if resp.status_code == 404:
                     break  # no matching entries
                 if resp.status_code != 200:
-                    raise RuntimeError(
-                        f"BMC Helix fetch_statuses failed ({resp.status_code}): "
-                        f"{resp.text[:300]}"
-                    )
+                    raise RuntimeError(f"BMC Helix fetch_statuses failed ({resp.status_code})")
                 entries = (resp.json() or {}).get("entries") or []
                 for entry in entries:
                     vals = entry.get("values") or {}
@@ -306,8 +333,80 @@ class BmcRemedyAdapter(TicketingAdapter):
         return results
 
 
+    # ─── Two-way sync ───────────────────────────────────────────────
+
+    def _q(self, form: str, field: str, value: str, fields: List[str]) -> List[Dict[str, Any]]:
+        resp = self._request("GET", f"/api/arsys/v1/entry/{form}", params={
+            "q": f"'{field}' = \"{_escape(value)}\"", "fields": f"values({','.join(fields)})", "limit": "500"})
+        if resp.status_code == 404:
+            return []
+        if resp.status_code != 200:
+            raise RuntimeError(f"BMC Helix read {form} failed ({resp.status_code})")
+        return (resp.json() or {}).get("entries") or []
+
+    def _entry(self, external_id: str) -> Optional[Dict[str, Any]]:
+        num, st, res = self._incident_number_field(), self._status_field(), self._resolution_field()
+        rows = self._q(self._query_form(), num, external_id,
+                       [num, st, res, "Urgency", "Assigned Group", "Last Modified Date"])
+        return rows[0] if rows else None
+
+    def get_record(self, external_id: str) -> Optional[ExternalRecord]:
+        entry = self._entry(external_id)
+        if not entry:
+            return None
+        v = entry.get("values") or {}
+        logs = self._q(_WORKLOG_FORM, self._incident_number_field(), external_id,
+                       ["Work Log ID", "Detailed Description", "View Access", "Submitter", "Submit Date"])
+        raw = v.get(self._status_field()) or ""
+        return ExternalRecord(
+            external_id=external_id, status=raw or None, normalised_status=self._normalise_status(raw),
+            priority=v.get("Urgency"), group=v.get("Assigned Group"), resolution=v.get(self._resolution_field()) or None,
+            updated_at=_dt(v.get("Last Modified Date")),
+            comments=[ExternalComment(id=str((w.get("values") or {}).get("Work Log ID") or ""),
+                                      body=((w.get("values") or {}).get("Detailed Description") or "").strip(),
+                                      public=(w.get("values") or {}).get("View Access") != "Internal",
+                                      author=(w.get("values") or {}).get("Submitter"),
+                                      created_at=_dt((w.get("values") or {}).get("Submit Date")))
+                      for w in logs if (w.get("values") or {}).get("Work Log ID")],
+        )
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        values = {(_SYNC[k] or self._status_field()): changes[k] for k in _SYNC if k in changes}
+        if "resolution" in changes:
+            values[self._resolution_field()] = changes["resolution"]
+        if not values:
+            return
+        entry = self._entry(external_id)
+        if not entry:
+            raise RuntimeError(f"BMC Helix incident {external_id} no longer exists")
+        # the entry id is the last path segment of the entry's self link (Request ID on the interface form)
+        href = (((entry.get("_links") or {}).get("self") or [{}])[0] or {}).get("href") or ""
+        entry_id = href.rstrip("/").rsplit("/", 1)[-1] or external_id
+        resp = self._request("PUT", f"/api/arsys/v1/entry/{self._query_form()}/{entry_id}", json={"values": values})
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(f"BMC Helix update failed ({resp.status_code})")
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        resp = self._request("POST", f"/api/arsys/v1/entry/{_WORKLOG_FORM}", json={"values": {
+            self._incident_number_field(): external_id, "Work Log Type": "General Information",
+            "Detailed Description": text, "View Access": "Public" if public else "Internal",
+            "Secure Work Log": "No"}})
+        if resp.status_code not in (200, 201, 204):
+            raise RuntimeError(f"BMC Helix work log add failed ({resp.status_code})")
+
+
 def _chunks(items: List[str], size: int) -> List[List[str]]:
     return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+def _ar_error(resp: requests.Response) -> str:
+    """AR System errors are [{"messageType", "messageText", "messageAppendedText"}]."""
+    try:
+        body = resp.json()
+        msg = body[0] if isinstance(body, list) and body else {}
+        return f"{msg.get('messageText', '')} {msg.get('messageAppendedText') or ''}".strip()[:200]
+    except ValueError:
+        return ""
 
 
 def _escape(value: str) -> str:
@@ -367,6 +466,14 @@ META = ProviderMeta(
         ProviderField(key="assignment_group", label="Default assignment group",
                       kind="text", required=False,
                       help_text="Tickets without a per-request group fall back to this.",
+                      is_credential=False),
+        ProviderField(key="customer_first_name", label="Customer first name",
+                      kind="text", required=False,
+                      help_text="First_Name of the People record incidents are raised for (required by HPD:IncidentInterface_Create unless your instance defaults it).",
+                      is_credential=False),
+        ProviderField(key="customer_last_name", label="Customer last name",
+                      kind="text", required=False,
+                      help_text="Last_Name of that People record, e.g. the security team's service person.",
                       is_credential=False),
         ProviderField(key="company", label="Company",
                       kind="text", required=False,

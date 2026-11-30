@@ -7,17 +7,21 @@
  * links to the shared ticket detail. Read GET /helpdesk/changes.
  */
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import { GitPullRequest, Inbox, Search, ShieldAlert } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, timeAgo, useHd, utcDate } from "../_ui";
+import { useMemo, useRef } from "react";
+import { CalendarDays, GitPullRequest, Inbox, Rocket, Search, ShieldAlert } from "lucide-react";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, changeSlaWaiting, slaNotApplicable, slaStatusLabel, timeAgo, useHd, utcDate } from "../_ui";
 import { Btn } from "../_admin";
-import { ApprovalBadge, ChangeActions } from "./_actions";
+import { ChangeActions } from "./_actions";
 import { NewTicketDialog } from "../_newticket";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
+import { HowThisWorks } from "../_how";
+import { ExportButtons } from "../_export";
+import { fmtDateTime, toDate } from "../_dates";
 
 const fmt = (v?: string | null) => {
   if (!v) return null;
-  const d = utcDate(v);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return toDate(v) ? fmtDateTime(v) : null;
 };
 function PlannedWindow({ start, end }: { start?: string | null; end?: string | null }) {
   const s = fmt(start), e = fmt(end);
@@ -27,8 +31,13 @@ function PlannedWindow({ start, end }: { start?: string | null; end?: string | n
 
 export default function HelpDeskChanges() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/changes");
-  const [q, setQ] = useState("");
-  const [showNew, setShowNew] = useState(false);
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading);
+  const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
+  const showNew = newForm.isOpen;
 
   const tickets = data?.tickets || [];
   const filtered = useMemo(() => {
@@ -40,9 +49,16 @@ export default function HelpDeskChanges() {
   }, [tickets, q]);
 
   return (
-    <div className="flex flex-col gap-4 text-[#0F172A]">
+    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={GitPullRequest} title="Changes" subtitle="Planned changes moving through the approval workflow"
-        actions={<Btn variant="primary" onClick={() => setShowNew(true)}>New change</Btn>} />
+        actions={<><Link href="/helpdesk/changes/calendar" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><CalendarDays size={14} /> Calendar</Link><Link href="/helpdesk/releases" className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]"><Rocket size={14} /> Releases</Link><ExportButtons name="changes" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Approval", (t) => t.approval_state], ["Type", (t) => t.change_type], ["Risk", (t) => t.change_risk], ["Planned start", (t) => t.planned_start], ["Planned end", (t) => t.planned_end], ["Priority", (t) => t.priority], ["Status", (t) => t.status], ["SLA status", (t) => slaStatusLabel(t.agreement_status)], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New change</Btn></>} />
+
+      <HowThisWorks>
+        A change is a planned modification to a service or system. Create it with <b>New change</b>; it starts as a draft. Use the
+        row&apos;s action menu to move it along: submit for approval, approve or reject, schedule the window, start, review, and
+        close with a post-implementation review. Only the next allowed steps are offered at each stage. <b>Calendar</b> shows
+        scheduled windows and clashes; <b>Releases</b> groups changes that ship together. <b>CSV</b> and <b>Excel</b> download the rows shown, with your search applied.
+      </HowThisWorks>
 
       {error && <ErrorBanner msg={error} />}
 
@@ -62,10 +78,10 @@ export default function HelpDeskChanges() {
         <Empty
           icon={Inbox}
           title={q ? "No changes match your search" : "No changes yet"}
-          hint={q ? "Try a different term." : "Raise a change request from the New-ticket flow."}
+          hint={q ? "Try a different term or clear the search box." : "Use New change to draft the first change request, then submit it for approval."}
         />
       ) : (
-        <Table head={["#", "Subject", "Approval", "Type", "Planned window", "Priority", "SLA", "Created", ""]}>
+        <Table head={["#", "Subject", "Status", "Type", "Planned window", "Priority", "SLA", "Created", ""]}>
           {filtered.map((t) => (
             <tr key={t.name} className="hover:bg-[#F9FAFC]">
               <td className="px-4 py-2.5 font-mono text-[11px] text-[#94A3B8]">
@@ -81,11 +97,12 @@ export default function HelpDeskChanges() {
                   </div>
                 )}
               </td>
-              <td className="px-4 py-2.5"><ApprovalBadge state={t.approval_state} /></td>
+              {/* r9: the real status (it follows the approval lifecycle), as on the ticket, list and reports */}
+              <td className="px-4 py-2.5"><Chip value={t.status} /></td>
               <td className="px-4 py-2.5 text-[12.5px] capitalize text-[#475569]">{t.change_type || "—"}</td>
               <td className="px-4 py-2.5"><PlannedWindow start={t.planned_start} end={t.planned_end} /></td>
               <td className="px-4 py-2.5"><Chip value={t.priority} map={PRIORITY_CHIP} /></td>
-              <td className="px-4 py-2.5"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} waiting={changeSlaWaiting(t)} /></td>
+              <td className="px-4 py-2.5"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} waiting={changeSlaWaiting(t)} na={slaNotApplicable(t)} /></td>
               <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
               <td className="px-4 py-2.5 text-right"><ChangeActions change={t} onChanged={reload} /></td>
             </tr>
@@ -93,7 +110,7 @@ export default function HelpDeskChanges() {
         </Table>
       )}
       {showNew && (
-        <NewTicketDialog open lockProcess="change" onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); reload(); }} />
+        <NewTicketDialog open lockProcess="change" onClose={newForm.close} onCreated={reload} />
       )}
     </div>
   );

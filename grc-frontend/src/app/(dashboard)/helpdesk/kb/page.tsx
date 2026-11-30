@@ -11,13 +11,22 @@
  */
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useScrollRestore } from "../_scroll";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X } from "lucide-react";
+import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput, FolderCog } from "lucide-react";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd } from "../_ui";
 import { Modal, Field, Input, Textarea, Select, Btn, NewBtn, hdCall } from "../_admin";
 import { apiClient } from "@/lib/api";
 import { KB_FILE_ACCEPT, KB_FILE_MAX_BYTES, KbFileChips, type KbFile, uploadKbFile } from "../_kbfiles";
+import { MoveArticlesModal } from "./_move";
+import { ManageCategoriesModal } from "./_categories";
+import { HowThisWorks } from "../_how";
+import { AiSuggest } from "../_ai_assist";
+import { KbTabs } from "./_tabs";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
+import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -163,7 +172,8 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
             </div>
             <Btn variant="ghost" onClick={addCategory} disabled={busy || !newCat.trim()}>Add</Btn>
           </div>
-          <Field label="Content" hint="Markdown supported — headings (##), **bold**, lists, links.">
+          <AiSuggest form="kb_article" text={{ title, content }} fields={{ title: [title, setTitle], category: [categoryId, setCategoryId] }} />
+          <Field label="Content" hint="Format with the ribbon: styles, lists, tables, pictures, links. Older Markdown articles open already formatted.">
             <div className="mb-1 flex justify-end">
               <button type="button" onClick={() => setPreview((p) => !p)} className="text-xs font-medium text-[var(--color-base)] hover:underline">
                 {preview ? "Edit" : "Preview"}
@@ -171,11 +181,11 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
             </div>
             {preview ? (
               <div className="prose prose-sm max-w-none min-h-[220px] rounded-lg border border-slate-200 bg-white p-4">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Nothing to preview yet._"}</ReactMarkdown>
+                <RichView value={content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Nothing to preview yet._"}</ReactMarkdown></RichView>
               </div>
             ) : (
-              <Textarea value={content} onChange={(e) => setContent(e.target.value)} rows={12}
-                placeholder={"## Symptom\nWhat the user sees.\n\n## Cause\nWhy it happens.\n\n## Resolution\nStep-by-step fix."} />
+              <RichEditor value={content} onChange={setContent} legacy="markdown" minHeight={260} placeholder="Symptom, cause, then the step-by-step resolution…"
+                uploadImage={savedId ? async (f) => { const r = await uploadKbFile(savedId, f); if (!r.ok || !r.file) throw new Error(r.error || "upload failed"); return `/api/helpdesk/attachments/${r.file.id}/download`; } : undefined} />
             )}
           </Field>
           {/* not <Field>: it is a <label>, and clicking its caption would fire the first file chip */}
@@ -215,8 +225,17 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
 export default function KnowledgeBasePage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/articles");
   const catsRes = useHd<any>("/helpdesk/kb/categories");
-  const [q, setQ] = useState("");
-  const [compose, setCompose] = useState<{ id: string | null } | null>(null);
+  // the search is in the URL (?q=), like the other lists: Back from an article keeps it
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
+  // the article being written is in the URL (?edit=<name> / ?edit=new; a ticket's
+  // "Create KB article" lands on ?edit=<name>): Back closes the editor, reload reopens it
+  const composeP = useOpenParam("edit");
+  const compose = composeP.id ? { id: composeP.id === "new" ? null : composeP.id } : null;
+  const [moving, setMoving] = useState(false);
+  const [managing, setManaging] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useScrollRestore(rootRef, !loading); // Back from an article lands where the list was scrolled
 
   const articles: any[] = Array.isArray(data?.articles) ? data.articles : [];
   const categories: Cat[] = useMemo(
@@ -233,10 +252,10 @@ export default function KnowledgeBasePage() {
     return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [articles, q]);
 
-  const onSaved = () => { setCompose(null); reload(); catsRes.reload(); };
+  const onSaved = () => { composeP.close(); reload(); catsRes.reload(); };
 
   return (
-    <div className="space-y-5 p-6">
+    <div ref={rootRef} className="space-y-5 p-6">
       <PageHeader icon={BookOpen} title="Knowledge Base" subtitle={`${articles.length} article${articles.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
@@ -245,11 +264,22 @@ export default function KnowledgeBasePage() {
               className="w-72 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
           <RefreshBtn onClick={reload} loading={loading} />
-          <NewBtn label="New article" onClick={() => setCompose({ id: null })} />
+          {articles.length > 1 && <Btn icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Move articles</Btn>}
+          <Btn icon={<FolderCog size={14} />} onClick={() => setManaging(true)}>Categories</Btn>
+          <NewBtn label="New article" onClick={() => composeP.open("new")} />
         </>} />
+      <KbTabs />
+      <HowThisWorks>
+        Articles are grouped by category. Only Published articles reach requesters: they show in the portal Help
+        articles page and as suggestions while someone types a new issue, so start with &quot;New article&quot;, write
+        the fix in Markdown and set the status to Published. Draft keeps an article to agents; Archived retires it
+        and drops its category. Use the pencil on a card to edit, &quot;Move articles&quot; to re-file several at once, and
+        &quot;Categories&quot; to merge or delete categories.
+      </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="articles" /> : groups.length === 0 ? (
-        <Empty icon={BookOpen} title="No articles yet" hint={q ? "Try a different search." : 'Use "New article" to write your first one.'} />
+        <Empty icon={BookOpen} title={q ? "No articles match this search" : "No articles yet"}
+          hint={q ? "Try other words, or clear the search box." : 'Write your first one with "New article" and set it to Published so requesters can find it.'} />
       ) : (
         <div className="space-y-6">
           {groups.map(([cat, list]) => (
@@ -266,7 +296,7 @@ export default function KnowledgeBasePage() {
                         <FileText size={18} className="mt-0.5 shrink-0 text-slate-400" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate pr-8 font-medium text-[var(--color-text)]">{a.title || a.name}</div>
-                          <div className="mt-1 text-xs text-slate-500">{a.author || "Unknown author"} · updated {timeAgo(a.modified)}</div>
+                          <div className="mt-1 text-xs text-slate-500">{a.author || "CAIVA"} · updated {timeAgo(a.modified)}</div>
                           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">
                             <span className="inline-flex items-center gap-1"><Eye size={12} />{a.views ?? 0}</span>
                             {(a.helpful > 0 || a.not_helpful > 0) && <>
@@ -278,7 +308,7 @@ export default function KnowledgeBasePage() {
                         </div>
                       </div>
                     </Link>
-                    <button type="button" onClick={() => setCompose({ id: String(a.name) })} title="Edit article"
+                    <button type="button" onClick={() => composeP.open(String(a.name))} title="Edit article"
                       className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-[var(--color-base)]">
                       <Pencil size={14} />
                     </button>
@@ -289,7 +319,9 @@ export default function KnowledgeBasePage() {
           ))}
         </div>
       )}
-      {compose && <ComposeModal articleId={compose.id} categories={categories} onClose={() => setCompose(null)} onSaved={onSaved} />}
+      {compose && <ComposeModal key={composeP.id} articleId={compose.id} categories={categories} onClose={composeP.close} onSaved={onSaved} />}
+      {managing && <ManageCategoriesModal onClose={() => setManaging(false)} onChanged={() => { reload(); catsRes.reload(); }} />}
+      {moving && <MoveArticlesModal articles={articles} onClose={() => setMoving(false)} onMoved={() => { setMoving(false); reload(); catsRes.reload(); }} />}
     </div>
   );
 }

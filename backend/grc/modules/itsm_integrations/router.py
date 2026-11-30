@@ -10,22 +10,27 @@ Admin (helpdesk:settings:manage):
 
 Machine callers (header X-API-Key, plus X-Tenant-Slug unless the tenant host is used):
   POST /itsm-integrations/intake/tickets        scope tickets:create
-  POST /itsm-integrations/intake/alerts         scope alerts:ingest (generic, Wazuh, Splunk)
+  POST /itsm-integrations/intake/alerts         scope alerts:ingest (generic, Wazuh, Splunk, NMS: SolarWinds,
+                                                PRTG, Zabbix, Nagios/Icinga, OpManager); + alerts:auto_resolve
+  GET  /itsm-integrations/odata/{tenant}/...    scope reporting:read: read-only OData feed (odata.py)
+  GET  /itsm-integrations/reporting-feed        (admin) the tenant + entity sets for the Power BI card
 """
 from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from grc.models import GRCUser, get_db
 from grc.routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
 
-from . import directory_sync, dispatch, service
+from grc.modules.helpdesk_native.audit import hd_audit
+
+from . import directory_sync, dispatch, odata, service
 
 router = APIRouter(prefix="/itsm-integrations", tags=["Help Desk Integrations"])
 _can_manage = require_tenant_permission("helpdesk:settings:manage")
@@ -76,6 +81,14 @@ class KeyBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: Optional[str] = None
     scopes: Optional[List[str]] = None
+    default_department_id: Optional[int] = Field(None, ge=1)  # r5-ops: where its tickets route
+    default_team_id: Optional[int] = Field(None, ge=1)
+
+
+class KeyRoutingBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    default_department_id: Optional[int] = Field(None, ge=1)
+    default_team_id: Optional[int] = Field(None, ge=1)
 
 
 class HookBody(BaseModel):
@@ -102,15 +115,44 @@ def list_keys(db: Session = Depends(get_db), current_user: GRCUser = Depends(req
 @router.post("/api-keys", dependencies=[Depends(_can_manage)])
 def create_key(body: KeyBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
-    row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user)))
+    row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user),
+                                                body.default_department_id, body.default_team_id))
+    hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_create",
+             entity="itsm_api_key", entity_id=row.id,
+             after={"scopes": row.scopes, "default_department_id": row.default_department_id,
+                    "default_team_id": row.default_team_id})
+    db.commit()
     return {"id": row.id, "key": raw, "note": "Copy this key now. It is not shown again."}
+
+
+@router.put("/api-keys/{key_id}/routing", dependencies=[Depends(_can_manage)])
+def set_key_routing(key_id: int, body: KeyRoutingBody, db: Session = Depends(get_db),
+                    current_user: GRCUser = Depends(require_auth)):
+    """Change where an existing key's tickets route (r5-ops); the key itself is unchanged."""
+    tid = _tenant(current_user, db)
+    row = _call(lambda: service.set_key_routing(db, tid, key_id, body.default_department_id, body.default_team_id))
+    hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_routing",
+             entity="itsm_api_key", entity_id=key_id,
+             after={"default_department_id": row.default_department_id, "default_team_id": row.default_team_id})
+    db.commit()
+    return {"ok": True}
 
 
 @router.delete("/api-keys/{key_id}", dependencies=[Depends(_can_manage)])
 def revoke_key(key_id: int, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     _call(lambda: service.revoke_key(db, tid, key_id))
+    hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_revoke",
+             entity="itsm_api_key", entity_id=key_id)
+    db.commit()
     return {"ok": True}
+
+
+@router.get("/reporting-feed", dependencies=[Depends(_can_manage)])
+def reporting_feed(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    _tenant(current_user, db)
+    return {"tenant": db.info.get("tenant_slug"), "entity_sets": list(odata.SETS), "page_max": odata.PAGE_MAX,
+            "fields": {n: [p.name for p in es.props] for n, es in odata.SETS.items()}}
 
 
 @router.get("/webhooks", dependencies=[Depends(_can_manage)])
@@ -165,13 +207,18 @@ def intake_alert(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db)
 
 class DirSettingsBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    agent_group_dn: Optional[str] = None
+    agent_group_dn: Optional[str] = Field(None, max_length=500)
     allow_insecure: Optional[bool] = None
+    source: Optional[Literal["ldap", "entra"]] = None
+    entra_connection_id: Optional[int] = None
+    schedule: Optional[Literal["off", "hourly", "daily"]] = None
+    bind_password: Optional[str] = Field(None, max_length=1024)  # saved encrypted, never returned; redacted in audit
+    forget_bind_password: Optional[bool] = None
 
 
 class DirRunBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    password: Optional[str] = None       # LDAP bind password: used once, never stored; redacted in audit
+    password: Optional[str] = Field(None, max_length=1024)  # this run only (else the saved one); redacted in audit
     dry_run: bool = True
     force: bool = False                  # confirm a run that would flag/deactivate over 20% of people
 
@@ -185,10 +232,21 @@ def directory_settings(db: Session = Depends(get_db), current_user: GRCUser = De
 def save_directory_settings(body: DirSettingsBody, db: Session = Depends(get_db),
                             current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
-    return directory_sync.save_settings(db, tid, body.model_dump(exclude_unset=True), _actor(current_user))
+    return _call(lambda: directory_sync.save_settings(db, tid, body.model_dump(exclude_unset=True), _actor(current_user)))
+
+
+@router.get("/directory/people", dependencies=[Depends(_can_manage)])
+def directory_people(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    return directory_sync.people_view(db, _tenant(current_user, db))
 
 
 @router.post("/directory/sync", dependencies=[Depends(_can_manage)])
 def run_directory_sync(body: DirRunBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     return _call(lambda: directory_sync.run(db, tid, body.password or "", body.dry_run, _actor(current_user), force=body.force))
+
+
+router.include_router(odata.router)
+
+from . import sync_router  # noqa: E402 — two-way ITSM sync (itsm-sync)
+router.include_router(sync_router.router)

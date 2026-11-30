@@ -12,19 +12,24 @@ and `approve` stamps the signed-in agent + time.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from ...models import GRCUser, HDApproval, HDApprovalVote, HDTicket, get_db
+from ...models import GRCUser, HDApproval, HDApprovalVote, HDTicket, HDTicketStatus, get_db
 from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
+from . import change_calendar  # wave-e freeze periods
 from .audit import hd_audit
+from .html_sanitize import RICH_MAX, clean_rich, html_to_text  # rte
 from .common import require_processes_manage, require_processes_view, tenant_id
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/helpdesk/changes", tags=["Help Desk (native)"])
 
 DRAFT = "draft"
@@ -54,6 +59,97 @@ def _target_state(action: str, current: str) -> str:
     return to_state
 
 
+# ─── submit readiness (QA r4 #9) ─────────────────────────────────────────────
+# Only a Standard (pre-authorised) change may go to approval without a plan; every
+# other type (Normal, Emergency, or a tenant's own CAB type) needs all three.
+NO_PLAN_NEEDED = {"standard"}
+
+
+def missing_for_submit(change) -> list:
+    """What a change still lacks before it can be submitted, as words for the user.
+    Pure; an editor-empty plan ("<p></p>") counts as missing."""
+    if (change.change_type or "normal").strip().lower() in NO_PLAN_NEEDED:
+        return []
+    out = []
+    if not (change.planned_start and change.planned_end):
+        out.append("a planned window (start and end)")
+    if not html_to_text(change.implementation_plan or "").strip():
+        out.append("an implementation plan")
+    if not html_to_text(change.backout_plan or "").strip():
+        out.append("a backout plan")
+    return out
+
+
+def _require_ready(change) -> None:
+    missing = missing_for_submit(change)
+    if missing:
+        listed = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
+        raise HTTPException(status_code=400,
+                            detail=f"Before this change can be submitted for approval, add {listed}. "
+                                   "Use Edit in the Implementation section.")
+
+
+# ─── ticket status follows the change lifecycle (QA r4 #9) ───────────────────
+# approval_state → status labels (lower-case) a tenant's change workflow may use.
+# Closed/Cancelled are handled by _sync_terminal_status; draft is the entry status.
+LIFECYCLE_LABELS = {
+    # ITIL "Authorise" is the CAB step in the seeded change workflow (Draft → Assess → Authorise → …)
+    "pending_approval": ("pending approval", "awaiting approval", "cab review", "awaiting cab",
+                         "authorise", "authorize", "authorisation", "authorization"),
+    "approved": ("approved",),
+    "scheduled": ("scheduled",),
+    "in_progress": ("in progress", "implementing", "implementation", "implement"),
+    "review": ("review", "in review", "post implementation review", "pir"),
+    "rejected": ("rejected",),
+}
+
+
+def lifecycle_status(statuses, state: str):
+    """The status row matching `state` among `statuses` (a change-process one beats a
+    shared one; earlier alias wins), or None. Pure."""
+    aliases = LIFECYCLE_LABELS.get(state or "")
+    if not aliases:
+        return None
+    hits = [s for s in statuses if (s.label_agent or "").strip().lower() in aliases]
+    hits.sort(key=lambda s: (0 if (s.process or "") == "change" else 1,
+                             aliases.index(s.label_agent.strip().lower())))
+    return hits[0] if hits else None
+
+
+def _sync_lifecycle_status(db: Session, tid: int, change: HDTicket) -> None:
+    """Move the change's ticket status to the one named for its approval_state, so the
+    header, list and stepper agree with the lifecycle. No matching status = no move."""
+    try:
+        with db.begin_nested():  # a missing status table must not abort the caller's txn
+            rows = (db.query(HDTicketStatus)
+                    .filter(HDTicketStatus.tenant_id == tid, HDTicketStatus.enabled == True,  # noqa: E712
+                            or_(HDTicketStatus.process.in_(("change", "shared")),
+                                HDTicketStatus.process.is_(None)))
+                    .all())
+    except Exception:  # noqa: BLE001 — no status table (bare unit-test DB): nothing to follow
+        logger.warning("helpdesk.change: could not read statuses to follow the lifecycle", exc_info=True)
+        return
+    target = lifecycle_status(rows, change.approval_state or DRAFT)
+    if target is not None and change.status_id != target.id:
+        tickets._apply_status_change(db, tid, change, target)
+        db.commit()
+
+
+def heal_lifecycle_status(db: Session, tid: int) -> int:
+    """Boot heal: a change submitted before its workflow's status names were known still
+    sits in Draft while its lifecycle moved on (QA r7 #277). Re-sync each one. Returns moves."""
+    moved = 0
+    rows = (db.query(HDTicket)
+            .filter(HDTicket.tenant_id == tid, HDTicket.process == "change",
+                    HDTicket.approval_state.in_(tuple(LIFECYCLE_LABELS)))
+            .all())
+    for change in rows:
+        before = change.status_id
+        _sync_lifecycle_status(db, tid, change)
+        moved += change.status_id != before
+    return moved
+
+
 def _get_change(db: Session, tid: int, cid: int) -> Optional[HDTicket]:
     return (
         db.query(HDTicket)
@@ -75,7 +171,9 @@ def _sync_terminal_status(db: Session, tid: int, cid: int, label: str) -> None:
     old_cat = ticket.status_category
     ticket.status_id = st.id
     ticket.status_category = st.category
-    if st.category == tickets.RESOLVED and ticket.resolution_date is None:
+    if tickets.ends_unresolved(st):  # r10: a cancelled change was never resolved
+        tickets.cancelled_end.close_unresolved(ticket, datetime.utcnow())
+    elif st.category == tickets.RESOLVED and ticket.resolution_date is None:
         ticket.resolution_date = datetime.utcnow()
     try:
         sla.recompute(db, ticket, prev_status_category=old_cat)
@@ -105,6 +203,8 @@ def _apply(db: Session, tid: int, cid: int, action: str,
             before={"approval_state": from_state},
             after={"approval_state": to_state},
         )
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
+        _sync_lifecycle_status(db, tid, ticket)
     return r
 
 
@@ -128,6 +228,11 @@ def submit_and_route(db: Session, tid: int, cid: int, actor_email: Optional[str]
     needed per the seeded rules) auto-approves; anything else opens a CAB/ECAB
     approval and FREEZES the SLA clock while it waits (approval_state drives the
     SLA pause in sla.recompute)."""
+    pre = _get_change(db, tid, cid)
+    if pre is not None and (pre.approval_state or DRAFT) == DRAFT:
+        _require_ready(pre)  # Normal/Emergency need a window + both plans (400, friendly list)
+    if pre is not None:  # wave-e: a window inside a change freeze can't be submitted (emergency excepted)
+        change_calendar.check_freeze(db, tid, pre, pre.planned_start, pre.planned_end)
     r = _apply(db, tid, cid, "submit", actor_email=actor_email)
     if not r.get("ok"):
         return r
@@ -156,6 +261,7 @@ def submit_and_route(db: Session, tid: int, cid: int, actor_email: Optional[str]
              entity="change", entity_id=cid,
              after={"kind": ap.kind, "required_quorum": ap.required_quorum,
                     "escalation_reason": escalation_reason})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True, "approval_state": "pending_approval", "cab": True,
             "approval_id": ap.id, "required_quorum": ap.required_quorum,
             "escalation_reason": escalation_reason}
@@ -187,9 +293,11 @@ def vote(db: Session, tid: int, cid: int, actor_email: Optional[str], decision: 
         except Exception:  # noqa: BLE001
             pass
     db.commit()
+    _sync_lifecycle_status(db, tid, change)
     hd_audit(db, tenant_id=tid, actor_email=actor_email, action=f"change.vote.{decision}",
              entity="change", entity_id=cid,
              after={"approval_state": change.approval_state, "approval_id": ap.id})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True, "approval_state": change.approval_state, "approval_id": ap.id}
 
 
@@ -236,6 +344,7 @@ def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
     if r.get("ok"):
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.set_origin",
                  entity="change", entity_id=cid, after=payload)
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return r
 
 
@@ -244,8 +353,8 @@ TERMINAL_STATES = {"closed", "cancelled", "rejected"}
 
 class PlanBody(BaseModel):
     """Editable implementation details of a change (shown on the change detail)."""
-    implementation_plan: Optional[str] = Field(None, max_length=20000)
-    backout_plan: Optional[str] = Field(None, max_length=20000)
+    implementation_plan: Optional[str] = Field(None, max_length=RICH_MAX)  # rte: editor HTML
+    backout_plan: Optional[str] = Field(None, max_length=RICH_MAX)
     planned_start: Optional[datetime] = None
     planned_end: Optional[datetime] = None
 
@@ -281,7 +390,7 @@ class PirBody(BaseModel):
     outcome: Literal["successful", "successful_with_issues", "failed", "rolled_back"]
     objectives_met: bool
     incidents_caused: int = Field(0, ge=0, le=100000)
-    lessons_learned: str = Field("", max_length=10000)
+    lessons_learned: str = Field("", max_length=RICH_MAX)
 
 
 def save_pir(db: Session, tid: int, cid: int, body: PirBody,
@@ -295,7 +404,7 @@ def save_pir(db: Session, tid: int, cid: int, body: PirBody,
     if (change.approval_state or DRAFT) != "review":
         raise HTTPException(status_code=400,
                             detail="A post-implementation review can only be recorded in the Review stage")
-    pir = {**body.model_dump(), "lessons_learned": body.lessons_learned.strip(),
+    pir = {**body.model_dump(), "lessons_learned": clean_rich(body.lessons_learned.strip()),
            "reviewed_by": actor_email, "reviewed_at": datetime.utcnow().isoformat()}
     change.pir = json.dumps(pir)
     db.commit()
@@ -372,6 +481,10 @@ def reject_change(cid: int, body: Optional[VoteBody] = None, db: Session = Depen
 def schedule_change(cid: int, body: ScheduleBody, db: Session = Depends(get_db),
                     current_user: GRCUser = Depends(require_auth),
                     _: bool = Depends(require_processes_manage)):
+    ch = _get_change(db, tenant_id(db), cid)
+    if ch is not None:  # wave-e: refuse a window inside a change freeze (emergency excepted)
+        change_calendar.check_freeze(db, tenant_id(db), ch, body.planned_start or ch.planned_start,
+                                     body.planned_end or ch.planned_end)
     return _apply(db, tenant_id(db), cid, "schedule",
                   {"planned_start": body.planned_start, "planned_end": body.planned_end},
                   actor_email=current_user.email)

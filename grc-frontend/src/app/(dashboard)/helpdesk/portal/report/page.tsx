@@ -16,30 +16,21 @@ import { PageHeader, useHd } from "../../_ui";
 import { Field, Input, Textarea, Select, Btn, FormError, hdCall } from "../../_admin";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { EvidencePicker, uploadTicketEvidence, evidenceFailureText } from "../../_evidence";
+import { LocationSelect } from "../../_location";
+import { HowThisWorks } from "../../_how";
+import { AiSuggest } from "../../_ai_assist";
+import { useAiKbSuggestions } from "../_kb_suggest";
+import { SimilarResolved } from "../_ai_search";
+import { PriorityHint } from "../../_priority_hint";
+import { matchArticles } from "../../_kb_match";
+import { RichEditor } from "@/components/editor/RichEditor";
 
 const URGENCY = [
   { value: "low", label: "Whenever — it's not blocking me" },
   { value: "medium", label: "Soon — it's slowing me down" },
-  { value: "high", label: "Urgent — I can't work until it's fixed" },
+  { value: "high", label: "Right away — I can't work until it's fixed" },
 ];
 
-const hiddenRe = /draft|archiv/i;
-// Deflection: suggest published articles whose title shares a 4+ char word with
-// the subject, best overlap first. Mirrors the request wizard's ranking.
-function suggestArticles(subject: string, articles: any[]): any[] {
-  const words = subject.toLowerCase().match(/[a-z0-9]{4,}/g) || [];
-  if (!words.length) return [];
-  return articles
-    .filter((a) => !hiddenRe.test(a.status || ""))
-    .map((a) => {
-      const title = (a.title || "").toLowerCase();
-      return { a, score: words.filter((w) => title.includes(w)).length };
-    })
-    .filter((x) => x.score > 0)
-    .sort((x, y) => y.score - x.score)
-    .slice(0, 3)
-    .map((x) => x.a);
-}
 
 export default function ReportIssue() {
   const router = useRouter();
@@ -48,6 +39,7 @@ export default function ReportIssue() {
   const [urgency, setUrgency] = useState("medium");
   const [categoryId, setCategoryId] = useState("");
   const [asset, setAsset] = useState<PickedAsset | null>(null);
+  const [locationId, setLocationId] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [doneId, setDoneId] = useState<string | null>(null);
@@ -56,10 +48,16 @@ export default function ReportIssue() {
 
   const kb = useHd<{ articles: any[] }>("/helpdesk/portal/kb");
   const cats = useHd<{ categories: { id: number; name: string }[] }>("/helpdesk/portal/incident-categories");
-  const suggestions = useMemo(
-    () => suggestArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
+  // the catch-all "Other" category IS the "Not sure / other" choice: one entry, not two
+  const catList = cats.data?.categories || [];
+  const other = catList.find((c) => c.name.trim().toLowerCase() === "other");
+  const otherId = other ? String(other.id) : "";
+  const pickedCategory = categoryId || otherId;
+  const keywordSuggestions = useMemo(
+    () => matchArticles(subject, Array.isArray(kb.data?.articles) ? kb.data!.articles : []),
     [subject, kb.data],
   );
+  const suggestions = useAiKbSuggestions(`${subject} ${description}`, keywordSuggestions); // ai-kb: AI-ranked, keyword fallback
 
   const submit = async () => {
     if (!subject.trim()) { setErr("Please give your issue a short title."); return; }
@@ -73,8 +71,9 @@ export default function ReportIssue() {
       // category so they don't land uncategorised.
       impact: urgency,
       request_category: "Incident",
-      ...(categoryId ? { incident_category_id: Number(categoryId) } : {}),
+      ...(pickedCategory ? { incident_category_id: Number(pickedCategory) } : {}),
       ...(asset ? { ci_id: asset.id } : {}),
+      ...(locationId ? { location_id: Number(locationId) } : {}),
     });
     if (!r.ok || !r.data?.name) { setBusy(false); setErr(r.error || "Sorry — we couldn't submit that. Please try again."); return; }
     const name = String(r.data.name);
@@ -118,6 +117,15 @@ export default function ReportIssue() {
         subtitle="Tell us what's wrong and we'll get it sorted."
       />
 
+      <HowThisWorks>
+        Use this page when something you use for work is broken or not behaving as it should. Start with a short title:
+        if we have a help article that matches, we show it straight away, and it may fix things faster. If one of your own
+        earlier requests or a known issue was fixed the same way, we show how (never anyone else&apos;s requests). Everything below
+        the title is optional, but details, a screenshot and where you are help us fix it sooner. When you press Submit
+        request, it goes to the support team and you get a request number. Follow it, read our replies and answer us from
+        My Requests.
+      </HowThisWorks>
+
       <div className="rounded-2xl border border-[#EEF1F5] bg-white p-5">
         <FormError msg={err} />
         <div className="flex flex-col gap-4">
@@ -144,16 +152,18 @@ export default function ReportIssue() {
               </ul>
             </div>
           )}
+          <SimilarResolved text={`${subject} ${description.replace(/<[^>]+>/g, " ")}`} />
           <Field label="Tell us more" hint="What happened, when it started, anything you've already tried.">
-            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the issue…" />
+            <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue…" compact />
           </Field>
+          <AiSuggest form="portal_report" plain text={{ subject, description }} fields={{ subject: [subject, setSubject], category: [categoryId, setCategoryId], urgency: [urgency, setUrgency] }} />
           <Field label="Screenshots" hint="Optional — a screenshot of the error helps us fix it faster.">
             <EvidencePicker files={files} onChange={setFiles} disabled={busy} />
           </Field>
           <Field label="What's it about?" hint="Optional — pick the area so we can route it faster.">
-            <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-              <option value="">Not sure / other</option>
-              {(cats.data?.categories || []).map((c) => (
+            <Select value={pickedCategory} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value={otherId}>Not sure / other</option>
+              {catList.filter((c) => c !== other).map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </Select>
@@ -162,10 +172,12 @@ export default function ReportIssue() {
             <Select value={urgency} onChange={(e) => setUrgency(e.target.value)}>
               {URGENCY.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
             </Select>
+            <PriorityHint impact={urgency} urgency={urgency} process="incident" />
           </Field>
           <Field label="Which asset is this about?" hint="Optional — if it's a specific device or system, link it so we have the details.">
             <AssetPicker value={asset} onChange={setAsset} />
           </Field>
+          <Field label="Where are you?" hint="Optional — site, building and floor, so someone can find you."><LocationSelect value={locationId} onChange={setLocationId} /></Field>
           <div className="flex items-center justify-end gap-2 pt-1">
             <Link href="/helpdesk/portal/my-requests"><Btn variant="ghost">Cancel</Btn></Link>
             <Btn variant="primary" onClick={submit} busy={busy}>Submit request</Btn>

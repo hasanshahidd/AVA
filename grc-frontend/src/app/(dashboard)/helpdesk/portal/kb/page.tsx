@@ -12,6 +12,8 @@ import { useMemo, useState } from "react";
 import { BookOpen, FileText, Search, MessageSquareText } from "lucide-react";
 import { ErrorBanner, Empty, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../../_ui";
 import { Btn } from "../../_admin";
+import { HowThisWorks } from "../../_how";
+import { AiKbResults } from "../_ai_search";
 
 // Requesters only see finished articles — hide drafts / archived ones.
 const hiddenRe = /draft|archiv/i;
@@ -59,6 +61,16 @@ export default function PortalKnowledgeBase() {
         }
       />
 
+      <HowThisWorks>
+        These are step-by-step help articles written by the support team, grouped by topic. Type a few words in the
+        search box: the best matches appear first, ranked by meaning when your organisation has AI connected (otherwise by the
+        words in each article), and the topic list below narrows to matching titles. Open one to read it. Many common problems can be fixed this
+        way without waiting for anyone. If an article doesn't help, use Report an issue at the bottom and the team will
+        take it from there.
+      </HowThisWorks>
+
+      <AiKbResults q={q} />
+
       {error && <ErrorBanner msg={error} />}
 
       {loading ? (
@@ -67,7 +79,7 @@ export default function PortalKnowledgeBase() {
         <Empty
           icon={BookOpen}
           title={q ? "No matching articles" : "No help articles yet"}
-          hint={q ? "Try a different search, or raise a request." : "Nothing published yet — use “Report an issue” and we'll help."}
+          hint={q ? "Try fewer or different words, or use “Report an issue” below and we'll help." : "The team hasn't published any articles yet. Use “Report an issue” below and we'll help you directly."}
         />
       ) : (
         <div className="space-y-6">

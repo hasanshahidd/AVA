@@ -4,18 +4,18 @@
 Faithful native port of the Frappe HD Ticket lifecycle the Help Desk UI drives:
 list / detail (ticket + SLA block + merged conversation) / create / status /
 reply / update / assign. SLA business-hours math and the assignment-rule
-strategy are delegated to the `sla` / `assignment` modules (stubs for now).
+strategy are delegated to the `sla` / `assignment` modules.
 """
 from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ...models import (
@@ -36,16 +36,23 @@ from ...models import (
     HDTicketComment,
     HDTicketActivity,
     HDTicketFeedbackOption,
+    HDTicketWorklog,
     GRCUser,
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import sla, assignment, cmdb_admin
+from . import sla, assignment, cmdb_admin, sla_watch
+from . import locations, custom_fields  # wave-e
+from . import first_response  # r7-flow: only genuine agent responses stamp it
+from . import resolution_gate  # r9: a real resolve needs a code + notes
+from . import cancelled_end  # r10: Cancelled/Rejected is closed, not resolved
+from .sla_state import ends_unresolved
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
-    require_tickets_assign, require_tickets_delete,
+    require_tickets_delete,
 )
 from .audit import hd_audit
+from .html_sanitize import clean_rich, is_html, rich_payload  # rte
 
 logger = logging.getLogger(__name__)
 
@@ -56,11 +63,12 @@ CLOSED_LABEL = "Closed"
 # ─── ITSM process + priority matrix (spec §0, §1, §4) ────────────────────────
 PROCESSES = {"incident", "problem", "change", "service_request", "question"}
 
-# ITIL 4-level matrix: PRIORITY_MATRIX[impact][urgency] -> priority name (§4).
+# Built-in impact x urgency -> priority name (§4), the owner's workbook grid
+# (P1 – Critical … P5 – Planning); a tenant's own grc_hd_priority_matrix wins.
 PRIORITY_MATRIX = {
-    "high":   {"high": "Urgent", "medium": "High",   "low": "Medium"},
-    "medium": {"high": "High",   "medium": "Medium", "low": "Low"},
-    "low":    {"high": "Medium", "medium": "Low",    "low": "Low"},
+    "high":   {"high": "P1 – Critical", "medium": "P2 – High",   "low": "P3 – Medium"},
+    "medium": {"high": "P2 – High",     "medium": "P3 – Medium", "low": "P4 – Low"},
+    "low":    {"high": "P3 – Medium",   "medium": "P4 – Low",    "low": "P5 – Planning"},
 }
 
 # extension columns create/update accept (process handled separately — set-once).
@@ -112,9 +120,12 @@ def priority_from_matrix(db: Session, tid: int, impact: Optional[str],
     name = priority_name_from_matrix(impact, urgency)
     if not name:
         return None
+    from .sla_unify import code_for  # by code too, so a not-yet-renamed 'Medium' (P3) still matches
     p = (
         db.query(HDTicketPriority)
-        .filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.name == name)
+        .filter(HDTicketPriority.tenant_id == tid,
+                or_(HDTicketPriority.name == name, HDTicketPriority.code == code_for(name)))
+        .order_by(HDTicketPriority.id.asc())
         .first()
     )
     return p.id if p else None
@@ -127,14 +138,16 @@ def _as_bool(v) -> bool:
 
 
 def _as_dt(v) -> Optional[datetime]:
+    """Stored form of an API datetime: naive UTC. An offset ("Z", "+05:00") is converted
+    to UTC; a value with no offset is taken as UTC already (the UI sends UTC ISO)."""
     if v in (None, ""):
         return None
-    if isinstance(v, datetime):
-        return v
-    try:
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+    if not isinstance(v, datetime):
+        try:
+            v = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"{v!r} is not a valid date and time.")
+    return v.astimezone(timezone.utc).replace(tzinfo=None) if v.tzinfo else v
 
 
 def _extension_kwargs(payload: dict) -> dict:
@@ -155,6 +168,9 @@ def _extension_kwargs(payload: dict) -> dict:
             out[f] = _as_dt(v)
         else:
             out[f] = v
+    start, end = out.get("planned_start"), out.get("planned_end")
+    if start and end and end <= start:
+        raise HTTPException(status_code=400, detail="The planned end must be after the planned start.")
     return out
 
 
@@ -276,6 +292,19 @@ def _notify(fn_name: str, db: Session, tid: int, ticket: "HDTicket", *args) -> N
         logger.warning("helpdesk.mail hook %s failed", fn_name, exc_info=True)
 
 
+def _chat_reply(db: Session, tid: int, ticket: "HDTicket", content: str) -> None:
+    """Send a committed public reply to the WhatsApp number that raised the ticket
+    (channels.send_reply notes its own failures). Never breaks the reply."""
+    if not (ticket.raised_by or "").startswith("whatsapp:"):
+        return
+    try:
+        from . import channels
+        channels.send_reply(db, tid, ticket, content)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("helpdesk.whatsapp reply hook failed ticket=%s", ticket.id, exc_info=True)
+
+
 def _event(fn_name: str, db: Session, tid: int, ticket: "HDTicket", **kw) -> None:
     """Fire an agent notification (bell + email, helpdesk_native.notify) AFTER the ticket
     operation has committed, then commit the bell rows. Never breaks the operation."""
@@ -297,6 +326,14 @@ def _emit(event: str, db: Session, tid: int, ticket: "HDTicket") -> None:
     """Hand a committed ticket event to outbound integrations (webhooks / Teams,
     owned by grc.modules.itsm_integrations). Lazy import; a missing module or any
     failure is swallowed so it can never break the ticket operation."""
+    from .rca.service import on_ticket_event  # AI RCA: episode on resolve, optional auto-RCA (never raises)
+    on_ticket_event(db, tid, event, ticket)
+    from .collab_posts import on_event as collab_post  # night-b: Teams/Slack channel posts (never raises)
+    collab_post(db, tid, event, ticket)
+    from .kb_capture import on_event as kb_capture  # ai-kb: AI knowledge draft from a resolved ticket (never raises)
+    kb_capture(db, tid, event, ticket)
+    from grc.modules.itsm_integrations.sync_engine import on_event as itsm_sync  # two-way ITSM sync (never raises)
+    itsm_sync(db, tid, event, ticket)
     try:
         from grc.modules.itsm_integrations import dispatch
     except ImportError:
@@ -312,6 +349,18 @@ def _emit_status(db: Session, tid: int, ticket: "HDTicket", old_category: Option
     _emit("status_changed", db, tid, ticket)
     if ticket.status_category == RESOLVED and old_category != RESOLVED:
         _emit("ticket_resolved", db, tid, ticket)
+
+
+def _watchers(db: Session, tid: int, ticket: "HDTicket", what: str, actor: Optional[str]) -> None:
+    """Bell + email the ticket's watchers after commit (watchers.py; never raises)."""
+    from . import watchers  # lazy: watchers imports this module
+    watchers.notify_watchers(db, tid, ticket, what, actor)
+
+
+def _status_what(ticket: "HDTicket", old_category: Optional[str]) -> str:
+    if ticket.status_category == RESOLVED and old_category != RESOLVED:
+        return "resolved"
+    return f"status changed to {ticket.status.label_agent if ticket.status else 'unknown'}"
 
 # delete is admin-grade (Frappe `is_admin()` gate) — mapped to AVA RBAC via the
 # shared `require_tickets_delete` gate (helpdesk:tickets:delete). The Administrator
@@ -384,16 +433,23 @@ def is_valid_status_transition(old_status, new_status) -> bool:
     return True
 
 
-def transition_allowed(db: Session, tid: int, ticket, new_status) -> tuple[bool, Optional[str]]:
+def transition_allowed(db: Session, tid: int, ticket, new_status,
+                       system: bool = False) -> tuple[bool, Optional[str]]:
     """Flow #2 — enforce the data-driven state machine (grc_hd_state_transition,
     seeded from the workbook's 'Allowed Next'). Returns (ok, reason).
 
     Only enforces when the tenant has transitions seeded for THIS ticket's process
     (so legacy / un-seeded tenants are unchanged). A no-op (same status) is always
     allowed. A matched transition carrying guard='approved' additionally requires
-    the ticket to be approved first — the bridge to the approvals engine (#3)."""
+    the ticket to be approved first — the bridge to the approvals engine (#3).
+    `system`: an integration's own recovery signal (NMS "up" alert) may resolve its
+    ticket from any status; callers audit it as a system resolution (r5-ops)."""
     cur = ticket.status_id
     if cur is None or new_status.id == cur:
+        return True, None
+    if not ticket.assigned_agent and (new_status.label_agent or "").strip().lower() == "assigned":
+        return False, "Pick an assignee first. The ticket moves to Assigned once someone owns it."
+    if system and new_status.category == RESOLVED:
         return True, None
     process = (ticket.process or "incident")
     defined = (db.query(HDStateTransition.id)
@@ -408,10 +464,10 @@ def transition_allowed(db: Session, tid: int, ticket, new_status) -> tuple[bool,
                    HDStateTransition.to_status_id == new_status.id)
            .first())
     if row is None:
-        return False, (f"illegal transition: this {process} cannot move to "
-                       f"'{new_status.label_agent}' from its current state")
+        from .status_flow import refusal  # r4: plain words + where it CAN go
+        return False, refusal(db, tid, process, cur, new_status.label_agent)
     if row.guard == "approved" and (getattr(ticket, "approval_state", None) or "") != "approved":
-        return False, f"moving to '{new_status.label_agent}' requires approval first"
+        return False, f"This needs approval before it can move to {new_status.label_agent}."
     return True, None
 
 
@@ -481,12 +537,14 @@ def _apply_status_change(db: Session, tid: int, ticket: HDTicket, new_status: HD
         if new_status.category != RESOLVED:
             ticket.resolution_date = None
             ticket.resolution_time = None
+            ticket.cancelled_on = None
+        elif ends_unresolved(new_status):  # r10: Cancelled/Rejected ends without a resolution
+            cancelled_end.close_unresolved(ticket, now)
         elif ticket.resolution_date is None or old_cat != RESOLVED:
             ticket.resolution_date = now
-        # set_first_responded_on (§1.4): resolving/pausing records a first
-        # response even without an explicit agent reply.
-        if ticket.first_responded_on is None and new_status.category in (RESOLVED, PAUSED):
-            ticket.first_responded_on = now
+        # r7: no first-response stamp here. This runs for system moves too (approval
+        # parking, auto-close, cancel), which are not a response; first_response.py stamps
+        # only genuine agent responses, before this recompute.
         sla.recompute(db, ticket, prev_status_category=old_cat)
 
     label = new_status.label_agent
@@ -536,8 +594,12 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     if t.via_customer_portal:
         return "Portal"
     raiser = (t.raised_by or "").strip().lower()
+    if raiser.startswith("whatsapp:"):  # channels.py chat intake
+        return "WhatsApp"
     if raiser.startswith(("api:", "alert:", "integration:")):  # itsm_integrations intake
         return "Integration"
+    if raiser.startswith("maintenance:"):  # maintenance.py recurring schedules
+        return "Preventive maintenance"
     # a non-agent raiser is a requester self-serving (rows from before the portal flag)
     return "Portal" if raiser and raiser not in agents else "Agent"
 
@@ -546,8 +608,8 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
     """Per-ticket {str(id): {department, source, source_kind, source_finding_id}} so
     the list + detail can show WHERE a ticket came from (Hasan's ask). Batched +
     non-fatal. Source precedence: a vulnerability finding (via VulnTicketLink) →
-    another ticket it was raised from (origin_process #id) → its intake department →
-    the portal."""
+    another ticket it was raised from (origin_process #id) → the intake channel
+    (ticket_channel). The department is its own field, never the Source."""
     dept_ids = {t.department_id for t in rows if t.department_id}
     dept_names = (
         {d.id: d.name for d in db.query(HDDepartment).filter(HDDepartment.id.in_(dept_ids)).all()}
@@ -573,7 +635,8 @@ def _origin_fields(db: Session, tid: int, rows: list) -> dict:
             src, fid = ticket_channel(t, False, agents), None
             kind = src.lower()
         out[str(t.id)] = {"department": dept, "source": src,
-                          "source_kind": kind, "source_finding_id": fid}
+                          "source_kind": kind, "source_finding_id": fid,
+                          "channel": ticket_channel(t, bool(vid), agents)}  # r6-dash: the dashboard's channel
     return out
 
 
@@ -586,14 +649,31 @@ def list_tickets(db: Session, tid: int, status: Optional[str] = None,
     `status`/`q` stay positional for the existing all-process list caller.
     `raised_by` filters to one requester's own tickets at the SQL layer — the
     requester portal passes it so a user can never see another user's tickets."""
-    query = db.query(HDTicket).filter(HDTicket.tenant_id == tid)
+    from . import team_scope  # r3-assign: "restrict tickets to own team" (portal keeps raised_by)
+    query = db.query(HDTicket).filter(HDTicket.tenant_id == tid, *([] if raised_by else team_scope.where(db)))
     if raised_by:
         query = query.filter(func.lower(HDTicket.raised_by) == raised_by.lower())
     rows = query.order_by(HDTicket.updated_at.desc()).all()
+    from . import drill  # r6-dash: the dashboard's drill-down filters, same definitions as its cards
+    rows = drill.apply(db, tid, rows, filters.get("drill") or {})
     ci_map, bs_map = _ci_bs_maps(db, tid, rows)
     origin = _origin_fields(db, tid, rows)
+    risk = sla_watch.at_risk_ids(db, tid)  # tickets with a fired pre-breach warning
+    now = datetime.utcnow()
+    # logged time is agent-only: the requester portal (raised_by set) doesn't get it
+    spent = {} if raised_by else dict(
+        db.query(HDTicketWorklog.ticket_id, func.sum(HDTicketWorklog.minutes))
+        .filter(HDTicketWorklog.tenant_id == tid).group_by(HDTicketWorklog.ticket_id).all())
+    locs = locations.loc_map(db, tid) if any(t.location_id for t in rows) else {}  # wave-e
+    from .tags import tag_map  # night-a: lazy, tags is a leaf module
+    tagged = {} if raised_by else tag_map(db, tid)  # tags are agent-side labels
     out = [{**ticket_row(t), **_process_fields(t), **_ci_link_fields(t, ci_map, bs_map),
-            **origin.get(str(t.id), {})}
+            **locations.row_fields(t, locs),
+            **origin.get(str(t.id), {}),
+            "sla_at_risk": t.id in risk and t.agreement_status != "Failed" and t.status_category != RESOLVED,
+            **drill.row_fields(t, now, risk),
+            **({} if raised_by else {"time_spent_minutes": int(spent.get(t.id) or 0),
+                                     "tags": tagged.get(t.id, [])})}
            for t in rows]
     if process:
         out = [r for r in out if (r.get("process") or "incident") == process]
@@ -620,6 +700,7 @@ def _conversation(db: Session, tid: int, ticket: HDTicket) -> list:
         .all()
     ):
         items.append({
+            "id": c.id,
             "type": "sent" if c.sent_or_received == "Sent" else "received",
             "sender": c.sender,
             "content": c.content,
@@ -631,6 +712,7 @@ def _conversation(db: Session, tid: int, ticket: HDTicket) -> list:
         .all()
     ):
         items.append({
+            "id": n.id,
             "type": "comment",
             "sender": n.commented_by,
             "content": n.content,
@@ -690,10 +772,12 @@ def meta(db: Session, tid: int) -> dict:
         .filter(HDTicketFeedbackOption.tenant_id == tid, HDTicketFeedbackOption.disabled == False)  # noqa: E712
         .all()
     )
+    priorities = sorted(priorities, key=lambda p: (p.rank or 99, p.name or ""))  # P1 … P5
     return {
         "priorities": [p.name or p.level for p in priorities],
         "ticket_types": [t.name for t in types if t.name],
-        "statuses": [{"name": s.label_agent, "category": s.category} for s in statuses],
+        "statuses": [{"name": s.label_agent, "category": s.category, "process": s.process,
+                      "resolves": resolution_gate.resolves(s)} for s in statuses],  # r9: bulk Resolve dialog
         "feedback_options": [{"label": f.label, "rating": f.rating} for f in feedback],
     }
 
@@ -711,11 +795,13 @@ def _support_group_team(db: Session, tid: int, code: Optional[str]) -> Optional[
     return row.team_id if row else None
 
 
-def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str] = None) -> dict:
+def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str] = None,
+                  enforce_required_fields: bool = False) -> dict:
     """§0/§5/§2 create. Defaults status to the open status when unset; priority is
     taken from payload or derived from the impact/urgency matrix. `process`
     defaults to 'incident' and is set once. Auto-assign is delegated to the
     assignment engine."""
+    payload = rich_payload(payload)  # rte: editor HTML is sanitized before it is stored
     process = (payload.get("process") or "").strip().lower() or "incident"
     if process not in PROCESSES:
         raise HTTPException(status_code=400, detail=f"unknown process '{process}'")
@@ -736,6 +822,9 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         priority_id = priority_from_matrix(db, tid, payload.get("impact"), payload.get("urgency"))
 
     ext = _extension_kwargs(payload)
+    location_id = locations.validate_location(db, tid, payload.get("location_id"))  # wave-e
+    cf_values = custom_fields.clean_values(db, tid, process, payload.get("custom_fields"),  # wave-e
+                                           enforce_required=enforce_required_fields)
     if process == "change" and not ext.get("approval_state"):
         ext["approval_state"] = "draft"  # §2: change tickets start in draft
 
@@ -747,6 +836,7 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         ci = _validate_ci(db, tid, ci_id)
         if ci.business_service_id and not business_service_id:
             business_service_id = ci.business_service_id
+        location_id = location_id or ci.location_id  # ui-polish: no location of its own -> the CI's
     if business_service_id is not None:
         _validate_bs(db, tid, business_service_id)
 
@@ -772,19 +862,24 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         department_id=payload.get("department_id"),  # AVA net-new intake department
         customer_id=payload.get("customer_id"),
         contact=payload.get("contact"),
-        assigned_agent=payload.get("assigned_agent"),  # §1c explicit assignee at create
         ci_id=ci_id,
         business_service_id=business_service_id,
         process=process,
+        location_id=location_id,
+        custom_fields=custom_fields.dumps(cf_values),
         **ext,
     )
     db.add(ticket)
     db.flush()  # assign the PK before auto-assign / return
-    # §1c: an explicit assignee wins — auto_assign is the only caller, so guarding
-    # the call here keeps it from overwriting a provided assigned_agent. Team
-    # routing (agent_group_id) is kept either way; unassigned tickets still route.
-    if not ticket.assigned_agent:
+    # §1c: an explicit assignee wins over auto-assign — if they can take tickets. The
+    # New-ticket form refuses a bad pick with a 400 first; internal creators (CSAT
+    # follow-up, integrations, mail) fall back to auto-assignment via resolve_assignee.
+    if payload.get("assigned_agent"):
+        resolve_assignee(db, tid, ticket, payload["assigned_agent"])
+    else:
         assignment.auto_assign(db, ticket)
+    if ticket.assigned_agent:
+        _auto_advance_on_assign(db, tid, ticket)  # r9: owned from the start -> New->Assigned, as assign() does
     # §A4: compute the SLA now so a brand-new ticket shows response_by/resolution_by/
     # agreement_status immediately (not only on the first status change). Guarded —
     # a ticket must still be created when no SLA policy matches.
@@ -813,27 +908,36 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
 
 
 def set_status(db: Session, tid: int, name: str, status_label: str,
-               actor_email: Optional[str] = None) -> dict:
-    """§A12. Status by label (the UI sends the status `name` = our label)."""
+               actor_email: Optional[str] = None, system: bool = False,
+               require_resolution: bool = False) -> dict:
+    """§A12. Status by label (the UI sends the status `name` = our label).
+    `system` = an integration's recovery resolve (see transition_allowed); audited as such.
+    `require_resolution` (the agent endpoints): a real resolve must go through resolve()."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
     new_status = _status_by_label(db, tid, status_label)
     if not new_status:
-        return {"ok": False, "error": "unknown status"}
-    ok, reason = transition_allowed(db, tid, ticket, new_status)
+        return {"ok": False, "error": "That status doesn't exist any more. Refresh the page and pick another."}
+    ok, reason = transition_allowed(db, tid, ticket, new_status, system=system)
     if not ok:
-        return {"ok": False, "error": reason}
+        return {"ok": False, "error": reason, "code": "transition"}
+    if require_resolution and resolution_gate.refusal(ticket, new_status):
+        return {"ok": False, "error": resolution_gate.NEEDS_RESOLVE, "code": "transition"}
     old_label = ticket.status.label_agent if ticket.status else None
     old_category = ticket.status_category
+    if not system:
+        first_response.on_agent_status(db, tid, ticket, new_status)
     _apply_status_change(db, tid, ticket, new_status)
     db.commit()
     hd_audit(
         db, tenant_id=tid, actor_email=actor_email,
-        action="ticket.status_change", entity="ticket", entity_id=ticket.id,
-        before={"status": old_label}, after={"status": new_status.label_agent},
+        action="ticket.system_resolve" if system else "ticket.status_change", entity="ticket",
+        entity_id=ticket.id, before={"status": old_label}, after={"status": new_status.label_agent},
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     _emit_status(db, tid, ticket, old_category)
+    _watchers(db, tid, ticket, _status_what(ticket, old_category), actor_email)
     return {"ok": True}
 
 
@@ -850,19 +954,21 @@ def _resolved_status(db: Session, tid: int, process: Optional[str]) -> Optional[
                     HDTicketStatus.enabled == True)  # noqa: E712
             .all())
     proc = process or "incident"
-    rows = [s for s in rows if s.process in (proc, "shared", None)]  # never another process's status
+    rows = [s for s in rows if s.process in (proc, "shared", None)  # never another process's status
+            and resolution_gate.resolves(s)]  # r9: never Cancelled / Rejected
     rows.sort(key=lambda s: (0 if s.process == proc else 1, s.order if s.order is not None else 9999))
     return rows[0] if rows else None
 
 
 def resolve(db: Session, tid: int, name: str, code: str, notes: str,
-            notify_requester: bool = False, actor_email: Optional[str] = None) -> dict:
+            notify_requester: bool = False, actor_email: Optional[str] = None,
+            system: bool = False) -> dict:
     """Resolve with a required resolution code + notes. The code/notes are saved in the
     SAME commit as the status change, so a refused transition saves nothing. Optionally
     the notes go to the requester as a public reply (email via reply-via-agent)."""
     if code not in RESOLUTION_CODES:
         return {"ok": False, "error": "pick a resolution code"}
-    notes = (notes or "").strip()
+    notes = clean_rich((notes or "").strip())  # rte
     if not notes:
         return {"ok": False, "error": "resolution notes are required"}
     ticket = _get_ticket(db, tid, name)
@@ -874,7 +980,9 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
     if not target:
         return {"ok": False, "error": "no Resolved status is configured for this process"}
     ticket.resolution_code, ticket.resolution_details = code, notes
-    res = set_status(db, tid, name, target.label_agent, actor_email=actor_email)
+    if not system and ticket.first_responded_on is None:
+        ticket.first_responded_on = datetime.utcnow()  # an agent's resolution notes answer the requester
+    res = set_status(db, tid, name, target.label_agent, actor_email=actor_email, system=system)
     if not res.get("ok"):
         db.rollback()  # set_status refused before committing: drop the code/notes too
         return res
@@ -882,13 +990,16 @@ def resolve(db: Session, tid: int, name: str, code: str, notes: str,
     if notify_requester:
         # the resolve is already committed: a failed reply must not turn it into an error
         try:
-            reply(db, tid, name, {"content": f"<p><strong>Resolved — {code}</strong></p><p>{_html_escape(notes)}</p>"},
+            reply(db, tid, name, {"content": f"<p><strong>Resolved — {code}</strong></p>"
+                                 + (notes if is_html(notes) else f"<p>{_html_escape(notes)}</p>")},
                   sender=actor_email)
             notified = True
         except Exception:  # noqa: BLE001
             db.rollback()
             logger.warning("helpdesk: resolve reply to requester failed ticket=%s", name, exc_info=True)
             notified = False
+    from . import ticket_family  # lazy (ui-polish): it imports this module
+    ticket_family.after_resolve(db, tid, ticket, notify_requester, actor_email)  # the parent's choice; never raises
     return {"ok": True, "status": target.label_agent, "notified": notified}
 
 
@@ -903,7 +1014,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
-    content = body.get("content") or body.get("body") or ""
+    content = clean_rich(body.get("content") or body.get("body") or "")  # rte
     is_public = not body.get("internal")
     if body.get("internal"):
         db.add(HDTicketComment(
@@ -919,10 +1030,15 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         action="ticket.reply", entity="ticket", entity_id=ticket.id,
         after={"internal": bool(body.get("internal")), "has_content": bool(content)},
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     if is_public:
         # reply-via-agent email to the customer (gated by enable_reply_email_via_agent)
         _notify("notify_reply_via_agent", db, tid, ticket, content)
+        _chat_reply(db, tid, ticket, content)
         _emit("reply_added", db, tid, ticket)
+        _watchers(db, tid, ticket, "new reply", sender)
+    else:
+        _emit("note_added", db, tid, ticket)
     return {"ok": True}
 
 
@@ -944,8 +1060,9 @@ def _public_reply(db: Session, tid: int, ticket: HDTicket, content: str,
 
 
 def update(db: Session, tid: int, name: str, payload: dict,
-           actor_email: Optional[str] = None) -> dict:
-    """§A14. priority / ticket_type / status / agent_group by their label values."""
+           actor_email: Optional[str] = None, require_resolution: bool = False) -> dict:
+    """§A14. priority / ticket_type / status / agent_group by their label values.
+    `require_resolution`: as set_status (agent edits must resolve through resolve())."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
@@ -962,6 +1079,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
         "customer_id": ticket.customer_id,
         "contact": ticket.contact,
     }
+    old_team_id, old_agent = ticket.agent_group_id, ticket.assigned_agent  # r3-assign
 
     # flow #2: validate a status change (if any) BEFORE mutating anything, so an
     # illegal transition rejects cleanly with no half-applied edit. Same data-driven
@@ -969,15 +1087,21 @@ def update(db: Session, tid: int, name: str, payload: dict,
     pending_status = None
     if payload.get("status"):
         pending_status = _status_by_label(db, tid, payload["status"])
+        if pending_status is None:
+            return {"ok": False, "error": "That status doesn't exist any more. Refresh the page and pick another."}
         if pending_status:
             ok, reason = transition_allowed(db, tid, ticket, pending_status)
             if not ok:
-                return {"ok": False, "error": reason}
+                return {"ok": False, "error": reason, "code": "transition"}
+            if require_resolution and resolution_gate.refusal(ticket, pending_status):  # r9: resolving needs code + notes
+                return {"ok": False, "error": resolution_gate.NEEDS_RESOLVE, "code": "transition"}
 
     if payload.get("priority"):
+        from .sla_unify import canonical_name  # a caller still sending 'High' means 'P2 – High'
         p = (
             db.query(HDTicketPriority)
-            .filter(HDTicketPriority.tenant_id == tid, HDTicketPriority.name == payload["priority"])
+            .filter(HDTicketPriority.tenant_id == tid,
+                    HDTicketPriority.name.in_({payload["priority"], canonical_name(payload["priority"]) or ""}))
             .first()
         )
         if p:
@@ -998,7 +1122,6 @@ def update(db: Session, tid: int, name: str, payload: dict,
         )
         if team:
             ticket.agent_group_id = team.id
-            assignment.remove_if_not_in_team(db, ticket)
 
     # §1: affected CI / business service. Membership check (not truthy) so an
     # explicit null clears — the /update route passes exclude_unset, so a value the
@@ -1013,6 +1136,8 @@ def update(db: Session, tid: int, name: str, payload: dict,
             if (ci.business_service_id and not ticket.business_service_id
                     and "business_service_id" not in payload):
                 ticket.business_service_id = ci.business_service_id
+            if ci.location_id and not ticket.location_id:  # ui-polish: prefill from the CI
+                ticket.location_id = ci.location_id
     if "business_service_id" in payload:
         bs_id = payload["business_service_id"]
         if bs_id is None:
@@ -1030,6 +1155,7 @@ def update(db: Session, tid: int, name: str, payload: dict,
             team_id = _support_group_team(db, tid, code)
             if team_id:
                 ticket.agent_group_id = team_id
+    assignment.route_to_team(db, ticket, old_team_id)  # r3-assign: the new team picks the agent
 
     # NET-NEW: editable intake department / customer / contact (the detail rail lets
     # agents correct these post-create). department_id is tenant-validated. Team is
@@ -1048,22 +1174,28 @@ def update(db: Session, tid: int, name: str, payload: dict,
 
     old_category = ticket.status_category
     if pending_status is not None:
+        first_response.on_agent_status(db, tid, ticket, pending_status)
         _apply_status_change(db, tid, ticket, pending_status)
 
     db.commit()
     if pending_status is not None:
         _emit_status(db, tid, ticket, old_category)
+        _watchers(db, tid, ticket, _status_what(ticket, old_category), actor_email)
     _changed = {k: payload[k] for k in ("priority", "ticket_type", "status", "agent_group")
                 if payload.get(k)}
     for k in ("ci_id", "business_service_id", "department_id", "customer_id", "contact"):
         if k in payload:
             _changed[k] = payload[k]
+    if ticket.assigned_agent != old_agent:  # r3-assign: re-assigned by the team move
+        _before["assigned_agent"], _changed["assigned_agent"] = old_agent, ticket.assigned_agent
     if _changed:
         hd_audit(
             db, tenant_id=tid, actor_email=actor_email,
             action="ticket.update", entity="ticket", entity_id=ticket.id,
             before={k: _before.get(k) for k in _changed}, after=_changed,
         )
+        db.commit()  # the request session rolls back after the endpoint: persist the audit row
+        _emit("ticket_updated", db, tid, ticket)  # priority/team edits reach the two-way ITSM sync
     return {"ok": True}
 
 
@@ -1073,6 +1205,7 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
     approval_state/approved_by/approved_at). `process` is set-once at create and
     is never changed here. Label-based priority/type/status edits go through
     `update()`."""
+    payload = rich_payload(payload)  # rte
     ticket = _get_ticket(db, tid, str(id))
     if not ticket:
         return {"ok": False, "error": "not found"}
@@ -1090,6 +1223,45 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
     return {"ok": True, "name": str(ticket.id)}
 
 
+def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:
+    """Why `agent` can't take a ticket (not an agent here / deactivated), else None.
+    The one check for every agent-picked assignee: manual + bulk assign and the
+    New-ticket form (router.create_ticket; internal creators use resolve_assignee)."""
+    row = db.query(HDAgent).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
+    if not row:
+        return f"'{agent}' is not an agent of this workspace"
+    if row.is_active is False:
+        return (f"{agent} is an inactive agent and can't be assigned tickets. "
+                "Reactivate them on the Agents page or pick someone else.")
+    from .workable import can_work  # r5-ops: the role must be able to open and edit tickets
+    if not can_work(db, agent):
+        return (f"{row.agent_name or agent} can't work tickets: their role has no Help Desk ticket access. "
+                "Give them the Help Desk Agent role (Agents → Access) or pick someone else.")
+    return None
+
+
+def resolve_assignee(db: Session, tid: int, ticket: HDTicket, agent: str) -> Optional[str]:
+    """Assign `agent` if they are an active agent here; otherwise never fail the flow:
+    auto-assign instead (the team's strategy already skips inactive agents) and write an
+    activity line saying why. Returns the assignee now on the ticket (None = unassigned).
+    For internal creators; caller commits."""
+    row = db.query(HDAgent.is_active).filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()
+    from .workable import can_work  # r5-ops
+    able = bool(row) and row[0] is not False and can_work(db, agent)
+    if able:
+        ticket.assigned_agent = agent
+        return agent
+    before = ticket.assigned_agent
+    assignment.auto_assign(db, ticket)
+    got = ticket.assigned_agent
+    why = ("is not an agent of this workspace" if not row else "is inactive" if row[0] is False
+           else "has no Help Desk ticket access")
+    outcome = (f"auto-assigned to {got}" if got and got != before
+               else f"kept with {got}" if got else "left unassigned (auto-assignment found nobody)")
+    _activity(db, tid, ticket, f"{agent} {why}; {outcome}"[:500])
+    return got
+
+
 # Sentinel so assign() can tell "field omitted" (leave as-is) from "field = null"
 # (explicit clear) — a team change must NOT wipe the agent, and vice versa.
 _UNSET = object()
@@ -1099,20 +1271,21 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
            actor_email: Optional[str] = None) -> dict:
     """§A15. agent = HD agent email, team = team name. Each is updated ONLY when
     passed (null clears, omitted leaves unchanged) — so setting the team no longer
-    silently wipes the assignee (bug 1). A non-null agent must be a real agent of
-    this workspace (bug 2); a non-resolving team name is rejected rather than
+    silently wipes the assignee (bug 1). A non-null agent must be a real, ACTIVE agent
+    of this workspace (bug 2); a non-resolving team name is rejected rather than
     silently clearing the team."""
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
     old_agent = ticket.assigned_agent
     old_team = ticket.team.name if ticket.team else None
+    old_team_id, routed = ticket.agent_group_id, None
 
     if agent is not _UNSET:
         if agent:
-            if not (db.query(HDAgent)
-                    .filter(HDAgent.tenant_id == tid, HDAgent.user == agent).first()):
-                return {"ok": False, "error": f"'{agent}' is not an agent of this workspace"}
+            err = _unassignable_reason(db, tid, agent)
+            if err:
+                return {"ok": False, "error": err}
             ticket.assigned_agent = agent
             _activity(db, tid, ticket, f"assigned to {agent}")
             _auto_advance_on_assign(db, tid, ticket)  # New→Assigned where the machine allows
@@ -1126,8 +1299,9 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
             if not t:
                 return {"ok": False, "error": f"team '{team}' not found"}
             ticket.agent_group_id = t.id
-            assignment.remove_if_not_in_team(db, ticket)
             _activity(db, tid, ticket, f"moved to team {team}")
+            if agent is _UNSET or not agent:  # an agent picked in this same call wins
+                routed = assignment.route_to_team(db, ticket, old_team_id)  # the new team picks the agent
         else:
             ticket.agent_group_id = None
             _activity(db, tid, ticket, "cleared team")
@@ -1141,7 +1315,9 @@ def assign(db: Session, tid: int, name: str, agent=_UNSET, team=_UNSET,
                "team": ticket.team.name if ticket.team else None},
     )
     new_team = ticket.team.name if ticket.team else None
-    if (ticket.assigned_agent and ticket.assigned_agent != old_agent) or (
+    if routed:  # route_to_team already belled the new agent / the waiting team's lead
+        _emit("ticket_assigned", db, tid, ticket)
+    elif (ticket.assigned_agent and ticket.assigned_agent != old_agent) or (
             not ticket.assigned_agent and new_team and new_team != old_team):
         _event("ticket_assigned", db, tid, ticket, actor=actor_email)
     return {"ok": True}
@@ -1211,48 +1387,34 @@ def _has_agent_replied(db: Session, tid: int, ticket: HDTicket) -> bool:
     )
 
 
-# ─── attachments (api/ticket.py:39 link_attachments_to_tickets) ──────────────
-def link_attachments_to_tickets(db: Session, tid: int,
-                                attachments: Optional[list], ticket_ids: list) -> None:
-    """api/ticket.py:39. Frappe attaches the uploaded File rows to ticket_ids[0]
-    then copies them to the remaining tickets (one upload, many tickets).
-
-    AVA has NO native attachment/File store (no File model in the helpdesk-native
-    models, nor a generic one in the repo — see REPORT). Until one exists this is a
-    marked no-op so the reply flow is faithful end-to-end without inventing a store.
-    """
-    if not attachments or not ticket_ids:
-        return
-    # TODO(attachments): wire to AVA's attachment store once one exists. Frappe's
-    # fan-out: attach each File to ticket_ids[0], then frappe.copy_doc() per file
-    # onto ticket_ids[1:]. No store to target yet, so nothing is persisted.
-    return
-
-
 # ─── bulk reply (api/ticket.py:7 bulk_reply) ─────────────────────────────────
 def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
                attachments: Optional[list] = None, sender: Optional[str] = None) -> dict:
     """api/ticket.py:7. Dedupe preserving the agent's order; resolve EVERY ticket
     first (tenant-scoped — the native equivalent of Frappe's per-doc write
-    permission check) so one bad ticket doesn't leave the batch half done; fan out
-    attachments once; then reply to each as a public agent reply, logging and
+    permission check) so one bad ticket doesn't leave the batch half done; then reply to each as a public agent reply, logging and
     continuing past a per-ticket failure (Frappe's try/except + frappe.log_error)."""
+    # Files are uploaded per ticket (POST /tickets/{name}/attachments); bulk reply
+    # never stored them, so refuse rather than drop them silently.
+    if attachments:
+        raise HTTPException(status_code=400, detail="Bulk reply does not take attachments. Upload files on each ticket instead.")
     if not ticket_ids:
         return {"ok": True, "replied": 0, "failed": []}
 
     # dedupe but keep the order the agent picked (api/ticket.py:16)
     ticket_ids = list(dict.fromkeys(ticket_ids))
+    message = clean_rich(message)  # rte
 
     # check every ticket before writing anything (api/ticket.py:20-23): a ticket
     # not in this tenant aborts the whole batch, nothing is written
     tickets: list = []
     for tkid in ticket_ids:
         t = _get_ticket(db, tid, str(tkid))
-        if not t:
+        from . import team_scope  # r3-assign: a ticket outside the agent's teams is not theirs to reply on
+        if not t or not team_scope.can_see(db, t):
             return {"ok": False, "error": f"not found: {tkid}"}
         tickets.append(t)
 
-    link_attachments_to_tickets(db, tid, attachments, ticket_ids)
 
     failed: list = []
     for t in tickets:
@@ -1270,51 +1432,15 @@ def bulk_reply(db: Session, tid: int, ticket_ids: list, message: str,
             "failed": [f["name"] for f in failed],
         },
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     # reply-via-agent email per successfully-replied ticket (gated by settings)
     failed_names = {f["name"] for f in failed}
     for t in tickets:
         if str(t.id) not in failed_names:
             _notify("notify_reply_via_agent", db, tid, t, message)
+            _watchers(db, tid, t, "new reply", sender)
+            _chat_reply(db, tid, t, message)
     return {"ok": True, "replied": len(tickets) - len(failed), "failed": failed}
-
-
-# ─── assign to agent (api/ticket.py:61 assign_ticket_to_agent) ───────────────
-def assign_ticket_to_agent(db: Session, tid: int, name: str,
-                           agent: Optional[str] = None,
-                           current_user_email: Optional[str] = None) -> dict:
-    """api/ticket.py:61. agent defaults to the caller (self-assign); the assignee
-    must be an HD Agent of this tenant, else "Tickets can only be assigned to
-    agents" (api/ticket.py:72). Stamps the single-assignee store + activity."""
-    ticket = _get_ticket(db, tid, name)
-    if not ticket:
-        return {"ok": False, "error": "not found"}
-
-    agent = agent or current_user_email  # assign to self (api/ticket.py:67-69)
-    if not agent:
-        return {"ok": False, "error": "no agent"}
-
-    is_agent = (
-        db.query(HDAgent)
-        .filter(HDAgent.tenant_id == tid, HDAgent.user == agent)
-        .first()
-        is not None
-    )
-    if not is_agent:
-        return {"ok": False, "error": "Tickets can only be assigned to agents"}
-
-    old_agent = ticket.assigned_agent
-    ticket.assigned_agent = agent
-    _activity(db, tid, ticket, f"assigned to {agent}")
-    _auto_advance_on_assign(db, tid, ticket)  # New→Assigned on taking ownership
-    db.commit()
-    hd_audit(
-        db, tenant_id=tid, actor_email=current_user_email,
-        action="ticket.assign", entity="ticket", entity_id=ticket.id,
-        before={"agent": old_agent}, after={"agent": agent},
-    )
-    if agent != old_agent:  # self-assign is excluded inside (actor == assignee)
-        _event("ticket_assigned", db, tid, ticket, actor=current_user_email)
-    return {"ok": True, "name": str(ticket.id), "agent": agent}
 
 
 # ─── delete (api/ticket.py:78 delete_ticket) ─────────────────────────────────
@@ -1347,6 +1473,7 @@ def delete_ticket(db: Session, tid: int, name: str,
         action="ticket.delete", entity="ticket", entity_id=tkid,
         before={"deleted": True},
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return {"ok": True}
 
 
@@ -1389,6 +1516,7 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
     Running the status change through `_apply_status_change` recomputes the SLA
     (set_resolution_date etc. flow from it), matching the save Frappe triggers.
     Not-found → 200-safe error dict (contract §E)."""
+    content = clean_rich(content)  # rte: rich portal replies / HTML email bodies
     ticket = _get_ticket(db, tid, name)
     if not ticket:
         return {"ok": False, "error": "not found"}
@@ -1428,6 +1556,7 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
     # notify the assigned agent of the customer reply (gated by enable_reply_email_to_agent)
     _notify("notify_reply_to_agents", db, tid, target, content)
     _event("customer_replied", db, tid, target, sender=sender)
+    _watchers(db, tid, target, "customer replied", sender)
     return {"ok": True, "name": str(target.id)}
 
 
@@ -1435,9 +1564,9 @@ def receive_customer_reply(db: Session, tid: int, name: str, content: str,
 def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     """hd_ticket.py:1469. Auto-close tickets sitting in the configured
     auto_close_status with no communication for auto_close_after_days. Reads HD
-    Settings directly (auto_close_tickets / auto_close_status / auto_close_after_days)
-    per task. Closes via the normal status change (so SLA flows), logs the reason,
-    commits per ticket, and continues past a per-ticket failure (Frappe parity).
+    Settings directly (auto_close_tickets / auto_close_status / auto_close_after_days),
+    set in Help Desk Settings → General; run by the 5-minute beat sweep. Closes via
+    the normal status change (so SLA flows), logs the reason, commits per ticket, and continues past a per-ticket failure (Frappe parity).
 
     No-op unless auto_close_tickets is on and a "Closed" status exists."""
     st = _settings(db, tid)
@@ -1454,8 +1583,8 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     days = int(st.auto_close_after_days or 0)
     cutoff = datetime.utcnow() - timedelta(days=days)
 
-    # last communication per ticket; INNER JOIN excludes tickets with none
-    # (hd_ticket.py:1488 subquery parity)
+    # last communication per ticket; a ticket with none counts from its creation.
+    # It must also have sat resolved that long, so a fresh resolution never closes at once.
     last_comm = (
         db.query(
             HDCommunication.reference_ticket_id.label("tkid"),
@@ -1467,11 +1596,12 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     )
     rows = (
         db.query(HDTicket)
-        .join(last_comm, HDTicket.id == last_comm.c.tkid)
+        .outerjoin(last_comm, HDTicket.id == last_comm.c.tkid)
         .filter(
             HDTicket.tenant_id == tid,
             HDTicket.status_id == eligible.id,
-            last_comm.c.last < cutoff,
+            func.coalesce(last_comm.c.last, HDTicket.created_at) < cutoff,
+            (HDTicket.resolution_date.is_(None)) | (HDTicket.resolution_date < cutoff),
         )
         .all()
     )
@@ -1493,43 +1623,10 @@ def close_tickets_after_n_days(db: Session, tid: int) -> dict:
     return {"closed": closed}
 
 
-def update_sla_status_in_ticket(db: Session, tid: int) -> dict:
-    """hd_ticket.py:1526. Refresh agreement_status on every Open-category ticket
-    that has an SLA, so breaches surface as the clock runs. Mirrors Frappe's
-    agreement_status-only update (handle_agreement_status), not a full re-apply, so
-    the deadlines are left untouched. Commits per ticket, continues past failures.
-    # ponytail: the status write bumps updated_at (ORM onupdate); Frappe used
-    # update_modified=False. Cosmetic only — drop if modified-time must be frozen.
-    """
-    now = datetime.utcnow()
-    rows = (
-        db.query(HDTicket)
-        .filter(
-            HDTicket.tenant_id == tid,
-            HDTicket.status_category == "Open",
-            HDTicket.sla_id.isnot(None),
-        )
-        .all()
-    )
-    updated = 0
-    for ticket in rows:
-        policy = ticket.sla
-        if not policy:
-            continue
-        try:
-            sla._handle_agreement_status(ticket, policy, now)
-            db.commit()
-            updated += 1
-        except Exception:  # noqa: BLE001
-            db.rollback()
-            continue
-    return {"updated": updated}
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # NEW ROUTES — the main session mounts `extra_router` alongside `router`.
-# (close_tickets_after_n_days / update_sla_status_in_ticket are scheduled jobs,
-#  not HTTP endpoints, so they get no route here.)
+# (close_tickets_after_n_days runs on the 5-minute Help Desk beat sweep,
+#  grc/tasks/helpdesk_escalation.py, so it gets no route here.)
 # ═══════════════════════════════════════════════════════════════════════════
 extra_router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
 
@@ -1540,37 +1637,12 @@ class BulkReplyBody(BaseModel):
     attachments: Optional[list] = None
 
 
-class AssignAgentBody(BaseModel):
-    agent: Optional[str] = None  # None => self-assign (caller)
-
-
-class CustomerReplyBody(BaseModel):
-    content: str = ""
-    sender: Optional[str] = None
-
-
 @extra_router.post("/tickets/bulk-reply")
 def _bulk_reply(body: BulkReplyBody, db: Session = Depends(get_db),
                 current_user: GRCUser = Depends(require_auth),
                 _: bool = Depends(require_edit)):
     return bulk_reply(db, tenant_id(db), body.ticket_ids, body.message,
                       body.attachments, sender=current_user.email)
-
-
-@extra_router.post("/tickets/{name}/assign-agent")
-def _assign_agent(name: str, body: AssignAgentBody, db: Session = Depends(get_db),
-                  current_user: GRCUser = Depends(require_auth),
-                  _: bool = Depends(require_tickets_assign)):
-    return assign_ticket_to_agent(db, tenant_id(db), name, body.agent,
-                                  current_user_email=current_user.email)
-
-
-@extra_router.post("/tickets/{name}/customer-reply")
-def _customer_reply(name: str, body: CustomerReplyBody, db: Session = Depends(get_db),
-                    current_user: GRCUser = Depends(require_auth),
-                    _: bool = Depends(require_edit)):
-    return receive_customer_reply(db, tenant_id(db), name, body.content, body.sender,
-                                  actor_email=current_user.email)
 
 
 @extra_router.delete("/tickets/{name}")

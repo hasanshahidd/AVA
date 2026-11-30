@@ -1,32 +1,57 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { usePermissions } from "@/hooks/usePermissions";
 import Link from "next/link";
-import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest } from "lucide-react";
+import { ArrowLeft, Send, MessageSquare, StickyNote, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, Activity, Mail, Paperclip, ExternalLink, ChevronDown, Bug, GitPullRequest, RotateCcw } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, useHd, utcDate } from "../../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Loading, PropRow, SlaBadge, TimelineItem, changeSlaWaiting, slaWord, useHd, utcDate } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { RichComposer, isEmptyHtml } from "../../RichText";
+import { RichView } from "@/components/editor/RichView";
+import { toEditorHtml } from "@/components/editor/content";
 import { KbFileChips } from "../../_kbfiles";
-import { TicketLifecycle } from "./_lifecycle";
+import { TicketLifecycle, NoResponseBadge } from "./_lifecycle";
 import TicketContractsCard from "@/components/contracts/TicketContractsCard";
 import { RelatedTickets } from "./_related";
 import { ImpactedCis } from "./_impacted";
 import { Knowledge } from "./_knowledge";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
 import { ChangePlan, ChangeReview } from "../../changes/_detail";
+import { AiRiskCard } from "../../changes/_ai_risk";
 import { ResolveDialog } from "./_resolve";
+import { EscalateButton } from "./_escalate";
 import { ProblemCard } from "./_problem";
+import { MajorIncident } from "./_major";
+import { RcaPanel } from "./_rca";
+import { ApprovalStages } from "./_stages";
+import { ApprovalPanel } from "../../changes/_approval";
+import { ConvertButtons } from "./_convert";
+import { MoreMenu, WatchersCard, TimeCard } from "./_workspace";
+import { TicketLocation } from "./_location";
+import { TicketCustomFields } from "./_customfields";
+import { ClusterSuggestion } from "./_cluster";
+import { AiTicketSuggestions } from "./_ai_suggest";
+import { ChangeRelease } from "./_release";
+import { TicketTags } from "./_tags";
+import { ApplyMacro } from "./_macro";
+import { CreateKbArticle } from "./_kbdraft";
+import { TicketHowTo } from "./_guide";
+import { AgentAssist } from "./_assist";
+import { ItsmSyncCard } from "./_itsmsync";
+import { TicketFamily } from "./_family";
+import { VipChip } from "./_vip";
+import { BackLink, processList } from "../../_back";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
+import { fmtDateTime, fmtDate } from "../../_dates";
 
 // Backend created/creation are NAIVE UTC (datetime.utcnow(), no zone). new Date()
 // would read them as LOCAL → the date lands a day early west of UTC (QA: a ticket
 // created 21 Oct showed 20/10). utcDate normalises naive strings to UTC first.
-const fmt = (v?: string | null) => { const d = utcDate(v); return isNaN(d.getTime()) ? "—" : d.toLocaleString(); };
+const fmt = (v?: string | null) => fmtDateTime(v);
 const doneRe = /replied|resolved|closed/i;
 type ConvTab = "replies" | "comments" | "activity";
 
@@ -77,25 +102,9 @@ export default function TicketDetail() {
   const [composerOpen, setComposerOpen] = useState(false); // on-demand reply/note composer
   const [showMore, setShowMore] = useState(false); // Customer/Contact popover in the toolbar
 
-  // B13/B19 one-click convert — same permissions the backend endpoint enforces.
-  const router = useRouter();
+  // B13/B19 convert — same permissions the backend endpoint enforces; asks first (_convert.tsx).
   const { hasPermission } = usePermissions();
   const canConvert = hasPermission("helpdesk:tickets:edit") && hasPermission("helpdesk:processes:manage");
-  const [converting, setConverting] = useState(false);
-  const convert = async (target: "problem" | "change") => {
-    setConverting(true); setNote(null);
-    let msg = "Couldn't convert this ticket.";
-    try {
-      const res = await apiClient.post(`${base}/convert`, { target });
-      if (res?.data?.ok && res.data.name) {
-        setConverting(false);
-        router.push(`/helpdesk/tickets/${encodeURIComponent(res.data.name)}`);
-        return;
-      }
-      msg = res?.data?.error || msg;
-    } catch (e: any) { msg = e?.response?.data?.detail || msg; }
-    setConverting(false); setNote(msg);
-  };
 
   const { data: canned } = useHd<any>("/helpdesk/canned-responses");
   const { data: attachData, reload: reloadAttachments } = useHd<any>(`${base}/attachments`);
@@ -148,12 +157,15 @@ export default function TicketDetail() {
   const act = async (path: string, body: any, ok: string) => {
     try {
       const res = await apiClient.post(`${base}/${path}`, body);
-      // The ticket action endpoints return HTTP 200 with {ok:false, error} on a
-      // LOGICAL rejection (e.g. an illegal status transition) — they don't throw.
-      // Surface the backend reason and don't claim success / don't reload.
+      // Some ticket actions still answer 200 {ok:false, error} on a logical refusal; status/update
+      // answer a 4xx whose detail is a plain-words reason (caught below). Never claim success.
       if (res?.data?.ok === false) { setNote(res.data.error || "That action couldn't be completed."); return false; }
       setNote(ok); reload(); return true;
-    } catch { setNote("Action isn't available yet — the engine connector may be read-only."); return false; }
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail;
+      setNote(typeof detail === "string" && detail ? detail : "That action failed. Refresh the page and try again.");
+      return false;
+    }
   };
   const send = async () => {
     const isComment = tab === "comment";
@@ -175,24 +187,28 @@ export default function TicketDetail() {
   if (loading) return <div className="p-6"><Loading what="ticket" /></div>;
   if (!t) return (
     <div className="space-y-4 p-6">
-      <Link href="/helpdesk/tickets" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /> Tickets</Link>
+      <BackLink fallback="/helpdesk/tickets" label="Tickets" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
       {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Ticket not found.</div>}
     </div>
   );
 
-  const agents: any[] = agentsData?.agents || [];
+  const agents: any[] = (agentsData?.agents || []).filter((a: any) => (a.is_active && a.can_work !== false) || a.email === t.assigned_agent);
   const teams: any[] = teamsData?.teams || [];
   const departments: any[] = (deptData?.departments || []).filter((d: any) => d.enabled);
   const customers: any[] = custData?.customers || [];
   const priorities: string[] = meta?.priorities || [];
   const types: string[] = meta?.ticket_types || [];
-  const statuses: { name: string; category?: string }[] = meta?.statuses || [];
+  // r4: only this ticket's process statuses the workflow allows from here (the backend's own rule)
+  const statuses: { name: string; category?: string; current?: boolean; resolves?: boolean }[] = data?.next_statuses || meta?.statuses || [];
+  const canClose = statuses.some((s) => s.name === "Closed" && !s.current);
+  const reopenTo = /resolved|closed/i.test(statuses.find((s) => s.current)?.category || "")
+    ? statuses.find((s) => !s.current && s.category === "Open")?.name : undefined;
   const cannedList: any[] = canned?.responses || [];
 
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-slate-200 bg-white px-6 py-3">
-        <Link href="/helpdesk/tickets" className="mb-1.5 inline-flex items-center gap-1.5 text-[11.5px] text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /> Tickets</Link>
+        <BackLink fallback={processList(t.process)[0]} label={processList(t.process)[1]} className="mb-1.5 inline-flex items-center gap-1.5 text-[11.5px] text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             <div className="font-mono text-[11.5px] text-slate-400">
@@ -200,8 +216,10 @@ export default function TicketDetail() {
             </div>
             <h1 className="mt-0.5 truncate text-[16.5px] font-semibold tracking-[-0.01em] text-[var(--color-text)]" title={t.subject || undefined}>{t.subject || `Ticket ${name}`}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {/* r9: the real status everywhere (a change's status follows its approval lifecycle, change.py) */}
               <Chip value={t.status} />
               <Chip value={t.priority} map={PRIORITY_CHIP} />
+              <VipChip vip={data?.requester_vip} />
               {(t.severity || t.cve_id) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
                   <ShieldAlert size={11} />{[t.severity, t.cve_id].filter(Boolean).join(" · ")}
@@ -212,19 +230,23 @@ export default function TicketDetail() {
           <div className="relative flex shrink-0 items-center gap-2">
             <button onClick={() => { setTab("reply"); resetDraft(); setComposerOpen(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 text-[13px] font-medium text-white hover:opacity-90"><MessageSquare size={14} /> Reply</button>
             {/* Status/assignee are edited ONLY in the property toolbar below; the header keeps the outcomes. */}
-            {data?.can_resolve && (
+            {data?.can_resolve ? (
               <button onClick={() => setResolving(true)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[13px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
+            ) : data?.resolve_hint && (
+              // r9: not resolvable from here: say why instead of hiding the button
+              <button aria-disabled onClick={() => setNote(data.resolve_hint)} title={data.resolve_hint} className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-400"><CheckCircle2 size={14} /> Resolve</button>
             )}
-            <button onClick={() => act("status", { status: "Closed" }, "Ticket closed.")} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>
-            {canConvert && ["incident", "service_request", "question"].includes(t.process || "incident") && (
-              <button onClick={() => convert("problem")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><Bug size={14} /> Convert to Problem</button>
-            )}
-            {canConvert && ["incident", "problem"].includes(t.process || "incident") && (
-              <button onClick={() => convert("change")} disabled={converting} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"><GitPullRequest size={14} /> Raise Change Request</button>
-            )}
+            {canClose && <button onClick={() => (t.status_category !== "Resolved" ? setResolving(true) : act("status", { status: "Closed" }, "Ticket closed."))} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><XCircle size={14} /> Close</button>}
+            {reopenTo && <button onClick={() => act("status", { status: reopenTo }, `Ticket reopened: it is back in ${reopenTo}.`)} title={`Move it back to ${reopenTo}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50"><RotateCcw size={14} /> Reopen</button>}
+            <EscalateButton t={t} esc={data?.escalation} onDone={(msg) => { setNote(msg); reload(); }} />
+            <ApplyMacro name={t.name || name} onDone={(msg) => { setNote(msg); reload(); }} />
+            <CreateKbArticle t={t} onDone={(msg) => { setNote(msg); reload(); }} />
+            <ConvertButtons base={base} process={t.process} canConvert={canConvert} />
+            <MoreMenu name={t.name || name} data={data} />
           </div>
         </div>
         {note && <div className="mt-2 rounded-md bg-slate-50 px-3 py-1.5 text-xs text-slate-500">{note}</div>}
+        <TicketHowTo />
         {resolving && (
           <ResolveDialog t={t} canAuthorKb={hasPermission("helpdesk:kb:author")}
             onClose={() => setResolving(false)}
@@ -239,12 +261,17 @@ export default function TicketDetail() {
           (Customer, Contact) fold into "More" so all 8 stay editable without
           crowding — the spacious one-line treatment of the Vulnerability Register. */}
       <div className="border-b border-slate-200 bg-slate-50/70 px-6 py-2.5">
-        <div className="grid items-start gap-x-3" style={{ gridTemplateColumns: "minmax(0,2.3fr) minmax(0,1.9fr) minmax(0,2.9fr) minmax(0,3.3fr) minmax(0,3.2fr) minmax(0,3.4fr) max-content" }}>
+        <div className="grid items-start gap-x-3" style={{ gridTemplateColumns: "minmax(0,2.6fr) minmax(0,2.8fr) minmax(0,2.1fr) minmax(0,3.6fr) minmax(0,2.6fr) minmax(0,2.8fr) max-content" }}>
           <PropField label="Status">
             {statuses.length > 0 ? (
               <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="— Select —"
                 options={statuses.map((s) => ({ value: s.name, label: s.name }))}
-                onChange={(v) => { if (v) act("update", { status: v }, "Status updated."); }} />
+                onChange={(v) => {
+                  if (!v) return;
+                  // r9: resolving needs a code + notes, so a resolving pick opens Resolve (the server refuses it otherwise)
+                  if (statuses.find((s) => s.name === v)?.resolves && t.status_category !== "Resolved") { setResolving(true); return; }
+                  act("update", { status: v }, "Status updated.");
+                }} />
             ) : <Chip value={t.status} />}
           </PropField>
           <PropField label="Priority">
@@ -300,6 +327,7 @@ export default function TicketDetail() {
                     onBlur={(e) => { const v = e.target.value.trim(); if (v !== (t.contact || "")) act("update", { contact: v || null }, "Contact updated."); }}
                     className="w-full rounded border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:border-[var(--color-base)]" />
                 </PropField>
+                <TicketLocation name={t.name || name} loc={data?.location} onChanged={reload} />
               </div>
             )}
           </div>
@@ -311,6 +339,9 @@ export default function TicketDetail() {
           <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
             {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
             <TicketLifecycle t={t} />
+            <MajorIncident t={t} major={data?.major} name={t.name || name} onChanged={reload} />
+            <ClusterSuggestion name={t.name || name} block={data?.cluster_suggestion} onChanged={reload} />
+            <AiTicketSuggestions name={t.name || name} onChanged={reload} />
 
             {/* Description — the ticket body, always at the top of the thread. */}
             {t.description && (
@@ -322,7 +353,7 @@ export default function TicketDetail() {
                   </span>
                 </div>
                 <div className="break-words text-[13px] leading-relaxed text-slate-600">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{t.description}</ReactMarkdown>
+                  <RichView value={t.description}><ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{t.description}</ReactMarkdown></RichView>
                 </div>
               </div>
             )}
@@ -332,11 +363,13 @@ export default function TicketDetail() {
                 <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
                   <CheckCircle2 size={13} /> Resolution{t.resolution_code ? ` · ${t.resolution_code}` : ""}
                 </div>
-                <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-700">{t.resolution_details}</p>
+                <RichView value={t.resolution_details}><p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-700">{t.resolution_details}</p></RichView>
               </div>
             )}
 
             {t.process === "problem" && <ProblemCard t={t} onChanged={reload} />}
+            <RcaPanel t={t} major={data?.major} name={t.name || name} onChanged={reload} />
+            <AgentAssist name={t.name || name} onUseReply={(html) => { setTab("reply"); setDraft(html); setComposerKey((k) => k + 1); setComposerOpen(true); }} />
 
             {/* Evidence attached to the ticket (at creation or later) — always visible, not only in the composer. */}
             {attachments.length > 0 && (
@@ -370,7 +403,7 @@ export default function TicketDetail() {
                     {tab === "reply" && cannedList.length > 0 && (
                       <select value={savedReply} onChange={(e) => {
                         const r = cannedList.find((c) => c.name === e.target.value);
-                        if (r) { const add = r.message || r.title || ""; setDraft((d) => (d && !isEmptyHtml(d) ? d : "") + add); setComposerKey((k) => k + 1); setSavedReply(""); }
+                        if (r) { const add = r.message || r.title || ""; setDraft((d) => (d && !isEmptyHtml(d) ? d : "") + toEditorHtml(add)); setComposerKey((k) => k + 1); setSavedReply(""); }
                       }} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-500">
                         <option value="">Insert canned reply…</option>
                         {cannedList.map((c) => <option key={c.name} value={c.name}>{c.title || c.name}</option>)}
@@ -392,11 +425,9 @@ export default function TicketDetail() {
                     </div>
                   )}
                   {tab === "reply" ? (
-                    <RichComposer key={composerKey} value={draft} onChange={setDraft} />
+                    <RichComposer key={composerKey} value={draft} onChange={setDraft} ticket={t.name || name} />
                   ) : (
-                    <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={3}
-                      placeholder="Add an internal note…"
-                      className="w-full resize-none rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm focus:border-[var(--color-base)] focus:outline-none" />
+                    <RichComposer key={`note-${composerKey}`} value={draft} onChange={setDraft} ticket={t.name || name} placeholder="Add an internal note…" />
                   )}
                   {/* attach a file (type-allowlisted, 10MB max); the list shows in the Attachments card above */}
                   <div className="mt-2 space-y-1.5">
@@ -447,11 +478,11 @@ export default function TicketDetail() {
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">SLA{sla.policy ? ` · ${sla.policy}` : ""}</span>
             {sla.agreement_status && !changeSlaWaiting(t) && (
-              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{sla.agreement_status}</span>
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sla.breached ? "bg-red-100 text-red-700" : sla.cancelled ? "bg-slate-100 text-slate-500" : "bg-emerald-50 text-emerald-700"}`}>{slaWord(sla.agreement_status, t.process)}</span>
             )}
           </div>
-          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span><SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} /></PropRow>
-          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span><SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} /></PropRow>
+          <PropRow label="First response by"><span className="mr-auto">{fmt(t.response_by)}</span>{t.status_category === "Resolved" && !sla.first_responded_on ? <NoResponseBadge t={t} sla={sla} /> : <SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={changeSlaWaiting(t)} />}</PropRow>
+          <PropRow label="Resolution by"><span className="mr-auto">{fmt(t.resolution_by)}</span>{sla.cancelled ? <span className="text-xs font-medium text-slate-400">Not applicable</span> : <SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={changeSlaWaiting(t)} />}</PropRow>
           {/* covering contract(s) — renders nothing when none applies */}
           {Number(t.name || name) > 0 && <TicketContractsCard ticketId={Number(t.name || name)} />}
           {/* Affected CI — agents link/change/clear the configuration item this ticket is about. */}
@@ -482,8 +513,9 @@ export default function TicketDetail() {
               actions; ApprovalPanel shows the vote detail once an approval is open. */}
           {t.process === "change" && (
             <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
+              {/* heading on its own line: the actions carry wrap-able notes (SoD, CAB) that squeezed it */}
+              <div className="space-y-1">
+                <span className="block text-xs font-semibold uppercase tracking-wide text-slate-400">Change</span>
                 <ChangeActions change={t} onChanged={reload} />
               </div>
               <PropRow label="Change type"><span className="capitalize">{t.change_type || <span className="text-slate-300">—</span>}</span></PropRow>
@@ -493,9 +525,18 @@ export default function TicketDetail() {
               <ChangeReview pir={t.pir} closure={data?.closure_approval} />
             </div>
           )}
+          {t.process === "change" && <AiRiskCard t={t} onChanged={reload} />}
+          <ChangeRelease t={t} release={data?.release} />
           {data?.approval && <ApprovalPanel ap={data.approval} />}
+          <ApprovalStages ap={data?.approval} />
+          <TicketCustomFields name={t.name || name} block={data?.custom_fields} onChanged={reload} />
           <RelatedTickets name={t.name || name} process={t.process} related={data?.related} onChanged={reload} />
+          <TicketFamily name={t.name || name} family={data?.family} onChanged={reload} />
+          <TicketTags name={t.name || name} tags={data?.tags} onChanged={reload} />
           <Knowledge name={t.name || name} kbLinks={data?.kb_links} onChanged={reload} />
+          <WatchersCard name={t.name || name} />
+          <TimeCard name={t.name || name} />
+          <ItsmSyncCard name={t.name || name} />
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Details</h3>
           <PropRow label="Source">
             {t.source_kind === "vulnerability" && t.source_finding_id ? (
@@ -522,68 +563,6 @@ export default function TicketDetail() {
   );
 }
 
-/** CAB / approval read surface on the ticket detail (flow #4): state, quorum
- * progress, the required CAB roles and every vote cast — so an agent sees the
- * board's decision, not just the Approve/Reject buttons. Hidden when the ticket
- * has no approval (data.approval === null). */
-function ApprovalPanel({ ap }: { ap: any }) {
-  const state = String(ap?.state || "pending").toLowerCase();
-  const q = ap?.required_quorum || 1;
-  const approved = ap?.approve_count || 0;
-  const rejected = ap?.reject_count || 0;
-  const votes: any[] = Array.isArray(ap?.votes) ? ap.votes : [];
-  const roles: string[] = Array.isArray(ap?.required_role_codes) ? ap.required_role_codes : [];
-  const STATE: Record<string, string> = {
-    pending: "bg-amber-50 text-amber-700",
-    approved: "bg-emerald-50 text-emerald-700",
-    rejected: "bg-rose-50 text-rose-600",
-  };
-  const DEC: Record<string, string> = {
-    approve: "text-emerald-600", reject: "text-rose-600", abstain: "text-slate-400",
-  };
-  const kindLabel = ap?.kind === "ecab" ? "Emergency CAB" : ap?.kind === "cab" ? "CAB approval" : "Approval";
-  return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-          <ShieldCheck size={13} /> {kindLabel}
-        </span>
-        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATE[state] || "bg-slate-100 text-slate-600"}`}>
-          {state.replace(/_/g, " ")}
-        </span>
-      </div>
-      <div className="mb-2">
-        <div className="mb-1 flex justify-between text-[11px] text-slate-500">
-          <span>Approvals</span>
-          <span className="font-medium">{approved} of {q}{rejected ? ` · ${rejected} rejected` : ""}</span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
-          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, (approved / q) * 100)}%` }} />
-        </div>
-      </div>
-      {roles.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1">
-          {roles.map((r) => (
-            <span key={r} className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 ring-1 ring-slate-200">{r}</span>
-          ))}
-        </div>
-      )}
-      {votes.length === 0 ? (
-        <p className="text-[11.5px] text-slate-400">No votes yet.</p>
-      ) : (
-        <ul className="space-y-1">
-          {votes.map((v, i) => (
-            <li key={i} className="flex items-center justify-between gap-2 text-[11.5px]">
-              <span className="min-w-0 truncate text-slate-600">{v.approver}{v.role ? ` · ${v.role}` : ""}</span>
-              <span className={`shrink-0 font-semibold ${DEC[(v.decision || "").toLowerCase()] || "text-slate-400"}`}>{v.decision}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 /** Help Desk ↔ CAIVA-security linkage: the affected asset's OWN open-vuln / risk
  * snapshot (read-only, mirrored by the CMDB sync). Hidden when the CI carries no
  * security snapshot. Deep-links into the asset's risk/vuln view. */
@@ -591,7 +570,7 @@ function CiSecurity({ sec, assetId }: { sec: any; assetId?: number | null }) {
   const open = Number(sec?.open) || 0;
   const risk = sec?.risk_score;
   const last = sec?.last_finding_at;
-  const lastFmt = last && !isNaN(new Date(last).getTime()) ? new Date(last).toLocaleDateString() : null;
+  const lastFmt = last ? fmtDate(last, "") || null : null;
   const SEV: [string, string][] = [
     ["critical", "bg-red-100 text-red-700"],
     ["high", "bg-orange-100 text-orange-700"],

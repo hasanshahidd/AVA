@@ -5,11 +5,12 @@
  * ends, 2px surface gaps, hairline grid, text in text tokens, and every value also
  * reachable without hover (legends / direct labels / table view).
  */
+import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Drill } from '@/components/interactive';
 import type { Filters } from '@/lib/interactive/filters';
 import type { EntityKey } from '@/lib/interactive/entities';
-import { BAND, SEV, SEV_ORDER, T, alpha, day, fmtDay, nfmt, pctOf, share, type Sev } from './kit';
+import { BAND, SEV, SEV_ORDER, T, alpha, day, fmtDay, nfmt, pctOf, plural, share, type Sev } from './kit';
 
 /* ---------- semicircle gauge, 0-100 (risk: higher = worse) ---------- */
 export function Gauge({ value, color, label, width = 212 }: { value: number | null; color: string; label: string; width?: number }) {
@@ -36,15 +37,19 @@ export function Gauge({ value, color, label, width = 212 }: { value: number | nu
 }
 
 /* ---------- 100% stacked horizontal bar (2px surface gaps, tiny parts stay visible) ---------- */
-export type Part = { key: string; label: string; n: number; c: string };
+/** `href` (optional): the part opens that list (Help Desk drill-down); the count equals the list's total. */
+export type Part = { key: string; label: string; n: number; c: string; href?: string };
+const LINK_ROW = 'flex min-w-0 flex-1 items-center gap-2 rounded-[4px] hover:bg-[#F6F7FB] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]';
 export function StackBar({ parts, label, height = 12 }: { parts: Part[]; label: string; height?: number }) {
   const total = parts.reduce((s, p) => s + p.n, 0);
   const shown = parts.filter((p) => p.n > 0);
   return (
     <div role="img" aria-label={`${label}: ${shown.map((p) => `${p.label} ${p.n}`).join(', ') || 'none'}`}
       className="flex w-full overflow-hidden rounded-[6px]" style={{ height, gap: 2, background: total ? undefined : T.track }}>
-      {shown.map((p) => (
-        <span key={p.key} title={`${p.label}: ${nfmt(p.n)} (${pctOf(p.n, total)}%)`}
+      {shown.map((p) => (p.href
+        ? <Link key={p.key} href={p.href} title={`${p.label}: ${nfmt(p.n)} (${pctOf(p.n, total)}%) — open these tickets`}
+          aria-label={`${p.label}: ${nfmt(p.n)}`} style={{ flex: `${p.n} 1 0px`, minWidth: 4, background: p.c }} />
+        : <span key={p.key} title={`${p.label}: ${nfmt(p.n)} (${pctOf(p.n, total)}%)`}
           style={{ flex: `${p.n} 1 0px`, minWidth: 4, background: p.c }} />
       ))}
     </div>
@@ -55,14 +60,19 @@ export function StackBar({ parts, label, height = 12 }: { parts: Part[]; label: 
 export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { hint?: string })[]; total: number; cols?: number; fill?: boolean }) {
   return (
     <ul className={`m-0 grid list-none gap-x-5 gap-y-1.5 p-0 `} data-fill={fill || undefined} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))` }}>
-      {parts.map((p) => (
-        <li key={p.key} className="flex min-w-0 items-center gap-2 text-[12px]">
+      {parts.map((p) => {
+        const body = (<>
           <i aria-hidden className="inline-block h-[9px] w-[9px] shrink-0 rounded-[2px]" style={{ background: p.c }} />
-          <span className="min-w-0 truncate text-[#334155]">{p.label}{p.hint && <span className="text-[#94A3B8]"> · {p.hint}</span>}</span>
+          <span className="min-w-0 truncate text-[#334155]" title={p.label}>{p.label}{p.hint && <span className="text-[#94A3B8]"> · {p.hint}</span>}</span>
           <b className="ml-auto font-semibold tabular-nums text-[#0F172A]">{nfmt(p.n)}</b>
           <span className="w-[34px] text-right text-[11px] tabular-nums text-[#94A3B8]">{share(p.n, total)}</span>
-        </li>
-      ))}
+        </>);
+        return (
+          <li key={p.key} className="flex min-w-0 items-center gap-2 text-[12px]">
+            {p.href ? <Link href={p.href} className={LINK_ROW} title={`Open the ${plural(p.n, 'ticket')}: ${p.label}`}>{body}</Link> : body}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -73,7 +83,7 @@ export function PartLegend({ parts, total, cols = 1, fill }: { parts: (Part & { 
    value above a full-width bar (narrow cards). A not-measured row stays ONE line at any
    width: dashed empty track + muted "—", reason in the tooltip and the a11y label.
    `fill` spreads the rows over the card height. */
-export type BarRow = { key: string; label: ReactNode; n: number | null; c?: string; value?: string; title?: string };
+export type BarRow = { key: string; label: ReactNode; n: number | null; c?: string; value?: string; title?: string; href?: string };
 export type BarDrill = (r: BarRow) => { entity: EntityKey; filters: Filters; count?: number | null; label: string } | null;
 export function BarList({ rows, max, target, color = T.base, labelWidth = 132, missing = 'Not measured yet', stacked, fill, drillOf }: {
   rows: BarRow[]; max?: number; target?: number; color?: string; labelWidth?: number; missing?: string; stacked?: boolean; fill?: boolean;
@@ -112,7 +122,7 @@ export function BarList({ rows, max, target, color = T.base, labelWidth = 132, m
           const d = drillOf?.(r);
           return d
             ? <Drill key={r.key} as="li" variant="row" scope="none" entity={d.entity} filters={d.filters} count={d.count} label={d.label} className="flex items-center gap-2.5 text-[12px]">{body}</Drill>
-            : <li key={r.key} className="flex items-center gap-2.5 text-[12px]" title={tip}>{body}</li>;
+            : <li key={r.key} className="flex items-center gap-2.5 text-[12px]" title={tip}>{r.href ? <Link href={r.href} className={`${LINK_ROW} gap-2.5`}>{body}</Link> : body}</li>;
         })();
       })}
     </ul>

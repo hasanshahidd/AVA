@@ -31,7 +31,7 @@ def db():
 
 
 def _fake_set_status(ok, seen):
-    def fake(db, tid, name, label, actor_email=None):
+    def fake(db, tid, name, label, actor_email=None, system=False):
         seen.append(label)
         if not ok:
             return {"ok": False, "error": "illegal transition"}

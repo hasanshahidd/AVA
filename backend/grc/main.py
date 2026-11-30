@@ -43,7 +43,7 @@ from .routers import entity_extras_router
 
 from .routers.admin_router import router as admin_router
 # --- Ava (cybersecurity assurance): non-cyber feature modules removed ---
-# Kept: vuln_management, chatbot, workflow_engine, integrations, risk_posture,
+# Kept: vuln_management, chatbot, workflows, integrations, risk_posture,
 # onboarding, asset_discovery, compliance_plugins (+ shared platform/models).
 from .modules.vuln_management import vuln_management_router
 from .modules.advisories.router import router as advisories_router
@@ -53,11 +53,7 @@ from .modules.chatbot import (
     start_complychat_embedding_worker,
     stop_complychat_embedding_worker,
 )
-from .modules.workflow_engine import (
-    workflow_engine_router,
-    start_workflow_engine_runtime,
-    stop_workflow_engine_runtime,
-)
+from .modules.workflows import workflows_router, start_runtime as start_workflows_runtime, stop_runtime as stop_workflows_runtime
 from .modules.integrations import integrations_router, cloud_connectors_router
 from .modules.risk_posture import risk_posture_router
 from .modules.onboarding import onboarding_router
@@ -269,7 +265,7 @@ app.include_router(advisories_router)  # Advisory module (modules/advisories)
 app.include_router(helpdesk_router)
 app.include_router(chatbot_router)
 # Business Continuity Management — unique /bcm prefix, order-independent.
-app.include_router(workflow_engine_router)
+app.include_router(workflows_router)
 app.include_router(integrations_router)
 # Track A / Phase 7 — Cloud connector framework. Lives at `/cloud-connectors`
 # so it doesn't collide with the existing `/integrations` Nessus/Nexpose
@@ -324,9 +320,7 @@ def on_startup():
 
     # Ava: compliance schema self-heal removed along with the compliance module.
 
-    _disable_embedded = os.getenv("DISABLE_EMBEDDED_WORKFLOW_RUNTIME", "").strip().lower()
-    if _disable_embedded not in ("1", "true", "yes", "on"):
-        start_workflow_engine_runtime()
+    start_workflows_runtime()  # honours DISABLE_WORKFLOWS_RUNTIME
 
     _disable_complychat_embedding_worker = os.getenv("DISABLE_COMPLYCHAT_EMBED_WORKER", "").strip().lower()
     _embed_worker_autostart = os.getenv("COMPLYCHAT_EMBED_WORKER_AUTOSTART", "true").strip().lower()
@@ -384,7 +378,7 @@ def on_startup():
 
 @app.on_event("shutdown")
 def on_shutdown():
-    stop_workflow_engine_runtime()
+    stop_workflows_runtime()
     stop_complychat_embedding_worker()
 
 
@@ -409,7 +403,7 @@ def root():
             "control-library",
             "vuln-management",
             "vendor-risk",
-            "workflow-engine"
+            "workflows"
         ]
     }
 

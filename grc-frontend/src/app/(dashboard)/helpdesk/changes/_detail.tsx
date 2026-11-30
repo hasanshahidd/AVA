@@ -8,12 +8,17 @@
  */
 import { useState } from "react";
 import { Pencil, ShieldCheck } from "lucide-react";
-import { PropRow, utcDate } from "../_ui";
+import { PropRow } from "../_ui";
+import { fmtLocal, fromLocalInput, toLocalInput, windowError } from "../_datetime";
 import { Modal, Field, Input, Textarea, Btn, FormError, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
+import { RichEditor } from "@/components/editor/RichEditor";
+import { RichView } from "@/components/editor/RichView";
+import { fmtDateTime } from "../_dates";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
-const fmt = (v?: string | null) => { const d = utcDate(v); return v && !isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
+const fmt = (v?: string | null) => fmtDateTime(v);
 const dash = <span className="text-slate-300">—</span>;
 
 function TextBlock({ label, text }: { label: string; text?: string | null }) {
@@ -21,7 +26,7 @@ function TextBlock({ label, text }: { label: string; text?: string | null }) {
     <div>
       <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
       <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
-        {text?.trim() ? text : dash}
+        {text?.trim() ? <RichView value={text} /> : dash}
       </div>
     </div>
   );
@@ -48,15 +53,6 @@ export function ChangePlan({ t, onChanged }: { t: any; onChanged: () => void }) 
   );
 }
 
-/** ISO/naive-UTC datetime → datetime-local value, and back. */
-function toLocalInput(v?: string | null): string {
-  const d = utcDate(v);
-  if (!v || isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-const toIso = (local: string) => (local ? new Date(local).toISOString() : null);
-
 function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone: () => void }) {
   const [impl, setImpl] = useState<string>(t.implementation_plan || "");
   const [backout, setBackout] = useState<string>(t.backout_plan || "");
@@ -66,10 +62,11 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
   const [err, setErr] = useState<string | null>(null);
 
   const submit = async () => {
-    if (start && end && new Date(end) <= new Date(start)) { setErr("The planned end must be after the start."); return; }
+    const bad = windowError(start, end);
+    if (bad) { setErr(bad); return; }
     setBusy(true); setErr(null);
     const r = await hdCall("put", `/helpdesk/changes/${encodeURIComponent(t.name)}`, {
-      implementation_plan: impl, backout_plan: backout, planned_start: toIso(start), planned_end: toIso(end),
+      implementation_plan: impl, backout_plan: backout, planned_start: fromLocalInput(start), planned_end: fromLocalInput(end),
     });
     setBusy(false);
     if (!r.ok || r.data?.ok === false) { setErr(r.error || r.data?.error || "Could not save the plan."); return; }
@@ -95,8 +92,9 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
         <Field label="Planned end"><Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
       </div>
       <div className="mt-3.5 space-y-3.5">
-        <Field label="Implementation plan"><Textarea value={impl} onChange={(e) => setImpl(e.target.value)} /></Field>
-        <Field label="Backout plan"><Textarea value={backout} onChange={(e) => setBackout(e.target.value)} /></Field>
+        <Field label="Implementation plan"><RichEditor value={impl} onChange={setImpl} minHeight={120} placeholder="Steps to implement the change…" /></Field>
+        <Field label="Backout plan"><RichEditor value={backout} onChange={setBackout} minHeight={120} placeholder="How to roll back if it goes wrong…" /></Field>
+        <AiSuggest form="change_plan" text={{ subject: t.subject, description: t.description, implementation_plan: impl, backout_plan: backout }} fields={{ implementation_plan: [impl, setImpl], backout_plan: [backout, setBackout] }} />
       </div>
     </Modal>
   );
@@ -123,7 +121,7 @@ export function ChangeReview({ pir, closure }: { pir?: any; closure?: any }) {
       {closure && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11.5px] text-emerald-800">
           <div className="mb-0.5 inline-flex items-center gap-1.5 font-semibold"><ShieldCheck size={12} /> Closure signed off</div>
-          <div>{vote?.approver || closure.opened_by || "—"} · {fmt(closure.decided_at)}</div>
+          <div>{vote?.approver_name || vote?.approver || closure.opened_by || "—"} · {fmt(closure.decided_at)}</div>
           {vote?.comment && <div className="mt-1 whitespace-pre-wrap break-words text-emerald-900">“{vote.comment}”</div>}
         </div>
       )}

@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, RefreshCw, type LucideIcon } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { sanitizeHtml } from "./_sanitize";
+import { fmtDateTime } from "./_dates";
+import "@/components/editor/rich-content.css"; // .rte-content: rich replies look as they did in the editor
 
 export const STATUS_CHIP: Record<string, string> = {
   open: "bg-blue-50 text-blue-700", replied: "bg-indigo-50 text-indigo-700",
@@ -22,6 +24,10 @@ export const STATUS_BAR: Record<string, string> = {
 export const PRIORITY_CHIP: Record<string, string> = {
   urgent: "bg-red-100 text-red-700", high: "bg-orange-100 text-orange-700",
   medium: "bg-amber-100 text-amber-700", low: "bg-sky-100 text-sky-700",
+  // the five priorities (P1 – Critical … P5 – Planning), keyed the way Chip lowercases them
+  "p1_–_critical": "bg-red-100 text-red-700", "p2_–_high": "bg-orange-100 text-orange-700",
+  "p3_–_medium": "bg-amber-100 text-amber-700", "p4_–_low": "bg-sky-100 text-sky-700",
+  "p5_–_planning": "bg-slate-100 text-slate-600",
 };
 export const AVAIL_CHIP: Record<string, string> = {
   active: "bg-emerald-50 text-emerald-700", away: "bg-amber-50 text-amber-700",
@@ -30,9 +36,33 @@ export const AVAIL_CHIP: Record<string, string> = {
 
 const key = (s?: string | null) => (s || "").toLowerCase().replace(/\s+/g, "_");
 
+// r10: status names are each tenant's own (Authorise, Assigned, Pending Approval...): a status with no style of its
+// own gets one from what its name says, so every status chip has a colour. First match wins.
+const STATUS_WORDS: [RegExp, string][] = [
+  [/cancel|reject|fail|declin/, "bg-rose-50 text-rose-600"],
+  [/clos|archiv/, "bg-slate-100 text-slate-600"],
+  [/resolv|fulfil|complet|done|implemented|publish/, "bg-emerald-50 text-emerald-700"],
+  [/approved|progress|assign|implement|schedul|work|replied|accept/, "bg-indigo-50 text-indigo-700"],
+  [/hold|paus|wait|pending|approv|authori[sz]|review|assess|draft|defer/, "bg-amber-50 text-amber-700"],
+  [/new|open|submit|raised|logged|request/, "bg-blue-50 text-blue-700"],
+];
+export const statusTone = (value: string): string =>
+  STATUS_CHIP[key(value)] || STATUS_WORDS.find(([re]) => re.test(value.toLowerCase()))?.[1] || "bg-slate-100 text-slate-600";
+
 export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?: Record<string, string> }) {
   if (!value) return <span className="text-slate-300">—</span>;
-  return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${map[key(value)] || "bg-slate-100 text-slate-600"}`}>{value}</span>;
+  const tone = map === STATUS_CHIP ? statusTone(value) : map[key(value)] || "bg-slate-100 text-slate-600";
+  return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>{value}</span>;
+}
+
+/** r12: the server's "Not Applicable" reads "Not applicable", as everywhere else (display only). */
+export const slaStatusLabel = (status?: string | null) => (status === "Not Applicable" ? "Not applicable" : status);
+/** r10: the SLA verdict in the words of this kind of ticket. A met target is "Met" (incident, problem, change) or
+ *  "Fulfilled" (service request); a missed one is "Breached". Other states read as they are. */
+export function slaWord(status?: string | null, process?: string | null): string {
+  if (status === "Failed") return "Breached";
+  if (status === "Fulfilled") return process === "service_request" ? "Fulfilled" : "Met";
+  return slaStatusLabel(status) || "";
 }
 
 /**
@@ -132,16 +162,21 @@ export function Table({ head, children }: { head: string[]; children: React.Reac
 /** GET a helpdesk endpoint; never throws. */
 export function useHd<T = any>(path: string) {
   const [data, setData] = useState<T | null>(null);
+  const [dataPath, setDataPath] = useState<string | null>(null); // the path `data` was read from
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [denied, setDenied] = useState(false); // r12: 401/403 - the page shows NoAccess, not an empty "add your first"
   const load = useCallback(async () => {
-    setLoading(true); setError(null);
+    setLoading(true); setError(null); setDenied(false);
     try {
       const res = await apiClient.get(path);
       setData((res.data ?? null) as T | null);
+      setDataPath(path);
     } catch (e: any) {
       setData(null);
+      setDataPath(path);
       const code = e?.response?.status;
+      setDenied(code === 401 || code === 403);
       setError(
         code === 401 || code === 403
           ? "You don't have permission to view this. Ask an administrator to grant access."
@@ -150,7 +185,10 @@ export function useHd<T = any>(path: string) {
     } finally { setLoading(false); }
   }, [path]);
   useEffect(() => { load(); }, [load]);
-  return { data, loading, error, reload: load };
+  // stale: `data` answers an earlier path (the range just changed) - a screen that labels its
+  // figures with the new window shows its skeleton instead (a Refresh of the same path is not stale)
+  const stale = dataPath !== path;
+  return { data, loading: loading || stale, error, reload: load, stale, denied };
 }
 
 export const Loading = ({ what }: { what: string }) => <div className="py-20 text-center text-slate-400">Loading {what}…</div>;
@@ -163,7 +201,12 @@ export const changeSlaWaiting = (t: any) =>
 
 /** SLA indicator: countdown to a due date, red when breached. A done ticket is "Met" only if
  *  the agreement didn't fail and it finished (doneAt, when known) by the due date. */
-export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null): { label: string; cls: string } {
+/** The server's live SLA status says no SLA applies (sla_state.live_status: a Cancelled /
+ *  Rejected ticket). Every list passes it to SlaBadge so none shows "Met" or "Overdue". */
+export const slaNotApplicable = (t: any): boolean => t?.agreement_status === "Not Applicable";
+
+export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null, na?: boolean): { label: string; cls: string } {
+  if (na) return { label: "Not applicable", cls: "text-slate-400" };
   if (waiting && !done) return { label: "Not started", cls: "text-slate-400" };
   if (!due) return { label: "—", cls: "text-slate-300" };
   const t = utcDate(due).getTime();
@@ -179,8 +222,8 @@ export function slaState(due?: string | null, done?: boolean, waiting?: boolean,
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done, waiting, failed, doneAt }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null }) {
-  const s = slaState(due, done, waiting, failed, doneAt);
+export function SlaBadge({ due, done, waiting, failed, doneAt, na }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean }) {
+  const s = slaState(due, done, waiting, failed, doneAt, na);
   return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
 }
 
@@ -212,7 +255,7 @@ export function TimelineItem({ m }: { m: { type?: string; sender?: string; conte
   }
   const internal = /comment|note/i.test(m.type || "");
   const sent = /sent/i.test(m.type || "");
-  const d = m.date && !isNaN(utcDate(m.date).getTime()) ? utcDate(m.date).toLocaleString() : "";
+  const d = fmtDateTime(m.date, "");
   const box = internal ? "border-amber-200 bg-amber-50" : sent ? "border-indigo-100 bg-indigo-50/60" : "border-slate-200 bg-white";
   return (
     <div className="flex gap-3">
@@ -225,7 +268,7 @@ export function TimelineItem({ m }: { m: { type?: string; sender?: string; conte
           </span>
           <span className="ml-auto text-slate-400" title={d}>{timeAgo(m.date)}</span>
         </div>
-        <div className="prose prose-sm max-w-none break-words text-slate-700" dangerouslySetInnerHTML={{ __html: sanitizeHtml(withLineBreaks(m.content || "")) }} />
+        <div className="rte-content prose prose-sm max-w-none break-words text-slate-700" dangerouslySetInnerHTML={{ __html: sanitizeHtml(withLineBreaks(m.content || "")) }} />
       </div>
     </div>
   );

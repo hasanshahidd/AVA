@@ -8,7 +8,7 @@ import {
   Cloud, Boxes,
 } from 'lucide-react';
 import {
-  connectorsApi, integrationsApi, cloudConnectorsApi, ssoApi,
+  connectorsApi, integrationsApi, cloudConnectorsApi, ssoApi, adminApi,
   type ConnectorProviderMeta, type ConnectorRow, type CloudConnector, type LdapConfig,
 } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -20,6 +20,7 @@ const CATEGORY_META: Record<string, { label: string; icon: typeof Ticket; descri
   siem:       { label: 'SIEM',          icon: Activity,       description: 'Pull active-exploitation signals to enrich vulnerability priority.' },
   edr:        { label: 'Endpoint / EDR', icon: Cpu,           description: 'Pull endpoint detections and host posture to enrich vulnerability priority.' },
   identity:   { label: 'Identity',      icon: Fingerprint,    description: 'Pull sign-in and audit telemetry from your IdP to flag risky identity activity.' },
+  directory:  { label: 'Directory',     icon: Fingerprint,    description: 'Import users from your directory (on-prem AD / LDAP or a cloud IdP) into User Management.' },
   pentest:    { label: 'Pen-test',      icon: ShieldAlert,    description: 'Pull confirmed exploit sessions to boost vulnerability priority.' },
   collab:     { label: 'Collaboration', icon: MessageSquare,  description: 'Post alerts and findings to your team channels.' },
   transcribe: { label: 'Transcription', icon: Mic,            description: 'Pull meeting transcripts to auto-create committee meeting minutes.' },
@@ -27,7 +28,7 @@ const CATEGORY_META: Record<string, { label: string; icon: typeof Ticket; descri
   cmdb:       { label: 'CMDB',           icon: Boxes,          description: 'Import configuration items from your external CMDB into the asset inventory.' },
 };
 
-const CATEGORY_ORDER = ['ticketing', 'siem', 'edr', 'identity', 'pentest', 'collab', 'transcribe', 'easm_source', 'cmdb'] as const;
+const CATEGORY_ORDER = ['ticketing', 'siem', 'edr', 'identity', 'pentest', 'collab', 'transcribe', 'easm_source', 'cmdb', 'directory'] as const;
 
 // Official brand logos, bundled locally in /public/logos/connectors (no runtime
 // CDN, no CSP concern). Keyed by provider id. SVGs are monochrome marks; PNGs are
@@ -64,10 +65,18 @@ import { applyLocal } from '@/lib/interactive/localEntity';
 import { loadConnectors, type ConnectorEntRow } from '@/lib/interactive/cData';
 import { CONN_FACETS, CONN_GET, CONN_HEALTH } from '@/lib/interactive/entities/connectors';
 
+// Generic mark for CNAPP vendors without a bundled logo (lucide's size prop is wider than IconProps).
+const CloudGlyph = ({ size, className }: { size?: number; className?: string }) => <Cloud size={size} className={className} />;
+
 const CLOUD_PROVIDERS = [
   { provider: 'aws_inspector', label: 'AWS Inspector v2', icon: AwsIcon, description: 'Cross-account assume-role — we never store an AWS access key.' },
   { provider: 'azure_defender', label: 'Microsoft Defender for Cloud', icon: AzureIcon, description: 'Service principal scoped to Security Reader; secret encrypted at rest.' },
   { provider: 'gcp_scc', label: 'Google Cloud SCC', icon: GcpIcon, description: 'Service-account JSON key, scoped to org-level read-only roles.' },
+  { provider: 'aws_security_hub', label: 'AWS Security Hub', icon: AwsIcon, description: 'Aggregated ASFF findings. Same assume-role model as Inspector, no AWS key stored.' },
+  { provider: 'wiz', label: 'Wiz', icon: CloudGlyph, description: 'Open vulnerability findings per cloud resource, via a read-only Wiz service account.' },
+  { provider: 'prisma_cloud', label: 'Prisma Cloud', icon: CloudGlyph, description: 'Open CSPM policy alerts via a read-only Prisma Cloud access key.' },
+  { provider: 'lacework', label: 'Lacework FortiCNAPP', icon: CloudGlyph, description: 'Active host CVEs per machine via a Lacework API key.' },
+  { provider: 'oci_cloud_guard', label: 'Oracle Cloud Guard', icon: CloudGlyph, description: 'Active Cloud Guard problems across the tenancy via a read-only OCI signing key.' },
 ] as const;
 
 export default function ConnectorsAdminPage() {
@@ -194,6 +203,8 @@ export default function ConnectorsAdminPage() {
               <span className="text-xs text-slate-400">— {meta.description}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
+              {/* On-prem AD / LDAP is its own one-per-tenant config (sso_router), listed first. */}
+              {category === 'directory' && <LdapCard />}
               {providers.map((p) => (
                 <ProviderCard
                   key={p.provider}
@@ -210,27 +221,13 @@ export default function ConnectorsAdminPage() {
         );
       })}
 
-      {/* Directory — import users from on-prem Active Directory / LDAP. */}
-      {catalog && show('ldap', 'Active Directory / LDAP', 'directory') && (
-        <section className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <Fingerprint className="h-4 w-4 text-slate-500" />
-            <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Directory</h3>
-            <span className="text-xs text-slate-400">— Import users from your on-prem Active Directory / LDAP into User Management.</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
-            <LdapCard />
-          </div>
-        </section>
-      )}
-
       {/* Cloud posture — each provider shows its own connectors inline. */}
       {catalog && CLOUD_PROVIDERS.some((p) => show(p.provider, p.label, 'cloud')) && (
         <section className="space-y-1.5">
           <div className="flex items-center gap-2">
             <Cloud className="h-4 w-4 text-slate-500" />
             <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Cloud</h3>
-            <span className="text-xs text-slate-400">— Pull vulnerability findings from your cloud security posture (AWS / Azure / GCP).</span>
+            <span className="text-xs text-slate-400">— Pull vulnerability and posture findings from your cloud platforms and CNAPP tools.</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
             {CLOUD_PROVIDERS.filter((p) => show(p.provider, p.label, 'cloud')).map((p) => (
@@ -370,7 +367,7 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
 
   const statusOf = (c: CloudConnector): string =>
     !c.is_active ? 'disconnected'
-      : c.last_health_status === 'healthy' ? 'connected'
+      : c.last_health_status === 'ok' || c.last_health_status === 'healthy' ? 'connected'
       : c.last_health_status ? 'error'
       : 'pending';
 
@@ -880,6 +877,16 @@ function SetupModal({ provider, existing, onClose }: SetupModalProps) {
                   />
                   {field.placeholder || 'Enable'}
                 </label>
+              ) : field.kind === 'select' ? (
+                <select
+                  required={field.required}
+                  value={fields[field.key] || ''}
+                  onChange={(e) => setField(field.key, e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                >
+                  <option value="" disabled>Select…</option>
+                  {(field.options || []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
               ) : field.kind === 'textarea' ? (
                 <textarea
                   required={field.required && !isEdit}
@@ -1005,9 +1012,11 @@ function LdapCard() {
 function LdapModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ['ldap', 'config'], queryFn: async () => (await ssoApi.getLdap()).data });
+  const { data: roles } = useQuery({ queryKey: ['admin', 'roles'], queryFn: async () => (await adminApi.getRoles()).data });
   const [cfg, setCfg] = useState<Partial<LdapConfig>>({ ldap_user_filter: '(&(objectClass=user)(objectCategory=person))' });
   const [pw, setPw] = useState('');
-  const [busy, setBusy] = useState<null | 'save' | 'test' | 'sync'>(null);
+  const [probe, setProbe] = useState({ username: '', password: '' });
+  const [busy, setBusy] = useState<null | 'save' | 'test' | 'sync' | 'signin'>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => { if (data?.configured) setCfg(data); }, [data]);
@@ -1024,6 +1033,10 @@ function LdapModal({ onClose }: { onClose: () => void }) {
         ldap_base_dn: cfg.ldap_base_dn || '',
         ldap_bind_dn: cfg.ldap_bind_dn || '',
         ldap_user_filter: cfg.ldap_user_filter || '',
+        ldap_login_enabled: !!cfg.ldap_login_enabled,
+        ldap_jit_enabled: !!cfg.ldap_jit_enabled,
+        ...(cfg.ldap_jit_role_id ? { ldap_jit_role_id: cfg.ldap_jit_role_id } : {}),
+        ldap_jit_group_dn: cfg.ldap_jit_group_dn || '',
         is_enabled: true,
       });
       setCfg(r.data); refresh();
@@ -1043,6 +1056,17 @@ function LdapModal({ onClose }: { onClose: () => void }) {
       const r = await ssoApi.syncLdap(pw);
       setMsg({ ok: true, text: `Imported ${r.data.total_imported} user(s) — ${r.data.created} new, ${r.data.updated} updated, ${r.data.skipped} skipped.` });
     } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(null); }
+  };
+
+  const testSignin = async () => {
+    if (!probe.username || !probe.password) { setMsg({ ok: false, text: 'Enter a directory username and password to test sign-in.' }); return; }
+    setBusy('signin'); setMsg(null);
+    try {
+      const r = await ssoApi.testLdapSignin(probe.username, probe.password);
+      setMsg({ ok: r.data.ok, text: r.data.ok
+        ? `Sign-in would succeed.${r.data.login_enabled ? '' : ' (Directory sign-in is currently OFF — tick the box and Save to allow it.)'}`
+        : `Sign-in would fail: ${r.data.reason}` });
+    } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(null); setProbe((p) => ({ ...p, password: '' })); }
   };
 
   const field = (label: string, key: keyof LdapConfig, placeholder: string, required = false) => (
@@ -1071,6 +1095,63 @@ function LdapModal({ onClose }: { onClose: () => void }) {
             Bind password <span className="ml-1 text-[10px] font-normal text-slate-400">(used for Test / Sync, never stored)</span>
           </label>
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="••••••••" className={INPUT_CLS} />
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3 space-y-3">
+          <label className="flex items-start gap-2 text-sm text-slate-800">
+            <input type="checkbox" className="mt-0.5" checked={!!cfg.ldap_login_enabled}
+              onChange={(e) => setCfg((p) => ({ ...p, ldap_login_enabled: e.target.checked }))} />
+            <span>
+              Allow sign-in with directory (LDAP/AD) password
+              <span className="block text-xs text-slate-500">
+                Imported directory users sign in with their AD password (checked over TLS, never stored; AD&apos;s password policy applies).
+                Local accounts, including admins, always keep their local password. Click Save to apply.
+              </span>
+            </span>
+          </label>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+            <input value={probe.username} onChange={(e) => setProbe((p) => ({ ...p, username: e.target.value }))}
+              placeholder="Directory username or email" aria-label="Test sign-in username" className={INPUT_CLS} />
+            <input type="password" value={probe.password} onChange={(e) => setProbe((p) => ({ ...p, password: e.target.value }))}
+              placeholder="Their password" aria-label="Test sign-in password" autoComplete="off" className={INPUT_CLS} />
+            <button type="button" onClick={testSignin} disabled={busyAny}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+              {busy === 'signin' ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookOpenCheck className="h-4 w-4" />} Test sign-in
+            </button>
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3 space-y-3">
+          <label className="flex items-start gap-2 text-sm text-slate-800">
+            <input type="checkbox" className="mt-0.5" checked={!!cfg.ldap_jit_enabled}
+              onChange={(e) => setCfg((p) => ({ ...p, ldap_jit_enabled: e.target.checked }))} />
+            <span>
+              Create the account on first LDAP sign-in
+              <span className="block text-xs text-slate-500">
+                How this works: when someone with no CAIVA account signs in with their work email (their userPrincipalName)
+                and directory password, CAIVA checks the password against the directory, reads their own entry under the
+                base DN, and creates their account with the directory email and name and the role below. It needs
+                directory sign-in (above) on and the base DN set. Repeated wrong passwords for the same name (the password
+                policy&apos;s lockout threshold) lock that name for the policy&apos;s lockout time. Every account it creates is written to the audit log; an email
+                that already belongs to a local account is refused, never linked.
+              </span>
+            </span>
+          </label>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Role for new accounts<span className="text-rose-500 ml-0.5">*</span></label>
+              <select value={cfg.ldap_jit_role_id ?? ''} aria-label="Role for new directory accounts"
+                onChange={(e) => setCfg((p) => ({ ...p, ldap_jit_role_id: e.target.value ? Number(e.target.value) : null }))}
+                className={INPUT_CLS}>
+                <option value="">Pick a role</option>
+                {(roles || []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Only members of this group (optional)</label>
+              <input value={cfg.ldap_jit_group_dn || ''} onChange={(e) => setCfg((p) => ({ ...p, ldap_jit_group_dn: e.target.value }))}
+                placeholder="CN=CAIVA Users,OU=Groups,DC=bank,DC=local" className={INPUT_CLS} />
+              <span className="mt-1 block text-[11px] text-slate-500">Members of nested groups count too. Blank = anyone in the base DN.</span>
+            </div>
+          </div>
         </div>
         {msg && (
           <div className={`flex items-start gap-1.5 text-xs ${msg.ok ? 'text-emerald-600' : 'text-rose-600'}`}>

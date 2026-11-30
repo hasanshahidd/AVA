@@ -4,14 +4,15 @@
 // a modal, styled form controls, buttons, and a thin apiClient mutation helper.
 // Everything is tenant-scoped through apiClient (auth header + X-Tenant-Slug).
 // Private file: not a route.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X, Plus, Loader2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { alertDialog, confirmDialog } from "./_confirm";
 
 // ── apiClient mutation wrapper ──────────────────────────────────────────────
 /** POST/PUT/DELETE a helpdesk endpoint; returns {ok,data} or {ok:false,error}. */
 export async function hdCall(
-  method: "post" | "put" | "delete",
+  method: "post" | "put" | "patch" | "delete",
   path: string,
   body?: unknown,
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
@@ -97,7 +98,8 @@ export function Modal({
 }) {
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // An inner picker that handled Escape calls preventDefault: close only that picker, not the form.
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
@@ -110,6 +112,7 @@ export function Modal({
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = prev; };
   }, [open, fullscreen]);
+  const titleId = useId();
   if (!open) return null;
   if (fullscreen) {
     // Full-screen working view (owner: no side windows); form stays at a readable width.
@@ -144,13 +147,14 @@ export function Modal({
       <div
         className={`mt-4 w-full ${wide ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
+        role="dialog" aria-modal="true" aria-labelledby={titleId}
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#EEF1F5] px-5 py-3.5">
           <div>
-            <h2 className="m-0 text-[15px] font-semibold text-[#0F172A]">{title}</h2>
+            <h2 id={titleId} className="m-0 text-[15px] font-semibold text-[#0F172A]">{title}</h2>
             {subtitle && <p className="m-0 mt-0.5 text-[12px] text-[#64748B]">{subtitle}</p>}
           </div>
-          <button onClick={onClose} className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
+          <button type="button" onClick={onClose} aria-label="Close" className="grid h-7 w-7 place-items-center rounded-lg text-[#94A3B8] hover:bg-[#F6F7FB]">
             <X size={16} />
           </button>
         </div>
@@ -192,10 +196,12 @@ export function Select({ children, ...rest }: React.SelectHTMLAttributes<HTMLSel
   );
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+export function Toggle({ checked, onChange, label, ariaLabel }: { checked: boolean; onChange: (v: boolean) => void; label?: string; ariaLabel?: string }) {
   return (
     <button
       type="button"
+      aria-pressed={checked}
+      aria-label={ariaLabel}
       onClick={() => onChange(!checked)}
       className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#334155]"
     >
@@ -249,12 +255,12 @@ export function Section({
 export function useConfirmDelete() {
   const [pending, setPending] = useState<string | null>(null);
   const run = async (key: string, label: string, fn: () => Promise<{ ok: boolean; error?: string }>, onDone: () => void) => {
-    if (!window.confirm(`Delete “${label}”? This cannot be undone.`)) return;
+    if (!(await confirmDialog({ title: "Delete?", message: `Delete “${label}”? This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     setPending(key);
     const r = await fn();
     setPending(null);
     if (r.ok) onDone();
-    else window.alert(r.error || "Delete failed.");
+    else void alertDialog(r.error || "The delete did not go through. Please try again.", "Could not delete");
   };
   return { pending, run };
 }

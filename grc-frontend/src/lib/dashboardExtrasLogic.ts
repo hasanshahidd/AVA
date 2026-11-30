@@ -1,6 +1,6 @@
 /**
  * Pure derivations for the Performance dashboard's extra lenses (PCI compliance,
- * Help Desk KPIs). No I/O, no React, no imports — so the maths is unit-testable and
+ * Help Desk KPIs). No I/O, no React, only other pure lib helpers — so the maths is unit-testable and
  * the hooks in dashboardExtrasApi.ts stay thin.
  *
  * Honesty rules (same as the rest of the dashboard): every figure is computed from a
@@ -85,9 +85,8 @@ export type SlaBand = 'excellent' | 'healthy' | 'at_risk' | 'breaching';
 export const slaBand = (pct: number): SlaBand => (pct >= 90 ? 'excellent' : pct >= 75 ? 'healthy' : pct >= 50 ? 'at_risk' : 'breaching');
 
 /** Hours → "45m" / "3.2h" / "1.4d" (same rule as helpdesk/_dash.tsx fmtH). */
-export const fmtHours = (h: number | null | undefined): string =>
-  h == null ? '—' : h < 1 ? `${Math.round(h * 60)}m` : h < 48 ? `${h.toFixed(1)}h` : `${(h / 24).toFixed(1)}d`;
-export const fmtDays = (d: number | null | undefined): string => (d == null ? '—' : `${d.toFixed(d < 10 ? 1 : 0)}d`);
+// the Help Desk's one adaptive duration formatter, so this card reads "1.2h" like the HD dashboard, never "0.0d"
+export { fmtDuration as fmtHours, fmtDurationDays as fmtDays } from './hdFormat';
 
 /* =====================================================================================
    PCI compliance — composed from three EXISTING endpoints (no new backend):

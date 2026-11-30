@@ -14,10 +14,12 @@ extra layer here is the per-USER filter.
 """
 from __future__ import annotations
 
+import html
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -26,6 +28,7 @@ from ...models import (
     HDApproval,
     HDApprovalVote,
     HDBusinessService,
+    HDCommunication,
     HDCIType,
     HDConfigurationItem,
     HDIncidentCategory,
@@ -34,7 +37,9 @@ from ...models import (
     HDTicket,
     HDTicketFeedbackOption,
 )
-from . import department, kb, itsm_seed, tickets, approvals, sla
+from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe
+from .approver_access import is_named, permission_or_named
+from .audit import hd_audit
 from .common import (
     current_user_email,
     require_request_create,
@@ -58,6 +63,7 @@ class RequestCreate(BaseModel):
     incident_category_id: Optional[int] = None  # incident taxonomy tag (report-an-issue)
     request_item_id: Optional[int] = None  # links the ticket to the chosen catalogue item
     ci_id: Optional[int] = None            # the affected asset / CI this request is about (optional)
+    location_id: Optional[int] = None      # wave-e where the requester is (validated in create_ticket)
     fields: Optional[Any] = None           # wizard field answers (already folded into description by the UI)
 
 
@@ -65,9 +71,14 @@ class RequestReply(BaseModel):
     content: str = ""
 
 
+class ReasonBody(BaseModel):
+    reason: str = Field("", max_length=2000)
+
+
 class FeedbackSubmit(BaseModel):
-    rating: float                          # option rating (0..1)
-    comment: Optional[str] = None
+    # same scale as the emailed CSAT link (mail.py): 1-5 stars arrive as 0.2-1.0; NaN/inf refused
+    rating: float = Field(..., gt=0, le=1, allow_inf_nan=False)
+    comment: Optional[str] = Field(None, max_length=2000)
 
 
 class PortalVote(BaseModel):
@@ -139,19 +150,21 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
             # the request parks in 'pending_approval', surfaces in My Approvals,
             # and freezes its SLA until signed off — the service-request mirror of
             # the change CAB routing (approvals engine, flow #3). When the item
-            # names an approver_role (ROLE-*), the approval is role-gated to it
-            # (resolved via HDRoleMap, like CAB); SoD on the vote stops self-approval.
+            # names an approver ("Line Manager + Security", a ROLE-* code), it is
+            # resolved to named people per stage (approver_resolve), with a fallback
+            # so somebody can always act; SoD on the vote stops self-approval.
             if ri is not None and ri.approval_required:
-                roles = [ri.approver_role] if ri.approver_role else None
-                approvals.open_approval(db, tid, t, kind="request",
-                                        required_quorum=1, required_role_codes=roles,
-                                        opened_by=email)
+                approvals.open_approval(db, tid, t, kind="request", required_quorum=1, opened_by=email,
+                                        stages=approver_resolve.request_stages(db, tid, t, ri.approver_role))
                 try:
                     sla.recompute(db, t, prev_status_category=t.status_category)
                 except Exception:  # noqa: BLE001 — SLA pause must never block the sign-off
                     pass
                 res["approval_state"] = t.approval_state
             db.commit()
+    if res.get("ok"):  # ai-rest: AI category for the agent when the requester picked none (never raises)
+        from .ai_assist import suggest_in_background
+        suggest_in_background(db, tid, res.get("name"))
     return res
 
 
@@ -191,8 +204,11 @@ def _approval_summary(db: Session, tid: int, ticket_id: int, viewer: str) -> Opt
         "approve_count": approve_count,
         "opened_at": ap.opened_at.isoformat() if ap.opened_at else None,
         "decided_at": ap.decided_at.isoformat() if ap.decided_at else None,
+        # who it waits on, by name (the requester sees who will sign, not their emails)
+        "waiting_on": [w["name"] for w in approver_resolve.waiting_on(db, tid, ap)],
         # a requester can never approve their own request (segregation of duties)
-        "can_vote": ap.state == "pending" and not viewer_voted and not is_raiser,
+        "can_vote": ap.state == "pending" and not viewer_voted and not is_raiser
+        and (not ap.stages or (viewer or "").strip().lower() in approvals.stage_approver_emails(db, tid, ap)),
     }
 
 
@@ -207,6 +223,8 @@ def request_detail(name: str, db: Session = Depends(get_db),
     ticket = _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
     detail = tickets.get_detail(db, tid, name)
     detail["approval"] = _approval_summary(db, tid, ticket.id, email)
+    until = reopen_deadline(ticket)
+    detail["reopen_until"] = until.isoformat() if until else None
     if detail.get("ticket"):
         detail["ticket"]["feedback_rating"] = ticket.feedback_rating
     return detail
@@ -219,8 +237,104 @@ def reply_request(name: str, body: RequestReply, db: Session = Depends(get_db),
     """The requester replies on their OWN request (customer-reply path: files a
     Received message + reopens per the lifecycle). Ownership-guarded."""
     tid = tenant_id(db)
-    _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
+    ticket = _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
+    if (ticket.status_category or "") == tickets.RESOLVED:
+        _check_reopen_window(ticket)  # a reply reopens it, so the same window applies
     return tickets.receive_customer_reply(db, tid, name, body.content, sender=email)
+
+
+# ─── reopen / cancel (requester, own request only) ─────────────────────────
+REOPEN_DAYS = 7  # shortcut: fixed window; make it an HD Settings field if a tenant asks
+
+
+def reopen_deadline(ticket) -> Optional[datetime]:
+    """Until when a resolved request may be reopened (None = not reopenable)."""
+    if (ticket.status_category or "") != tickets.RESOLVED or ticket.is_merged:
+        return None
+    done = ticket.resolution_date or ticket.updated_at
+    return done + timedelta(days=REOPEN_DAYS) if done else None
+
+
+def _check_reopen_window(ticket) -> None:
+    until = reopen_deadline(ticket)
+    if until is None:
+        raise HTTPException(status_code=400, detail="Only a resolved request can be reopened.")
+    if datetime.utcnow() > until:
+        raise HTTPException(status_code=400, detail=(
+            f"This request was resolved more than {REOPEN_DAYS} days ago. Please raise a new request."))
+
+
+def _requester_message(db: Session, tid: int, ticket, email: str, label: str, reason: str) -> None:
+    db.add(HDCommunication(
+        tenant_id=tid, reference_ticket_id=ticket.id, sent_or_received="Received", sender=email,
+        content=f"<p><strong>{label}</strong></p>" + (f"<p>{html.escape(reason)}</p>" if reason else ""),
+        communication_date=datetime.utcnow()))
+    ticket.last_customer_response = datetime.utcnow()
+
+
+def reopen_request(db: Session, tid: int, ticket, reason: str, email: str) -> dict:
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Please say why you're reopening this request.")
+    _check_reopen_window(ticket)
+    target = tickets._reopen_status(db, tid, ticket) or tickets._default_open_status_for(db, tid, ticket)
+    if target is None:
+        raise HTTPException(status_code=400, detail="No open status is configured for this request.")
+    old_category = ticket.status_category
+    _requester_message(db, tid, ticket, email, "Reopened by the requester", reason)
+    tickets._apply_status_change(db, tid, ticket, target)
+    tickets._activity(db, tid, ticket, "reopened by the requester")
+    hd_audit(db, tenant_id=tid, actor_email=email, action="ticket.reopen", entity="ticket",
+             entity_id=ticket.id, before={"status_category": old_category}, after={"status": target.label_agent})
+    db.commit()  # the audit row rides this commit (hd_audit only flushes)
+    tickets._emit_status(db, tid, ticket, old_category)
+    tickets._event("customer_replied", db, tid, ticket, sender=email)  # bell the assignee / team lead
+    tickets._watchers(db, tid, ticket, "reopened by the requester", email)
+    return {"ok": True, "status": target.label_agent}
+
+
+def cancel_request(db: Session, tid: int, ticket, reason: str, email: str) -> dict:
+    if (ticket.status_category or "") == tickets.RESOLVED:
+        raise HTTPException(status_code=400, detail="This request is already resolved or closed.")
+    target = (tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
+              or tickets._resolved_status(db, tid, ticket.process))
+    if target is None:
+        raise HTTPException(status_code=400, detail="No closed status is configured.")
+    reason = (reason or "").strip()
+    old_category = ticket.status_category
+    _requester_message(db, tid, ticket, email, "Cancelled by the requester", reason)
+    ticket.resolution_code = "Cancelled by requester"
+    ticket.resolution_details = reason or "Cancelled by the requester."
+    # a withdrawn request needs no sign-off: drop it from approvers' queues
+    db.query(HDApproval).filter(HDApproval.tenant_id == tid, HDApproval.ticket_id == ticket.id,
+                                HDApproval.state == "pending").update({"state": "cancelled"},
+                                                                      synchronize_session=False)
+    # The requester may always withdraw their own request, so this skips the agent state machine.
+    tickets._apply_status_change(db, tid, ticket, target)
+    tickets._activity(db, tid, ticket, "cancelled by the requester")
+    hd_audit(db, tenant_id=tid, actor_email=email, action="ticket.cancel", entity="ticket",
+             entity_id=ticket.id, before={"status_category": old_category}, after={"status": target.label_agent})
+    db.commit()
+    tickets._emit_status(db, tid, ticket, old_category)
+    tickets._event("customer_replied", db, tid, ticket, sender=email)
+    tickets._watchers(db, tid, ticket, "cancelled by the requester", email)
+    return {"ok": True, "status": target.label_agent}
+
+
+@router.post("/requests/{name}/reopen")
+def reopen_route(name: str, body: ReasonBody, db: Session = Depends(get_db),
+                 email: str = Depends(current_user_email),
+                 _: bool = Depends(require_request_create)):
+    tid = tenant_id(db)
+    return reopen_request(db, tid, _own_ticket(db, tid, name, email), body.reason, email)
+
+
+@router.post("/requests/{name}/cancel")
+def cancel_route(name: str, body: ReasonBody, db: Session = Depends(get_db),
+                 email: str = Depends(current_user_email),
+                 _: bool = Depends(require_request_create)):
+    tid = tenant_id(db)
+    return cancel_request(db, tid, _own_ticket(db, tid, name, email), body.reason, email)
 
 
 @router.get("/feedback-options")
@@ -247,6 +361,8 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket = _own_ticket(db, tid, name, email)
     if (ticket.status_category or "") != "Resolved":
         raise HTTPException(status_code=400, detail="You can rate a request once it's resolved.")
+    if (ticket.resolution_code or "") == "Cancelled by requester":
+        raise HTTPException(status_code=400, detail="A cancelled request has nothing to rate.")
     opt = (db.query(HDTicketFeedbackOption)
            .filter(HDTicketFeedbackOption.tenant_id == tid,
                    HDTicketFeedbackOption.rating == body.rating)
@@ -255,6 +371,8 @@ def submit_feedback(name: str, body: FeedbackSubmit, db: Session = Depends(get_d
     ticket.feedback_id = opt.id if opt else None
     ticket.feedback_extra = (body.comment or "").strip() or None
     db.commit()
+    from .csat_followup import maybe_open_followup  # night-a: low rating -> follow-up ticket
+    maybe_open_followup(db, tid, ticket, actor_email=email)
     return {"ok": True}
 
 
@@ -335,10 +453,13 @@ def portal_incident_categories(db: Session = Depends(get_db),
     tid = tenant_id(db)
     rows = (db.query(HDIncidentCategory)
             .filter(HDIncidentCategory.tenant_id == tid,
-                    HDIncidentCategory.level == "category")  # top-level only for the picker
-            .order_by(HDIncidentCategory.sort_order.asc().nullslast(), HDIncidentCategory.name.asc())
+                    HDIncidentCategory.level == "category",  # top-level only for the picker
+                    HDIncidentCategory.enabled.isnot(False))
+            .order_by(HDIncidentCategory.sort_order.asc().nullslast(), HDIncidentCategory.name.asc(),
+                      HDIncidentCategory.id.asc())
             .all())
-    return {"categories": [{"id": c.id, "name": c.name} for c in rows]}
+    # one entry per name, even if a tenant still holds duplicate rows (category_dedupe heals them)
+    return {"categories": [{"id": c.id, "name": c.name} for c in category_dedupe.unique_by_name(rows)]}
 
 
 @router.get("/catalogue")
@@ -366,10 +487,11 @@ def portal_catalogue(db: Session = Depends(get_db), email: str = Depends(current
 
 @router.get("/my-approvals")
 def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(current_user_email),
-                        _: bool = Depends(require_requester)):
+                        _: bool = Depends(permission_or_named("helpdesk:requests:view_own"))):
     """Pending approvals the signed-in user can still act on (hasn't voted yet).
     Interim scope: tenant-wide pending approvals minus ones this user already
-    voted on — a precise user→ROLE eligibility filter waits on the user-role map."""
+    voted on — a precise user→ROLE eligibility filter waits on the user-role map.
+    Without the portal permission (`_` False) only approvals naming the caller show."""
     tid = tenant_id(db)
     voted = [v[0] for v in db.query(HDApprovalVote.approval_id)
              .join(HDApproval, HDApproval.id == HDApprovalVote.approval_id)
@@ -382,6 +504,9 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
         t = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
         # segregation of duties: the server rejects a vote on your own request
         if t is not None and (t.raised_by or "").strip().lower() == (email or "").strip().lower():
+            continue
+        # named approvers (chain / resolved stage): only the people it waits on see it
+        if (ap.stages or not _) and not is_named(db, tid, ap, email):
             continue
         approve_count = (db.query(HDApprovalVote)
                          .filter_by(approval_id=ap.id, decision="approve").count())
@@ -413,17 +538,18 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
 @router.post("/approvals/{aid}/vote")
 def portal_vote(aid: int, body: PortalVote, db: Session = Depends(get_db),
                 email: str = Depends(current_user_email),
-                _: bool = Depends(require_request_create)):
+                _: bool = Depends(permission_or_named("helpdesk:requests:create"))):
     """Cast a vote on a pending approval from the portal, resuming the ticket's SLA
     once the approval is decided. Segregation of duties: you cannot vote on a
-    request you raised."""
+    request you raised. A caller without the portal permission may vote only where
+    the active stage names them."""
     tid = tenant_id(db)
     decision = (body.decision or "").strip().lower()
     if decision not in ("approve", "reject", "abstain"):
         raise HTTPException(status_code=400, detail="decision must be approve, reject or abstain")
     ap = db.query(HDApproval).filter_by(id=aid, tenant_id=tid).first()
-    if ap is None:
-        raise HTTPException(status_code=404, detail="not found")
+    if ap is None or (not _ and not is_named(db, tid, ap, email)):
+        raise HTTPException(status_code=404, detail="This approval isn't waiting on you. Refresh My Approvals.")
     t = db.query(HDTicket).filter_by(id=ap.ticket_id, tenant_id=tid).first()
     if t and (t.raised_by or "").lower() == (email or "").lower():
         raise HTTPException(status_code=400,

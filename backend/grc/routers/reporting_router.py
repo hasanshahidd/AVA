@@ -45,7 +45,7 @@ from ..models import (
 # directly so the registry does not depend on models/__init__ re-exporting them.
 from ..models._37_artifact_catalog_tenant_artifacts import CompliancePlugin, CompliancePluginRun
 from ..models._60_helpdesk_native_models import (
-    HDTicket, HDTicketStatus, HDTicketPriority, HDTicketType, HDDepartment,
+    HDAgent, HDTicket, HDTicketStatus, HDTicketPriority, HDTicketType, HDDepartment,
 )
 from ..models._23_track_a_phase_7_cloud_connector_framework_foundation import Team, SoftwareIdentifier
 from ..models._47_asset_discovery_models import DiscoveryObservation
@@ -85,6 +85,8 @@ class DatasetSpec:
         row_builder: Optional[Any] = None,
         labels: Optional[Dict[str, str]] = None,
         export_labels: Optional[Dict[str, str]] = None,
+        summary_builder: Optional[Any] = None,
+        row_post: Optional[Any] = None,
     ) -> None:
         self.model = model
         self.permissions = permissions    # any-of module perms that grant this dataset (same as the frontend)
@@ -109,11 +111,123 @@ class DatasetSpec:
         # column key -> UI header / file header (default: the key, title-cased).
         self.labels: Dict[str, str] = labels or {}
         self.export_labels: Dict[str, str] = export_labels or self.labels
+        # callable(db, orm_rows) -> GROUPED rows built over EVERY filtered row (the
+        # Help Desk TAT summary): /query pages the groups, /timeline has no axis.
+        self.summary_builder = summary_builder
+        # callable(db, serialized_rows), in place, after the FK names are resolved: a lookup
+        # that isn't an integer FK (the Help Desk agent's name from the email it is stored as).
+        self.row_post = row_post
 
 
 # Registry — key MUST match the frontend dataset key so the grid can address it.
 _ASSET_HW_KEYS = ("cpu_cores", "memory_gb", "storage_gb", "os_edition", "primary_mac",
                   "serial_number", "manufacturer", "model", "host_name", "fqdn")
+
+
+# Help Desk standard reports (RFP row 32; builders in helpdesk_native/std_reports.py, which a
+# test keeps in step with these columns). Ticket rows arrive tenant- and team-scoped.
+_HD_PERMS = ["helpdesk:tickets:*", "helpdesk:reports:view"]
+_HD_STD: Dict[str, tuple] = {   # key -> (label, [(column, header), ...])
+    "hd_std_open_by_team": ("Help Desk: Open tickets by team and priority", [
+        ("team", "Team"), ("priority", "Priority"), ("open", "Open"), ("unassigned", "Unassigned"),
+        ("breached", "SLA breached"), ("oldest_opened", "Oldest opened"), ("avg_age_days", "Avg age (days)")]),
+    "hd_std_sla_breaches": ("Help Desk: SLA breaches this month", [
+        ("ticket", "Ticket"), ("subject", "Subject"), ("process", "Process"), ("team", "Team"),
+        ("priority", "Priority"), ("assigned_to", "Assigned to"), ("missed", "Missed"), ("due", "Due"),
+        ("done", "Done"), ("hours_late", "Hours late")]),
+    "hd_std_daily_flow": ("Help Desk: Tickets created vs resolved per day (last 30 days)", [
+        ("day", "Day"), ("created", "Created"), ("resolved", "Resolved"), ("net_change", "Net change")]),
+    "hd_std_agent_performance": ("Help Desk: Agent performance (last 30 days)", [
+        ("agent", "Agent"), ("assigned", "Assigned"), ("resolved", "Resolved"), ("open_now", "Open now"),
+        ("avg_first_response_hours", "Avg first response"), ("avg_resolution_hours", "Avg resolution"),
+        ("sla_pct", "SLA met % (met / met + breached)"), ("fcr_pct", "First-contact resolution %"),
+        ("utilisation_pct", "Utilisation %"), ("logged_hours", "Logged hours")]),
+    "hd_std_change_success": ("Help Desk: Change success rate", [
+        ("month", "Month"), ("reviewed", "Reviewed"), ("successful", "Successful"),
+        ("successful_with_issues", "Successful with issues"), ("failed", "Failed"), ("rolled_back", "Rolled back"),
+        ("closed_without_review", "Closed without review"), ("success_rate_pct", "Success rate %")]),
+    "hd_std_problem_register": ("Help Desk: Problem and known-error register", [
+        ("problem", "Problem"), ("subject", "Subject"), ("status", "Status"), ("priority", "Priority"),
+        ("team", "Team"), ("known_error", "Known error"), ("root_cause", "Root cause"), ("workaround", "Workaround"),
+        ("linked_incidents", "Linked incidents"), ("opened", "Opened"), ("resolved", "Resolved")]),
+    "hd_std_contract_expiry": ("Help Desk: Contracts expiring in the next 90 days", [
+        ("reference", "Reference"), ("title", "Title"), ("kind", "Kind"), ("party", "Customer / supplier"),
+        ("end_date", "Ends"), ("days_left", "Days left"), ("auto_renew", "Auto-renew"),
+        ("notice_days", "Notice (days)"), ("value", "Value"), ("currency", "Currency"), ("owner", "Owner")]),
+    "hd_std_csat": ("Help Desk: CSAT summary", [
+        ("breakdown", "Breakdown"), ("group", "Group"), ("responses", "Responses"), ("avg_rating", "Avg rating (/5)"),
+        ("satisfied_pct", "Satisfied % (4-5 stars)"), ("dissatisfied", "Dissatisfied (1-2 stars)")]),
+}
+
+
+def _hd_std_builder(key: str):
+    def build(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
+        from ..modules.helpdesk_native import std_reports  # lazy: the HD package is heavy to import
+        return std_reports.build(key, db, rows)
+    return build
+
+
+def _hd_std_spec(key: str) -> DatasetSpec:
+    from ..modules.contracts.models import Contract  # lazy, like the builders
+    cols = _HD_STD[key][1]
+    contract = key == "hd_std_contract_expiry"
+    return DatasetSpec(
+        Contract if contract else HDTicket, permissions=_HD_PERMS,
+        fields=[c for c, _ in cols], labels=dict(cols),
+        search=["title", "reference"] if contract else ["subject"],
+        sortable=["end_date"] if contract else ["created_at"],
+        filterable=({"kind": "badge", "status": "badge", "end_date": "date"} if contract else
+                    {"created_at": "date", "resolution_date": "date", "assigned_agent": "text", "process": "text"}),
+        default_order=("end_date", "asc") if contract else ("created_at", "desc"),
+        summary_builder=_hd_std_builder(key),
+    )
+
+
+def _hd_opening_date(t: Any) -> Optional[str]:
+    from ..modules.report_scheduler import house_dates
+    d = house_dates.local_date(t.created_at, house_dates.session_tz(t)) or t.opening_date
+    return d.isoformat() if d else None
+
+
+def _hd_agent_names(db: Session, serialized: List[Dict[str, Any]]) -> None:
+    """assigned_agent is stored as the agent's email: show the agent's name (the email only
+    when the agent has no name), as the ticket screens do. One query per export."""
+    emails = {r.get("assigned_agent") for r in serialized if r.get("assigned_agent")}
+    if not emails:
+        return
+    names = {a.user: a.agent_name for a in db.query(HDAgent).filter(HDAgent.user.in_(emails)).all() if a.agent_name}
+    for r in serialized:
+        r["assigned_agent"] = names.get(r.get("assigned_agent"), r.get("assigned_agent"))
+
+
+def _hd_rating5(t: Any) -> Optional[float]:
+    """feedback_rating is stored 0..1; people (and the ticket UI's CSAT) read it out of 5."""
+    return None if t.feedback_rating is None else round(float(t.feedback_rating) * 5, 1)
+
+
+def _hd_cancelled(t: Any) -> bool:
+    from ..modules.helpdesk_native import sla_state  # lazy: the HD package is heavy to import
+    return sla_state.is_cancelled(t)
+
+
+def _hd_tat_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
+    from ..modules.helpdesk_native import tat  # lazy: the HD package is heavy to import
+    return tat.report_rows(db, rows)
+
+
+# Same order/labels as helpdesk_native/tat.py FIELDS/LABELS (a test keeps them in step;
+# importing tat here would load the whole Help Desk package at reporting import time).
+_HD_TAT_FIELDS = [
+    "dimension", "group", "tickets",
+    "responded", "avg_first_response_hours", "median_first_response_hours", "first_response_sla_pct",
+    "resolved", "avg_resolution_hours", "median_resolution_hours", "resolution_sla_pct",
+]
+_HD_TAT_LABELS = {
+    "dimension": "Breakdown", "group": "Group", "avg_first_response_hours": "Avg first response",
+    "median_first_response_hours": "Median first response",
+    "first_response_sla_pct": "First response within SLA %", "avg_resolution_hours": "Avg resolution",
+    "median_resolution_hours": "Median resolution", "resolution_sla_pct": "Resolution within SLA %",
+}
 
 
 def _asset_hw(o: Any) -> Dict[str, Any]:
@@ -439,39 +553,70 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
     ),
     "helpdesk_tickets": DatasetSpec(
         HDTicket,
-        permissions=["helpdesk:tickets:*"],
+        permissions=["helpdesk:tickets:*", "helpdesk:reports:view"],
         # status_name / priority / ticket_type / department / agent_group are
         # resolved from the HD lookup tables + the owning Team (ref_fields);
         # status_category / agreement_status / assigned_agent are real columns.
         fields=[
             "id", "subject", "status_category", "status_name", "priority",
             "ticket_type", "department", "agent_group", "assigned_agent",
-            "agreement_status", "opening_date", "response_by", "resolution_by",
+            "agreement_status", "opening_date", "opened_at", "response_by", "first_responded_on",
+            "first_response_time", "first_response_sla", "resolution_by",
             "resolution_date", "resolution_time", "feedback_rating",
         ],
         search=["subject"],
         sortable=[
             "id", "subject", "status_category", "agreement_status", "assigned_agent",
-            "opening_date", "response_by", "resolution_by", "resolution_date",
-            "resolution_time", "feedback_rating",
+            "opening_date", "response_by", "first_responded_on", "first_response_time",
+            "resolution_by", "resolution_date", "resolution_time", "feedback_rating",
         ],
         filterable={
             "status_category": "badge", "agreement_status": "badge",
             "assigned_agent": "text", "subject": "text", "opening_date": "date",
-            "response_by": "date", "resolution_by": "date", "resolution_date": "date",
+            "response_by": "date", "first_responded_on": "date", "first_response_time": "number",
+            "resolution_by": "date", "resolution_date": "date",
             "resolution_time": "number", "feedback_rating": "number",
         },
         default_order=("opening_date", "desc"),
-        # opening_date is only set on some write paths; fall back to the ticket's creation day.
-        computed={"opening_date": lambda t: (t.opening_date or t.created_at.date()).isoformat()
-                  if (t.opening_date or t.created_at) else None},
+        # opening_date: the ticket's creation day in the workspace time zone (the stored column
+        # is only a legacy fallback), so it matches the day the ticket UI shows.
+        # first_response_sla: Met / Breached against response_by (blank = no reply or no target).
+        computed={"opening_date": lambda t: _hd_opening_date(t),
+                  "opened_at": lambda t: t.created_at.isoformat() if t.created_at else None,
+                  "feedback_rating": _hd_rating5,
+                  # r10: Cancelled / Rejected finished without a resolution (helpdesk_native/cancelled_end.py)
+                  "status_category": lambda t: "Cancelled" if _hd_cancelled(t) else t.status_category,
+                  # r12: "Not applicable" as the ticket screens write it (the stored word stays)
+                  "agreement_status": lambda t: "Not applicable" if t.agreement_status == "Not Applicable" else t.agreement_status,
+                  "first_response_sla": lambda t: (None if not (t.first_responded_on and t.response_by)
+                                                   else "Met" if t.first_responded_on <= t.response_by
+                                                   else "Breached")},
+        labels={"first_response_time": "First response time (working)",
+                "first_response_sla": "First response SLA", "opening_date": "Opening date",
+                "opened_at": "Opened at", "feedback_rating": "Feedback rating (/5)"},
+        row_post=_hd_agent_names,
         ref_fields={
             "status_name": ("status_id", HDTicketStatus, "label_agent"),
-            "priority": ("priority_id", HDTicketPriority, "level"),
+            "priority": ("priority_id", HDTicketPriority, "name"),  # "P1 – Critical", as the UI shows
             "ticket_type": ("ticket_type_id", HDTicketType, "name"),
             "department": ("department_id", HDDepartment, "name"),
             "agent_group": ("agent_group_id", Team, "name"),
         },
+    ),
+    # MIS / TAT (RFP row 35): first-response + resolution time per team / priority / agent
+    # over the tickets the filters match (helpdesk_native/tat.py, same maths as the dashboard).
+    # A created_at "after -30d" filter is a rolling window for scheduled emails.
+    "helpdesk_tat": DatasetSpec(
+        HDTicket,
+        permissions=["helpdesk:tickets:*", "helpdesk:reports:view"],
+        fields=_HD_TAT_FIELDS,
+        labels=_HD_TAT_LABELS,
+        search=["subject"],
+        sortable=["created_at"],
+        filterable={"created_at": "date", "resolution_date": "date", "assigned_agent": "text",
+                    "process": "text", "subject": "text"},
+        default_order=("created_at", "desc"),
+        summary_builder=lambda db, rows: _hd_tat_rows(db, rows),
     ),
     "sbp_inventory": DatasetSpec(
         ITAsset,
@@ -665,6 +810,9 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
 }
 
 
+SERVER_DATASETS.update({k: _hd_std_spec(k) for k in _HD_STD})  # r5-ops Help Desk standard reports
+
+
 # Human labels for the dataset keys — used for the PDF report header and as a
 # fallback label. (The FE keeps its own copy for the dropdown.)
 DATASET_LABELS: Dict[str, str] = {
@@ -672,6 +820,7 @@ DATASET_LABELS: Dict[str, str] = {
     "vulnerabilities": "Vulnerabilities",
     "cis_results": "CIS Benchmark Results",
     "helpdesk_tickets": "Help Desk Tickets",
+    "helpdesk_tat": "Help Desk TAT (MIS)",
     "sbp_inventory": "SBP Offsite IT Asset Inventory",
     "discovery": "IT Asset Discovery",
     "pentest_findings": "AI Pentest Findings",
@@ -681,6 +830,7 @@ DATASET_LABELS: Dict[str, str] = {
     "risk_posture": "Assets Risk Posture",
     "licenses": "Licenses",
 }
+DATASET_LABELS.update({k: v[0] for k, v in _HD_STD.items()})  # r5-ops
 
 
 def _dataset_label(key: str) -> str:
@@ -849,6 +999,9 @@ def _parse_dt(value: Any) -> Optional[datetime]:
     s = str(value).strip()
     if not s:
         return None
+    rel = re.fullmatch(r"-(\d{1,4})d", s)
+    if rel:  # "-30d" = 30 days before today (UTC): a rolling window a schedule re-reads on every run
+        return datetime.combine(datetime.utcnow().date() - timedelta(days=int(rel.group(1))), datetime.min.time())
     try:
         # Accept 'yyyy-mm-dd' and full ISO timestamps.
         return datetime.fromisoformat(s[:19]) if len(s) > 10 else datetime.fromisoformat(s)
@@ -976,6 +1129,19 @@ _ISO_DT = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}(\.\d+)?)?(Z|
 
 # Duration columns stored as seconds (helpdesk SLA metrics) -> "2d 3h" in exported files.
 _DURATION_COLUMNS = frozenset({"resolution_time", "first_response_time", "user_resolution_time"})
+# Average / median times stored as hours (Help Desk TAT + agent performance) -> "2m" / "3.7h" / "2.3d",
+# the dashboard's unit (house_dates.fmt_hours == frontend lib/hdFormat fmtDuration).
+_HOUR_COLUMNS = frozenset({"avg_first_response_hours", "median_first_response_hours",
+                           "avg_resolution_hours", "median_resolution_hours"})
+
+
+def _duration_cell(c: str, v: Any) -> Any:
+    if c in _DURATION_COLUMNS:
+        return _fmt_duration(v)
+    if c in _HOUR_COLUMNS:
+        from ..modules.report_scheduler import house_dates
+        return house_dates.fmt_hours(v)
+    return v
 
 
 def _fmt_duration(v: Any) -> Any:
@@ -993,11 +1159,30 @@ def _fmt_duration(v: Any) -> Any:
     return f"{m}m" if m else f"{sec}s"
 
 
-def _cell_text(v: Any) -> Any:
-    """A file cell as a person reads it: Yes/No, not True/False; '2026-09-24 22:39',
-    not '2026-09-24T22:39:57.027399' (a midnight timestamp shows as the date)."""
+_HD_CODE_WORD = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
+
+
+def _hd_code_cell(v: Any) -> Any:
+    """A Help Desk code word ("incident", "supplier", "service_request") as a person reads it;
+    the same rule as the Reports preview (ReportPreview.tsx cellText). Names, emails and
+    sentences never match (capitals, '@', '.', spaces)."""
+    if isinstance(v, str) and _HD_CODE_WORD.match(v):
+        s = v.replace("_", " ")
+        return s[:1].upper() + s[1:]
+    return v
+
+
+def _cell_text(v: Any, tz: Any = None) -> Any:
+    """A file cell as a person reads it: Yes/No, not True/False; '24 Sep 2026, 22:39' in the
+    workspace zone `tz`, not '2026-09-24T22:39:57.027399' (a midnight timestamp shows as the date)."""
     if isinstance(v, bool):
         return "Yes" if v else "No"
+    if isinstance(v, float):
+        # binary float noise (92.20999999999999) never reaches a file; real precision is kept
+        return float(f"{v:.10g}")
+    if tz is not None:
+        from ..modules.report_scheduler import house_dates
+        return house_dates.cell(v, tz)
     if isinstance(v, datetime):
         v = v.isoformat()
     if isinstance(v, str):
@@ -1068,6 +1253,12 @@ def _tenant_scope(q, model: Any, user: Any, db: Session):
     """
     if hasattr(model, "tenant_id"):
         q = q.filter(model.tenant_id.in_(get_user_tenants(user, db)))
+    if model is HDTicket:  # Help Desk "restrict tickets to own team" (helpdesk_native/team_scope.py)
+        from ..modules.helpdesk_native import team_scope
+        from ..modules.helpdesk_native.common import tenant_id as _hd_tid
+        scope = team_scope.for_user(db, _hd_tid(db), user)
+        if scope is not None:
+            q = q.filter(team_scope.clause(scope))
     return q
 
 
@@ -1116,19 +1307,21 @@ def _resolve_ref_fields(spec: DatasetSpec, rows: List[Any], serialized: List[Dic
 # callers rely on them — but are filtered out of /reporting/datasets. Edit this
 # allowlist to expose more.
 AVA_DATASET_ALLOWLIST = [
-    "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "sbp_inventory",
+    "assets", "vulnerabilities", "cis_results", "helpdesk_tickets", "helpdesk_tat", "sbp_inventory",
     "discovery", "pentest_findings", "software_inventory", "pentest_scans", "ctem_scopes",
-    "risk_posture", "licenses",
+    "risk_posture", "licenses", *_HD_STD,
 ]
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
 @router.get("/datasets")
-def list_server_datasets(user=Depends(require_auth)) -> Dict[str, Any]:
+def list_server_datasets(db: Session = Depends(get_db), user=Depends(require_auth)) -> Dict[str, Any]:
     """Capability discovery — which datasets support server mode and how.
 
-    Filtered to AVA_DATASET_ALLOWLIST so GRC-only datasets never reach the UI.
+    Filtered to AVA_DATASET_ALLOWLIST so GRC-only datasets never reach the UI, and to the
+    datasets the caller may report on (a Help Desk-only user sees only Help Desk datasets).
     """
+    granted = _user_perm_names(user, db)
     return {
         "datasets": [
             {
@@ -1142,7 +1335,7 @@ def list_server_datasets(user=Depends(require_auth)) -> Dict[str, Any]:
                 "asset_scoped": _asset_key_col(spec.model) is not None,
             }
             for key, spec in SERVER_DATASETS.items()
-            if key in AVA_DATASET_ALLOWLIST
+            if key in AVA_DATASET_ALLOWLIST and any(_satisfies(granted, r) for r in spec.permissions)
         ]
     }
 
@@ -1325,9 +1518,13 @@ def _serialize_rows(spec: DatasetSpec, rows: List[Any], db: Session) -> List[Dic
     """ORM rows -> report rows (FK names resolved). Shared by /query and /export."""
     if spec.row_builder is not None:
         return spec.row_builder(db, rows)
+    if spec.summary_builder is not None:
+        return spec.summary_builder(db, rows)
     serialized = [_serialize(spec, r) for r in rows]
     _resolve_user_fields(spec, serialized, db)
     _resolve_ref_fields(spec, rows, serialized, db)
+    if spec.row_post is not None:
+        spec.row_post(db, serialized)
     return serialized
 
 
@@ -1356,6 +1553,8 @@ def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(r
         _refresh_risk_snapshots(db, user)
     if body.dataset == "licenses":
         _refresh_license_status(db, user)
+    if body.dataset == "helpdesk_tickets":
+        _refresh_hd_sla(db)
 
     model = spec.model
     q = db.query(model)
@@ -1366,16 +1565,18 @@ def query_dataset(body: QueryBody, db: Session = Depends(get_db), user=Depends(r
         q, model, spec, body.filters, body.logic, body.search,
     )
 
-    total = q.count()
-
-    # Sorting — whitelisted columns, dataset default, PK tiebreaker (see _apply_sort).
-    q = _apply_sort(q, model, spec, body.sorts)
-
     skip = max(0, body.skip)
     limit = max(1, min(body.limit, MAX_LIMIT))
-    rows = q.offset(skip).limit(limit).all()
-
-    serialized = _serialize_rows(spec, rows, db)
+    if spec.summary_builder is not None:
+        # grouped dataset: build over every match (same cap as export), then page the groups
+        groups = spec.summary_builder(db, q.limit(MAX_EXPORT_ROWS).all())
+        total, serialized = len(groups), groups[skip:skip + limit]
+    else:
+        total = q.count()
+        # Sorting — whitelisted columns, dataset default, PK tiebreaker (see _apply_sort).
+        q = _apply_sort(q, model, spec, body.sorts)
+        rows = q.offset(skip).limit(limit).all()
+        serialized = _serialize_rows(spec, rows, db)
 
     result: Dict[str, Any] = {
         "rows": serialized,
@@ -1614,6 +1815,26 @@ def _refresh_license_status(db: Session, user) -> None:
             pass
 
 
+def _refresh_hd_sla(db: Session) -> None:
+    """Persist each Help Desk ticket's live SLA status (helpdesk_native/sla_state.py)
+    right before the tickets dataset is read, so the report's agreement_status column,
+    filters and breakdowns count breaches exactly as the Help Desk dashboard does, even
+    when the 5-minute beat sweep hasn't run. Write-on-change; non-fatal."""
+    try:
+        from ..modules.helpdesk_native import sla_state
+        from ..modules.helpdesk_native.common import tenant_id as _hd_tid
+        tid = _hd_tid(db)
+        if tid is not None:
+            sla_state.sync_stored(db, tid)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("reporting: help desk SLA refresh failed", exc_info=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 @router.post("/export")
 def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends(require_auth)):
     """Stream one registered dataset to CSV/XLSX through the SAME filter/sort engine
@@ -1638,6 +1859,8 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
         _refresh_risk_snapshots(db, user)
     if body.dataset == "licenses":
         _refresh_license_status(db, user)
+    if body.dataset == "helpdesk_tickets":
+        _refresh_hd_sla(db)
 
     model = spec.model
     q = db.query(model)
@@ -1654,8 +1877,13 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     valid = set(spec.fields) | set(spec.user_fields.values())
     chosen = [c for c in body.columns if c in valid] or _report_columns(spec)
     headers = [spec.export_labels.get(c) or _col_label(c) for c in chosen]
-    out_rows = [[_cell_text(_fmt_duration(row.get(c)) if c in _DURATION_COLUMNS else row.get(c)) for c in chosen]
+    from ..modules.report_scheduler import house_dates, tenant_tz
+    tz_name = tenant_tz.tenant_tz_name(db, _tenant_id(user, db))
+    tz = tenant_tz.zone(tz_name)
+    out_rows = [[_cell_text(_duration_cell(c, row.get(c)), tz) for c in chosen]
                 for row in serialized]
+    if body.dataset.startswith(("helpdesk_", "hd_std_")):
+        out_rows = [[_hd_code_cell(v) for v in r] for r in out_rows]
 
     fmt = (body.format or "csv").lower()
     label = _dataset_label(body.dataset)
@@ -1669,7 +1897,7 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
         return _html_response(body.dataset, label, tenant_name, headers, out_rows, scope)
 
     from .search_router import _report_export  # lazy import: no load-time coupling
-    info = [("Report", label), ("Generated", datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")),
+    info = [("Report", label), ("Generated", f"{house_dates.fmt_datetime(datetime.utcnow(), tz)} ({tz_name})"),
             ("Tenant", tenant_name or "—"), ("Rows", len(out_rows)), ("Columns", len(headers)),
             ("Scope", scope)]
     if body.dataset == "sbp_inventory":
@@ -1733,7 +1961,7 @@ def timeline_dataset(body: TimelineBody, db: Session = Depends(get_db), user=Dep
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dataset '{body.dataset}' is not available.")
     if not _user_can(user, db, spec.permissions):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"You do not have permission to report on '{body.dataset}'.")
-    col = _timeline_column(spec)
+    col = None if spec.summary_builder is not None else _timeline_column(spec)  # groups: no time axis
     if col is None:
         return {"column": None, "points": []}
     months = max(1, min(int(body.months or TIMELINE_MONTHS), 36))
@@ -1780,6 +2008,8 @@ def aggregate_dataset(body: AggregateBody, db: Session = Depends(get_db), user=D
         )
     if body.dataset == "licenses":
         _refresh_license_status(db, user)
+    if body.dataset == "helpdesk_tickets":
+        _refresh_hd_sla(db)
 
     model = spec.model
     # Allowlist: real table columns that are filterable, sortable, or projected.

@@ -3,11 +3,18 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
   ShieldCheck, Layers, Timer, GitBranch, AlertTriangle, Users, Network, Building2, KeyRound,
-  Pencil, Trash2, Plus, ChevronRight, ChevronDown, ArrowRight, Archive, RotateCcw, type LucideIcon,
+  Pencil, Trash2, Plus, ChevronRight, ChevronDown, ArrowRight, Archive, RotateCcw, Gauge, type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 import { apiClient } from "@/lib/api";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle } from "../../_admin";
+import { KpisTab } from "./_kpis";
+import { HowThisWorks } from "../../_how";
+import { AiSuggest } from "../../_ai_assist";
+import { confirmDialog } from "../../_confirm";
+import { useQueryParam } from "@/lib/useQueryParam";
+import { humanize } from "@/lib/hdFormat";
 
 // Help Desk governance + org-mapping admin: the ITSM rules (priority matrix, SLA
 // targets, change types, risk matrix, CAB model, state transitions, incident
@@ -149,7 +156,7 @@ function MatrixGrid({ rows, cols, rowLabel, colLabel, cell }: {
           <tr>
             {cols.map((c) => (
               <th key={c} scope="col" className="min-w-[170px] border-b border-l border-slate-200 px-4 py-2 text-center font-medium normal-case tracking-normal text-slate-700 first:border-l-0">
-                {c}
+                {humanize(c)}
               </th>
             ))}
           </tr>
@@ -157,7 +164,7 @@ function MatrixGrid({ rows, cols, rowLabel, colLabel, cell }: {
         <tbody>
           {rows.map((r) => (
             <tr key={r} className="border-b border-slate-100 last:border-b-0">
-              <th scope="row" className="border-r border-slate-200 bg-slate-50/70 px-4 py-3 text-left font-medium text-[var(--color-text)]">{r}</th>
+              <th scope="row" className="border-r border-slate-200 bg-slate-50/70 px-4 py-3 text-left font-medium text-[var(--color-text)]">{humanize(r)}</th>
               {cols.map((c, ci) => (
                 <td key={c} className={`px-3 py-2.5 align-middle ${ci > 0 ? "border-l border-slate-100" : ""}`}>{cell(r, c)}</td>
               ))}
@@ -269,133 +276,47 @@ function PriorityMatrixTab() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 2. SLA targets
+// 2. SLA (read-only here; edited in Settings -> SLA, the one SLA screen)
 // ════════════════════════════════════════════════════════════════════════════
-type SlaForm = {
-  process: string; priority_label: string; priority_code: string; service_window: string;
-  response_minutes: string; resolution_minutes: string; notes: string;
-};
-
-function SlaModal({ target, defaultProcess, onClose, onSaved }: {
-  target: any | null; defaultProcess: string; onClose: () => void; onSaved: () => void;
-}) {
-  const [f, setF] = useState<SlaForm>({
-    process: target?.process || defaultProcess || "incident",
-    priority_label: target?.priority_label || "",
-    priority_code: target?.priority_code || "",
-    service_window: target?.service_window || "",
-    response_minutes: target?.response_minutes != null ? String(target.response_minutes) : "",
-    resolution_minutes: target?.resolution_minutes != null ? String(target.resolution_minutes) : "",
-    notes: target?.notes || "",
-  });
-  const { saving, err, save } = useSave(onSaved);
-  const set = (k: keyof SlaForm, v: string) => setF((x) => ({ ...x, [k]: v }));
-  const submit = () => save(() => {
-    const body = {
-      process: f.process,
-      priority_label: f.priority_label.trim(),
-      priority_code: f.priority_code.trim() || null,
-      service_window: f.service_window.trim() || null,
-      response_minutes: numOrNull(f.response_minutes),
-      resolution_minutes: numOrNull(f.resolution_minutes),
-      notes: f.notes.trim() || null,
-    };
-    return target ? call("patch", `${G}/sla-targets/${target.id}`, body) : call("post", `${G}/sla-targets`, body);
-  });
+function SlaSummaryTab() {
+  const pol = useHd<any>("/helpdesk/sla");
+  const tgt = useHd<any>(`${G}/sla-targets`);
+  const policies: any[] = toList(pol.data, "slas");
+  const targets: any[] = toList(tgt.data, "targets");
+  const hrs = (s?: number | null) => (s == null ? "—" : fmtMin(Math.round(s / 60)));
   return (
-    <Modal open onClose={onClose} title={target ? "Edit SLA target" : "New SLA target"}
-      subtitle="Response and resolution commitments per process and priority."
-      footer={<>
-        <Btn onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" busy={saving} onClick={submit} disabled={!f.priority_label.trim()}>{target ? "Save changes" : "Create target"}</Btn>
-      </>}>
-      <FormError msg={err} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Process" required>
-          <Select value={f.process} onChange={(e) => set("process", e.target.value)}>
-            {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </Select>
-        </Field>
-        <Field label="Priority label" required><Input value={f.priority_label} onChange={(e) => set("priority_label", e.target.value)} placeholder="e.g. P1 - Critical" /></Field>
-        <Field label="Priority code"><Input value={f.priority_code} onChange={(e) => set("priority_code", e.target.value)} placeholder="e.g. P1" /></Field>
-        <Field label="Service window"><Input value={f.service_window} onChange={(e) => set("service_window", e.target.value)} placeholder="e.g. 24x7" /></Field>
-        <Field label="Response (minutes)"><Input type="number" min={0} value={f.response_minutes} onChange={(e) => set("response_minutes", e.target.value)} /></Field>
-        <Field label="Resolution (minutes)"><Input type="number" min={0} value={f.resolution_minutes} onChange={(e) => set("resolution_minutes", e.target.value)} /></Field>
-      </div>
-      <div className="mt-3"><Field label="Notes"><Textarea value={f.notes} onChange={(e) => set("notes", e.target.value)} /></Field></div>
-    </Modal>
-  );
-}
-
-function SlaTargetsTab() {
-  const [proc, setProc] = useState("");
-  const hd = useHd<any>(proc ? `${G}/sla-targets?process=${encodeURIComponent(proc)}` : `${G}/sla-targets`);
-  const { err, busy, act } = useAct(hd.reload);
-  const [edit, setEdit] = useState<{ target: any | null } | null>(null);
-  const targets: any[] = toList(hd.data, "targets");
-  const groups = useMemo(() => {
-    const m = new Map<string, any[]>();
-    targets.forEach((t) => m.set(t.process, [...(m.get(t.process) || []), t]));
-    return PROCESSES.map(([p]) => [p, m.get(p) || []] as [string, any[]]).filter(([, l]) => l.length > 0);
-  }, [targets]);
-
-  const remove = (t: any) => {
-    if (!window.confirm(`Delete the SLA target “${t.priority_label}” (${procLabel(t.process)})? This cannot be undone.`)) return;
-    act(`del${t.id}`, () => call("delete", `${G}/sla-targets/${t.id}`));
-  };
-
-  return (
-    <Section title="SLA targets" description="Response and resolution targets by process and priority."
-      action={<div className="flex items-center gap-2">
-        <Select value={proc} onChange={(e) => setProc(e.target.value)} className="!w-44" aria-label="Filter by process">
-          <option value="">All processes</option>
-          {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </Select>
-        <RefreshBtn onClick={hd.reload} loading={hd.loading} />
-        <Btn variant="primary" icon={<Plus size={14} />} onClick={() => setEdit({ target: null })}>New target</Btn>
-      </div>}>
-      {err && <FormError msg={err} />}
-      <Gate hd={hd} what="SLA targets">
-        {groups.length === 0 ? (
-          proc ? (
-            <Empty icon={Timer} title={`No ${procLabel(proc).toLowerCase()} SLA targets`} hint="Try another process, or add a target for this one." />
-          ) : (
-            <EmptyAction icon={Timer} title="No SLA targets yet — add your first"
-              hint="Add a target to start tracking response and resolution times."
-              action={<Btn variant="primary" icon={<Plus size={14} />} onClick={() => setEdit({ target: null })}>New target</Btn>} />
-          )
-        ) : (
-          <div className="space-y-5">
-            {groups.map(([p, list]) => (
-              <div key={p}>
-                <div className="mb-2 flex items-center gap-2">
-                  <h3 className="text-sm font-semibold text-[var(--color-text)]">{procLabel(p)}</h3>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500">{list.length} target{list.length === 1 ? "" : "s"}</span>
-                </div>
-                <Table head={["Priority", "Code", "Service window", "Response", "Resolution", "Notes", ""]}>
-                  {list.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/60">
-                      <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.priority_label}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{t.priority_code || <Muted>—</Muted>}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{t.service_window || <Muted>—</Muted>}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.response_minutes)}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.resolution_minutes)}</td>
-                      <td className="max-w-[260px] truncate px-4 py-2.5 text-slate-500" title={t.notes || ""}>{t.notes || <Muted>—</Muted>}</td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex justify-end gap-1">
-                          <IconBtn title="Edit" onClick={() => setEdit({ target: t })}><Pencil size={14} /></IconBtn>
-                          <IconBtn title="Delete" danger disabled={busy === `del${t.id}`} onClick={() => remove(t)}><Trash2 size={14} /></IconBtn>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </Table>
-              </div>
+    <Section title="SLA" description="Read-only summary. Policies, process targets, warnings and holidays are edited in one place."
+      action={<Link href="/helpdesk/settings?tab=sla" className="inline-flex h-8 items-center gap-1.5 rounded-lg !bg-[#005B96] px-3 text-[13px] font-medium !text-white hover:opacity-90">Edit in Settings → SLA <ArrowRight size={14} /></Link>}>
+      <Gate hd={pol} what="SLA policies">
+        <h3 className="mb-2 text-sm font-semibold text-[var(--color-text)]">Policies</h3>
+        {policies.length === 0 ? <p className="mb-4 text-sm text-slate-400">No SLA policies.</p> : (
+          <Table head={["Policy", "Default", "Enabled", "Targets (response / resolution)"]}>
+            {policies.map((p) => (
+              <tr key={p.name}>
+                <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{p.service_level}</td>
+                <td className="px-4 py-2.5"><Pill on={!!p.default_sla} onLabel="Default" offLabel="—" /></td>
+                <td className="px-4 py-2.5"><Pill on={!!p.enabled} offLabel="Disabled" /></td>
+                <td className="px-4 py-2.5 text-slate-600">{(p.priorities || []).map((x: any) => `${x.priority || "?"} ${hrs(x.response_time)} / ${hrs(x.resolution_time)}`).join(" · ") || <Muted>—</Muted>}</td>
+              </tr>
             ))}
-          </div>
+          </Table>
         )}
       </Gate>
-      {edit && <SlaModal target={edit.target} defaultProcess={proc} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); hd.reload(); }} />}
+      <Gate hd={tgt} what="process targets">
+        <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Priority targets (the policies above mirror these)</h3>
+        {targets.length === 0 ? <p className="text-sm text-slate-400">No process targets.</p> : (
+          <Table head={["Process", "Priority", "Response", "Resolution"]}>
+            {targets.map((t) => (
+              <tr key={t.id}>
+                <td className="px-4 py-2.5 text-slate-600">{procLabel(t.process)}</td>
+                <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.priority_label}</td>
+                <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.response_minutes)}</td>
+                <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.resolution_minutes)}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Gate>
     </Section>
   );
 }
@@ -427,6 +348,7 @@ function ChangeTypeModal({ type, onClose, onSaved }: { type: any | null; onClose
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Standard" /></Field>
       </div>
       <div className="mt-3"><Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field></div>
+      <div className="mt-3"><AiSuggest form="change_type" text={{ name, code }} fields={{ description: [description, setDescription] }} /></div>
       <div className="mt-3 flex flex-wrap gap-6">
         <Toggle checked={requiresCab} onChange={setRequiresCab} label="Requires CAB review" />
         <Toggle checked={autoApprove} onChange={setAutoApprove} label="Auto-approve" />
@@ -581,8 +503,8 @@ function CabTab() {
   const { err, busy, act } = useAct(hd.reload);
   const [edit, setEdit] = useState<{ item: any | null } | null>(null);
   const items: any[] = toList(hd.data, "items");
-  const remove = (c: any) => {
-    if (!window.confirm(`Delete the CAB setting “${c.item}”? This cannot be undone.`)) return;
+  const remove = async (c: any) => {
+    if (!(await confirmDialog({ message: `Delete the CAB setting “${c.item}”? This cannot be undone.`, confirmLabel: "Delete", danger: true }))) return;
     act(`del${c.id}`, () => call("delete", `${G}/cab/${c.id}`));
   };
   return (
@@ -624,7 +546,7 @@ function CabTab() {
 // 6. State transitions
 // ════════════════════════════════════════════════════════════════════════════
 function TransitionsTab() {
-  const [proc, setProc] = useState("incident");
+  const [proc, setProc] = useQueryParam("process", "incident", PROCESSES.map(([v]) => v)); // reload/Back keep the process
   const hd = useHd<any>(`${G}/transitions?process=${encodeURIComponent(proc)}`);
   const st = useHd<any>("/helpdesk/ticket-statuses");
   const { err, busy, act } = useAct(hd.reload);
@@ -642,15 +564,15 @@ function TransitionsTab() {
     }));
     if (ok) { setGuard(""); setRole(""); }
   };
-  const remove = (t: any) => {
-    if (!window.confirm(`Remove the transition ${t.from_status || "?"} → ${t.to_status || "?"}?`)) return;
+  const remove = async (t: any) => {
+    if (!(await confirmDialog({ message: `Remove the transition ${t.from_status || "?"} → ${t.to_status || "?"}?`, confirmLabel: "Remove", danger: true }))) return;
     act(`del${t.id}`, () => call("delete", `${G}/transitions/${t.id}`));
   };
 
   return (
     <Section title="State transitions" description="Which status moves are allowed in each process lifecycle."
       action={<div className="flex items-center gap-2">
-        <Select value={proc} onChange={(e) => setProc(e.target.value)} className="!w-44" aria-label="Process">
+        <Select value={proc} onChange={(e) => setProc(e.target.value, { replace: true })} className="!w-44" aria-label="Process">
           {PROCESSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </Select>
         <RefreshBtn onClick={hd.reload} loading={hd.loading} />
@@ -788,8 +710,8 @@ function CategoriesTab() {
   const roots = tree.filter((r) => showRetired || r.enabled);
 
   const toggle = (id: number) => setCollapsed((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
-  const retire = (n: any) => {
-    if (!window.confirm(`Retire “${n.name}”? Existing tickets keep it; it is no longer offered for new tickets.`)) return;
+  const retire = async (n: any) => {
+    if (!(await confirmDialog({ message: `Retire “${n.name}”? Existing tickets keep it; it is no longer offered for new tickets.`, confirmLabel: "Retire", danger: true }))) return;
     act(`r${n.id}`, () => call("post", `${G}/incident-categories/${n.id}/retire`));
   };
   const enable = (n: any) => act(`r${n.id}`, () => call("patch", `${G}/incident-categories/${n.id}`, { enabled: true }));
@@ -860,6 +782,7 @@ function DepartmentModal({ dept, teams, onClose, onSaved }: { dept: any | null; 
         </Field>
       </div>
       <div className="mt-3"><Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field></div>
+      <div className="mt-3"><AiSuggest form="department" text={{ name, description }} fields={{ description: [description, setDescription], default_team: [teamId, setTeamId] }} /></div>
       {dept && <div className="mt-3"><Toggle checked={enabled} onChange={setEnabled} label="Enabled" /></div>}
     </Modal>
   );
@@ -872,8 +795,8 @@ function DepartmentsTab() {
   const [edit, setEdit] = useState<{ dept: any | null } | null>(null);
   const depts: any[] = toList(hd.data, "departments");
   const teams: any[] = toList(tm.data, "teams");
-  const retire = (d: any) => {
-    if (!window.confirm(`Retire the department “${d.name}”? Historic tickets keep it; it is no longer offered for new tickets.`)) return;
+  const retire = async (d: any) => {
+    if (!(await confirmDialog({ message: `Retire the department “${d.name}”? Historic tickets keep it; it is no longer offered for new tickets.`, confirmLabel: "Retire", danger: true }))) return;
     act(`ret${d.id}`, () => call("post", `${G}/departments/${d.id}/retire`));
   };
   return (
@@ -948,7 +871,7 @@ function RolesTab() {
     <Section title="Roles" description="Maps each Help Desk role to a CAIVA RBAC preset."
       action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
       <Gate hd={hd} what="roles">
-        {roles.length === 0 ? <Empty icon={KeyRound} title="No roles" hint="Roles appear once the ITSM workbook has been imported." /> : (
+        {roles.length === 0 ? <Empty icon={KeyRound} title="No roles" hint="Roles come from the ITSM baseline your CAIVA administrator loads when the workspace is set up. If this stays empty, ask them to load it; you can then map each role to a preset here." /> : (
           <Table head={["Code", "Name", "RBAC preset", "Description", ""]}>
             {roles.map((r) => (
               <tr key={r.id} className="hover:bg-slate-50/60">
@@ -978,19 +901,33 @@ function SupportGroupsTab() {
   const hd = useHd<any>(`${G}/support-groups`);
   const tm = useHd<any>("/helpdesk/teams");
   const { err, busy, act } = useAct(hd.reload);
+  const [modal, setModal] = useState<"one" | "tiers" | null>(null);
   const groups: any[] = toList(hd.data, "support_groups");
   const teams: any[] = toList(tm.data, "teams");
+  const remove = async (g: any) => {
+    if (!(await confirmDialog({ message: `Delete the support group ${g.code}? Tickets already in it keep the code but stop escalating through it.`, confirmLabel: "Delete", danger: true }))) return;
+    act(`del${g.id}`, () => call("delete", `${G}/support-groups/${g.id}`));
+  };
+  const actions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <RefreshBtn onClick={hd.reload} loading={hd.loading} />
+      <Btn icon={<Plus size={14} />} onClick={() => setModal("one")}>Add support group</Btn>
+      <Btn variant="primary" icon={<Layers size={14} />} onClick={() => setModal("tiers")}>Set up L1 / L2 / L3</Btn>
+    </div>
+  );
   return (
-    <Section title="Support groups" description="Maps each Help Desk support group to a CAIVA Administration team. Changes save immediately."
-      action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
+    <Section title="Support groups" description="Each support group points to a CAIVA team. Escalation moves a ticket L1 → L2 → L3 through groups coded GRP-NAME-L1, -L2 and -L3."
+      action={actions}>
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="support groups">
-        {groups.length === 0 ? <Empty icon={Users} title="No support groups" hint="Support groups appear once the ITSM workbook has been imported." /> : (
-          <Table head={["Code", "Name", "CAIVA team"]}>
+        {groups.length === 0 ? <Empty icon={Users} title="No support groups yet"
+          hint="Start with Set up L1 / L2 / L3: pick the team for each level and the escalation ladder is ready. When a ticket breaches its SLA it moves to the next level's team, which auto-assigns an agent." /> : (
+          <Table head={["Code", "Name", "Tier", "CAIVA team", ""]}>
             {groups.map((g) => (
               <tr key={g.id} className="hover:bg-slate-50/60">
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{g.code}</td>
                 <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{g.name || <Muted>—</Muted>}</td>
+                <td className="px-4 py-2.5 text-xs text-slate-600">{/L([1-3])$/i.test(g.code || "") ? `Support tier L${(g.code as string).slice(-1)} (escalation)` : <Muted>—</Muted>}</td>
                 <td className="w-72 px-4 py-2">
                   <Select value={g.team_id != null ? String(g.team_id) : ""} disabled={busy === `g${g.id}`}
                     aria-label={`CAIVA team for ${g.name || g.code}`}
@@ -1000,12 +937,87 @@ function SupportGroupsTab() {
                     {g.team_id != null && !teams.some((t) => t.id === g.team_id) && <option value={String(g.team_id)}>{g.team || `#${g.team_id}`}</option>}
                   </Select>
                 </td>
+                <td className="w-12 px-2 py-2 text-right">
+                  <IconBtn title={`Delete ${g.code}`} danger disabled={busy === `del${g.id}`} onClick={() => remove(g)}><Trash2 size={14} /></IconBtn>
+                </td>
               </tr>
             ))}
           </Table>
         )}
       </Gate>
+      {modal === "one" && <SupportGroupModal teams={teams} onClose={() => setModal(null)} onSaved={() => { setModal(null); hd.reload(); }} />}
+      {modal === "tiers" && <SupportTiersModal teams={teams} onClose={() => setModal(null)} onSaved={() => { setModal(null); hd.reload(); }} />}
     </Section>
+  );
+}
+
+function TeamPick({ value, onChange, teams, label }: { value: string; onChange: (v: string) => void; teams: any[]; label: string }) {
+  return (
+    <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>
+      <option value="">— pick a team —</option>
+      {teams.filter((t) => !t.disabled).map((t) => <option key={t.id} value={String(t.id)}>{t.team_name || t.name}</option>)}
+    </Select>
+  );
+}
+
+function SupportGroupModal({ teams, onClose, onSaved }: { teams: any[]; onClose: () => void; onSaved: () => void }) {
+  const [code, setCode] = useState("GRP-");
+  const [name, setName] = useState("");
+  const [team, setTeam] = useState("");
+  const { saving, err, save } = useSave(onSaved);
+  const valid = /^GRP-[A-Z0-9]{1,20}(-L[1-3])?$/.test(code) && !!name.trim();
+  const submit = () => save(() => call("post", `${G}/support-groups`, { code, name: name.trim(), team_id: team ? Number(team) : null }));
+  return (
+    <Modal open onClose={onClose} title="Add support group"
+      footer={<>
+        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn variant="primary" busy={saving} onClick={submit} disabled={!valid}>Add group</Btn>
+      </>}>
+      <FormError msg={err} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Code" required hint="GRP-NAME, or GRP-NAME-L1 / -L2 / -L3 for an escalation level. Capitals and digits.">
+          <Input value={code} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))} placeholder="GRP-NETWORK-L1" />
+        </Field>
+        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Network L1" /></Field>
+        <Field label="CAIVA team" hint="The team that works tickets in this group."><TeamPick value={team} onChange={setTeam} teams={teams} label="CAIVA team" /></Field>
+      </div>
+    </Modal>
+  );
+}
+
+function SupportTiersModal({ teams, onClose, onSaved }: { teams: any[]; onClose: () => void; onSaved: () => void }) {
+  const [label, setLabel] = useState("Service Desk");
+  const [stem, setStem] = useState("SD");
+  const [l1, setL1] = useState("");
+  const [l2, setL2] = useState("");
+  const [l3, setL3] = useState("");
+  const { saving, err, save } = useSave(onSaved);
+  const valid = /^[A-Z0-9]{1,20}$/.test(stem) && !!label.trim() && !!l1 && !!l2 && !!l3;
+  const submit = () => save(() => call("post", `${G}/support-groups/tiers`, {
+    stem, label: label.trim(), l1_team_id: Number(l1), l2_team_id: Number(l2), l3_team_id: Number(l3),
+  }));
+  return (
+    <Modal open onClose={onClose} title="Set up L1 / L2 / L3"
+      footer={<>
+        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn variant="primary" busy={saving} onClick={submit} disabled={!valid}>Create the three levels</Btn>
+      </>}>
+      <FormError msg={err} />
+      <p className="mb-3 text-[13px] text-slate-600">
+        Creates GRP-{stem || "…"}-L1, -L2 and -L3. A ticket starts at L1; when it breaches its SLA it moves to L2, then L3,
+        and the new level&apos;s team auto-assigns an agent. The same team can serve more than one level. The SLA times
+        themselves stay as set in Settings → SLA.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Name" required><Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Service Desk" /></Field>
+        <Field label="Short code" required hint="Capitals and digits, used in GRP-CODE-L1.">
+          <Input value={stem} onChange={(e) => setStem(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 20))} placeholder="SD" />
+        </Field>
+        <Field label="L1 team (first line)" required><TeamPick value={l1} onChange={setL1} teams={teams} label="L1 team" /></Field>
+        <Field label="L2 team" required><TeamPick value={l2} onChange={setL2} teams={teams} label="L2 team" /></Field>
+        <Field label="L3 team" required><TeamPick value={l3} onChange={setL3} teams={teams} label="L3 team" /></Field>
+      </div>
+    </Modal>
   );
 }
 
@@ -1015,24 +1027,33 @@ function SupportGroupsTab() {
 // Two groups: the ITSM rulebook, then the mapping onto AVA's org structure.
 const TABS: { id: string; label: string; icon: LucideIcon; group: "rules" | "org"; Comp: () => JSX.Element }[] = [
   { id: "priority", label: "Priority matrix", icon: Layers, group: "rules", Comp: PriorityMatrixTab },
-  { id: "sla", label: "SLA targets", icon: Timer, group: "rules", Comp: SlaTargetsTab },
+  { id: "sla", label: "SLA", icon: Timer, group: "rules", Comp: SlaSummaryTab },
   { id: "change-types", label: "Change types", icon: GitBranch, group: "rules", Comp: ChangeTypesTab },
   { id: "risk", label: "Risk matrix", icon: AlertTriangle, group: "rules", Comp: RiskMatrixTab },
   { id: "cab", label: "CAB config", icon: ShieldCheck, group: "rules", Comp: CabTab },
   { id: "transitions", label: "State transitions", icon: ArrowRight, group: "rules", Comp: TransitionsTab },
   { id: "categories", label: "Incident categories", icon: Network, group: "rules", Comp: CategoriesTab },
+  { id: "kpis", label: "KPI targets", icon: Gauge, group: "rules", Comp: KpisTab },
   { id: "departments", label: "Departments", icon: Building2, group: "org", Comp: DepartmentsTab },
   { id: "roles", label: "Roles", icon: KeyRound, group: "org", Comp: RolesTab },
   { id: "groups", label: "Support groups", icon: Users, group: "org", Comp: SupportGroupsTab },
 ];
 
 export default function GovernancePage() {
-  const [tab, setTab] = useState(TABS[0].id);
+  // ?tab= in the URL: Back returns to the previous section, reload keeps it
+  const [tab, setTab] = useQueryParam("tab", TABS[0].id, TABS.map((t) => t.id));
   const active = TABS.find((t) => t.id === tab) || TABS[0];
   const Active = active.Comp;
   return (
     <div className="space-y-5 p-6">
       <PageHeader icon={ShieldCheck} title="Governance & Org Mapping" subtitle="ITSM rules, lifecycle and the mapping of Help Desk roles, groups and departments to CAIVA" />
+      <HowThisWorks>
+        These are the rules every ticket follows. The tabs on the left set how a ticket behaves: its priority from impact
+        and urgency, its SLA, which status moves are allowed, and how changes are typed, risk-scored and sent to CAB. The{" "}
+        <b>Org mapping</b> tabs tie Help Desk departments, roles and support groups to your CAIVA teams and permissions, so
+        routing and approvals reach real people. Changes apply to new actions straight away; existing tickets are not
+        rewritten. Start with the Priority matrix and Departments.
+      </HowThisWorks>
       <div role="tablist" aria-label="Governance sections" className="flex flex-wrap items-end gap-1 border-b border-slate-200">
         {TABS.map((t, idx) => {
           const Icon = t.icon;

@@ -5,13 +5,19 @@ Talks to `msfrpcd` over its HTTPS RPC interface. Pulls successful
 on this host" — boosts vuln priority and links into the pen-test
 findings register.
 
-Auth: token-based. `msfrpcd -P <password>` issues a token via
-`auth.login`. We cache the token in `oauth_tokens['msfrpc_token']`
-so we don't re-auth on every call.
+Auth: token-based. `auth.login(user, pass)` issues a temporary token
+(msfrpcd expires it after ~5 minutes idle); every other call passes it as the
+first argument. A 401 (expired / invalid token) triggers one re-login. Errors
+come back as a MessagePack map {error, error_class, error_message} with the
+HTTP status msfrpcd chose (401 auth, 500 otherwise).
 
-Note: the `python-msfrpc` library is unmaintained — this adapter
-talks MessagePack-RPC directly over HTTPS using `requests` + the
-official msgpack-python lib.
+CVEs come from each exploit module's own references (`module.info` →
+references [["CVE", "2017-0143"], ...]), falling back to a cve_YYYY_NNNN
+module name.
+
+Encoding: MessagePack via `ormsgpack` (a pinned backend dependency). Ruby
+msgpack sends binary-encoded strings and integer session ids as map keys, so
+replies are decoded with OPT_NON_STR_KEYS and bytes turned back into text.
 """
 from __future__ import annotations
 
@@ -20,7 +26,9 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import requests
+import ormsgpack
+
+from .. import guarded_http as requests
 
 from ..base import ConnectionTestResult, ExploitConfirmation, PenTestAdapter
 from ..registry import ProviderField, ProviderMeta
@@ -28,56 +36,90 @@ from ..registry import ProviderField, ProviderMeta
 logger = logging.getLogger(__name__)
 
 
+class _Unauthorized(RuntimeError):
+    pass
+
+
+def _text(v: Any) -> Any:
+    """msgpack bin -> str, recursively (keys and values)."""
+    if isinstance(v, bytes):
+        return v.decode("utf-8", "replace")
+    if isinstance(v, dict):
+        return {_text(k): _text(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_text(x) for x in v]
+    return v
+
+
 class MetasploitAdapter(PenTestAdapter):
     provider = "metasploit"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._cve_cache: Dict[str, List[str]] = {}
 
     # ─── Helpers ────────────────────────────────────────────────────
 
     def _rpc(self, method: str, *args: Any) -> Any:
-        try:
-            import msgpack
-        except ImportError as exc:
-            raise RuntimeError(
-                "Metasploit adapter requires the `msgpack` Python package. "
-                "Install it in the worker image before enabling this connector."
-            ) from exc
-
-        token = self.oauth_tokens.get("msfrpc_token")
-        if not token and method != "auth.login":
-            token = self._login(msgpack)
-
-        # auth.login is the only method that doesn't take the token as first arg
         if method == "auth.login":
-            payload = [method, *args]
-        else:
-            payload = [method, token, *args]
+            return self._send([method, *args])
+        token = self.oauth_tokens.get("msfrpc_token") or self._login()
+        try:
+            return self._send([method, token, *args])
+        except _Unauthorized:
+            return self._send([method, self._login(), *args])  # temporary token expired
 
-        body = msgpack.packb(payload, use_bin_type=False)
+    def _send(self, payload: List[Any]) -> Any:
         resp = requests.post(
             f"{self.console_url}/api/",
-            data=body,
+            data=ormsgpack.packb(payload),
             headers={"Content-Type": "binary/message-pack"},
             verify=self.verify_ssl,
             timeout=30,
         )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"msfrpcd returned {resp.status_code}: {resp.text[:200]}"
-            )
-        return msgpack.unpackb(resp.content, raw=False)
+        try:
+            body = _text(ormsgpack.unpackb(resp.content, option=ormsgpack.OPT_NON_STR_KEYS)) if resp.content else None
+        except ormsgpack.MsgpackDecodeError:
+            body = None
+        if resp.status_code == 401:
+            raise _Unauthorized("msfrpcd rejected the credentials or token (401)")
+        err = body.get("error_message") if isinstance(body, dict) and body.get("error") else None
+        if resp.status_code != 200 or err:
+            raise RuntimeError(f"msfrpcd {payload[0]} failed ({resp.status_code}): {str(err or '')[:200]}".rstrip(": "))
+        return body
 
-    def _login(self, msgpack_mod) -> str:
+    def _login(self) -> str:
         user = self.credentials.get("username") or "msf"
         pwd = self.credentials.get("password")
         if not pwd:
             raise RuntimeError("Metasploit credentials missing password")
-        reply = self._rpc("auth.login", user, pwd)
-        token = reply.get("token") if isinstance(reply, dict) else None
+        try:
+            reply = self._rpc("auth.login", user, pwd)
+        except _Unauthorized:
+            raise RuntimeError("msfrpcd login failed (401) — check the RPC username and password") from None
+        token = reply.get("token") if isinstance(reply, dict) and reply.get("result") == "success" else None
         if not token:
-            raise RuntimeError(f"msfrpcd auth.login failed: {reply!r}")
+            raise RuntimeError("msfrpcd auth.login returned no token")
         # Cache for next call within the adapter lifetime.
         self.oauth_tokens["msfrpc_token"] = token
         return token
+
+    def _module_cves(self, module: str) -> List[str]:
+        """CVE references of an exploit module, e.g. exploit/windows/smb/ms17_010_eternalblue."""
+        if module in self._cve_cache:
+            return self._cve_cache[module]
+        kind, _, name = module.partition("/")
+        cves: List[str] = []
+        if kind and name:
+            try:
+                info = self._rpc("module.info", kind, name)
+                for ref in (info or {}).get("references") or []:
+                    if isinstance(ref, (list, tuple)) and len(ref) == 2 and str(ref[0]).upper() == "CVE":
+                        cves.append(f"CVE-{ref[1]}")
+            except RuntimeError as exc:  # module renamed / removed since the session opened
+                logger.info("msfrpcd module.info %s failed: %s", module, exc)
+        self._cve_cache[module] = cves or _cves_from_exploit_name(module)
+        return self._cve_cache[module]
 
     # ─── BaseConnectorAdapter ───────────────────────────────────────
 
@@ -103,6 +145,10 @@ class MetasploitAdapter(PenTestAdapter):
         since: Optional[datetime] = None,
         limit: int = 500,
     ) -> List[ExploitConfirmation]:
+        # last_sync_at is naive UTC; comparing it to the aware session times raised
+        # TypeError, failing every sync after the first one.
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
         sessions_reply = self._rpc("session.list")
         if not isinstance(sessions_reply, dict):
             return []
@@ -121,9 +167,9 @@ class MetasploitAdapter(PenTestAdapter):
 
             exploit = info.get("via_exploit") or info.get("exploit") or ""
             host = info.get("session_host") or info.get("target_host")
-            ip = info.get("tunnel_peer") or info.get("ip")
-            # CVEs are inferred from the exploit module name when not annotated.
-            cve_ids = _cves_from_exploit_name(exploit)
+            peer = str(info.get("tunnel_peer") or "")  # "10.0.0.5:49160" -> the target address
+            ip = peer.rsplit(":", 1)[0] if ":" in peer else (peer or info.get("ip"))
+            cve_ids = self._module_cves(exploit) if exploit else []
 
             confirmations.append(ExploitConfirmation(
                 source_id=str(sess_id),

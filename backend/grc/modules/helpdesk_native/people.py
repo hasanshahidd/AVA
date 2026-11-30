@@ -11,16 +11,15 @@ logic the read side left out —
   * HD Customer (doctype/hd_customer/hd_customer.py + api/customer.py): create /
     update / delete (delete-or-unlink tickets via a flag), membership via
     HDCustomerMember, primary-contact, manager flag.
-Contact CRUD lives in contacts.py; this module reuses it for the customer
-primary-contact create path and for list_contacts.
+Contact CRUD lives in contacts.py.
 
 Conversions / gaps (noted, not faked):
   * agent_name <-> User sync (hd_agent.before_save) — AVA just stores agent_name;
     there is no two-way write back to a User row.
-  * role grants (hd_agent.set_user_roles / update_agent_role; customer
-    sync_contact_role) map to AVA's own RBAC (UserRole/Role rows), which is NOT
-    written from here (would require editing auth/RBAC outside these files). The
-    membership `is_manager` flag IS stored; the matching AVA role grant is not.
+  * role grants: Help Desk access (requester / agent / admin) is granted via
+    /hd-roles onto the preset RBAC roles (see the WRITE section below).
+    hd_agent.update_agent_role and customer sync_contact_role write no AVA role:
+    the membership `is_manager` flag IS stored; no matching role grant is made.
   * realtime availability broadcast (hd_agent.publish_availability_update) — no
     socket layer natively; omitted.
   * invites (customer.add_primary_contact / invite_contacts) — intent is honoured
@@ -31,7 +30,7 @@ Conversions / gaps (noted, not faked):
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -43,12 +42,13 @@ from ...models import (
     HDCustomerMember,
     HDTicket,
     Role,
+    RolePermission,
     Team,
     UserRole,
     get_db,
 )
 from ...routers.auth_router import require_auth
-from . import agent_status, contacts
+from . import agent_status, vip
 from .audit import hd_audit
 from .common import require_settings_manage, require_settings_view, tenant_id
 
@@ -77,12 +77,15 @@ def list_agents(db: Session, tid: int) -> dict:
             e = (m.user.email or "").lower() if m.user else ""
             if e:
                 email_teams.setdefault(e, []).append(team.name)
+    from .workable import workable  # r5-ops: pickers offer only people whose role can work tickets
+    able = workable(db, [a.user for a in rows if a.user])
     return {"agents": [{
         "name": a.user,
         "agent_name": a.agent_name or a.user,
         "email": a.user,
         "availability": a.availability or ("Active" if a.is_active else "Unavailable"),
         "is_active": bool(a.is_active),
+        "can_work": a.user in able,
         "teams": email_teams.get((a.user or "").lower(), []),
     } for a in rows]}
 
@@ -111,8 +114,17 @@ def list_teams(db: Session, tid: int) -> dict:
         "team_name": t.name,
         "assignment_rule": None,
         "disabled": not bool(t.is_active),
-        "members": [{"name": m.user.email} for m in t.members if m.user and m.user.email],
+        "members": _members(db, t),
     } for t in rows]}
+
+
+def _members(db: Session, team: Team) -> list:
+    """Member logins + their weighted-assignment share (r3-assign; one guarded query per team)."""
+    from .assignment import member_weights  # lazy: assignment is the engine, people the API layer
+    emails = [m.user.email for m in team.members if m.user and m.user.email]
+    weights = member_weights(db, team, emails)
+    return [{"name": m.user.email, "user_id": m.user_id, "weight": weights[m.user.email]}
+            for m in team.members if m.user and m.user.email]
 
 
 def list_customers(db: Session, tid: int) -> dict:
@@ -132,17 +144,31 @@ def list_customers(db: Session, tid: int) -> dict:
         .order_by(HDCustomer.customer_name.asc())
         .all()
     )
+    # members per customer in one query (Customers → Contacts panel)
+    members: dict[int, list] = {}
+    for m, ct in (
+        db.query(HDCustomerMember, HDContact)
+        .join(HDCustomer, HDCustomer.id == HDCustomerMember.customer_id)
+        .join(HDContact, HDContact.id == HDCustomerMember.contact_id)
+        .filter(HDCustomer.tenant_id == tid, HDContact.tenant_id == tid)
+        .order_by(HDCustomerMember.idx.asc(), HDCustomerMember.id.asc())
+        .all()
+    ):
+        members.setdefault(m.customer_id, []).append({
+            "contact": str(ct.id),
+            "full_name": " ".join(x for x in (ct.first_name, ct.last_name) if x) or ct.email_id,
+            "email_id": ct.email_id,
+            "is_manager": bool(m.is_manager),
+        })
     return {"customers": [{
         "name": str(c.id),
         "customer_name": c.customer_name or str(c.id),
         "domain": c.domain,
         "contacts_count": counts.get(c.id, 0),
+        "primary_contact": c.primary_contact,
+        "contacts": members.get(c.id, []),
+        "is_vip": bool(c.is_vip),  # r3-assign
     } for c in rows]}
-
-
-def list_contacts(db: Session, tid: int) -> dict:
-    """§A9. Real rows now — delegated to the native contact store (contacts.py)."""
-    return contacts.list_contacts(db, tid)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -275,6 +301,7 @@ class CustomerCreate(BaseModel):
     image: str | None = None
     country: str | None = None
     primary_contact: PrimaryContact | None = None
+    is_vip: bool | None = None  # r3-assign
 
 
 class CustomerUpdate(BaseModel):
@@ -283,10 +310,11 @@ class CustomerUpdate(BaseModel):
     domain: str | None = None
     image: str | None = None
     country: str | None = None
+    is_vip: bool | None = None  # r3-assign
 
 
 class AddContacts(BaseModel):
-    contacts: list[str]             # HDContact ids (§A9 `name`)
+    contacts: list[str] = Field(max_length=200)  # HDContact ids (§A9 `name`)
     role: str = "HD Customer"       # "HD Customer" | "HD Customer Manager"
 
 
@@ -352,6 +380,7 @@ def create_customer(db: Session, tid: int, payload: dict, actor: str | None) -> 
     )
     db.add(row)
     db.flush()                      # need row.id for membership
+    vip.set_flag(db, tid, row, payload.get("is_vip"), entity="customer", actor=actor)  # r3-assign
 
     pc = payload.get("primary_contact")
     if pc and pc.get("email"):
@@ -376,13 +405,14 @@ def create_customer(db: Session, tid: int, payload: dict, actor: str | None) -> 
     return {"ok": True, "name": str(row.id)}
 
 
-def update_customer(db: Session, tid: int, name: str, payload: dict) -> dict:
+def update_customer(db: Session, tid: int, name: str, payload: dict, actor: str | None = None) -> dict:
     c = _get_customer(db, tid, name)
     if not c:
         raise HTTPException(status_code=404, detail="not found")
     for field in ("customer_name", "customer_type", "domain", "image", "country"):
         if payload.get(field) is not None:
             setattr(c, field, payload[field])
+    vip.set_flag(db, tid, c, payload.get("is_vip"), entity="customer", actor=actor)  # r3-assign
     db.commit()
     return {"ok": True}
 
@@ -459,13 +489,16 @@ def set_customer_primary_contact(db: Session, tid: int, name: str, contact: str)
         cid = int(contact)
     except (TypeError, ValueError):
         raise HTTPException(status_code=404, detail="not found")
+    # the contact must be this tenant's: _set_primary also adds the membership
+    if not db.query(HDContact.id).filter(HDContact.id == cid, HDContact.tenant_id == tid).first():
+        raise HTTPException(status_code=404, detail="contact not found")
     _set_primary(db, c, cid)
     db.commit()
     return {"ok": True}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# endpoints (people_write_router — not mounted yet, cutover is a later step)
+# endpoints (people_write_router, mounted in router.py)
 # ═══════════════════════════════════════════════════════════════════════════
 @people_write_router.post("/agents")
 def agent_create(body: AgentCreate, db: Session = Depends(get_db),
@@ -498,8 +531,8 @@ def customer_create(body: CustomerCreate, db: Session = Depends(get_db),
 
 @people_write_router.post("/customers/{name}/update")
 def customer_update(name: str, body: CustomerUpdate, db: Session = Depends(get_db),
-                    _: bool = Depends(require_settings_manage)):
-    return update_customer(db, tenant_id(db), name, body.model_dump(exclude_unset=True))
+                    current_user: GRCUser = Depends(require_auth), _: bool = Depends(require_settings_manage)):
+    return update_customer(db, tenant_id(db), name, body.model_dump(exclude_unset=True), actor=current_user.email)
 
 
 @people_write_router.delete("/customers/{name}")
@@ -510,40 +543,60 @@ def customer_delete(name: str, delete_tickets: bool = False, db: Session = Depen
 
 @people_write_router.post("/customers/{name}/contacts")
 def customer_add_contacts(name: str, body: AddContacts, db: Session = Depends(get_db),
+                          current_user: GRCUser = Depends(require_auth),
                           _: bool = Depends(require_settings_manage)):
-    return add_customer_contacts(db, tenant_id(db), name, body.contacts, body.role)
+    tid = tenant_id(db)
+    res = add_customer_contacts(db, tid, name, body.contacts, body.role)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="customer.contacts_add",
+             entity="customer", entity_id=name, after={"contacts": res["added"], "role": body.role})
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    return res
 
 
 @people_write_router.delete("/customers/{name}/contacts/{contact}")
 def customer_remove_contact(name: str, contact: str, db: Session = Depends(get_db),
+                            current_user: GRCUser = Depends(require_auth),
                             _: bool = Depends(require_settings_manage)):
-    return remove_customer_contact(db, tenant_id(db), name, contact)
+    tid = tenant_id(db)
+    res = remove_customer_contact(db, tid, name, contact)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="customer.contact_remove",
+             entity="customer", entity_id=name, before={"contact": contact})
+    db.commit()
+    return res
 
 
 @people_write_router.post("/customers/{name}/primary-contact")
 def customer_primary_contact(name: str, body: PrimaryBody, db: Session = Depends(get_db),
+                             current_user: GRCUser = Depends(require_auth),
                              _: bool = Depends(require_settings_manage)):
-    return set_customer_primary_contact(db, tenant_id(db), name, body.contact)
+    tid = tenant_id(db)
+    before = getattr(_get_customer(db, tid, name), "primary_contact", None)
+    res = set_customer_primary_contact(db, tid, name, body.contact)
+    hd_audit(db, tenant_id=tid, actor_email=current_user.email, action="customer.primary_contact",
+             entity="customer", entity_id=name, before={"primary_contact": before},
+             after={"primary_contact": body.contact})
+    db.commit()
+    return res
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# WRITE — Help Desk roles ↔ AVA RBAC (grc_roles / grc_user_roles)
+# WRITE — Help Desk access (requester / agent / admin) ↔ AVA RBAC
 #
-# "Make someone an agent / manager." Frappe granted its own role doctypes; AVA's
-# equivalent is the native RBAC (Role + UserRole). These endpoints map the four
-# Help Desk roles onto tenant-scoped Role rows (find-or-create) and link/unlink
-# the user via UserRole. Tenant isolation: every Role/UserRole row is filtered by
-# tenant_id, and the per-tenant DB means any grc_users row belongs to this tenant.
-# Note: this grants the ROLE membership; wiring a role to concrete helpdesk
-# permissions (grc_role_permissions) is done in Admin → Roles and is out of scope
-# here (we do not fabricate permission grants).
+# The three Help Desk access levels ARE the preset RBAC roles seeded by
+# itsm_seed.seed_hd_roles (Role + RolePermission rows carrying the helpdesk:*
+# permissions), so a grant here gives real access — it is the same Role/UserRole
+# link Administration → Users writes, narrowed to these three roles. Granting
+# Agent also registers the user as an HDAgent (assignable) and reactivates a
+# previously revoked one; revoking Agent deactivates the HDAgent row (history and
+# assignments are kept). Every Role/UserRole query is tenant-filtered; the
+# per-tenant DB means any grc_users row belongs to this tenant.
 # ═══════════════════════════════════════════════════════════════════════════
 HD_ROLES = {
-    "agent": "HD Agent",
-    "agent_manager": "HD Agent Manager",
-    "customer": "HD Customer",
-    "customer_manager": "HD Customer Manager",
+    "requester": "Help Desk Requester",
+    "agent": "Help Desk Agent",
+    "admin": "Help Desk Admin",
 }
+PLATFORM_ADMIN_ROLE = "Administrator"
 
 
 class HdRoleBody(BaseModel):
@@ -558,37 +611,38 @@ def _hd_role_label(role: str) -> str:
     return label
 
 
-def _find_or_create_role(db: Session, tid: int, label: str) -> Role:
-    row = (
-        db.query(Role)
-        .filter(Role.tenant_id == tid, Role.name == label)
-        .first()
-    )
+def _preset_role(db: Session, tid: int, label: str) -> Role:
+    """The seeded preset role; seeds the presets (idempotent) when it is missing,
+    so a grant never creates a permission-less look-alike role."""
+    q = db.query(Role).filter(Role.tenant_id == tid, Role.name == label)
+    row = q.first()
     if not row:
-        row = Role(tenant_id=tid, name=label,
-                   description="Help Desk role", is_system_role=False)
-        db.add(row)
-        db.flush()                             # need row.id for the UserRole link
+        from .itsm_seed import seed_hd_roles  # lazy: itsm_seed is the boot seeder
+        seed_hd_roles(db, tid)
+        row = q.first()
+    if not row:
+        raise HTTPException(status_code=409, detail=f"The '{label}' role could not be set up")
     return row
 
 
 def list_hd_roles(db: Session, tid: int) -> dict:
-    """Every tenant user with the Help Desk roles they currently hold. The role
-    catalogue is the fixed four; a user's `roles` list carries the HD_ROLES keys
-    they are granted (keyed off the Role name, tenant-scoped)."""
+    """Every active tenant user with the Help Desk access levels they hold, plus
+    whether they are a platform Administrator (who has every level implicitly)."""
+    names = list(HD_ROLES.values()) + [PLATFORM_ADMIN_ROLE]
     label_to_key = {v: k for k, v in HD_ROLES.items()}
-    # user_id -> set(role keys) for HD roles only
     grants: dict[int, set] = {}
+    admins: set = set()
     rows = (
         db.query(UserRole.user_id, Role.name)
         .join(Role, Role.id == UserRole.role_id)
-        .filter(UserRole.tenant_id == tid, Role.name.in_(list(HD_ROLES.values())))
+        .filter(UserRole.tenant_id == tid, Role.tenant_id == tid, Role.name.in_(names))
         .all()
     )
     for uid, rname in rows:
-        key = label_to_key.get(rname)
-        if key:
-            grants.setdefault(uid, set()).add(key)
+        if rname == PLATFORM_ADMIN_ROLE:
+            admins.add(uid)
+        elif rname in label_to_key:
+            grants.setdefault(uid, set()).add(label_to_key[rname])
     users = (
         db.query(GRCUser)
         .filter(GRCUser.is_active.is_(True))
@@ -602,8 +656,35 @@ def list_hd_roles(db: Session, tid: int) -> dict:
             "email": u.email,
             "display_name": u.display_name or u.username or u.email,
             "roles": sorted(grants.get(u.id, set())),
+            "platform_admin": u.id in admins,
         } for u in users],
     }
+
+
+def _sync_agent(db: Session, tid: int, user: GRCUser, active: bool) -> None:
+    """Agent grant ⇒ an active HDAgent row (create or reactivate); revoke ⇒ inactive."""
+    if not user.email:
+        return
+    agent = _get_agent(db, tid, user.email)
+    if agent:
+        agent.is_active = active
+    elif active:
+        db.add(HDAgent(tenant_id=tid, user=user.email,
+                       agent_name=user.display_name or user.email, is_active=True))
+
+
+def _reassert_preset(db: Session, role_row: Role, label: str) -> None:
+    """Put the preset back to exactly its seeded permissions before handing it out, so an
+    extra permission someone added to the preset role can't be granted through it."""
+    from ...routers.admin_router import _get_or_create_permission  # lazy: avoid import cycle
+    from .itsm_seed import _HD_ROLES
+    wanted = {p.id for p in (_get_or_create_permission(db, n) for n in _HD_ROLES[label]["permissions"]) if p}
+    have = {pid for (pid,) in db.query(RolePermission.permission_id).filter(RolePermission.role_id == role_row.id)}
+    if have - wanted:
+        db.query(RolePermission).filter(RolePermission.role_id == role_row.id,
+                                        RolePermission.permission_id.in_(have - wanted)).delete(synchronize_session=False)
+    for pid in wanted - have:
+        db.add(RolePermission(role_id=role_row.id, permission_id=pid))
 
 
 def grant_hd_role(db: Session, tid: int, user_id: int, role: str, actor_id: int | None) -> dict:
@@ -611,7 +692,10 @@ def grant_hd_role(db: Session, tid: int, user_id: int, role: str, actor_id: int 
     user = db.query(GRCUser).filter(GRCUser.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    role_row = _find_or_create_role(db, tid, label)
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="This user account is deactivated; reactivate it first.")
+    role_row = _preset_role(db, tid, label)
+    _reassert_preset(db, role_row, label)
     existing = (
         db.query(UserRole)
         .filter(UserRole.tenant_id == tid, UserRole.user_id == user_id,
@@ -621,6 +705,8 @@ def grant_hd_role(db: Session, tid: int, user_id: int, role: str, actor_id: int 
     if not existing:
         db.add(UserRole(user_id=user_id, role_id=role_row.id, tenant_id=tid,
                         assigned_by=actor_id))
+    if label == HD_ROLES["agent"]:
+        _sync_agent(db, tid, user, active=True)
     db.commit()
     return {"ok": True}
 
@@ -630,12 +716,24 @@ def revoke_hd_role(db: Session, tid: int, user_id: int, role: str) -> dict:
     role_row = (
         db.query(Role).filter(Role.tenant_id == tid, Role.name == label).first()
     )
+    if role_row and label == HD_ROLES["admin"]:
+        others = (db.query(UserRole.id).join(GRCUser, GRCUser.id == UserRole.user_id)
+                  .filter(UserRole.tenant_id == tid, UserRole.role_id == role_row.id,
+                          UserRole.user_id != user_id, GRCUser.is_active.is_(True)).count())
+        held = db.query(UserRole.id).filter(UserRole.tenant_id == tid, UserRole.role_id == role_row.id,
+                                            UserRole.user_id == user_id).first()
+        if held and not others:
+            raise HTTPException(status_code=409, detail="This is the last Help Desk Admin. Grant the role to someone else first.")
     if role_row:
         db.query(UserRole).filter(
             UserRole.tenant_id == tid, UserRole.user_id == user_id,
             UserRole.role_id == role_row.id,
         ).delete(synchronize_session=False)
-        db.commit()
+    if label == HD_ROLES["agent"]:
+        user = db.query(GRCUser).filter(GRCUser.id == user_id).first()
+        if user:
+            _sync_agent(db, tid, user, active=False)
+    db.commit()
     return {"ok": True}
 
 
@@ -656,6 +754,7 @@ def hd_role_grant(body: HdRoleBody, request: Request, db: Session = Depends(get_
         entity_id=body.user_id, after={"user_id": body.user_id, "role": body.role},
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return res
 
 
@@ -672,4 +771,5 @@ def hd_role_revoke(body: HdRoleBody, request: Request, db: Session = Depends(get
         entity_id=body.user_id, before={"user_id": body.user_id, "role": body.role},
         request=request,
     )
+    db.commit()  # the request session rolls back after the endpoint: persist the audit row
     return res

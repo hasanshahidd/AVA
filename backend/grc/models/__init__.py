@@ -39,7 +39,22 @@ from ._asset_risk_snapshot import AssetRiskSnapshot  # noqa: F401 - AVA risk pos
 from ._60_helpdesk_native_models import *  # noqa: F401,F403 - AVA-native Help Desk engine models
 from ._61_helpdesk_mail_models import *  # noqa: F401,F403 - AVA-native Help Desk email model
 from ._62_helpdesk_itsm_models import *  # noqa: F401,F403 - AVA-native Help Desk ITSM foundation (workbook ingest)
+from ._63_helpdesk_escalation_models import *  # noqa: F401,F403 - Help Desk SLA watch + escalation rules
+from ._64_helpdesk_major_approval_models import *  # noqa: F401,F403 - HD approval chains + email approval tokens
+from ._65_helpdesk_workspace_models import *  # noqa: F401,F403 - Help Desk watchers + worklogs (wave C)
+from ._68_helpdesk_channels_models import *  # noqa: F401,F403 - HD WhatsApp channel + message dedupe (wave-f)
+from ._70_helpdesk_rfp_contracts_models import *  # noqa: F401,F403 - HD preventive maintenance schedules + run ledger (rfp-b)
+from ._67_helpdesk_location_fields_models import *  # noqa: F401,F403 - HD locations, custom fields, change freezes (wave-e)
 
 # Advisory module tables live in their own feature folder (modules/advisories)
 # to stay isolated from other work; register them here so create_all builds them.
 from ..modules.advisories.models import *  # noqa: F401,F403 - Advisory ingestion/applicability tables
+from ._71_helpdesk_rca_models import *  # noqa: F401,F403 - HD AI root cause analysis (ported from Avacom)
+from ._76_helpdesk_routing_release_models import *  # noqa: F401,F403 - HD skills routing, cluster suggestions, releases (night-e)
+from ._73_helpdesk_mail_notify_models import *  # noqa: F401,F403 - HD mailbox rules, notification prefs/digest, collab posts (night-b)
+from ._78_helpdesk_ai_assist_models import *  # noqa: F401,F403 - HD AI form suggestions + pending ticket suggestions (ai-fill)
+from ._79_helpdesk_ai_kb_models import *  # noqa: F401,F403 - HD knowledge captured from resolved tickets (ai-kb)
+from ._80_helpdesk_itsm_sync_models import *  # noqa: F401,F403 - HD two-way ITSM sync links, mappings, sync log (itsm-sync)
+from ._83_helpdesk_mail_ldap_models import *  # noqa: F401,F403 - HD mail Message-ID threading + LDAP first-sign-in attempts (mail-ldap)
+from ._86_helpdesk_ticket_family_models import *  # noqa: F401,F403 - HD parent/child tickets (ui-polish)
+from ._88_helpdesk_insight_models import *  # noqa: F401,F403 - HD script reports + AI change risk (r5-insight)

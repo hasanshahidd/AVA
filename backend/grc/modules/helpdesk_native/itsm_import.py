@@ -104,9 +104,10 @@ _STATE_KEYS = {
     "change": ("change_states",),
 }
 
-# P-code -> the existing seeded priority (itsm_seed._PRIORITIES) it maps onto.
+# P-code -> the pre-canonical seeded name it may still carry (matched, never
+# created) and its level. New rows get the canonical name (sla_unify.NAMES).
 _LEGACY_PRIORITY = {"P1": ("Urgent", "Urgent"), "P2": ("High", "High"),
-                    "P3": ("Medium", "Medium"), "P4": ("Low", "Low")}
+                    "P3": ("Medium", "Medium"), "P4": ("Low", "Low"), "P5": ("Planning", "Low")}
 
 _SUMMARY_ENTITIES = (
     "support_groups", "roles", "categories", "business_services",
@@ -558,7 +559,8 @@ def _ensure_priority(ctx: _Ctx, code: str, label: Optional[str]) -> int:
         row = q.filter(func.lower(HDTicketPriority.name) == label.lower(),
                        HDTicketPriority.code.is_(None)).first()
     if row is None:
-        row = HDTicketPriority(tenant_id=ctx.tid, name=legacy_name or label or code,
+        from .sla_unify import NAMES
+        row = HDTicketPriority(tenant_id=ctx.tid, name=NAMES.get(code) or label or code,
                                level=legacy_level or "Low", code=code, rank=rank)
         ctx.db.add(row)
         ctx.db.flush()
@@ -958,4 +960,11 @@ def import_bundle(db: Session, tenant_id: int, bundle: dict, imported_by: Option
         summary["_warnings"] = ctx.warnings
     batch.status, batch.summary, batch.imported_at = "applied", summary, datetime.utcnow()
     db.commit()
+    try:  # imported targets reach the SLA engine now, not at the next boot heal
+        from . import sla_unify
+        sla_unify.sync_policy_from_targets(db, tenant_id)
+        db.commit()
+    except Exception:  # noqa: BLE001 — the import itself already committed
+        db.rollback()
+        logger.warning("itsm_import: SLA policy sync after batch %s failed", batch_id, exc_info=True)
     return batch

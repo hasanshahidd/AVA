@@ -26,7 +26,9 @@ from tests import ca_sdm_mock as mock
 
 
 @pytest.fixture()
-def sdm():
+def sdm(monkeypatch):
+    # real sockets through the guarded, pinned transport: the on-prem allow-list opens loopback
+    monkeypatch.setenv("ALLOW_PRIVATE_CONNECTOR_HOSTS", "127.0.0.1")
     srv, state, url = mock.serve()
     yield state, url
     srv.shutdown()

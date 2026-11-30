@@ -129,8 +129,9 @@ def _gate_ticket(db: Session, tid: int, user: GRCUser, name: str, *, write: bool
     if not ticket:
         raise HTTPException(status_code=404, detail="ticket not found")
 
+    from . import team_scope  # r3-assign: an agent outside the ticket's team (restricted) falls to the owner check
     agent_perm = "helpdesk:tickets:edit" if write else "helpdesk:tickets:view"
-    if _has_perm(db, user, agent_perm):
+    if _has_perm(db, user, agent_perm) and team_scope.can_see(db, ticket):
         return ticket
 
     requester_perm = "helpdesk:requests:create" if write else "helpdesk:requests:view_own"
@@ -196,16 +197,22 @@ def _row_dict(a: HDAttachment) -> dict:
 
 
 # ─── endpoints ────────────────────────────────────────────────────────────────
-async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
-                        **owner) -> dict:
-    """Validate type + size BEFORE writing to a random, tenant-scoped path, then
-    persist the row. `owner` is ticket_id(+reply_id) or article_id. The client
-    filename never becomes a path component."""
+async def write_upload(tid: int, file: UploadFile) -> tuple:
+    """Validate type + size BEFORE writing to a random, tenant-scoped path.
+    Returns (storage_key, size_bytes, safe display filename). Shared with the
+    contract document repository (grc/modules/contracts/documents.py)."""
     _validate_file(file.filename, file.content_type)
 
     # Read with a hard ceiling so an oversized upload can't exhaust memory:
     # pull MAX+1 bytes and reject if the file is still not exhausted.
     contents = await file.read(MAX_SIZE_BYTES + 1)
+    return save_bytes(tid, file.filename, contents)
+
+
+def save_bytes(tid: int, filename: Optional[str], contents: bytes) -> tuple:
+    """Size-check and write already-read bytes (type already validated by the caller)
+    under a random, tenant-scoped storage key. Used by write_upload and the contract
+    bulk document upload (contracts/bulk_documents.py)."""
     if len(contents) > MAX_SIZE_BYTES:
         raise HTTPException(
             status_code=413,
@@ -218,12 +225,20 @@ async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
     on_disk = os.path.join(_storage_dir(tid), storage_key)
     with open(on_disk, "wb") as fh:
         fh.write(contents)
+    return storage_key, len(contents), _safe_filename(filename)
 
+
+async def _store_upload(db: Session, tid: int, user: GRCUser, file: UploadFile,
+                        **owner) -> dict:
+    """Write the validated file, then persist the row. `owner` is
+    ticket_id(+reply_id) or article_id. The client filename never becomes a
+    path component."""
+    storage_key, size, filename = await write_upload(tid, file)
     row = HDAttachment(
         tenant_id=tid,
-        filename=_safe_filename(file.filename),
+        filename=filename,
         content_type=(file.content_type or None),
-        size_bytes=len(contents),
+        size_bytes=size,
         storage_key=storage_key,
         uploaded_by=user.email,
         **owner,

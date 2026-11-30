@@ -8,28 +8,30 @@
  * same tenant, rendered with prose.
  */
 import { useParams } from "next/navigation";
-import Link from "next/link";
 import ReactMarkdown from "react-markdown";
+import { RichView } from "@/components/editor/RichView";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, BookOpen, Eye } from "lucide-react";
+import { ArrowLeft, BookOpen, Eye, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Chip, ErrorBanner, Loading, useHd } from "../../_ui";
 import { KbAttachments } from "../../_kbfiles";
+import { HowThisWorks } from "../../_how";
+import { BackLink } from "../../_back";
+import { fmtDate as fmtDay, toDate } from "../../_dates";
 
 const fmtDate = (v?: string | null) =>
-  v && !isNaN(new Date(v).getTime()) ? new Date(v).toLocaleDateString() : null;
+  (toDate(v) ? fmtDay(v) : null);
 
 export default function KbArticle() {
   const params = useParams();
   const name = decodeURIComponent(String(params.name));
   const { data: a, loading, error } = useHd<any>(`/helpdesk/articles/${encodeURIComponent(name)}`);
+  const { data: stats } = useHd<{ likes: number; dislikes: number }>(`/helpdesk/articles/${encodeURIComponent(name)}/stats`);
 
   if (loading) return <div className="p-6"><Loading what="the article" /></div>;
   if (!a || error) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 p-6">
-        <Link href="/helpdesk/kb" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700">
-          <ArrowLeft size={15} /> Knowledge Base
-        </Link>
+        <BackLink fallback="/helpdesk/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
         {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">Article not found.</div>}
       </div>
     );
@@ -37,9 +39,7 @@ export default function KbArticle() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 p-6 text-[var(--color-text)]">
-      <Link href="/helpdesk/kb" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600">
-        <ArrowLeft size={13} /> Knowledge Base
-      </Link>
+      <BackLink fallback="/helpdesk/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div className="flex items-start justify-between gap-3">
         <div>
           {a.category_name && (
@@ -49,17 +49,24 @@ export default function KbArticle() {
           )}
           <h1 className="text-xl font-semibold text-[var(--color-text)]">{a.title || `Article ${name}`}</h1>
           <p className="mt-1 text-xs text-slate-400">
-            {a.author || "Unknown author"}
+            {a.author || "CAIVA"}
             {fmtDate(a.modified) ? ` · updated ${fmtDate(a.modified)}` : ""}
           </p>
           <div className="mt-2 flex items-center gap-3 text-xs text-slate-400">
             <span className="inline-flex items-center gap-1"><Eye size={12} />{a.views ?? 0}</span>
+            <span className="inline-flex items-center gap-1" title="Readers who found it helpful"><ThumbsUp size={12} />{stats?.likes ?? 0}</span>
+            <span className="inline-flex items-center gap-1" title="Readers who did not"><ThumbsDown size={12} />{stats?.dislikes ?? 0}</span>
           </div>
         </div>
         <Chip value={a.status || "Draft"} />
       </div>
+      <HowThisWorks>
+        This is the agent view of one knowledge article. Agents see Draft and Archived articles too; requesters only see
+        Published ones in the portal. The eye and thumb counts are reader views and helpful / not helpful votes. To change the text,
+        category or status, go back to the Knowledge Base list and use Edit on this article.
+      </HowThisWorks>
       <article className="prose prose-sm max-w-none rounded-2xl border border-slate-200 bg-white p-6">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown>
+        <RichView value={a.content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></RichView>
       </article>
       <KbAttachments files={a.attachments} />
     </div>

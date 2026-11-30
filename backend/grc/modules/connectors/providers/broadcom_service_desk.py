@@ -16,9 +16,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from ..base import ConnectionTestResult, TicketingAdapter, TicketRequest, TicketStatus
+from ..base import ConnectionTestResult, ExternalComment, ExternalRecord, TicketingAdapter, TicketRequest, TicketStatus
 from ..registry import ProviderField, ProviderMeta
 from ._ca_sdm import CaSdmRestMixin, as_list, cn_path, srel, sym, wc_quote
+from ._saas_http import parse_dt
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,16 @@ _STATUS_BATCH = 25
 class BroadcomServiceDeskAdapter(CaSdmRestMixin, TicketingAdapter):
     provider = "broadcom_service_desk"
     product_label = "Broadcom Service Desk"
+    # CA SDM has no outbound webhooks: changes come back by the scheduled poll. The assignee
+    # is a contact (no email on the ticket), so the assigned group syncs instead.
+    webhook_mode = None
+    writable = frozenset({"status", "priority", "group", "resolution"})
+    status_defaults = {"new": "Open", "in_progress": "Work In Progress", "on_hold": "Hold", "resolved": "Resolved"}
+    priority_defaults = {k: v for k, v in _OUR_SEV_TO_CA_PRIORITY.items() if k != "info"}
+
+    @property
+    def readable(self):  # resolution only when a resolution attribute is configured
+        return frozenset({"status", "priority", "group"} | ({"resolution"} if self._resolution_field() else set()))
 
     # ─── Config ─────────────────────────────────────────────────────
 
@@ -185,6 +196,58 @@ class BroadcomServiceDeskAdapter(CaSdmRestMixin, TicketingAdapter):
                     extra={st_f: raw},
                 ))
         return out
+
+
+    # ─── Two-way sync ───────────────────────────────────────────────
+
+    def _rec(self, external_id: str) -> Optional[Dict[str, Any]]:
+        res_f = self._resolution_field()
+        attrs = [self._ref_field(), self._status_field(), "priority", "group", "last_mod_dt"] + ([res_f] if res_f else [])
+        rows, _ = self._collection(self._object(), attrs=attrs, wc=f"{self._ref_field()}='{wc_quote(external_id)}'", size=1)
+        return rows[0] if rows else None
+
+    def get_record(self, external_id: str) -> Optional[ExternalRecord]:
+        rec = self._rec(external_id)
+        if not rec:
+            return None
+        logs, _ = self._collection("alg", attrs=["description", "type", "internal", "analyst", "time_stamp"],
+                                   wc=f"call_req_id='cr:{rec['@id']}'", size=500)
+        raw, res_f = sym(rec.get(self._status_field())), self._resolution_field()
+        return ExternalRecord(
+            external_id=external_id, status=raw or None, normalised_status=self._normalise_status(raw),
+            priority=sym(rec.get("priority")) or None, group=sym(rec.get("group")) or None,
+            resolution=(sym(rec.get(res_f)) or None) if res_f else None, updated_at=parse_dt(rec.get("last_mod_dt")),
+            comments=[ExternalComment(id=str(a.get("@id")), body=str(a.get("description") or "").strip(),
+                                      public=str(a.get("internal") or "0") in ("0", "", "None"),
+                                      author=sym(a.get("analyst")) or None, created_at=parse_dt(a.get("time_stamp")))
+                      for a in as_list(logs) if sym(a.get("type")) in ("", "LOG", "Log Comment")],
+        )
+
+    def push_changes(self, external_id: str, changes: Dict[str, Any]) -> None:
+        fields: Dict[str, Any] = {}
+        if "status" in changes:
+            fields[self._status_field()] = srel(changes["status"])
+        for k in ("priority", "group"):
+            if k in changes:
+                fields[k] = srel(changes[k])
+        res_f = self._resolution_field()
+        if "resolution" in changes and res_f:
+            fields[res_f] = changes["resolution"]
+        rec = self._put(external_id, fields) if fields else self._rec(external_id)
+        if rec is None:
+            raise RuntimeError(f"Broadcom Service Desk: ticket {external_id} not found")
+        if "resolution" in changes and not res_f:
+            self.add_comment(external_id, f"Resolution: {changes['resolution']}", True)
+
+    def add_comment(self, external_id: str, text: str, public: bool) -> None:
+        rec = self._rec(external_id)
+        if not rec:
+            raise RuntimeError(f"Broadcom Service Desk: ticket {external_id} not found")
+        resp = self._request("POST", "/alg", json={"alg": {
+            "call_req_id": {"@id": str(rec["@id"])}, "type": {"@REL_ATTR": "LOG"},
+            "description": text[:4000], "internal": 0 if public else 1}})
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"Broadcom Service Desk: comment not logged ({resp.status_code})")
 
 
 def _f(key, label, **kw) -> ProviderField:

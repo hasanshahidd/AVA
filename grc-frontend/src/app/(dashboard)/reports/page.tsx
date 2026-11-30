@@ -10,7 +10,8 @@
 // The page title lives in the top bar (Header PAGE_TITLES '/reports'), so the
 // body renders only the tab bar and the cards — no second heading.
 import React, { useCallback, useRef, useState } from 'react';
-import { Table2, Bookmark, CalendarClock, Activity, type LucideIcon } from 'lucide-react';
+import { Table2, Bookmark, CalendarClock, Activity, Code2, type LucideIcon } from 'lucide-react';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
 import type {
   BuilderLoadRequest, BuilderSnapshot, SavedReport,
@@ -22,18 +23,22 @@ import SavedReportsPanel from './SavedReportsPanel';
 import ScheduledReportsPanel from './ScheduledReportsPanel';
 import ScheduleModal, { type ScheduleEditor } from './ScheduleModal';
 import TrendsPanel from './TrendsPanel';
+import ScriptReportsPanel from './ScriptReportsPanel';
 
-const TAB_IDS = ['builder', 'saved', 'scheduled', 'trends'] as const;
+const TAB_IDS = ['builder', 'saved', 'scheduled', 'trends', 'script'] as const;
 type TabId = (typeof TAB_IDS)[number];
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'builder', label: 'Report builder', icon: Table2 },
   { id: 'saved', label: 'Saved reports', icon: Bookmark },
   { id: 'scheduled', label: 'Scheduled', icon: CalendarClock },
   { id: 'trends', label: 'Trends', icon: Activity },
+  { id: 'script', label: 'Script reports', icon: Code2 }, // Help Desk read-only SQL reports
 ];
 
 export default function ReportsPage() {
   const [tab, setTab] = useTabParam<TabId>('builder', TAB_IDS);
+  const { hasAnyPermission } = usePermissions();
+  const canScript = hasAnyPermission(['helpdesk:reports:view', 'helpdesk:reports:script']);
 
   // What the Report Builder holds right now (reported by the card) — powers Save / Schedule.
   const [snapshot, setSnapshot] = useState<BuilderSnapshot | null>(null);
@@ -70,7 +75,7 @@ export default function ReportsPage() {
   return (
     <div className="space-y-4">
       <div role="tablist" aria-label="Reports" className="flex flex-wrap gap-1 border-b border-[var(--color-border)]">
-        {TABS.map((t) => {
+        {TABS.filter((t) => t.id !== 'script' || canScript).map((t) => {
           const active = tab === t.id;
           return (
             <button
@@ -111,6 +116,7 @@ export default function ReportsPage() {
           onLoad={openInBuilder}
           onSchedule={(r) => setScheduleEditor({ mode: 'new', source: { kind: 'saved', slug: r.slug, name: r.name } })}
           onGoBuilder={() => setTab('builder')}
+          onScheduleDataset={(snap) => setScheduleEditor({ mode: 'new', source: { kind: 'inline', snapshot: snap } })}
           onDeleted={(r) =>
             setLoadedFrom((cur) => (cur && cur.slug === r.slug && cur.is_mine === r.is_mine ? null : cur))
           }
@@ -123,6 +129,9 @@ export default function ReportsPage() {
         />
       )}
       {tab === 'trends' && <TrendsPanel />}
+      {tab === 'script' && canScript && (
+        <ScriptReportsPanel onSchedule={(r) => setScheduleEditor({ mode: 'new', source: { kind: 'script', id: r.id, name: r.name } })} />
+      )}
 
       <SaveReportDialog
         open={saveOpen}

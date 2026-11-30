@@ -215,38 +215,18 @@ PERMISSION_MATRIX = [
         ]
     },
     {
-        "module": "workflow_engine",
-        "display_name": "Workflow Automation Engine",
+        "module": "workflows",
+        "display_name": "Workflows",
         "submodules": [
             {
                 "name": "definitions",
                 "display_name": "Workflow Definitions",
-                "actions": ["view", "create", "edit", "delete", "publish"]
+                "actions": ["view", "edit"]
             },
             {
-                "name": "templates",
-                "display_name": "Workflow Templates",
-                "actions": ["view", "create", "edit", "delete", "publish"]
-            },
-            {
-                "name": "executions",
-                "display_name": "Workflow Executions",
-                "actions": ["view", "create", "edit", "approve", "cancel"]
-            },
-            {
-                "name": "integrations",
-                "display_name": "Workflow Integrations",
-                "actions": ["view", "create", "edit", "delete"]
-            },
-            {
-                "name": "analytics",
-                "display_name": "Workflow Analytics",
-                "actions": ["view", "export"]
-            },
-            {
-                "name": "ai",
-                "display_name": "Workflow AI",
-                "actions": ["view", "create", "edit"]
+                "name": "runs",
+                "display_name": "Workflow Runs",
+                "actions": ["execute"]
             }
         ]
     },
@@ -359,6 +339,8 @@ PERMISSION_MATRIX = [
              "actions": ["view", "author"]},
             {"name": "settings", "display_name": "Help Desk Settings & SLA",
              "actions": ["view", "manage"]},
+            {"name": "reports", "display_name": "Help Desk Reports (Reports > Help Desk datasets only)",
+             "actions": ["view", "script"]},  # script: write/run read-only SQL script reports (admins)
         ]
     }
 ]

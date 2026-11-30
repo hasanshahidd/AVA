@@ -120,7 +120,8 @@ def seed_states(sdb):
 
 
 def tk(status_id, process="incident", approval_state=None):
-    return SimpleNamespace(status_id=status_id, process=process, approval_state=approval_state)
+    return SimpleNamespace(status_id=status_id, process=process, approval_state=approval_state,
+                           assigned_agent="agent@x.com")  # r7: Assigned needs an owner
 
 
 def test_legal_transition_allowed(sdb):
@@ -132,7 +133,7 @@ def test_legal_transition_allowed(sdb):
 def test_illegal_transition_rejected(sdb):
     ids = seed_states(sdb)
     ok, reason = transition_allowed(sdb, TENANT, tk(ids["New"]), SimpleNamespace(id=ids["Resolved"], label_agent="Resolved"))
-    assert not ok and "illegal transition" in reason
+    assert not ok and "can't go from" in reason
 
 
 def test_noop_same_status_allowed(sdb):
@@ -185,7 +186,7 @@ def test_update_editor_rejects_illegal_status(tdb):
     tdb.add(t); tdb.commit()
     # the label editor (update) must reject an illegal jump, same as set_status
     res = update(tdb, TENANT, str(t.id), {"status": "Resolved"})
-    assert res["ok"] is False and "illegal" in res["error"]
+    assert res["ok"] is False and "can't go from New to Resolved" in res["error"]
     tdb.refresh(t)
     assert t.status_id == st["New"].id      # nothing mutated on reject
 
@@ -427,7 +428,7 @@ def test_resolve_transition_reflects_by_ticket_id_not_name(monkeypatch):
 def test_origin_fields_source_precedence(monkeypatch):
     from grc.modules.helpdesk_native.tickets import _origin_fields
     engine = create_engine("sqlite://")
-    for m in (HDTicket, HDDepartment):
+    for m in (HDTicket, HDDepartment, HDAgent):  # HDAgent: the channel tells agents from requesters
         m.__table__.create(engine)
     db = sessionmaker(bind=engine)()
     dep = HDDepartment(tenant_id=TENANT, name="Finance & Accounting", code="FIN", enabled=True)
@@ -446,7 +447,8 @@ def test_origin_fields_source_precedence(monkeypatch):
 
     assert out[str(tv.id)]["source_kind"] == "vulnerability"
     assert out[str(tv.id)]["source_finding_id"] == 423
-    assert out[str(td.id)]["source_kind"] == "department"
+    # f3ab9ef5: Source is the intake channel; the department stays in its own field
+    assert out[str(td.id)]["source_kind"] == "agent"
     assert out[str(td.id)]["department"] == "Finance & Accounting"
     assert out[str(tl.id)]["source"] == "Problem #5" and out[str(tl.id)]["source_kind"] == "linked"
     assert out[str(tp.id)]["source_kind"] == "portal"
@@ -466,7 +468,7 @@ def test_assign_updates_only_provided_field_and_validates_agent(monkeypatch):
     db.add(t); db.flush()
     monkeypatch.setattr(tk, "_auto_advance_on_assign", lambda *a, **k: None)
     monkeypatch.setattr(tk, "hd_audit", lambda *a, **k: None)
-    monkeypatch.setattr("grc.modules.helpdesk_native.assignment.remove_if_not_in_team",
+    monkeypatch.setattr("grc.modules.helpdesk_native.assignment.route_to_team",
                         lambda *a, **k: None)
 
     # Bug 1: changing the team must NOT wipe the agent (agent omitted = _UNSET).

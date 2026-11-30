@@ -13,7 +13,9 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Link2, Unlink } from "lucide-react";
 import { useHd } from "../_ui";
+import { RichEditor } from "@/components/editor/RichEditor";
 import { Modal, Field, Textarea, Select, Btn, Toggle, FormError, hdCall } from "../_admin";
+import { AiSuggest } from "../_ai_assist";
 
 const LEVEL_OPTIONS = ["", "low", "medium", "high"].map((l) => (
   <option key={l} value={l}>{l ? l[0].toUpperCase() + l.slice(1) : "— Select —"}</option>
@@ -132,10 +134,11 @@ export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; on
           </Field>
         </div>
 
-        <Field label="Symptom"><Textarea value={symptom} onChange={(e) => setSymptom(e.target.value)} placeholder="What users observe — errors, behaviour, affected services." /></Field>
-        <Field label="Root cause"><Textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} placeholder="What is actually causing this?" /></Field>
-        <Field label="Workaround"><Textarea value={workaround} onChange={(e) => setWorkaround(e.target.value)} placeholder="Temporary mitigation while the fix is pending." /></Field>
-        <Field label="Resolution"><Textarea value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="Permanent fix / RCA outcome." /></Field>
+        <Field label="Symptom"><RichEditor value={symptom} onChange={setSymptom} minHeight={100} placeholder="What users observe — errors, behaviour, affected services." /></Field>
+        <Field label="Root cause"><RichEditor value={rootCause} onChange={setRootCause} minHeight={100} placeholder="What is actually causing this?" /></Field>
+        <Field label="Workaround"><RichEditor value={workaround} onChange={setWorkaround} minHeight={100} placeholder="Temporary mitigation while the fix is pending." /></Field>
+        <AiSuggest form="problem" text={{ subject: problem.subject, description: problem.description, symptom, root_cause: rootCause }} fields={{ impact: [impact, setImpact], urgency: [urgency, setUrgency], symptom: [symptom, setSymptom], workaround: [workaround, setWorkaround] }} />
+        <Field label="Resolution"><RichEditor value={resolution} onChange={setResolution} minHeight={100} placeholder="Permanent fix / RCA outcome." /></Field>
 
         <div>
           <p className="mb-1 text-[11.5px] font-semibold text-[#475569]">Linked incidents</p>

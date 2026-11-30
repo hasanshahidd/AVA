@@ -12,7 +12,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from grc.models import (
-    GRCUser, HDSupportGroupMap, HDTicket, HDTicketActivity, Team, WorkflowNotification,
+    GRCUser, HDAgent, HDSettings, HDSupportGroupMap, HDTicket, HDTicketActivity, Team, TeamMember,
+    WorkflowNotification,
 )
 from grc.modules.helpdesk_native import escalation as esc
 
@@ -66,7 +67,8 @@ def test_next_tier_code():
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://")
-    for m in (GRCUser, Team, HDSupportGroupMap, HDTicket, HDTicketActivity, WorkflowNotification):
+    for m in (GRCUser, Team, TeamMember, HDAgent, HDSettings, HDSupportGroupMap, HDTicket, HDTicketActivity,
+              WorkflowNotification):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s

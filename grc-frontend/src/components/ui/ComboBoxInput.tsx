@@ -162,7 +162,8 @@ export function ComboBoxInput({
       } else {
         commitAndClose();
       }
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && open) {
+      e.preventDefault(); // close only the list, not an enclosing modal
       setOpen(false);
       setQuery('');
     }

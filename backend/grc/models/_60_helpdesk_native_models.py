@@ -141,6 +141,7 @@ class HDTicketTemplate(Base):
     default_impact = Column(String(10), nullable=True)     # low | medium | high
     default_urgency = Column(String(10), nullable=True)    # low | medium | high
     icon = Column(String(40), nullable=True)               # lucide icon name for the card
+    default_team_id = Column(Integer, nullable=True)       # gaps: grc_teams.id the New-ticket Team picker pre-fills
     enabled = Column(Boolean, server_default=text("true"))
 
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -212,6 +213,7 @@ class HDTicket(Base):
     resolution_time = Column(Float, nullable=True)         # Duration
     user_resolution_time = Column(Float, nullable=True)
     resolution_failed_by = Column(Float, nullable=True)
+    cancelled_on = Column(DateTime, nullable=True)         # r10: ended Cancelled/Rejected (no resolution_date)
 
     # --- reference (framework links kept as String) ---
     contact = Column(String(255), nullable=True)           # -> Frappe Contact
@@ -223,6 +225,18 @@ class HDTicket(Base):
     is_merged = Column(Boolean, default=False)
     merged_with_id = Column(Integer, ForeignKey("grc_hd_ticket.id"), nullable=True)
     ticket_split_from_id = Column(Integer, ForeignKey("grc_hd_ticket.id"), nullable=True)
+    # major incident (wave-b): a declared major + its linked child incidents.
+    # merged_with_id is NOT reused — a merge redirects replies, a child keeps its own.
+    is_major = Column(Boolean, server_default=text("false"))
+    major_declared_by = Column(String(255), nullable=True)
+    major_declared_at = Column(DateTime, nullable=True)
+    major_comms_owner = Column(String(255), nullable=True)
+    major_bridge_url = Column(String(500), nullable=True)
+    major_parent_id = Column(Integer, nullable=True, index=True)
+    # wave-e: site/building/floor (grc_hd_location, soft link) + typed custom-field
+    # values as a JSON object {"<HDCustomField.id>": value}. itsm_seed ALTERs them in.
+    location_id = Column(Integer, nullable=True)
+    custom_fields = Column(Text, nullable=True)
 
     # --- feedback / CSAT ---
     feedback_rating = Column(Float, nullable=True)         # Rating (0..1)
@@ -462,6 +476,7 @@ class HDCustomer(Base):
     primary_contact = Column(String(255), nullable=True)   # -> Frappe Contact
     email_id = Column(String(255), nullable=True)
     mobile_no = Column(String(60), nullable=True)
+    is_vip = Column(Boolean, default=False, nullable=False)  # r3-assign: "Requester is VIP" escalation condition
     # `contacts` (Table HD Customer Member) deferred — child doctype not in scope.
 
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -742,6 +757,7 @@ class HDContact(Base):
     company_name = Column(String(255), nullable=True)
     image = Column(String(255), nullable=True)
     user = Column(String(255), nullable=True)              # -> AVA/Frappe User login (invited contacts)
+    is_vip = Column(Boolean, default=False, nullable=False)  # r3-assign: "Requester is VIP" escalation condition
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -961,6 +977,13 @@ class HDSettings(Base):
     reply_email_to_agent_content = Column(Text, nullable=True)
     enable_reply_email_via_agent = Column(Boolean, default=True)
     reply_via_agent_email_content = Column(Text, nullable=True)
+
+    # --- SLA watch + assignment (wave A; itsm_seed ALTERs these onto old tenants) ---
+    sla_warn1_pct = Column(Integer, default=75)            # 1st pre-breach warning, % of the SLA window elapsed
+    sla_warn2_pct = Column(Integer, default=90)            # 2nd pre-breach warning
+    assignment_strategy = Column(String(20), default="round_robin")  # round_robin | load_balanced | skills
+    csat_followup_threshold = Column(Integer, default=2)   # night-a: <= this many stars (of 5) opens a follow-up; 0 = off
+    time_zone = Column(String(64), nullable=True)          # round-3 reports: IANA zone scheduled reports run in; NULL = Asia/Karachi
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

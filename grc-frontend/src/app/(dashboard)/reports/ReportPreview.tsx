@@ -25,6 +25,9 @@ import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
 import { Drill, type Filters } from '@/components/interactive';
+import { fmtCell, fmtDateTimeIn } from './dates';
+import { fmtDuration, fmtSeconds, humanize } from '@/lib/hdFormat';
+import { useWorkspaceTimeZone } from './TimeZoneSetting';
 import {
   breakdownColumns, buildKpis, columnBlurb, coverageScore, datasetNoun, sliceName, topSlices,
   type Breakdowns, type Kpi, type Slice,
@@ -167,9 +170,24 @@ const sliceColor = (s: Slice, i: number) => NAMED_COLORS[s.name.toLowerCase()] ?
 const pct = (v: number, total: number) => (total > 0 ? Math.round((v / total) * 100) : 0);
 const sumOf = (slices: Slice[]) => slices.reduce((s, d) => s + d.value, 0);
 
-function cellText(v: unknown): string {
+// Seconds columns the files write as "1s" / "12m" (reporting_router._DURATION_COLUMNS).
+const DURATION_COLUMNS = new Set(['resolution_time', 'first_response_time', 'user_resolution_time']);
+// Help Desk average / median times stored as hours: "2m" / "3.7h", the dashboard's unit and the file's
+// (backend reporting_router._HOUR_COLUMNS).
+const HOUR_COLUMNS = new Set(['avg_first_response_hours', 'median_first_response_hours', 'avg_resolution_hours', 'median_resolution_hours']);
+
+// Help Desk datasets store code words ("incident", "supplier", "service_request"); the preview shows
+// them as the files do (backend reporting_router._hd_code_cell).
+export const isHdDataset = (dataset: string) => /^(helpdesk_|hd_std_)/.test(dataset);
+const CODE_WORD = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+
+function cellText(v: unknown, timeZone?: string, col?: string, codes?: boolean): string {
   if (v === null || v === undefined || v === '') return '—';
+  if (col && DURATION_COLUMNS.has(col)) return fmtSeconds(v) ?? String(v);
+  if (col && HOUR_COLUMNS.has(col) && typeof v === 'number') return fmtDuration(v);
+  if (codes && typeof v === 'string' && CODE_WORD.test(v)) return humanize(v);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (typeof v === 'string') return fmtCell(v, timeZone);
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
 }
 
@@ -464,7 +482,8 @@ function MixCard({ cols, breakdowns }: { cols: string[]; breakdowns: Breakdowns 
   );
 }
 
-function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Record<string, unknown>[]; labels?: Record<string, string> }) {
+function PreviewTable({ columns, rows, labels, codes }: { columns: string[]; rows: Record<string, unknown>[]; labels?: Record<string, string>; codes?: boolean }) {
+  const timeZone = useWorkspaceTimeZone();
   return (
     <div className={`overflow-hidden ${CARD}`}>
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
@@ -487,7 +506,7 @@ function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Reco
             {rows.map((r, i) => (
               <tr key={i} className={i % 2 ? 'bg-slate-50/60' : 'bg-white'}>
                 {columns.map((c) => (
-                  <td key={c} className="max-w-[260px] truncate border-t border-slate-100 px-3 py-1.5 text-slate-700">{cellText(r[c])}</td>
+                  <td key={c} className="max-w-[260px] truncate border-t border-slate-100 px-3 py-1.5 text-slate-700">{cellText(r[c], timeZone, c, codes)}</td>
                 ))}
               </tr>
             ))}
@@ -551,6 +570,7 @@ export default function ReportPreview({
   req, filterable, onClose,
 }: { req: PreviewRequest; filterable: Record<string, string>; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const workspaceTz = useWorkspaceTimeZone();
   const [chartMode, setChartMode] = useState<ChartMode>('donut');
   const [view, setView] = useState<'dashboard' | 'records'>('dashboard');
   const [mark, setMark] = useState<MarkPick | null>(null);
@@ -578,7 +598,7 @@ export default function ReportPreview({
         .sort((a, b) => b.n - a.n)[0]?.c ?? null
     : null;
   const gridCols = data ? data.cols.filter((c) => c !== rankCol) : [];
-  const when = new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const when = fmtDateTimeIn(new Date(), workspaceTz);
   // A mark adds one AND-ed filter to the report's own definition. With OR logic that would change the meaning
   // of the report, and "Other" is a remainder of several values: those marks stay plain.
   const andOk = req.logic !== 'OR' || req.filters.length === 0;
@@ -662,7 +682,7 @@ export default function ReportPreview({
               {rankCol && <TopNCard col={rankCol} slices={data.breakdowns[rankCol] ?? []} noun={noun} />}
             </div>
           )}
-          {view === 'records' && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} />}
+          {view === 'records' && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} codes={isHdDataset(req.dataset)} />}
           {view === 'records' && data.total > data.rows.length && (
             <p className="text-[11px] text-[var(--color-muted)]">
               Showing the first {data.rows.length.toLocaleString('en-US')} of {data.total.toLocaleString('en-US')} rows — download Excel for the full set.

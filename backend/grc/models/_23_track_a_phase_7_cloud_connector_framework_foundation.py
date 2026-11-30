@@ -1,4 +1,5 @@
 from ._22_vulnerability_management_module import *  # noqa: F401,F403
+from sqlalchemy.orm import deferred  # TeamMember.weight
 
 # =============================================================================
 # Track A / Phase 7 — Cloud Connector Framework (foundation)
@@ -234,6 +235,9 @@ class TeamMember(Base):
     role_in_team = Column(String(30), default="member", nullable=False)
     added_at = Column(DateTime, default=datetime.utcnow)
     added_by = Column(Integer, ForeignKey("grc_users.id"), nullable=True)
+    # Help Desk weighted auto-assignment share (helpdesk_native/assignment.py). Deferred +
+    # server default only, so team reads/inserts never touch it; itsm_seed boot-heal ALTERs it in.
+    weight = deferred(Column(Integer, nullable=True, server_default="1"))
 
     team = relationship("Team", back_populates="members")
     user = relationship("GRCUser", foreign_keys=[user_id])
