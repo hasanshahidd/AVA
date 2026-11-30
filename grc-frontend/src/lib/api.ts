@@ -2363,8 +2363,11 @@ export const advisoriesApi = {
     apiClient.post('/advisories/match', body),
   listMatchSessions: () => apiClient.get('/advisories/match-sessions'),
   getMatchSession: (id: number) => apiClient.get(`/advisories/match-sessions/${id}`),
-  downloadMatchSession: (id: number, fmt: 'csv' | 'json' = 'csv') =>
+  downloadMatchSession: (id: number, fmt: 'csv' | 'json' | 'pdf' | 'docx' = 'csv') =>
     apiClient.get(`/advisories/match-sessions/${id}/download?fmt=${fmt}`, { responseType: 'blob' }),
+  // Built from live data on every call, so the file is always current.
+  downloadReport: (id: number, fmt: 'pdf' | 'docx' | 'csv') =>
+    apiClient.get(`/advisories/${id}/report?fmt=${fmt}`, { responseType: 'blob' }),
   delete: (id: number) => apiClient.delete(`/advisories/${id}`),
   // Automation: scheduled fetch + re-check (status strip, Administration settings, Fetch now, run log).
   automation: () => apiClient.get('/advisories/automation'),

@@ -776,7 +776,7 @@ def download_match_session(
     db: Session = Depends(get_db),
     user: GRCUser = Depends(require_auth),
 ):
-    """Download a saved session's report as CSV (default) or JSON."""
+    """Download a saved session's report as CSV (default), JSON, PDF or Word (docx)."""
     from fastapi.responses import Response
     tenant_id = get_user_primary_tenant(user, db)
     s = (db.query(AdvisoryMatchSession)
@@ -785,6 +785,11 @@ def download_match_session(
     if not s:
         raise HTTPException(status_code=404, detail="Match session not found")
     report = s.result or {}
+    if fmt in ("pdf", "docx"):
+        from .report import build_match_session_document
+        data, media, ext = build_match_session_document(s, fmt)
+        return Response(content=data, media_type=media,
+                        headers={"Content-Disposition": f"attachment; filename=match-session-{s.id}.{ext}"})
     if fmt == "json":
         import json
         return Response(content=json.dumps(report, indent=2), media_type="application/json",
@@ -809,7 +814,31 @@ def get_advisory(
     db: Session = Depends(get_db),
     user: GRCUser = Depends(require_auth),
 ):
+    return _advisory_detail(advisory_id, get_user_primary_tenant(user, db), db)
+
+
+@router.get("/{advisory_id}/report")
+def download_advisory_report(
+    advisory_id: int,
+    fmt: str = "pdf",
+    db: Session = Depends(get_db),
+    user: GRCUser = Depends(require_auth),
+):
+    """The advisory as a PDF / Word / CSV report, built now from live data (always current)."""
+    from fastapi.responses import Response
+    from .report import build_advisory_report
     tenant_id = get_user_primary_tenant(user, db)
+    detail = _advisory_detail(advisory_id, tenant_id, db)
+    try:
+        data, media, ext = build_advisory_report(db, tenant_id, detail, fmt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return Response(content=data, media_type=media, headers={
+        "Content-Disposition": f"attachment; filename=advisory-{advisory_id}-report.{ext}"})
+
+
+def _advisory_detail(advisory_id: int, tenant_id: int, db: Session) -> Dict[str, Any]:
+    """The advisory with its CVEs, per-CVE affected/possible assets and history."""
     advisory = _get_or_404(advisory_id, tenant_id, db)
     bids = [c.bridged_vulnerability_id for c in advisory.cves if c.bridged_vulnerability_id]
     bmap = ({v.id: v for v in db.query(Vulnerability)
