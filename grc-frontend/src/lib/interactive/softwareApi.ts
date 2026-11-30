@@ -11,7 +11,7 @@ export type SoftwareHost = {
   asset_id: number; asset_name: string; version: string;
   software_key: string | null;          // null: never identified by a scan, so it cannot be set up as its own asset
   benchmark: boolean;
-  tracked_asset_id: number | null; tracked_asset_name: string | null;
+  tracked_asset_id: number | null; tracked_asset_name: string | null; login_pending?: boolean;
 };
 export type SoftwareTitle = {
   key: string; name: string; product: string; publishers: string[];

@@ -416,3 +416,84 @@ def confirmed_absent_cves(cve_ids: Iterable[str]) -> Set[str]:
         logger.warning("confirmed_absent_cves failed; keeping all CVEs (fail-open)", exc_info=True)
         return set()
     return absent
+
+
+# ----------------------------------------------------------------------------------------------------
+# CVEs by CPE — "which CVEs does NVD list for this product + version" (a tracked software asset's
+# credential-free scan). Same API, cache and key handling as fetch_nvd; one request per CPE.
+# ----------------------------------------------------------------------------------------------------
+NVD_CPE_CACHE_KEY = "nvd:cpe:v1:"
+NVD_CPE_RESULTS = 200          # newest-first page; total_results says how many NVD has in all
+_CPE_MEMO: Dict[str, Dict[str, Any]] = {}   # per-process fallback when Redis is not running (local dev)
+
+
+def _cve_summary(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    cve = (item or {}).get("cve") or {}
+    cid = cve.get("id")
+    if not cid:
+        return None
+    score, severity = None, None
+    metrics = cve.get("metrics") or {}
+    for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        for entry in metrics.get(key) or []:
+            data = (entry or {}).get("cvssData") or {}
+            if isinstance(data.get("baseScore"), (int, float)):
+                score = float(data["baseScore"])
+                severity = data.get("baseSeverity") or (entry or {}).get("baseSeverity")
+                break
+        if score is not None:
+            break
+    pub = _parse_nvd_datetime(cve.get("published"))
+    return {"cve_id": cid, "score": score, "severity": (severity or "").lower() or None,
+            "published": pub.date().isoformat() if pub else None}
+
+
+def fetch_cves_for_cpe(cpe: str) -> Optional[Dict[str, Any]]:
+    """CVEs NVD lists as affecting this exact CPE (product + version), worst first.
+
+    Returns {"cpe", "total_results", "items": [{cve_id, score, severity, published}], "fetched_at"} or None when
+    NVD could not be reached (never raises). Cached 7 days in Redis (or in this process when Redis is down).
+    """
+    if not cpe or not cpe.startswith("cpe:2.3:"):
+        return None
+    if cpe in _CPE_MEMO:
+        return _CPE_MEMO[cpe]
+    redis_client = _redis_client()
+    if redis_client is not None:
+        try:
+            raw = redis_client.get(f"{NVD_CPE_CACHE_KEY}{cpe}")
+            if raw:
+                return json.loads(raw)
+        except Exception:
+            redis_client = None
+    headers = {"User-Agent": "complywerse-vuln-enrichment/1.0"}
+    api_key = (os.environ.get("NVD_API_KEY") or "").strip()
+    if api_key:
+        headers["apiKey"] = api_key
+    try:
+        response = requests.get(NVD_API_URL, params={"cpeName": cpe, "resultsPerPage": NVD_CPE_RESULTS},
+                                headers=headers, timeout=NVD_TIMEOUT_SECONDS * 3)
+    except Exception as exc:
+        logger.info("NVD CPE lookup network error for %s: %s", cpe, exc)
+        return None
+    if response.status_code == 404:
+        out: Dict[str, Any] = {"cpe": cpe, "total_results": 0, "items": [], "fetched_at": datetime.utcnow().isoformat()}
+    elif response.status_code != 200:
+        logger.info("NVD CPE lookup non-200 for %s: %s", cpe, response.status_code)
+        return None
+    else:
+        try:
+            raw_json = response.json()
+        except Exception:
+            return None
+        items = [x for x in (_cve_summary(v) for v in raw_json.get("vulnerabilities") or []) if x]
+        items.sort(key=lambda x: (-(x["score"] or 0), x["cve_id"]))
+        out = {"cpe": cpe, "total_results": int(raw_json.get("totalResults") or len(items)), "items": items,
+               "fetched_at": datetime.utcnow().isoformat()}
+    _CPE_MEMO[cpe] = out
+    if redis_client is not None:
+        try:
+            redis_client.set(f"{NVD_CPE_CACHE_KEY}{cpe}", json.dumps(out), ex=NVD_CACHE_TTL_SECONDS)
+        except Exception:
+            pass
+    return out

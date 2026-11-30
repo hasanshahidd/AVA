@@ -983,10 +983,54 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
             "sh": sh,                  # {command, timeout} for macOS shell checks
             "sql": sql,                # {sql, timeout} for database checks (software agents)
         })
+    software = _software_requests(db, agent)
     if agent.pending_scan_at is not None:  # work pulled — clear the nudge
         agent.pending_scan_at = None
         db.commit()
-    return {"jobs": jobs, "count": len(jobs)}
+    # `software`: tracked software on this agent's host waiting for an agent-side scan (asset Track-as-asset,
+    # services/software_track.queue_agent_scan). Agents that do not know the field ignore it; the agent posts what
+    # it finds to POST /agents/software-results.
+    return {"jobs": jobs, "count": len(jobs), "software": software}
+
+
+def _software_requests(db: Session, agent) -> list:
+    from grc.models import ITAsset
+    if not agent.asset_id:
+        return []
+    out = []
+    for a in db.query(ITAsset).filter(ITAsset.tenant_id == agent.tenant_id, ITAsset.parent_asset_id == agent.asset_id).all():
+        req = (a.platform_properties or {}).get("agent_software_scan") if isinstance(a.platform_properties, dict) else None
+        if isinstance(req, dict) and req.get("status") == "waiting" and req.get("agent_id") == agent.id:
+            out.append({"asset_id": a.id, "software_key": req.get("software_key"), "name": req.get("name"),
+                        "version": req.get("version")})
+    return out
+
+
+class SoftwareResultIn(BaseModel):
+    asset_id: int
+    result: Dict[str, Any] = {}
+
+
+@router.post("/software-results")
+def agent_software_results(body: SoftwareResultIn,
+                           authorization: Optional[str] = Header(default=None),
+                           db: Session = Depends(get_db)):
+    """What the agent found for one queued software scan. Accepted only for a software asset on this agent's own
+    host that is waiting for this agent; stored as the asset's agent scan result."""
+    from datetime import datetime as _dt
+    from grc.models import ITAsset
+    agent = _agent_by_api_token(db, authorization)
+    a = db.query(ITAsset).filter(ITAsset.id == body.asset_id, ITAsset.tenant_id == agent.tenant_id,
+                                 ITAsset.parent_asset_id == agent.asset_id).first()
+    req = (a.platform_properties or {}).get("agent_software_scan") if a is not None and isinstance(a.platform_properties, dict) else None
+    if not isinstance(req, dict) or req.get("agent_id") != agent.id:
+        raise HTTPException(404, "No software scan is waiting for this agent on that asset.")
+    pp = dict(a.platform_properties)
+    pp["agent_software_scan"] = {**req, "status": "done", "completed_at": _dt.utcnow().isoformat(),
+                                 "result": body.result}
+    a.platform_properties = pp
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/jobs/results")

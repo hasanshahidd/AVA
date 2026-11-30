@@ -775,7 +775,8 @@ export default function AssetDetailPage() {
     vulnerabilities: asset?.vuln_count_distinct ?? (asset?.linked_vulnerabilities ?? []).filter(isOpenVuln).length,
     alerts: alertsForCount?.length ?? 0,
     software: softwareCount,
-    relationships: (ipPeers?.group ?? []).filter((g: any) => !g.is_self).length,
+    // the same list the tab's "All relationships" table shows (co-located IP peers are not relationships)
+    relationships: Array.isArray(blastRels) ? blastRels.length : 0,
     evidence: asset?.linked_evidence?.length ?? 0,
   };
 
@@ -851,7 +852,7 @@ export default function AssetDetailPage() {
     onSoftwareClick: (s: any) => {
       const enr = (softwareForCount?.inventory ?? []).find((x: any) => x.software_key === s.software_key) || {};
       setSetupEntry({
-        software_key: s.software_key,
+        software_key: s.software_key || null,
         name: s.name || s.software_key,
         version: s.version,
         publisher: s.publisher ?? s.vendor,

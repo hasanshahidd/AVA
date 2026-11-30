@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Request, Cookie, Body
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query, UploadFile, File, Request, Cookie, Body
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func
@@ -722,6 +722,7 @@ def _purge_asset_references(db: Session, asset: "ITAsset") -> None:
             for e in inv:
                 if isinstance(e, dict) and e.get("promoted_asset_id") == aid:
                     e["promoted_asset_id"] = None
+                    e.pop("login_pending", None)
             from sqlalchemy.orm.attributes import flag_modified
             flag_modified(parent, "detected_software_json")
 
@@ -4208,6 +4209,9 @@ def promote_software(
     return {"created": created, "skipped": skipped}
 
 
+from ..models import CredentialProfile  # noqa: E402  (Saved logins: setup-software reads and writes them)
+
+
 class SetupSoftwareIn(BaseModel):
     """Bring detected software into inventory — only after reachability is proven
     for scannable products. Modes:
@@ -4215,9 +4219,19 @@ class SetupSoftwareIn(BaseModel):
       host_connection — non-SQL with benchmark: require parent host connection,
                         create child (room-scan model)
       track           — no benchmark: inventory only, no scan connection
+      agent           — the host runs the CAIVA agent: no login, nothing remote (inventory via the agent)
+    An entry no scan identified has no software_key: send its name (+ version); a key is derived and stored.
+    mode=scan takes a new login (username/password, tested, then saved into Saved logins too) or
+    credential_id = a saved login (CredentialProfile) of the same database kind.
     """
-    mode: str  # scan | host_connection | track
-    software_key: str
+    mode: str  # scan | host_connection | track | agent | surface | awaiting_login
+    # a scan without a login of software on an agent-managed host probes it from outside: the user must confirm
+    confirm_remote_scan: bool = False
+    software_key: Optional[str] = None
+    name: Optional[str] = None
+    version: Optional[str] = None
+    credential_id: Optional[int] = None
+    platform: Optional[str] = None   # the database engine picked in the wizard step (postgres|mssql|mysql|oracle)
     hostname: Optional[str] = None
     display_label: Optional[str] = None
     port: Optional[int] = None
@@ -4338,6 +4352,7 @@ def _create_child_from_software_entry(
 def setup_software(
     asset_id: int,
     body: SetupSoftwareIn,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
 ):
@@ -4355,14 +4370,16 @@ def setup_software(
     mode = (body.mode or "").strip().lower()
     if mode == "scan_via_host":
         mode = "host_connection"
-    if mode not in ("scan", "host_connection", "track"):
+    if mode not in ("scan", "host_connection", "track", "agent", "surface", "awaiting_login"):
         raise HTTPException(400, f"Unsupported mode {body.mode!r}")
 
+    from ..services.software_setup import ensure_key, find_entry, mode_refusal
     asset = _tenant_asset_or_404(db, current_user, asset_id)
     inventory = _copy.deepcopy(asset.detected_software_json or [])
-    entry = next((e for e in inventory if e.get("software_key") == body.software_key), None)
+    entry = find_entry(inventory, body.software_key, body.name, body.version)
     if entry is None:
-        raise HTTPException(404, f"software_key {body.software_key!r} not in detected inventory")
+        raise HTTPException(404, f"{body.software_key or body.name!r} is not in this host's detected software")
+    body.software_key = ensure_key(inventory, entry)     # an entry no scan identified gets its key here (stored below)
     if entry.get("promoted_asset_id"):
         return {
             "created": False,
@@ -4372,8 +4389,16 @@ def setup_software(
         }
 
     platform = _software_platform(body.software_key)
+    if mode == "scan" and (body.platform or "").lower() in ("postgres", "mssql", "mysql", "oracle"):
+        platform = body.platform.lower()      # the owner's pick in the wizard's database step wins over the key's guess
     connection_id = None
 
+    saved_login = None
+    host_agent = _host_agent(db, asset)
+    refusal = mode_refusal(mode, host_agent is not None, asset.name or asset.host_name or f"asset #{asset.id}",
+                           bool(body.confirm_remote_scan))
+    if refusal:
+        raise HTTPException(409, refusal)
     if mode == "scan":
         if not platform:
             raise HTTPException(
@@ -4381,6 +4406,24 @@ def setup_software(
                 "mode=scan requires a SQL software_key (postgres/mssql/mysql/oracle); "
                 "use mode=host_connection for OS-scanned apps",
             )
+        if _host_agent(db, asset) is not None:
+            # an agent-managed host is never scanned remotely
+            raise HTTPException(400, f"Host '{asset.name}' is managed by the CAIVA agent; it is not scanned remotely.")
+        if body.credential_id:
+            # a login from Saved logins (Asset Discovery -> Connections): the same store the wizard writes
+            from ..crypto import decrypt_secret
+            saved_login = db.query(CredentialProfile).filter(
+                CredentialProfile.id == body.credential_id, CredentialProfile.tenant_id == asset.tenant_id,
+                CredentialProfile.is_active.is_(True),
+            ).first()
+            if saved_login is None or (saved_login.kind or "").lower() != platform:
+                raise HTTPException(404, f"No saved {platform} login with id {body.credential_id}.")
+            _ex = saved_login.extra_json if isinstance(saved_login.extra_json, dict) else {}
+            body.username = saved_login.username
+            body.password = decrypt_secret(saved_login.secret_encrypted) or ""
+            body.port = body.port or saved_login.port or _ex.get(f"{platform}_port")
+            body.database = body.database or _ex.get(f"{platform}_database")
+            body.hostname = body.hostname or _ex.get(f"{platform}_host")
         host = (body.hostname or asset.ip_address or asset.host_name or "").strip()
         user = (body.username or "").strip()
         pw = (body.password or "").strip()
@@ -4517,8 +4560,24 @@ def setup_software(
             )
         connection_id = parent_conn.id
 
-    # track / scan / host_connection all create the child only after gates above
+    # every mode creates the child only after the gates above
     child = _create_child_from_software_entry(db, asset, entry)
+    from ..services.software_track import inherit_from_host, link_findings_in_software, queue_agent_scan, record_tracking
+    inherit_from_host(child, asset)
+    db.flush()
+    way = {"scan": "its own login", "host_connection": "the host's login", "track": "inventory only",
+           "agent": "the host's CAIVA agent" if host_agent is not None else "a CAIVA software agent (waiting to be installed)",
+           "surface": "a scan without a login" + (" (confirmed by the user although the host runs the CAIVA agent)"
+                                                  if host_agent is not None else ""),
+           "awaiting_login": "a login added in the connection wizard"}[mode]
+    record_tracking(db, child, asset, way, current_user)
+    linked = link_findings_in_software(db, child, asset, str(entry.get("name") or body.software_key))
+    if mode == "agent":
+        queue_agent_scan(db, child, host_agent, entry)
+    if mode == "awaiting_login":
+        pp = dict(child.platform_properties or {})
+        pp["software_setup"] = {"state": "awaiting_login", "at": datetime.utcnow().isoformat()}
+        child.platform_properties = pp
     # Stamp vendor so OS-detect / preferred-runner pick the SQL runner,
     # not the parent's Windows/Linux connection.
     if platform == "postgres":
@@ -4533,29 +4592,364 @@ def setup_software(
         conn = db.query(IntegrationConnection).get(connection_id)
         if conn is not None and hasattr(conn, "asset_id"):
             conn.asset_id = child.id
-        # Collect the typed inventory RIGHT NOW using the login just given, so the
-        # asset is born RICH (databases / schemas / roles / extensions) instead of
-        # only a name + saved connection. Best-effort — never fails the promote.
-        try:
-            from ..modules.compliance_plugins.services.credentials import resolve_credentials_for_connection
-            from ..modules.asset_discovery.services.platform_collectors import collect_platform
-            if conn is not None:
-                _res = collect_platform(itype, resolve_credentials_for_connection(conn))
-                if _res:
-                    child.platform_kind, child.platform_properties = _res
-        except Exception:  # noqa: BLE001
-            logging.getLogger(__name__).info(
-                "setup_software: typed collect failed for asset %s", child.id, exc_info=True)
+        # Saved logins: the login that just passed its test is kept (or reused) as a CredentialProfile and stamped on
+        # the asset, the way the connect wizard does for every host / database it connects (connect_wizard_router).
+        if saved_login is None:
+            saved_login = _save_software_login(db, asset, platform, itype, label, host, port, dbname, user, pw)
+        child.credential_profile_id = saved_login.id
+    if mode == "agent":
+        child.last_seen_source = "agent"
+        child.description = f"{child.description} Tracked through the host's CAIVA agent (no login)."
     entry["promoted_asset_id"] = child.id
+    entry.pop("login_pending", None)
+    if mode == "awaiting_login":
+        entry["login_pending"] = True        # the row offers "Finish adding its login" until the wizard is done
     asset.detected_software_json = inventory
     db.commit()
+    if mode == "surface":
+        background.add_task(_run_software_scan, db.info.get("tenant_slug"), child.id, asset.id, dict(entry))
+    if mode == "scan" and connection_id:
+        # The database's own inventory (databases / schemas / roles / extensions) is read with the login just
+        # saved, AFTER the response: it is a remote read that can take minutes (database sizes on a busy server),
+        # and it must never hold this transaction or keep the user waiting. Best-effort.
+        background.add_task(_collect_software_inventory, db.info.get("tenant_slug"), child.id, connection_id, itype)
     return {
         "created": True,
         "asset_id": child.id,
         "name": child.name,
         "mode": mode,
         "connection_id": connection_id,
+        "credential_id": saved_login.id if saved_login is not None else None,
         "software_key": body.software_key,
+        "findings_linked": linked,
+    }
+
+
+def _host_open_ports(db: Session, asset: ITAsset) -> List[int]:
+    """Open ports the newest discovery sighting of this host recorded (none when it was never swept)."""
+    from ..models import DiscoveryObservation as O
+    rows = db.query(O.raw).filter(O.tenant_id == asset.tenant_id, O.resolved_asset_id == asset.id).order_by(O.id.desc()).limit(5).all()
+    for (raw,) in rows:
+        ports = (raw or {}).get("open_ports") if isinstance(raw, dict) else None
+        if ports:
+            return [int(p) for p in ports if str(p).isdigit()]
+    return []
+
+
+def _run_software_scan(slug: Optional[str], child_id: int, host_id: int, entry: dict) -> None:
+    """Background: the credential-free scan of a tracked software's service(s), stored on the software asset
+    (platform_properties['software_scan']) with its CPE identifier and the CVE check. Own session."""
+    if not slug:
+        return
+    from ..db import open_tenant_session
+    from ..services.software_track import cves_for_cpe, known_cves_for, scan_software
+    db = open_tenant_session(slug)
+    try:
+        child, host = db.query(ITAsset).get(child_id), db.query(ITAsset).get(host_id)
+        if child is None or host is None:
+            return
+        pp = dict(child.platform_properties or {})
+        pp["software_scan"] = {"status": "running", "started_at": datetime.utcnow().isoformat()}
+        child.platform_properties = pp
+        db.commit()
+        # the host's name first (it follows the machine when its address changes), else its recorded IP
+        target = host.ip_address
+        for name in (host.fqdn, host.host_name):
+            if name:
+                try:
+                    import socket as _socket
+                    _socket.getaddrinfo(name, None)
+                    target = name
+                    break
+                except OSError:
+                    continue
+        res = scan_software(target, str(entry.get("name") or ""), entry.get("version"), entry, _host_open_ports(db, host))
+        if res.get("cpe"):
+            from ..modules.asset_discovery.services.external_probe import _ensure_software_identifier
+            _ensure_software_identifier(db, child, res["cpe"])
+            res["cves"] = cves_for_cpe(db, child.tenant_id, host.id, res["cpe"])
+            res["known_cves"] = known_cves_for(res["cpe"])
+        res["status"] = "done"
+        pp = dict(child.platform_properties or {})
+        pp["software_scan"] = res
+        child.platform_properties = pp
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("software scan failed for asset %s", child_id)
+        try:
+            child = db.query(ITAsset).get(child_id)
+            if child is not None:
+                pp = dict(child.platform_properties or {})
+                pp["software_scan"] = {"status": "failed", "reason": "The scan stopped with an error; run it again."}
+                child.platform_properties = pp
+                db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
+    finally:
+        db.close()
+
+
+def _restore_software_key(child: ITAsset, host: ITAsset) -> None:
+    """A tracked software's os_normalized is its software key (it picks the CIS benchmark); put it back if a
+    connection probe replaced it with a bare engine name."""
+    entry = next((e for e in (host.detected_software_json or [])
+                  if isinstance(e, dict) and e.get("promoted_asset_id") == child.id and e.get("software_key")), None)
+    if entry is not None and child.os_normalized != entry["software_key"]:
+        child.os_normalized = entry["software_key"]
+
+
+def _promoted_state(db: Session, child_id: Optional[int]) -> Optional[str]:
+    """'awaiting_login' while a tracked software still waits for the login the wizard was opened for."""
+    if not child_id:
+        return None
+    row = db.query(ITAsset.platform_properties).filter(ITAsset.id == child_id).first()
+    return ((row[0] or {}).get("software_setup") or {}).get("state") if row else None
+
+
+class SoftwareScanAgainIn(BaseModel):
+    kind: str                       # surface (without a login) | login (its CIS scan, over its saved login)
+    confirm_remote_scan: bool = False
+
+
+@router.post("/{asset_id}/software-scan-again")
+def software_scan_again(
+    asset_id: int,
+    body: SoftwareScanAgainIn,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """Scan a tracked software again: without a login (the credential-free scan, in the background) or with its
+    login (checked here; the caller then starts the CIS scan). Recorded in the asset's history."""
+    from ..models import AuditLog, IntegrationConnection
+    from ..modules.compliance_plugins.services.connection_matcher import pick_for_asset
+    from ..services.software_setup import mode_refusal
+    child = _tenant_asset_or_404(db, current_user, asset_id)
+    host = db.query(ITAsset).get(child.parent_asset_id) if child.parent_asset_id else None
+    if host is None:
+        raise HTTPException(400, "This is not a software asset tracked from a host.")
+    kind = (body.kind or "").strip().lower()
+    if kind not in ("surface", "login"):
+        raise HTTPException(400, "kind must be 'surface' or 'login'.")
+    if kind == "surface":
+        refusal = mode_refusal("surface", _host_agent(db, host) is not None, host.name or f"asset #{host.id}",
+                               bool(body.confirm_remote_scan))
+        if refusal:
+            raise HTTPException(409, refusal)
+        entry = next((e for e in (host.detected_software_json or [])
+                      if isinstance(e, dict) and e.get("promoted_asset_id") == child.id), None)
+        if entry is None:
+            raise HTTPException(404, f"{host.name} no longer lists this software, so there is nothing to scan.")
+        detail = "Scanned again without a login" + (" (confirmed: the host runs the CAIVA agent)" if body.confirm_remote_scan else "")
+    else:
+        active = db.query(IntegrationConnection).filter(IntegrationConnection.tenant_id == child.tenant_id,
+                                                        IntegrationConnection.is_active.is_(True)).all()
+        conn = pick_for_asset(child, active)
+        if conn is None:
+            raise HTTPException(400, "This software has no login yet. Add one with 'Finish adding its login'.")
+        _restore_software_key(child, host)
+        detail = f"Scanned again with its login ({conn.connection_name})"
+    db.add(AuditLog(tenant_id=child.tenant_id, user_id=getattr(current_user, "id", None), action="asset.updated",
+                    resource_type="it_asset", resource_id=child.id,
+                    changes={"detail": detail, "source": "software-setup"}))
+    db.commit()
+    if kind == "surface":
+        background.add_task(_run_software_scan, db.info.get("tenant_slug"), child.id, host.id, dict(entry))
+    return {"ok": True, "asset_id": child.id, "kind": kind}
+
+
+class SoftwareLoginIn(BaseModel):
+    connection_id: int
+
+
+@router.post("/{asset_id}/software-login-connected")
+def software_login_connected(
+    asset_id: int,
+    body: SoftwareLoginIn,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The connection wizard (inside the Track-as-asset drawer) saved and tested a login for this software asset:
+    make its CIS scans use it. A database login is bound to the asset's host name (the real endpoint stays in the
+    connection's own fields, as setup-software does); a host (OS) login already targets the host."""
+    from ..models import AuditLog, IntegrationConnection
+    child = _tenant_asset_or_404(db, current_user, asset_id)
+    if not child.parent_asset_id:
+        raise HTTPException(400, "This is not a software asset tracked from a host.")
+    conn = db.query(IntegrationConnection).filter(IntegrationConnection.id == body.connection_id,
+                                                  IntegrationConnection.tenant_id == child.tenant_id).first()
+    if conn is None:
+        raise HTTPException(404, "Connection not found.")
+    if conn.integration_type in ("postgres_sql", "mysql_sql", "mssql_sql", "oracle_sql") and child.host_name:
+        conn.console_url = child.host_name
+        child.vendor = {"postgres_sql": "postgresql", "mysql_sql": "mysql", "mssql_sql": "microsoft", "oracle_sql": "oracle"}[conn.integration_type]
+    host = db.query(ITAsset).get(child.parent_asset_id)
+    if host is not None:   # the wizard's collector may have replaced the record's properties: inherit again
+        from ..services.software_track import inherit_from_host
+        inherit_from_host(child, host)
+        _restore_software_key(child, host)
+        import copy as _copy
+        inv = _copy.deepcopy(host.detected_software_json or [])
+        for e in inv:
+            if isinstance(e, dict) and e.get("promoted_asset_id") == child.id and e.pop("login_pending", None):
+                host.detected_software_json = inv
+    pp = dict(child.platform_properties or {})
+    pp["software_setup"] = {"state": "connected", "connection_id": conn.id, "at": datetime.utcnow().isoformat()}
+    child.platform_properties = pp
+    db.add(AuditLog(tenant_id=child.tenant_id, user_id=getattr(current_user, "id", None), action="asset.updated",
+                    resource_type="it_asset", resource_id=child.id,
+                    changes={"detail": f"Login connected: {conn.connection_name}", "source": "software-setup"}))
+    db.commit()
+    return {"ok": True, "asset_id": child.id, "connection_id": conn.id, "credential_id": child.credential_profile_id}
+
+
+def _collect_software_inventory(slug: Optional[str], child_id: int, connection_id: int, itype: str) -> None:
+    """Background: fill a new database asset's typed inventory over its saved connection, in its own session."""
+    if not slug:
+        return
+    from ..db import open_tenant_session
+    from ..models import IntegrationConnection
+    from ..modules.compliance_plugins.services.credentials import resolve_credentials_for_connection
+    from ..modules.asset_discovery.services.platform_collectors import collect_platform
+    db = open_tenant_session(slug)
+    try:
+        conn = db.query(IntegrationConnection).get(connection_id)
+        child = db.query(ITAsset).get(child_id)
+        res = collect_platform(itype, resolve_credentials_for_connection(conn)) if conn is not None and child is not None else None
+        if res:
+            from ..services.software_track import keep_tracking
+            db.refresh(child)   # the collect is slow: merge into the record as it is now, not as it was
+            child.platform_kind, child.platform_properties = res[0], keep_tracking(child.platform_properties, res[1])
+            db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.info("setup_software: typed collect failed for asset %s", child_id, exc_info=True)
+    finally:
+        db.close()
+
+
+def _host_agent(db: Session, asset: ITAsset):
+    """The host's active CAIVA endpoint agent, if it is agent-managed."""
+    from ..models import ComplianceAgent
+    return (db.query(ComplianceAgent)
+            .filter(ComplianceAgent.tenant_id == asset.tenant_id, ComplianceAgent.asset_id == asset.id,
+                    ComplianceAgent.revoked_at.is_(None), ComplianceAgent.status.in_(("active", "pending")))
+            .order_by(ComplianceAgent.id.desc()).first())
+
+
+def _save_software_login(db: Session, asset: ITAsset, kind: str, itype: str, label: str, host: str, port: int,
+                         dbname: str, user: str, pw: str):
+    """Upsert the tested login into Saved logins under the connect wizard's name and fields ("<label> — <kind>",
+    host-scoped /32, secret encrypted), so it is listed, reusable and editable with every other saved login."""
+    from ..crypto import encrypt_secret
+    name = f"{label} — {kind}"[:200]
+    ip = asset.ip_address if asset.ip_address else (host if host.replace(".", "").isdigit() else None)
+    fields = dict(kind=kind, integration_type=itype, username=user, secret_kind="password",
+                  secret_encrypted=encrypt_secret(pw), port=port, is_active=True,
+                  extra_json={f"{kind}_host": host, f"{kind}_port": port, f"{kind}_database": dbname},
+                  applies_to_cidrs=[f"{ip}/32"] if ip else None)
+    prof = db.query(CredentialProfile).filter(CredentialProfile.tenant_id == asset.tenant_id,
+                                              CredentialProfile.name == name).first()
+    if prof is None:
+        prof = CredentialProfile(tenant_id=asset.tenant_id, name=name, priority=100, created_by_name="software-setup", **fields)
+        db.add(prof)
+    else:
+        for k, v in fields.items():
+            setattr(prof, k, v)
+    db.flush()
+    return prof
+
+
+@router.get("/{asset_id}/software-setup")
+def get_software_setup(
+    asset_id: int,
+    software_key: Optional[str] = Query(None, max_length=120),
+    name: Optional[str] = Query(None, max_length=300),
+    version: Optional[str] = Query(None, max_length=120),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """What the "Track as asset" drawer offers for one installed entry on this host: the ways that can work
+    (services/software_setup.setup_ways), the matching logins from Saved logins, and the CIS rules ready to run.
+    Reads only; the key of an unidentified entry is derived for display and stored by POST /setup-software."""
+    import copy as _copy
+    from ..models import IntegrationConnection
+    from ..services.software_setup import SQL_LABEL, ensure_key, find_entry, setup_ways, sql_kind
+
+    asset = _tenant_asset_or_404(db, current_user, asset_id)
+    inventory = _copy.deepcopy(asset.detected_software_json or [])
+    entry = find_entry(inventory, software_key, name, version)
+    if entry is None:
+        raise HTTPException(404, "This software is not in the host's detected software.")
+    identified = bool(entry.get("software_key"))
+    key = ensure_key(inventory, entry)
+    kind = sql_kind(key)
+    bench, rules = None, 0
+    try:
+        from ..modules.compliance_plugins.services.software_normaliser import benchmark_for_software_key, runnable_rule_counts
+        bench = benchmark_for_software_key(db, key)
+        rules = runnable_rule_counts(db, asset.tenant_id, {bench}).get(bench, 0) if bench else 0
+    except Exception:  # noqa: BLE001
+        logger.exception("software-setup: benchmark lookup failed (non-fatal)")
+    agent = _host_agent(db, asset)
+    host_login = db.query(IntegrationConnection.id).filter(
+        IntegrationConnection.tenant_id == asset.tenant_id, IntegrationConnection.is_active.is_(True),
+        IntegrationConnection.integration_type.in_(("windows_winrm", "linux_ssh")),
+        IntegrationConnection.console_url.in_([v for v in (asset.host_name, asset.ip_address) if v]),
+    ).first() is not None
+    logins = []
+    if agent is None:
+        # the saved logins that fit: the software's own engine (a database), else the host's OS login
+        fam = (asset.os_family or "").lower()
+        want = kind or ("winrm" if fam.startswith("windows") else "ssh" if fam else None)
+        ip = asset.ip_address
+        for p in db.query(CredentialProfile).filter(CredentialProfile.tenant_id == asset.tenant_id,
+                                                    CredentialProfile.is_active.is_(True),
+                                                    CredentialProfile.kind == want).order_by(CredentialProfile.name).all() if want else []:
+            cidrs = p.applies_to_cidrs or []
+            covers = (not cidrs) or (bool(ip) and f"{ip}/32" in cidrs)
+            if not kind and not covers:
+                continue                     # a host login must be meant for this host
+            logins.append({"id": p.id, "name": p.name, "username": p.username, "port": p.port, "kind": p.kind,
+                           "use": "software" if kind else "host", "covers_host": covers})
+        logins.sort(key=lambda x: (not x["covers_host"], x["name"].lower()))
+    host = asset.name or asset.host_name or f"asset #{asset.id}"
+    has_rules = bool(bench and rules > 0)
+    from ..services.software_track import cpe_for, software_ports
+    ports = software_ports(str(entry.get("name") or key), entry, _host_open_ports(db, asset))
+    nm = str(entry.get("name") or key)
+    # the host's own connection is context only: both choices are always offered, the matching one preselected
+    reach = {"mode": "agent" if agent else "agentless",
+             "label": f"{host} is connected through the CAIVA agent." if agent else f"{host} is connected agentless (logins and connections, nothing installed)."}
+    agent_path = {"host_agent": agent is not None,
+                  "why": (f"{host}'s CAIVA agent reports {nm}; a software agent for {nm}, when the library has one, checks it more deeply."
+                          if agent else f"Install the CAIVA agent for {nm} on {host}; until it reports, {nm} is tracked from {host}'s inventory.")}
+    from ..services.software_setup import REMOTE_SCAN_CONFIRM
+    non_credential = (
+        {"mode": "surface", "ports": ports,
+         "why": (f"CAIVA checks {nm} on port{'s' if len(ports) > 1 else ''} {', '.join(map(str, ports))} without a login "
+                 "(the version it gives away, TLS, and the CVEs listed for that version)." if ports else
+                 f"{nm} has no network service, so no port is probed; it is tracked, "
+                 + ("CAIVA looks up the CVEs NVD lists for its version, " if cpe_for(nm, entry.get("version")) else "")
+                 + f"and its vulnerabilities come from {host}'s scans."),
+         "confirm": REMOTE_SCAN_CONFIRM.format(host=host) if agent and ports else None})
+    credential = (
+        {"available": True, "kind": kind, "host_login": host_login, "saved_logins": logins,
+         "why": (f"Use a {SQL_LABEL[kind]} login for {nm}'s CIS checks." if kind else
+                 (f"Scan {nm} through {host}'s login." if host_login else
+                  f"Add a login for {host} or for {nm} with the connection wizard below."))})
+    return {
+        "reach": reach, "agent_path": agent_path, "non_credential": non_credential, "credential": credential,
+        "asset_id": asset.id, "host": host, "software_key": key, "identified": identified,
+        "name": entry.get("name"), "version": entry.get("version"), "publisher": entry.get("publisher"),
+        "promoted_asset_id": entry.get("promoted_asset_id"),
+        "promoted_state": _promoted_state(db, entry.get("promoted_asset_id")),
+        "kind": kind, "kind_label": SQL_LABEL.get(kind or ""), "benchmark_name": bench if has_rules else None, "rule_count": rules,
+        "agent": {"id": agent.id, "status": agent.status} if agent else None, "host_login": host_login,
+        "saved_logins": logins,
+        "ways": setup_ways(name=str(entry.get("name") or key), host=host, kind=kind, benchmark=has_rules,
+                           agent=agent is not None, host_login=host_login, saved_logins=len([x for x in logins if x["use"] == "software"])),
     }
 
 

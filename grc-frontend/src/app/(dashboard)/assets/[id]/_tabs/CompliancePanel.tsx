@@ -1070,7 +1070,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                       {[s.software_key || 'classified', s.benchmark_name, `${(s.rule_count ?? 0).toLocaleString()} rules`].filter(Boolean).join(' · ')}
                     </span>
                   </div>
-                  <span className="shrink-0"><TrackSoftware t={{ hostId: asset.id, hostName: asset.host_name || asset.name, hostIp: asset.ip_address, softwareKey: s.software_key ?? null, name: s.name, trackedAssetId: s.promoted_asset_id ?? null, entry: s.software_key ? toSetupEntry(s) : undefined }} canTrack={canTrack} onDone={() => queryClient.invalidateQueries()} /></span>
+                  <span className="shrink-0"><TrackSoftware t={{ hostId: asset.id, hostName: asset.host_name || asset.name, hostIp: asset.ip_address, softwareKey: s.software_key ?? null, name: s.name, version: s.version, trackedAssetId: s.promoted_asset_id ?? null, entry: s.software_key ? toSetupEntry(s) : undefined }} canTrack={canTrack} onDone={() => queryClient.invalidateQueries()} /></span>
                 </div>
               ))}
             </>
@@ -1245,7 +1245,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                         <b className="font-semibold flex-1 min-w-0 truncate">{s.name}</b>
                         <Mchip ac title={s.benchmark_name}>{s.benchmark_name}</Mchip>
                         <span className="text-[10.5px] text-[#8A95A1] shrink-0"><b className={'text-[#0F1F2B] font-semibold ' + MONO}>{(s.rule_count ?? 0).toLocaleString()}</b> rules</span>
-                        <span className="shrink-0"><TrackSoftware t={{ hostId: asset.id, hostName: asset.host_name || asset.name, hostIp: asset.ip_address, softwareKey: s.software_key ?? null, name: s.name, trackedAssetId: s.promoted_asset_id ?? null, entry: s.software_key ? toSetupEntry(s) : undefined }} canTrack={canTrack} onDone={() => queryClient.invalidateQueries()} /></span>
+                        <span className="shrink-0"><TrackSoftware t={{ hostId: asset.id, hostName: asset.host_name || asset.name, hostIp: asset.ip_address, softwareKey: s.software_key ?? null, name: s.name, version: s.version, trackedAssetId: s.promoted_asset_id ?? null, entry: s.software_key ? toSetupEntry(s) : undefined }} canTrack={canTrack} onDone={() => queryClient.invalidateQueries()} /></span>
                       </div>
                     ))}
                   </>

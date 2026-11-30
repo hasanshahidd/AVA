@@ -9,7 +9,7 @@
  * ['asset-detected-software', assetId] and ['asset-software-identifiers', assetId]
  * queries), same mutation (remove identifier), same capabilities (a visible
  * "Track as asset" button per row opens SoftwareSetupDrawer — components/assets/TrackSoftware;
- * a tracked row links "Asset #N"; a row that cannot be tracked says why; permission-gated
+ * a tracked row links "Asset #N"; every row can be tracked (only a missing permission is said); permission-gated
  * identifier removal, loading/empty states, every GuideMarker) as the prior
  * panel — only the render changed.
  *
@@ -395,8 +395,8 @@ export default function SoftwarePanel({
                                 <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" title="An asset at this address carries this software's name" style={{ fontSize: 10.5, padding: '2px 8px', background: GREEN_BG, color: GREEN }}>Own asset</span>
                               ) : (
                                 <TrackSoftware
-                                  t={{ hostId: assetId, hostName, hostIp, softwareKey: key ? String(key) : null, name: s.name ?? s.product ?? String(key ?? ''),
-                                    trackedAssetId: s.promoted_asset_id ?? null, entry: key ? toSetupEntry(s) : undefined }}
+                                  t={{ hostId: assetId, hostName, hostIp, softwareKey: key ? String(key) : null, name: s.name ?? s.product ?? String(key ?? ''), version: s.version ?? undefined,
+                                    trackedAssetId: s.promoted_asset_id ?? null, loginPending: !!s.login_pending, entry: key ? toSetupEntry(s) : undefined }}
                                   canTrack={canTrack}
                                   onDone={refresh}
                                 />

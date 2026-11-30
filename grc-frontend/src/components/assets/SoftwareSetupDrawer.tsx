@@ -1,52 +1,54 @@
 'use client';
 
-import { useState } from 'react';
+/**
+ * "Track as asset" for one installed software entry on one host (GET /assets/{host}/software-setup decides what
+ * applies; backend services/software_setup.py + software_track.py):
+ *
+ *   1. how the HOST is connected (agentless / CAIVA agent) is context only; it preselects the matching choice
+ *   2. Two choices, always both, on any host:
+ *   - Agent: the software agent from the library (SoftwareAgentInstall: install command + steps, its level, or the
+ *     plain reason there is none); the software is tracked now (mode=agent), from the host's inventory until the
+ *     agent reports ("Waiting for the agent")
+ *   - Agentless, then:
+ *     - Without a login (non-credential): a credential-free scan of the software's service(s) starts (mode=surface);
+ *       on a host that runs the CAIVA agent this probes it from outside, so the user confirms first (in history)
+ *     - With a login (credential): the saved logins that fit (the software's engine, or the
+ *      host's OS login), the host's existing login, or the FULL connection wizard inside the drawer
+ *      (ConnectWizardPage, every category); the login is tested and saved, then the CIS scan starts
+ *
+ * Every path goes through POST /assets/{host}/setup-software, which keeps the backend's gates (login test, agent
+ * rule, idempotency) and makes the software a full asset (inherits the host's record, "runs on" relationship,
+ * history entry on both records, the host's findings in this software linked).
+ */
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ShieldCheck } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Cpu, KeyRound, Loader2, Radar, ShieldCheck } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
-import { SqlDbForm, softwareKeyToSqlPlatform } from '@/components/integrations/SqlDbForm';
-import { assetsApi } from '@/lib/api';
-
-// Prominent purple callout announcing that this software has a CIS benchmark in
-// the library, and how many rules can actually run against it (the count is the
-// scanner's real executable set — hollow auto-pass and manual rules already
-// excluded server-side). Shown before the credential form so the operator sees
-// WHY they're setting it up.
-function BenchmarkCallout({
-  ruleCount, benchmarkName, body,
-}: { ruleCount: number; benchmarkName?: string; body: string }) {
-  return (
-    <div className="rounded-xl border border-purple-200 bg-purple-50 p-4">
-      <div className="flex items-start gap-3">
-        <div className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-purple-100 text-purple-700">
-          <ShieldCheck className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold leading-none text-purple-900">{ruleCount}</span>
-            <span className="text-sm font-semibold text-purple-900">
-              CIS rule{ruleCount === 1 ? '' : 's'} ready to run
-            </span>
-          </div>
-          <p className="mt-1.5 text-sm leading-relaxed text-purple-800">{body}</p>
-          {benchmarkName && (
-            <p className="mt-2 font-mono text-[11px] text-purple-700 break-all">{benchmarkName}</p>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
+import ConnectWizardPage, { type Platform } from '@/app/(dashboard)/admin/integrations/connect/page';
+import apiClient, { assetsApi, compliancePluginsApi, discoveryApi } from '@/lib/api';
+import { SoftwareAgentInstall } from './SoftwareAgentInstall';
 
 export type SoftwareSetupEntry = {
-  software_key: string;
+  software_key: string | null;          // null: no scan identified it; the backend derives a key from the name
   name: string;
   version?: string;
   publisher?: string;
-  benchmark_available?: boolean;
-  benchmark_name?: string;
-  rule_count?: number;
   promoted_asset_id?: number | null;
+  /** older callers pass what the detected-software list knew; the drawer reads the live values itself */
+  benchmark_available?: boolean; benchmark_name?: string; rule_count?: number;
+};
+
+type SavedLogin = { id: number; name: string; username: string; port?: number | null; kind: string; use: 'software' | 'host'; covers_host: boolean };
+type Setup = {
+  host: string; software_key: string; name: string; version?: string; promoted_asset_id?: number | null;
+  /** 'awaiting_login' while the tracked asset still waits for the login its wizard was opened for */
+  promoted_state?: string | null;
+  kind: string | null; kind_label: string | null; benchmark_name: string | null; rule_count: number;
+  reach: { mode: 'agent' | 'agentless'; label: string };
+  agent_path: { host_agent: boolean; why: string };
+  non_credential: { mode: 'surface'; why: string; ports?: number[]; confirm?: string | null };
+  credential: { available: boolean; why: string; kind?: string | null; host_login?: boolean; saved_logins?: SavedLogin[] };
 };
 
 export type SoftwareSetupDrawerProps = {
@@ -58,201 +60,259 @@ export type SoftwareSetupDrawerProps = {
   entry: SoftwareSetupEntry;
   /** Called after a successful setup so parents can invalidate queries. */
   onComplete?: () => void;
+  /** open straight on the connection wizard for this already-tracked asset ("Finish adding its login") */
+  resumeChild?: number | null;
 };
 
-type Mode = 'scan' | 'host_connection' | 'track';
+const SAVED_LOGINS_HREF = '/asset-discovery?tab=connections&r.view=logins';
+const OS_PLATFORMS: Platform[] = ['windows', 'linux', 'cisco', 'digitalocean'];
 
-export function SoftwareSetupDrawer({
-  open,
-  onClose,
-  hostAssetId,
-  hostName,
-  hostIp,
-  entry,
-  onComplete,
-}: SoftwareSetupDrawerProps) {
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const errText = (e: any) => {
+  const d = e?.response?.data?.detail;
+  if (typeof d === 'string') return d;
+  if (d?.message) return `${d.message}${d.hint ? `\n\nWhat to do: ${d.hint}` : ''}`;
+  return e?.message || 'Setup failed';
+};
+
+type Done = { asset_id: number; how: string; scan?: 'started' | 'failed' | null; agent?: boolean };
+
+export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, hostIp, entry, onComplete, resumeChild }: SoftwareSetupDrawerProps) {
+  const q = useQuery({
+    queryKey: ['software-setup', hostAssetId, entry.software_key, entry.name, entry.version],
+    queryFn: async () => (await apiClient.get<Setup>(`/assets/${hostAssetId}/software-setup`, {
+      params: entry.software_key ? { software_key: entry.software_key } : { name: entry.name, version: entry.version ?? '' },
+    })).data,
+    enabled: open, retry: false,
+  });
+  const S = q.data;
+  const [route, setRoute] = useState<'agentless' | 'agent' | null>(null);
+  const [path, setPath] = useState<'none' | 'login' | null>(null);
+  const [confirming, setConfirming] = useState(false);   // a scan without a login of an agent-managed host
+  const [pick, setPick] = useState<string>('');                  // 'saved:<id>' | 'host' | 'wizard'
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-  const [createdId, setCreatedId] = useState<number | null>(null);   // the new asset, linked in the success message
+  const [done, setDone] = useState<Done | null>(null);
+  const [waitingChild, setWaitingChild] = useState<number | null>(null);   // created, waiting for its wizard login
+  useEffect(() => { if (open && resumeChild) setWaitingChild(resumeChild); }, [open, resumeChild]);
 
-  const sqlPlatform = softwareKeyToSqlPlatform(entry.software_key);
-  const alreadyPromoted = Boolean(entry.promoted_asset_id);
-  const ruleCount = entry.rule_count ?? 0;
-  const subtitle = [entry.version, entry.publisher].filter(Boolean).join(' · ')
-    || entry.software_key;
-  const host = hostName || hostIp || 'the host';
-  // The three ways the backend offers (POST /setup-software), in plain words. A way that cannot work for this
-  // software stays visible, greyed, with the reason, so the user sees why it is not offered.
-  const ways: { mode: Mode; title: string; body: string; ok: boolean; why: string }[] = [
-    {
-      mode: 'scan', title: 'Scan with its own login', ok: !!(sqlPlatform && entry.benchmark_available),
-      body: 'For a database. You give a read-only login; CAIVA tests it, saves it encrypted and scans this software against its CIS rules with it.',
-      why: sqlPlatform ? 'CAIVA has no CIS rules for this database version yet, so there is nothing to scan.' : 'Only databases have a login of their own.',
-    },
-    {
-      mode: 'host_connection', title: 'Scan through the host’s login', ok: !!(entry.benchmark_available && !sqlPlatform),
-      body: `Uses the login already saved for ${host}. No new login. Fails if ${host} has no working login.`,
-      why: !entry.benchmark_available ? 'CAIVA has no CIS benchmark for this software yet, so there is nothing to scan.' : 'A database is scanned with its own login, not the host’s.',
-    },
-    {
-      mode: 'track', title: 'Track only (no CIS results)', ok: true,
-      body: 'Adds it to the inventory as its own asset, linked to the host. No login and no scans, so it gets no CIS results.',
-      why: '',
-    },
-  ];
-  const [mode, setMode] = useState<Mode>(() => ways.find((w) => w.ok)!.mode);
+  useEffect(() => {
+    if (!S) return;
+    setRoute((r) => r ?? (S.reach.mode === 'agent' ? 'agent' : 'agentless'));
+    setPath((p) => p ?? 'none');
+    const saved = S.credential.saved_logins ?? [];
+    setPick((x) => x || (saved[0] ? `saved:${saved[0].id}` : S.credential.host_login && !S.kind ? 'host' : 'wizard'));
+  }, [S]);
 
-  async function runSetup(
-    mode: 'scan' | 'host_connection' | 'track',
-    extra?: Record<string, unknown>,
-  ) {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await assetsApi.setupSoftware(hostAssetId, {
-        mode,
-        software_key: entry.software_key,
-        ...extra,
-      });
-      setCreatedId((r.data as { asset_id?: number } | undefined)?.asset_id ?? null);
-      setDone(true);
-      onComplete?.();
-    } catch (e: any) {
-      const d = e?.response?.data?.detail;
-      // a failed gate (no host login, failed login test) says what happened and what to do; nothing was created
-      setError(typeof d === 'string' ? d : d?.message ? `${d.message}${d.hint ? `
+  const base = { software_key: S?.software_key ?? entry.software_key ?? undefined, name: entry.name, version: entry.version };
+  const setup = async (mode: string, extra: Record<string, unknown> = {}) =>
+    (await assetsApi.setupSoftware(hostAssetId, { mode: mode as any, ...base, software_key: base.software_key as string, ...extra })).data as { asset_id: number; credential_id?: number };
+  const startScan = async (assetId: number) => {
+    try { await compliancePluginsApi.scanAll({ asset_id: assetId }); return 'started' as const; } catch { return 'failed' as const; }
+  };
+  async function run(fn: () => Promise<Done>) {
+    setBusy(true); setError(null);
+    try { setDone(await fn()); onComplete?.(); } catch (e: any) { setError(errText(e)); } finally { setBusy(false); }
+  }
 
-What to do: ${d.hint}` : ''}
-
-No asset was created.` : e?.message || 'Setup failed');
-    } finally {
-      setBusy(false);
+  const withoutLogin = () => {
+    if (S?.non_credential.confirm && !confirming) { setConfirming(true); return; }
+    setConfirming(false);
+    void run(async () => ({ asset_id: (await setup('surface', S?.non_credential.confirm ? { confirm_remote_scan: true } : {})).asset_id, how: 'surface' }));
+  };
+  const withAgent = () => run(async () => ({ asset_id: (await setup('agent')).asset_id, how: 'agent', agent: true }));
+  const withSaved = (l: SavedLogin) => run(async () => {
+    if (l.use === 'software') {
+      const r = await setup('scan', { credential_id: l.id });
+      return { asset_id: r.asset_id, how: 'login', scan: await startScan(r.asset_id) };
     }
-  }
+    // a host login from Saved logins: connect the host with it (Asset Discovery's reconnect), then scan through it
+    await discoveryApi.reconnectAsset(hostAssetId, { credential_id: l.id });
+    const r = await setup('host_connection');
+    return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id) };
+  });
+  const withHost = () => run(async () => {
+    const r = await setup('host_connection');
+    return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id) };
+  });
+  const openWizard = async () => {
+    // the asset exists first, so the wizard can bind a software login to it (a host login binds to the host)
+    setBusy(true); setError(null);
+    try { setWaitingChild((await setup('awaiting_login')).asset_id); onComplete?.(); }
+    catch (e: any) { setError(errText(e)); } finally { setBusy(false); }
+  };
+  const wizardConnected = (c: { connection_id?: number; platform: Platform | null }) => {
+    if (!waitingChild || !c.connection_id) return;
+    void run(async () => {
+      await apiClient.post(`/assets/${waitingChild}/software-login-connected`, { connection_id: c.connection_id });
+      return { asset_id: waitingChild, how: 'wizard', scan: await startScan(waitingChild) };
+    });
+  };
 
-  function handleClose() {
-    setError(null);
-    setDone(false);
-    setCreatedId(null);
-    setBusy(false);
-    onClose();
-  }
+  function handleClose() { setError(null); setDone(null); setBusy(false); setWaitingChild(null); setConfirming(false); onClose(); }
+
+  const host = S?.host || hostName || hostIp || 'the host';
+  const tracked = S?.promoted_asset_id ?? entry.promoted_asset_id ?? null;
+  const saved = S?.credential.saved_logins ?? [];
+  const BTN = 'inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-[#005B96] px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#014A81] disabled:opacity-60';
+  const CARD = (on: boolean) => `flex w-full cursor-pointer gap-3 rounded-lg border px-3.5 py-2.5 text-left ${on ? 'border-[#005B96] bg-[#EFF5FA]' : 'border-slate-200 bg-white hover:bg-slate-50'}`;
+  const wide = !!waitingChild && !done;
 
   return (
-    <RightSlidePanel
-      isOpen={open}
-      onClose={handleClose}
-      title={entry.name || entry.software_key}
-      subtitle={subtitle}
-      width="w-full max-w-lg"
-    >
-      <div className="space-y-5">
-        {(hostName || hostIp) && (
-          <p className="text-xs text-slate-500">
-            Host: <span className="font-medium text-slate-700">{hostName || '—'}</span>
-            {hostIp ? <span className="font-mono text-slate-600"> · {hostIp}</span> : null}
-          </p>
+    <RightSlidePanel isOpen={open} onClose={handleClose} title={entry.name || entry.software_key || 'Software'}
+      subtitle={[entry.version, entry.publisher].filter(Boolean).join(' · ') || undefined} width={wide ? 'w-full max-w-3xl' : 'w-full max-w-lg'}>
+      <div className="space-y-4" data-software-setup>
+        {q.isLoading && <p className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Checking how {host} is reached…</p>}
+        {q.isError && <p className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{errText(q.error)}</p>}
+
+        {S && (
+          <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[12.5px] text-slate-700" data-reach={S.reach.mode}>
+            {S.reach.mode === 'agent' ? <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" /> : <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />}
+            <span>{S.reach.label}</span>
+          </div>
         )}
 
-        {alreadyPromoted && entry.promoted_asset_id != null && (
+        {tracked != null && !done && !waitingChild && (S?.promoted_state === 'awaiting_login' ? (
+          <div className="space-y-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-setup-awaiting>
+            <p className="m-0"><Link href={`/assets/${tracked}`} className="font-semibold text-[#005B96] hover:underline">Asset #{tracked}</Link> is tracked and still waits for its login.</p>
+            <button type="button" onClick={() => setWaitingChild(tracked)} data-setup-go="finish" className={BTN}>Finish adding its login</button>
+          </div>
+        ) : (
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-            Already in inventory as asset{' '}
-            <Link
-              href={`/assets/${entry.promoted_asset_id}`}
-              className="font-semibold text-primary-600 hover:underline"
-            >
-              #{entry.promoted_asset_id}
-            </Link>
-            .
+            Already tracked as <Link href={`/assets/${tracked}`} className="font-semibold text-[#005B96] hover:underline">Asset #{tracked}</Link>.
+          </div>
+        ))}
+
+        {done && (
+          <div className="space-y-2.5" data-setup-done>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+              Now its own asset: <Link href={`/assets/${done.asset_id}`} className="font-semibold text-[#005B96] hover:underline" data-created-asset={done.asset_id}>Asset #{done.asset_id}</Link>, running on {host}.{' '}
+              {done.how === 'surface' ? (S?.non_credential.ports?.length ? 'The scan without a login has started; its results show on the asset’s Overview.' : `It has no network service, so no port is probed; the CVEs NVD lists for its version, if CAIVA knows the product, and ${host}’s findings in it show on the asset’s Overview.`)
+                : done.how === 'agent' ? (S?.agent_path.host_agent ? 'The host’s agent has been asked to report it.' : `It is tracked from ${host}’s inventory until its agent reports.`)
+                : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
+                  {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}
+            </div>
+            {done.agent && S && <SoftwareAgentInstall softwareKey={S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name} />}
           </div>
         )}
 
-        {!alreadyPromoted && done && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-            {createdId != null ? (
-              <>
-                Now tracked as its own asset:{' '}
-                <Link href={`/assets/${createdId}`} className="font-semibold text-primary-600 hover:underline" data-created-asset={createdId}>
-                  Asset #{createdId}
-                </Link>
-                .{' '}
-                {mode === 'scan' ? 'Its login is saved (encrypted); the asset’s Compliance tab shows it and its scans use it.'
-                  : mode === 'host_connection' ? 'Its scans go through the host’s login.'
-                  : 'Inventory only: no login, no scans.'}
-              </>
-            ) : 'Software set up successfully.'}
+        {S && tracked == null && !done && !waitingChild && (
+          <div className="space-y-2" data-setup-route>
+            <p className="m-0 text-sm font-semibold text-slate-900">How should CAIVA track {entry.name}?</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" className={CARD(route === 'agentless')} onClick={() => { setRoute('agentless'); setError(null); }} data-setup-route-pick="agentless">
+                <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
+                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agentless</span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">With or without a login; nothing installed.</span></span>
+              </button>
+              <button type="button" className={CARD(route === 'agent')} onClick={() => { setRoute('agent'); setError(null); setConfirming(false); }} data-setup-route-pick="agent">
+                <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
+                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agent</span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Install the CAIVA agent for it.</span></span>
+              </button>
+            </div>
           </div>
         )}
 
-        {!alreadyPromoted && !done && (
-          <div className="space-y-3" data-setup-ways>
-            <p className="m-0 text-sm font-semibold text-slate-900">How should CAIVA track it?</p>
-            {ways.map((w) => (
-              <label key={w.mode} data-setup-way={w.mode}
-                className={`flex gap-3 rounded-lg border px-3.5 py-3 ${w.ok ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'} ${mode === w.mode ? 'border-[#005B96] bg-[#EFF5FA]' : 'border-slate-200 bg-white'}`}>
-                <input type="radio" name="setup-way" className="mt-1 accent-[#005B96]" checked={mode === w.mode} disabled={!w.ok}
-                  onChange={() => { setMode(w.mode); setError(null); }} />
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-slate-900">{w.title}</span>
-                  <span className="mt-0.5 block text-[12.5px] leading-snug text-slate-600">{w.ok ? w.body : w.why}</span>
-                </span>
-              </label>
-            ))}
+        {S && route === 'agent' && tracked == null && !done && !waitingChild && (
+          <div className="space-y-2.5" data-setup-agent>
+            <p className="m-0 text-[12.5px] text-slate-600">{S.agent_path.why}</p>
+            <SoftwareAgentInstall softwareKey={S.software_key} hostAssetId={hostAssetId} softwareName={entry.name} />
+            {error && <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>{error}</div>}
+            <button type="button" disabled={busy} onClick={withAgent} data-setup-go="agent" className={BTN}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}Track it and wait for the agent
+            </button>
           </div>
         )}
 
-        {!alreadyPromoted && !done && mode === 'scan' && sqlPlatform && (
-          <div className="space-y-4">
-            <BenchmarkCallout
-              ruleCount={ruleCount}
-              benchmarkName={entry.benchmark_name}
-              body="Give it a read-only database login. CAIVA tests the login first; only when the test passes is the login saved (encrypted) and the asset created. Its CIS scans then use this saved login."
-            />
-            <SqlDbForm
-              platform={sqlPlatform}
-              embedded
-              initialHostname={hostIp || hostName || ''}
-              initialLabel={entry.name || entry.software_key}
-              onCancel={handleClose}
-              onSuccess={() => {
-                setDone(true);
-                onComplete?.();
-              }}
-              onSubmitCredentials={async (creds) => {
-                const r = await assetsApi.setupSoftware(hostAssetId, {
-                  mode: 'scan',
-                  software_key: entry.software_key,
-                  ...creds,
-                });
-                setCreatedId((r.data as { asset_id?: number } | undefined)?.asset_id ?? null);
-              }}
-            />
-          </div>
-        )}
-
-        {!alreadyPromoted && !done && mode !== 'scan' && (
-          <div className="space-y-3">
-            {mode === 'host_connection' && (
-              <BenchmarkCallout ruleCount={ruleCount} benchmarkName={entry.benchmark_name}
-                body="Scans run through the login already saved for the host. No new login is needed." />
-            )}
-            {error && (
-              <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>
-                {error}
+        {S && route === 'agentless' && tracked == null && !done && !waitingChild && (
+          <>
+            {S.benchmark_name && (
+              <div className="flex items-center gap-2 rounded-lg border border-[#C9DCEA] bg-[#EFF5FA] px-3 py-2 text-[12.5px] text-[#014A81]">
+                <ShieldCheck className="h-4 w-4 shrink-0" /><span><b>{S.rule_count}</b> CIS rules can check {entry.name} ({S.benchmark_name}) once it has a login.</span>
               </div>
             )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => runSetup(mode)}
-              data-setup-go={mode}
-              className={mode === 'host_connection'
-                ? 'inline-flex w-full items-center justify-center rounded-md bg-[#005B96] px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#014A81] disabled:opacity-60'
-                : 'inline-flex w-full items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 disabled:opacity-60'}
-            >
-              {busy ? 'Adding…' : mode === 'host_connection' ? 'Add it and scan through the host’s login' : 'Track only (no CIS results)'}
-            </button>
+            <div className="space-y-2" data-setup-paths>
+              <p className="m-0 text-sm font-semibold text-slate-900">Scan {entry.name} with or without a login?</p>
+              <button type="button" className={CARD(path === 'none')} onClick={() => { setPath('none'); setError(null); }} data-setup-path="none">
+                <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
+                <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Without a login</span>
+                  <span className="mt-0.5 block text-[12.5px] leading-snug text-slate-600">{S.non_credential.why}</span></span>
+              </button>
+              {S.credential.available ? (
+                <button type="button" className={CARD(path === 'login')} onClick={() => { setPath('login'); setError(null); }} data-setup-path="login">
+                  <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
+                  <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">With a login</span>
+                    <span className="mt-0.5 block text-[12.5px] leading-snug text-slate-600">{S.credential.why}</span></span>
+                </button>
+              ) : (
+                <p className="m-0 text-[12px] text-slate-500" data-setup-no-login>With a login: not offered. {S.credential.why}</p>
+              )}
+            </div>
+
+            {error && <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>{error}</div>}
+
+            {path === 'none' && confirming && S.non_credential.confirm && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[12.5px] text-amber-900" data-setup-confirm>
+                {S.non_credential.confirm}{' '}
+                <button type="button" onClick={() => setConfirming(false)} className="font-semibold text-[#005B96] hover:underline">Cancel</button>
+              </div>
+            )}
+            {path === 'none' && (
+              <button type="button" disabled={busy} onClick={withoutLogin} data-setup-go="none" className={BTN}>
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {confirming ? 'Continue: track it and scan it from outside' : S.non_credential.ports?.length ? 'Track it and start the scan' : 'Track it'}
+              </button>
+            )}
+
+            {path === 'login' && (
+              <div className="space-y-2" data-setup-logins>
+                {saved.map((l) => (
+                  <label key={l.id} className={CARD(pick === `saved:${l.id}`)} data-saved-login-option={l.id}>
+                    <input type="radio" name="sw-login" className="mt-1 accent-[#005B96]" checked={pick === `saved:${l.id}`} onChange={() => setPick(`saved:${l.id}`)} />
+                    <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">{l.name}</span>
+                      <span className="block text-[12px] text-slate-600">Saved login · {l.username}{l.port ? ` · port ${l.port}` : ''} · {l.use === 'host' ? `${host}'s login` : 'this software’s login'}{l.covers_host ? ' · for this host' : ''}</span></span>
+                  </label>
+                ))}
+                {S.credential.host_login && !S.kind && (
+                  <label className={CARD(pick === 'host')}>
+                    <input type="radio" name="sw-login" className="mt-1 accent-[#005B96]" checked={pick === 'host'} onChange={() => setPick('host')} />
+                    <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">{host}’s login (already connected)</span>
+                      <span className="block text-[12px] text-slate-600">No new login.</span></span>
+                  </label>
+                )}
+                <label className={CARD(pick === 'wizard')} data-saved-login-option="wizard">
+                  <input type="radio" name="sw-login" className="mt-1 accent-[#005B96]" checked={pick === 'wizard'} onChange={() => setPick('wizard')} />
+                  <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Add a new login</span>
+                    <span className="block text-[12px] text-slate-600">The connection wizard opens here: pick what you connect (database, host, network device, cloud…), enter the login, test it, save it in Saved logins.</span></span>
+                </label>
+                <button type="button" disabled={busy} data-setup-go={pick.startsWith('saved:') ? 'saved' : pick}
+                  onClick={() => {
+                    if (pick === 'host') void withHost();
+                    else if (pick === 'wizard') void openWizard();
+                    else { const l = saved.find((x) => `saved:${x.id}` === pick); if (l) void withSaved(l); }
+                  }} className={BTN}>
+                  {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {pick === 'wizard' ? 'Open the connection wizard' : 'Test the login, connect and scan'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {waitingChild && !done && (
+          <div className="space-y-2" data-setup-wizard>
+            <p className="m-0 rounded-md border border-[#C9DCEA] bg-[#EFF5FA] px-3 py-2 text-[12.5px] text-[#014A81]">
+              <Link href={`/assets/${waitingChild}`} className="font-semibold text-[#005B96] hover:underline">Asset #{waitingChild}</Link> is tracked and waits for its login.
+              Pick what you are connecting: a database login is saved for {entry.name}; a Windows / Linux login for {host}.
+            </p>
+            {error && <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>{error}</div>}
+            <div className="rounded-lg border border-slate-200">
+              <ConnectWizardPage embedded
+                assetIdFor={(p) => (OS_PLATFORMS.includes(p) ? hostAssetId : waitingChild)}
+                prefill={{ hostname: hostIp || hostName || '', label: entry.name }}
+                onConnected={wizardConnected} />
+            </div>
           </div>
         )}
       </div>

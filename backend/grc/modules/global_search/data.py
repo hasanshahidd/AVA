@@ -196,7 +196,7 @@ def _assets(ctx: Ctx) -> List[Row]:
             # per installed entry, what "Track as asset" needs: (name lower, version, software_key or None when the
             # entry was never identified, promoted child asset id, CIS benchmark known at collection time)
             "sw": [(_s(p.get("name")).lower(), _s(p.get("version")), _s(p.get("software_key")) or None,
-                    p.get("promoted_asset_id") or None, bool(p.get("benchmark_available")))
+                    p.get("promoted_asset_id") or None, bool(p.get("benchmark_available")), bool(p.get("login_pending")))
                    for p in _list(r.detected_software_json) if isinstance(p, dict) and _s(p.get("name"))],
             "svc": [s for s in _list(_data(pp, "services")) if isinstance(s, dict) and _s(s.get("name"))],
             "user": _vals([u.get("name") for u in _list(_data(pp, "local_users")) if isinstance(u, dict)]),

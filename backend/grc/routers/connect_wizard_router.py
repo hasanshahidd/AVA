@@ -955,11 +955,14 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
         # Refresh existing asset's OS profile — only overwrite when probe
         # returned something. Don't clobber valid data with nulls if the
         # probe failed (e.g. credentials wrong now).
-        if os_family:     asset.os_family = os_family
-        if os_version:    asset.os_version = os_version
-        if os_normalized: asset.os_normalized = os_normalized
-        if os_build:      asset.os_build = os_build
-        if os_edition:    asset.os_edition = os_edition
+        # A software tracked from a host keeps its own identity: os_normalized is its software key (e.g.
+        # postgresql-18, which picks the CIS benchmark) and the OS fields are the host's, not the DB probe's.
+        if not asset.parent_asset_id:
+            if os_family:     asset.os_family = os_family
+            if os_version:    asset.os_version = os_version
+            if os_normalized: asset.os_normalized = os_normalized
+            if os_build:      asset.os_build = os_build
+            if os_edition:    asset.os_edition = os_edition
         # When the manually-added asset arrived with a blank host_name
         # (operator didn't fill the Component field) and we now have a
         # confirmed hostname from the wizard, populate it. Same for
@@ -1125,7 +1128,19 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
     # the asset carries its real, kind-specific detail (version / databases /
     # extensions for a DB, etc.) instead of blank server fields. The credential
     # already lives on the connection; best-effort.
-    if asset is not None and deep_transport is None:
+    deferred_collect = False
+    if asset is not None and deep_transport is None and asset.parent_asset_id and db.info.get("tenant_slug"):
+        # A software tracked from a host (Track as asset): the inventory runs in the background, as the
+        # setup path does, so the wizard returns at once and the drawer can start the CIS scan.
+        from grc.modules.asset_discovery.services.platform_collectors import has_collector
+        if has_collector(integration_type):
+            import threading
+            from grc.routers.assets_router import _collect_software_inventory
+            db.commit()
+            threading.Thread(target=_collect_software_inventory, daemon=True,
+                             args=(db.info.get("tenant_slug"), asset.id, conn.id, integration_type)).start()
+            deferred_collect = True
+    if asset is not None and deep_transport is None and not deferred_collect:
         try:
             from grc.modules.asset_discovery.services.platform_collectors import (
                 collect_platform, has_collector,
@@ -1135,9 +1150,12 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                     resolve_credentials_for_connection,
                 )
                 _pcreds = resolve_credentials_for_connection(conn)
+                db.commit()   # no open transaction (and its table locks) while the slow collect runs
                 _result = collect_platform(integration_type, _pcreds)
                 if _result:
-                    asset.platform_kind, asset.platform_properties = _result
+                    from grc.services.software_track import keep_tracking
+                    asset.platform_kind = _result[0]
+                    asset.platform_properties = keep_tracking(asset.platform_properties, _result[1])
                     db.commit()
                     db.refresh(asset)
                     deep_collected = True
@@ -1178,14 +1196,14 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                 tenant_id=tenant_id,
                 campaign_id=camp.id,
                 trigger="manual",
-                status="succeeded" if deep_collected else "failed",
+                status="succeeded" if deep_collected or deferred_collect else "failed",
                 started_at=_now,
                 finished_at=_now,
                 hosts_seen=1,
                 observations=1,
                 assets_new=1 if asset_was_created else 0,
                 assets_updated=0 if asset_was_created else 1,
-                error=None if deep_collected else "onboard saved; deep inventory probe failed",
+                error=None if deep_collected or deferred_collect else "onboard saved; deep inventory probe failed",
                 created_by_name="connect-wizard",
             ))
             camp.last_run_at = _now
