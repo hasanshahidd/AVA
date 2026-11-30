@@ -14,6 +14,8 @@ import { useTabParam } from '@/lib/useTabParam';
 import { useUrlState } from '@/lib/interactive/nav';
 import { navigate } from '@/lib/interactive/nav';
 import { Drill } from '@/components/interactive/Drill';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { getEntity } from '@/lib/interactive/entities';
 
 const CisIngestPage = lazy(() => import('./ingest/page'));
 const AssetsPanel = lazy(() => import('./_assets-panel'));
@@ -129,9 +131,31 @@ export default function CompliancePluginsPage() {
       return new URLSearchParams(window.location.search).get('advanced') === '1';
     } catch { return false; }
   });
-  const [benchmark, setBenchmark] = useState<string>('');
-  const [runner, setRunner] = useState<string>('');
-  const [severity, setSeverity] = useState<string>('');
+  // The page search and Filters (?pf.*, the CIS rule facets) are this page's filter: the library list, the KPI strip
+  // and your pass rate all count the rules they select; the benchmark / runner / severity pickers below write them too.
+  const pfu = useUrlFilters('pf');
+  const benchmark = pfu.text('benchmark'), runner = pfu.text('runner_type'), severity = pfu.text('severity'), search = pfu.text('q');
+  const setBenchmark = (v: string) => pfu.set('benchmark', v || null);
+  const setRunner = (v: string) => pfu.set('runner_type', v || null);
+  const setSeverity = (v: string) => pfu.set('severity', v || null);
+  // the rule search (= the library page each KPI opens) counts the same rules, every facet included
+  const libCounts = useQuery({
+    queryKey: ['idash', 'cis-lib-counts', pfu.filters], enabled: pfu.active, staleTime: 30_000,
+    queryFn: async () => {
+      const e = getEntity('cisRules')!;
+      const [all, sev] = await Promise.all([e.fetch(pfu.filters, { skip: 0, limit: 1 }), e.groups!(pfu.filters, 'severity')]);
+      return { total: all.total, sev: Object.fromEntries(sev.map((g) => [String(g.key).toLowerCase(), g.count])) as Record<string, number> };
+    },
+  });
+  const libHref = (extra: Record<string, string> = {}) => {
+    const u = new URLSearchParams();
+    for (const [k, v] of Object.entries({ ...pfu.filters, ...extra })) u.set(`f.${k}`, v);
+    const qs = u.toString();
+    return `/compliance-plugins/library${qs ? `?${qs}` : ''}`;
+  };
+  // filters the list endpoint cannot apply (CIS level, category, check type): the pass rate says so
+  const listOnly = ['benchmark', 'runner_type', 'severity', 'q', 'match'];
+  const unlisted = Object.keys(pfu.filters).filter((k) => !listOnly.includes(k));
   const [selected, setSelected] = useState<Plugin | null>(null);
   // Phase 4.2 — bulk selection state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -165,18 +189,19 @@ export default function CompliancePluginsPage() {
   });
 
   const pluginsQ = useQuery({
-    queryKey: ['compliance-plugins', benchmark, runner, severity],
+    queryKey: ['compliance-plugins', benchmark, runner, severity, search],
     queryFn: async () => {
       const params: Record<string, string> = {};
       if (benchmark) params.benchmark = benchmark;
       if (runner) params.runner_type = runner;
       if (severity) params.severity = severity;
+      if (search) params.search = search;
       // When the operator narrows by benchmark/runner/severity, bump the
       // API cap so we actually see every rule that matches the filter.
       // Default backend limit is 500 — Windows 11 Enterprise has 548
       // rules, so without this the filter would cut off the last 48
       // (sorted alphabetically by rule_id) and look broken.
-      const hasFilter = Boolean(benchmark || runner || severity);
+      const hasFilter = Boolean(benchmark || runner || severity || search);
       if (hasFilter) params.limit = '5000';
       const r = await compliancePluginsApi.list(params);
       return r.data as {
@@ -393,10 +418,10 @@ export default function CompliancePluginsPage() {
     const total = pluginsQ.data?.total ?? plugins.length;
     // Severity counts cover the whole filtered library (server side), not the capped page of rows loaded here.
     const extra = pluginsQ.data as { enabled_total?: number; severity_counts?: Record<string, number> } | undefined;
-    const critical = extra?.severity_counts ? (extra.severity_counts.critical ?? 0) : plugins.filter((p) => p.severity === 'critical').length;
-    const high = extra?.severity_counts ? (extra.severity_counts.high ?? 0) : plugins.filter((p) => p.severity === 'high').length;
+    const critical = libCounts.data ? libCounts.data.sev.critical ?? 0 : extra?.severity_counts ? (extra.severity_counts.critical ?? 0) : plugins.filter((p) => p.severity === 'critical').length;
+    const high = libCounts.data ? libCounts.data.sev.high ?? 0 : extra?.severity_counts ? (extra.severity_counts.high ?? 0) : plugins.filter((p) => p.severity === 'high').length;
     // ONE library denominator on this page: approved rules that are switched on (the rules you can run).
-    const enabledTotal = extra?.enabled_total ?? total;
+    const enabledTotal = libCounts.data ? libCounts.data.total : extra?.enabled_total ?? total;
     const enabled = plugins.filter((p) => p.enabled).length;
     // ───────────────────────────────────────────────────────────────
     // Pass-rate semantics: "latest run per plugin" snapshot.
@@ -417,7 +442,8 @@ export default function CompliancePluginsPage() {
     const allRuns: Run[] = runsQ.data?.runs ?? [];
     const myEmail = (meQ.data?.email || '').toLowerCase();
     const myId = meQ.data?.id;
-    const pool = allRuns.filter((r) => {
+    const inFilter = benchmark || runner || severity || search ? new Set(plugins.map((p) => p.id)) : null;   // the rules the list filter selects (5,000-row cap when filtered)
+    const pool = allRuns.filter((r) => inFilter ? inFilter.has(r.plugin_id) : true).filter((r) => {
       if (myEmail && r.triggered_by_user?.email && r.triggered_by_user.email.toLowerCase() === myEmail) return true;
       if (myId != null && r.triggered_by_user_id === myId) return true;
       if (myId != null && r.triggered_by_user?.id === myId) return true;
@@ -458,7 +484,7 @@ export default function CompliancePluginsPage() {
     // the approved library. Approximate as 0 unless surfaced.
     const pendingTotal = (pluginsQ.data as { pending_total?: number } | undefined)?.pending_total ?? 0;
     return { total, critical, high, enabled, totalRuns, passed, failed, passRate, passRateDenominator, pendingTotal, assessed, manualAssessed, enabledTotal };
-  }, [plugins, pluginsQ.data, runScope, runsQ.data, meQ.data]);
+  }, [plugins, pluginsQ.data, runScope, runsQ.data, meQ.data, libCounts.data, pfu.active]);
   const assets = useMemo<Array<{ id: number; name: string }>>(() => {
     const a = assetsQ.data;
     if (Array.isArray(a)) return a;
@@ -604,7 +630,7 @@ export default function CompliancePluginsPage() {
         <div className="bg-white border border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Total Rules</div>
           <div className="text-2xl font-semibold text-gray-900 mt-1">
-            <button type="button" data-kpi="enabled" data-count={kpi.enabledTotal} onClick={() => navigate('/compliance-plugins/library')} title="Approved rules that are switched on: the rules that can be run. Opens the rule search, which lists exactly these." className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.enabledTotal.toLocaleString()}</button>
+            <button type="button" data-kpi="enabled" data-count={kpi.enabledTotal} onClick={() => navigate(libHref())} title="Approved rules that are switched on: the rules that can be run. Opens the rule search, which lists exactly these." className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.enabledTotal.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-500 mt-1">approved, enabled rules{benchmark || runner || severity ? ' in this filter' : ''}</div>
           {kpi.total !== kpi.enabledTotal && (
@@ -614,19 +640,19 @@ export default function CompliancePluginsPage() {
         <div className="bg-white border-l-4 border-l-red-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Critical</div>
           <div className="text-2xl font-semibold text-red-600 mt-1">
-            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => navigate('/compliance-plugins/library?f.severity=critical')} title="Open the rule search on the approved, enabled critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
+            <button type="button" data-kpi="critical" data-count={kpi.critical} onClick={() => navigate(libHref({ severity: 'critical' }))} title="Open the rule search on the approved, enabled critical rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.critical.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-400 mt-1">approved, enabled critical rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-orange-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">High</div>
           <div className="text-2xl font-semibold text-orange-600 mt-1">
-            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => navigate('/compliance-plugins/library?f.severity=high')} title="Open the rule search on the approved, enabled high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
+            <button type="button" data-kpi="high" data-count={kpi.high} onClick={() => navigate(libHref({ severity: 'high' }))} title="Open the rule search on the approved, enabled high-severity rules" className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.high.toLocaleString()}</button>
           </div>
           <div className="text-xs text-gray-400 mt-1">approved, enabled high-severity rules</div>
         </div>
         <div className="bg-white border-l-4 border-l-amber-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
-          <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Pending Review</div>
+          <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Pending Review{pfu.active && <span data-not-filtered="review queue" title="Not filtered by the page search and filters: rules waiting for review are not in the library yet, so library fields cannot select them." className="ml-1.5 text-[10px] font-medium normal-case tracking-normal text-gray-400">not filtered: not in the library yet</span>}</div>
           <div className="text-2xl font-semibold text-amber-600 mt-1">
             <button type="button" data-kpi="pending" data-count={kpi.pendingTotal} onClick={() => navigate('/compliance-plugins/ingest')} title="Open the review queue: the rules waiting for review"
               className="cursor-pointer border-0 bg-transparent p-0 text-left underline decoration-dotted underline-offset-[3px] hover:text-blue-700" style={{ font: 'inherit', color: 'inherit' }}>{kpi.pendingTotal.toLocaleString()}</button>
@@ -637,7 +663,7 @@ export default function CompliancePluginsPage() {
         </div>
         <div className="bg-white border-l-4 border-l-blue-500 border-y border-r border-gray-200 rounded-lg p-3 shadow-sm">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">
-            Your Pass Rate
+            Your Pass Rate{unlisted.length > 0 && <span data-not-filtered={unlisted.join(',')} title={`Not filtered by ${unlisted.join(', ')}: your run history is matched to rules through the library list, which selects by benchmark, check runner, severity and search only.`} className="ml-1.5 text-[10px] font-medium normal-case tracking-normal text-gray-400">not filtered by {unlisted.join(', ')}</span>}
           </div>
           <div className={`text-2xl font-semibold mt-1 ${cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? 'text-gray-400' : 'text-blue-700'}`}
             data-your-pass-rate={kpi.passRate ?? ''} data-cis-low={cisCoverage(kpi.assessed, kpi.passRateDenominator).low ? '1' : '0'} title={cisCoverage(kpi.assessed, kpi.passRateDenominator).note || undefined}>

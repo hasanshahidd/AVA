@@ -59,7 +59,7 @@ Each has **On/Off**, a **mode** and a **scope** (all AI features, or a chosen li
 **Block** = stop the call (input) or discard the answer (output) · **Hide** (`redact`) = replace the found parts
 and go on · **Warn** = go on, record a warning · **Log only** = go on, record silently.
 
-| # | Group | Guardrail (key) | Default | Modes | Locked for banks | Powered by |
+| # | Group | Guardrail (key) | Default | Modes | Locked | Powered by |
 |---|---|---|---|---|---|---|
 | 1 | Input | Hide personal data (`pii`) | On · Hide · all | B/H/W/L | yes | Presidio + spaCy `en_core_web_sm` (names, e-mail, phone, card, IBAN, SSN, Pakistani CNIC; optional IPs + internal host names) |
 | 2 | Input | Hide passwords and keys (`secrets`) | On · Hide · all | B/H/W/L | yes | Presidio pattern recognizers declared in the NeMo rail config (API keys, JWT/bearer, private keys, connection strings, `password=`/SNMP community) |
@@ -74,7 +74,7 @@ and go on · **Warn** = go on, record a warning · **Log only** = go on, record 
 | 11 | Action | Allowed AI tools only (`tool_allowlist`) | On · Block · all | B/W/L | no | OPA policy; default list `search_findings, get_finding, get_asset, list_controls` |
 | 12 | Control | Record every AI call and keep within limits (`audit`) | On · Block · all | B/W/L | yes | Gateway audit table + limits (calls/day, tokens/month, USD/month; no limit by default) |
 
-**Locked for banks** (1, 2, 3, 5, 9, 10, 12): only a user with the **Administrator** role can change them;
+**Locked** (1, 2, 3, 5, 9, 10, 12): only a user with the **Administrator** role can change them;
 `admin:settings:edit` is enough for the others; `admin:organization:view` can read. CAIVA is sold to banks, so
 **every tenant** gets these locks; only the operator can lift them for a tenant, with
 `AI_GUARDRAILS_UNLOCKED_TENANTS=<slug>,<slug>` in `backend/.env` (a tenant admin cannot).

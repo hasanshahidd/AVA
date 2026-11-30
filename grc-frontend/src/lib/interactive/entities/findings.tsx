@@ -77,6 +77,7 @@ const FACETS: Facet[] = [
   { key: 'reach', label: 'Reachability', type: 'enum', options: REACH_OPTIONS },
   { key: 'assignee', label: 'Assignee', type: 'text' },                   // user id list, 'none' = unassigned
   { key: 'mitigated', label: 'Mitigation', type: 'bool', trueLabel: 'With mitigations', falseLabel: 'Without mitigations' },
+  { key: 'has_patch', label: 'Vendor patch', type: 'bool', trueLabel: 'Vendor patch on file', falseLabel: 'No vendor patch on file' },
   { key: 'epss_band', label: 'EPSS band', type: 'enum', options: EPSS_BAND_OPTIONS },
   { key: 'enriched', label: 'Threat-intel enrichment', type: 'bool', trueLabel: 'Enriched (NVD, EPSS, KEV or exploit feed)', falseLabel: 'Not enriched yet' },
   { key: 'changed', label: 'Status changed', type: 'date' },               // a workflow status change in that window

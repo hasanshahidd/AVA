@@ -528,6 +528,8 @@ def affected_assets(
             a = assets.get(aid)
             g["asset_name"] = a.name if a else f"asset #{aid}"
             g["host"] = (a.host_name or a.ip_address) if a else None
+            # AI-pentest ad-hoc targets: affected, but hidden from the inventory register (GET /assets)
+            g["adhoc"] = bool(a) and ((a.status or "") == "adhoc" or (a.last_seen_source or "") == "pentest-adhoc")
     result = sorted(by_asset.values(), key=lambda g: -len(g["items"]))
     return {"assets": result, "total": len(result)}
 

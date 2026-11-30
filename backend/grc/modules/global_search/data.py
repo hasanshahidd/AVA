@@ -25,6 +25,7 @@ import ipaddress
 import re
 from collections import defaultdict
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
@@ -538,32 +539,77 @@ def product_of(name: str) -> str:
     return out if len(out) >= 3 else ""
 
 
+@lru_cache(maxsize=None)
 def _whole(phrase: str) -> "re.Pattern[str]":
     return re.compile(r"(?<![a-z0-9])" + r"\s+".join(re.escape(w) for w in phrase.split()) + r"(?![a-z0-9])")
 
 
-def names_product(finding: Row, product: str, package_name: str) -> Optional[str]:
-    """How a finding names the product of a package: "title", "cpe", or None when it does not."""
-    if product and _whole(product).search(_s(finding.get("title")).lower()):
+@lru_cache(maxsize=None)
+def _cpe_product(cpe: str) -> str:
+    """The product of an application CPE ("cpe:/a:google:chrome" -> "google chrome"), "" when none or too short."""
+    m = _CPE_APP.match(cpe)
+    prod = m.group(2).replace("_", " ").strip() if m else ""
+    return prod if len(prod) >= 3 else ""
+
+
+def _cpe_products(finding: Row) -> List[str]:
+    return [p for p in map(_cpe_product, finding.get("cpe") or ()) if p]
+
+
+def _names(title: str, cpes: List[str], product: str, pname: str) -> Optional[str]:
+    if product and _whole(product).search(title):
         return "title"
-    pname = _s(package_name).lower()
-    for c in finding.get("cpe") or ():
-        m = _CPE_APP.match(c)
-        prod = m.group(2).replace("_", " ").strip() if m else ""
-        if len(prod) >= 3 and _whole(prod).search(pname):
+    for prod in cpes:
+        if _whole(prod).search(pname):
             return "cpe"
     return None
 
 
-def _packages_findings(ctx: Ctx) -> Edge:
-    fidx, on_asset, out = ctx.index("findings"), ctx.edge("assets", "findings"), defaultdict(set)
-    for p in ctx.rows("packages"):
-        product = product_of(p["title"])
+def names_product(finding: Row, product: str, package_name: str) -> Optional[str]:
+    """How a finding names the product of a package: "title", "cpe", or None when it does not."""
+    return _names(_s(finding.get("title")).lower(), _cpe_products(finding), product, _s(package_name).lower())
+
+
+_ALNUM = re.compile(r"[a-z0-9]+")
+
+
+def _head(phrase: str) -> str:
+    """The first [a-z0-9] run of a phrase: _whole(phrase) can only match text that has it as a whole run."""
+    m = _ALNUM.search(phrase)
+    return m.group(0) if m else ""
+
+
+def match_packages(packages: List[Row], on_asset: Edge, findings: Dict[Any, Row]) -> Edge:
+    """package id -> the findings IN it: on an asset that has it AND naming the product (names_product).
+    Same result as checking every (package, asset, finding) - 1.6 M checks on a real estate - but a finding is only
+    checked when its title holds the product's first word run, or one of its CPE products' first run is in the
+    package name (inverted indexes), so the regex runs on likely hits only."""
+    named = {fid: (_s(f.get("title")).lower(), _cpe_products(f)) for fid, f in findings.items()}
+    by_word: Dict[str, Set[Any]] = defaultdict(set)   # title word run -> findings
+    by_cpe: Dict[str, Set[Any]] = defaultdict(set)    # first run of a CPE product ("" = none) -> findings
+    for fid, (title, cpes) in named.items():
+        for w in set(_ALNUM.findall(title)):
+            by_word[w].add(fid)
+        for prod in cpes:
+            by_cpe[_head(prod)].add(fid)
+    out: Edge = defaultdict(set)
+    for p in packages:
+        product, pname = product_of(p["title"]), _s(p["title"]).lower()
+        head = _head(product)
+        cand = set(by_word.get(head, ())) if head else set(named) if product else set()
+        for w in set(_ALNUM.findall(pname)) | {""}:
+            cand |= by_cpe.get(w, set())
+        if not cand:
+            continue
         for aid in p["asset_ids"]:
-            for fid in on_asset.get(aid, ()):
-                if names_product(fidx[fid], product, p["title"]):
+            for fid in cand & on_asset.get(aid, set()):
+                if _names(*named[fid], product, pname):
                     out[p["id"]].add(fid)
     return out
+
+
+def _packages_findings(ctx: Ctx) -> Edge:
+    return match_packages(ctx.rows("packages"), ctx.edge("assets", "findings"), ctx.index("findings"))
 
 
 EDGES: Dict[Tuple[str, str], Callable[[Ctx], Edge]] = {

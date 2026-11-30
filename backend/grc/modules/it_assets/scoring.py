@@ -79,7 +79,7 @@ def fleet_cis_rollup(per_asset_latest, assets, rules_by_id=None):
     }
 
 
-def score_inventory(db, tids, now=None):
+def score_inventory(db, tids, now=None, only_ids=None):
     """Compute the scored inventory overview for the given tenant ids."""
     from ...models import (
         ITAsset, Vulnerability, VulnerabilityAssetLink,
@@ -96,6 +96,7 @@ def score_inventory(db, tids, now=None):
         ITAsset.tenant_id.in_(tids),
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
+        *([ITAsset.id.in_(only_ids)] if only_ids is not None else []),   # a page filter's asset set
     ).all()
     # Sweep hosts never connected are not inventory. Only the fleet CIS rollup counts them, on the same
     # every-row basis as the CIS page (such a host can still be CIS-scanned).
@@ -443,6 +444,13 @@ def score_inventory(db, tids, now=None):
             for m in s.get("metrics", []):
                 m["score"] = None
 
+    from ..vuln_management.dedup_count import RESOLVED_STATUSES as _RES
+    from ..vuln_management.finding_basis import load_basis, sev_of
+    _fb = load_basis(db, tids)
+    _linked = {v for v, a in _fb.links if only_ids is None or a in asset_ids}
+    _severe_distinct = sum(1 for r in _fb.rows if r["id"] in _linked and (r["status"] or "open") not in _RES
+                           and sev_of(r["severity"]) in ("critical", "high"))
+
     # ── Records behind each section score (the drawer of a dimension row) ─────
     from .inventory_gaps import build_gaps
 
@@ -558,11 +566,13 @@ def score_inventory(db, tids, now=None):
         },
         "attention_queue": {
             # Rolled to the same managed-asset basis as counts.assets (one apex = one asset).
+            # Open critical/high = DISTINCT findings on the drawer's basis (finding_basis: findings only, deduped,
+            # linked to an inventory asset), not raw rows: the drawer behind it lists exactly these.
             "assets_without_owner": rolled_without_owner,
             "assets_unassessed": rolled_unassessed,
-            "open_critical_high_vulns": len(severe_open),
+            "open_critical_high_vulns": _severe_distinct,
             "stale_assets": rolled_stale,
             "internet_facing_unassessed": rolled_inet_unassessed,
-            "total": rolled_without_owner + len(severe_open) + rolled_stale,
+            "total": rolled_without_owner + _severe_distinct + rolled_stale,
         },
     }

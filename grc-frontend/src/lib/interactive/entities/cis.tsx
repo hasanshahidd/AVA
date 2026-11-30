@@ -36,7 +36,9 @@ export type CisResultRow = {
 /** Canonical CIS pass rate = passed / (passed + failed); errors and skips are left out. */
 export const cisRate = (passed: number, failed: number): number | null => (passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null);
 export const cisRateOf = (a: CisAssetRow) => cisRate(a.passed || 0, a.failed || 0);
-export const cisCoverage = (a: CisAssetRow) => ((a.scanned_rules || 0) > 0 ? 'scanned' : a.matched_benchmark ? 'awaiting' : 'unmapped');
+// scanned = the asset has a CIS run (the backend's assets-overview totals.scanned: last_scan_at), even when its results
+// are from a benchmark it no longer matches; such an asset has no pass rate (band 'unscored')
+export const cisCoverage = (a: CisAssetRow) => ((a.scanned_rules || 0) > 0 || a.last_scan_at ? 'scanned' : a.matched_benchmark ? 'awaiting' : 'unmapped');
 export const cisBand = (a: CisAssetRow) => { const r = cisRateOf(a); return r == null ? 'unscored' : r >= 85 ? 'strong' : r >= 55 ? 'moderate' : 'weak'; };
 export const prettyBenchmark = (raw?: string | null) => (raw ? raw.replace(/^CIS_/, '').replace(/_Benchmark_/, ' ').replace(/_/g, ' ').trim() : 'No benchmark');
 const familyOf = (a: CisAssetRow) => (a._family || a.os_family || 'unknown').toLowerCase();

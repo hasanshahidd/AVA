@@ -44,7 +44,8 @@ _V_KEYS = ("id", "severity", "status", "source", "discovered_at", "kev_flag", "p
            "created_at", "resolved_at", "due_date", "is_exception",  # first-detected / resolved windows, overdue, exceptions
            "plugin_family", "composite_priority",  # finding type / contextual-priority tier (Vulnerabilities overview)
            "cwe_id", "cvss_vector",  # CTEM "real vulnerability" rule (analysable)
-           "assigned_to")  # owner (assignee facet)
+           "assigned_to",  # owner (assignee facet)
+           "patch_references", "remediation_guidance")  # vendor patch on file (has_patch)
 
 
 def sev_of(s: Optional[str]) -> str:
@@ -67,6 +68,12 @@ def priority_tier(p: Optional[float]) -> str:
 def epss_band_of(s: Optional[float]) -> str:
     return ("unscored" if s is None else "very_high" if s >= 0.5 else "high" if s >= 0.1
             else "moderate" if s >= 0.01 else "low" if s > 0 else "negligible")
+
+
+def has_patch(v: Dict[str, Any]) -> bool:
+    """A vendor patch / fix is on file: patch references or remediation guidance. The rule of /vuln-management/dashboard
+    patch_count ("Vendor patch available") - change both together."""
+    return bool(v.get("patch_references") or []) or bool((v.get("remediation_guidance") or "").strip())
 
 
 def is_enriched(v: Dict[str, Any]) -> bool:
@@ -227,6 +234,7 @@ def match_findings(
     analysable: Optional[bool] = None,   # carries a CVE, a CWE or a CVSS vector (CTEM: "real vulnerability" vs informational)
     assignee: Optional[str] = None,      # csv of assigned user ids; 'none' = unassigned
     mitigated: Optional[bool] = None,    # at least one mitigation recorded
+    has_patch_f: Optional[bool] = None,  # a vendor patch / fix on file (has_patch)
     epss_band: Optional[str] = None,     # csv of EPSS_BANDS keys
     enriched: Optional[bool] = None,     # any threat-intel signal landed (the threat-intel card's "enrichment coverage")
 ) -> List[Dict[str, Any]]:
@@ -302,6 +310,8 @@ def match_findings(
         if assignee and not _passes(str(v.get("assigned_to") or "none"), asg_f):
             return False
         if mitigated is not None and (v["id"] in basis.mitigated) != mitigated:
+            return False
+        if has_patch_f is not None and has_patch(v) != has_patch_f:
             return False
         if epss_band and not _passes(epss_band_of(v.get("epss_score")), eb_f):
             return False

@@ -379,7 +379,7 @@ export default function VulnCommandCenter({
   );
   // Headline chips — every one is a populated, high-signal number.
   const chips: { label: string; value: number; sub: ReactNode; Icon: typeof Flame; tone: string; f?: Filters }[] = [
-    { label: 'Critical + High', value: m.critHigh, sub: `${pct(m.critHigh, m.totalOpen)}% of what's open`, Icon: Flame, tone: m.critHigh ? '#C0682F' : INK, f: CH },
+    { label: 'Critical + High', value: m.critHigh, sub: <><N f={CH} n={m.critHigh} label="Critical and high findings (the share's numerator)" tone="inherit">{pct(m.critHigh, m.totalOpen)}%</N> of what's open</>, Icon: Flame, tone: m.critHigh ? '#C0682F' : INK, f: CH },
     { label: 'Internet-reachable', value: m.exposed, sub: <><N f={{ ...CH, ...WEB }} n={m.exposedCritHigh} label="Critical and high findings on internet-facing assets" tone="inherit" /> of them Critical/High</>, Icon: Globe, tone: m.exposed ? EXPOSED_TONE : INK, f: WEB },
     { label: 'Hosts affected', value: m.distinctAssets, sub: 'carrying ≥1 open finding', Icon: Server, tone: INK },
     { label: 'Carry a CVE', value: m.withCve, sub: 'externally catalogued', Icon: FileWarning, tone: INK, f: { has_cve: '1' } },
@@ -501,7 +501,7 @@ export default function VulnCommandCenter({
           {m.topAssets.length === 0 ? <Empty>No findings are linked to an asset yet — link assets to map blast radius.</Empty> : (
             <>
               <Insight>{m.topShare >= 50
-                ? <>The top {m.topAssets.length} host{m.topAssets.length === 1 ? '' : 's'} carry <b>{m.topShare}%</b> of every open finding{m.top1 ? <>, and <b>{m.top1.asset_name}</b> alone holds <N f={{ asset: String(m.top1.asset_id) }} n={m.top1.open_vuln_count} label={`Open findings on ${m.top1.asset_name}`} /></> : ''} — remediating this short list clears most of the backlog in a handful of actions.</>
+                ? <>The top <Drill as="span" variant="text" scope="none" entity="assets" filters={{ scope: 'all', id: m.topAssets.map((a) => String(a.asset_id)).join(',') }} count={m.topAssets.length} label="The hosts carrying the most open findings" style={{ fontWeight: 700 }}>{m.topAssets.length}</Drill> host{m.topAssets.length === 1 ? '' : 's'} carry <b><Drill as="span" variant="text" entity="findings" filters={{ asset: m.topAssets.map((a) => String(a.asset_id)).join(',') }} label={`Open findings on the top ${m.topAssets.length} hosts (the ${m.topShare}% share)`} style={{ fontWeight: 700 }}>{`${m.topShare}%`}</Drill></b> of every open finding{m.top1 ? <>, and <b>{m.top1.asset_name}</b> alone holds <N f={{ asset: String(m.top1.asset_id) }} n={m.top1.open_vuln_count} label={`Open findings on ${m.top1.asset_name}`} /></> : ''} — remediating this short list clears most of the backlog in a handful of actions.</>
                 : <>These hosts carry the most open findings{m.top1 ? <>; <b>{m.top1.asset_name}</b> leads with <N f={{ asset: String(m.top1.asset_id) }} n={m.top1.open_vuln_count} label={`Open findings on ${m.top1.asset_name}`} /></> : ''} — the fastest place to cut exposure.</>}</Insight>
               <AssetTreemap data={m.topAssets} max={m.assetMax} ready={ready} />
               <p style={{ fontSize: 10, color: FAINT, marginTop: 9 }}>Each tile is a host, sized by open findings; darker = heavier load. Click a host for its findings; Ctrl+click filters the page by it.</p>
@@ -542,13 +542,13 @@ export default function VulnCommandCenter({
               <span style={{ fontSize: 12.5, color: SEC }}>open</span>
             </span>
             <span style={{ marginLeft: 'auto', textAlign: 'right' }}>
-              <span style={{ display: 'block', fontSize: 20, fontWeight: 700, lineHeight: 1, color: '#1F7A54', ...TNUM }}>{closedPct}%</span>
-              <span style={{ display: 'block', fontSize: 10.5, color: MUTED, marginTop: 3 }}>of {m.registerTotal} closed</span>
+              <span style={{ display: 'block', fontSize: 20, fontWeight: 700, lineHeight: 1, ...TNUM }}><N f={{ state: 'closed', status: '' }} n={m.closedCount} label="Resolved findings (the closed share's numerator)" tone="#1F7A54">{closedPct}%</N></span>
+              <span style={{ display: 'block', fontSize: 10.5, color: MUTED, marginTop: 3 }}>of <N f={{ state: 'all' }} n={m.registerTotal} label="Findings in every state" tone={MUTED}>{m.registerTotal}</N> closed</span>
             </span>
           </div>
           <p style={{ fontSize: 12, color: SEC, lineHeight: 1.5, margin: '9px 0 0' }}>
             {m.registerTotal === 0 ? <>No findings recorded yet.</>
-              : m.fixAvailable > 0 ? <>A vendor fix is <b style={{ color: '#1F7A54' }}>already published</b> for <b>{m.fixAvailable}</b> open finding{m.fixAvailable === 1 ? '' : 's'} — patch-ready wins sitting on the table.</>
+              : m.fixAvailable > 0 ? <>A vendor fix is <b style={{ color: '#1F7A54' }}>already published</b> for <N f={{ has_patch: '1', state: 'all' }} n={m.fixAvailable} label="Findings with a vendor patch on file">{m.fixAvailable}</N> open finding{m.fixAvailable === 1 ? '' : 's'} — patch-ready wins sitting on the table.</>
               : <><b>{m.totalOpen}</b> finding{m.totalOpen === 1 ? '' : 's'} still open and awaiting remediation.</>}
           </p>
           {m.statusTotal > 0 && (
@@ -572,8 +572,8 @@ export default function VulnCommandCenter({
              to the card's (tall, equal-to-neighbour) height — no dead bottom gap. */}
           <div style={{ flex: 1, minHeight: 0, marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gridAutoRows: 'minmax(64px, 1fr)', gap: 11 }}>
             <PostureStat Icon={ShieldCheck} label="Closed / verified / accepted" n={<N f={{ state: 'closed', status: '' }} n={m.closedCount} label="Resolved findings" tone="#1F7A54" />} tone="#1F7A54" />
-            <PostureStat Icon={ShieldCheck} label="Vendor patch available" n={m.fixAvailable} tone={m.fixAvailable ? '#1F7A54' : MUTED} unfiltered />
-            <PostureStat Icon={ShieldCheck} label="Has a mitigation on file" n={m.mitigated} tone={m.mitigated ? AC : MUTED} unfiltered />
+            <PostureStat Icon={ShieldCheck} label="Vendor patch available" n={<N f={{ has_patch: '1', state: 'all' }} n={m.fixAvailable} label="Findings with a vendor patch on file" tone={m.fixAvailable ? '#1F7A54' : MUTED} />} tone={m.fixAvailable ? '#1F7A54' : MUTED} unfiltered />
+            <PostureStat Icon={ShieldCheck} label="Has a mitigation on file" n={<N f={{ mitigated: '1', state: 'all' }} n={m.mitigated} label="Findings with a mitigation on file" tone={m.mitigated ? AC : MUTED} />} tone={m.mitigated ? AC : MUTED} unfiltered />
             <PostureStat Icon={FileWarning} label="Carries a CVE" n={<N f={{ has_cve: '1' }} n={m.withCve} label="Open findings that carry a CVE" />} tone={INK} />
           </div>
         </section>

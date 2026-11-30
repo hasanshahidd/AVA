@@ -223,8 +223,8 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
       <div className="mt-2.5 border-t border-[var(--color-border)] pt-2">
         <p className="mb-1 flex flex-wrap items-center gap-x-3 text-[11px] font-semibold cw-text-muted">
           {/* one chain: CVE -> the assets it lands on -> each asset's open findings */}
-          {affected.length > 0 && affected.length === (ap?.affected_count ?? 0) ? (
-            <Drill as="span" entity="assets" scope="none" filters={{ id: affected.map((a) => a.id).join(',') }} count={affected.length}
+          {ap && affected.length === (ap.affected_count ?? 0) ? (
+            <Drill as="span" entity="assets" scope="none" filters={{ id: affected.map((a) => a.id).join(',') || '0' }} count={affected.length}
               label={`Assets affected by ${cve.cve_id}`} title={`Assets affected by ${cve.cve_id}`} variant="text" className="cursor-pointer underline decoration-dotted">Affected assets ({ap?.affected_count ?? 0})</Drill>
           ) : <span>Affected assets ({ap?.affected_count ?? 0})</span>}
           {/* a span, not <a>: the card itself can be a link and links must not nest */}

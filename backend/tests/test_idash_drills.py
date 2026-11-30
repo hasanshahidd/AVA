@@ -28,3 +28,10 @@ def test_window_and_sla_and_averages():
     assert [r["id"] for r in rows if r["sla"] == "breached"] == [2]
     assert by[1]["first_response_hours"] == 2.0 and by[2]["resolution_days"] == 2.0
     assert by[3]["sla"] is None and by[3]["resolved_day"] == "2026-11-05" and by[3]["created_day"] is None
+
+
+def test_status_is_the_label_not_the_status_row():
+    """HDTicket.status is a relationship: the row carries its agent label (an object crashed the drawer)."""
+    t = _t(5, datetime(2026, 11, 10))
+    t.status = T(label_agent="In progress", different_view=False)
+    assert window_ticket_rows([t], set(), NOW, LO, HI)[0]["status"] == "In progress"

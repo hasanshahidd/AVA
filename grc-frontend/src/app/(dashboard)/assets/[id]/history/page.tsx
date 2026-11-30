@@ -16,6 +16,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import apiClient from '@/lib/api';
 import ChangeHistory from '../_components/change-history/ChangeHistory';
+import { OneWindow } from '@/components/interactive/OneWindow';
 
 type AssetHead = { name?: string; asset_type?: string; ip_address?: string; host_name?: string; criticality?: string };
 
@@ -47,7 +48,7 @@ export default function AssetHistoryPage() {
   const host = asset?.host_name && asset.host_name !== asset.name ? asset.host_name : null;
 
   return (
-    <div className="px-3 sm:px-4 pt-1 pb-4 font-['Poppins',system-ui,sans-serif]">
+    <div className="px-3 sm:px-4 pt-1 font-['Poppins',system-ui,sans-serif]">
       <header className="mb-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
         <a href={back.href} onClick={back.onClick} data-back-link aria-label={`Back to ${back.label}`} title={`Back to ${back.label}`}
           className="flex h-7 w-7 items-center justify-center rounded-[8px] text-[#5F6A76] hover:bg-white hover:text-[#005B96] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#19A8E6]">
@@ -69,9 +70,10 @@ export default function AssetHistoryPage() {
           )}
         </div>
       </header>
-      {valid
+      {/* the history scrolls inside the window, the page never does (one window at 1366 too) */}
+      <OneWindow>{valid
         ? <ChangeHistory assetId={assetId} variant="page" />
-        : <p className="text-[13px] text-[#5F6A76]">This asset link is not valid.</p>}
+        : <p className="text-[13px] text-[#5F6A76]">This asset link is not valid.</p>}</OneWindow>
     </div>
   );
 }

@@ -25,6 +25,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Drill, FilterChips, LegendRows, StackBar as IxStackBar, TileMenu, usePageFilters, type Datum } from '@/components/interactive';
+import { cisBand, flattenCisAssets } from '@/lib/interactive/entities/cis';
 import type { Filters } from '@/lib/interactive/filters';
 import { AssetNum, NotFiltered, Num, idFilter, riskUnits, span, unitIds, useFindingCounts, useFlow, type Unit } from './_components/ix';
 import { Activity, AlertTriangle, ArrowRight, Boxes, Bug, ClipboardCheck, Globe, Landmark, RefreshCw, ShieldAlert } from 'lucide-react';
@@ -246,7 +247,7 @@ export default function PerformancePage() {
           sub={risk.data?.summary ? <><BandNum units={units} bands={['severe']} n={risk.data.summary.by_band.severe ?? 0} label="Assets at severe risk" sub>{nfmt(risk.data.summary.by_band.severe ?? 0)} severe</BandNum> · <BandNum units={units} bands={['elevated']} n={risk.data.summary.by_band.elevated ?? 0} label="Assets at elevated risk" sub>{nfmt(risk.data.summary.by_band.elevated ?? 0)} elevated</BandNum> of <Drill entity="riskAssets" scope="none" filters={{ rollup: '1' }} label="Assets scored for risk" variant="text" as="span">{nfmt(risk.data.summary.asset_count)}</Drill></> : 'unavailable'} />
         <Kpi icon={<ClipboardCheck size={15} />} label="CIS benchmark coverage" href="/assets?tab=cis" loading={cis.isLoading} busy={busyOf(cis)} unfiltered
           value={cis.data?.totals?.scanned && cis.data.totals.avg_pass_rate != null
-            ? <Drill entity="cisAssets" scope="none" filters={{ coverage: 'scanned' }} count={cis.data.totals.scanned} label="Scanned assets behind the average pass rate (each with its own pass rate)" variant="text" as="span">{`${Math.round(cis.data.totals.avg_pass_rate)}%`}</Drill> : '—'}
+            ? <Drill entity="cisAssets" scope="none" filters={{ coverage: 'scanned', band: '!unscored' }} count={flattenCisAssets(cis.data as Parameters<typeof flattenCisAssets>[0]).filter((a) => cisBand(a) !== 'unscored').length} label="Scanned assets behind the average pass rate (each with its own pass rate)" variant="text" as="span">{`${Math.round(cis.data.totals.avg_pass_rate)}%`}</Drill> : '—'}
           sub={cis.data?.totals
             ? (cis.data.totals.scanned ? <>pass rate · <Drill entity="cisAssets" scope="none" filters={{ coverage: 'scanned' }} count={cis.data.totals.scanned} label="CIS-scanned assets" variant="text" as="span">{nfmt(cis.data.totals.scanned)}</Drill> of <Drill entity="cisAssets" scope="none" filters={{}} count={cis.data.totals.assets} label="Assets in the CIS view" variant="text" as="span">{nfmt(cis.data.totals.assets)}</Drill> assets scanned</> : <Link href="/assets?tab=cis"><Cta>No CIS scan yet · Run a CIS scan</Cta></Link>)
             : 'unavailable'} />
@@ -416,7 +417,7 @@ function PostureHero({ risk, assetsN, units }: { risk: Qs<RiskDash>; assetsN: nu
         <div className="mt-1 flex items-center gap-2"><Pill tone={tone} /><span className="text-[11.5px] text-[#64748B]">{tone.desc}</span></div>
         {x && (
           <p className="m-0 mt-2 text-center text-[11px] leading-[1.5] text-[#64748B]">
-            External <AssetNum ids={unitIds((units ?? []).filter((u) => u.external))} n={x.ext} label="External assets (one per domain)" className="!font-medium !text-inherit">{nfmt(x.ext)}</AssetNum>{x.extHosts > x.ext ? <> · <AssetNum ids={(d?.assets ?? []).filter((a) => isExternalAsset(a)).map((a) => a.id)} n={x.extHosts} label="External hosts (every name)" className="!font-medium !text-inherit">{nfmt(x.extHosts)}</AssetNum> hosts</> : ''} · avg {x.extAvg == null ? '—' : x.extAvg.toFixed(1)}<br />Internal <AssetNum ids={unitIds((units ?? []).filter((u) => !u.external))} n={x.int} label="Internal assets" className="!font-medium !text-inherit">{nfmt(x.int)}</AssetNum> · avg {x.intAvg == null ? '—' : x.intAvg.toFixed(1)}
+            External <AssetNum ids={unitIds((units ?? []).filter((u) => u.external))} n={x.ext} label="External assets (one per domain)" className="!font-medium !text-inherit">{nfmt(x.ext)}</AssetNum>{x.extHosts > x.ext ? <> · <AssetNum ids={(d?.assets ?? []).filter((a) => isExternalAsset(a)).map((a) => a.id)} n={x.extHosts} label="External hosts (every name)" className="!font-medium !text-inherit">{nfmt(x.extHosts)}</AssetNum> hosts</> : ''} · avg {x.extAvg == null ? '—' : <Num entity="riskAssets" scope="none" filters={{ side: 'external', scored: '1' }} label="External scored assets behind this average" className="!font-medium !text-inherit">{x.extAvg.toFixed(1)}</Num>}<br />Internal <AssetNum ids={unitIds((units ?? []).filter((u) => !u.external))} n={x.int} label="Internal assets" className="!font-medium !text-inherit">{nfmt(x.int)}</AssetNum> · avg {x.intAvg == null ? '—' : <Num entity="riskAssets" scope="none" filters={{ side: 'internal', scored: '1' }} label="Internal scored assets behind this average" className="!font-medium !text-inherit">{x.intAvg.toFixed(1)}</Num>}
           </p>
         )}
       </div>

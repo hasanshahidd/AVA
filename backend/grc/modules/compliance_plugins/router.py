@@ -264,6 +264,7 @@ def list_plugins(
     benchmark: Optional[str] = Query(None),
     runner_type: Optional[str] = Query(None),
     severity: Optional[str] = Query(None),
+    search: Optional[str] = Query(None, max_length=200, description="words in the rule ID or title (the page search of the CIS dashboard)"),
     include_pending: bool = Query(False, description="If true, also include pending_review/rejected rules in the response. Default false: library only shows approved rules."),
     limit: int = Query(500, ge=1, le=5000, description="Cap response size. Defaults to 500 so an unfiltered page load returns in ~3s instead of 30s+ (we have 4855 plugins)."),
     db: Session = Depends(get_db),
@@ -286,6 +287,9 @@ def list_plugins(
         q = q.filter(CompliancePlugin.runner_type == runner_type)
     if severity:
         q = q.filter(CompliancePlugin.severity == severity)
+    for word in (search or "").split()[:8]:   # every word must match; bound parameters, % and _ escaped
+        pat = "%" + word.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
+        q = q.filter(CompliancePlugin.rule_id.ilike(pat, escape="\\") | CompliancePlugin.title.ilike(pat, escape="\\"))
     total = q.count()
     # Rules that can actually be run: the same filter, switched on. This is the denominator the Assets
     # tab, the rule search and the per-user panel use ("approved, enabled rules").

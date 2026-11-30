@@ -393,7 +393,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
 
     const extraPill = (
       <>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, padding: '2px 9px', borderRadius: 999, background: '#FBF2DF', color: '#9A6410' }}>Health {grade} · {hScore}/100</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, padding: '2px 9px', borderRadius: 999, background: '#FBF2DF', color: '#9A6410' }}>Health {grade} · <a href={`/assets/${assetId}?a.ov=g:web`} title="Open the outside-in health breakdown (TLS, headers, exposed services)" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{hScore}</a>/100</span>
         {d.subdomain_rollup && d.subdomain_rollup.count > 0 && (
           <span title="This score includes a weighted Subdomain-exposure component" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, padding: '2px 9px', borderRadius: 999, background: '#EFF5FA', color: '#014A81' }}>+{d.subdomain_rollup.count} subdomains in score</span>
         )}
@@ -500,7 +500,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   };
 
   const topContrib = [...per].sort((a, c) => c.score - a.score).slice(0, 4);
-  const extraPill = <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, padding: '2px 9px', borderRadius: 999, background: '#EEF1F3', color: '#6B7787' }}>Data quality · {d.known_dimensions.length} of 5 signals</span>;
+  const extraPill = <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, padding: '2px 9px', borderRadius: 999, background: '#EEF1F3', color: '#6B7787' }}>Data quality · <a href="#risk-dimensions" title="The dimensions below: measured ones count, missing ones are left out" style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{d.known_dimensions.length}</a> of 5 signals</span>;
   const subLine = `${titleCase(asset.asset_type) || 'Asset'} · criticality ${asset.criticality || 'not assessed'} · scored on read · signals from agent + Nessus scan`;
   const host = [asset.host_name, asset.ip_address].filter(Boolean).join(' · ');
 

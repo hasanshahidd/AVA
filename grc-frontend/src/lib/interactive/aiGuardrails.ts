@@ -52,7 +52,7 @@ export const FEATURE_LABELS: Record<string, string> = {
   guardrail_test: 'Guardrail test (Administration)', guardrail_self_check: 'Guardrail self-check (optional)', other: 'Other AI use',
 };
 export const DECISIONS = [
-  { value: 'blocked', label: 'Blocked', c: '#B91C1C' }, { value: 'redacted', label: 'Hidden parts', c: '#B45309' },
+  { value: 'blocked', label: 'Blocked', c: '#B91C1C' }, { value: 'redacted', label: 'Hidden', c: '#B45309' },
   { value: 'warned', label: 'Warned', c: '#CA8A04' }, { value: 'allowed', label: 'Passed', c: '#047857' },
 ];
 export const ACTIONS: { value: GuardAction; label: string; c: string }[] = [

@@ -41,11 +41,19 @@ router = APIRouter(prefix="/search", tags=["Global search"])
 # shortcut: counts can be up to STORE_TTL seconds behind a write; drop the store if that ever matters.
 STORE_TTL, STORE_MAX = 30.0, 8
 _stores: Dict[Any, Any] = {}
+# The Software register costs seconds on a real estate (every asset's software x its findings), so it is kept longer
+# under the same key. shortcut: it can be up to SOFTWARE_TTL behind a scan; "Track as asset" reloads it (?fresh=1).
+SOFTWARE_TTL = 300.0
+_software: Dict[Any, Any] = {}
+
+
+def _store_key(db: Session, tids, grants) -> tuple:
+    return (str(db.get_bind().url), tuple(sorted(tids or [])), grants.everything, frozenset(grants.names))
 
 
 def _ctx(db: Session, user: GRCUser, fresh: bool = False) -> Ctx:
     tids, grants = get_user_tenants(user, db), load_grants(db, user)
-    key = (str(db.get_bind().url), tuple(sorted(tids or [])), grants.everything, frozenset(grants.names))
+    key = _store_key(db, tids, grants)
     hit = _stores.get(key)
     if fresh or not hit or time.monotonic() - hit[0] > STORE_TTL:
         hit = _stores[key] = (time.monotonic(), {})
@@ -132,7 +140,13 @@ def search_software(
     the vulnerability numbers only with the vulnerability register view permission)."""
     t0 = time.perf_counter()
     try:
-        out = software_register(_ctx(db, user, fresh))
+        key = _store_key(db, get_user_tenants(user, db), load_grants(db, user))
+        hit = _software.get(key)
+        if fresh or not hit or time.monotonic() - hit[0] > SOFTWARE_TTL:
+            hit = _software[key] = (time.monotonic(), software_register(_ctx(db, user, fresh)))
+            for old in sorted(_software, key=lambda k: _software[k][0])[:-STORE_MAX]:
+                _software.pop(old, None)
+        out = dict(hit[1])   # a copy: the cached register is shared
     except PermissionError as e:
         _fail(e)
     out["took_ms"] = round((time.perf_counter() - t0) * 1000)

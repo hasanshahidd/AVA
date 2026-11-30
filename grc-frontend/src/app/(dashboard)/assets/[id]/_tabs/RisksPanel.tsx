@@ -208,7 +208,7 @@ function ResidualRiskCard({ assetId, asset }: { assetId: number; asset: any }) {
                 <Ring pct={score} color={tone.fg} />
                 <div className="absolute inset-0 grid place-items-center text-center">
                   <div>
-                    <b className="block text-[26px] font-semibold leading-none tabular-nums" style={{ color: tone.fg }}>{Math.round(score)}</b>
+                    <b className="block text-[26px] font-semibold leading-none tabular-nums" style={{ color: tone.fg }}><Link href={`/risk-posture/asset/${assetId}`} title="Open the score breakdown and the records behind it" className="text-inherit no-underline hover:underline">{Math.round(score)}</Link></b>
                     <small className="block text-[10px] text-[#AEB8C2] mt-0.5">of 100</small>
                   </div>
                 </div>

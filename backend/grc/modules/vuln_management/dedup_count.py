@@ -37,6 +37,15 @@ def real_findings_only(model=Vulnerability):
     return or_(model.status.is_(None), model.status.notin_(NOT_A_FINDING_STATUSES))
 
 
+def basis_findings_only(model=Vulnerability):
+    """The finding basis every distinct-findings headline and its drawer count (finding_basis.load_basis):
+    findings only (template_type IS NULL: an advisory / NCA-template row is never a finding), no false
+    positives, no retired-asset closures (NULL status kept). MIRRORS load_basis - change both together."""
+    from sqlalchemy import and_, or_
+    return and_(model.template_type.is_(None),
+                or_(model.status.is_(None), model.status.notin_(NOT_A_FINDING_STATUSES + RETIRED_STATUSES)))
+
+
 def fold_distinct_vulns(db: Session, vulns: List[Vulnerability], *, inventory_only: bool = True
                         ) -> Tuple[Dict[Any, dict], set]:
     """Fold Vulnerability rows into DISTINCT findings by dedup_key — the exact fold get_dashboard uses.

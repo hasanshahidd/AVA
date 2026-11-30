@@ -24,7 +24,7 @@ import { ctemScopesApi, vulnManagementApi, apiClient } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiControlProposalsPanel } from './_components/AiControlProposalsPanel';
 import { useQuery as useIxQuery } from '@tanstack/react-query';
-import { Drill } from '@/components/interactive';
+import { Drill, matches, usePageFilters } from '@/components/interactive';
 import { findingsSummary } from '@/lib/interactive/api';
 import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import type { Filters } from '@/lib/interactive/filters';
@@ -222,7 +222,10 @@ export default function CtemScopesRedesign() {
     queryKey: ['ctem-portfolio'],
     queryFn: async () => (await ctemScopesApi.portfolio()).data,
   });
-  const SCOPES: Scope[] = data?.scopes ?? [];
+  // The page search (?pf.q) narrows the portfolio to the scopes whose name or owner matches; every portfolio
+  // number below is summed over SCOPES, so it recounts. (Per-scope counts come from the scope resolver.)
+  const pf = usePageFilters();
+  const SCOPES: Scope[] = (data?.scopes ?? []).filter((x) => !pf.filters.q || matches(pf.filters.q, x.name, x.owner ?? '', ...(x.machines ?? []).map((m) => m.name)));
 
   // ── Validate progress poll — the AI mapping run is a backend thread ────────
   const pollScopeId = selId ?? (data?.scopes?.[0]?.id ?? null);
@@ -492,6 +495,10 @@ export default function CtemScopesRedesign() {
   // list it opens, so a finding that sits in two scopes is not counted twice.
   const allScopes = SCOPES.map((x) => x.id).join(',');
   const unionIds = (pick: (x: Scope) => number[] | undefined) => idsOf(Array.from(new Set(SCOPES.flatMap((x) => pick(x) ?? []))));
+  // coverage % opens its numerator: the findings with a control linked, every scope (0 -> an empty drawer)
+  const linkedAll = Array.from(new Set(SCOPES.flatMap((x) => x.pipeline?.linked_ids ?? [])));
+  const covN = (txt: string) => <Drill as="span" variant="text" scope="none" entity="findings" filters={{ scope: allScopes, raw: '1', ids: idsOf(linkedAll) }}
+    count={linkedAll.length} label="Findings with an addressing control linked, across all scopes (the coverage numerator)">{txt}</Drill>;
   const unionN = (extra: Filters, what: string) => <FindingsTotal filters={{ scope: allScopes, raw: '1', ...extra }} label={`${what} across all ${SCOPES.length} scopes (each finding once)`} />;
   // Scopes / Open cycles / Overdue filter the Sessions column (the list those three numbers count).
   const sessBtn = (id: typeof sessFilter, n: number, what: string) => (
@@ -595,8 +602,8 @@ export default function CtemScopesRedesign() {
           </>)}
         {chartCard('Control coverage', 'share of real vulns with an addressing control',
           <>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: VIOLET }}>{portfolio.coverage}%</b><span style={{ fontSize: 11, color: MUTED }}>of real vulns · Cycle {w?.cycleNo ?? 1} live</span></div>
-            <div style={{ marginTop: 7 }}>{hbar('Coverage', 'across all scopes', `${portfolio.coverage}%`, portfolio.coverage, VIOLET)}</div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: VIOLET }}>{covN(`${portfolio.coverage}%`)}</b><span style={{ fontSize: 11, color: MUTED }}>of real vulns · Cycle {w?.cycleNo ?? 1} live</span></div>
+            <div style={{ marginTop: 7 }}>{hbar('Coverage', 'across all scopes', covN(`${portfolio.coverage}%`), portfolio.coverage, VIOLET)}</div>
             <div style={{ fontSize: 10.5, color: MUTED, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>Coverage is <b>claimed</b> until a re-scan proves the control effective — per-cycle history isn&apos;t frozen yet.</div>
           </>)}
         {chartCard('Discovery mix', w ? 'worst scope · real vs informational' : 'real vs informational',

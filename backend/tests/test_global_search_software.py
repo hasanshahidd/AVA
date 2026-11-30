@@ -168,3 +168,22 @@ def test_register_needs_the_inventory_permission(ctx):
     ctx.grants = Grants(False, {"vulnerabilities:vulnerability_register:view"})
     with pytest.raises(PermissionError):
         software_register(ctx)
+
+
+def test_package_matcher_equals_checking_every_pair():
+    """match_packages (inverted indexes) = names_product over every (package, asset, finding) of the same host."""
+    names = ["Git", "GitHub CLI", "Node.js", "7-Zip 19.00 (x64)", ".NET Framework 4.8", "Notepad++", "Google Chrome",
+             "Microsoft Edge", "Python 3.11.9 (64-bit)", "C++ Redistributable", "Go 1.22", "+++"]
+    titles = ["Git Detection", "GitHub CLI Detection", "Node.js < 18 DoS", "7-Zip RCE", "Microsoft .NET Framework update",
+              "Notepad++ overflow", "heap overflow", "Python DoS Vulnerability", "C++ runtime", "+++ odd", "nothing", ""]
+    cpes = [(), ("cpe:2.3:a:google:chrome:153:*:*:*:*:*:*:*",), ("cpe:/a:microsoft:edge",), ("cpe:/o:microsoft:windows",),
+            ("cpe:/a:x:7-zip",), ("cpe:/a:x:+++",)]
+    findings = {100 + i: {"id": 100 + i, "title": t, "cpe": list(cpes[i % len(cpes)])} for i, t in enumerate(titles * 2)}
+    packages = [{"id": f"p{i}", "title": n, "asset_ids": {1 + i % 3, 2}} for i, n in enumerate(names)]
+    on_asset = {a: {f for f in findings if f % 3 == a % 3 or a == 2} for a in (1, 2, 3)}
+    brute = {}
+    for p in packages:
+        hit = {f for a in p["asset_ids"] for f in on_asset[a] if names_product(findings[f], product_of(p["title"]), p["title"])}
+        if hit:
+            brute[p["id"]] = hit
+    assert brute and data.match_packages(packages, on_asset, findings) == brute

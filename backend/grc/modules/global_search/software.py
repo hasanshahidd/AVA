@@ -22,6 +22,11 @@ VULN_BASIS = ("A vulnerability counts as in this software when it was found on a
 def software_register(ctx: Ctx) -> Dict[str, Any]:
     if not ctx.can(ENTITIES["packages"].permission):
         raise PermissionError(ENTITIES["packages"].plural)
+    # once per row store (router._ctx: same database + tenants + grants, 30 s; ?fresh=1 after a title was tracked)
+    return ctx.memo("software_register", lambda: _build(ctx))
+
+
+def _build(ctx: Ctx) -> Dict[str, Any]:
     with_vulns = ctx.can(ENTITIES["findings"].permission)
     assets = ctx.index("assets")
     titles: Dict[str, Dict[str, Any]] = {}
@@ -37,13 +42,15 @@ def software_register(ctx: Ctx) -> Dict[str, Any]:
         t["versions"].append({"id": p["id"], "version": version, "asset_ids": aids, "finding_ids": fids})
         t["asset_ids"].update(aids)
         t["finding_ids"].update(fids)
+    sw_of: Dict[tuple, list] = {}   # (asset id, title key) -> its installed entries: one pass, not one per title
+    for aid in {a for t in titles.values() for a in t["asset_ids"]}:
+        for e in assets[aid].get("sw") or ():
+            sw_of.setdefault((aid, e[0]), []).append(e)
     for t in titles.values():
         for aid in sorted(t["asset_ids"]):
             host = assets[aid]
-            for item in host.get("sw") or ():
+            for item in sw_of.get((aid, t["key"]), ()):
                 lname, version, sw_key, promoted, bench = item[:5]
-                if lname != t["key"]:
-                    continue
                 child = assets.get(promoted) if promoted else None
                 t["hosts"].append({
                     "asset_id": aid, "asset_name": host["title"], "version": version, "software_key": sw_key,

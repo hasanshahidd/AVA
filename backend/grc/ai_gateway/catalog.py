@@ -16,7 +16,7 @@ GROUPS: List[Tuple[str, str, str]] = [
     ("control", "Record and limits", "Every AI call is recorded, and usage stays inside the limits you set."),
 ]
 
-# key, group, label, description, allowed modes, default enabled, default mode, locked for banks, powered by,
+# key, group, label, description, allowed modes, default enabled, default mode, locked (every tenant), powered by,
 # default feature scope ("all" or a list of feature keys)
 GUARDRAILS: List[Dict] = [
     dict(key="pii", group="input", label="Hide personal data",

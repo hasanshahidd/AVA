@@ -345,7 +345,7 @@ class FindingFacets:
         internet_facing: Optional[bool] = None,
         source: Optional[str] = Query(None, max_length=400, description="csv of scan sources; 'manual' = none"),
         assessment: Optional[str] = Query(None, max_length=120, description="csv of vulnerability_scan,web_application_scan,penetration_test"),
-        asset: Optional[str] = Query(None, max_length=400, description="csv of asset ids; 'none' = no linked asset"),
+        asset: Optional[str] = Query(None, max_length=12000, description="csv of asset ids; 'none' = no linked asset"),   # shortcut: ~2k ids in a GET (a filtered overview drill); POST it if estates pass that
         department_id: Optional[int] = None,
         # --- added for the Performance / Vulnerabilities drill-downs ---
         first_from: Optional[str] = Query(None, max_length=40, description="first detected on/after (ISO date or datetime)"),
@@ -369,6 +369,7 @@ class FindingFacets:
         report: Optional[int] = Query(None, ge=1, description="uploaded vulnerability report id: findings imported from it"),
         assignee: Optional[str] = Query(None, max_length=200, pattern=r"^!?(none|\d+)(,!?(none|\d+))*$", description="csv of assigned user ids; 'none' = unassigned"),
         mitigated: Optional[bool] = Query(None, description="has at least one mitigation recorded"),
+        has_patch: Optional[bool] = Query(None, description="a vendor patch / fix on file (patch references or remediation guidance)"),
         epss_band: Optional[str] = Query(None, max_length=80, description="csv of very_high,high,moderate,low,negligible,unscored"),
         enriched: Optional[bool] = Query(None, description="any threat-intel signal landed (NVD sync, EPSS, KEV or exploit feeds)"),
         changed_from: Optional[str] = Query(None, max_length=40, description="had a workflow status change on/after (ISO date or datetime)"),
@@ -381,7 +382,7 @@ class FindingFacets:
                      resolved_from=_when(resolved_from), resolved_to=_when(resolved_to, end=True),
                      department=department, cve=cve, overdue=overdue, exception=exception, ai_pentest=ai_pentest,
                      family=family, priority=priority, analysable=analysable,
-                     assignee=assignee, mitigated=mitigated, epss_band=epss_band, enriched=enriched)
+                     assignee=assignee, mitigated=mitigated, has_patch_f=has_patch, epss_band=epss_band, enriched=enriched)
         self.distinct = distinct
         self.department_id = department_id
         self.state = (f"={status_filter}" if status_filter else "closed" if closed_only

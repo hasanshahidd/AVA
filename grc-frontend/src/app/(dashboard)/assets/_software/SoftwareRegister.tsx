@@ -9,13 +9,14 @@
  *                                -> findings drawer by id (the drawer total is the number)
  * Search, Match on and filters live in the URL (?c.swreg.*); the host picker too (?sw.pick=<title>), so Back
  * from an asset returns to the same list with the same picker open. "Track as asset" = components/assets/TrackSoftware.
+ * Speed: one page of titles is drawn at a time (?sw.page, PAGE titles); search, filters and sort still cover every title.
  */
 import { useMemo } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Loader2 } from 'lucide-react';
 import { Drill } from '@/components/interactive';
-import { AssetsNum } from '@/components/interactive/AssetsNum';
+import { AssetsNum, useKnownAssets } from '@/components/interactive/AssetsNum';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { TrackSoftware } from '@/components/assets/TrackSoftware';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -46,8 +47,10 @@ const DEF: ListDef<SoftwareTitle> = {
   ],
 };
 
+const PAGE = 50;   // titles drawn at once: the whole estate is ~1,750 titles and ~4,000 numbers
 const TD = 'px-3 py-2 align-top text-[12px] text-[#334155]';
 const SUB_TD = 'px-3 py-1 align-top text-[11.5px] text-[#475569]';
+const PAGER_BTN = 'cursor-pointer rounded-[7px] border border-[#D5DBE3] bg-white px-2 py-[3px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] disabled:cursor-default disabled:text-[#94A3B8] disabled:hover:bg-white';
 
 function VulnsNum({ ids, name, version }: { ids: number[]; name: string; version?: string }) {
   const label = `Open vulnerabilities in ${name}${version ? ` ${version}` : ''}`;
@@ -69,6 +72,12 @@ export default function SoftwareRegister() {
   const [pick, setPick] = useUrlState<string>('sw.pick', '');
   const picked = all.find((r) => r.key === pick) ?? null;
   const withVulns = q.data?.with_vulns ?? false;
+  const knownQ = useKnownAssets(useMemo(() => all.flatMap((r) => r.asset_ids), [all]));
+  const known = knownQ.data;   // on error each number checks itself (AssetsNum without `known`)
+  const [pageStr, setPage] = useUrlState<string>('sw.page', '1');
+  const pages = Math.max(1, Math.ceil(L.rows.length / PAGE));
+  const page = Math.min(Math.max(1, Number(pageStr) || 1), pages);   // a narrower search clamps to its last page
+  const shown = L.rows.slice((page - 1) * PAGE, page * PAGE);
 
   // after a title was tracked: reload past the search engine's 30 s row store, and the hosts' Software tabs
   const refresh = async () => {
@@ -109,7 +118,7 @@ export default function SoftwareRegister() {
           <h2 className="m-0 text-[13px]">Software on your assets</h2>
           <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">Every title installed across the inventory, its versions, the assets that have it and the open vulnerabilities in it.</p>
         </div>
-        {q.isLoading ? (
+        {q.isLoading || (all.length > 0 && knownQ.isLoading) ? (
           <div className="flex items-center gap-2 px-4 py-8 text-[12.5px] text-[#64748B]"><Loader2 className="h-4 w-4 animate-spin" />Reading the software installed on every asset…</div>
         ) : q.isError ? (
           <div className="px-4 py-8 text-[12.5px] text-[#B23A3A]">The software list could not be loaded. Reload the page to try again.</div>
@@ -129,7 +138,7 @@ export default function SoftwareRegister() {
                   <th className="ix-thead px-3 py-2">Tracked as asset</th>
                 </tr>
               </thead>
-              {L.rows.map((r) => {
+              {shown.map((r) => {
                 const many = r.versions.length > 1;
                 return (
                   <tbody key={r.key} className="border-b border-[#EEF1F4]" data-software-title={r.name}>
@@ -141,7 +150,7 @@ export default function SoftwareRegister() {
                       <td className={`${TD} font-mono text-[11.5px]`} style={{ overflowWrap: 'anywhere' }}>
                         {many ? <span className="font-sans text-[#64748B]">{r.versions.length} versions, below</span> : (r.versions[0].version || <span className="font-sans text-[#94A3B8]">not recorded</span>)}
                       </td>
-                      <td className={`${TD} text-right tabular-nums`}><AssetsNum ids={r.asset_ids} label={`Assets with ${r.name} installed`} /></td>
+                      <td className={`${TD} text-right tabular-nums`}><AssetsNum ids={r.asset_ids} known={known} label={`Assets with ${r.name} installed`} /></td>
                       {withVulns && <td className={`${TD} text-right tabular-nums`}><VulnsNum ids={r.finding_ids ?? []} name={r.name} /></td>}
                       <td className={TD}>{trackCell(r)}</td>
                     </tr>
@@ -149,7 +158,7 @@ export default function SoftwareRegister() {
                       <tr key={v.id} className="bg-[#FBFCFD]" data-software-version={v.version}>
                         <td className={`${SUB_TD} pl-6 text-[#64748B]`}>↳ {r.name}</td>
                         <td className={`${SUB_TD} font-mono`} style={{ overflowWrap: 'anywhere' }}><Mark text={v.version || 'not recorded'} q={versionPart(L.q, r.name)} /></td>
-                        <td className={`${SUB_TD} text-right tabular-nums`}><AssetsNum ids={v.asset_ids} label={`Assets with ${r.name} ${v.version} installed`} /></td>
+                        <td className={`${SUB_TD} text-right tabular-nums`}><AssetsNum ids={v.asset_ids} known={known} label={`Assets with ${r.name} ${v.version} installed`} /></td>
                         {withVulns && <td className={`${SUB_TD} text-right tabular-nums`}><VulnsNum ids={v.finding_ids} name={r.name} version={v.version} /></td>}
                         <td className={SUB_TD} />
                       </tr>
@@ -159,6 +168,14 @@ export default function SoftwareRegister() {
               })}
             </table>
             <ListEmpty def={DEF} list={L} />
+            {pages > 1 && (
+              <div className="flex items-center justify-end gap-2 border-t border-[#EEF1F4] px-4 py-2 text-[11.5px] text-[#64748B]" data-software-pager>
+                <span className="tabular-nums">{((page - 1) * PAGE + 1).toLocaleString()}–{Math.min(page * PAGE, L.rows.length).toLocaleString()} of {L.rows.length.toLocaleString()} titles</span>
+                <button type="button" disabled={page <= 1} onClick={() => setPage(String(page - 1))} className={PAGER_BTN}>‹ Previous</button>
+                <span className="tabular-nums">Page {page} of {pages}</span>
+                <button type="button" disabled={page >= pages} onClick={() => setPage(String(page + 1))} className={PAGER_BTN}>Next ›</button>
+              </div>
+            )}
           </div>
         )}
         {withVulns && q.data && (

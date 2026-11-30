@@ -109,7 +109,9 @@ export default function RiskPostureWorkspace() {
   // Page cross-filter (?pf.*, Ctrl+click on any mark) and the ranked list's own filters (?f.*, "Open in register").
   const pf = usePageFilters();
   const [search, setSearch] = useUrlSmartSearch('f');
+  // ?weights=1 (a weight shown elsewhere, e.g. an asset's telemetry row) opens the weights panel
   const [weightsOpen, setWeightsOpen] = useState(false);
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('weights') === '1') setWeightsOpen(true); }, []);
   // Auto-refresh cadence in minutes (0 = Off). Default 5; remembered per viewer.
   // Loaded in an effect (not the initializer) to avoid an SSR hydration mismatch.
   const [refreshMin, setRefreshMin] = useState<number>(5);
@@ -353,7 +355,8 @@ export default function RiskPostureWorkspace() {
             <div className="flex flex-1 flex-col">
               <Insight>
                 {D.topIntDriver
-                  ? <><Hl>{D.topIntDriver.label}</Hl> is the biggest driver of internal risk (<Hl>{D.topIntDriver.value}</Hl> avg pts).</>
+                  ? <><Hl>{D.topIntDriver.label}</Hl> is the biggest driver of internal risk (<Drill entity="riskAssets" filters={{ dim: D.topIntDriver.key, side: 'internal' }} count={n({ dim: D.topIntDriver.key, side: 'internal' })}
+                    label={`${D.topIntDriver.label}, internal hosts measured (the average is over these)`} variant="text" as="span"><Hl>{D.topIntDriver.value}</Hl></Drill> avg pts).</>
                   : <>External exposure is the only scored dimension so far.</>}
               </Insight>
               <div className="flex flex-col gap-4">
