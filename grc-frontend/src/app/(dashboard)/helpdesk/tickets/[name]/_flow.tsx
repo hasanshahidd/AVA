@@ -68,6 +68,16 @@ export function FlowPanel(p: Props) {
         })}
       </ol>
       {pos.next && <NextBar {...p} next={pos.next} />}
+      {pos.steps.some((s) => s.state === "current" && (s.key === "work" || s.key === "investigate")) && (
+        <p className="m-0 flex flex-wrap items-center gap-x-1.5 border-t border-slate-100 px-4 py-1.5 text-[11.5px] text-slate-500">
+          {/* r13 (#30): the Work step happens in these two tabs */}
+          Work it in
+          <button type="button" onClick={() => p.goTab("conversation")} className="font-semibold text-[#005B96] hover:underline">Conversation</button>
+          (replies and working notes) ·
+          <button type="button" onClick={openRca} className="font-semibold text-[#005B96] hover:underline">Root cause</button>
+          (why it happened)
+        </p>
+      )}
       {!pos.next && (
         <p className="m-0 border-t border-slate-100 px-4 py-2 text-[12px] text-slate-500">
           {pos.steps.some((s) => s.state === "ended") ? `This ${t.process === "service_request" ? "request" : t.process || "ticket"} ended ${t.status ? `as ${t.status}` : ""}: nothing more to do.` : "Every step is done."}
