@@ -10,6 +10,7 @@ import type { FactBlock, FieldValue, PreventiveAction, ReportStage, ReportTempla
 import { CARD, Pill, TONE } from "./_rca_parts";
 import { fmtWithUtc } from "../../../reports/dates";
 import { useWorkspaceTimeZone } from "../../../reports/TimeZoneSetting";
+import { humanize } from "@/lib/hdFormat";
 
 const parse = (v?: string | null) => { const d = utcDate(v); return isNaN(d.getTime()) ? null : d; };
 /** "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)" in the workspace zone, as the .docx / printed report
@@ -35,7 +36,7 @@ const fromLocalInput = (v: string) => (v ? `${v}Z` : null);
 
 // ── fact blocks: read from the ticket, never edited ─────────────────────────
 const SOURCE = { incident: "Ticket", rca: "Root cause", fix: "Fix", delivery: "RCA sent" } as const;
-const HYPOTHESIS: Record<string, [string, string]> = { confirmed: ["confirmed", TONE.green], likely: ["open", TONE.amber], ruled_out: ["ruled out", TONE.gray] };
+const HYPOTHESIS: Record<string, [string, string]> = { confirmed: ["Confirmed", TONE.green], likely: ["Open", TONE.amber], ruled_out: ["Ruled out", TONE.gray] };
 const STATUS = { draft: "Draft", in_review: "In review", approved: "Approved" } as const;
 
 function Pairs({ rows }: { rows: [string, ReactNode][] }) {
@@ -71,14 +72,16 @@ export function Facts({ block, report }: { block: FactBlock; report: ReportVersi
   if (!incident) return null;
   switch (block) {
     case "incident":
-      return <Pairs rows={[["Ticket", incident.name], ["Severity", incident.severity], ["Status", incident.status], ["Category", rca?.category],
+      return <Pairs rows={[["Ticket", incident.name], ["Severity", humanize(incident.severity)], ["Status", incident.status], ["Category", humanize(rca?.category)],
         ["Component at fault", rca?.component], ["Summary by the team", incident.summary]]} />;
     case "times":
       return <Pairs rows={[
         ["First alert", at(incident.started_at)], ["Opened in CAIVA", at(incident.opened_at)],
         ["Acknowledged", incident.acknowledged_at ? at(incident.acknowledged_at) + by(incident.acknowledged_by) : "Not recorded"],
-        ["Resolved", incident.resolved_at ? at(incident.resolved_at) + by(incident.resolved_by) : "Not resolved"],
-        ["Time to acknowledge", duration(durations?.to_acknowledge_s)], ["Time to resolve", duration(durations?.to_resolve_s)],
+        incident.cancelled_at ? [`${incident.status || "Cancelled"} at`, at(incident.cancelled_at)]
+          : ["Resolved", incident.resolved_at ? at(incident.resolved_at) + by(incident.resolved_by) : "Not resolved"],
+        ["Time to acknowledge", duration(durations?.to_acknowledge_s)],
+        ["Time to resolve", incident.cancelled_at ? "Not applicable: closed without a resolution" : duration(durations?.to_resolve_s)],
         ["Duration from the first alert", duration(durations?.outage_s)],
       ]} />;
     case "services":
@@ -89,7 +92,7 @@ export function Facts({ block, report }: { block: FactBlock; report: ReportVersi
       if (!rca) return muted("There is no root cause analysis of this ticket yet.");
       return (
         <>
-          <Pairs rows={[["Probable cause", rca.cause], ["Confidence", <>{rca.confidence ?? "unknown"}{rca.claimed_confidence && <span className="text-slate-400"> (the AI claimed {rca.claimed_confidence})</span>}</>]]} />
+          <Pairs rows={[["Probable cause", rca.cause], ["Confidence", <>{humanize(rca.confidence) || "Unknown"}{rca.claimed_confidence && <span className="text-slate-400"> (the AI claimed {rca.claimed_confidence})</span>}</>]]} />
           <List title="Basis of the confidence" items={rca.confidence_basis} />
           {!rca.supported && <p className="text-[13px] font-medium text-amber-800">The probable cause cites no evidence: treat it as a hypothesis.</p>}
         </>
@@ -180,7 +183,7 @@ function ActionsTable({ actions, onChange }: { actions: PreventiveAction[]; onCh
           ) : (
             <tr key={n} className="border-t border-slate-100">
               <td className="py-1.5 pr-2">{a.action}</td><td className="py-1.5 pr-2">{a.owner || "—"}</td>
-              <td className="py-1.5 pr-2 tabular-nums">{a.due || "—"}</td><td className="py-1.5 pr-2">{a.status}</td>
+              <td className="py-1.5 pr-2 tabular-nums">{a.due || "—"}</td><td className="py-1.5 pr-2">{humanize(a.status)}</td>
             </tr>
           ))}
         </tbody>

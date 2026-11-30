@@ -6,21 +6,23 @@
  * Read GET /helpdesk/service-requests.
  */
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
-import { useScrollRestore } from "../_scroll";
+import { useMemo, useRef } from "react";
 import { ClipboardList, Inbox, Search } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
-import { useOverlayParam } from "@/lib/useQueryParam";
+import { useOverlayParam, useQueryParam } from "@/lib/useQueryParam";
+import { useScrollRestore } from "../_scroll";
 import { HowThisWorks } from "../_how";
 import { ExportButtons } from "../_export";
 
 export default function HelpDeskServiceRequests() {
   const { data, loading, error, reload } = useHd<{ tickets: any[] }>("/helpdesk/service-requests");
+  // r10: the search lives in the URL and the scroll is kept, so a ticket's Back lands on the same rows
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
   const rootRef = useRef<HTMLDivElement>(null);
-  useScrollRestore(rootRef, !loading); // Back from a ticket lands on the row it was opened from
-  const [q, setQ] = useState("");
+  useScrollRestore(rootRef, !loading);
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
 

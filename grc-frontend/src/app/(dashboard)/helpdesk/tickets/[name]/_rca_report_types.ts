@@ -34,6 +34,7 @@ export interface Facts {
     services: string[]; sources: string[]; hosts: string[]; alerts_count: number;
     started_at: string | null; opened_at: string | null; acknowledged_at: string | null; acknowledged_by: string | null;
     resolved_at: string | null; resolved_by: string | null;
+    cancelled_at?: string | null;  // r10: ended Cancelled / Rejected, without a resolution
   };
   durations: { to_acknowledge_s: number | null; to_resolve_s: number | null; outage_s: number | null };
   rca: {

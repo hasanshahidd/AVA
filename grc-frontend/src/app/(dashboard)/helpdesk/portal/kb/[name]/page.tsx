@@ -19,6 +19,7 @@ import { ErrorBanner, Loading, useHd } from "../../../_ui";
 import { KbAttachments } from "../../../_kbfiles";
 import { hdCall } from "../../../_admin";
 import { HowThisWorks } from "../../../_how";
+import { BackLink } from "../../../_back";
 import { fmtDate as fmtDay, toDate } from "../../../_dates";
 
 const fmtDate = (v?: string | null) =>
@@ -33,9 +34,7 @@ export default function PortalKbArticle() {
   if (!a || error) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 p-6">
-        <Link href="/helpdesk/portal/kb" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700">
-          <ArrowLeft size={15} /> Knowledge Base
-        </Link>
+        <BackLink fallback="/helpdesk/portal/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
         {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">We couldn't find that article.</div>}
       </div>
     );
@@ -43,9 +42,7 @@ export default function PortalKbArticle() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 text-[#0F172A]">
-      <Link href="/helpdesk/portal/kb" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600">
-        <ArrowLeft size={13} /> Knowledge Base
-      </Link>
+      <BackLink fallback="/helpdesk/portal/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div>
         {a.category_name && (
           <div className="mb-1 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#005B96]">

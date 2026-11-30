@@ -67,7 +67,8 @@ export function MajorIncident({ t, major, name, onChanged }: { t: any; major: an
   );
 
   if (!major?.is_major) {
-    if (!canManage || (t.process || "incident") !== "incident") return null;
+    // r10: a resolved, closed or cancelled ticket is finished: nothing to declare (the server refuses too)
+    if (!canManage || (t.process || "incident") !== "incident" || t.status_category === "Resolved") return null;
     return (
       <div className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-2.5">
         <button onClick={() => setForm((v) => !v)} className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-red-700 hover:underline">

@@ -8,7 +8,7 @@ import type {
   CauseChain, Correlation, CorrelationChain, CorrelationOnset, CorrelationReview, CorrelationStep,
   EvidenceBundle, EvidencePattern, MetricOnset,
 } from "./_rca_types";
-import { Block, CARD, Citations, EvidenceChip, TONE, formatLag, formatNumber, moduleName, useCitationLabels, utcTime, evidenceName } from "./_rca_parts";
+import { Block, CARD, Citations, EvidenceChip, TONE, formatLag, formatNumber, moduleName, useCitationLabels, timeAt, evidenceName, readableTemplate } from "./_rca_parts";
 
 const BASELINE = { day: "against the same window a day earlier", hour: "against the hour before the window" } as const;
 const STEPS_SHOWN = 6; // a long chain shows its first steps until asked for the rest
@@ -34,7 +34,7 @@ function metricChange(o: MetricOnset): string {
     const from = baseline !== null ? `, up from ${measured(baseline, unit)}` : "";
     return `${metric} reached its threshold of ${measured(threshold, unit)}${from}; peak ${measured(peak, unit)}`;
   }
-  const crossed = threshold !== null && crossed_at ? `; above its threshold of ${measured(threshold, unit)} from ${utcTime(crossed_at)}` : "";
+  const crossed = threshold !== null && crossed_at ? `; above its threshold of ${measured(threshold, unit)} from ${timeAt(crossed_at)}` : "";
   if (baseline === null) return `${metric} left its usual level; peak ${measured(peak, unit)}${crossed}`;
   return `${metric} ${peak >= baseline ? "rose" : "fell"} from ${measured(baseline, unit)} to ${measured(peak, unit)}${crossed}`;
 }
@@ -54,7 +54,7 @@ function WhatChanged({ onset, pattern, labels }: { onset: CorrelationOnset; patt
   return (
     <>
       <span className="text-[13px] text-slate-700">{what}, <span className="tabular-nums">×{onset.count}</span> {chip}</span>
-      {pattern?.template && <code className="line-clamp-2 break-words font-mono text-[11.5px] text-slate-400" title={pattern.template}>{pattern.template}</code>}
+      {pattern?.template && <code className="line-clamp-2 break-words font-mono text-[11.5px] text-slate-400" title={readableTemplate(pattern.template)}>{readableTemplate(pattern.template)}</code>}
     </>
   );
 }
@@ -78,7 +78,7 @@ function StepRow({ step, number, onset, after, last, pattern, labels }: {
         {onset ? (
           <>
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-slate-400">
-              <span className="font-mono tabular-nums text-slate-700">{utcTime(onset.at)}</span>
+              <span className="font-mono tabular-nums text-slate-700">{timeAt(onset.at)}</span>
               <span className="rounded-full bg-[#005B96]/10 px-2 font-semibold text-[#005B96]">{moduleName(onset.module)}</span>
               {where && <span>{where}</span>}
               {onset.before_window && <span className="text-amber-800" title="It began in the hour before the ticket's window">began before the window</span>}
@@ -181,7 +181,7 @@ export function CorrelationSection({ correlation, evidence, reviews, labels: giv
   ) : correlation.chains.map((c) => (
     <ChainCard key={c.id} chain={c} review={verdicts.get(c.id)} reviewed={reviews !== null} onsets={onsets} patterns={patterns} labels={labels} />
   ));
-  const intro = `Before the AI read anything, code ${dated} and linked those on a shared host or service${linked}.${ai} Times in UTC.`;
+  const intro = `Before the AI read anything, code ${dated} and linked those on a shared host or service${linked}.${ai} Times in the workspace time zone, with UTC alongside.`;
   if (comparison) return <div className="flex flex-col gap-2"><p className="text-[12.5px] text-slate-500">{intro}</p>{body}</div>;
   return <Block title="Cause chains" intro={intro}>{body}</Block>;
 }
@@ -216,7 +216,7 @@ function BuiltChainCard({ chain, onsets, labels }: { chain: CauseChain; onsets: 
                 <span className="sr-only">Step {i + 1}: </span>
                 {step.at && (
                   <span className="flex flex-wrap items-center gap-x-2 text-[12px] text-slate-400">
-                    <span className="font-mono tabular-nums text-slate-700">{utcTime(step.at)}</span>{where && <span>{where}</span>}
+                    <span className="font-mono tabular-nums text-slate-700">{timeAt(step.at)}</span>{where && <span>{where}</span>}
                   </span>
                 )}
                 <p className="text-[13px] text-slate-700">{step.event}<Citations claim={step} labels={labels} /></p>
@@ -235,7 +235,7 @@ export function CauseChainsSection({ chains, evidence, labels }: { chains: Cause
   const correlation = evidence?.correlation;
   const onsets = useMemo(() => new Map((correlation?.onsets ?? []).map((o) => [o.id, o])), [correlation]);
   return (
-    <Block title="Cause chains" intro="The AI built these from when code dated each anomaly and what depends on what. Code checked each citation and the order of the times. Times in UTC.">
+    <Block title="Cause chains" intro="The AI built these from when code dated each anomaly and what depends on what. Code checked each citation and the order of the times. Times in the workspace time zone, with UTC alongside.">
       {chains.length === 0
         ? <p className={`${CARD} p-4 text-[13px] text-slate-400`}>The AI built no cause chain.</p>
         : chains.map((c) => <BuiltChainCard key={c.id} chain={c} onsets={onsets} labels={labels} />)}

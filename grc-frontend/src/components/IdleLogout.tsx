@@ -17,9 +17,10 @@ import apiClient from '@/lib/api';
  * the UX layer — it gives the user a clean handoff to the login screen
  * instead of a generic 401 on their next click.
  *
- * Settings are read from /admin/password-policy. If that call fails (e.g.
- * stale token), we fall back to a safe 30-min default; we never crash the
- * dashboard because the policy lookup hiccupped.
+ * The idle window is read from /auth/me (session_idle_timeout_minutes), which
+ * every signed-in user can read and which never answers 401: /admin/password-policy
+ * did for some sessions and left a console error. If it can't be read we keep a
+ * safe 30-min default; we never crash the dashboard over the policy lookup.
  */
 export default function IdleLogout() {
   const router = useRouter();
@@ -34,7 +35,7 @@ export default function IdleLogout() {
   useEffect(() => {
     let cancelled = false;
     apiClient
-      .get('/admin/password-policy')
+      .get('/auth/me')
       .then((r) => {
         if (cancelled) return;
         const t = r?.data?.session_idle_timeout_minutes;

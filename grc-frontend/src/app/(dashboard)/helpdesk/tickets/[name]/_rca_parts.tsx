@@ -1,27 +1,39 @@
 "use client";
 
 /** Shared bits of the RCA panel (port of Avacom incident-analysis ui/parts.tsx, citations.tsx, lib/format.ts,
- *  lib/utc.ts): UTC times, row cards, tiles, caveats, pills and the evidence-id chips with hover labels. */
+ *  lib/utc.ts): times (workspace zone with UTC alongside), row cards, tiles, caveats, pills and the evidence-id chips with hover labels. */
 import { useMemo, type ReactNode } from "react";
 import { BadgeCheck, ShieldX } from "lucide-react";
 import { utcDate } from "../../_ui";
+import { humanize } from "@/lib/hdFormat";
+import { fmtWithUtc, zoneLabel } from "../../../reports/dates";
+import { useWorkspaceTimeZone } from "../../../reports/TimeZoneSetting";
 import type { CitedClaim, EvidenceBundle, RcaReport, RcaReportMeta } from "./_rca_types";
 
 export const rcaBase = (name: string) => `/helpdesk/tickets/${encodeURIComponent(name)}/rca`;
 
-// The analysis is written in UTC (the AI is told so), so the panel shows UTC whatever the browser's zone.
-const TIME = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-const DATE_TIME = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-});
+// r10: the analysis is written in UTC (the AI is told so); the panel shows the workspace zone with UTC alongside,
+// as the incident report does. RcaPanel sets the zone once (useRcaZone) for every time it renders.
+let zone: string | undefined;
+export function useRcaZone(): void { zone = useWorkspaceTimeZone(); }
+const time = (d: Date, timeZone?: string) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(d);
 const parse = (v?: string | null) => { const d = utcDate(v); return isNaN(d.getTime()) ? null : d; };
-/** "07:12:00"; the value itself when it is not a time. */
-export const utcTime = (v?: string | null) => { const d = parse(v); return d ? TIME.format(d) : v || "—"; };
-/** "13 Oct, 07:12:00"; the value itself when it is not a time. */
-export const utcDateTime = (v?: string | null) => { const d = parse(v); return d ? DATE_TIME.format(d) : v || "—"; };
+/** "02:12:00 GMT+5 (21:12:00 UTC)"; the value itself when it is not a time. */
+export const timeAt = (v?: string | null) => {
+  const d = parse(v);
+  if (!d) return v || "—";
+  const label = zoneLabel(d, zone);
+  return label === "GMT" ? `${time(d, "UTC")} UTC` : `${time(d, zone)} ${label} (${time(d, "UTC")} UTC)`;
+};
+/** "30 Nov 2026, 02:40 GMT+5 (29 Nov, 21:40 UTC)"; the value itself when it is not a time. */
+export const whenAt = (v?: string | null) => { const d = parse(v); return d ? fmtWithUtc(d, zone) : v || "—"; };
 
-const MODULE_NAMES: Record<string, string> = { solarwinds: "SolarWinds", dynatrace: "Dynatrace", appdynamics: "AppDynamics", msn: "MSN" };
-export const moduleName = (m: string) => MODULE_NAMES[(m || "").toLowerCase()] ?? m;
+const MODULE_NAMES: Record<string, string> = { solarwinds: "SolarWinds", dynatrace: "Dynatrace", appdynamics: "AppDynamics", msn: "MSN", helpdesk: "Help Desk" };
+export const moduleName = (m: string) => MODULE_NAMES[(m || "").toLowerCase()] ?? humanize(m);
+/** r10: an event-log pattern as people read it: "Ticket #N: changed status to …", not "<num>" / "<*>". */
+const SLOTS: Record<string, string> = { "<*>": "…", "<num>": "N", "<ip>": "[address]", "<time>": "[time]", "<uuid>": "[id]", "<hex>": "[id]", "<mac>": "[MAC address]" };
+export const readableTemplate = (t: string) => t.replace(/<\*>|<(?:num|ip|time|uuid|hex|mac)>/g, (m) => SLOTS[m] ?? m);
 export const cameFrom = (source: string, module?: string | null) =>
   module && module !== source ? `${moduleName(module)} via ${moduleName(source)}` : moduleName(source);
 /** Whole numbers as they are, others to one decimal, or two below 1. */

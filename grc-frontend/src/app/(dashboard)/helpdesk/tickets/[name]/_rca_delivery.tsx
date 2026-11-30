@@ -9,7 +9,7 @@ import Link from "next/link";
 import { Send } from "lucide-react";
 import { Btn, FormError, Select, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
-import { Block, CARD, Pill, ROW, Rows, TONE, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, CARD, Pill, ROW, Rows, TONE, rcaBase, whenAt } from "./_rca_parts";
 
 const CHANNEL_LABELS: Record<string, string> = { teams: "Microsoft Teams", slack: "Slack", jira: "Jira", servicenow: "ServiceNow" };
 const STATUS: Record<string, [string, string]> = {
@@ -33,7 +33,7 @@ function DeliveryLine({ d }: { d: Delivery }) {
         {d.reference && (d.link
           ? <a className="text-[#005B96] underline underline-offset-4" href={d.link} target="_blank" rel="noopener noreferrer">{d.reference}</a>
           : <span>{d.reference}</span>)}
-        <span className="text-[12px] text-slate-400">{d.trigger === "automatic" ? "" : `by ${d.sent_by} `}at {utcDateTime(d.sent_at)} UTC</span>
+        <span className="text-[12px] text-slate-400">{d.trigger === "automatic" ? "" : `by ${d.sent_by} `}at {whenAt(d.sent_at)}</span>
       </div>
       {d.error && <p className="mt-1 text-[12px] text-rose-600">{d.error}</p>}
     </li>

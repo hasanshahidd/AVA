@@ -4,7 +4,8 @@
  * AI field suggestions for any Help Desk form (POST /helpdesk/ai/suggest-fields).
  *
  * Drop one <AiSuggest> into a form: it watches what the person types (`text`), asks the server ~800 ms after
- * they stop (an older request is cancelled; 12 s cap) and lists the suggested values with a confidence and a
+ * they stop (an older request is cancelled; 60 s cap: the server allows 25 s per try and retries once, as a cold
+ * first call can take over 12 s) and lists the suggested values with a confidence and a
  * one-line reason. Nothing changes until the person clicks Apply (one field) or Apply all, and Apply all
  * skips every field the person already changed. The server decides which fields of the form may be
  * suggested and only returns values from the form's real options. Without an AI connection it shows one
@@ -27,7 +28,7 @@ type Result = { configured?: boolean; enabled?: boolean; message?: string; error
 type Status = { configured: boolean; form_suggestions: boolean; email_category: boolean };
 
 const DEBOUNCE_MS = 800;
-const TIMEOUT_MS = 12000;
+const TIMEOUT_MS = 60000; // r10: above the server's 2 × 25 s (ai_assist.TIMEOUT_S, one retry)
 const MIN_CHARS = 8;
 export const AI_OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI.";
 
@@ -136,7 +137,9 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
       </div>
       {shown.length === 0 ? (
         <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">
-          {result?.error || (busy ? (ticket ? "Reading this ticket…" : "Reading what you typed…")
+          {result?.error || (busy ? (ticket ? "Reading this ticket… (the first suggestion can take up to a minute)" : "Reading what you typed…")
+            // r10: once suggestions were applied the form is filled: say so, not "add a little more detail"
+            : Object.keys(applied.current).length ? "Suggestions applied. Check the form and change anything that isn't right."
             : result?.note || (result ? (ticket
               ? "Nothing to suggest from this ticket yet. Add a reply or note to it, or type here, and the AI looks again."
               : "Nothing to suggest from this yet: add a little more detail.")

@@ -25,6 +25,7 @@ from grc.modules.helpdesk_native.rca.compat.models import IncidentAnalysis, Inci
 from grc.modules.helpdesk_native.rca.compat.models import RcaDelivery
 from grc.modules.helpdesk_native.rca.rca.fix import latest_fix
 from grc.modules.helpdesk_native.rca.incident_report.masking import Masker
+from grc.modules.helpdesk_native.sla_state import UNRESOLVED_ENDS
 
 FACTS_VERSION = 1
 MAX_TEXT = 2000
@@ -219,6 +220,8 @@ def _timeline(incident: dict, rca: dict | None, fix: dict | None, deliveries: li
         events.append({"at": incident["acknowledged_at"], "event": f"Acknowledged{who}", "source": "incident"})
     if incident["resolved_at"]:
         events.append({"at": incident["resolved_at"], "event": "Resolved", "source": "incident"})
+    if incident.get("cancelled_at"):
+        events.append({"at": incident["cancelled_at"], "event": incident.get("status") or "Cancelled", "source": "incident"})
     for item in (rca or {}).get("timeline", []):
         events.append({"at": item["at"], "event": item["event"], "source": "rca"})
     if rca:
@@ -266,6 +269,9 @@ def build_facts(tenant_id: str, incident_id: UUID | str, now: datetime.datetime 
         activity = _activity(session, tenant_id, incident.id)
         acknowledged, resolved_row = _first(activity, _ACKNOWLEDGED), _first(activity, _RESOLVED)
         resolved = status == IncidentStatus.RESOLVED.value
+        # CAIVA r10: a Cancelled / Rejected ticket ended without a resolution: no resolved time, no time to resolve
+        cancelled = resolved and (getattr(incident, "status_label", None) or "").strip().lower() in UNRESOLVED_ENDS
+        resolved = resolved and not cancelled
         # an incident resolved without an end time ended when it was last seen, as in the overview
         ended = (incident.end_time or incident.last_seen_time) if resolved else None
         analysis = latest_rca(session, tenant_id, incident.id)
@@ -292,6 +298,7 @@ def build_facts(tenant_id: str, incident_id: UUID | str, now: datetime.datetime 
             "acknowledged_by": acknowledged.user_id if acknowledged else None,
             "resolved_at": iso(ended),
             "resolved_by": resolved_row.user_id if resolved and resolved_row else None,
+            "cancelled_at": iso(getattr(incident, "cancelled_on", None) or incident.last_seen_time) if cancelled else None,
             "last_seen_at": iso(incident.last_seen_time),
         }
         return {

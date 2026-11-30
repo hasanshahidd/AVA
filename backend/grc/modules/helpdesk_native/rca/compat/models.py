@@ -164,7 +164,8 @@ class RcaIncident(Base):
         "id", "tenant_id", "subject", "description", "summary", "created_at", "updated_at", "resolution_date",
         "first_responded_on", "status_category", "priority_id", "assigned_agent", "process", "is_major",
         "major_parent_id", "linked_incident_ids", "ci_id", "business_service_id", "incident_category_id",
-        "problem_category_id", "root_cause", "workaround", "known_error", "resolution_details", "symptom"]}
+        "problem_category_id", "root_cause", "workaround", "known_error", "resolution_details", "symptom",
+        "cancelled_on"]}
 
     status = column_property(case((_t.c.status_category.in_(RESOLVED_CATEGORIES), IncidentStatus.RESOLVED.value),
                                   (_t.c.first_responded_on.is_not(None), IncidentStatus.ACKNOWLEDGED.value),

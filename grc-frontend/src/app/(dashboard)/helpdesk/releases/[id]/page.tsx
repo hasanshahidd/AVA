@@ -15,6 +15,7 @@ import { Btn, FormError, Modal, Section, hdCall } from "../../_admin";
 import { ApprovalBadge } from "../../changes/_actions";
 import { ReadyBadge, ReleaseForm, ReleaseStatus, fmtWhen } from "../_shared";
 import { HowThisWorks } from "../../_how";
+import { BackLink } from "../../_back";
 import { RichView } from "@/components/editor/RichView";
 
 export default function ReleaseDetailPage() {
@@ -44,7 +45,7 @@ export default function ReleaseDetailPage() {
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Rocket} title={`${r.name}${r.version ? ` ${r.version}` : ""}`} subtitle="Release"
         actions={<>
-          <Link href="/helpdesk/releases" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Releases</Link>
+          <BackLink fallback="/helpdesk/releases" label="Releases" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /></BackLink>
           {canManage && <Btn icon={<Pencil size={14} />} onClick={() => setEditing(true)}>Edit</Btn>}
         </>} />
 

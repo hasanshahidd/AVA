@@ -19,6 +19,8 @@ export type LifecycleTicket = {
   created?: string | null;
   first_responded_on?: string | null;
   resolution_date?: string | null;
+  cancelled_on?: string | null;  // r10: when it ended Cancelled / Rejected (no resolution date)
+  planned_start?: string | null;
   response_by?: string | null;
   resolution_by?: string | null;
   approval_state?: string | null;
@@ -96,9 +98,11 @@ export function ticketStages(t: LifecycleTicket): Stage[] {
   const raised: Stage = { key: "raised", label: "Raised", done: true, detail: [t.contact || t.raised_by, when(t.created)].filter(Boolean).join(" · ") || null };
   // r9: Cancelled / Rejected is its own end state, never "Resolved ✓" (no resolution, no Closed step)
   if (cancelled) {
-    return [raised, second, progress,
-      { key: "ended", label: t.status || "Cancelled", done: true, warn: true, ended: true, detail: when(t.resolution_date) }];
+    const ended: Stage = { key: "ended", label: t.status || "Cancelled", done: true, warn: true, ended: true, detail: when(t.cancelled_on || t.resolution_date) };
+    // a change shows the steps it got through, then where it ended
+    return isChange ? [...changeStages(t, raised, approval).filter((s) => s.done), ended] : [raised, second, progress, ended];
   }
+  if (isChange) return changeStages(t, raised, approval);
 
   return [
     raised,
@@ -116,11 +120,43 @@ export function ticketStages(t: LifecycleTicket): Stage[] {
   ];
 }
 
+// r10: a Change reads as its own lifecycle: Raised → Authorise → Scheduled → Implement → Review → Closed, from its
+// approval state (draft, pending_approval, approved, scheduled, in_progress, review, closed / rejected).
+const CHANGE_FLOW = ["draft", "pending_approval", "approved", "scheduled", "in_progress", "review", "closed"];
+
+function changeStages(t: LifecycleTicket, raised: Stage, approval: string): Stage[] {
+  const at = Math.max(0, CHANGE_FLOW.indexOf(approval || "draft"));
+  const past = (state: string) => at > CHANGE_FLOW.indexOf(state);
+  const rejected = approval === "rejected";
+  const authorise: Stage = {
+    key: "authorise",
+    label: rejected ? "Rejected" : "Authorise",
+    done: past("pending_approval"),
+    active: approval === "pending_approval",
+    warn: rejected,
+    ended: rejected,
+    detail: rejected ? "Rejected by the approver"
+      : past("pending_approval") ? [t.approved_by, when(t.approved_at)].filter(Boolean).join(" · ") || "Approved"
+        : approval === "pending_approval" ? "Waiting for approval" : "Not yet submitted for approval",
+  };
+  if (rejected) return [raised, authorise];
+  return [
+    { ...raised, label: approval === "draft" || !approval ? "Draft" : "Raised" },
+    authorise,
+    { key: "scheduled", label: "Scheduled", done: past("scheduled"), active: approval === "scheduled",
+      detail: t.planned_start ? `Starts ${when(t.planned_start)}` : null },
+    { key: "implement", label: "Implement", done: past("in_progress"), active: approval === "in_progress" },
+    { key: "review", label: "Review", done: past("review"), active: approval === "review" },
+    { key: "closed", label: "Closed", done: approval === "closed" },
+  ];
+}
+
 /** Response SLA of a finished ticket nobody replied to (cancelled / closed unanswered): not met
  *  when the reply deadline passed before it finished (sla.py: response_by < resolution time),
  *  otherwise not applicable. Never "Met" — no response was given. */
-export function NoResponseBadge({ t, sla }: { t: { response_by?: string | null }; sla: { resolution_date?: string | null } }) {
-  const missed = !!t.response_by && !!sla.resolution_date && utcDate(sla.resolution_date) > utcDate(t.response_by);
+export function NoResponseBadge({ t, sla }: { t: { response_by?: string | null }; sla: { resolution_date?: string | null; cancelled_on?: string | null } }) {
+  const ended = sla.resolution_date || sla.cancelled_on;  // r10: a cancelled ticket ended without a resolution date
+  const missed = !!t.response_by && !!ended && utcDate(ended) > utcDate(t.response_by);
   return missed
     ? <span className="text-xs font-medium text-red-600">Not met</span>
     : <span className="text-xs font-medium text-slate-400">Not applicable</span>;

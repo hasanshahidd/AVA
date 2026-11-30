@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { Btn, FormError, Input, hdCall } from "../../_admin";
 import { useHd } from "../../_ui";
 import type { FixStep, IncidentFix } from "./_rca_types";
-import { Block, CARD, Callout, Pill, RISK_TONE, ROW, Rows, TONE, plural, rcaBase, utcDateTime } from "./_rca_parts";
+import { Block, CARD, Callout, Pill, RISK_TONE, ROW, Rows, TONE, plural, rcaBase, whenAt } from "./_rca_parts";
 
 const POLL_MS = 3000;
 const MOVING = ["approved", "running"];
@@ -69,7 +69,7 @@ function Step({ fix, step, next, busy, canEdit, act, url }: {
         {(step.output || step.exit_code !== null) && (
           <details className="mt-1 text-[12px]" open={step.status === "failed"}>
             <summary className="cursor-pointer text-slate-400">
-              {step.done_by ? `done by ${step.done_by}` : `exit code ${step.exit_code ?? "none"}`}{step.finished_at ? ` at ${utcDateTime(step.finished_at)} UTC` : ""}
+              {step.done_by ? `done by ${step.done_by}` : `exit code ${step.exit_code ?? "none"}`}{step.finished_at ? ` at ${whenAt(step.finished_at)}` : ""}
             </summary>
             {step.output && <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-slate-700">{step.output}</pre>}
           </details>
@@ -113,8 +113,8 @@ function FixPlan({ fix, busy, canEdit, canDecide, act, base }: { fix: IncidentFi
   const [label, cls] = STATUS[fix.status] ?? [fix.status, TONE.gray];
   return (
     <Block title="Fix plan" action={<Pill cls={cls}>{label}</Pill>} intro={<>
-      prepared by {fix.requested_by} at {utcDateTime(fix.created_at)} UTC
-      {fix.decided_by ? `; ${fix.status === "rejected" ? "rejected" : "approved"} by ${fix.decided_by} at ${utcDateTime(fix.decided_at)} UTC` : ""}
+      prepared by {fix.requested_by} at {whenAt(fix.created_at)}
+      {fix.decided_by ? `; ${fix.status === "rejected" ? "rejected" : "approved"} by ${fix.decided_by} at ${whenAt(fix.decided_at)}` : ""}
       {fix.change_ticket ? ` under ${fix.change_ticket}` : ""}
     </>}>
       {fix.decision_comment && <p className="text-[13px] text-slate-500">“{fix.decision_comment}”</p>}

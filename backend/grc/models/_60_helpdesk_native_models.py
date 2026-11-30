@@ -213,6 +213,7 @@ class HDTicket(Base):
     resolution_time = Column(Float, nullable=True)         # Duration
     user_resolution_time = Column(Float, nullable=True)
     resolution_failed_by = Column(Float, nullable=True)
+    cancelled_on = Column(DateTime, nullable=True)         # r10: ended Cancelled/Rejected (no resolution_date)
 
     # --- reference (framework links kept as String) ---
     contact = Column(String(255), nullable=True)           # -> Frappe Contact

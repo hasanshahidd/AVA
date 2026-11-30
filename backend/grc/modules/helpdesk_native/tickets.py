@@ -45,6 +45,8 @@ from . import sla, assignment, cmdb_admin, sla_watch
 from . import locations, custom_fields  # wave-e
 from . import first_response  # r7-flow: only genuine agent responses stamp it
 from . import resolution_gate  # r9: a real resolve needs a code + notes
+from . import cancelled_end  # r10: Cancelled/Rejected is closed, not resolved
+from .sla_state import ends_unresolved
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
     require_tickets_delete,
@@ -535,6 +537,9 @@ def _apply_status_change(db: Session, tid: int, ticket: HDTicket, new_status: HD
         if new_status.category != RESOLVED:
             ticket.resolution_date = None
             ticket.resolution_time = None
+            ticket.cancelled_on = None
+        elif ends_unresolved(new_status):  # r10: Cancelled/Rejected ends without a resolution
+            cancelled_end.close_unresolved(ticket, now)
         elif ticket.resolution_date is None or old_cat != RESOLVED:
             ticket.resolution_date = now
         # r7: no first-response stamp here. This runs for system moves too (approval

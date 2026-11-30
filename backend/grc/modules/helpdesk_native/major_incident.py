@@ -53,6 +53,9 @@ def declare(db: Session, tid: int, name: str, actor: Optional[str],
     if t.major_parent_id:
         raise HTTPException(status_code=400, detail=f"this incident is already part of major incident #{t.major_parent_id}")
     first = not t.is_major
+    if first and t.status_category == tickets.RESOLVED:
+        raise HTTPException(status_code=400, detail="This ticket is already resolved, closed or cancelled, so it "
+                                                    "can't be declared a major incident. Reopen it first.")
     if first:
         t.is_major, t.major_declared_by, t.major_declared_at = True, actor, datetime.utcnow()
         tickets._activity(db, tid, t, "declared a major incident")

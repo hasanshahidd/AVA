@@ -10,7 +10,8 @@ dropped. Text the AI writes is masked again on the way back.
 
 Everything that leaves is masked with the RCA's redaction (passwords, keys, tokens, card numbers, IBANs,
 email addresses, and IP addresses when the tenant asked for it in Settings → AI). The AI service is the
-tenant's AI connection (``rca.ai.client``), with a short timeout and no retry. Without it, or with the
+tenant's AI connection (``rca.ai.client``), with a 25 s timeout and one retry (a cold first call can take
+well over 12 s, QA r10 #12; the form waits 60 s). Without it, or with the
 tenant's switch off, the answer says so and the form works as before.
 
 Suggestions never overwrite anything: the form shows them and a person applies them (the UI's
@@ -46,7 +47,8 @@ from .common import _require_any, current_user_email, require_edit, require_sett
 
 logger = logging.getLogger(__name__)
 
-TIMEOUT_S = 12
+TIMEOUT_S = 25          # per attempt; the UI (_ai_assist.tsx) waits 60 s, room for the one retry
+RETRIES = 1
 MIN_TEXT = 8            # characters typed before asking
 MAX_TEXT = 4000         # per typed field
 MAX_VALUE = 300         # per current value shown to the AI
@@ -104,7 +106,7 @@ def _bound(db: Session):
 def _connection(tid):
     from .rca.ai import client as ai_client
     from .rca.rca.report import model_name
-    return ai_client.for_tenant(tid, model_name(), timeout=TIMEOUT_S, max_retries=0)
+    return ai_client.for_tenant(tid, model_name(), timeout=TIMEOUT_S, max_retries=RETRIES)
 
 
 def status(db: Session, tid) -> dict:
@@ -228,7 +230,7 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
         picked[f.key] = {"field": f.key, "field_label": f.label, "value": value, "label": label,
                          "confidence": round(confidence, 2), "reason": redact.text(reason) if redact else reason}
     if consistent:
-        picked = consistent(picked)
+        picked = consistent(picked, ctx.get("parts"))
     merged = {**values, **{k: _norm(s["value"]) for k, s in picked.items()}}
     changed = {k for k, s in picked.items() if _norm(s["value"]) != values.get(k, "")}
     out = []
@@ -298,7 +300,7 @@ def run(db: Session, tid, spec: forms.Form, text: dict, values: dict, connection
             except Exception as exc:  # AIUnavailable: settings that cannot be used
                 logger.info("helpdesk.ai_assist unavailable: %s", type(exc).__name__)
                 return {**out, "configured": False, "message": OFF}
-        ctx = {"values": values, "text": " ".join(text.values())}
+        ctx = {"values": values, "text": " ".join(text.values()), "parts": text}
         offered = _offered(db, tid, spec, ctx, wanted)
         if not offered:  # e.g. no saved replies to pick from: say so instead of an empty panel
             return {**out, "note": NOTHING_TO_PICK}
