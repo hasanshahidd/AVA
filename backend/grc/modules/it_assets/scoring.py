@@ -444,6 +444,13 @@ def score_inventory(db, tids, now=None, only_ids=None):
             for m in s.get("metrics", []):
                 m["score"] = None
 
+    from ..vuln_management.dedup_count import RESOLVED_STATUSES as _RES
+    from ..vuln_management.finding_basis import load_basis, sev_of
+    _fb = load_basis(db, tids)
+    _linked = {v for v, a in _fb.links if only_ids is None or a in asset_ids}
+    _severe_distinct = sum(1 for r in _fb.rows if r["id"] in _linked and (r["status"] or "open") not in _RES
+                           and sev_of(r["severity"]) in ("critical", "high"))
+
     # ── Records behind each section score (the drawer of a dimension row) ─────
     from .inventory_gaps import build_gaps
 
@@ -559,11 +566,13 @@ def score_inventory(db, tids, now=None, only_ids=None):
         },
         "attention_queue": {
             # Rolled to the same managed-asset basis as counts.assets (one apex = one asset).
+            # Open critical/high = DISTINCT findings on the drawer's basis (finding_basis: findings only, deduped,
+            # linked to an inventory asset), not raw rows: the drawer behind it lists exactly these.
             "assets_without_owner": rolled_without_owner,
             "assets_unassessed": rolled_unassessed,
-            "open_critical_high_vulns": len(severe_open),
+            "open_critical_high_vulns": _severe_distinct,
             "stale_assets": rolled_stale,
             "internet_facing_unassessed": rolled_inet_unassessed,
-            "total": rolled_without_owner + len(severe_open) + rolled_stale,
+            "total": rolled_without_owner + _severe_distinct + rolled_stale,
         },
     }

@@ -505,9 +505,11 @@ function AdvisoryExposureCard({ className }: { className: string }) {
     queryFn: async () => { try { return (await apiClient.get('/advisories/affected-assets')).data as any; } catch { return null; } },
   });
   const sc = useScope();
+  const inv = useQuery({ queryKey: ['assets', 'inventory-ids'], queryFn: async () => new Set((await loadAssets()).map((a) => a.id)), staleTime: 30_000 });
   const keep = sc.ids ? new Set(sc.ids) : null;
-  const rows: any[] = (q.data?.assets || []).filter((a: any) => !keep || keep.has(a.asset_id));
-  const assetsN: number = keep ? rows.length : q.data?.total ?? 0;
+  // inventory assets only, as the drawer lists them (an advisory can also match an ad-hoc or retired id)
+  const rows: any[] = (q.data?.assets || []).filter((a: any) => (!keep || keep.has(a.asset_id)) && (!inv.data || inv.data.has(a.asset_id)));
+  const assetsN: number = keep || inv.data ? rows.length : q.data?.total ?? 0;
   const cveN: number = rows.reduce((n: number, a: any) => n + (a.items?.length || 0), 0);
   const affectedIds: number[] = rows.map((a: any) => a.asset_id).filter(Boolean);
   const hot = assetsN > 0;
@@ -581,7 +583,7 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
             <p className="m-0 mt-2 text-[12px] leading-[1.55] text-[#475569]">
               Mean CIS benchmark score across <Ids ids={allScored} n={f.scanned} label="Assets with a CIS score" title="Assets with a CIS benchmark score" className="font-semibold text-[#0F172A]" /> scanned {f.scanned === 1 ? 'asset' : 'assets'}
               {f.unscanned > 0 ? <> · {allScored.length === f.scanned
-                ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={f.unscanned} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="font-semibold text-[#0F172A]" />
+                ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={f.unscanned} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="font-semibold text-[#0F172A]" />
                 : <span className="font-semibold text-[#0F172A]">{nfmt(f.unscanned)}</span>} not yet scanned</> : null}.
               {(f.low_coverage ?? 0) > 0 && <span className="block text-[#64748B]" data-cis-low-count={f.low_coverage}> <Ids ids={f.worst.filter((w) => cisCoverage(w.assessed ?? 0, w.rules ?? 0).low).map((w) => w.id)} n={f.low_coverage!} label="Scored assets with under 10% of their rules assessed" title="Low-coverage scored assets" /> of them {f.low_coverage === 1 ? 'has' : 'have'} fewer than 10% of {f.low_coverage === 1 ? 'its' : 'their'} rules assessed: a provisional score.</span>}
             </p>
@@ -600,11 +602,11 @@ function FleetScoreCard({ inv, className }: { inv: Q<InvOverview>; className: st
                 <i aria-hidden className="h-[10px] w-[10px] shrink-0 rounded-[3px]" style={{ background: p.c }} />
                 <span className="min-w-0 flex-1 truncate text-[#334155]">{p.label} <span className="text-[#94A3B8]">{p.range}</span></span>
                 {p.key === 'unscanned' && allScored.length === f.scanned && p.n > 0
-                  ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />
+                  ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score" className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />
                   : <Ids ids={idsOf(p.key)} n={p.n} label={`${p.label} CIS score`} title={`Assets with a CIS score: ${p.label} (${p.range})`} className="shrink-0 font-semibold tabular-nums text-[#0F172A]" />}
                 {/* the share opens the same assets as the count beside it (its numerator) */}
                 <span className="w-[34px] shrink-0 text-right text-[11px] tabular-nums text-[#64748B]">{p.key === 'unscanned' && allScored.length === f.scanned && p.n > 0
-                  ? <D f={{ scope: '', id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score">{share(p.n, total) || '0%'}</D>
+                  ? <D f={{ id: allScored.map((id) => `!${id}`).join(',') }} n={p.n} label="Assets without a CIS score" title="Assets without a CIS benchmark score">{share(p.n, total) || '0%'}</D>
                   : <Ids ids={idsOf(p.key)} n={p.n} label={`${p.label} CIS score`} title={`Assets with a CIS score: ${p.label} (${p.range})`}>{share(p.n, total) || '0%'}</Ids>}</span>
               </li>
             ))}
@@ -707,7 +709,7 @@ function SidePanel({ kind, q, lists, note, stats, roots, className }: {
         <div className="mt-3 border-t border-[#EEF1F5] pt-2.5">
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
             <Eyebrow>Surface concentration</Eyebrow>
-            <span className="text-[11px] text-[#64748B]"><D f={{ side: 'external' }} n={roots.named} label="Internet-facing names" className="font-semibold text-[#0F172A]" /> names · <D f={{ side: 'external', rollup: '1' }} n={roots.distinct} label="Registrable domains" className="font-semibold text-[#0F172A]" /> registrable {roots.distinct === 1 ? 'domain' : 'domains'}</span>
+            <span className="text-[11px] text-[#64748B]"><D f={{ side: 'external', ...(roots.more ? {} : { root: roots.top.map((t) => t.label).join(',') }) }} n={roots.named} label="Internet-facing names (under a registrable domain)" className="font-semibold text-[#0F172A]" /> names · <D f={{ side: 'external', rollup: '1', ...(roots.more ? {} : { root: roots.top.map((t) => t.label).join(',') }) }} n={roots.distinct} label="Registrable domains" className="font-semibold text-[#0F172A]" /> registrable {roots.distinct === 1 ? 'domain' : 'domains'}</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {roots.top.map((r) => (
@@ -1095,15 +1097,15 @@ function SideRows({ kind, side, estate }: { kind: keyof typeof SIDE; side: Side;
         <td className={`${cell} rounded-l-[8px] pl-3`} style={{ boxShadow: `inset 4px 0 0 ${s.c}` }}>
           <span className="flex items-center gap-2 text-[12px] uppercase tracking-[.06em] text-[#0F172A]">
             <s.icon size={13} aria-hidden style={{ color: s.c }} />{external ? 'External' : 'Internal'}
-            {none.length > 0 && <span className="truncate text-[11px] font-normal normal-case tracking-normal text-[#94A3B8]" title={`None found: ${none.join(', ')}`}>· {none.length} of {side.classes.length} classes empty</span>}
+            {none.length > 0 && <span className="truncate text-[11px] font-normal normal-case tracking-normal text-[#94A3B8]" title={`None found: ${none.join(', ')}`}>· <D f={{ side: kind, cls: none.map(lc).join(',') }} n={0} label={`Assets in the empty classes (${none.join(', ')}): none found`}>{none.length} of {side.classes.length} classes empty</D></span>}
           </span>
         </td>
         <td className={`${cell} text-right tabular-nums`}><D f={{ side: kind }} n={side.total} label={`${external ? 'External' : 'Internal'} assets`} /></td>
-        <td className={`${cell} text-right tabular-nums text-[#64748B]`}>{share(side.total, estate) || '0%'}</td>
+        <td className={`${cell} text-right tabular-nums text-[#64748B]`}><D f={{ side: kind }} n={side.total} label={`${external ? 'External' : 'Internal'} assets (the share's numerator)`}>{share(side.total, estate) || '0%'}</D></td>
         <td className={cell}><Pct n={sum('seen_30d')} d={side.total} f={{ side: kind, seen30: '1' }} what="Seen in 30 days" /></td>
         <td className={cell}><Pct n={sum('owner')} d={side.total} f={{ side: kind, owned: '1' }} what="Owner assigned" /></td>
         <td className={cell}><Pct n={external ? null : present.reduce((acc, c) => acc + (c.cis ?? 0), 0)} d={side.total} f={{ side: kind, cis: '1' }} what="CIS benchmarked" /></td>
-        <td className={`${cell} pl-4`}><CritMix c={sumCrit(present)} /></td>
+        <td className={`${cell} pl-4`}><CritMix c={sumCrit(present)} f={{ side: kind }} /></td>
         <td className={`${cell} rounded-r-[8px] pr-3 text-right`}><EolCell e={eol} n={side.total} f={{ side: kind }} /></td>
       </tr>
       {present.map((c) => (
@@ -1112,15 +1114,15 @@ function SideRows({ kind, side, estate }: { kind: keyof typeof SIDE; side: Side;
             <span className={`block truncate font-medium ${c.gap ? 'text-[#64748B]' : 'text-[#0F172A]'}`}>{c.label}</span>
             {/* One line of whole subtype chips; the full breakdown is in the tooltip. */}
             <span className="mt-0.5 flex h-[17px] flex-wrap gap-x-1.5 overflow-hidden text-[11.5px] leading-[17px] text-[#64748B]" title={c.subtypes.map((x) => `${x.label}: ${nfmt(x.n)}`).join(' · ')}>
-              {c.subtypes.map((x, i) => <span key={x.label} className="whitespace-nowrap">{i > 0 && '· '}{x.label} <b className="font-semibold text-[#334155]">{nfmt(x.n)}</b></span>)}
+              {c.subtypes.map((x, i) => <span key={x.label} className="whitespace-nowrap">{i > 0 && '· '}{x.label} <D f={{ side: kind, cls: lc(c.label), sub: facetValue('sub', x.label) }} n={x.n} label={`${c.label}: ${x.label}`} className="font-semibold text-[#334155]" /></span>)}
             </span>
           </td>
           <td className="py-1.5 text-right font-semibold tabular-nums"><D f={{ side: kind, cls: lc(c.label) }} n={c.n} label={c.label} /></td>
-          <td className="py-1.5 text-right tabular-nums text-[#64748B]">{share(c.n, side.total)}</td>
+          <td className="py-1.5 text-right tabular-nums text-[#64748B]"><D f={{ side: kind, cls: lc(c.label) }} n={c.n} label={`${c.label} (the share's numerator)`}>{share(c.n, side.total)}</D></td>
           <td className="py-1.5"><Pct n={c.seen_30d} d={c.n} f={{ side: kind, cls: lc(c.label), seen30: '1' }} what={`${c.label}, seen in 30 days`} /></td>
           <td className="py-1.5"><Pct n={c.owner} d={c.n} f={{ side: kind, cls: lc(c.label), owned: '1' }} what={`${c.label}, owner assigned`} /></td>
           <td className="py-1.5"><Pct n={c.cis} d={c.n} f={{ side: kind, cls: lc(c.label), cis: '1' }} what={`${c.label}, CIS benchmarked`} /></td>
-          <td className="py-1.5 pl-4"><CritMix c={c.crit} /></td>
+          <td className="py-1.5 pl-4"><CritMix c={c.crit} f={{ side: kind, cls: lc(c.label) }} /></td>
           <td className="py-1.5 pr-3 text-right"><EolCell e={c.eol} n={c.n} f={{ side: kind, cls: lc(c.label) }} /></td>
         </tr>
       ))}
@@ -1139,7 +1141,7 @@ function Pct({ n, d, f, what }: { n: number | null; d: number; f?: Filters; what
   );
 }
 
-function CritMix({ c }: { c: Crit }) {
+function CritMix({ c, f }: { c: Crit; f?: Filters }) {
   const parts = CRIT.filter((x) => c[x.k] > 0);
   if (!parts.length) return <span className="text-[#CBD5E1]">—</span>;
   const top = [...parts].sort((a, b) => c[b.k] - c[a.k])[0];
@@ -1148,7 +1150,10 @@ function CritMix({ c }: { c: Crit }) {
       <span className="flex h-[8px] w-[48px] shrink-0 gap-[2px]">
         {parts.map((x) => <span key={x.k} className="min-w-[3px] rounded-[2px]" style={{ flex: `${c[x.k]} 1 0px`, background: x.c }} />)}
       </span>
-      <span className="truncate text-[12px] text-[#475569]">{top.label}{parts.length > 1 ? ` +${parts.length - 1}` : ''}</span>
+      {/* the label opens the assets of its leading rating; the full mix is in the tooltip */}
+      <span className="truncate text-[12px] text-[#475569]">{f
+        ? <D f={{ ...f, criticality: top.k === 'unrated' ? 'none' : top.k }} n={c[top.k]} label={`${top.label} criticality`}>{top.label}{parts.length > 1 ? ` +${parts.length - 1}` : ''}</D>
+        : <>{top.label}{parts.length > 1 ? ` +${parts.length - 1}` : ''}</>}</span>
     </span>
   );
 }
@@ -1156,8 +1161,8 @@ function CritMix({ c }: { c: Crit }) {
 function EolCell({ e, n, f }: { e: Eol | null; n: number; f?: Filters }) {
   if (!e) return <span className="text-[12px] text-[#94A3B8]" title="OS end-of-life isn't observable from outside">n/a</span>;
   if (!n) return <span className="text-[#CBD5E1]">—</span>;
-  if (!e.known) return <span className="text-[12px] text-[#94A3B8]" title="No EOL date on the register and no OS the vendor table covers">not tracked</span>;
-  if (!e.past && !e.soon) return <span className="text-[12px] text-[#475569]" title={`End-of-life known for ${nfmt(e.known)} of ${nfmt(n)} — none past or due within 90 days`}>In support</span>;
+  if (!e.known) return <span className="text-[12px] text-[#94A3B8]" title="No EOL date on the register and no OS the vendor table covers">{f ? <D f={{ ...f, eol: 'none' }} n={n} label="No end-of-life date">not tracked</D> : 'not tracked'}</span>;
+  if (!e.past && !e.soon) return <span className="text-[12px] text-[#475569]" title={`End-of-life known for ${nfmt(e.known)} of ${nfmt(n)} — none past or due within 90 days`}>{f ? <D f={{ ...f, eol: 'known' }} n={e.known} label="End-of-life dated, later than 90 days">In support</D> : 'In support'}</span>;
   return (
     <span className="whitespace-nowrap text-[12px]" title={`End-of-life known for ${nfmt(e.known)} of ${nfmt(n)}`}>
       {e.past > 0 && <b className="font-semibold" style={{ color: SEV.critical.ink }}><D f={{ ...f, eol: 'past' }} n={e.past} label="Past end-of-life">{nfmt(e.past)} past</D></b>}
@@ -1224,7 +1229,8 @@ function SwGrid({ rows, more, unit, members }: { rows: SwRow[]; more: number; un
         {rows.map((s) => (
           <li key={s.key} className="flex items-center gap-2 border-b border-[#F1F4F8] py-[5px] text-[12px]" title={`${s.label}${s.version ? ` ${s.version}` : ''} · ${plural(s.n, unit)}`}>
             <span className="min-w-0 flex-1 truncate text-[#334155]">{s.label}</span>
-            {s.version && <span className="shrink-0 rounded bg-[#EEF1F5] px-1 text-[10px] font-medium tabular-nums text-[#475569]">{s.version}</span>}
+            {s.version && <Ids ids={members?.[s.key]} n={s.n} label={`${unit === 'site' ? 'Sites' : 'Hosts'} running ${s.label} (most common version ${s.version})`} title={`${unit === 'site' ? 'Sites' : 'Hosts'} running ${s.label}`}
+              className="shrink-0 rounded bg-[#EEF1F5] px-1 text-[10px] font-medium tabular-nums text-[#475569]">{s.version}</Ids>}
             <Ids ids={members?.[s.key]} n={s.n} label={`${unit === 'site' ? 'Sites' : 'Hosts'} running ${s.label}`} title={`${unit === 'site' ? 'Sites' : 'Hosts'} running ${s.label}${s.version ? ` ${s.version}` : ''}`}
               className="inline-flex min-w-[24px] shrink-0 items-center justify-center rounded-[5px] bg-[#EAF2F8] px-1.5 text-[11px] font-semibold tabular-nums text-[#005B96]" />
           </li>
@@ -1583,13 +1589,13 @@ function CovRow({ label, n, of, scope, bare, note, f }: { label: string; n: numb
           {label}{scope === 'internal' && <span className="ml-1.5 text-[10px] font-semibold uppercase tracking-[.04em] text-[#64748B]">internal</span>}
           {note && <span className="ml-1.5 text-[10.5px] font-normal text-[#94A3B8]">· {note}</span>}
         </span>
-        <b className="shrink-0 text-[14px] font-semibold tabular-nums" style={{ color: of ? (low ? SEV.medium.ink : '#0F172A') : '#94A3B8' }}>{of ? `${pct}%` : '—'}</b>
+        <b className="shrink-0 text-[14px] font-semibold tabular-nums" style={{ color: of ? (low ? SEV.medium.ink : '#0F172A') : '#94A3B8' }}>{of ? (f ? <D f={f} n={n} label={`${label} (the share's numerator)`}>{`${pct}%`}</D> : `${pct}%`) : '—'}</b>
       </div>
       <div className="flex items-center gap-2.5">
         <span className="h-[7px] min-w-[40px] flex-1 overflow-hidden rounded-full bg-[#EEF1F5]">
           <span className="block h-full rounded-full" style={{ width: `${pct}%`, minWidth: n > 0 ? 3 : 0, background: low ? SEV.medium.c : T.base }} />
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums text-[#64748B]">{f ? <D f={f} n={n} label={label} className="font-semibold text-[#0F172A]" /> : nfmt(n)} / {nfmt(of)}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-[#64748B]">{f ? <D f={f} n={n} label={label} className="font-semibold text-[#0F172A]" /> : nfmt(n)} / {f ? <D f={scope === 'internal' ? { side: 'internal' } : {}} n={of} label={scope === 'internal' ? 'Internal assets' : 'Every asset'} /> : nfmt(of)}</span>
       </div>
     </li>
   );

@@ -251,3 +251,14 @@ def test_family_and_priority_groups_select_exactly_their_group():
     assert [g["key"] for g in group_counts(rows, b, "priority", NOW)] == ["critical", "high", "medium", "low", "unscored"]
     assert _count(b, family="web servers;general") == _count(b, family="web servers") + _count(b, family="general")
     assert _count(b, priority="critical,high") == _count(b, priority="critical") + _count(b, priority="high")
+
+
+def test_has_patch_filter_is_the_dashboard_patch_rule():
+    """'Vendor patch available' (dashboard patch_count) = patch references or remediation guidance on file."""
+    rows = [_row(1, "high", 3), _row(2, "high", 3), _row(3, "low", 3)]
+    rows[0]["patch_references"] = ["https://vendor.example/fix"]
+    rows[1]["remediation_guidance"] = "  "          # blank guidance is not a fix
+    rows[2]["remediation_guidance"] = "Upgrade to 2.1"
+    b = Basis(rows, [], {})
+    ids = lambda **kw: sorted(v["id"] for v in match_findings(b, NOW, RESOLVED_STATUSES, **kw))
+    assert ids(has_patch_f=True) == [1, 3] and ids(has_patch_f=False) == [2]

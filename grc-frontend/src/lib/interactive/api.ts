@@ -56,7 +56,7 @@ export function findingsParams(f: Filters, o: { q?: string; matchOn?: string[] }
   if (age?.max != null) p.age_max = age.max;
   const epss = dec.range(f.epss);
   if (epss?.min != null) p.epss_min = epss.min;
-  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest', 'analysable', 'mitigated', 'enriched'] as const) {
+  for (const k of ['kev', 'has_cve', 'has_exploit', 'internet_facing', 'overdue', 'exception', 'ai_pentest', 'analysable', 'mitigated', 'has_patch', 'enriched'] as const) {
     const b = dec.bool(f[k]);
     if (b != null) p[k] = b;
   }
