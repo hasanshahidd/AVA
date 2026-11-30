@@ -41,16 +41,9 @@ export default function CannedResponsesPage() {
         A <b>saved reply</b> is reusable text: on a ticket, open Reply and pick it from <b>Insert saved reply</b>; it goes into
         the reply box for you to edit before sending. A <b>macro</b> is a saved reply plus actions: one click (Macro, in the
         reply box) sends the reply and sets the status, priority, team or assignee it lists, so a routine step is done in one
-        go. Both live here; anyone can use them, and people with knowledge-author rights can add or change them.
+        go. Actions whose team, status or person was later removed are skipped, never half-applied. Both live here;
+        anyone can use them, and people with knowledge-author rights can add or change them.
       </HowThisWorks>
-      <div className="rounded-xl border border-[#E2E5EC] bg-white px-4 py-3 text-[12.5px] text-[#475569]">
-        <div className="mb-1 font-semibold text-[#0F172A]">How this works</div>
-        A <b>canned response</b> is reply text agents insert from the ticket composer (“Insert canned reply”).
-        Add <b>actions</b> and it becomes a <b>macro</b>: on a ticket, <b>Apply macro</b> previews the reply filled in for that
-        ticket, sends it, then sets status / priority / team / assignee, adds or removes tags, and leaves an internal note.
-        Actions whose target was later disabled or deleted are skipped, never half-applied.
-        {!canWrite && <> You can use these; creating and editing needs the KB author permission.</>}
-      </div>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="saved replies" /> : rows.length === 0 ? (
         <Empty icon={MessageSquareText} title={q ? "No replies match" : "No canned responses or macros yet"}

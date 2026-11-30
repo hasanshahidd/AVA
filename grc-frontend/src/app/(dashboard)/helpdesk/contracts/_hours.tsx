@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Btn, Modal } from "../_admin";
 import { ErrorBanner, Loading, Table, useHd } from "../_ui";
 import { fmtDate } from "../_dates";
+import { HowThisWorks } from "../_how";
 
 export const PERIOD_LABEL: Record<string, string> = { one_off: "One-off", monthly: "Per month", yearly: "Per year" };
 
@@ -19,13 +20,13 @@ const fmtDay = (iso?: string | null) =>
 
 export function HoursGuide() {
   return (
-    <div className="rounded-lg border border-[#DCE7F3] bg-[#F3F8FC] px-4 py-3 text-[12.5px] leading-relaxed text-slate-700">
-      <b className="text-[#0F172A]">How this works.</b> Give a customer or internal contract a number of pre-paid hours.
+    <HowThisWorks>
+      Give a customer or internal contract a number of pre-paid hours.
       When an agent logs <b>billable</b> time on a ticket this contract covers (its customer, department or a covered asset),
       the time is taken from this bank. Agents see which contract their time draws from in the ticket&apos;s Time card.
       The accountable and responsible owners get an alert at 80% and at 100% of a period. With rollover on, unused hours
       move into the next period. This counts time only; it does not raise invoices.
-    </div>
+    </HowThisWorks>
   );
 }
 
