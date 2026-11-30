@@ -25,6 +25,7 @@ from ...models import GRCUser, HDApproval, HDApprovalVote, HDTicket, HDTicketSta
 from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
 from . import change_calendar  # wave-e freeze periods
+from .relations import stamp  # r14 G2: who linked the origin
 from .audit import hd_audit
 from .html_sanitize import RICH_MAX, clean_rich, html_to_text  # rte
 from .common import require_processes_manage, require_processes_view, tenant_id
@@ -363,6 +364,8 @@ def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
     r = tickets.update_ticket(db, tid, cid, payload)
     if r.get("ok"):
         _log_origin(db, tid, change, before, payload["origin_ticket_id"])
+        if payload["origin_ticket_id"] != before:
+            stamp(db, tid, change.id, [payload["origin_ticket_id"]], actor_email)
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.set_origin",
                  entity="change", entity_id=cid, after=payload)
         db.commit()  # the request session rolls back after the endpoint: persist the audit row

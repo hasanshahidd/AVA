@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from grc.models import HDTicketLinkStamp  # r14 G2: who-linked stamps
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -101,7 +102,7 @@ def db():
     for m in (HDTicket, HDTicketStatus, HDTicketActivity, HDStateTransition, HDApproval, HDApprovalVote,
               HDChangeType, HDChangeRiskMatrix, HDSLATarget, HDServiceLevelAgreement, HDTicketPriority,
               HDPriorityMatrix, HDTicketCI, HDRoleMap, HDChangeFreeze, AuditLog, GRCUser,
-              HDIncidentCategory, HDProblemCategory, HDChangeCategory):
+              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDTicketLinkStamp):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     draft = HDTicketStatus(tenant_id=TENANT, label_agent="Draft", category="Open", process="change", enabled=True, order=0)

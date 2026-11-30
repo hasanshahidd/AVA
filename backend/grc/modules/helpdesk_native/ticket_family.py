@@ -33,7 +33,7 @@ from . import tickets
 from .audit import hd_audit
 from .common import current_user_email, require_edit, tenant_id
 from .html_sanitize import RICH_MAX, is_html
-from .relations import _ref
+from .relations import _ref, add_linked_by
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/helpdesk/tickets", tags=["Help Desk parent/child tickets"])
@@ -210,11 +210,15 @@ def block(db: Session, tid: int, t: HDTicket) -> dict:
     """Ticket-detail block: this ticket's parent, its children and the cascade choice."""
     link = _link_of(db, tid, t.id)
     parent = tickets._get_ticket(db, tid, str(link.parent_id)) if link else None
-    return {
-        "parent": _ref(parent) if parent else None,
-        "children": [{**_ref(c), "resolved": c.status_category == tickets.RESOLVED} for c in _children(db, tid, t.id)],
-        "resolve_children": _resolves_children(db, tid, t.id),
-    }
+    parent_ref = _ref(parent) if parent else None
+    kids = _children(db, tid, t.id)
+    children = [{**_ref(c), "resolved": c.status_category == tickets.RESOLVED} for c in kids]
+    # r14 G2: who linked each one (the parent link row stamps it)
+    links = {k.child_id: k for k in db.query(HDTicketParentLink).filter(
+        HDTicketParentLink.tenant_id == tid, HDTicketParentLink.child_id.in_([c.id for c in kids]))} if kids else {}
+    add_linked_by(db, ([(parent_ref, link.created_by, link.created_at)] if parent_ref else [])
+                  + [(r, links[c.id].created_by, links[c.id].created_at) for r, c in zip(children, kids) if c.id in links])
+    return {"parent": parent_ref, "children": children, "resolve_children": _resolves_children(db, tid, t.id)}
 
 
 # ─── HTTP ─────────────────────────────────────────────────────────────────────

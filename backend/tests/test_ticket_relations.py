@@ -14,6 +14,7 @@ import os
 os.environ.setdefault("SESSION_SECRET", "test-ticket-relations")
 
 import pytest
+from grc.models import HDTicketLinkStamp  # r14 G2: who-linked stamps
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -24,7 +25,7 @@ from grc.modules.helpdesk_native import change as change_mod, relations
 TENANT = 1
 OTHER = 2
 
-TABLES = (Tenant, GRCUser, AuditLog, HDTicket, HDTicketStatus, HDTicketActivity)  # r13: linking logs activity
+TABLES = (Tenant, GRCUser, AuditLog, HDTicket, HDTicketStatus, HDTicketActivity, HDTicketLinkStamp)  # r13: linking logs activity
 
 
 @pytest.fixture

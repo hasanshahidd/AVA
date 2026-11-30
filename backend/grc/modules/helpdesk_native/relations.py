@@ -11,18 +11,20 @@ resolved so every process sees its counterparts without the caller joining:
     change was linked to by "Find root cause" (root_cause.py)
 
 Pure read, tenant-scoped (the tenant filter is the isolation guard; a value that
-points at another tenant's ticket resolves to nothing). No write path here, so it
-imports no sibling module and cannot create an import cycle; the write endpoints
-live in problem.py (incident↔problem, pre-existing) and change.py (origin).
+points at another tenant's ticket resolves to nothing). It imports no sibling module at
+load time, so it cannot create an import cycle; the write endpoints live in problem.py
+(incident↔problem, pre-existing) and change.py (origin). The one write here is ``stamp``
+(r14 G2): who linked two tickets and when, which every link path calls.
 """
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from ...models import HDTicket
+from ...models import HDTicket, HDTicketLinkStamp
 from .common import iso
 
 
@@ -116,6 +118,44 @@ def _problems_referencing(db: Session, tid: int, incident_id: int) -> list:
     return out
 
 
+def stamp(db: Session, tid: int, ticket_id: int, related_ids, actor: Optional[str]) -> None:
+    """r14 G2: record that `actor` linked `related_ids` to the ticket holding the link (a re-link restamps).
+    No commit: the caller's commit carries it. A system link (no actor) records nothing."""
+    if not actor:
+        return
+    now = datetime.utcnow()
+    for rid in {int(r) for r in related_ids if r}:
+        row = (db.query(HDTicketLinkStamp)
+               .filter(HDTicketLinkStamp.tenant_id == tid, HDTicketLinkStamp.ticket_id == ticket_id,
+                       HDTicketLinkStamp.related_id == rid).first())
+        if row is None:
+            db.add(HDTicketLinkStamp(tenant_id=tid, ticket_id=ticket_id, related_id=rid, linked_by=actor, linked_at=now))
+        else:
+            row.linked_by, row.linked_at = actor, now
+
+
+def add_linked_by(db: Session, items: list) -> None:
+    """r14 G2: put linked_by_name / linked_at on each (ref, email, when); a link with no stamp gets neither."""
+    from .portal_home import name_of, person_names  # lazy: keeps this module free of sibling imports at load
+    names = person_names(db, [by for _, by, _ in items])
+    for ref, by, at in items:
+        if ref is not None and by:
+            ref.update(linked_by_name=name_of(names, by), linked_at=iso(at))
+
+
+def _stamped(db: Session, tid: int, pairs: list) -> None:
+    """pairs: (ref, holder ticket id, related id) → add_linked_by from the stored stamps."""
+    if not pairs:
+        return
+    rows = (db.query(HDTicketLinkStamp)
+            .filter(HDTicketLinkStamp.tenant_id == tid,
+                    HDTicketLinkStamp.ticket_id.in_({h for _, h, _ in pairs}),
+                    HDTicketLinkStamp.related_id.in_({r for _, _, r in pairs})).all())
+    got = {(s.ticket_id, s.related_id): s for s in rows}
+    items = [(ref, got[(h, r)].linked_by, got[(h, r)].linked_at) for ref, h, r in pairs if (h, r) in got]
+    add_linked_by(db, items)
+
+
 def related_block(db: Session, tid: int, ticket: HDTicket) -> dict:
     """The `related` block for a ticket detail: incidents / problems / changes /
     origin, each a list (origin is a single object or null). Only the fields that
@@ -144,6 +184,12 @@ def related_block(db: Session, tid: int, ticket: HDTicket) -> dict:
             )
             if row is not None:
                 origin = _tagged(_ref(row), f"Change raised from #{row.id}")
+
+    # r14 G2: who linked each one. The problem holds incident links; a raised change holds its origin.
+    me = ticket.id
+    _stamped(db, tid, [(r, me, int(r["name"])) for r in incidents]
+             + [(r, int(r["name"]), me) for r in problems + changes]
+             + ([(origin, me, int(origin["name"]))] if origin else []))
 
     return {
         "related": {

@@ -33,7 +33,7 @@ from . import convert, tickets
 from .audit import hd_audit
 from .common import current_user_email, iso, require_edit, require_processes_manage, require_view, tenant_id
 from .escalation_cluster import ANCHORS
-from .relations import _linked_ids
+from .relations import _linked_ids, stamp
 from .sla_state import UNRESOLVED_ENDS
 from .sla_unify import code_for
 
@@ -196,13 +196,14 @@ def _new_problem(db: Session, tid, src: HDTicket, actor: str) -> HDTicket:
     return tickets._get_ticket(db, tid, str(made["name"]))
 
 
-def _link(db: Session, tid, problem: HDTicket, src: HDTicket) -> None:
+def _link(db: Session, tid, problem: HDTicket, src: HDTicket, actor: Optional[str] = None) -> None:
     ids = _linked_ids(problem.linked_incident_ids)
     if src.id not in ids:
         done = tickets.update_ticket(db, tid, problem.id, {"linked_incident_ids": [*ids, src.id]})
         if not done.get("ok"):
             raise HTTPException(status_code=400, detail=done.get("error") or "The ticket could not be linked.")
         tickets._emit("problem_incident_linked", db, tid, problem)
+        stamp(db, tid, problem.id, [src.id], actor)  # r14 G2: who linked it (after the hooks: a failed hook rolls back)
 
 
 def _start_rca(db: Session, tid, problem: HDTicket, actor: str) -> tuple[bool, Optional[str]]:
@@ -239,7 +240,7 @@ def find_root_cause(db: Session, tid, name: str, problem_name: Optional[str], ac
             raise HTTPException(status_code=404, detail="That problem was not found.")
         if not _open(problem):
             raise HTTPException(status_code=400, detail="That problem is resolved or closed: pick an open one or raise a new one.")
-        _link(db, tid, problem, src)
+        _link(db, tid, problem, src, actor)
     # an incident tracked as a problem after its own RCA was approved: the problem starts from that RCA
     prefilled = _prefill_from_rca(db, tid, problem, src) if incident else []
     started, note = (False, None) if prefilled else _start_rca(db, tid, problem, actor)

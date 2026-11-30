@@ -46,6 +46,7 @@ from . import locations, custom_fields  # wave-e
 from . import first_response  # r7-flow: only genuine agent responses stamp it
 from . import resolution_gate  # r9: a real resolve needs a code + notes
 from . import cancelled_end  # r10: Cancelled/Rejected is closed, not resolved
+from . import relations  # r14 G2: who linked a raised/converted record
 from .sla_state import ends_unresolved
 from .common import (
     iso, ticket_row, ticket_detail, tenant_id, require_edit,
@@ -897,6 +898,8 @@ def create_ticket(db: Session, tid: int, payload: dict, raised_by: Optional[str]
         sla.recompute(db, ticket, prev_status_category=None)
     except Exception:  # noqa: BLE001 — SLA failure must never block ticket creation
         logger.warning("helpdesk: SLA recompute on create failed", exc_info=True)
+    relations.stamp(db, tid, ticket.id, [*relations._linked_ids(ticket.linked_incident_ids), ticket.origin_ticket_id],
+                    raised_by)  # r14 G2: a convert / raised change / find-root-cause problem links as it is made
     db.commit()
     # H3 audit — ids + which fields were set, never the free-text subject/description.
     hd_audit(
