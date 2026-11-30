@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import apiClient, { compliancePluginsApi } from '@/lib/api';
 import { SoftwareSetupDrawer } from '@/components/assets/SoftwareSetupDrawer';
+import { SoftwareAgentPanel } from '@/components/assets/SoftwareAgentPanel';
 import { Card, Row } from './_telemetry-cards';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -25,6 +26,8 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
   const [msg, setMsg] = useState<{ tone: 'ok' | 'bad'; text: string } | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [finish, setFinish] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);   // switch to the agent path
+  const [agentless, setAgentless] = useState(false);   // switch an agent-tracked asset to an agentless login scan
   const refresh = () => [4000, 12000, 30000].forEach((t) => window.setTimeout(() => qc.invalidateQueries({ queryKey: ['asset-detail', assetId] }), t));
 
   async function again(kind: 'surface' | 'login', confirmed = false) {
@@ -81,6 +84,12 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
           {card.awaiting && card.hostId && (
             <button type="button" className={BTN} onClick={() => setFinish(true)} data-software-action="finish">Finish adding its login</button>
           )}
+          {card.hostId && !card.agent && (
+            <button type="button" className={BTN} onClick={() => setAgentOpen(true)} data-software-action="agent">Install its CAIVA agent</button>
+          )}
+          {card.hostId && card.agent && !card.hasLogin && (
+            <button type="button" className={BTN} onClick={() => setAgentless(true)} data-software-action="agentless">Scan it agentless (with a login)</button>
+          )}
           {card.hostId && (
             <button type="button" className={BTN} disabled={!!busy || card.scanning} onClick={() => again('surface')} data-software-action="surface">
               {(busy === 'surface' || card.scanning) && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{card.scanning ? 'Scanning without a login…' : 'Scan again without a login'}
@@ -102,6 +111,15 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
         {msg && <p className={'m-0 mt-2 text-[12px] ' + (msg.tone === 'ok' ? 'text-emerald-800' : 'text-rose-800')} data-software-msg>{msg.text}</p>}
       </Card>
 
+      {agentOpen && card.hostId && (
+        <SoftwareAgentPanel open onClose={() => setAgentOpen(false)} assetId={assetId} hostAssetId={card.hostId}
+          softwareKey={card.softwareKey || card.softwareName} softwareName={card.softwareName} />
+      )}
+      {agentless && card.hostId && (
+        <SoftwareSetupDrawer open onClose={() => setAgentless(false)} hostAssetId={card.hostId} resumeChild={assetId}
+          entry={{ software_key: card.softwareKey, name: card.softwareName }}
+          onComplete={() => qc.invalidateQueries({ queryKey: ['asset-detail', assetId] })} />
+      )}
       {finish && card.hostId && (
         <SoftwareSetupDrawer open onClose={() => setFinish(false)} hostAssetId={card.hostId} resumeChild={assetId}
           entry={{ software_key: card.softwareKey, name: card.softwareName }}

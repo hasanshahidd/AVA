@@ -61,9 +61,9 @@ export function SoftwareAgentStatus({ st }: { st: SwAgentStatus | undefined }) {
   return <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" data-sw-status="waiting"><span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" />Waiting for the agent… run the command on the server.</div>;
 }
 
-export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAssetId, childAssetId, defaultOs, reachability = 'public', onReported }: {
+export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAssetId, childAssetId, defaultOs, reachability = 'public', onReported, onConnected }: {
   softwareKey: string; softwareName?: string; hostAssetId?: number | null; childAssetId?: number | null; defaultOs?: 'linux' | 'windows';
-  reachability?: 'public' | 'private'; onReported?: () => void;
+  reachability?: 'public' | 'private'; onReported?: () => void; onConnected?: () => void;
 }) {
   const [nonce, setNonce] = useState(0);
   const [os, setOs] = useState<'linux' | 'windows' | null>(null);
@@ -82,6 +82,8 @@ export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAs
   });
   const reported = !!st.data?.reported;
   useEffect(() => { if (reported) onReported?.(); }, [reported]); // eslint-disable-line react-hooks/exhaustive-deps
+  const live = !!(st.data?.connected || st.data?.reported);
+  useEffect(() => { if (live) onConnected?.(); }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (q.isLoading) return <div className="flex items-center gap-2 text-xs text-slate-500" data-sw-install="loading"><Loader2 className="h-4 w-4 animate-spin" />Preparing a one-time install command…</div>;
   if (q.isError) {

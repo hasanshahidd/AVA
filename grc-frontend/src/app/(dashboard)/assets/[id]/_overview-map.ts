@@ -873,6 +873,8 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       softwareName: String(asset?.name || '').split(' @ ')[0], awaiting: setupState?.state === 'awaiting_login',
       hasLogin: setupState?.state === 'connected' || !!asset?.credential_profile_id, scanning: sws?.status === 'running',
       known: sws?.known_cves ?? null,
+      // how it is tracked now: its CAIVA agent reported (agent path) or not (agentless / waiting)
+      agent: !!swa,
     };
   }
 

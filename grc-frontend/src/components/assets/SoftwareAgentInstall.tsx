@@ -11,8 +11,8 @@ import { Loader2 } from 'lucide-react';
 import AgentInstall from '@/components/agents/SoftwareAgentInstall';
 import { softwareAgentsApi, LEVEL_LABEL } from '@/lib/interactive/softwareAgents';
 
-export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, softwareName, onReported }: {
-  softwareKey: string; hostAssetId: number; childAssetId?: number | null; softwareName?: string; onReported?: () => void;
+export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, softwareName, onReported, onConnected }: {
+  softwareKey: string; hostAssetId: number; childAssetId?: number | null; softwareName?: string; onReported?: () => void; onConnected?: () => void;
 }) {
   const name = softwareName || softwareKey;
   const q = useQuery({
@@ -24,7 +24,7 @@ export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, s
     return (
       <div className="space-y-2 rounded-lg border border-[#C9DCEA] bg-[#EFF5FA] px-3 py-2.5" data-software-agent-install>
         <p className="m-0 text-sm font-semibold text-slate-900">Install its CAIVA agent on the server</p>
-        <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId} onReported={onReported} />
+        <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId} onReported={onReported} onConnected={onConnected} />
       </div>
     );
   }

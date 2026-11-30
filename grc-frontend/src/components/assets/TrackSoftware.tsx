@@ -13,6 +13,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { Plus } from 'lucide-react';
 import { SoftwareSetupDrawer, type SoftwareSetupEntry } from './SoftwareSetupDrawer';
+import { SoftwareAgentPanel } from './SoftwareAgentPanel';
 
 export type TrackTarget = {
   hostId: number; hostName?: string; hostIp?: string;
@@ -36,6 +37,7 @@ const REASON = 'cursor-help whitespace-normal text-[11px] leading-snug text-[#64
 
 export function TrackSoftware({ t, canTrack, onDone }: { t: TrackTarget; canTrack: boolean; onDone?: () => void }) {
   const [open, setOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   // the drawer stays mounted after a successful setup: the row flips to "Asset #N" behind it, the drawer keeps its link
   const status = t.trackedAssetId ? (
     <Link href={`/assets/${t.trackedAssetId}`} data-track-asset={t.trackedAssetId} onClick={(e) => e.stopPropagation()}
@@ -61,6 +63,17 @@ export function TrackSoftware({ t, canTrack, onDone }: { t: TrackTarget; canTrac
           className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#005B96] bg-white px-2 py-[3px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#005B96]">
           <Plus className="h-3 w-3" />Track as asset
         </button>
+      )}
+      {t.trackedAssetId && !t.loginPending && canTrack && (
+        <button type="button" onClick={(e) => { e.stopPropagation(); setAgentOpen(true); }} data-track-agent={t.trackedAssetId}
+          title={`Install the CAIVA agent for ${t.name} (asset #${t.trackedAssetId}); it reports straight into that asset`}
+          className="ml-1.5 whitespace-nowrap rounded-[7px] border border-[#C9DCEA] bg-white px-2 py-[2px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">
+          Install its CAIVA agent
+        </button>
+      )}
+      {agentOpen && t.trackedAssetId && (
+        <SoftwareAgentPanel open onClose={() => setAgentOpen(false)} assetId={t.trackedAssetId} hostAssetId={t.hostId}
+          softwareKey={t.softwareKey ?? t.name} softwareName={t.name} />
       )}
       {open && (
         <SoftwareSetupDrawer open onClose={() => setOpen(false)} hostAssetId={t.hostId} hostName={t.hostName} hostIp={t.hostIp}
