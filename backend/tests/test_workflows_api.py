@@ -16,7 +16,7 @@ import grc.modules.workflows  # noqa: F401  (library + hooks)
 from grc.models import WorkflowNotification, get_db
 from grc.routers.auth_router import require_auth
 from grc.modules.workflows import router as R
-from grc.modules.workflows.models import WfApproval, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow
+from grc.modules.workflows.models import WfApproval, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
 from grc.modules.workflows.templates import TEMPLATES
 
 
@@ -28,7 +28,7 @@ class _User:
 @pytest.fixture()
 def env(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for m in (WfWorkflow, WfRun, WfStep, WfEvent, WfApproval, WfTemplate, WorkflowNotification):
+    for m in (WfWorkflow, WfRun, WfStep, WfEvent, WfApproval, WfTemplate, WfWorkflowVersion, WorkflowNotification):
         m.__table__.create(engine)
     Session = sessionmaker(bind=engine)
     state = {"tenant": 1}

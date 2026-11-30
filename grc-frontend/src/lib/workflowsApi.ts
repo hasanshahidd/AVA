@@ -35,6 +35,7 @@ export interface Workflow {
   next_run_at: string | null;
   has_webhook_secret: boolean;
   version: number;
+  max_concurrent_runs?: number | null;
   last_run_at: string | null;
   last_run_status: string | null;
   updated_at: string | null;
@@ -53,7 +54,12 @@ export interface WfUser { id: number; name: string; email: string }
 export interface Run {
   id: number; workflow_id: number; workflow_name: string | null; status: string; trigger_type: string;
   event_name: string | null; error: string | null; current_node_id: string | null; parent_run_id: number | null;
-  created_at: string | null; finished_at: string | null; resume_at: string | null;
+  created_at: string | null; finished_at: string | null; resume_at: string | null; dry_run?: boolean;
+}
+export interface WfVersion {
+  version: number; name: string; created_by_id: number | null; created_at: string | null; trigger_type: TriggerType;
+  trigger_event: string | null; schedule_cron: string | null; steps: number;
+  description?: string | null; trigger_filter?: RuleSet; graph?: WfGraph;
 }
 export interface Step {
   id: number; node_id: string; node_type: string; label: string | null; status: string; edge: string | null;
@@ -87,7 +93,13 @@ export const workflowsApi = {
   update: (id: number, body: Partial<Workflow>) => apiClient.put<Workflow>(`/workflows/${id}`, body).then((r) => r.data),
   remove: (id: number) => apiClient.delete(`/workflows/${id}`).then((r) => r.data),
   validate: (id: number) => apiClient.post<{ errors: string[] }>(`/workflows/${id}/validate`).then((r) => r.data),
-  run: (id: number, payload: Record<string, unknown>) => apiClient.post<Run>(`/workflows/${id}/run`, { payload }).then((r) => r.data),
+  run: (id: number, payload: Record<string, unknown>, dryRun = false) =>
+    apiClient.post<Run>(`/workflows/${id}/run`, { payload, dry_run: dryRun }).then((r) => r.data),
+  resumeRun: (runId: number, skip = false) => apiClient.post<Run>(`/workflows/runs/${runId}/resume`, { skip }).then((r) => r.data),
+  versions: (id: number) => apiClient.get<WfVersion[]>(`/workflows/${id}/versions`).then((r) => r.data),
+  version: (id: number, v: number) => apiClient.get<WfVersion>(`/workflows/${id}/versions/${v}`).then((r) => r.data),
+  restoreVersion: (id: number, v: number) =>
+    apiClient.post<Workflow & { restored_from: number; disabled: boolean }>(`/workflows/${id}/versions/${v}/restore`).then((r) => r.data),
   rotateSecret: (id: number) =>
     apiClient.post<{ secret: string; path: string; headers: Record<string, string> }>(`/workflows/${id}/webhook-secret`).then((r) => r.data),
   runs: (params?: { workflow_id?: number; status?: string }) => apiClient.get<Run[]>('/workflows/runs', { params }).then((r) => r.data),

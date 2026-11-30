@@ -47,3 +47,17 @@ assert.deepEqual(outputsOf({ id: 's', type: 'switch', config: { cases: ['critica
 assert.deepEqual(outputsOf({ id: 'e', type: 'end', config: {} }), []);
 
 console.log('workflowLayout: all checks passed');
+
+// ── version diff ──────────────────────────────────────────────────────────
+import { diffVersions } from './workflowDiff.ts';
+const base = { name: 'A', trigger_type: 'manual', trigger_event: null, schedule_cron: null,
+  graph: { nodes: [N('trigger', 'trigger').data.node, { id: 'x', type: 'action' as NodeType, label: 'X', config: { a: 1 } }],
+    edges: [{ source: 'trigger', target: 'x', label: '' }] } };
+const same = diffVersions(base, { ...base, graph: { ...base.graph, nodes: base.graph.nodes.map((n) => ({ ...n, position: { x: 9, y: 9 } })) } });
+assert.deepEqual(same, { added: [], removed: [], changed: [], links: false, trigger: false, name: false }, 'moving steps is not a change');
+const d = diffVersions(base, { ...base, name: 'B', trigger_type: 'schedule',
+  graph: { nodes: [base.graph.nodes[0], { id: 'x', type: 'action' as NodeType, label: 'X', config: { a: 2 } }, { id: 'y', type: 'end' as NodeType, label: 'Y', config: {} }],
+    edges: [{ source: 'trigger', target: 'x', label: '' }, { source: 'x', target: 'y', label: '' }] } });
+assert.deepEqual(d, { added: ['Y'], removed: [], changed: ['X'], links: true, trigger: true, name: true });
+assert.deepEqual(diffVersions({ ...base, graph: undefined }, base).added, ['trigger', 'X'], 'missing graph is handled');
+console.log('workflowDiff: all checks passed');

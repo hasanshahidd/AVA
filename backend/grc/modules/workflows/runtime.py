@@ -60,9 +60,16 @@ def process_events(db: Session, limit: int = 100) -> int:
 
 
 def process_queued(db: Session, limit: int = 50) -> int:
-    ids = [r.id for r in db.query(WfRun.id).filter(WfRun.status == "queued").order_by(WfRun.id).limit(limit)]
+    rows = (db.query(WfRun.id, WfRun.workflow_id, WfRun.parent_run_id, WfRun.started_at)
+            .filter(WfRun.status == "queued").order_by(WfRun.id).limit(limit).all())
     n = 0
-    for rid in ids:
+    full: set = set()
+    for rid, wf_id, parent_id, started_at in rows:
+        if parent_id is None and started_at is None:  # a new top-level run: respect max_concurrent_runs
+            wf = db.get(WfWorkflow, wf_id)
+            if wf_id in full or (wf and engine.at_capacity(db, wf)):
+                full.add(wf_id)  # oldest first: later runs of a full workflow keep waiting their turn
+                continue
         if _claim(db, WfRun, rid, [WfRun.status == "queued"], {"status": "running"}):
             engine.advance(db, db.query(WfRun).filter(WfRun.id == rid).first())
             n += 1

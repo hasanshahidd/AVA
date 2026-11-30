@@ -13,7 +13,8 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
-  ArrowDown, ArrowLeft, ArrowRight, BookmarkPlus, CheckCircle2, Clock, Copy, Flag, GitBranch, GitFork, KeyRound, LayoutGrid, Loader2, Play, Repeat, Save,
+  ArrowDown, ArrowLeft, ArrowRight, BookmarkPlus, CheckCircle2, Clock, Copy, Flag, FlaskConical, GitBranch, GitFork, History, KeyRound, LayoutGrid,
+  Loader2, Play, Repeat, Save,
   ShieldCheck, Split, Trash2, UserCheck, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import { ACCENT, btnGhost, btnPrimary, btnRow, fieldLabel, inputCls } from '../.
 import RunDetail from '../_components/RunDetail';
 import { RunsTable } from '../_components/RunsTable';
 import { BuilderGuide } from '../_components/HowItWorks';
+import VersionHistory from '../_components/VersionHistory';
 
 // ── node look & outputs ────────────────────────────────────────────────────
 
@@ -230,9 +232,9 @@ function RulesEditor({ value, onChange, fields, ops }: { value: RuleSet; onChang
 
 // ── the page ───────────────────────────────────────────────────────────────
 
-type WfMeta = Pick<Workflow, 'name' | 'description' | 'trigger_type' | 'trigger_event' | 'schedule_cron'> & { trigger_filter: RuleSet };
+type WfMeta = Pick<Workflow, 'name' | 'description' | 'trigger_type' | 'trigger_event' | 'schedule_cron' | 'max_concurrent_runs'> & { trigger_filter: RuleSet };
 
-function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users: WfUser[] }) {
+function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Catalog; users: WfUser[]; onReload: () => void }) {
   const qc = useQueryClient();
   const router = useRouter();
   const { fitView } = useReactFlow();
@@ -241,7 +243,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   const readOnly = wf.system;
   const [meta, setMeta] = useState<WfMeta>({
     name: wf.name, description: wf.description, trigger_type: wf.trigger_type, trigger_event: wf.trigger_event,
-    schedule_cron: wf.schedule_cron,
+    schedule_cron: wf.schedule_cron, max_concurrent_runs: wf.max_concurrent_runs ?? null,
     trigger_filter: { match: (wf.trigger_filter as RuleSet)?.match ?? 'all', rules: (wf.trigger_filter as RuleSet)?.rules ?? [] },
   });
   const graph = wf.graph ?? { nodes: [], edges: [] };
@@ -258,6 +260,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   const [secret, setSecret] = useState<string | null>(null);
   const [dir, setDir] = useState<FlowDirection>(graph.direction === 'LR' ? 'LR' : 'TB');
   const [tplOpen, setTplOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [fitPending, setFitPending] = useState(false);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
@@ -390,7 +393,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
     }
   };
 
-  const testRun = async () => {
+  const testRun = async (dryRun = false) => {
     if (dirty && !(await save())) return;
     let payload: Record<string, unknown> = {};
     try {
@@ -399,9 +402,9 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
       toast({ title: 'Sample data is not valid JSON', type: 'error' });
       return;
     }
-    setBusy('run');
+    setBusy(dryRun ? 'sim' : 'run');
     try {
-      const r = await workflowsApi.run(wf.id, payload);
+      const r = await workflowsApi.run(wf.id, payload, dryRun);
       setRunId(r.id);
     } catch (e) {
       toast({ title: 'Could not run', message: wfError(e), type: 'error', duration: 10000 });
@@ -475,6 +478,9 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
         <button role="switch" aria-checked={wf.enabled} onClick={toggleEnabled} disabled={busy !== null}
           className={btnGhost} style={{ color: wf.enabled ? 'var(--color-success)' : undefined }}>
           {busy === 'enable' ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} {wf.enabled ? 'Enabled' : 'Disabled'}
+        </button>
+        <button className={btnGhost} onClick={() => setHistoryOpen(true)} title="Earlier versions of this workflow; restore one">
+          <History size={14} /> History
         </button>
         <button className={btnGhost} onClick={duplicate} disabled={busy !== null} title="Make an editable copy (switched off)">
           {busy === 'dup' ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Duplicate
@@ -614,6 +620,10 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
                   <Field label="Description">
                     <textarea className={`${inputCls} min-h-[60px]`} value={meta.description ?? ''} onChange={(e) => setMetaD({ description: e.target.value })} />
                   </Field>
+                  <Field label="Max runs at the same time" help="Leave empty for no limit. Extra runs wait in the queue and start when one finishes.">
+                    <input type="number" min={1} max={1000} className={inputCls} placeholder="No limit" value={meta.max_concurrent_runs ?? ''}
+                      onChange={(e) => setMetaD({ max_concurrent_runs: e.target.value ? Math.max(1, Math.min(1000, Number(e.target.value))) : null })} />
+                  </Field>
                 </>
               )}
 
@@ -641,6 +651,32 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
                     {a && a.outputs.length > 0 && (
                       <p className="text-[11px] text-[var(--color-muted)]">Later steps can use: {a.outputs.map((o) => <code key={o} className="mr-1">{`{{vars.${selNode.id}.${o}}}`}</code>)}</p>
                     )}
+                    {a && (() => {
+                      const retry = (selNode.config.retry as { attempts?: number; delays_minutes?: number[] }) ?? {};
+                      const attempts = retry.attempts ?? 1;
+                      const setRetry = (patch: Partial<typeof retry>) => {
+                        const next = { ...retry, ...patch };
+                        const cfg = { ...selNode.config };
+                        if ((next.attempts ?? 1) <= 1) delete cfg.retry; else cfg.retry = next;
+                        setConfig(selNode.id, cfg);
+                      };
+                      return (
+                        <div className="mt-3 rounded-lg border border-[var(--color-border)] p-2">
+                          <Field label="If this step fails" help="Useful when a network call or a scan fails for a moment.">
+                            <select className={inputCls} value={attempts} onChange={(e) => setRetry({ attempts: Number(e.target.value) })}>
+                              <option value={1}>Don&rsquo;t retry</option>
+                              {[2, 3, 5].map((n) => <option key={n} value={n}>Try up to {n} times</option>)}
+                            </select>
+                          </Field>
+                          {attempts > 1 && (
+                            <Field label="Wait between tries (minutes)" help="Comma separated, e.g. 5, 15, 30. The last value repeats.">
+                              <input className={inputCls} value={(retry.delays_minutes ?? [5, 15, 30]).join(', ')}
+                                onChange={(e) => setRetry({ delays_minutes: e.target.value.split(',').map((x) => Number(x.trim())).filter((x) => Number.isFinite(x) && x >= 0) })} />
+                            </Field>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </>
                 );
               })()}
@@ -728,9 +764,15 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
           )}
           <textarea ref={sampleRef} className={`${inputCls} min-h-[140px] font-mono text-xs`} value={sample}
             onChange={(e) => { setSample(e.target.value); setAskData(false); }} />
-          <button className={`${btnPrimary} mt-2`} style={{ background: ACCENT }} onClick={testRun} disabled={busy !== null || readOnly}>
-            {busy === 'run' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} Run now
-          </button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button className={btnPrimary} style={{ background: ACCENT }} onClick={() => testRun(false)} disabled={busy !== null || readOnly}>
+              {busy === 'run' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} Run now
+            </button>
+            <button className={btnGhost} onClick={() => testRun(true)} disabled={busy !== null || readOnly}
+              title="Show what every step would do, without doing it: nothing is changed and nobody is notified">
+              {busy === 'sim' ? <Loader2 size={14} className="animate-spin" /> : <FlaskConical size={14} />} Simulate
+            </button>
+          </div>
         </div>
         <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text)]"><CheckCircle2 size={15} /> Runs of this workflow</div>
@@ -738,6 +780,10 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
         </div>
       </div>
       {runId != null && <RunDetail runId={runId} onClose={() => setRunId(null)} />}
+      {historyOpen && (
+        <VersionHistory wf={wf} dirty={dirty} onClose={() => setHistoryOpen(false)}
+          onRestored={async () => { setHistoryOpen(false); await qc.refetchQueries({ queryKey: ['wf', wf.id] }); onReload(); }} />
+      )}
       {tplOpen && <SaveTemplateDialog wf={wf} name={meta.name} description={meta.description ?? ''} onClose={() => setTplOpen(false)} />}
     </div>
   );
@@ -802,13 +848,14 @@ export default function WorkflowBuilderPage() {
   const { data: wf, isLoading, isError } = useQuery({ queryKey: ['wf', wfId], queryFn: () => workflowsApi.get(wfId), enabled: Number.isFinite(wfId) });
   const { data: catalog } = useQuery({ queryKey: ['wf-catalog'], queryFn: workflowsApi.catalog, staleTime: 300000 });
   const { data: users } = useQuery({ queryKey: ['wf-users'], queryFn: workflowsApi.users, staleTime: 300000 });
+  const [reloadKey, setReloadKey] = useState(0);  // bumped after a version restore: rebuild the canvas from the server
   if (isError) return <div className="p-6 text-sm text-[var(--color-danger)]">Workflow not found.</div>;
   if (isLoading || !wf || !catalog || !users) {
     return <div className="flex items-center gap-2 p-6 text-sm text-[var(--color-muted)]"><Loader2 size={16} className="animate-spin" /> Loading builder…</div>;
   }
   return (
     <ReactFlowProvider>
-      <Builder key={wf.id} wf={wf} catalog={catalog} users={users} />
+      <Builder key={`${wf.id}-${reloadKey}`} wf={wf} catalog={catalog} users={users} onReload={() => setReloadKey((k) => k + 1)} />
     </ReactFlowProvider>
   );
 }

@@ -3,7 +3,7 @@
 // One run: status, trigger data and the step-by-step trace (each node, the edge it took, its output or error).
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, Loader2, Square, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, FlaskConical, Loader2, RotateCcw, SkipForward, Square, X, XCircle } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { STATUS_TONE, workflowsApi, wfError } from '@/lib/workflowsApi';
 import { btnRow, fmtWhen } from '../../reports/shared';
@@ -32,6 +32,21 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
     refetchInterval: (q) => (['completed', 'failed', 'cancelled'].includes(q.state.data?.status ?? '') ? false : 3000),
   });
 
+  const [busy, setBusy] = React.useState<'retry' | 'skip' | null>(null);
+  const resume = async (skip: boolean) => {
+    setBusy(skip ? 'skip' : 'retry');
+    try {
+      await workflowsApi.resumeRun(runId, skip);
+      toast({ title: skip ? 'Skipped the failed step' : 'Retrying the failed step', type: 'success' });
+      qc.invalidateQueries({ queryKey: ['wf-run', runId] });
+      qc.invalidateQueries({ queryKey: ['wf-runs'] });
+    } catch (e) {
+      toast({ title: 'Could not resume the run', message: wfError(e), type: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const cancel = async () => {
     try {
       await workflowsApi.cancelRun(runId);
@@ -47,7 +62,15 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
       <aside className="h-full w-full max-w-xl overflow-y-auto bg-[var(--color-surface)] p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">Run #{runId}</div>
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+              Run #{runId}
+              {run?.dry_run && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-subtle)] px-2 py-0.5 normal-case tracking-normal"
+                  title="Simulation: no action really ran and nobody was notified">
+                  <FlaskConical size={11} /> Simulation
+                </span>
+              )}
+            </div>
             <h2 className="text-lg font-semibold text-[var(--color-text)]">{run?.workflow_name ?? '…'}</h2>
           </div>
           <button className={btnRow} onClick={onClose} aria-label="Close"><X size={14} /></button>
@@ -66,6 +89,18 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
             {run.error && (
               <div className="mb-4 rounded-lg border border-[var(--color-danger)] bg-[var(--color-danger-soft)] p-3 text-sm text-[var(--color-danger)]">{run.error}</div>
             )}
+            {run.status === 'failed' && run.steps.some((s) => s.status === 'failed') && (
+              <div className="mb-4 flex flex-wrap items-center gap-2">
+                <button className={btnRow} onClick={() => resume(false)} disabled={busy !== null}
+                  title="Run the failed step again, then carry on">
+                  {busy === 'retry' ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Retry failed step
+                </button>
+                <button className={btnRow} onClick={() => resume(true)} disabled={busy !== null}
+                  title="Leave the failed step as it is and continue with the next one">
+                  {busy === 'skip' ? <Loader2 size={12} className="animate-spin" /> : <SkipForward size={12} />} Skip it and continue
+                </button>
+              </div>
+            )}
             {['queued', 'running', 'waiting'].includes(run.status) && (
               <button className={`${btnRow} mb-4`} onClick={cancel}><Square size={12} /> Cancel run</button>
             )}
@@ -80,6 +115,14 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
                     {s.edge ? <span className="ml-auto rounded bg-[var(--color-subtle)] px-1.5 text-[11px]">→ {s.edge}</span> : null}
                   </div>
                   {s.error && <div className="mt-1 text-xs text-[var(--color-danger)]">{s.error}</div>}
+                  {(() => {
+                    const o = (s.output ?? {}) as Record<string, unknown>;
+                    return s.status === 'waiting' && 'attempt' in o ? (
+                      <div className="mt-1 text-xs text-[var(--color-warning)]">
+                        Attempt {String(o.attempt)} of {String(o.of)} failed: {String(o.last_error)}. Retrying in {String(o.retry_in_minutes)} min.
+                      </div>
+                    ) : null;
+                  })()}
                   {s.output != null && (
                     <pre className="mt-2 max-h-40 overflow-auto rounded bg-[var(--color-subtle)] p-2 text-[11px] text-[var(--color-text)]">
                       {JSON.stringify(s.output, null, 2)}

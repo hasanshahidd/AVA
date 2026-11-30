@@ -37,6 +37,32 @@ OPS = {"eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains", "not_co
 MAX_STEPS_PER_ADVANCE = 100
 MAX_FOR_EACH_ITEMS = 200
 MAX_STEPS_PER_RUN = 500  # loop guard across resumes
+MAX_RETRY_ATTEMPTS = 10
+DEFAULT_RETRY_DELAYS = [5, 15, 30]  # minutes between automatic retries of a failed action
+ACTIVE = ("running", "waiting")
+
+
+def simulated_output(name: str) -> Any:
+    """Dry-run stand-in for an action output, typed by its name (lists stay empty: no fan-out)."""
+    if name == "ids" or name.endswith("_ids"):
+        return []
+    if name in ("count", "rows") or name.endswith("_count"):
+        return 0
+    if name in ("found", "ok", "sent", "started", "is_open", "created"):
+        return True
+    return f"<{name}>"
+
+
+def retry_policy(cfg: dict) -> Tuple[int, List[float]]:
+    """(attempts, delays in minutes) from an action node's config; attempts 1 = no retry."""
+    r = cfg.get("retry") or {}
+    try:
+        attempts = int(r.get("attempts") or 1)
+    except (TypeError, ValueError):
+        attempts = 1
+    attempts = max(1, min(attempts, MAX_RETRY_ATTEMPTS))
+    delays = [d for d in (_num(x) for x in (r.get("delays_minutes") or DEFAULT_RETRY_DELAYS)) if d is not None and d >= 0]
+    return attempts, (delays or DEFAULT_RETRY_DELAYS)
 
 _TPL = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
 
@@ -256,15 +282,29 @@ def _node(graph: dict, node_id: str) -> Optional[dict]:
     return None
 
 
+def at_capacity(db: Session, wf: WfWorkflow, exclude_run_id: Optional[int] = None) -> bool:
+    """True when the workflow already has max_concurrent_runs top-level runs in flight."""
+    limit = wf.max_concurrent_runs
+    if not limit or limit < 1:
+        return False
+    q = db.query(WfRun.id).filter(WfRun.workflow_id == wf.id, WfRun.parent_run_id.is_(None), WfRun.status.in_(ACTIVE))
+    if exclude_run_id:
+        q = q.filter(WfRun.id != exclude_run_id)
+    return q.count() >= limit
+
+
 def start_run(db: Session, wf: WfWorkflow, *, trigger_type: str, payload: Optional[dict] = None,
               event_name: Optional[str] = None, event_id: Optional[int] = None, user_id: Optional[int] = None,
-              correlation_id: Optional[str] = None, run_now: bool = True) -> WfRun:
+              correlation_id: Optional[str] = None, run_now: bool = True, dry_run: bool = False) -> WfRun:
     graph = wf.graph or {}
+    if run_now and at_capacity(db, wf):
+        run_now = False  # over the limit: wait in the queue; the runtime starts it when a slot frees
     root = next((n for n in graph.get("nodes") or [] if n.get("type") == "trigger"), None)
     run = WfRun(tenant_id=wf.tenant_id, workflow_id=wf.id, workflow_version=wf.version, trigger_type=trigger_type,
                 event_name=event_name, event_id=event_id, payload=payload or {}, vars={}, graph=graph,
                 # run_now: never 'queued', or the runtime could claim and execute it a second time
                 correlation_id=correlation_id, started_by_id=user_id, status="running" if run_now else "queued",
+                dry_run=bool(dry_run),
                 current_node_id=_first_after(graph, root["id"]) if root else None)
     db.add(run)
     wf.last_run_at = datetime.utcnow()
@@ -286,7 +326,7 @@ def _finish(db: Session, run: WfRun, status: str, error: Optional[str] = None) -
     run.current_node_id = None
     run.resume_at = None
     run.finished_at = datetime.utcnow()
-    if status == "failed":
+    if status == "failed" and not run.dry_run:
         wf = db.query(WfWorkflow).filter(WfWorkflow.id == run.workflow_id).first()
         if wf and wf.trigger_event != "workflow.run_failed":  # never loop on our own failures
             emit(db, run.tenant_id, "workflow.run_failed",
@@ -314,23 +354,31 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
         if not spec:
             return "failed", None, None, f"Unknown action '{c.get('action')}'"
         params = resolve(c.get("params") or {}, scope)
+        if run.dry_run:  # simulate: show what would be called, touch nothing
+            out = {o: simulated_output(o) for o in spec.get("outputs") or []}
+            run.vars = {**(run.vars or {}), node["id"]: out}
+            return "completed", "", {"params": params, "result": out, "simulated": True}, None
         # No savepoint: some CAIVA services commit themselves (e.g. Help Desk create_ticket).
         # Previous steps are already committed, so a rollback only undoes this action.
         try:
             out = spec["fn"](A.ActionContext(db, run.tenant_id, run.id, wf_name), params) or {}
-        except A.ActionError as e:
-            db.rollback()
-            return "failed", None, {"params": params}, str(e)
         except Exception as e:  # noqa: BLE001
             db.rollback()
-            logger.exception("workflows: action %s crashed (run %s)", c.get("action"), run.id)
-            return "failed", None, {"params": params}, f"{type(e).__name__}: {e}"
-        run.vars = {**(run.vars or {}), node["id"]: out}
+            if isinstance(e, A.ActionError):
+                err = str(e)
+            else:
+                logger.exception("workflows: action %s crashed (run %s)", c.get("action"), run.id)
+                err = f"{type(e).__name__}: {e}"
+            return _retry_or_fail(run, node, c, params, err)
+        attempts = {k: v for k, v in ((run.vars or {}).get("_attempts") or {}).items() if k != node["id"]}
+        run.vars = {**(run.vars or {}), node["id"]: out, "_attempts": attempts}
         return "completed", "", {"params": params, "result": out}, None
 
     if t == "wait":
         if resuming:
             return "completed", "", None, None
+        if run.dry_run:
+            return "completed", "", {"simulated": True, "skipped": f"{c.get('amount')} {c.get('unit', 'minutes')}"}, None
         mins = float(c.get("amount") or 0) * {"minutes": 1, "hours": 60, "days": 1440}[c.get("unit", "minutes")]
         run.resume_at = datetime.utcnow() + timedelta(minutes=mins)
         return "waiting", None, {"until": run.resume_at.isoformat()}, None
@@ -338,6 +386,9 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
     if t == "approval":
         if resuming:
             return "completed", run.resume_edge, {"decision": run.resume_edge}, None
+        if run.dry_run:  # no one is asked; follow the approved path so the main flow is shown
+            run.vars = {**(run.vars or {}), node["id"]: {"decision": "approved", "simulated": True}}
+            return "completed", "approved", {"decision": "approved", "simulated": True}, None
         approvers = A._ids(resolve(c.get("approver_user_ids"), scope))
         if not approvers:
             return "failed", None, None, "Approval has no approvers"
@@ -371,7 +422,8 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
                 child = WfRun(tenant_id=run.tenant_id, workflow_id=run.workflow_id, workflow_version=run.workflow_version,
                               trigger_type=run.trigger_type, event_name=run.event_name, payload=run.payload,
                               vars={**(run.vars or {}), "item": it}, graph=run.graph, parent_run_id=run.id,
-                              correlation_id=run.correlation_id, status="queued", current_node_id=body)
+                              correlation_id=run.correlation_id, status="queued", current_node_id=body,
+                              dry_run=run.dry_run)
                 db.add(child)
                 children.append(child)
             db.flush()
@@ -381,6 +433,48 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
         return "completed", None, None, None
 
     return "failed", None, None, f"Unknown node type '{t}'"
+
+
+def _retry_or_fail(run: WfRun, node: dict, cfg: dict, params: dict, err: str):
+    """A failed action either waits for its next automatic attempt or fails for good."""
+    attempts, delays = retry_policy(cfg)
+    tried = int(((run.vars or {}).get("_attempts") or {}).get(node["id"]) or 1)
+    if tried >= attempts:
+        return "failed", None, {"params": params, "attempts": tried}, err
+    delay = delays[min(tried - 1, len(delays) - 1)]
+    run.vars = {**(run.vars or {}), "_attempts": {**((run.vars or {}).get("_attempts") or {}), node["id"]: tried + 1}}
+    run.resume_at = datetime.utcnow() + timedelta(minutes=delay)
+    return "waiting", None, {"params": params, "attempt": tried, "of": attempts, "retry_in_minutes": delay,
+                             "last_error": err}, None
+
+
+def resume_failed(db: Session, run: WfRun, *, skip: bool = False) -> WfRun:
+    """Continue a failed run from the step that failed (skip=True: carry on after it instead).
+    Compare-and-set on status, so two clicks can't resume it twice."""
+    step = (db.query(WfStep).filter(WfStep.run_id == run.id, WfStep.status == "failed")
+            .order_by(WfStep.id.desc()).first())
+    if run.status != "failed" or step is None:
+        raise ValueError("Only a failed run with a failed step can be resumed")
+    node = _node(run.graph or {}, step.node_id)
+    if node is None:
+        raise ValueError("The failed step is no longer in this run's workflow")
+    target = _first_after(run.graph or {}, step.node_id, "") if skip else step.node_id
+    res = db.execute(update(WfRun).where(WfRun.id == run.id, WfRun.status == "failed").values(
+        status="running", error=None, finished_at=None, resume_at=None, resume_edge=None, current_node_id=target))
+    if res.rowcount != 1:
+        db.rollback()
+        raise ValueError("This run was already resumed")
+    db.commit()
+    db.refresh(run)
+    attempts = {k: v for k, v in ((run.vars or {}).get("_attempts") or {}).items() if k != step.node_id}
+    run.vars = {**(run.vars or {}), "_attempts": attempts}
+    step.output = {**(step.output or {}), "resumed": "skipped" if skip else "retried"}
+    db.commit()
+    if target is None:  # skipped the last step: nothing left to do
+        _finish(db, run, "completed")
+        db.commit()
+        return run
+    return advance(db, run)
 
 
 def advance(db: Session, run: WfRun) -> WfRun:

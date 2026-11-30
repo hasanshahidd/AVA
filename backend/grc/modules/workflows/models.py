@@ -6,6 +6,7 @@
   wf_events          outbox: something happened in CAIVA (written by hooks / emit())
   wf_approvals       a human decision a run is waiting on
   wf_templates       templates users saved from their own workflows
+  wf_workflow_versions  history of every saved definition (restore an older one)
   (bell notifications go to the shared grc_workflow_notifications table, see actions.bell)
 
 New tables -> Base.metadata.create_all creates them on every tenant DB (same as
@@ -44,6 +45,7 @@ class WfWorkflow(Base):
 
     graph = Column(JSON, nullable=False, default=dict)
     version = Column(Integer, nullable=False, default=1)
+    max_concurrent_runs = Column(Integer, nullable=True)                # None = no limit; extra runs wait 'queued'
 
     last_run_at = Column(DateTime, nullable=True)
     created_by_id = Column(Integer, nullable=True)
@@ -71,6 +73,7 @@ class WfRun(Base):
     resume_edge = Column(String(64), nullable=True)        # edge label to follow when a waiting node resumes
     resume_at = Column(DateTime, nullable=True, index=True)
     parent_run_id = Column(Integer, nullable=True)         # for_each child runs
+    dry_run = Column(Boolean, nullable=True, default=False)  # simulate: no action really runs, no one is notified
     error = Column(Text, nullable=True)
     started_by_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -149,3 +152,24 @@ class WfTemplate(Base):
     graph = Column(JSON, nullable=False, default=dict)
     created_by_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class WfWorkflowVersion(Base):
+    """Snapshot of a workflow's definition each time it changes (history + restore)."""
+    __tablename__ = "wf_workflow_versions"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    workflow_id = Column(Integer, nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    name = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    trigger_type = Column(String(16), nullable=False)
+    trigger_event = Column(String(100), nullable=True)
+    trigger_filter = Column(JSON, nullable=False, default=dict)
+    schedule_cron = Column(String(100), nullable=True)
+    graph = Column(JSON, nullable=False, default=dict)
+    created_by_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index("ix_wf_versions_wf_ver", "workflow_id", "version", unique=True),)

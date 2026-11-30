@@ -29,7 +29,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 
 from . import actions as A
 from . import engine, runtime
-from .models import WfApproval, WfRun, WfStep, WfTemplate, WfWorkflow
+from .models import WfApproval, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
 from .triggers import TRIGGERS
 
 router = APIRouter(prefix="/workflows", tags=["Workflows"])
@@ -59,6 +59,7 @@ def _ser_wf(wf: WfWorkflow, last_run: Optional[WfRun] = None, full: bool = True)
          "trigger_filter": wf.trigger_filter or {}, "schedule_cron": wf.schedule_cron,
          "next_run_at": wf.next_run_at.isoformat() if wf.next_run_at else None,
          "has_webhook_secret": bool(wf.webhook_secret), "version": wf.version,
+         "max_concurrent_runs": wf.max_concurrent_runs,
          "last_run_at": wf.last_run_at.isoformat() if wf.last_run_at else None,
          "updated_at": wf.updated_at.isoformat() if wf.updated_at else None,
          "last_run_status": last_run.status if last_run else None}
@@ -70,7 +71,7 @@ def _ser_wf(wf: WfWorkflow, last_run: Optional[WfRun] = None, full: bool = True)
 def _ser_run(r: WfRun, wf_name: Optional[str] = None) -> dict:
     return {"id": r.id, "workflow_id": r.workflow_id, "workflow_name": wf_name, "status": r.status,
             "trigger_type": r.trigger_type, "event_name": r.event_name, "error": r.error,
-            "current_node_id": r.current_node_id, "parent_run_id": r.parent_run_id,
+            "current_node_id": r.current_node_id, "parent_run_id": r.parent_run_id, "dry_run": bool(r.dry_run),
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "finished_at": r.finished_at.isoformat() if r.finished_at else None,
             "resume_at": r.resume_at.isoformat() if r.resume_at else None}
@@ -116,18 +117,55 @@ class WorkflowBody(BaseModel):
     trigger_filter: Optional[Dict[str, Any]] = None
     schedule_cron: Optional[str] = None
     graph: Optional[Dict[str, Any]] = None
+    max_concurrent_runs: Optional[int] = None
 
 
-def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int) -> None:
+DEFINITION = ("name", "description", "trigger_type", "trigger_event", "trigger_filter", "schedule_cron", "graph")
+MAX_VERSIONS = 50  # ponytail: oldest snapshots beyond this are dropped
+
+
+def _definition(o) -> dict:
+    return {k: getattr(o, k) for k in DEFINITION}
+
+
+def _snapshot(db: Session, wf: WfWorkflow, user_id: Optional[int]) -> None:
+    """Record wf's current definition as version wf.version (once), keeping the newest MAX_VERSIONS."""
+    import copy
+    if db.query(WfWorkflowVersion.id).filter(WfWorkflowVersion.workflow_id == wf.id,
+                                             WfWorkflowVersion.version == wf.version).first():
+        return
+    d = copy.deepcopy(_definition(wf))
+    db.add(WfWorkflowVersion(tenant_id=wf.tenant_id, workflow_id=wf.id, version=wf.version or 1,
+                             created_by_id=user_id, **{**d, "trigger_filter": d["trigger_filter"] or {},
+                                                       "graph": d["graph"] or {}}))
+    db.flush()
+    old = (db.query(WfWorkflowVersion.id).filter(WfWorkflowVersion.workflow_id == wf.id)
+           .order_by(WfWorkflowVersion.version.desc()).offset(MAX_VERSIONS).all())
+    if old:
+        db.query(WfWorkflowVersion).filter(WfWorkflowVersion.id.in_([o.id for o in old])).delete(synchronize_session=False)
+
+
+def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int, db: Optional[Session] = None) -> None:
     sent = body.model_fields_set
     if wf.system_key and sent - {"enabled"}:
         raise HTTPException(status_code=400, detail="Built-in workflows can only be enabled or disabled")
+    before = _definition(wf)
+    if db is not None and wf.id and sent & set(DEFINITION):
+        _snapshot(db, wf, wf.updated_by_id or user_id)  # history starts with the state before the first edit
     for k in ("name", "description", "trigger_type", "trigger_event", "trigger_filter", "schedule_cron"):
         if k in sent:
             setattr(wf, k, getattr(body, k))
-    if "graph" in sent and (body.graph or {}) != (wf.graph or {}):
+    if "graph" in sent:
         wf.graph = body.graph or {}
+    if "max_concurrent_runs" in sent:
+        n = body.max_concurrent_runs
+        if n is not None and not 1 <= n <= 1000:
+            raise HTTPException(status_code=400, detail="Max concurrent runs must be between 1 and 1000 (or empty)")
+        wf.max_concurrent_runs = n
+    if _definition(wf) != before:
         wf.version = (wf.version or 0) + 1
+        if db is not None:
+            _snapshot(db, wf, user_id)
     if "name" in sent and not (wf.name or "").strip():
         raise HTTPException(status_code=400, detail="Name is required")
     if "enabled" in sent:
@@ -165,6 +203,7 @@ def create_workflow(body: WorkflowBody, db: Session = Depends(get_db), user: GRC
     db.add(wf)
     db.flush()
     _apply(wf, body.model_copy(update={"name": wf.name}), user.id)
+    _snapshot(db, wf, user.id)
     db.commit()
     return _ser_wf(wf)
 
@@ -209,6 +248,25 @@ def cancel_run(run_id: int, db: Session = Depends(get_db), user: GRCUser = Depen
     if not r:
         raise HTTPException(status_code=404, detail="Run not found")
     engine.cancel(db, r)
+    return _ser_run(r)
+
+
+class ResumeBody(BaseModel):
+    skip: bool = False  # True: carry on after the failed step instead of running it again
+
+
+@router.post("/runs/{run_id}/resume")
+def resume_run(run_id: int, body: ResumeBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+               _: bool = Depends(can_run)):
+    """Continue a failed run from the step that failed (or skip that step)."""
+    tid = _tenant(user, db)
+    r = db.query(WfRun).filter(WfRun.id == run_id, WfRun.tenant_id == tid).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Run not found")
+    try:
+        r = engine.resume_failed(db, r, skip=body.skip)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     return _ser_run(r)
 
 
@@ -375,6 +433,8 @@ def _from_spec(db: Session, tid: int, user_id: int, spec: dict) -> WfWorkflow:
                     schedule_cron=spec.get("schedule_cron"), graph=copy.deepcopy(spec.get("graph") or {}),
                     created_by_id=user_id, updated_by_id=user_id)
     db.add(wf)
+    db.flush()
+    _snapshot(db, wf, user_id)
     db.commit()
     return wf
 
@@ -433,7 +493,7 @@ def get_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depe
 def update_workflow(wf_id: int, body: WorkflowBody, db: Session = Depends(get_db),
                     user: GRCUser = Depends(require_auth), _: bool = Depends(can_edit)):
     wf = _wf(db, _tenant(user, db), wf_id)
-    _apply(wf, body, user.id)
+    _apply(wf, body, user.id, db)
     db.commit()
     return _ser_wf(wf)
 
@@ -447,6 +507,7 @@ def delete_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = D
     active = db.query(WfRun).filter(WfRun.workflow_id == wf.id, WfRun.status.in_(["queued", "running", "waiting"]))
     for r in active.all():
         engine.cancel(db, r)
+    db.query(WfWorkflowVersion).filter(WfWorkflowVersion.workflow_id == wf.id).delete(synchronize_session=False)
     db.delete(wf)
     db.commit()
     return {"ok": True}
@@ -459,8 +520,60 @@ def validate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser =
     return {"errors": engine.validate(_ser_wf(wf))}
 
 
+def _ser_version(v: WfWorkflowVersion, full: bool = False) -> dict:
+    d = {"version": v.version, "name": v.name, "created_by_id": v.created_by_id,
+         "created_at": v.created_at.isoformat() if v.created_at else None, "trigger_type": v.trigger_type,
+         "trigger_event": v.trigger_event, "schedule_cron": v.schedule_cron,
+         "steps": max(len((v.graph or {}).get("nodes") or []) - 1, 0)}
+    if full:
+        d.update(description=v.description, trigger_filter=v.trigger_filter or {}, graph=v.graph or {})
+    return d
+
+
+@router.get("/{wf_id}/versions")
+def list_versions(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                  _: bool = Depends(can_view)):
+    wf = _wf(db, _tenant(user, db), wf_id)
+    rows = (db.query(WfWorkflowVersion).filter(WfWorkflowVersion.workflow_id == wf.id)
+            .order_by(WfWorkflowVersion.version.desc()).all())
+    return [_ser_version(v) for v in rows]
+
+
+def _version(db: Session, wf: WfWorkflow, version: int) -> WfWorkflowVersion:
+    v = (db.query(WfWorkflowVersion).filter(WfWorkflowVersion.workflow_id == wf.id, WfWorkflowVersion.version == version)
+         .first())
+    if not v:
+        raise HTTPException(status_code=404, detail="Version not found")
+    return v
+
+
+@router.get("/{wf_id}/versions/{version}")
+def get_version(wf_id: int, version: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                _: bool = Depends(can_view)):
+    wf = _wf(db, _tenant(user, db), wf_id)
+    return _ser_version(_version(db, wf, version), full=True)
+
+
+@router.post("/{wf_id}/versions/{version}/restore")
+def restore_version(wf_id: int, version: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                    _: bool = Depends(can_edit)):
+    """Make an older definition current again (as a NEW version, so nothing is lost). If the workflow
+    is enabled and the old definition no longer validates, it is switched off rather than refused."""
+    import copy
+    wf = _wf(db, _tenant(user, db), wf_id)
+    v = _version(db, wf, version)
+    body = WorkflowBody(**copy.deepcopy(_definition(v)))
+    disabled = False
+    if wf.enabled and engine.validate({**_ser_wf(wf), **_definition(v)}):
+        wf.enabled, disabled = False, True
+    _apply(wf, body, user.id, db)
+    db.commit()
+    return {**_ser_wf(wf), "restored_from": version, "disabled": disabled}
+
+
 class RunBody(BaseModel):
     payload: Optional[Dict[str, Any]] = None
+    dry_run: bool = False
 
 
 @router.post("/{wf_id}/run")
@@ -472,7 +585,8 @@ def run_now(wf_id: int, body: RunBody, db: Session = Depends(get_db), user: GRCU
     errs = engine.validate({**_ser_wf(wf), "trigger_type": "manual"})
     if errs:
         raise HTTPException(status_code=400, detail={"message": "Fix these before running", "errors": errs})
-    run = engine.start_run(db, wf, trigger_type="manual", payload=body.payload or {}, user_id=user.id)
+    run = engine.start_run(db, wf, trigger_type="manual", payload=body.payload or {}, user_id=user.id,
+                           dry_run=body.dry_run)
     return _ser_run(run, wf.name)
 
 
