@@ -239,7 +239,7 @@ export default function IncidentMemoryPage() {
   const [tab, setTab] = useQueryParam<"episodes" | "playbooks">("tab", "episodes", ["episodes", "playbooks"]); // ?tab=: Back/reload keep it
   const tabCls = (on: boolean) => `rounded-md px-3 py-1.5 text-[12.5px] font-semibold ${on ? "bg-[#005B96]/10 text-[#005B96]" : "text-slate-500 hover:bg-slate-50"}`;
   return (
-    <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
+    <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Brain} title="Incident memory"
         subtitle="What resolved tickets taught: the cause people confirmed, whether the AI RCA was right and the fix that worked." />
       <Section title="How this works">

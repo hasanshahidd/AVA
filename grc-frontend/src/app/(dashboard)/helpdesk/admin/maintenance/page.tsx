@@ -9,7 +9,6 @@ import { CalendarClock, Pencil, Play, Trash2 } from "lucide-react";
 import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd, utcDate } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
-import { AiSuggest } from "../../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { fmtDateTime } from "../../_dates";
 
@@ -59,7 +58,7 @@ export default function MaintenancePage() {
   };
 
   return (
-    <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
+    <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={CalendarClock} title="Preventive maintenance"
         subtitle="Recurring tickets for routine work: UPS tests, patch windows, backup restores. Each occurrence creates one ticket." />
       <HowThisWorks>
@@ -175,7 +174,6 @@ function ScheduleForm({ row, options, onClose, onSaved }: { row?: Sched; options
         ) : <div className="hidden sm:block" />}
         <div className="sm:col-span-2"><Field label="Description" hint="Shown at the top of every ticket this schedule opens."><RichEditor value={f.description} onChange={(v) => set("description", v)} minHeight={110} placeholder="What the technician should know before starting…" /></Field></div>
         <Field label="Checklist" hint="One step per line; it is added to the ticket as a list."><Textarea rows={3} maxLength={10000} value={f.checklist} onChange={(e) => set("checklist", e.target.value)} /></Field>
-        <div className="sm:col-span-2"><AiSuggest form="maintenance" text={{ name: f.name, description: f.description }} deps={[f.process]} obj={f} keys={["subject", "process", "category_id", "team_id", "priority_id", "checklist"]} patch={(p) => setF((x) => ({ ...x, ...p }))} /></div>
       </div>
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">

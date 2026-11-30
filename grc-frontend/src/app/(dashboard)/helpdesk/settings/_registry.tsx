@@ -42,11 +42,11 @@ export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
   tags: () => <TagsSection />,
   templates: () => <TemplatesSection />,
   "custom-fields": () => <CustomFieldsSection />,
-  sla: () => <div className="flex flex-col gap-5"><SlaKpis /><SlaSection /></div>,
+  sla: () => <div className="flex flex-col gap-4"><SlaKpis /><SlaSection /></div>,
   "sla-targets": () => <SlaTargetsSection />,
   holidays: () => <HolidayListsSection />,
   feedback: () => <FeedbackSection />,
-  rca: () => <div className="flex flex-col gap-6"><RcaSettingsSection /><AiAssistSettingsSection /></div>,
+  rca: () => <div className="flex flex-col gap-4"><RcaSettingsSection /><AiAssistSettingsSection /></div>,
   // rd-flows: moved in from Service Desk Admin (the old /helpdesk/admin/* links redirect here)
   "approval-chains": () => <ApprovalChains />,
   escalations: () => <EscalationRules />,

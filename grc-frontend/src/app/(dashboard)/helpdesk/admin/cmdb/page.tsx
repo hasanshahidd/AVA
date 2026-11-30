@@ -115,7 +115,7 @@ export default function CmdbAdminPage() {
   const [tab, setTab] = useQueryParam<Tab>("tab", "types", TABS.map((t) => t.id)); // ?tab=: Back/reload keep it
   const activeTab = TABS.find((t) => t.id === tab) || TABS[0];
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-4">
       <PageHeader icon={Boxes} title="CMDB" subtitle="Configuration items, their types, and how they relate" />
       <HowThisWorks>
         The CMDB holds the configuration items (CIs) that incidents, problems and changes are raised against. Most CIs
