@@ -40,7 +40,8 @@ def software_register(ctx: Ctx) -> Dict[str, Any]:
     for t in titles.values():
         for aid in sorted(t["asset_ids"]):
             host = assets[aid]
-            for lname, version, sw_key, promoted, bench in host.get("sw") or ():
+            for item in host.get("sw") or ():
+                lname, version, sw_key, promoted, bench = item[:5]
                 if lname != t["key"]:
                     continue
                 child = assets.get(promoted) if promoted else None
@@ -48,6 +49,7 @@ def software_register(ctx: Ctx) -> Dict[str, Any]:
                     "asset_id": aid, "asset_name": host["title"], "version": version, "software_key": sw_key,
                     "benchmark": bench, "tracked_asset_id": promoted,
                     "tracked_asset_name": child["title"] if child else None,
+                    "login_pending": bool(item[5]) if len(item) > 5 else False,
                 })
         t["versions"].sort(key=lambda v: v["version"])
     rows: List[Dict[str, Any]] = []

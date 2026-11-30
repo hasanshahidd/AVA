@@ -8,7 +8,8 @@ from grc.services.software_track import cpe_for, inherit_from_host, scan_softwar
 def test_cpe_only_for_known_products():
     assert cpe_for("PostgreSQL 18", "18.0-2") == "cpe:2.3:a:postgresql:postgresql:18.0:*:*:*:*:*:*:*"
     assert cpe_for("MariaDB 12.3 (x64)", "12.3.2.0").startswith("cpe:2.3:a:mariadb:mariadb:12.3.2.0")
-    assert cpe_for("Google Chrome", "153.0") is None             # never guessed
+    assert cpe_for("Google Chrome", "153.0") == "cpe:2.3:a:google:chrome:153.0:*:*:*:*:*:*:*"
+    assert cpe_for("Some Inhouse Tool", "1.0") is None            # never guessed
 
 
 def test_ports_come_from_the_inventory_then_the_product():
@@ -20,7 +21,8 @@ def test_ports_come_from_the_inventory_then_the_product():
 def test_desktop_app_scan_says_why_nothing_is_scanned():
     r = scan_software("10.0.0.5", "Google Chrome", "153.0", {}, [])
     assert r["services"] == [] and "no network service of its own" in r["reason"]
-    assert r["version"] == "153.0" and r["version_source"] == "host's installed-software list" and r["cpe"] is None
+    assert r["version"] == "153.0" and r["version_source"] == "host's installed-software list"
+    assert r["cpe"] == "cpe:2.3:a:google:chrome:153.0:*:*:*:*:*:*:*"    # no service, but NVD still lists CVEs by version
 
 
 def test_closed_ports_say_so():
@@ -57,3 +59,20 @@ def test_a_collector_refresh_keeps_the_tracking_link_and_inherited_hardware():
     assert new["version"] == "18" and new["databases"] == ["postgres"]
     assert new["inherited_from"]["asset_id"] == 7 and new["cpu"] == {"x": 1} and new["software_scan"]["status"] == "done"
     assert keep_tracking({"cpu": {"x": 1}}, {"version": "18"}) == {"version": "18"}   # not a tracked software: untouched
+
+
+def test_product_words_match_whole_words_and_python_takes_the_name_version():
+    assert cpe_for("Git", "2.45.1").startswith("cpe:2.3:a:git-scm:git:2.45.1")
+    assert cpe_for("GitHub Desktop", "3.4") is None                 # "git" is not a word in "github"
+    assert cpe_for("Python 3.12.1 (64-bit)", "3.12.1150.0").startswith("cpe:2.3:a:python:python:3.12.1:")
+    assert cpe_for("Python Launcher", "3.13.7150.0") is None
+    assert cpe_for("Zoom Workplace", "6.2.11 (54321)").startswith("cpe:2.3:a:zoom:workplace_desktop:6.2.11:")
+    assert cpe_for("Java 8 Update 401", "8.0.4010.10").startswith("cpe:2.3:a:oracle:jre:")
+
+
+def test_known_cves_come_with_their_source_and_say_when_nvd_is_unreachable():
+    from grc.services.software_track import known_cves_for
+    got = known_cves_for("cpe:x", fetch=lambda c: {"total_results": 3, "items": [{"cve_id": "CVE-1"}], "fetched_at": "t"})
+    assert got["source"] == "NVD (by CPE)" and got["total"] == 3 and got["items"][0]["cve_id"] == "CVE-1"
+    down = known_cves_for("cpe:x", fetch=lambda c: None)
+    assert down["total"] is None and "could not be reached" in down["note"]

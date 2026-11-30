@@ -775,7 +775,8 @@ export default function AssetDetailPage() {
     vulnerabilities: asset?.vuln_count_distinct ?? (asset?.linked_vulnerabilities ?? []).filter(isOpenVuln).length,
     alerts: alertsForCount?.length ?? 0,
     software: softwareCount,
-    relationships: (ipPeers?.group ?? []).filter((g: any) => !g.is_self).length,
+    // the same list the tab's "All relationships" table shows (co-located IP peers are not relationships)
+    relationships: Array.isArray(blastRels) ? blastRels.length : 0,
     evidence: asset?.linked_evidence?.length ?? 0,
   };
 

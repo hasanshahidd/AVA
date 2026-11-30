@@ -17,6 +17,7 @@ credential-free ("non-credential") scan of its network service.
 from __future__ import annotations
 
 import logging
+import re
 import socket
 import struct
 from datetime import datetime
@@ -33,8 +34,30 @@ INHERITED_COLUMNS = (
     "business_owner", "business_unit", "cost_center", "known_ips", "network_segment", "security_posture",
 )
 
-# (product word in the package name) -> (CPE vendor, CPE product, ports it listens on by default)
+# (product words in the package name, as whole words) -> (CPE vendor, CPE product, ports it listens on by
+# default). Vendor:product pairs checked against NVD's CPE dictionary. More specific words first.
 PRODUCTS = (
+    # desktop apps: no service of their own; the CPE still finds the CVEs NVD lists for the version
+    ("google chrome", "google", "chrome", ()),
+    ("mozilla firefox", "mozilla", "firefox", ()),
+    ("microsoft edge", "microsoft", "edge_chromium", ()),
+    ("zoom workplace", "zoom", "workplace_desktop", ()),
+    ("zoom", "zoom", "meetings", ()),
+    ("microsoft teams", "microsoft", "teams", ()),
+    ("teams machine-wide", "microsoft", "teams", ()),
+    ("anydesk", "anydesk", "anydesk", ()),
+    ("teamviewer", "teamviewer", "teamviewer", ()),
+    ("7-zip", "7-zip", "7-zip", ()),
+    ("winrar", "rarlab", "winrar", ()),
+    ("java se development kit", "oracle", "jdk", ()),
+    ("java(tm) se development kit", "oracle", "jdk", ()),
+    ("java", "oracle", "jre", ()),
+    ("python", "python", "python", ()),
+    ("node.js", "nodejs", "node.js", ()),
+    ("git", "git-scm", "git", ()),
+    ("visual studio code", "microsoft", "visual_studio_code", ()),
+    ("openssl", "openssl", "openssl", ()),
+    # servers
     ("postgresql", "postgresql", "postgresql", (5432, 5433)),
     ("mariadb", "mariadb", "mariadb", (3306, 3307)),
     ("mysql", "oracle", "mysql", (3306, 3307)),
@@ -55,7 +78,12 @@ PRODUCTS = (
 
 def product_info(name: str) -> Optional[tuple]:
     n = (name or "").lower()
-    return next((p for p in PRODUCTS if p[0] in n), None)
+    return next((p for p in PRODUCTS if re.search(r"(?<![\w.-])" + re.escape(p[0]) + r"(?![\w-])", n)), None)
+
+
+# products whose Windows installer version is not the product version (Python 3.12.1 installs as 3.12.1150.0):
+# the version in the package name is the real one
+NAME_VERSION = ("python",)
 
 
 def cpe_for(name: str, version: Optional[str]) -> Optional[str]:
@@ -63,8 +91,13 @@ def cpe_for(name: str, version: Optional[str]) -> Optional[str]:
     p = product_info(name)
     if not p:
         return None
-    ver = (version or "").split("-")[0].strip() or "*"
-    return f"cpe:2.3:a:{p[1]}:{p[2]}:{ver}:*:*:*:*:*:*:*"
+    ver = (version or "").split("-")[0].split(" ")[0].strip()
+    if p[2] in NAME_VERSION:
+        m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", name or "")
+        if not m:
+            return None              # e.g. "Python Launcher": not Python itself, and no real version to look up
+        ver = m.group(1)
+    return f"cpe:2.3:a:{p[1]}:{p[2]}:{ver or '*'}:*:*:*:*:*:*:*"
 
 
 # ─────────────────────────── full asset ───────────────────────────
@@ -234,6 +267,25 @@ def cves_for_cpe(db, tenant_id: int, host_id: int, cpe: str) -> Dict[str, Any]:
     return {"checked": reached, "matched": sorted(set(matched)), "note": note}
 
 
+KNOWN_CVES_KEPT = 50
+
+
+def known_cves_for(cpe: str, fetch=None) -> Dict[str, Any]:
+    """The CVEs NVD lists for this product + version (by CPE). Shown with their source on the software asset;
+    they are NOT scan findings (nothing on the host was observed vulnerable), so they never count as findings."""
+    if fetch is None:
+        from grc.modules.vuln_management.enrichment.nvd_client import fetch_cves_for_cpe as fetch
+    try:
+        got = fetch(cpe)
+    except Exception:  # noqa: BLE001
+        got = None
+    if got is None:
+        return {"source": "NVD (by CPE)", "cpe": cpe, "total": None, "items": [],
+                "note": "NVD could not be reached; run the scan again later."}
+    return {"source": "NVD (by CPE)", "cpe": cpe, "total": got.get("total_results", 0),
+            "items": (got.get("items") or [])[:KNOWN_CVES_KEPT], "fetched_at": got.get("fetched_at"), "note": None}
+
+
 def scan_software(ip: Optional[str], name: str, version: Optional[str], entry: Dict[str, Any],
                   open_ports: List[int]) -> Dict[str, Any]:
     """The credential-free scan of one software on one host (no database writes)."""
@@ -241,8 +293,10 @@ def scan_software(ip: Optional[str], name: str, version: Optional[str], entry: D
     result: Dict[str, Any] = {"provenance": "surface", "scanned_at": datetime.utcnow().isoformat(), "target": ip,
                               "ports_checked": ports, "services": []}
     if not ports:
-        result["reason"] = (f"{name} has no network service of its own, so there is nothing to scan without a login. "
-                            "Its vulnerabilities come from the host's scans.")
+        result["reason"] = (f"{name} has no network service of its own, so no port is probed. "
+                            + ("CAIVA looks up the CVEs NVD lists for its version; its other vulnerabilities come from "
+                               "the host's scans." if cpe_for(name, version) else
+                               "Its vulnerabilities come from the host's scans."))
     elif not ip:
         result["reason"] = "The host has no IP address to scan."
     else:

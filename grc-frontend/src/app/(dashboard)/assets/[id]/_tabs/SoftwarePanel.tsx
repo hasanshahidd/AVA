@@ -396,7 +396,7 @@ export default function SoftwarePanel({
                               ) : (
                                 <TrackSoftware
                                   t={{ hostId: assetId, hostName, hostIp, softwareKey: key ? String(key) : null, name: s.name ?? s.product ?? String(key ?? ''), version: s.version ?? undefined,
-                                    trackedAssetId: s.promoted_asset_id ?? null, entry: key ? toSetupEntry(s) : undefined }}
+                                    trackedAssetId: s.promoted_asset_id ?? null, loginPending: !!s.login_pending, entry: key ? toSetupEntry(s) : undefined }}
                                   canTrack={canTrack}
                                   onDone={refresh}
                                 />

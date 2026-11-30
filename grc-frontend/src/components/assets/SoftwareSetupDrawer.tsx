@@ -42,6 +42,8 @@ export type SoftwareSetupEntry = {
 type SavedLogin = { id: number; name: string; username: string; port?: number | null; kind: string; use: 'software' | 'host'; covers_host: boolean };
 type Setup = {
   host: string; software_key: string; name: string; version?: string; promoted_asset_id?: number | null;
+  /** 'awaiting_login' while the tracked asset still waits for the login its wizard was opened for */
+  promoted_state?: string | null;
   kind: string | null; kind_label: string | null; benchmark_name: string | null; rule_count: number;
   reach: { mode: 'agent' | 'agentless'; label: string };
   agent_path: { host_agent: boolean; why: string };
@@ -58,6 +60,8 @@ export type SoftwareSetupDrawerProps = {
   entry: SoftwareSetupEntry;
   /** Called after a successful setup so parents can invalidate queries. */
   onComplete?: () => void;
+  /** open straight on the connection wizard for this already-tracked asset ("Finish adding its login") */
+  resumeChild?: number | null;
 };
 
 const SAVED_LOGINS_HREF = '/asset-discovery?tab=connections&r.view=logins';
@@ -73,7 +77,7 @@ const errText = (e: any) => {
 
 type Done = { asset_id: number; how: string; scan?: 'started' | 'failed' | null; agent?: boolean };
 
-export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, hostIp, entry, onComplete }: SoftwareSetupDrawerProps) {
+export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, hostIp, entry, onComplete, resumeChild }: SoftwareSetupDrawerProps) {
   const q = useQuery({
     queryKey: ['software-setup', hostAssetId, entry.software_key, entry.name, entry.version],
     queryFn: async () => (await apiClient.get<Setup>(`/assets/${hostAssetId}/software-setup`, {
@@ -90,6 +94,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [waitingChild, setWaitingChild] = useState<number | null>(null);   // created, waiting for its wizard login
+  useEffect(() => { if (open && resumeChild) setWaitingChild(resumeChild); }, [open, resumeChild]);
 
   useEffect(() => {
     if (!S) return;
@@ -167,17 +172,22 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           </div>
         )}
 
-        {tracked != null && !done && !waitingChild && (
+        {tracked != null && !done && !waitingChild && (S?.promoted_state === 'awaiting_login' ? (
+          <div className="space-y-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" data-setup-awaiting>
+            <p className="m-0"><Link href={`/assets/${tracked}`} className="font-semibold text-[#005B96] hover:underline">Asset #{tracked}</Link> is tracked and still waits for its login.</p>
+            <button type="button" onClick={() => setWaitingChild(tracked)} data-setup-go="finish" className={BTN}>Finish adding its login</button>
+          </div>
+        ) : (
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
             Already tracked as <Link href={`/assets/${tracked}`} className="font-semibold text-[#005B96] hover:underline">Asset #{tracked}</Link>.
           </div>
-        )}
+        ))}
 
         {done && (
           <div className="space-y-2.5" data-setup-done>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
               Now its own asset: <Link href={`/assets/${done.asset_id}`} className="font-semibold text-[#005B96] hover:underline" data-created-asset={done.asset_id}>Asset #{done.asset_id}</Link>, running on {host}.{' '}
-              {done.how === 'surface' ? (S?.non_credential.ports?.length ? 'The scan without a login has started; its results show on the asset’s Overview.' : `It has no network service, so nothing is scanned without a login; its vulnerabilities come from ${host}’s scans.`)
+              {done.how === 'surface' ? (S?.non_credential.ports?.length ? 'The scan without a login has started; its results show on the asset’s Overview.' : `It has no network service, so no port is probed; the CVEs NVD lists for its version, if CAIVA knows the product, and ${host}’s findings in it show on the asset’s Overview.`)
                 : done.how === 'agent' ? (S?.agent_path.host_agent ? 'The host’s agent has been asked to report it.' : `It is tracked from ${host}’s inventory until its agent reports.`)
                 : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
                   {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}

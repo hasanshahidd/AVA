@@ -14,7 +14,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import { ThisSoftwareCard } from './_this-software';
 import { useRouter } from 'next/navigation';
 import { MONO, CARD, TONE, Card, Row, Muted, Sub, SectionCards, ProvenanceCard, HardwareCards, SoftwareCards, SecurityCards, securityReview, claimedKeys } from './_telemetry-cards';
 import { isLinux } from './_overview-map';
@@ -228,11 +228,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
 
       {/* pages */}
       <div data-telemetry-page={active}>
-      {active === 'this' && A.thisSoftware && (
-        <Card title={A.thisSoftware.title} meta={<span className="text-[11px] text-[#8a95a1]">{A.thisSoftware.note}</span>}>
-          <div data-this-software>{A.thisSoftware.fields.map((f: any, i: number) => <Row key={i} label={f.label} value={f.href ? <Link href={f.href} className="font-semibold text-[#005B96] hover:underline">{f.value}</Link> : f.value} tone={f.tone} />)}</div>
-        </Card>
-      )}
+      {active === 'this' && A.thisSoftware && <ThisSoftwareCard card={A.thisSoftware} assetId={A.raw?.asset?.id} />}
       {active === 'surface' && surface && <SurfacePage A={A} surface={surface} />}
       {active === 'hardware' && <><HardwareCards A={A} /><SectionCards secs={hostDoms.hardware} /></>}
       {active === 'software' && <><SoftwareCards A={A} /><SectionCards secs={hostDoms.software} /></>}

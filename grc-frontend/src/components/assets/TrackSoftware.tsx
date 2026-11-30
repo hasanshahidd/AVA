@@ -18,6 +18,8 @@ export type TrackTarget = {
   hostId: number; hostName?: string; hostIp?: string;
   softwareKey: string | null; name: string; version?: string;
   trackedAssetId?: number | null;
+  /** tracked, but the login its connection wizard was opened for was never finished */
+  loginPending?: boolean;
   /** kept for callers that have the detected-software row; only name / version / key are used */
   entry?: SoftwareSetupEntry;
 };
@@ -47,6 +49,12 @@ export function TrackSoftware({ t, canTrack, onDone }: { t: TrackTarget; canTrac
   const entry: SoftwareSetupEntry = { ...(t.entry ?? {}), software_key: t.softwareKey, name: t.name, version: t.version ?? t.entry?.version };
   return (
     <>
+      {t.trackedAssetId && t.loginPending && canTrack && (
+        <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(true); }} data-track-finish={t.trackedAssetId}
+          className="ml-1.5 whitespace-nowrap rounded-[7px] border border-[#005B96] bg-white px-2 py-[2px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">
+          Finish adding its login
+        </button>
+      )}
       {status ?? (
         <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(true); }} data-track-software={t.softwareKey ?? t.name}
           title={`Track ${t.name} on ${t.hostName ?? `asset #${t.hostId}`} as its own asset`}
@@ -56,7 +64,7 @@ export function TrackSoftware({ t, canTrack, onDone }: { t: TrackTarget; canTrac
       )}
       {open && (
         <SoftwareSetupDrawer open onClose={() => setOpen(false)} hostAssetId={t.hostId} hostName={t.hostName} hostIp={t.hostIp}
-          entry={entry} onComplete={onDone} />
+          entry={entry} onComplete={onDone} resumeChild={t.trackedAssetId && t.loginPending ? t.trackedAssetId : null} />
       )}
     </>
   );

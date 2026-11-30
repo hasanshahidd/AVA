@@ -69,3 +69,12 @@ def test_network_scan_of_an_agent_managed_host_needs_confirmation():
     why = mode_refusal("surface", True, "pc-01")
     assert why and "already runs the CAIVA agent" in why and "probe it from outside" in why
     assert mode_refusal("surface", True, "pc-01", confirmed=True) is None
+
+
+def test_a_reinventory_keeps_the_pending_login_of_a_tracked_software():
+    from grc.modules.compliance_plugins.services.software_normaliser import preserve_promotions
+    prev = [{"software_key": "mariadb-12", "promoted_asset_id": 9, "login_pending": True},
+            {"software_key": "git", "promoted_asset_id": 4}]
+    out = preserve_promotions(prev, [{"software_key": "mariadb-12"}, {"software_key": "git"}, {"software_key": "x"}])
+    assert out[0] == {"software_key": "mariadb-12", "promoted_asset_id": 9, "login_pending": True}
+    assert out[1] == {"software_key": "git", "promoted_asset_id": 4} and "promoted_asset_id" not in out[2]

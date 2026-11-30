@@ -480,14 +480,16 @@ def preserve_promotions(previous: Optional[list], enriched: list) -> list:
     mutated in place and returned for convenience.
     """
     prev = {
-        e.get("software_key"): e.get("promoted_asset_id")
+        e.get("software_key"): (e.get("promoted_asset_id"), bool(e.get("login_pending")))
         for e in (previous or [])
         if isinstance(e, dict) and e.get("promoted_asset_id")
     }
     if not prev:
         return enriched
     for e in enriched:
-        linked = prev.get(e.get("software_key"))
+        linked, pending = prev.get(e.get("software_key"), (None, False))
         if linked:
             e["promoted_asset_id"] = linked
+            if pending:          # its connection wizard was opened and not finished (Track as asset)
+                e["login_pending"] = True
     return enriched
