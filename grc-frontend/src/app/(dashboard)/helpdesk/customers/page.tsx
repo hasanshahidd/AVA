@@ -33,7 +33,7 @@ export default function CustomersPage() {
   }, [customers, q]);
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={Building2} title="Customers" subtitle={denied ? undefined : `${customers.length} customer${customers.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
@@ -81,7 +81,7 @@ export default function CustomersPage() {
           ))}
         </Table>
       )}
-      <EditModal ai="customer" open={editing !== undefined} title={editing ? "Edit customer" : "New customer"}
+      <EditModal open={editing !== undefined} title={editing ? "Edit customer" : "New customer"}
         fields={FIELDS} row={editing ?? null} onClose={() => setEditing(undefined)}
         save={(v) => (editing
           ? hdCall("post", `/helpdesk/customers/${encodeURIComponent(editing.name)}/update`, v)
