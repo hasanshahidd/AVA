@@ -11,7 +11,6 @@ import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { fmtDate } from "../../_dates";
 import { SlaCard } from "./_sla";
 import { confirmDialog } from "../../_confirm";
-import { useMyEmail } from "../../_me";
 import { RailRow } from "./_kit";
 import { RequesterPicker } from "./_requester";
 
@@ -28,7 +27,6 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
   assign: (agent?: string | null, team?: string | null) => void;
   onResolve: () => void; goTab: (tab: string) => void; reload: () => void; propsOnly?: boolean;
 }) {
-  const me = useMyEmail();
   // owner #23: the team's eligible agents (detail.assign, workable.py) when the ticket has a team, else every agent
   const eligible: { email: string; name: string }[] | null = data?.assign?.eligible ?? null;
   const people = (eligible
@@ -119,10 +117,6 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
                 </span>
               ))}
             </p>
-          )}
-          {canEdit && me && !t.agent && people.some((p) => p.value.toLowerCase() === me) && (
-            <button onClick={() => assign(me, undefined)} title="Make yourself the person working this ticket"
-              className="mt-1 text-[11.5px] font-semibold text-[var(--color-base)] hover:underline">Assign to me</button>
           )}
         </RailRow>
         <RailRow label="Requester">
