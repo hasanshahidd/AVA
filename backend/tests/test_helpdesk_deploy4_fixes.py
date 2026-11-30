@@ -150,3 +150,44 @@ def test_capture_anyway_draft_is_left_for_its_reviewer(kb_db, ai):
     kb_db.commit()
     assert kb_capture.apply_mode(kb_db, 1) == 0
     assert kb_db.get(HDArticle, row.article_id).status == "Draft"
+
+
+# ─── P1: portal "Fill with AI" refines the notes for the chosen catalogue item ──
+def test_portal_details_refines_notes_with_item_context(monkeypatch):
+    import json as _json
+    from grc.modules.helpdesk_native import ai_assist
+    from grc.modules.helpdesk_native import ai_assist_forms as forms
+    from grc.modules.helpdesk_native.rca.ai import client as ai_client
+
+    spec = forms.FORMS["portal_request_details"]
+    notes = next(f for f in spec.fields if f.key == "notes")
+    assert notes.kind == "text" and {"request", "category", "service", "notes"} <= set(spec.texts)
+
+    calls = []
+    draft = "Account or system: email\nUsername: ___\nLocked or forgotten: ___\nNeeded by: ___"
+
+    def create(**kw):
+        calls.append(kw)
+        msg = SimpleNamespace(content=_json.dumps({"suggestions": [
+            {"field": "notes", "value": draft, "confidence": 0.9, "reason": "clearer request"}]}), refusal=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], model="gpt-test", usage=None)
+
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(ai_assist, "switches", lambda tid: {"ai_form_suggestions": True, "ai_email_category": True})
+    monkeypatch.setattr(ai_assist, "_bound", _nullctx)
+    out = ai_assist.run(None, 1, spec,
+                        {"notes": "yes", "request": "Password Reset", "category": "Access & Accounts",
+                         "service": "Identity"}, {"urgency": "medium"},
+                        connection=ai_client.Connection(fake, "gpt-test", "tenant", ()))
+    got = {s["field"]: s["value"] for s in out["suggestions"]}
+    assert got["notes"].splitlines()[1] == "Username: ___"
+    prompt = calls[0]["messages"][1]["content"]
+    assert "request: Password Reset" in prompt and "category: Access & Accounts" in prompt and "service: Identity" in prompt
+
+
+from contextlib import contextmanager  # noqa: E402
+
+
+@contextmanager
+def _nullctx(db):
+    yield

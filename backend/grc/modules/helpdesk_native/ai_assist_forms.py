@@ -370,10 +370,18 @@ FORMS: dict[str, Form] = {
                            texts=("need",), fields=(
         Field("item", "Request", source=portal_items, match=True),
     )),
-    "portal_request_details": Form(REQUEST, "An employee adding details to a request.", plain=True,
-                                   texts=("request", "notes"), fields=(
+    "portal_request_details": Form(REQUEST, "An employee adding details to a request for the catalogue item named in "
+                                            "'request' (its 'category' and 'service' say what kind of request it is).",
+                                   plain=True, texts=("request", "category", "service", "notes"), fields=(
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
         Field("impact", "Who is it for?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
+        # owner (deploy 4): refine what they typed into a clear request for THIS item; missing details as
+        # "Label: ___" lines. The portal sends the typed notes as text only, so this is a rewrite, not a rival draft.
+        Field("notes", "Anything else we should know?", "text", max_chars=1500,
+              hint="rewrite the typed notes into a clear request for this item, one fact per line, keeping every fact "
+                   "they gave; then one line per detail the team will need that is still missing, written as "
+                   "'Label: ___' (e.g. for a password reset: which account or system, username, locked or forgotten, "
+                   "needed by). Never invent names, dates or account details."),
     )),
     "change_plan": Form(PROCESSES_MANAGE, "A change manager writing the plan of a change.",
                         texts=("subject", "description", "implementation_plan", "backout_plan"), fields=(
