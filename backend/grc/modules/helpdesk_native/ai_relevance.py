@@ -29,6 +29,8 @@ FULL_MATCH = 4     # this many shared words counts as a full match
 MATCH_FLOOR = 0.5  # what a single shared word starts from...
 MATCH_SPAN = 0.4   # ...up to 0.9 at a full match (the inferred-value cap)
 GROUNDED_SHARE = 0.6
+KB_MATCH_FLOOR = 0.75  # ai_kb_first: share of an article title's / ticket subject's words in the typed text
+JUDGED_MAX = 0.75      # a choice the text neither names nor shares words with: a judgement call, never "High"
 
 
 def _stem(w: str) -> str:

@@ -3,13 +3,16 @@
 /**
  * AI field suggestions for any Help Desk form (POST /helpdesk/ai/suggest-fields).
  *
- * Drop one <AiSuggest> into a form: it watches what the person types (`text`), asks the server ~800 ms after
- * they stop (an older request is cancelled; 60 s cap: the server allows 25 s per try and retries once, as a cold
- * first call can take over 12 s) and lists the suggested values with a confidence and a
- * one-line reason. Nothing changes until the person clicks Apply (one field) or Apply all, and Apply all
- * skips every field the person already changed. The server decides which fields of the form may be
- * suggested and only returns values from the form's real options. Without an AI connection it shows one
- * muted line and the form works as before. Applied suggestions are audited (POST /helpdesk/ai/accepted).
+ * Drop one <AiSuggest> into a form: on a NEW form it asks the server ~800 ms after the person stops typing
+ * (an existing record only once they edit, r11/r12), and on "Fill with AI" at once (an older request is
+ * cancelled; 60 s cap: the server allows 25 s per try and retries once). The server looks in the knowledge base
+ * first (a published article or a resolved ticket about the same problem settles what it can, source
+ * "knowledge base", `kb_match` names it) and asks the AI only for the rest, from the form's real options.
+ * Owner 2026-11-30: every answer is written straight into the fields the person hasn't typed or changed
+ * (_ai_fill.ts decides which); each filled field is tagged "AI" / "From knowledge base" with its own Undo, plus
+ * Undo all. A field the person changed keeps their value and only shows the suggestion with "Use". Without an
+ * AI connection it shows one muted line and the form works as before. Fills are audited (POST /helpdesk/ai/accepted).
+ * Shared with the requester portal: the same <AiSuggest> (props below) and endpoint.
  *
  * Bind fields one of two ways:
  *   fields={{ subject: [subject, setSubject], team: [team, setTeam] }}   separate useState values
@@ -19,15 +22,21 @@
  * Private file: not a route.
  */
 import { useEffect, useId, useRef, useState } from "react";
-import { Loader2, Sparkles } from "lucide-react";
+import { BookOpen, Loader2, Sparkles } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Btn, Textarea, hdCall } from "./_admin";
 import { confidenceWord, labelKey, useAiFillScope, type AiChip } from "./_ai_scope";
+import { autoFillable } from "./_ai_fill";
 
 export type AiValue = string | number | boolean | null;
 export type AiBinding = [AiValue | undefined, (v: any, label: string) => void];
-type Suggestion = { field: string; field_label: string; value: AiValue; label: string; confidence: number; reason: string };
-type Result = { configured?: boolean; enabled?: boolean; message?: string; error?: string; note?: string; suggestions?: Suggestion[] };
+/** source: "knowledge base" (a published article / resolved ticket settled it; `kb` names it) or "ai". */
+export type Suggestion = { field: string; field_label: string; value: AiValue; label: string; confidence: number; reason: string;
+  source?: string; kb?: KbMatch };
+export type KbMatch = { kind: "article" | "ticket"; title: string; url: string; name: string };
+type Result = { configured?: boolean; enabled?: boolean; message?: string; error?: string; note?: string; suggestions?: Suggestion[];
+  kb_match?: KbMatch };
+const KB_SOURCE = "knowledge base";
 type Status = { configured: boolean; form_suggestions: boolean; email_category: boolean };
 
 const DEBOUNCE_MS = 800;
@@ -35,7 +44,7 @@ const TIMEOUT_MS = 60000; // r10: above the server's 2 × 25 s (ai_assist.TIMEOU
 const MIN_CHARS = 8;
 export const AI_OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI.";
 const AI_DISABLED = "AI form suggestions are turned off: an admin can turn them on in Settings → AI.";
-const FILL_TITLE = "Suggests values for this form from what you typed. Nothing changes until you Apply.";
+const FILL_TITLE = "Fills the empty fields from the knowledge base and AI, from what you typed. Your own entries are never overwritten; undo any field.";
 const NEED_TEXT = "Type a few words first (a title or description), then press Fill with AI.";
 
 let statusOnce: Promise<Status | null> | null = null;
@@ -53,7 +62,7 @@ export function useAiStatus(): Status | null {
 
 const norm = (v: unknown): string => (v === null || v === undefined ? "" : typeof v === "boolean" ? String(v) : String(v).trim());
 const isScalar = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
-const filled = (t: Record<string, string | null | undefined>) =>
+const typedOnly = (t: Record<string, string | null | undefined>) =>
   Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === "string" && v.trim())) as Record<string, string>;
 
 export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps, ticket, plain, applyLabel, restored }: {
@@ -83,6 +92,8 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   const initial = useRef<Record<string, string> | null>(null);
   if (initial.current === null) initial.current = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, norm(v)]));
   const applied = useRef<Record<string, string>>({});
+  const [filled, setFilled] = useState<Record<string, { before: AiValue; s: Suggestion }>>({}); // field -> what the fill wrote
+  const undone = useRef<Set<string>>(new Set());
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const inflight = useRef<AbortController | null>(null);
@@ -90,6 +101,8 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   const cleanText = Object.fromEntries(Object.entries(text).filter(([, v]) => typeof v === "string" && v.trim())) as Record<string, string>;
   const textRef = useRef(cleanText);
   textRef.current = cleanText;
+  // a new form opens with nothing typed; an existing record (or a restored draft) opens with its text
+  const fresh = useRef(!restored && !Object.keys(cleanText).length);
   const textKey = JSON.stringify(cleanText);
   const key = JSON.stringify([cleanText, deps ?? null, ticket ?? null]);
   const on = !!status?.configured && !!status.form_suggestions;
@@ -111,7 +124,11 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
       if (!ctl.signal.aborted) setBusy(false);
     }
   };
-  const typedEnough = () => !!ticket || Object.values(textRef.current).join(" ").trim().length >= MIN_CHARS;
+  const touched = (k: string) => norm(current.current[k]) !== (initial.current?.[k] ?? "") && norm(current.current[k]) !== applied.current[k];
+  // qa7 #6: a title (any text field the person wrote in) counts toward "typed enough", not only the description
+  const typedEnough = () => !!ticket || [...Object.values(textRef.current),
+    ...Object.entries(current.current).filter(([k, v]) => typeof v === "string" && touched(k)).map(([, v]) => String(v))]
+    .join(" ").trim().length >= MIN_CHARS;
   const run = () => {
     if (!on) return;
     if (!typedEnough()) { setResult({ note: NEED_TEXT }); return; }
@@ -122,15 +139,16 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   // (a ticket form still reads its ticket straight away; Fill with AI always asks)
   const openedWith = useRef(key);
   const sawRestore = useRef(false);
-  // r12: Apply changed the form, not the user: hold new asks (they replaced "applied" with a fresh
-  // Team suggestion ~2 s later) until the user edits a text field. The text as Apply left it.
+  // r12: a fill changed the form, not the user: hold new asks until the user edits a text field again
   const holdAt = useRef<string | null>(null);
+  const depsKey = JSON.stringify(deps ?? null);
+  const holdDeps = useRef(depsKey);
   useEffect(() => {
     if (!on) return;
-    // r12: a restored draft opens filled, like an existing record: wait for an edit
     if (restored && !sawRestore.current) { sawRestore.current = true; openedWith.current = key; }
     if (holdAt.current !== null) {
-      if (holdAt.current === textKey) return;
+      // a fill that changed what the options depend on (the process) asks once more, for the fields it opened
+      if (holdAt.current === textKey && holdDeps.current === depsKey) return;
       holdAt.current = null;
     }
     if (!typedEnough() || (key === openedWith.current && !ticket)) { setResult(null); return; }
@@ -140,39 +158,69 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, on, restored]);
 
-  const touched = (k: string) => norm(current.current[k]) !== (initial.current?.[k] ?? "") && norm(current.current[k]) !== applied.current[k];
-  const shown = (result?.suggestions || []).filter((s) => s.field in values && norm(values[s.field]) !== norm(s.value));
-  const fresh = shown.filter((s) => !touched(s.field));
-
-  const apply = (list: Suggestion[]) => {
+  /** Write values into the form (one state update for an `obj` form). */
+  const write = (list: Suggestion[], audit = true) => {
     if (!list.length) return;
     const p: Record<string, AiValue> = {};
     for (const s of list) { p[s.field] = s.value; applied.current[s.field] = norm(s.value); }
     const after: Record<string, string | null | undefined> = { ...text };
     for (const s of list) if (s.field in text) after[s.field] = s.value == null ? "" : String(s.value);
-    holdAt.current = JSON.stringify(filled(after));
+    holdAt.current = JSON.stringify(typedOnly(after));
+    holdDeps.current = depsKey;
     if (fields) for (const s of list) fields[s.field]?.[1](s.value, s.label);
     else patch?.(p);
-    hdCall("post", "/helpdesk/ai/accepted", {
+    if (audit) hdCall("post", "/helpdesk/ai/accepted", {
       form, fields: list.map((s) => ({ field: s.field, before: current.current[s.field] ?? null, after: s.value })),
     }); // audit only: the form already has the value, so a failed audit is not shown
   };
+  const fill = (list: Suggestion[]) => {
+    if (!list.length) return;
+    setFilled((f) => ({ ...f, ...Object.fromEntries(list.map((s) => [s.field, { before: f[s.field]?.before ?? current.current[s.field] ?? "", s }])) }));
+    write(list);
+  };
+  /** Undo: the field gets back what it held before the fill, and this panel never fills it again. */
+  const undo = (fieldKeys: string[]) => {
+    const back = fieldKeys.filter((k) => filled[k]);
+    if (!back.length) return;
+    for (const k of back) undone.current.add(k);
+    write(back.map((k) => ({ ...filled[k].s, value: filled[k].before, label: String(filled[k].before ?? "") })), false);
+    setFilled((f) => Object.fromEntries(Object.entries(f).filter(([k]) => !back.includes(k))));
+  };
 
-  // Register with the surrounding Modal (header button + per-field chips). Callbacks go through a ref so the
+  // owner 2026-11-30: every answer goes straight into the fields the person hasn't typed or changed
+  useEffect(() => {
+    const list = autoFillable((result?.suggestions || []).filter((s) => s.field in current.current), {
+      current: current.current, initial: initial.current || {}, undone: undone.current, fresh: fresh.current,
+      filled: Object.fromEntries(Object.entries(filled).map(([k, v]) => [k, norm(v.s.value)])),
+    });
+    fill(list);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result]);
+
+  const filledList = Object.values(filled).map((f) => f.s).filter((s) => norm(values[s.field]) === norm(s.value));
+  const others = (result?.suggestions || []).filter((s) => s.field in values && !filled[s.field] && norm(values[s.field]) !== norm(s.value));
+  const kb = result?.kb_match;
+
+  // Register with the surrounding Modal (header button + per-field tags). Callbacks go through a ref so the
   // registration changes only when what it shows changes (no render loop).
-  const live = useRef({ run, apply, shown });
-  live.current = { run, apply, shown };
+  const live = useRef({ run, fill, undo });
+  live.current = { run, fill, undo };
   const ready = on && result?.configured !== false && result?.enabled !== false;
   const offTitle = !status ? "" : !status.configured || result?.configured === false ? (result?.message || AI_OFF) : AI_DISABLED;
-  const chipsKey = JSON.stringify(shown.map((s) => [s.field, s.value, s.confidence]));
+  const chipsKey = JSON.stringify([filledList.map((s) => [s.field, s.value, s.confidence, s.source]), others.map((s) => [s.field, s.value, s.confidence])]);
   const setFill = scope?.setFill;
   useEffect(() => {
     if (!setFill || !status) return;
     const chips: Record<string, AiChip> = {};
-    for (const s of live.current.shown) {
-      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, apply: () => live.current.apply([s]) };
+    for (const s of others) {
+      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, source: s.source, apply: () => live.current.fill([s]) };
+    }
+    for (const s of filledList) {
+      chips[labelKey(s.field_label)] = { value: s.label, confidence: s.confidence, reason: s.reason, source: s.source, filled: true,
+        apply: () => undefined, undo: () => live.current.undo([s.field]) };
     }
     setFill({ id: myId, run: () => live.current.run(), busy, ready, title: ready ? FILL_TITLE : offTitle, chips });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setFill, status, myId, busy, ready, offTitle, chipsKey]);
   useEffect(() => () => setFill?.((prev) => (prev?.id === myId ? null : prev)), [setFill, myId]);
 
@@ -187,47 +235,59 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
     );
   }
 
+  const tag = (s: Suggestion) => (
+    <span className="shrink-0 rounded-full bg-[#005B96]/10 px-1.5 py-px text-[10.5px] font-semibold text-[#005B96]" title={s.reason || undefined}>
+      {s.source === KB_SOURCE ? "From knowledge base" : "AI"} · {confidenceWord(s.confidence)} {Math.round(s.confidence * 100)}%
+    </span>
+  );
+  const idle = busy ? (ticket ? "Reading this ticket… (the first answer can take up to a minute)" : "Reading what you typed…")
+    : result?.error || result?.note || (result ? (ticket
+      ? "Nothing confident to fill from this ticket yet. Add a reply or note to it, or type here, then press Fill with AI."
+      : "Nothing confident to fill yet: add a little more detail, then press Fill with AI.")
+    : ticket ? "Press Fill with AI: it reads this ticket and fills the empty fields. You can change or undo anything."
+    : plain ? "Describe it in your own words and we'll fill in the rest. You can change anything before you send."
+    : "Type a title or description: the knowledge base and AI fill the other fields as you type. You can change or undo anything.");
+
   return (
     <div className="rounded-[10px] border border-[#005B96]/15 bg-[#F5F9FC] px-3 py-2" aria-live="polite">
       <div className="flex items-center gap-2">
         <Sparkles size={14} className="shrink-0 text-[#005B96]" />
         <span className="flex-1 text-[12px] font-semibold text-[#0F172A]">
-          {plain ? "Suggestions" : "AI suggestions"}
+          {filledList.length ? `${plain ? "We filled" : "Filled"} ${filledList.length} field${filledList.length === 1 ? "" : "s"} for you` : plain ? "Suggestions" : "Fill with AI"}
           {busy && <Loader2 size={12} className="ml-1.5 inline animate-spin text-[#64748B]" />}
         </span>
-        {fresh.length > 0 && (
-          <Btn variant="subtle" className="!h-7 !px-2 !text-[12px]" onClick={() => apply(fresh)}
-            title="Fills every suggested field you haven't changed yourself">Apply all ({fresh.length})</Btn>
+        {filledList.length > 1 && (
+          <Btn variant="subtle" className="!h-7 !px-2 !text-[12px]" onClick={() => undo(filledList.map((s) => s.field))}
+            title="Put every filled field back as it was">Undo all</Btn>
         )}
         {ownButton && <FillBtn busy={busy} onClick={run} />}
       </div>
-      {shown.length === 0 ? (
-        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">
-          {result?.error || (busy ? (ticket ? "Reading this ticket… (the first suggestion can take up to a minute)" : "Reading what you typed…")
-            // r10: once suggestions were applied the form is filled: say so, not "add a little more detail"
-            : Object.keys(applied.current).length ? `Form filled from ${plain ? "the" : "AI"} suggestions. Check it and change anything that isn't right.`
-            : result?.note || (result ? (ticket
-              ? "No confident suggestion from this ticket yet. Add a reply or note to it, or type here, then press Fill with AI."
-              : "No confident suggestion from this yet: add a little more detail, then press Fill with AI.")
-            : ticket ? "Press Fill with AI: it reads this ticket and suggests values here. Nothing changes until you Apply."
-            : plain ? "Describe it in your own words and we'll suggest the right options. Nothing changes until you choose."
-            : "Type a description, then press Fill with AI: it suggests the other fields from your real options. Nothing changes until you Apply."))}
+      {kb && (
+        <p className="m-0 mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[#334155]">
+          <BookOpen size={12} className="text-[#005B96]" /> Found in knowledge base: <b className="font-semibold">{kb.title}</b>
+          <a href={kb.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#005B96] hover:underline">Open</a>
         </p>
+      )}
+      {filledList.length === 0 && others.length === 0 ? (
+        <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">{idle}</p>
       ) : (
-        <ul className="m-0 mt-1.5 flex list-none flex-col gap-1.5 p-0">
-          {shown.map((s) => (
-            <li key={s.field} className="flex items-start gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] shadow-[0_0_0_1px_#E2E5EC]">
-              <div className="min-w-0 flex-1">
-                <div className="text-[#334155]">
-                  <span className="text-[#64748B]">{s.field_label}:</span>{" "}
-                  <span className="font-semibold text-[#0F172A]">{s.label}</span>
-                  <span className="ml-1.5 rounded-full bg-[#005B96]/10 px-1.5 py-px text-[10.5px] font-semibold text-[#005B96]"
-                    title="How sure the AI is">{confidenceWord(s.confidence)} · {Math.round(s.confidence * 100)}%</span>
-                </div>
-                {s.reason && <div className="text-[11.5px] text-[#64748B]">{s.reason}</div>}
-                {touched(s.field) && <div className="text-[11px] text-amber-700">You changed this field: Apply replaces your value.</div>}
-              </div>
-              <Btn variant="ghost" className="!h-7 !px-2.5 !text-[12px]" onClick={() => apply([s])}>{applyLabel || "Apply"}</Btn>
+        <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
+          {filledList.map((s) => (
+            <li key={s.field} className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1 text-[12.5px] shadow-[0_0_0_1px_#E2E5EC]">
+              <span className="min-w-0 flex-1 truncate" title={`${s.field_label}: ${s.label}`}>
+                <span className="text-[#64748B]">{s.field_label}:</span> <span className="font-semibold text-[#0F172A]">{s.label}</span>
+              </span>
+              {tag(s)}
+              <button type="button" onClick={() => undo([s.field])} className="rounded-md px-1.5 text-[12px] font-semibold text-[#005B96] hover:bg-[#005B96]/10">Undo</button>
+            </li>
+          ))}
+          {others.map((s) => (
+            <li key={s.field} className="flex items-center gap-2 rounded-lg bg-white/60 px-2.5 py-1 text-[12.5px] shadow-[0_0_0_1px_#EEF1F5]">
+              <span className="min-w-0 flex-1 truncate" title={`You changed ${s.field_label}; suggested: ${s.label}`}>
+                <span className="text-[#64748B]">{s.field_label} (you changed it):</span> <span className="text-[#0F172A]">{s.label}</span>
+              </span>
+              {tag(s)}
+              <button type="button" onClick={() => fill([s])} className="rounded-md px-1.5 text-[12px] font-semibold text-[#005B96] hover:bg-[#005B96]/10">{applyLabel || "Use"}</button>
             </li>
           ))}
         </ul>

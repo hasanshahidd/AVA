@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from grc.models import (
-    AuditLog, GRCUser, HDAgent, HDAgentSkill, HDAiSuggestion, HDArticleCategory, HDChangeCategory, HDChangeType,
+    AuditLog, GRCUser, HDAgent, HDAgentSkill, HDAiSuggestion, HDArticle, HDArticleCategory, HDChangeCategory, HDChangeType,
     HDCIType, HDConfigurationItem, HDCustomer, HDDepartment, HDIncidentCategory, HDProblemCategory, HDRcaSettings, HDTicketTemplate,
     HDSupportGroupMap, HDTicket, HDTicketPriority, HDTicketStatus, HDTicketType, Team, Tenant, get_db,
 )
@@ -34,7 +34,7 @@ def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, AuditLog, Team, HDAgent, HDAgentSkill, HDDepartment, HDSupportGroupMap,
               HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDChangeType, HDCIType, HDConfigurationItem,
-              HDCustomer, HDArticleCategory, HDTicketStatus, HDTicketPriority, HDTicketType, HDTicketTemplate, HDTicket, HDRcaSettings,
+              HDCustomer, HDArticleCategory, HDArticle, HDTicketStatus, HDTicketPriority, HDTicketType, HDTicketTemplate, HDTicket, HDRcaSettings,
               HDAiSuggestion):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()

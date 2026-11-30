@@ -12,6 +12,7 @@ import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { fmtDate } from "../../_dates";
 import { Knowledge } from "./_knowledge";
 import { SlaCard } from "./_sla";
+import { confirmDialog } from "../../_confirm";
 import { RailRow } from "./_kit";
 
 const Head = ({ children }: { children: React.ReactNode }) => (
@@ -48,6 +49,14 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
                 if (!v || v === t.status) return;
                 // r9: resolving needs a code + notes, so a resolving pick opens Resolve (the server refuses it otherwise)
                 if (statuses.find((s) => s.name === v)?.resolves && t.status_category !== "Resolved") { onResolve(); return; }
+                // qa7 #16: cancelling ends the ticket (its SLA stops, no more work): ask first, in-app
+                const s = statuses.find((x) => x.name === v) as { category?: string } | undefined;
+                if (/cancel/i.test(v) || /cancel/i.test(s?.category || "")) {
+                  void confirmDialog({ title: `Cancel #${t.name || name}?`, danger: true, confirmLabel: "Cancel ticket", cancelLabel: "Keep it open",
+                    message: "The ticket is closed as cancelled: its SLA clock stops and it leaves the open queues. You can reopen it later if the workflow allows." })
+                    .then((ok) => { if (ok) act("update", { status: v }, "Ticket cancelled."); });
+                  return;
+                }
                 act("update", { status: v }, "Status updated.");
               }} />
           ) : <Chip value={t.status} />}

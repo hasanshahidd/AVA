@@ -12,14 +12,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import HDTicket, HDTicketFeedbackOption
+from grc.models import HDTicket, HDTicketActivity, HDTicketFeedbackOption
 from grc.modules.helpdesk_native import csat_followup, portal
 
 
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (HDTicket, HDTicketFeedbackOption):
+    for m in (HDTicket, HDTicketFeedbackOption, HDTicketActivity):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([HDTicketFeedbackOption(tenant_id=1, label="Bad", rating=0.2),
@@ -73,3 +73,14 @@ def test_feedback_options_are_the_tenants_enabled_ones_in_order(db):
     db.commit()
     out = portal.portal_feedback_options(db=db, _=True)
     assert out == {"options": [{"rating": 0.2, "label": "Bad"}, {"rating": 1.0, "label": "Great"}]}
+
+
+def test_the_rating_and_its_comment_reach_the_agent_timeline_and_ticket(db):
+    """qa7 #7: the comment the portal promises the agent sees: a feedback event on the timeline + the detail field."""
+    from grc.modules.helpdesk_native.common import ticket_detail
+    _rate(db, 0.8, "Fixed fast, but the first reply was confusing")
+    acts = [a.action for a in db.query(HDTicketActivity).filter_by(ticket_id=1)]
+    assert acts == ['req@x rated this request 4/5: "Fixed fast, but the first reply was confusing"']
+    assert ticket_detail(db.get(HDTicket, 1), {})["feedback_comment"] == "Fixed fast, but the first reply was confusing"
+    _rate(db, 1.0)
+    assert db.query(HDTicketActivity).filter_by(ticket_id=1).count() == 2  # a re-rating is its own event

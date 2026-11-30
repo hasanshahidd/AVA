@@ -8,7 +8,7 @@
  */
 import { Suspense, useEffect, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { ArrowUpRight, ChevronRight, X, type LucideIcon } from "lucide-react";
 import { activeItem, type NavGroup, type NavItem } from "./_subpages";
 
@@ -47,11 +47,14 @@ export function AreaShell({ area, areaHref, icon: Icon, subtitle, groups, icons,
           </div>
         </div>
       </header>
-      <div className="flex flex-col gap-4 lg:flex-row">
-        <aside className="shrink-0 lg:sticky lg:top-4 lg:max-h-[calc(100vh-7rem)] lg:w-56 lg:self-start lg:overflow-y-auto">
-          <div className="flex flex-row flex-wrap gap-x-4 gap-y-3 rounded-xl border border-[#E2E5EC] bg-white p-2 lg:flex-col">
+      {/* qa7 #21: one fixed 220px column that never truncates (labels wrap, full name as tooltip) and a fluid,
+          min-w-0 content area; below 1100px the sub-nav is a section dropdown above the content */}
+      <SectionPicker groups={groups} active={active} />
+      <div className="flex gap-4">
+        <aside className="hidden w-[220px] shrink-0 self-start min-[1100px]:sticky min-[1100px]:top-4 min-[1100px]:block min-[1100px]:max-h-[calc(100vh-7rem)] min-[1100px]:overflow-y-auto">
+          <div className="flex flex-col gap-y-3 rounded-xl border border-[#E2E5EC] bg-white p-2">
             {groups.map((grp) => (
-              <div key={grp.label} className="min-w-[160px]">
+              <div key={grp.label}>
                 <div className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[#94A3B8]">{grp.label}</div>
                 {grp.items.map((it) => <NavLink key={it.key + it.href} it={it} on={active?.href === it.href} Icon={icons?.[it.key]} count={counts?.[it.key]} />)}
               </div>
@@ -66,6 +69,27 @@ export function AreaShell({ area, areaHref, icon: Icon, subtitle, groups, icons,
   );
 }
 
+/** Below 1100px: the sub-nav as one section dropdown (the same links, grouped). */
+function SectionPicker({ groups, active }: { groups: NavGroup[]; active: NavItem | null }) {
+  const router = useRouter();
+  return (
+    <label className="flex items-center gap-2 min-[1100px]:hidden">
+      <span className="shrink-0 text-[12px] font-semibold text-[#475569]">Section</span>
+      <select value={active?.href ?? ""} onChange={(e) => e.target.value && router.push(e.target.value)}
+        className="min-w-0 flex-1 rounded-[9px] border border-[#E2E5EC] bg-white px-3 py-2 text-[13px] text-[#0F172A] outline-none focus:border-[#005B96]">
+        {!active && <option value="">Choose a section…</option>}
+        {groups.map((grp) => (
+          <optgroup key={grp.label} label={grp.label}>
+            {grp.items.map((it) => (
+              <option key={it.key + it.href} value={it.href}>{it.label}{it.elsewhere ? ` (in ${it.elsewhere})` : ""}</option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function NavLink({ it, on, Icon, count }: { it: NavItem; on: boolean; Icon?: LucideIcon; count?: number }) {
   return (
     <Link href={it.href} aria-current={on ? "page" : undefined}
@@ -73,7 +97,7 @@ function NavLink({ it, on, Icon, count }: { it: NavItem; on: boolean; Icon?: Luc
       className={`flex items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-[12.5px] font-semibold transition ${
         on ? "bg-[#005B96]/10 text-[#005B96]" : "text-[#475569] hover:bg-[#F6F7FB] hover:text-[#0F172A]"}`}>
       {Icon && <Icon size={14} className="shrink-0" />}
-      <span className="min-w-0 flex-1">{it.label}</span>
+      <span className="min-w-0 flex-1 break-words leading-snug">{it.label}</span>
       {count != null && <span className={`rounded-full px-1.5 text-[10.5px] font-bold ${on ? "bg-[#005B96] text-white" : "bg-[#EEF1F5] text-[#475569]"}`}>{count}</span>}
       {it.elsewhere && <ArrowUpRight size={13} className="shrink-0 text-[#94A3B8]" aria-label={`in ${it.elsewhere}`} />}
     </Link>

@@ -2,6 +2,7 @@
    (RichView, ticket timeline). Tailwind preflight resets lists/headings, so the
    document styles live here, scoped to .rte-content. */
 .rte-content { font-size: 11pt; line-height: 1.5; color: #1f2937; word-wrap: break-word; overflow-wrap: anywhere; }
+.rte-content.rte-sm { font-size: 14px; }  /* read views next to 13-14px UI text (KB article) */
 .rte-content > :first-child { margin-top: 0; }
 .rte-content > :last-child { margin-bottom: 0; }
 .rte-content p { margin: 0 0 0.55em; }

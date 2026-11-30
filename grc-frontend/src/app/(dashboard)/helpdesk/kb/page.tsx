@@ -24,9 +24,11 @@ import { ManageCategoriesModal } from "./_categories";
 import { HowThisWorks } from "../_how";
 import { AiSuggest } from "../_ai_assist";
 import { KbTabs } from "./_tabs";
+import { ReviewQueue } from "./_review";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -181,7 +183,7 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
             </div>
             {preview ? (
               <div className="prose prose-sm max-w-none min-h-[220px] rounded-lg border border-slate-200 bg-white p-4">
-                <RichView value={content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Nothing to preview yet._"}</ReactMarkdown></RichView>
+                <RichView value={content} className="rte-sm"><div className="rte-content rte-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_Nothing to preview yet._"}</ReactMarkdown></div></RichView>
               </div>
             ) : (
               <RichEditor value={content} onChange={setContent} legacy="markdown" minHeight={260} placeholder="Symptom, cause, then the step-by-step resolution…"
@@ -222,7 +224,14 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
   );
 }
 
-export default function KnowledgeBasePage() {
+/** One Knowledge base page (owner #22): ?tab=review is the queue of AI drafts from resolved tickets. */
+export default function KnowledgeBase() {
+  const { hasPermission } = usePermissions();
+  const [tab] = useQueryParam<string>("tab", "articles", ["articles", "review"]);
+  return tab === "review" && hasPermission("helpdesk:kb:author") ? <ReviewQueue /> : <KnowledgeBasePage />;
+}
+
+function KnowledgeBasePage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/articles");
   const catsRes = useHd<any>("/helpdesk/kb/categories");
   // the search is in the URL (?q=), like the other lists: Back from an article keeps it

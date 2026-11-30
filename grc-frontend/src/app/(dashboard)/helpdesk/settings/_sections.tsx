@@ -477,6 +477,15 @@ function FeedbackForm({ row, onClose, onSaved }: { row: any | null; onClose: () 
 // read-only summary that links here.
 // ════════════════════════════════════════════════════════════════════════════
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+/** qa7 #5: the SLA policy's "Fill with AI" suggests one of these working patterns (ai_assist_forms.SLA_PATTERNS). */
+type Day = { workday: string; on: boolean; start: string; end: string };
+const PATTERNS: Record<string, (i: number) => Omit<Day, "workday">> = {
+  business: (i) => ({ on: i < 5, start: "09:00", end: "17:00" }),
+  extended: (i) => ({ on: i < 6, start: "08:00", end: "20:00" }),
+  "24x7": () => ({ on: true, start: "00:00", end: "23:59" }),
+};
+const patternOf = (days: Day[]) =>
+  Object.keys(PATTERNS).find((k) => days.every((d, i) => { const p = PATTERNS[k](i); return d.on === p.on && (!d.on || (d.start === p.start && d.end === p.end)); })) || "";
 const hrs = (secs?: number | null) => (secs == null ? "" : String(Math.round((secs / 3600) * 100) / 100));
 
 export function SlaSection() {
@@ -693,6 +702,11 @@ function SlaForm({ row, priorities, holidayLists, onClose, onSaved }: { row: any
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Policy name" required><Input value={serviceLevel} onChange={(e) => setServiceLevel(e.target.value)} placeholder="e.g. Standard" autoFocus /></Field>
+        <AiSuggest form="sla_policy" text={{ service_level: serviceLevel }} fields={{
+          working_pattern: [patternOf(days), (v: string) => PATTERNS[v] && setDays(WEEKDAYS.map((d, i) => ({ workday: d, ...PATTERNS[v](i) })))],
+          apply_sla_for_resolution: [applyResolution, (v: boolean) => setApplyResolution(!!v)],
+          holiday_list_id: [holidayListId, (v: string) => setHolidayListId(String(v ?? ""))],
+        }} />
         <div className="flex flex-wrap gap-5">
           <Toggle checked={enabled} onChange={setEnabled} label="Enabled" />
           <Toggle checked={defaultSla} onChange={setDefaultSla} label="Default policy" />

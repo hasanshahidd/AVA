@@ -52,7 +52,8 @@ export const statusTone = (value: string): string =>
 export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?: Record<string, string> }) {
   if (!value) return <span className="text-slate-300">—</span>;
   const tone = map === STATUS_CHIP ? statusTone(value) : map[key(value)] || "bg-slate-100 text-slate-600";
-  return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>{value}</span>;
+  // qa7 #14: never wraps; a long value is cut with an ellipsis and the full text as its tooltip
+  return <span title={value} className={`inline-block max-w-[16rem] truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-xs font-medium ${tone}`}>{value}</span>;
 }
 
 /** r12: the server's "Not Applicable" reads "Not applicable", as everywhere else (display only). */
@@ -204,9 +205,13 @@ export const changeSlaWaiting = (t: any) =>
 /** The server's live SLA status says no SLA applies (sla_state.live_status: a Cancelled /
  *  Rejected ticket). Every list passes it to SlaBadge so none shows "Met" or "Overdue". */
 export const slaNotApplicable = (t: any): boolean => t?.agreement_status === "Not Applicable";
+/** qa7 #8: the SLA clock is frozen (a Paused status or an open approval; sla.py extends the deadlines on resume),
+ *  so no countdown shows: one truth for the header chip, the SLA card and every list. */
+export const slaPaused = (t: any): boolean => (t?.sla?.agreement_status ?? t?.agreement_status) === "Paused";
 
-export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null, na?: boolean): { label: string; cls: string } {
+export function slaState(due?: string | null, done?: boolean, waiting?: boolean, failed?: boolean, doneAt?: string | null, na?: boolean, paused?: boolean): { label: string; cls: string } {
   if (na) return { label: "Not applicable", cls: "text-slate-400" };
+  if (paused && !done && !failed) return { label: "Paused", cls: "text-slate-500" };
   if (waiting && !done) return { label: "Not started", cls: "text-slate-400" };
   if (!due) return { label: "—", cls: "text-slate-300" };
   const t = utcDate(due).getTime();
@@ -222,8 +227,8 @@ export function slaState(due?: string | null, done?: boolean, waiting?: boolean,
   return { label: `in ${span}`, cls: m < 120 ? "text-amber-600" : "text-slate-500" };
 }
 
-export function SlaBadge({ due, done, waiting, failed, doneAt, na }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean }) {
-  const s = slaState(due, done, waiting, failed, doneAt, na);
+export function SlaBadge({ due, done, waiting, failed, doneAt, na, paused }: { due?: string | null; done?: boolean; waiting?: boolean; failed?: boolean; doneAt?: string | null; na?: boolean; paused?: boolean }) {
+  const s = slaState(due, done, waiting, failed, doneAt, na, paused);
   return <span className={`text-xs font-medium ${s.cls}`}>{s.label}</span>;
 }
 

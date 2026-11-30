@@ -31,7 +31,7 @@ import {
 import { useScrollRestore } from "../_scroll";
 import { averageOf, createdIn, percentOf, useDrill } from "../_drill";
 import { HowThisWorks } from "../_how";
-import { Chip, PRIORITY_CHIP, SlaBadge, slaNotApplicable, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, SlaBadge, slaNotApplicable, slaPaused, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
 import { TatCard } from "../_tat";
 import { useQueryParam } from "@/lib/useQueryParam";
@@ -292,7 +292,7 @@ export default function HelpDeskDashboard() {
                         <span className="font-mono text-[11px] text-[#94A3B8]">#{t.name}</span>
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F172A]">{t.subject || "(no subject)"}</span>
                         <Chip value={t.priority} map={PRIORITY_CHIP} />
-                        <span className="hidden w-24 text-right sm:block"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} /></span>
+                        <span className="hidden w-24 text-right sm:block"><SlaBadge due={t.resolution_by || t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} paused={slaPaused(t)} /></span>
                       </Link>
                     </li>
                   ))}

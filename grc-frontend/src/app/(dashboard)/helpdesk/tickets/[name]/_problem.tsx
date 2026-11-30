@@ -31,7 +31,7 @@ function Field({ label, value, empty, placeholder, canEdit, draft, onEdit, onDra
   draft: string | null; onEdit: () => void; onDraft: (v: string) => void; onSave: () => void; onCancel: () => void; busy: boolean;
 }) {
   return (
-    <div className="rounded-lg border border-[#EEF1F5] bg-[#F9FAFC] p-3">
+    <div className="min-w-0 rounded-lg border border-[#EEF1F5] bg-[#F9FAFC] p-3">
       <div className="flex items-center gap-2">
         <Label>{label}</Label>
         {canEdit && draft === null && (
@@ -126,7 +126,8 @@ export function ProblemRecord({ t, onChanged, onRunRca }: { t: any; onChanged: (
         <span className="text-[12px] text-[#64748B]">Impact <b className="text-[#0F172A]">{t.impact ? humanize(t.impact) : "not set"}</b></span>
         <span className="text-[12px] text-[#64748B]">Urgency <b className="text-[#0F172A]">{t.urgency ? humanize(t.urgency) : "not set"}</b></span>
       </div>
-      <div className="grid gap-3 2xl:grid-cols-2">
+      {/* qa7 #2: minmax(0,1fr) columns + min-w-0 cells: the editor's ribbon must not widen the column */}
+      <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
         {FIELDS.map((f) => (
           <Field key={f.key} label={f.label} value={t[f.key]} empty={f.empty} placeholder={f.placeholder} canEdit={canManage}
             draft={drafts[f.key] ?? null} busy={busy === f.key}

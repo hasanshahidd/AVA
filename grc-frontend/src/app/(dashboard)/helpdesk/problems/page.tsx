@@ -9,7 +9,7 @@
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { Bug, Inbox, Search } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, slaStatusLabel, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, slaPaused, slaStatusLabel, timeAgo, useHd } from "../_ui";
 import { Btn } from "../_admin";
 import { ProblemPanel, linkedIds } from "./_panel";
 import { NewTicketDialog } from "../_newticket";
@@ -97,7 +97,7 @@ export default function HelpDeskProblems() {
                     ? <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Recorded</span>
                     : <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">Pending</span>}
                 </td>
-                <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} /></td>
+                <td className="px-4 py-2.5"><SlaBadge due={t.response_by} done={/resolved|closed/i.test(t.status || "")} failed={t.agreement_status === "Failed"} na={slaNotApplicable(t)} paused={slaPaused(t)} /></td>
                 <td className="px-4 py-2.5 text-[11.5px] text-[#94A3B8]">{timeAgo(t.created)}</td>
                 <td className="px-4 py-2.5 text-right">
                   <Btn variant="ghost" onClick={() => setActive(t)}>Manage</Btn>

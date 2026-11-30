@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { Clock, Pencil, X } from "lucide-react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
-import { SlaBadge, changeSlaWaiting, slaWord } from "../../_ui";
+import { SlaBadge, changeSlaWaiting, slaPaused, slaWord } from "../../_ui";
 import { fmtDateTime } from "../../_dates";
 import { NoResponseBadge } from "./_lifecycle";
 
@@ -16,7 +16,7 @@ export function SlaVerdict({ t }: { t: any }) {
   const sla = t?.sla || {};
   if (!sla.agreement_status || changeSlaWaiting(t)) return null;
   const tone = sla.breached || sla.agreement_status === "Failed" ? "bg-red-100 text-red-700"
-    : sla.cancelled ? "bg-slate-100 text-slate-500"
+    : sla.cancelled || slaPaused(t) ? "bg-slate-100 text-slate-500"
     : /fulfilled|met/i.test(sla.agreement_status) ? "bg-emerald-50 text-emerald-700" : "bg-sky-50 text-sky-700";
   return (
     <span title="Service level agreement" className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>
@@ -43,6 +43,7 @@ export function SlaCard({ t, priorities, canEdit, onPriority }: {
   const [edit, setEdit] = useState(false);
   const sla = t.sla || {};
   const waiting = changeSlaWaiting(t);
+  const paused = !waiting && slaPaused(t);
   return (
     <div className="rounded-xl border border-[#E2E5EC] bg-white p-3">
       <div className="mb-1 flex items-center gap-2">
@@ -57,11 +58,12 @@ export function SlaCard({ t, priorities, canEdit, onPriority }: {
       </div>
       <Due label="First response by" when={t.response_by}
         badge={t.status_category === "Resolved" && !sla.first_responded_on ? <NoResponseBadge t={t} sla={sla} />
-          : <SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={waiting} />} />
+          : <SlaBadge due={t.response_by} done={!!sla.first_responded_on || doneRe.test(t.status || "")} doneAt={sla.first_responded_on} waiting={waiting} paused={paused} />} />
       <Due label="Resolution by" when={t.resolution_by}
         badge={sla.cancelled ? <span className="text-xs font-medium text-slate-400">Not applicable</span>
-          : <SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={waiting} />} />
+          : <SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={waiting} paused={paused} />} />
       {waiting && <p className="m-0 mt-1 text-[11.5px] text-[#64748B]">The clock starts once the change is approved.</p>}
+      {paused && <p className="m-0 mt-1 text-[11.5px] text-[#64748B]">The SLA clock is paused while this ticket waits (an approval or a waiting status). The deadlines move on by the paused time when work resumes.</p>}
       {edit && (
         <div className="mt-2 space-y-1.5 rounded-lg bg-[#F9FAFC] p-2.5">
           <p className="m-0 text-[11.5px] text-[#64748B]">

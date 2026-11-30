@@ -41,14 +41,26 @@ export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: 
 export const pickTab = (tab: string | null | undefined, tabs: TabId[]): TabId =>
   tabs.includes(tab as TabId) ? (tab as TabId) : "conversation";
 
-export type ActionId = "declare_major" | "run_rca" | "incident_report";
+export type ActionId =
+  | "reply" | "escalate" | "macro" | "convert_problem" | "raise_change" | "declare_major" | "run_rca" | "incident_report";
 
-/** The process-specific header actions (Reply / Resolve / Escalate / Convert have their own rules in their components). */
+/** Closed or cancelled: nothing more happens on it except Reopen (where the workflow allows) and reading. */
+export const isClosed = (t: ViewTicket) =>
+  (t.status_category || "").toLowerCase() === "closed" || /^(closed|cancelled|canceled)$/i.test(t.status || "");
+
+/** The header actions that can actually be used on this process in this state (Resolve / Close / Reopen follow
+ *  the server's next_statuses and can_resolve). Finished tickets keep only reading actions (and Reply while
+ *  resolved, to talk to the requester); closed or cancelled ones keep none of these. */
 export function headerActions(t: ViewTicket, o: { isMajor?: boolean; isChild?: boolean; canEdit?: boolean; canManage?: boolean; rcaApproved?: boolean }): ActionId[] {
   const out: ActionId[] = [];
+  const p = processOf(t);
   const open = !isFinished(t);
-  if (o.canManage && processOf(t) === "incident" && open && !o.isMajor && !o.isChild) out.push("declare_major");
-  if (o.canEdit && hasRca(t, !!o.isMajor)) out.push("run_rca");
+  if (!isClosed(t)) out.push("reply");
+  if (open) out.push("escalate", "macro");
+  if (o.canManage && open && p === "incident") out.push("convert_problem");
+  if (o.canManage && open && (p === "incident" || p === "problem")) out.push("raise_change");
+  if (o.canManage && p === "incident" && open && !o.isMajor && !o.isChild) out.push("declare_major");
+  if (o.canEdit && open && hasRca(t, !!o.isMajor)) out.push("run_rca");
   if (hasRca(t, !!o.isMajor) && o.rcaApproved) out.push("incident_report");
   return out;
 }
@@ -59,12 +71,14 @@ export type AiItem = { id: "reply" | "summary" | "resolution" | "rca" | "kb"; la
 export function aiMenu(t: ViewTicket, o: { isMajor?: boolean; canEdit?: boolean; canResolve?: boolean }): AiItem[] {
   const done = isFinished(t);
   const items: AiItem[] = [
-    { id: "reply", label: "Suggest a reply", hint: "Drafts a reply from your knowledge base into the reply box." },
+    { id: "reply", label: "Suggest a reply", hint: "Drafts a reply from your knowledge base into the reply box.",
+      disabled: isClosed(t) ? "This ticket is closed: reopen it to reply." : undefined },
     { id: "summary", label: "Summarise the thread", hint: "A short summary: what is needed, done so far, next step." },
     { id: "resolution", label: "Suggest a resolution", hint: "Opens Resolve with the AI's resolution code and notes.",
       disabled: done ? "This ticket is already resolved." : !o.canResolve ? "This ticket can't be resolved from here yet." : undefined },
     { id: "rca", label: "Run root-cause analysis", hint: "Collects the evidence and writes a draft RCA for review.",
-      disabled: !hasRca(t, !!o.isMajor) ? "Runs on problems and major incidents." : !o.canEdit ? "You need edit rights to run it." : undefined },
+      disabled: !hasRca(t, !!o.isMajor) ? "Runs on problems and major incidents." : !o.canEdit ? "You need edit rights to run it."
+        : done ? "This ticket is finished: reopen it to run a new analysis." : undefined },
     { id: "kb", label: "Draft a knowledge article", hint: "Turns the symptom and resolution into a draft KB article.",
       disabled: done ? undefined : "Available once the ticket is resolved." },
   ];
