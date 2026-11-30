@@ -2745,6 +2745,47 @@ def list_asset_service_logins(
     ]}
 
 
+@router.get("/{asset_id}/scan-logins")
+def get_asset_scan_logins(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The saved logins this asset is scanned with, read by the rules the scans themselves use (names only,
+    never a secret). Two separate stores:
+      * connection         - the CIS-scan login (IntegrationConnection, encrypted): the one a per-asset CIS scan
+                             binds to (connection_matcher.pick_for_asset). A database set up with its own login
+                             (POST /setup-software mode=scan) gets one; a host's WinRM/SSH login is one too.
+      * credential_profile - the agentless discovery login (CredentialProfile, `credential_profile_id`): what
+                             discovery promoted the host with and what the vulnerability-scan launcher uses as
+                             "the host's own login".
+    """
+    from ..models import IntegrationConnection
+    from ..models._47_asset_discovery_models import CredentialProfile
+    from ..modules.compliance_plugins.services.connection_matcher import pick_for_asset
+
+    asset = _tenant_asset_or_404(db, current_user, asset_id)
+    active = db.query(IntegrationConnection).filter(
+        IntegrationConnection.tenant_id == asset.tenant_id, IntegrationConnection.is_active.is_(True),
+    ).order_by(IntegrationConnection.id).all()
+    c = pick_for_asset(asset, active)
+    prof = None
+    if getattr(asset, "credential_profile_id", None):
+        prof = db.query(CredentialProfile).filter(
+            CredentialProfile.id == asset.credential_profile_id, CredentialProfile.tenant_id == asset.tenant_id,
+        ).first()
+    return {
+        "asset_id": asset.id,
+        "connection": {
+            "id": c.id, "name": c.connection_name, "type": c.integration_type, "host": c.console_url,
+            "port": c.console_port, "username": c.username, "status": c.status,
+        } if c else None,
+        "credential_profile": {
+            "id": prof.id, "name": prof.name, "kind": prof.kind, "username": prof.username,
+        } if prof else None,
+    }
+
+
 def _infer_service_kind(asset) -> Optional[str]:
     key = (getattr(asset, "os_normalized", "") or getattr(asset, "name", "") or "").lower()
     for token, kind in (("postgres", "postgres"), ("mysql", "mysql"), ("mariadb", "mysql"),

@@ -15,7 +15,7 @@ import re
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Set
 
-from .data import SIMPLE, Ctx, Row, haystack, values
+from .data import SIMPLE, Ctx, Row, text_match, values
 from .qparse import QueryError, build_tree, entity_words, normalize_cond, parse, to_text, to_words
 from .schema import ENTITIES, FILTERS, MAX_DEPTH, PALETTE_ORDER, SEVERITIES, TYPE_WORDS, Entity, Field, filter_reach
 from .versions import compare, vkey
@@ -32,7 +32,7 @@ FACET_VALUES = 8
 PALETTE_RELATIONS = {
     "assets": ("findings", "advisories", "agents", "packages"), "findings": ("assets", "advisories", "tickets"),
     "cves": ("assets", "findings", "advisories", "tickets"), "advisories": ("cves", "assets", "findings"),
-    "hosts": ("assets",), "packages": ("assets",), "services": ("assets",), "agents": ("assets",),
+    "hosts": ("assets",), "packages": ("assets", "findings"), "services": ("assets",), "agents": ("assets",),
     "pentest_runs": ("assets", "pentest_findings"), "pentest_findings": ("assets",),
 }
 
@@ -100,10 +100,8 @@ def match_rows(ctx: Ctx, key: str, node: Dict[str, Any]) -> List[Row]:
     for row in ctx.rows(key):
         if not all(test(ctx, ent, row, c) for c in where):
             continue
-        if words:
-            hay = haystack(ctx, key, row)
-            if not all(w in hay for w in words):
-                continue
+        if words and not text_match(ctx, key, row, words):
+            continue
         if all(bool(edge.get(row["id"], _NONE) & ids) == have for edge, ids, have in rels):
             out.append(row)
     return out
@@ -143,6 +141,9 @@ def kit_target(ctx: Ctx, key: str, row: Row, rel: str, ids: Set[Any]) -> Optiona
             filters, kw = {"asset": str(row["id"])}, {"asset": str(row["id"])}
         elif key == "cves":
             filters, kw = {"q": str(row["id"])}, {"search": str(row["id"])}
+        elif key == "packages":
+            # named by id: the kit's `ids` keeps the basis rows standing for these ids, i.e. exactly these findings
+            return {"entity": kit, "filters": {"ids": ",".join(str(i) for i in sorted(ids))}, "title": title}
         else:
             return None
         # one basis scan per row and store (the palette asks again on every keystroke)

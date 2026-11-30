@@ -27,7 +27,7 @@ Usage mirrors the old ``connections_by_host`` dict pattern:
 from __future__ import annotations
 
 import ipaddress
-from typing import List
+from typing import List, Optional
 
 
 def _norm(s) -> str:
@@ -97,6 +97,43 @@ def candidates_for_asset(asset, index: dict) -> list:
                 seen.add(id(c))
                 out.append(c)
     return out
+
+
+def preferred_runner_for_asset(a) -> Optional[str]:
+    """Derive the integration_type the operator likely wants to probe
+    for this asset. Reads vendor first (operator-curated, more reliable
+    than os_normalized which may be missing on manual rows), then os."""
+    v = (a.vendor or "").lower().strip()
+    if v == "postgresql": return "postgres_sql"
+    if v == "mysql": return "mysql_sql"
+    if v == "oracle": return "oracle_sql"
+    # vendor='Microsoft' can mean Windows OR MSSQL — disambiguate by
+    # asset_type. Application + Microsoft → SQL Server.
+    if v == "microsoft" and (a.asset_type or "") == "application":
+        return "mssql_sql"
+    if v == "iis": return "windows_winrm"
+    if v in ("apache", "nginx", "tomcat", "red hat"): return "linux_ssh"
+    # OS-normalized signal is the secondary source.
+    k = (a.os_normalized or "").lower()
+    if k.startswith("postgresql") or k.startswith("postgres"): return "postgres_sql"
+    if k.startswith("mysql") or k.startswith("mariadb"): return "mysql_sql"
+    if k.startswith("mssql") or k.startswith("sql-server"): return "mssql_sql"
+    if k.startswith("oracle-db") or k.startswith("oracle"): return "oracle_sql"
+    if k.startswith("windows") or k.startswith("iis"): return "windows_winrm"
+    if any(k.startswith(p) for p in ("ubuntu","linux","debian","centos","rhel","amazon-linux","rocky","almalinux","oraclelinux","tomcat","apache","nginx")):
+        return "linux_ssh"
+    return None
+
+
+def pick_for_asset(asset, connections):
+    """THE connection a per-asset scan binds to (and the asset page names as its saved login): among the
+    connections targeting the asset (candidates_for_asset), the one of the runner the asset needs
+    (preferred_runner_for_asset: a PostgreSQL child of a Windows host -> its postgres_sql login, not the host's
+    WinRM login), else the best-key match. None when nothing targets the asset."""
+    cands = candidates_for_asset(asset, build_index(connections))
+    want = preferred_runner_for_asset(asset)
+    fit = next((c for c in cands if c.integration_type == want), None) if want else None
+    return fit or (cands[0] if cands else None)
 
 
 if __name__ == "__main__":  # runnable self-check: python -m ...connection_matcher
