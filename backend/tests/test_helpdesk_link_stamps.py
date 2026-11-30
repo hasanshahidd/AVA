@@ -1,6 +1,6 @@
 """r14 G2: every relation on the Related tab and the parent/child card says who linked it and when.
 Each create path stamps (linked_by, linked_at); the related / family blocks return linked_by_name /
-linked_at; a link made before stamps existed returns neither."""
+linked_at; a link made before stamps existed uses what the tickets recorded (qa5), else neither."""
 import os
 
 os.environ.setdefault("SESSION_SECRET", "test-link-stamps")
@@ -102,12 +102,19 @@ def test_parent_and_child_links_show_who(db):
     assert _stamped(fam.block(db, T, b)["parent"])
 
 
-def test_links_made_before_stamps_show_nothing(db):
+def test_links_made_before_stamps_use_what_the_ticket_recorded(db):
+    """qa5: a link from before stamps still says who/when where the tickets record it: a raised ticket was linked
+    by its raiser as it was made; a later link has its time from the activity log; nothing when neither is known."""
     inc = _t(db)
-    prb = _t(db, "problem", linked_incident_ids=f"[{inc.id}]")
-    chg = _t(db, "change", origin_ticket_id=inc.id, origin_process="incident")
+    prb = _t(db, "problem", linked_incident_ids=f"[{inc.id}]")  # no stamp, no log: unknown
+    chg = _t(db, "change", origin_ticket_id=inc.id, origin_process="incident", raised_by=ME)  # raised from inc
+    logged = _t(db, "problem", linked_incident_ids=f"[{inc.id}]")
+    db.add(HDTicketActivity(tenant_id=T, ticket_id=logged.id, action=f"linked incident #{inc.id}"))
     db.add(HDTicketParentLink(tenant_id=T, child_id=chg.id, parent_id=inc.id, created_by=None))
     db.commit()
-    for ref in (_rel(db, prb)["incidents"][0], _rel(db, inc)["problems"][0], _rel(db, chg)["origin"],
-                fam.block(db, T, chg)["parent"]):
-        assert "linked_by_name" not in ref and "linked_at" not in ref
+    unknown = _rel(db, prb)["incidents"][0]
+    assert "linked_by_name" not in unknown and "linked_at" not in unknown
+    for ref in (fam.block(db, T, chg)["parent"], _rel(db, logged)["incidents"][0]):  # the time is known, not who
+        assert "linked_by_name" not in ref and ref["linked_at"].endswith("Z")
+    assert _stamped(_rel(db, chg)["origin"])
+    assert _stamped(next(c for c in _rel(db, inc)["changes"] if c["name"] == str(chg.id)))

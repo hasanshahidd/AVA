@@ -141,6 +141,31 @@ def add_linked_by(db: Session, items: list) -> None:
     for ref, by, at in items:
         if ref is not None and by:
             ref.update(linked_by_name=name_of(names, by), linked_at=iso(at))
+        elif ref is not None and at:  # qa5: a link from before stamps, found in the activity log: when, not who
+            ref.update(linked_at=iso(at))
+
+
+def _unstamped(db: Session, tid: int, missing: list) -> list:
+    """qa5: (ref, email, when) for links made before r14 stamped them: the holder's "linked ..." activity row gives
+    the time; a ticket raised / converted from the other with no such row was linked by its raiser as it was made."""
+    from ...models import HDTicketActivity  # lazy, like the other optional lookups here
+    holders = {t.id: t for t in db.query(HDTicket).filter(
+        HDTicket.tenant_id == tid, HDTicket.id.in_({h for _, h, _ in missing})).all()}
+    acts = (db.query(HDTicketActivity.ticket_id, HDTicketActivity.action, HDTicketActivity.created_at)
+            .filter(HDTicketActivity.tenant_id == tid, HDTicketActivity.ticket_id.in_(set(holders)),
+                    HDTicketActivity.action.like("linked %")).all())
+    out = []
+    for ref, h, r in missing:
+        t = holders.get(h)
+        if t is None:
+            continue
+        said = (f"linked incident #{r}", f"linked to #{r}")
+        when = max((at for tk, action, at in acts if tk == h and action in said and at), default=None)
+        if when:  # linked after it was made: the log has when, not who
+            out.append((ref, None, when))
+        elif t.origin_ticket_id == r:  # raised from it: its raiser linked it as it was made
+            out.append((ref, t.raised_by, t.created_at))
+    return out
 
 
 def _stamped(db: Session, tid: int, pairs: list) -> None:
@@ -153,7 +178,8 @@ def _stamped(db: Session, tid: int, pairs: list) -> None:
                     HDTicketLinkStamp.related_id.in_({r for _, _, r in pairs})).all())
     got = {(s.ticket_id, s.related_id): s for s in rows}
     items = [(ref, got[(h, r)].linked_by, got[(h, r)].linked_at) for ref, h, r in pairs if (h, r) in got]
-    add_linked_by(db, items)
+    missing = [(ref, h, r) for ref, h, r in pairs if (h, r) not in got]
+    add_linked_by(db, items + (_unstamped(db, tid, missing) if missing else []))
 
 
 def related_block(db: Session, tid: int, ticket: HDTicket) -> dict:
