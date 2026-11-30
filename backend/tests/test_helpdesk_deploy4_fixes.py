@@ -112,3 +112,41 @@ def test_disabled_chain_does_not_count(cat_db):
 def test_to_rate_rule(row, want):
     from grc.modules.helpdesk_native import portal_home
     assert portal_home.to_rate(row) is want
+
+
+# ─── B6: KB capture says the real AI state; "Publish for agents now" applies to earlier drafts ──
+from tests.test_helpdesk_ai_kb import ai, db as kb_db  # noqa: E402,F401 — the ai-kb fixtures (AI mocked)
+from grc.models import HDArticle, HDKBCapture, HDKBCaptureSettings  # noqa: E402
+from grc.modules.helpdesk_native import kb_ai, kb_capture  # noqa: E402
+
+
+def test_ai_note_only_when_ai_is_off(kb_db, monkeypatch):
+    monkeypatch.setattr(kb_ai, "ai_on", lambda db, tid: True)
+    on = kb_capture.settings_dict(kb_db, 1)
+    assert on["ai"] is True and on["ai_note"] is None
+    monkeypatch.setattr(kb_ai, "ai_on", lambda db, tid: False)
+    off = kb_capture.settings_dict(kb_db, 1)
+    assert off["ai"] is False and "No AI is connected" in off["ai_note"]
+
+
+def test_draft_captured_under_draft_mode_follows_publish_for_agents(kb_db, ai):
+    kb_db.add(HDKBCaptureSettings(tenant_id=1, mode="draft"))
+    kb_db.commit()
+    row = kb_capture.capture(kb_db, 1, 1)
+    assert row.state == "drafted" and kb_db.get(HDArticle, row.article_id).status == "Draft"
+    assert kb_capture.apply_mode(kb_db, 1) == 0  # still draft mode: nothing moves
+    kb_capture.save_settings(kb_db, 1, kb_capture.SettingsBody(mode="publish_internal"), "admin@x")
+    kb_db.expire_all()
+    art = kb_db.get(HDArticle, row.article_id)
+    assert art.status == "Published" and art.visibility == "internal"
+    assert kb_capture.apply_mode(kb_db, 1) == 0  # idempotent
+
+
+def test_capture_anyway_draft_is_left_for_its_reviewer(kb_db, ai):
+    kb_db.add(HDKBCaptureSettings(tenant_id=1, mode="draft"))
+    kb_db.commit()
+    row = kb_capture.capture(kb_db, 1, 1, force=True, actor="author@x")
+    kb_db.query(HDKBCaptureSettings).update({"mode": "publish_internal"})
+    kb_db.commit()
+    assert kb_capture.apply_mode(kb_db, 1) == 0
+    assert kb_db.get(HDArticle, row.article_id).status == "Draft"

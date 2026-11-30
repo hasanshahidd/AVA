@@ -29,7 +29,7 @@ import { confirmDialog } from "../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
 
 type View = "review" | "published" | "skipped";
-type Settings = { mode: string; min_agent_replies: number; skip_codes: string[]; codes: string[]; ai: boolean; ai_note: string };
+type Settings = { mode: string; min_agent_replies: number; skip_codes: string[]; codes: string[]; ai: boolean; ai_note: string | null };
 type Item = {
   id: number; status: string; reason?: string | null; tags: string[]; created?: string; publish_requested: boolean;
   ticket: { name: string; subject?: string | null; resolution_code?: string | null };
@@ -257,7 +257,7 @@ export function ReviewQueue() {
         Skipped with the reason; &quot;Capture anyway&quot; writes one on request. First connect an AI provider in Settings →
         AI, then choose the mode with Settings on this page.
       </HowThisWorks>
-      {s && !s.ai && <p className="text-[12px] text-slate-400">{s.ai_note}</p>}
+      {s && !s.ai && s.mode !== "off" && s.ai_note && <p className="text-[12px] text-amber-700">{s.ai_note}</p>}
       {s && (
         <p className="text-[12px] text-slate-500">
           Capture: <span className="font-medium text-slate-700">{MODES[s.mode] || s.mode}</span>

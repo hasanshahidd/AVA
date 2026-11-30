@@ -1377,10 +1377,12 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     from . import change  # r7-flow: a submitted change still showing Draft
     from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
     from . import kb_visibility  # r13: platform how-to articles are agents-only
+    from . import kb_capture  # deploy 4
     for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
                   category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
                   cancelled_end.heal, kb_visibility.heal, seed_hd_roles,  # r12: preset roles regain missing perms on boot
-                  approvals.heal_ended_pending):  # deploy 4: closed tickets no longer "Waiting for approval"
+                  approvals.heal_ended_pending,  # deploy 4: closed tickets no longer "Waiting for approval"
+                  kb_capture.apply_mode):  # deploy 4: earlier AI drafts follow "Publish for agents now"
         try:
             db.rollback()
             result = _heal(db, tid)
