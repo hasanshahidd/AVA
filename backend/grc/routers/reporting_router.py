@@ -140,7 +140,7 @@ _HD_STD: Dict[str, tuple] = {   # key -> (label, [(column, header), ...])
     "hd_std_agent_performance": ("Help Desk: Agent performance (last 30 days)", [
         ("agent", "Agent"), ("assigned", "Assigned"), ("resolved", "Resolved"), ("open_now", "Open now"),
         ("avg_first_response_hours", "Avg first response"), ("avg_resolution_hours", "Avg resolution"),
-        ("resolution_sla_pct", "Resolution within SLA %"), ("fcr_pct", "First-contact resolution %"),
+        ("sla_pct", "SLA met % (met / met + breached)"), ("fcr_pct", "First-contact resolution %"),
         ("utilisation_pct", "Utilisation %"), ("logged_hours", "Logged hours")]),
     "hd_std_change_success": ("Help Desk: Change success rate", [
         ("month", "Month"), ("reviewed", "Reviewed"), ("successful", "Successful"),
