@@ -59,8 +59,9 @@ def fixes_enabled(tid) -> bool:
 
 
 def is_analysable(ticket) -> bool:
-    """RCA runs on Problems and on major incidents."""
-    return (ticket.process or "incident") == "problem" or bool(getattr(ticket, "is_major", False))
+    """RCA runs on Problems and on every incident (owner 30 Nov: the full RCA on the incident itself, not only on
+    major ones); a failed change reaches it through a Problem, a service request never."""
+    return (ticket.process or "incident") in ("problem", "incident")
 
 
 def has_incident_report(ticket) -> bool:

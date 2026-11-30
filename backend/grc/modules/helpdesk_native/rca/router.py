@@ -73,7 +73,7 @@ def _ticket(db: Session, tid, name: str) -> HDTicket:
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket not found")
     if not service.is_analysable(ticket):
-        raise HTTPException(status_code=400, detail="Root cause analysis runs on Problems and major incidents.")
+        raise HTTPException(status_code=400, detail="Root cause analysis runs on incidents and Problems (a failed change through a Problem).")
     return ticket
 
 

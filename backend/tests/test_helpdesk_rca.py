@@ -182,9 +182,11 @@ def test_without_an_ai_key_the_run_is_refused_cleanly(db, client, monkeypatch):
     assert db.query(HDRcaAnalysis).count() == 0
 
 
-def test_rca_runs_only_on_problems_and_major_incidents_of_the_tenant(db, client, ai, tenant):
-    plain = _ticket(db)
-    assert client.post(f"/helpdesk/tickets/{plain.id}/rca").status_code == 400
+def test_rca_runs_on_problems_and_incidents_of_the_tenant(db, client, ai, tenant):
+    # owner 30 Nov: every incident runs the full RCA itself; a service request never does
+    request = _ticket(db, process="service_request")
+    assert client.post(f"/helpdesk/tickets/{request.id}/rca").status_code == 400
+    assert client.post(f"/helpdesk/tickets/{_ticket(db).id}/rca").status_code < 300, "a plain incident runs it"
     problem = _problem(db)
     tenant["tid"] = 2
     assert client.get(f"/helpdesk/tickets/{problem.id}/rca").status_code == 404
@@ -290,7 +292,6 @@ def test_every_incident_gets_the_incident_report_drafted_by_ai_and_masked(db, cl
     from grc.modules.helpdesk_native.rca.incident_report import templates
     plain = _ticket(db, description=f"VPN drops every hour; key {SECRET} pasted by the user")
     base = f"/helpdesk/tickets/{plain.id}/rca"
-    assert client.post(base).status_code == 400  # the RCA itself: Problems and major incidents only
     got = client.get(f"{base}/report")
     assert got.status_code == 200 and got.json()["latest"] is None and got.json()["templates"]
 

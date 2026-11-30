@@ -40,17 +40,17 @@ def _t(process="incident", status="Open", priority=None, major=False, pir=None):
 
 @pytest.mark.parametrize("ticket,linked,expect", [
     (_t("problem"), False, ("own", True, False)),
-    (_t(major=True), False, ("own", True, False)),
+    (_t(major=True), False, ("own", True, True)),
     (_t("problem", status="Closed"), False, ("own", True, False)),  # its RCA stays viewable
-    (_t(), False, ("problem", True, True)),                          # every incident, whatever its priority
-    (_t(priority="P1 – Critical"), False, ("problem", True, True)),
-    (_t(priority="P5 – Planning"), False, ("problem", True, True)),
-    (_t(priority="P3 – Medium"), False, ("problem", True, True)),
-    (_t(), True, ("problem", True, False)),                          # linked: the problem's RCA covers it
-    (_t(status="Closed", priority="P1"), False, ("problem", True, False)),
-    (_t(status="Cancelled"), True, ("problem", True, False)),        # view only
-    (_t(status="Resolved"), False, ("problem", True, True)),         # resolved may still look for the cause
-    (_t(status="Closed"), False, ("problem", True, False)),          # closed: the tab explains, no new find
+    (_t(), False, ("own", True, True)),                          # every incident, whatever its priority
+    (_t(priority="P1 – Critical"), False, ("own", True, True)),
+    (_t(priority="P5 – Planning"), False, ("own", True, True)),
+    (_t(priority="P3 – Medium"), False, ("own", True, True)),
+    (_t(), True, ("own", True, False)),                          # linked: the problem's RCA covers it
+    (_t(status="Closed", priority="P1"), False, ("own", True, False)),
+    (_t(status="Cancelled"), True, ("own", True, False)),        # view only
+    (_t(status="Resolved"), False, ("own", True, True)),         # resolved may still look for the cause
+    (_t(status="Closed"), False, ("own", True, False)),          # closed: the tab explains, no new find
     (_t("change", pir={"outcome": "failed"}), False, ("problem", True, True)),
     (_t("change", pir={"outcome": "rolled_back"}), False, ("problem", True, True)),
     (_t("change", pir={"outcome": "successful"}), False, ("problem", False, False)),
@@ -62,7 +62,7 @@ def _t(process="incident", status="Open", priority=None, major=False, pir=None):
 def test_rules(ticket, linked, expect):
     r = rules(ticket, linked)
     assert (r["mode"], r["tab"], r["find"]) == expect
-    assert (r["why"] is None) == (r["find"] or r["mode"] == "own")
+    assert (r["why"] is None) == (r["find"] or ticket.process == "problem")
 
 
 # ─── the endpoint ────────────────────────────────────────────────────────────
@@ -131,11 +131,27 @@ def test_find_root_cause_raises_a_problem_links_it_and_runs_the_rca(db, client, 
     assert "rca.find_root_cause" in {a.action for a in db.query(AuditLog).all()}
     # the incident's RCA tab now shows the problem's RCA; a second find is refused (one problem covers it)
     view = client.get(f"/helpdesk/tickets/{inc.id}/root-cause").json()
-    assert view["rules"] == {"mode": "problem", "tab": True, "find": False, "why": root_cause.WHY_LINKED}
+    assert view["rules"] == {"mode": "own", "tab": True, "find": False, "why": root_cause.WHY_LINKED}
     assert view["problem"]["name"] == str(problem.id)
     assert view["problem"]["analysis"]["status"] == "done"
     assert view["problem"]["analysis"]["cause"].startswith("The rotated certificate")
     assert client.post(f"/helpdesk/tickets/{inc.id}/find-root-cause", json={}).status_code == 400
+
+
+def test_every_incident_runs_its_own_rca_and_tracks_it_as_a_problem(db, client, ai):
+    """owner 30 Nov: the full RCA on the incident itself; "Track as a problem" starts the problem from it."""
+    from grc.modules.helpdesk_native.rca import service
+    inc = _ticket(db, description="Gateway returns TLS errors")
+    assert service.is_analysable(inc) and not service.is_analysable(_t("service_request"))
+    assert not service.is_analysable(_t("change", pir={"outcome": "failed"})), "a failed change goes through a problem"
+    db.add(HDRcaAnalysis(tenant_id=1, incident_id=inc.id, status="done", approved_by="mgr@x",
+                         approved_at=datetime.datetime(2026, 11, 30, 9), approved_root_cause="Expired TLS certificate"))
+    db.commit()
+    out = client.post(f"/helpdesk/tickets/{inc.id}/find-root-cause", json={}).json()
+    problem = db.get(HDTicket, int(out["problem"]))
+    assert out["prefilled"] == ["root_cause"] and out["rca_started"] is False
+    assert problem.root_cause == "Expired TLS certificate"
+    assert db.query(HDRcaAnalysis).filter_by(incident_id=problem.id).count() == 0, "no second analysis"
 
 
 def test_link_to_an_open_problem_the_agent_picks_and_the_suggestion(db, client, ai):
@@ -160,14 +176,14 @@ def test_link_to_an_open_problem_the_agent_picks_and_the_suggestion(db, client, 
     ({"process": "service_request"}, 400),
     ({"status_id": 3}, 400),                                       # cancelled: view only
     ({"status_id": 2}, 400),                                       # closed
-    ({"is_major": True}, 400),                                     # runs its own RCA
+    ({"process": "problem"}, 400),                                 # a problem runs its own RCA
     ({"process": "change", "pir": json.dumps({"outcome": "successful"})}, 400),
 ])
 def test_refused(db, client, fields, status):
     t = _ticket(db, **fields)
     r = client.post(f"/helpdesk/tickets/{t.id}/find-root-cause", json={})
     assert r.status_code == status and r.json()["detail"]
-    assert db.query(HDTicket).filter_by(process="problem").count() == 0
+    assert db.query(HDTicket).filter(HDTicket.process == "problem", HDTicket.id != t.id).count() == 0
 
 
 def test_failed_change_raises_its_problem(db, client, ai):
