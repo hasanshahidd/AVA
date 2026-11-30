@@ -90,13 +90,24 @@ def _lookup(scope: Dict[str, Any], path: str) -> Any:
     return cur
 
 
+def _secret_ref(m: "re.Match", scope: Dict[str, Any]) -> bool:
+    """{{secret.x}} stays literal unless the caller put the decrypted secrets in scope (only the
+    integration steps do, at call time). So secrets never land in step params, outputs or logs."""
+    return m.group(1).startswith("secret.") and "secret" not in scope
+
+
+def _kept(m: "re.Match") -> str:
+    return "{{" + m.group(1) + "}}"
+
+
 def resolve(value: Any, scope: Dict[str, Any]) -> Any:
     """Fill {{path}} templates. A string that is exactly one template keeps the raw type."""
     if isinstance(value, str):
         m = _TPL.fullmatch(value.strip())
         if m:
-            return _lookup(scope, m.group(1))
-        return _TPL.sub(lambda mm: "" if (x := _lookup(scope, mm.group(1))) is None else str(x), value)
+            return _kept(m) if _secret_ref(m, scope) else _lookup(scope, m.group(1))
+        return _TPL.sub(lambda mm: _kept(mm) if _secret_ref(mm, scope)
+                        else "" if (x := _lookup(scope, mm.group(1))) is None else str(x), value)
     if isinstance(value, dict):
         return {k: resolve(v, scope) for k, v in value.items()}
     if isinstance(value, list):
@@ -462,7 +473,7 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
         # No savepoint: some CAIVA services commit themselves (e.g. Help Desk create_ticket).
         # Previous steps are already committed, so a rollback only undoes this action.
         try:
-            out = spec["fn"](A.ActionContext(db, run.tenant_id, run.id, wf_name), params) or {}
+            out = spec["fn"](A.ActionContext(db, run.tenant_id, run.id, wf_name, raw=c.get("params") or {}, scope=scope), params) or {}
         except Exception as e:  # noqa: BLE001
             db.rollback()
             if isinstance(e, A.ActionError):
@@ -595,7 +606,7 @@ def _wait_until(db: Session, run: WfRun, node: dict, c: dict, scope: dict, wf_na
         met = True
     else:
         try:
-            out = spec["fn"](A.ActionContext(db, run.tenant_id, run.id, wf_name), params) or {}
+            out = spec["fn"](A.ActionContext(db, run.tenant_id, run.id, wf_name, raw=chk.get("params") or {}, scope=scope), params) or {}
         except Exception as e:  # noqa: BLE001 — a failing check counts as 'not yet', until the deadline
             db.rollback()
             out, err = {}, (str(e) if isinstance(e, A.ActionError) else f"{type(e).__name__}: {e}")

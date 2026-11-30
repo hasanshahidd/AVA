@@ -8,7 +8,7 @@
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, CheckCircle2, Copy, Download, History, Inbox, Loader2, Pencil, Play, Plus, ScrollText, Search, Upload, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
+import { BarChart3, CheckCircle2, Copy, Download, History, Inbox, Loader2, Pencil, Play, Plus, ScrollText, Search, Upload, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, Settings2, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { useQueryParam } from '@/lib/useQueryParam';
 import { downloadJson, workflowsApi, wfError, type Catalog, type TriggerType, type Workflow } from '@/lib/workflowsApi';
@@ -18,10 +18,11 @@ import { RunsTable, triggerSummary } from './_components/RunsTable';
 import TemplatesTab, { TRIGGER_LABEL, ToolbarSearch, ToolbarSelect } from './_components/TemplatesTab';
 import InsightsTab from './_components/InsightsTab';
 import ActivityLog from './_components/ActivityLog';
+import SettingsTab from './_components/SettingsTab';
 import { ListGuide, RunsGuide } from './_components/HowItWorks';
 import { RowActionsMenu } from '../vulnerabilities/_workspace/RowActionsMenu';
 
-const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals', 'insights', 'activity'] as const;
+const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals', 'insights', 'activity', 'settings'] as const;
 type TabId = (typeof TAB_IDS)[number];
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'workflows', label: 'Workflows', icon: WorkflowIcon },
@@ -30,6 +31,7 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'approvals', label: 'My approvals', icon: Inbox },
   { id: 'insights', label: 'Insights', icon: BarChart3 },
   { id: 'activity', label: 'Activity', icon: ScrollText },
+  { id: 'settings', label: 'Settings', icon: Settings2 },
 ];
 
 
@@ -356,6 +358,7 @@ export default function WorkflowsPage() {
           <ActivityLog />
         </PanelShell>
       )}
+      {tab === 'settings' && <SettingsTab />}
       {runId != null && <RunDetail runId={runId} onClose={() => setRunId(null)} />}
     </div>
   );

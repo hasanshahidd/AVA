@@ -222,6 +222,7 @@ function UsersPicker({ users, value, onChange, single, plain }: {
 
 function ParamInput({ p, value, onChange, users }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; users: WfUser[] }) {
   const v = value ?? p.default ?? '';
+  if (p.key === 'connection_id') return <ConnectionPicker label={p.label} value={v} onChange={onChange} />;
   switch (p.type) {
     case 'text': return <textarea className={`${inputCls} min-h-[70px]`} value={String(v)} onChange={(e) => onChange(e.target.value)} />;
     case 'select': return (
@@ -237,6 +238,22 @@ function ParamInput({ p, value, onChange, users }: { p: ParamDef; value: unknown
     case 'users': return <UsersPicker users={users} value={value} onChange={onChange} />;
     default: return <input className={inputCls} value={String(v)} onChange={(e) => onChange(e.target.value)} />;
   }
+}
+
+/** Pick a chat / ticketing connection by name (the step stores its ID). Which kind follows the param label. */
+function ConnectionPicker({ label, value, onChange }: { label: string; value: unknown; onChange: (v: unknown) => void }) {
+  const { data } = useQuery({ queryKey: ['wf-settings'], queryFn: workflowsApi.settings, staleTime: 60000 });
+  const want = (c: { provider: string; category: string }) =>
+    /slack/i.test(label) ? c.provider === 'slack' : /teams/i.test(label) ? c.provider === 'msteams' : c.category === 'ticketing';
+  const list = (data?.connections ?? []).filter(want);
+  const cur = String(value ?? '');
+  return (
+    <select className={inputCls} value={cur} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')}>
+      <option value="">{list.length ? 'Pick a connection' : 'No matching connection yet (Administration → Integrations)'}</option>
+      {list.map((c) => <option key={c.id} value={String(c.id)}>{c.name} · {c.provider_label}</option>)}
+      {cur && !list.some((c) => String(c.id) === cur) && <option value={cur}>Connection #{cur}</option>}
+    </select>
+  );
 }
 
 function RulesEditor({ value, onChange, fields, ops }: { value: RuleSet; onChange: (v: RuleSet) => void; fields: string[]; ops: string[] }) {

@@ -1027,3 +1027,74 @@ X = [
 ]
 
 TEMPLATES.extend(X)
+
+# ═════════════ Integrations: outside systems (Phase 5) ═════════════
+
+
+def retry(node, attempts, delays):
+    node["config"]["retry"] = {"attempts": attempts, "delays_minutes": delays}
+    return node
+
+
+SECRET_NOTE = "Workflows → Settings: add the API host to Allowed hosts and the key as a secret"
+INTEGRATIONS = [
+    tpl("email_phish_report", "Suspected phishing email reported", "Help Desk",
+        "When a Help Desk mailbox receives an email whose subject mentions phishing, alert the security team "
+        "and note it on the ticket the email opened.",
+        trigger_type="event", event="email.received", filter_rules=[("subject", "contains", "phish")],
+        nodes=[T("Email received"),
+               bell("b", "Phishing report from {{payload.from_addr}}", "{{payload.subject}}", "warning", link=HD),
+               cond("tk", "Opened a ticket?", ("ticket_id", "exists", None)),
+               note("n", "Reported as possible phishing. Security has been alerted.", label="Note on ticket"),
+               end()],
+        edges=[E("trigger", "b"), E("b", "tk"), E("tk", "n", "true"), E("tk", "end", "false"), E("n", "end")],
+        setup=[PEOPLE]),
+
+    tpl("kev_page_oncall", "Critical KEV finding: page on-call (PagerDuty)", "Integrations",
+        "A critical finding added to CISA KEV pages the on-call engineer through PagerDuty. "
+        "The routing key is a workspace secret, never stored in the workflow.",
+        trigger_type="event", event="vulnerability.kev_flagged", filter_rules=[("severity", "eq", "critical")],
+        nodes=[T("Added to KEV"),
+               act("pd", "Page on-call", "pagerduty.trigger", routing_key="{{secret.pagerduty_key}}",
+                   summary="KEV: {{payload.cve_id}} on {{payload.affected_host}}",
+                   dedup_key="caiva-vuln-{{payload.vulnerability_id}}", severity="critical", source="CAIVA")],
+        edges=[E("trigger", "pd")],
+        setup=["Workflows → Settings: add the PagerDuty integration key as the secret pagerduty_key"]),
+
+    tpl("vuln_critical_to_slack", "Critical finding: post to Slack", "Integrations",
+        "Every new critical finding is posted to your security Slack channel.",
+        trigger_type="event", event="vulnerability.created", filter_rules=[("severity", "eq", "critical")],
+        nodes=[T("Critical found"),
+               act("s", "Post to Slack", "notify.slack", connection_id="", channel_id="#security",
+                   title="Critical: {{payload.title}}", message="{{payload.cve_id}} on {{payload.affected_host}}",
+                   severity="critical", link=VUL_LINK)],
+        edges=[E("trigger", "s")],
+        setup=["Pick your Slack connection and channel"]),
+
+    tpl("vuln_to_servicenow", "Critical finding: raise a ServiceNow / Jira ticket", "Integrations",
+        "New critical or high findings open a ticket in your external ITSM tool and tell the team its number.",
+        trigger_type="event", event="vulnerability.created", filter_rules=[("severity", "in", "critical,high")],
+        nodes=[T("Critical/high found"),
+               act("i", "Create ITSM ticket", "itsm.create_ticket", connection_id="",
+                   summary="{{payload.title}} on {{payload.affected_host}}",
+                   description="{{payload.cve_id}} (CVSS {{payload.cvss_score}}) found by CAIVA.",
+                   severity="{{payload.severity}}"),
+               bell("b", "ITSM ticket {{vars.i.ticket_id}} raised", "{{payload.title}}", "info", link=VUL_LINK)],
+        edges=[E("trigger", "i"), E("i", "b")],
+        setup=["Pick your ticketing connection (ServiceNow, Jira Service Management, ...)", PEOPLE]),
+
+    tpl("kev_to_http_api", "KEV finding: send to an outside API", "Integrations",
+        "Send each KEV-listed finding to another system's HTTPS API (a SIEM, a data lake, a custom tool), "
+        "retrying if it's briefly down. Alert the team if it still fails.",
+        trigger_type="event", event="vulnerability.kev_flagged",
+        nodes=[T("Added to KEV"),
+               retry(act("h", "Call the API", "http.request", method="POST", url="https://api.example.com/caiva/findings",
+                         headers='{"Authorization": "Bearer {{secret.api_token}}", "Content-Type": "application/json"}',
+                         body='{"id": "{{payload.vulnerability_id}}", "cve": "{{payload.cve_id}}", '
+                              '"host": "{{payload.affected_host}}"}'), 3, [5, 15]),
+               bell("f", "Could not send {{payload.cve_id}} to the outside API", "", "error", label="Alert on failure"),
+               end()],
+        edges=[E("trigger", "h"), E("h", "end"), E("h", "f", "error"), E("f", "end")],
+        setup=["Change the URL to your API", SECRET_NOTE]),
+]
+TEMPLATES.extend(INTEGRATIONS)

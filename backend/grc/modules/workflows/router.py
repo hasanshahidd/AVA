@@ -30,6 +30,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 from . import actions as A
 from . import engine, runtime
 from . import formulas as F
+from . import integrations as I
 from .models import WfApproval, WfAudit, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
 from .triggers import TRIGGERS
 
@@ -76,7 +77,7 @@ def _require(db: Session, user: GRCUser, wf: WfWorkflow, what: str) -> None:
 
 AUDIT_ACTIONS = {"created", "updated", "enabled", "disabled", "deleted", "run", "simulated", "run_cancelled",
                  "run_resumed", "approval_decided", "version_restored", "saved_as_template", "duplicated",
-                 "exported", "imported", "access_changed", "webhook_secret_rotated"}
+                 "exported", "imported", "access_changed", "webhook_secret_rotated", "settings_changed"}
 
 
 def _audit(db: Session, tenant_id: int, user_id: Optional[int], action: str, workflow: Optional[WfWorkflow] = None,
@@ -573,6 +574,93 @@ def delete_custom_template(template_id: int, db: Session = Depends(get_db), user
     db.delete(t)
     db.commit()
     return {"ok": True}
+
+
+# ── workspace settings: allowed hosts for the HTTP step, secrets, connections ──
+
+class HostsBody(BaseModel):
+    hosts: List[str]
+
+
+class SecretBody(BaseModel):
+    value: str
+
+
+def _admin_only(db: Session, user: GRCUser) -> None:
+    if not _is_admin(db, user):
+        raise HTTPException(status_code=403, detail="Only an administrator can change workflow settings")
+
+
+def _settings_out(db: Session, tid: int, user: GRCUser) -> dict:
+    from grc.models import IntegrationConnection
+    from grc.modules.connectors.registry import get_provider_meta
+    row = I.settings(db, tid)
+    conns = []
+    for c in db.query(IntegrationConnection).filter(IntegrationConnection.tenant_id == tid).order_by(IntegrationConnection.connection_name).all():
+        meta = get_provider_meta(c.integration_type)
+        if meta and meta.category in ("collab", "ticketing"):
+            conns.append({"id": c.id, "name": c.connection_name, "provider": c.integration_type,
+                          "provider_label": getattr(meta, "label", c.integration_type), "category": meta.category})
+    return {"http_allowed_hosts": (row.http_allowed_hosts or []) if row else [],
+            "secrets": sorted(I.secret_values(db, tid)),   # names only, never values
+            "connections": conns, "can_manage": _is_admin(db, user)}
+
+
+@router.get("/settings")
+def get_settings(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth), _: bool = Depends(can_view)):
+    return _settings_out(db, _tenant(user, db), user)
+
+
+@router.put("/settings/allowed-hosts")
+def set_allowed_hosts(body: HostsBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                      _: bool = Depends(can_edit)):
+    _admin_only(db, user)
+    tid = _tenant(user, db)
+    try:
+        hosts = I.clean_hosts(body.hosts)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    row = I.settings(db, tid, create=True)
+    row.http_allowed_hosts, row.updated_by_id, row.updated_at = hosts, user.id, datetime.utcnow()
+    _audit(db, tid, user.id, "settings_changed", detail={"allowed_hosts": hosts})
+    db.commit()
+    return _settings_out(db, tid, user)
+
+
+@router.put("/settings/secrets/{name}")
+def set_secret(name: str, body: SecretBody, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+               _: bool = Depends(can_edit)):
+    _admin_only(db, user)
+    tid = _tenant(user, db)
+    if not I.SECRET_NAME.match(name):
+        raise HTTPException(status_code=400, detail="Secret names use lowercase letters, digits and _ (start with a letter)")
+    if not body.value or len(body.value) > I.MAX_SECRET_LEN or any(c in body.value for c in "\r\n"):
+        raise HTTPException(status_code=400, detail="Secret value is empty, too long or contains a line break")
+    values = I.secret_values(db, tid)
+    if name not in values and len(values) >= I.MAX_SECRETS:
+        raise HTTPException(status_code=400, detail=f"At most {I.MAX_SECRETS} secrets")
+    row = I.settings(db, tid, create=True)
+    I.store_secrets(row, {**values, name: body.value})
+    row.updated_by_id, row.updated_at = user.id, datetime.utcnow()
+    _audit(db, tid, user.id, "settings_changed", detail={"secret_set": name})   # the name, never the value
+    db.commit()
+    return _settings_out(db, tid, user)
+
+
+@router.delete("/settings/secrets/{name}")
+def delete_secret(name: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                  _: bool = Depends(can_edit)):
+    _admin_only(db, user)
+    tid = _tenant(user, db)
+    values = I.secret_values(db, tid)
+    if name not in values:
+        raise HTTPException(status_code=404, detail="Secret not found")
+    row = I.settings(db, tid, create=True)
+    I.store_secrets(row, {k: v for k, v in values.items() if k != name})
+    row.updated_by_id, row.updated_at = user.id, datetime.utcnow()
+    _audit(db, tid, user.id, "settings_changed", detail={"secret_deleted": name})
+    db.commit()
+    return _settings_out(db, tid, user)
 
 
 @router.get("/audit")

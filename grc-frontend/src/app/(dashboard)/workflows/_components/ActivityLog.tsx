@@ -13,6 +13,7 @@ const VERB: Record<string, string> = {
   approval_decided: 'decided an approval in', version_restored: 'restored an older version of',
   saved_as_template: 'saved as a template', duplicated: 'created a copy:', exported: 'exported',
   imported: 'imported', access_changed: 'changed who can edit/run', webhook_secret_rotated: 'rotated the webhook secret of',
+  settings_changed: 'changed workflow settings',
 };
 
 function detailText(a: AuditEntry): string {
@@ -23,6 +24,11 @@ function detailText(a: AuditEntry): string {
   if (a.action === 'run_resumed') return d.skip ? 'skipped the failed step' : 'retried the failed step';
   if (a.action === 'imported' && Array.isArray(d.warnings) && d.warnings.length) return (d.warnings as string[]).join(' · ');
   if (a.action === 'saved_as_template') return `${String(d.template ?? '')} (${String(d.category ?? '')})`;
+  if (a.action === 'settings_changed') {
+    if (d.secret_set) return `saved secret ${String(d.secret_set)}`;
+    if (d.secret_deleted) return `deleted secret ${String(d.secret_deleted)}`;
+    if (Array.isArray(d.allowed_hosts)) return `allowed hosts: ${(d.allowed_hosts as string[]).join(', ') || 'none'}`;
+  }
   return '';
 }
 

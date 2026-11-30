@@ -100,7 +100,15 @@ export interface Template {
   custom: boolean; id?: number; created_at?: string | null;  // custom = saved by a user in this workspace
 }
 
+export interface WfConnection { id: number; name: string; provider: string; provider_label: string; category: 'collab' | 'ticketing' }
+export interface WfSettings { http_allowed_hosts: string[]; secrets: string[]; connections: WfConnection[]; can_manage: boolean }
+
 export const workflowsApi = {
+  settings: () => apiClient.get<WfSettings>('/workflows/settings').then((r) => r.data),
+  setAllowedHosts: (hosts: string[]) => apiClient.put<WfSettings>('/workflows/settings/allowed-hosts', { hosts }).then((r) => r.data),
+  setSecret: (name: string, value: string) =>
+    apiClient.put<WfSettings>(`/workflows/settings/secrets/${encodeURIComponent(name)}`, { value }).then((r) => r.data),
+  deleteSecret: (name: string) => apiClient.delete<WfSettings>(`/workflows/settings/secrets/${encodeURIComponent(name)}`).then((r) => r.data),
   templates: () => apiClient.get<Template[]>('/workflows/templates').then((r) => r.data),
   useTemplate: (key: string) => apiClient.post<Workflow>(`/workflows/templates/${encodeURIComponent(key)}/use`).then((r) => r.data),
   saveAsTemplate: (id: number, body: { name: string; description?: string; category?: string }) =>

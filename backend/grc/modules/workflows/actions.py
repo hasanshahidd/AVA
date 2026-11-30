@@ -7,8 +7,8 @@ param schema the builder UI renders as a form.
 Param types: string | text | number | bool | select | user | users | emails
 Values may contain {{templates}} (resolved by the engine before the call).
 
-No action calls an arbitrary URL (SSRF). Outbound chat (Slack/Teams) will go through
-an allowlisted Integrations connection, not a free-text URL.
+Outbound calls: chat and ITSM go through a configured Integrations connection; the HTTP step
+(integrations.py) only reaches hosts on the workspace allowlist, through the SSRF guard.
 """
 from __future__ import annotations
 
@@ -33,6 +33,8 @@ class ActionContext:
     tenant_id: int
     run_id: int
     workflow_name: str
+    raw: Optional[dict] = None     # the step's params before templates (integration steps fill secrets from it)
+    scope: Optional[dict] = None
 
 
 class ActionError(Exception):
@@ -969,25 +971,37 @@ def helpdesk_link_kb(ctx: ActionContext, p: dict) -> dict:
                 P("link", "Link URL")],
         outputs=["message_id"])
 def notify_teams(ctx: ActionContext, p: dict) -> dict:
-    _require(p, "connection_id", "channel_id", "title", "message")
+    return collab_send(ctx, p, "msteams", "Microsoft Teams")
+
+
+def connection(ctx: ActionContext, connection_id, providers=None, category=None):
+    """A configured Integrations connection of this workspace, and its adapter."""
     from grc.models import IntegrationConnection
-    from grc.modules.connectors.base import CollabMessage
-    from grc.modules.connectors.registry import build_adapter
+    from grc.modules.connectors.registry import build_adapter, get_provider_meta
     from grc.services.connector_credentials import decrypt_credentials
     conn = ctx.db.query(IntegrationConnection).filter(
-        IntegrationConnection.id == _int(p["connection_id"], "connection_id"),
+        IntegrationConnection.id == _int(connection_id, "connection_id"),
         IntegrationConnection.tenant_id == ctx.tenant_id).first()
-    if not conn or conn.integration_type != "msteams":
-        raise ActionError("Pick a connected Microsoft Teams integration")
-    adapter = build_adapter(provider=conn.integration_type, console_url=conn.console_url,
-                            credentials=decrypt_credentials(conn.encrypted_credentials) or {},
-                            config=conn.provider_config or {}, oauth_tokens=decrypt_credentials(conn.oauth_tokens) or {})
+    meta = get_provider_meta(conn.integration_type) if conn else None
+    if not conn or (providers and conn.integration_type not in providers) or (category and (not meta or meta.category != category)):
+        return None, None
+    return conn, build_adapter(provider=conn.integration_type, console_url=conn.console_url,
+                               credentials=decrypt_credentials(conn.encrypted_credentials) or {},
+                               config=conn.provider_config or {}, oauth_tokens=decrypt_credentials(conn.oauth_tokens) or {})
+
+
+def collab_send(ctx: ActionContext, p: dict, provider: str, label: str) -> dict:
+    _require(p, "connection_id", "channel_id", "title", "message")
+    from grc.modules.connectors.base import CollabMessage
+    conn, adapter = connection(ctx, p["connection_id"], providers={provider})
+    if not conn:
+        raise ActionError(f"Pick a connected {label} integration")
     try:
         mid = adapter.send_message(str(p["channel_id"]), CollabMessage(
             title=str(p["title"]), body_markdown=str(p["message"]), severity=p.get("severity") or "info",
             link_url=p.get("link") or None))
     except Exception as e:  # noqa: BLE001
-        raise ActionError(f"Teams rejected the message: {e}")
+        raise ActionError(f"{label} rejected the message: {e}")
     return {"message_id": mid}
 
 

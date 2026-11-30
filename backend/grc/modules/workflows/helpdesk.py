@@ -41,6 +41,8 @@ HD_TRIGGERS = [
      "fields": _T + ["approval_state", "change_type", "change_risk"]},
     {"event": "ticket.csat_received", "module": "Help Desk", "label": "Customer satisfaction rating received",
      "fields": _T + ["rating", "stars"]},
+    {"event": "email.received", "module": "Help Desk", "label": "Email received by a Help Desk mailbox",
+     "fields": ["mailbox", "from_addr", "subject", "outcome", "detail", "ticket_id", "rule_id"]},
 ]
 TRIGGERS.extend(HD_TRIGGERS)
 EVENT_NAMES.update(t["event"] for t in HD_TRIGGERS)
@@ -123,6 +125,13 @@ def firing_events(connection, f) -> List[tuple]:
                                     "due_at": due})]
 
 
+def mail_events(connection, log) -> List[tuple]:
+    """One intake-log row per email polled (outcome: created / threaded / skipped / ...)."""
+    return [("email.received", {"mailbox": log.mailbox, "from_addr": log.from_addr, "subject": log.subject,
+                                "outcome": log.outcome, "detail": log.detail, "ticket_id": log.ticket_id,
+                                "rule_id": log.rule_id})]
+
+
 def _listen(model, name: str, builder) -> None:
     def handler(mapper, connection, target):
         try:
@@ -147,6 +156,8 @@ def install_hooks() -> None:
     _listen(HDApproval, "after_insert", lambda c, a: approval_events(c, a, True))
     _listen(HDApproval, "after_update", lambda c, a: approval_events(c, a, False))
     _listen(HDEscalationFiring, "after_insert", firing_events)
+    from grc.models import HDMailIntakeLog
+    _listen(HDMailIntakeLog, "after_insert", mail_events)
 
 
 # ── actions ────────────────────────────────────────────────────────────────

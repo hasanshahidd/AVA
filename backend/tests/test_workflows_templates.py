@@ -9,7 +9,8 @@ from grc.modules.workflows.triggers import EVENT_NAMES
 
 SETUP_FIELDS = {"Users", "Approvers", "Connection ID", "Connector ID", "Teams connection ID", "Channel ID",
                 "Campaign ID", "Credential profile ID", "Source key", "Report schedule ID",
-                "Owner", "Configuration item ID", "KB article ID"}
+                "Owner", "Configuration item ID", "KB article ID",
+                "Slack connection ID", "Ticketing connection ID"}
 
 
 def _setup_only(err: str) -> bool:

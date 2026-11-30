@@ -191,3 +191,16 @@ class WfAudit(Base):
     action = Column(String(40), nullable=False)
     detail = Column(JSON, nullable=False, default=dict)
     at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class WfSettings(Base):
+    """Per-workspace settings for outbound workflow steps: the hosts an HTTP step may call and
+    the encrypted secrets ({{secret.name}}) those steps may use. Secret values never leave here."""
+    __tablename__ = "wf_settings"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, unique=True, index=True)
+    http_allowed_hosts = Column(JSON, nullable=False, default=list)
+    secrets = Column(Text, nullable=True)       # encrypt_credentials({name: value})
+    updated_by_id = Column(Integer, nullable=True)
+    updated_at = Column(DateTime, nullable=True)
