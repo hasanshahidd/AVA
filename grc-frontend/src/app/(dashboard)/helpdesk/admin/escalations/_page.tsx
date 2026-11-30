@@ -67,7 +67,7 @@ function whenText(r: Rule): string {
   const c = CONDITIONS.find((x) => x.v === r.condition_type);
   if (!c) return "a condition this page doesn't know";
   if (r.condition_type === CLUSTER) return `${r.condition_value}+ similar incidents within ${r.cluster_window_minutes} min`;
-  return (c.unit ? `${c.l} ${r.condition_value}${c.unit === "%" ? "%" : ` ${c.unit}`}` : c.l).replace(/^\w/, (x) => x.toLowerCase());
+  return (c.unit ? `${c.l} ${r.condition_value}${c.unit === "%" ? "%" : ` ${c.unit}`}` : c.l).replace(/^\w(?![A-Z])/, (x) => x.toLowerCase()); // keep acronyms: "SLA is breached"
 }
 
 type Stats = {
