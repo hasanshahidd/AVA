@@ -202,8 +202,8 @@ export default function ItsmSyncConnectionPage() {
   };
 
   return (
-    <div className="space-y-8 p-6">
-      <Link href="/helpdesk/integrations" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Integrations</Link>
+    <div className="space-y-8">
+      <Link href="/helpdesk/integrations/itsm-sync" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#005B96] hover:underline"><ArrowLeft size={14} /> Two-way ITSM sync</Link>
       <PageHeader icon={ArrowLeftRight} title={`Two-way sync: ${d.connection.name}`} subtitle={`${tool} ⇄ Help Desk`}
         actions={<>
           <Btn variant="ghost" icon={<RefreshCw size={14} />} busy={busy === "poll"} disabled={!res.data?.enabled} onClick={poll}>Sync now</Btn>

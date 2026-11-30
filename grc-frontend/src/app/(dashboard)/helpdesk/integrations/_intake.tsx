@@ -1,16 +1,14 @@
 "use client";
 
-// Service Desk Admin > Integrations: API keys for machine callers (ticket and alert
-// intake) and outbound webhooks (signed JSON or a Microsoft Teams channel).
-// Keys and webhook secrets are shown ONCE, right after they are created.
+// Integrations sub-pages for Help Desk intake: API keys for machine callers (ticket and alert
+// intake), outbound webhooks (signed JSON or a Microsoft Teams channel) and directory sync.
+// Keys and webhook secrets are shown ONCE, right after they are created. Private file: not a route.
 import { useState } from "react";
-import { Check, Copy, KeyRound, Plug, Send, Trash2, Webhook } from "lucide-react";
+import { Check, Copy, KeyRound, Send, Trash2, Webhook } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Note, Section, Select, Toggle, hdCall, useConfirmDelete } from "../_admin";
-import { Empty, ErrorBanner, Loading, PageHeader, Table, useHd } from "../_ui";
-import { NmsSetup } from "./_nms";
-import { PowerBiFeed } from "./_powerbi";
+import { ErrorBanner, Loading, Table, useHd } from "../_ui";
+import { EmptyCta } from "../_kit";
 import { HowThisWorks } from "../_how";
-import { ItsmSyncSection } from "./_itsmsync";
 import { fmtDateTime } from "../_dates";
 import { KeyRoutingDialog, KeyRoutingFields, routingLabel, type Routing } from "./_key_routing";
 
@@ -135,7 +133,7 @@ const MAX_PW = 1024;
 
 const STATUS_TEXT: Record<string, string> = { ok: "finished", blocked: "stopped (nothing changed)", failed: "failed" };
 
-function DirectorySync() {
+export function DirectorySync() {
   const dir = useHd<any>("/itsm-integrations/directory");
   const people = useHd<any[]>("/itsm-integrations/directory/people");
   const [group, setGroup] = useState<string | null>(null);
@@ -317,54 +315,42 @@ function DirectorySync() {
   );
 }
 
-export default function IntegrationsPage() {
+/** The intake address shown in the "how to send" notes. */
+export const intakeBase = () =>
+  typeof window !== "undefined" ? `${window.location.origin}/api/itsm-integrations` : "/api/itsm-integrations";
+
+// ── Integrations → API keys ─────────────────────────────────────────────────
+export function ApiKeysPage() {
   const meta = useHd<Meta>("/itsm-integrations/meta");
   const keys = useHd<any[]>("/itsm-integrations/api-keys");
-  const hooks = useHd<any[]>("/itsm-integrations/webhooks");
   const del = useConfirmDelete();
-  const [dialog, setDialog] = useState<"key" | "hook" | null>(null);
+  const [dialog, setDialog] = useState(false);
   const [routeKey, setRouteKey] = useState<any | null>(null);
-  const [testing, setTesting] = useState<number | null>(null);
-  const [testMsg, setTestMsg] = useState<Record<number, string>>({});
-
   const keyRows = Array.isArray(keys.data) ? keys.data : [];
-  const hookRows = Array.isArray(hooks.data) ? hooks.data : [];
-  const base = typeof window !== "undefined" ? `${window.location.origin}/api/itsm-integrations` : "/api/itsm-integrations";
-
-  const toggle = async (h: any) => { const r = await hdCall("put", `/itsm-integrations/webhooks/${h.id}`, { enabled: !h.enabled }); if (r.ok) hooks.reload(); };
-  const test = async (h: any) => {
-    setTesting(h.id);
-    const r = await hdCall("post", `/itsm-integrations/webhooks/${h.id}/test`);
-    setTesting(null);
-    setTestMsg((m) => ({ ...m, [h.id]: r.ok ? (r.data.error ? `${r.data.status}: ${r.data.error}` : `Delivered (${r.data.status})`) : (r.error || "Failed") }));
-    hooks.reload();
-  };
+  const base = intakeBase();
 
   return (
-    <div className="space-y-8 p-6">
-      <PageHeader icon={Plug} title="Integrations" subtitle="API keys for tools that raise tickets or alerts, and webhooks that send Help Desk events out" />
-      <HowThisWorks>
-        This screen connects the Help Desk to other systems. <b>API keys</b> let a monitoring tool, SIEM or script raise
-        tickets or alerts (a repeat of the same alert adds a note to its open ticket). Give each key a <b>Routing</b> (a
-        department or a team) so its tickets reach a team and are auto-assigned; with “Resolve on recovery”, the tool&apos;s
-        up/recovery alert resolves the ticket and says so on its timeline. <b>Webhooks</b> post an event to
-        another system or a Teams channel each time it happens; use <b>Test</b> to check delivery. <b>Two-way ITSM sync</b> keeps
-        tickets in step with ServiceNow, Jira and other ticketing tools in both directions. Below are the Power BI
-        feed, network monitoring templates and directory sync. Keys and signing secrets are shown once, so copy them when
-        they appear.
+    <div className="space-y-4">
+      <HowThisWorks id="int-api-keys">
+        <b>API keys</b> let a monitoring tool, SIEM or script raise tickets or alerts (a repeat of the same alert adds a
+        note to its open ticket). Give each key a <b>Routing</b> (a department or a team) so its tickets reach a team and
+        are auto-assigned; with “Resolve on recovery”, the tool&apos;s up/recovery alert resolves the ticket and says so on
+        its timeline. A key is shown once, right after it is created, so copy it when it appears.
       </HowThisWorks>
       {meta.error && <ErrorBanner msg={meta.error} />}
-
       <Section title="API keys" description="A monitoring tool, SIEM or script sends its key in the X-API-Key header."
-        action={meta.data && <NewBtn label="New API key" onClick={() => setDialog("key")} />}>
-        {keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? <Empty icon={KeyRound} title="No API keys yet" hint="Create one with New API key, then give it to the tool that will raise tickets." /> : (
+        action={meta.data && <NewBtn label="New API key" onClick={() => setDialog(true)} />}>
+        {keys.error ? <ErrorBanner msg={keys.error} /> : keys.loading ? <Loading what="API keys" /> : keyRows.length === 0 ? (
+          <EmptyCta icon={KeyRound} title="No API keys yet" hint="Create one, then give it to the tool that will raise tickets or send alerts."
+            action={meta.data && <NewBtn label="New API key" onClick={() => setDialog(true)} />} />
+        ) : (
           <Table head={["Name", "Key", "Allowed to", "Routes to", "Last used", ""]}>
             {keyRows.map((k) => (
               <tr key={k.id} className={k.revoked ? "opacity-50" : "hover:bg-slate-50"}>
-                <td className="px-4 py-2.5 font-medium">{k.name}{k.revoked && <span className="ml-2 text-xs text-rose-600">revoked</span>}</td>
+                <td className="px-4 py-2.5 font-medium">{k.name}{k.revoked && <span className="ml-2 text-xs text-rose-600">Revoked</span>}</td>
                 <td className="px-4 py-2.5"><code className="text-[12px]">{k.key_prefix}…</code></td>
                 <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).map((s: string) => SCOPE_LABEL[s] || s).join(", ")}</td>
-                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).includes("reporting:read") ? "—" : routingLabel(k)}</td>
+                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).includes("reporting:read") ? "Not used for reporting keys" : routingLabel(k)}</td>
                 <td className="px-4 py-2.5 text-slate-600">{when(k.last_used_at)}</td>
                 <td className="px-4 py-2.5 text-right">{!k.revoked && (<div className="flex justify-end gap-1.5">
                   {!(k.scopes || []).includes("reporting:read") && <Btn onClick={() => setRouteKey(k)}>Routing</Btn>}
@@ -379,24 +365,65 @@ export default function IntegrationsPage() {
           <div className="mt-2 space-y-2">
             <p className="m-0">Send JSON with the headers <code>X-API-Key</code> and <code>X-Tenant-Slug</code> (your tenant ID).</p>
             <p className="m-0"><b>Ticket:</b> POST <code>{base}/intake/tickets</code> with <code>subject</code> (required), <code>description</code>, <code>process</code>, <code>impact</code>/<code>urgency</code> (high, medium, low), <code>host</code> or <code>ip</code> (links the asset), <code>reporter_email</code>.</p>
-            <p className="m-0"><b>Alert:</b> POST <code>{base}/intake/alerts</code> with a Wazuh or Splunk alert as-is, a network monitoring template (below), or <code>source</code>, <code>alert_id</code>, <code>title</code>, <code>severity</code>, <code>host</code>/<code>ip</code>, <code>status</code> (firing or resolved). The same alert again adds a note to its open ticket instead of a new ticket.</p>
+            <p className="m-0"><b>Alert:</b> POST <code>{base}/intake/alerts</code> with a Wazuh or Splunk alert as-is, a network monitoring template, or <code>source</code>, <code>alert_id</code>, <code>title</code>, <code>severity</code>, <code>host</code>/<code>ip</code>, <code>status</code> (firing or resolved). The same alert again adds a note to its open ticket instead of a new ticket.</p>
           </div>
         </details>
       </Section>
+      {dialog && meta.data && <KeyDialog meta={meta.data} onClose={() => setDialog(false)} onDone={keys.reload} />}
+      {routeKey && <KeyRoutingDialog apiKey={routeKey} onClose={() => setRouteKey(null)} onSaved={() => { setRouteKey(null); keys.reload(); }} />}
+    </div>
+  );
+}
 
+// ── Integrations → Webhooks ─────────────────────────────────────────────────
+export function WebhooksPage() {
+  const meta = useHd<Meta>("/itsm-integrations/meta");
+  const hooks = useHd<any[]>("/itsm-integrations/webhooks");
+  const del = useConfirmDelete();
+  const [dialog, setDialog] = useState(false);
+  const [testing, setTesting] = useState<number | null>(null);
+  const [testMsg, setTestMsg] = useState<Record<number, string>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const hookRows = Array.isArray(hooks.data) ? hooks.data : [];
+
+  const toggle = async (h: any) => {
+    setErr(null);
+    const r = await hdCall("put", `/itsm-integrations/webhooks/${h.id}`, { enabled: !h.enabled });
+    if (r.ok) hooks.reload(); else setErr(r.error || "The webhook was not switched. Please try again.");
+  };
+  const test = async (h: any) => {
+    setTesting(h.id);
+    const r = await hdCall("post", `/itsm-integrations/webhooks/${h.id}/test`);
+    setTesting(null);
+    setTestMsg((m) => ({ ...m, [h.id]: r.ok ? (r.data.error ? `Not delivered (${r.data.status}): ${r.data.error}` : `Delivered (${r.data.status})`) : (r.error || "The test did not run.") }));
+    hooks.reload();
+  };
+
+  return (
+    <div className="space-y-4">
+      <HowThisWorks id="int-webhooks">
+        <b>Webhooks</b> post an event to another system or a Teams channel each time it happens; use <b>Test</b> to check
+        delivery. A generic webhook is signed: the receiver checks the X-CAIVA-Signature header with the signing secret,
+        which is shown once when the webhook is saved.
+      </HowThisWorks>
+      {meta.error && <ErrorBanner msg={meta.error} />}
+      <FormError msg={err} />
       <Section title="Webhooks" description="Each event is sent once, in the background; the last result is shown here."
-        action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog("hook")} />}>
-        {hooks.loading ? <Loading what="webhooks" /> : hookRows.length === 0 ? <Empty icon={Webhook} title="No webhooks yet" hint="Add one with New webhook to send ticket events to another system or a Teams channel." /> : (
+        action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog(true)} />}>
+        {hooks.error ? <ErrorBanner msg={hooks.error} /> : hooks.loading ? <Loading what="webhooks" /> : hookRows.length === 0 ? (
+          <EmptyCta icon={Webhook} title="No webhooks yet" hint="Add one to send ticket events to another system or a Microsoft Teams channel."
+            action={meta.data && <NewBtn label="New webhook" onClick={() => setDialog(true)} />} />
+        ) : (
           <Table head={["Name", "Sends to", "Events", "Last result", "On", ""]}>
             {hookRows.map((h) => (
               <tr key={h.id} className="hover:bg-slate-50">
                 <td className="px-4 py-2.5 font-medium">{h.name}<div className="text-[12px] font-normal text-slate-500">{h.kind === "teams" ? "Microsoft Teams" : "Generic JSON"}</div></td>
-                <td className="px-4 py-2.5 text-slate-600">{h.target}</td>
+                <td className="max-w-[260px] break-all px-4 py-2.5 text-slate-600">{h.target}</td>
                 <td className="px-4 py-2.5 text-slate-600">{(h.events || []).map((e: string) => EVENT_LABEL[e] || e).join(", ")}</td>
                 <td className="px-4 py-2.5 text-slate-600" title={h.last_error || ""}>
                   {testMsg[h.id] || (h.last_status ? `${h.last_status} · ${when(h.last_sent_at)}` : "Not sent yet")}
                 </td>
-                <td className="px-4 py-2.5"><Toggle checked={!!h.enabled} onChange={() => toggle(h)} /></td>
+                <td className="px-4 py-2.5"><Toggle checked={!!h.enabled} onChange={() => toggle(h)} ariaLabel={`Send events to ${h.name}`} /></td>
                 <td className="px-4 py-2.5 text-right"><div className="flex justify-end gap-1">
                   <Btn variant="subtle" icon={<Send size={14} />} busy={testing === h.id} onClick={() => test(h)}>Test</Btn>
                   <Btn variant="danger" icon={<Trash2 size={14} />} busy={del.pending === `h${h.id}`}
@@ -407,18 +434,7 @@ export default function IntegrationsPage() {
           </Table>
         )}
       </Section>
-
-      <ItsmSyncSection />
-
-      <PowerBiFeed onKeyCreated={keys.reload} />
-
-      <NmsSetup base={base} />
-
-      <DirectorySync />
-
-      {dialog === "key" && meta.data && <KeyDialog meta={meta.data} onClose={() => setDialog(null)} onDone={keys.reload} />}
-      {routeKey && <KeyRoutingDialog apiKey={routeKey} onClose={() => setRouteKey(null)} onSaved={() => { setRouteKey(null); keys.reload(); }} />}
-      {dialog === "hook" && meta.data && <HookDialog meta={meta.data} onClose={() => setDialog(null)} onDone={hooks.reload} />}
+      {dialog && meta.data && <HookDialog meta={meta.data} onClose={() => setDialog(false)} onDone={hooks.reload} />}
     </div>
   );
 }
