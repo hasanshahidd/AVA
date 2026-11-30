@@ -122,11 +122,20 @@ def work_share(notes, reported: str, work: str) -> float:
     return min(1.0, len(own & words(work)) / min(len(own), FULL_MATCH))
 
 
+DRAFT_MAX = 0.55  # owner #31: a likely fix written with no recorded work never reads as "High"
+DRAFT_REASON = ("AI draft: no knowledge article matched. Check this is what you actually did before resolving.")
+
+
+def _draft(s: dict) -> dict:
+    return {**s, "source": "ai_draft", "confidence": min(s.get("confidence") or 0, DRAFT_MAX), "reason": DRAFT_REASON}
+
+
 def resolve_consistent(picked: dict, parts: dict | None = None) -> dict:
-    """Drop the resolution code when the AI's own words say the ticket is not resolved. With the form's text
-    (``parts``: "ticket" = the thread, "notes" = what the agent typed): drop notes that aren't backed by the work
-    recorded (they echo the description or invent a fix), cap their confidence by how much is backed, and drop
-    a code when no work is recorded at all."""
+    """Drop the resolution code when the AI's own words say the ticket is not resolved (r10, kept). With the form's
+    text (``parts``: "ticket" = the thread, "notes" = what the agent typed): notes that only echo the description are
+    dropped; when work IS recorded, notes must be backed by it (an invented fix is dropped) and their confidence is
+    capped by how much is backed. Owner #31: when NO work is recorded at all, the dialog still helps: the notes (a
+    likely fix) and the code stay, but as an ``ai_draft`` the agent must check, never as recorded work."""
     code = picked.get("code")
     notes = picked.get("notes")
     if code and says_unresolved((notes or {}).get("value"), code.get("reason")):
@@ -135,12 +144,18 @@ def resolve_consistent(picked: dict, parts: dict | None = None) -> dict:
         return picked
     reported, work = split_thread(parts.get("ticket") or "")
     work = f"{work}\n{parts.get('notes') or ''}"
+    no_work = not words(work)
     if notes:
-        share = work_share(notes.get("value"), reported, work)
-        if share <= 0:
-            picked = {k: v for k, v in picked.items() if k != "notes"}
+        if not (words(notes.get("value")) - words(reported)):
+            picked = {k: v for k, v in picked.items() if k != "notes"}  # only restates the problem
+        elif no_work:
+            picked = {**picked, "notes": _draft(notes)}
         else:
-            picked = {**picked, "notes": {**notes, "confidence": matched_confidence(notes["confidence"], share)}}
-    if "code" in picked and not words(work):
-        picked = {k: v for k, v in picked.items() if k != "code"}  # nothing says how it ended
+            share = work_share(notes.get("value"), reported, work)
+            if share <= 0:
+                picked = {k: v for k, v in picked.items() if k != "notes"}  # a fix nobody recorded
+            else:
+                picked = {**picked, "notes": {**notes, "confidence": matched_confidence(notes["confidence"], share)}}
+    if "code" in picked and no_work:
+        picked = {**picked, "code": _draft(picked["code"])}  # nothing recorded says how it ended: a draft
     return picked

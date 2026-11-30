@@ -34,6 +34,7 @@ import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { ChevronDown, ChevronUp, Redo2, Undo2 } from "lucide-react";
 import { sanitizeHtml } from "@/app/(dashboard)/helpdesk/_sanitize";
+import { useAiFillScope } from "@/app/(dashboard)/helpdesk/_ai_scope";
 import { FontSize, ParagraphFormat, Search, searchKey } from "./extensions";
 import { paintMarks } from "./commands";
 import { toEditorHtml, type LegacyFormat } from "./content";
@@ -79,10 +80,11 @@ export function RichEditor({
   value, onChange, placeholder, legacy = "text", minHeight = 160, uploadImage, maxChars, ariaLabel,
   autoFocus, compact, disabled, placeholders,
 }: RichEditorProps) {
+  const inDialog = !!useAiFillScope()?.header; // every Help Desk Modal is an AI-fill scope with a header button
   const [tab, setTab] = useState<Tab>("Home");
   const [peek, setPeek] = useState(false);
   const [view, setViewState] = useState<ViewState>({
-    zoom: 100, fullscreen: false, collapsed: !!compact, showMarks: false, margins: "narrow", width: "full", spellcheck: true,
+    zoom: 100, fullscreen: false, collapsed: compact ?? inDialog, showMarks: false, margins: "narrow", width: "full", spellcheck: true,
   });
   const setView = (p: Partial<ViewState>) => setViewState((v) => ({ ...v, ...p }));
   const [painter, setPainter] = useState<readonly Mark[] | null>(null);

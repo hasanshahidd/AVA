@@ -136,7 +136,21 @@ def _pick(notes: str, confidence: float = 0.9) -> dict:
 
 def test_resolve_notes_echoing_the_description_are_dropped():
     out = ai_relevance.resolve_consistent(_pick(DESC), {"ticket": THREAD})
-    assert out == {}  # no notes (an echo) and no code (no work recorded says how it ended)
+    assert "notes" not in out  # an echo of the problem is never a resolution
+    # owner #31: with no work recorded the code is kept, but only as a labelled draft, never as recorded work
+    assert out["code"]["source"] == "ai_draft" and out["code"]["confidence"] <= ai_relevance.DRAFT_MAX
+
+
+def test_with_no_work_recorded_a_likely_fix_is_offered_as_a_labelled_ai_draft():
+    out = ai_relevance.resolve_consistent(_pick("Open the rear door, remove the jammed sheet from the fuser and print a test page."),
+                                          {"ticket": THREAD})
+    assert out["notes"]["source"] == "ai_draft" and out["notes"]["reason"].startswith("AI draft: no knowledge article matched")
+    assert out["notes"]["confidence"] <= ai_relevance.DRAFT_MAX
+
+
+def test_no_code_when_the_ai_says_it_is_not_fixed_even_as_a_draft():
+    out = ai_relevance.resolve_consistent(_pick("The jam is not resolved yet; waiting for the vendor."), {"ticket": THREAD})
+    assert "code" not in out
 
 
 def test_resolve_notes_backed_by_the_work_stay_with_an_earned_confidence():

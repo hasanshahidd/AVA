@@ -515,8 +515,28 @@ def suggest_fields(body: SuggestIn, request: Request, db: Session = Depends(get_
             raise HTTPException(status_code=404, detail="Ticket not found.")
         text["ticket"] = _thread(db, tid, t) if spec.thread else \
             f"{t.subject or ''}\n{_category_line(db, tid, t)}{(t.description or '')[:MAX_TEXT]}"
-    return run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None,
-               ticket_id=int(body.ticket) if body.ticket and body.ticket.isdigit() else None)
+    out = run(db, tid, spec, text, dict(body.values), wanted=set(body.fields) if body.fields is not None else None,
+              ticket_id=int(body.ticket) if body.ticket and body.ticket.isdigit() else None)
+    if "ticket" in text:
+        out["used"] = used_line(text["ticket"], out if spec.kb_first else None)
+    return out
+
+
+def used_line(thread: str, out: Optional[dict]) -> str:
+    """owner #31: what the AI read, e.g. "Used: subject, description, 2 replies, KB: no match"."""
+    lines = [l.strip().lower() for l in (thread or "").splitlines()]
+    def n(prefixes):
+        return sum(1 for l in lines if l.startswith(prefixes))
+    def count(k, word):
+        return f"{k} {word}{'' if k == 1 else 's'}" if k else None
+    parts = [p for p in (
+        "subject" if n(("subject:",)) else None, "description" if n(("description:", "symptom:")) else None,
+        count(n(("agent reply:", "requester:")), "reply"), count(n(("internal note:",)), "note"),
+    ) if p]
+    if out is not None:
+        kb = out.get("kb_match")
+        parts.append(f"KB: {kb['title']}" if kb else "KB: no match")
+    return "Used: " + (", ".join(parts) or "the ticket")
 
 
 def _thread(db: Session, tid, t: HDTicket) -> str:
