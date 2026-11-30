@@ -14,13 +14,13 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   ArrowDown, ArrowLeft, ArrowRight, BookmarkPlus, CheckCircle2, Clock, Copy, Flag, FlaskConical, GitBranch, GitFork, History, KeyRound, LayoutGrid,
-  Loader2, Play, Repeat, Save,
+  CalendarClock, Hourglass, Layers, Loader2, Play, Repeat, Save, Variable, Workflow as WorkflowIcon,
   ShieldCheck, Split, Trash2, UserCheck, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import {
-  workflowsApi, wfError, type ActionDef, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
+  workflowsApi, wfError, type ActionDef, type BusinessHours, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
   type WfGraph, type WfNode, type WfUser, type Workflow,
 } from '@/lib/workflowsApi';
 import { NEXT, autoLayout, outputsOf } from '@/lib/workflowLayout';
@@ -41,8 +41,21 @@ const META: Record<NodeType, { icon: LucideIcon; color: string; title: string; h
   approval: { icon: UserCheck, color: '#db2777', title: 'Approval', hint: 'Ask a person to decide' },
   for_each: { icon: Repeat, color: '#059669', title: 'For each', hint: 'Repeat for every item in a list' },
   end: { icon: Flag, color: '#64748b', title: 'End', hint: 'Finish the run' },
+  parallel: { icon: Layers, color: '#0d9488', title: 'Parallel', hint: 'Do several things at the same time, then continue' },
+  wait_until: { icon: Hourglass, color: '#0891b2', title: 'Wait until', hint: 'Wait until something becomes true (e.g. ticket closed)' },
+  subflow: { icon: WorkflowIcon, color: '#4f46e5', title: 'Run workflow', hint: 'Run another workflow and use its results' },
+  set_vars: { icon: Variable, color: '#9333ea', title: 'Set variables', hint: 'Compute values: dates, counts, text' },
+  business_hours: { icon: CalendarClock, color: '#0891b2', title: 'Business hours', hint: 'Pause until business hours if outside them' },
 };
-const ADDABLE: NodeType[] = ['action', 'condition', 'switch', 'wait', 'approval', 'for_each', 'end'];
+const ADDABLE: NodeType[] = ['action', 'condition', 'switch', 'wait', 'wait_until', 'business_hours', 'approval', 'parallel',
+  'for_each', 'subflow', 'set_vars', 'end'];
+// lookups 'Wait until' may poll (read-only, mirrors engine.CHECK_ACTIONS)
+const CHECK_ACTIONS = ['helpdesk.lookup_ticket', 'helpdesk.find_open_ticket', 'vulnerability.lookup', 'vulnerability.linked_ticket',
+  'vulnerability.search', 'asset.lookup', 'asset.find', 'asset.search'];
+const TIMEZONES: string[] = (() => {
+  try { return (Intl as unknown as { supportedValuesOf: (k: string) => string[] }).supportedValuesOf('timeZone'); } catch { return []; }
+})();
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 type StepData = { node: WfNode; summary: string; invalid: boolean; dir: FlowDirection };
 
@@ -130,6 +143,12 @@ function summarize(n: WfNode, catalog?: Catalog, wf?: Pick<Workflow, 'trigger_ty
     case 'wait': return c.amount ? `${c.amount} ${c.unit ?? 'minutes'}` : '';
     case 'approval': return (c.title as string) ?? '';
     case 'for_each': return `items: ${c.items ?? '?'}`;
+    case 'parallel': return `${Number(c.branches) || 2} branches at once`;
+    case 'wait_until': return `${catalog?.actions.find((a) => a.key === (c.check as { action?: string })?.action)?.label ?? 'Pick a check'}`
+      + ` · every ${c.every_minutes ?? 15} min, up to ${c.timeout_hours ?? 72} h`;
+    case 'subflow': return c.workflow_id ? `workflow #${c.workflow_id}${c.wait === false ? ' (don’t wait)' : ''}` : 'Pick a workflow';
+    case 'set_vars': return ((c.assignments as { name: string }[]) ?? []).map((a) => a.name).filter(Boolean).join(', ');
+    case 'business_hours': return wf ? 'Continue only in business hours' : '';
     default: return '';
   }
 }
@@ -230,9 +249,56 @@ function RulesEditor({ value, onChange, fields, ops }: { value: RuleSet; onChang
   );
 }
 
+function BusinessHoursEditor({ value, onChange, isSchedule }: {
+  value: BusinessHours | null; onChange: (v: BusinessHours | null) => void; isSchedule: boolean;
+}) {
+  const on = !!value;
+  const v: BusinessHours = value ?? { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', holidays: [] };
+  const set = (patch: Partial<BusinessHours>) => onChange({ ...v, ...patch });
+  return (
+    <div className="mb-3 rounded-lg border border-[var(--color-border)] p-2">
+      <label className="flex items-center gap-2 text-sm font-medium text-[var(--color-text)]">
+        <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked ? v : null)} /> Business hours
+      </label>
+      {!on ? (
+        <p className="mt-1 text-[11px] text-[var(--color-muted)]">Off: &lsquo;Business hours&rsquo; steps use Mon–Fri 09:00–17:00.</p>
+      ) : (
+        <div className="mt-2 space-y-2">
+          <div className="flex flex-wrap gap-1">
+            {DAY_NAMES.map((d, i) => {
+              const day = i + 1;
+              const active = v.days.includes(day);
+              return (
+                <button key={d} type="button" aria-pressed={active}
+                  onClick={() => set({ days: active ? v.days.filter((x) => x !== day) : [...v.days, day].sort() })}
+                  className="rounded-md border px-2 py-0.5 text-xs"
+                  style={active ? { background: ACCENT, borderColor: ACCENT, color: '#fff' } : { borderColor: 'var(--color-border)' }}>{d}</button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <input type="time" className={inputCls} value={v.start} onChange={(e) => set({ start: e.target.value })} aria-label="Start" />
+            <span>to</span>
+            <input type="time" className={inputCls} value={v.end} onChange={(e) => set({ end: e.target.value })} aria-label="End" />
+          </div>
+          <input className={inputCls} placeholder="Holidays, e.g. 2026-12-25, 2027-01-01" value={(v.holidays ?? []).join(', ')}
+            onChange={(e) => set({ holidays: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} aria-label="Holidays" />
+          {isSchedule && (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={!!v.schedule_only} onChange={(e) => set({ schedule_only: e.target.checked })} />
+              Only run the schedule during business hours
+            </label>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── the page ───────────────────────────────────────────────────────────────
 
-type WfMeta = Pick<Workflow, 'name' | 'description' | 'trigger_type' | 'trigger_event' | 'schedule_cron' | 'max_concurrent_runs'> & { trigger_filter: RuleSet };
+type WfMeta = Pick<Workflow, 'name' | 'description' | 'trigger_type' | 'trigger_event' | 'schedule_cron' | 'max_concurrent_runs'
+  | 'timezone' | 'business_hours'> & { trigger_filter: RuleSet };
 
 function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Catalog; users: WfUser[]; onReload: () => void }) {
   const qc = useQueryClient();
@@ -244,6 +310,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   const [meta, setMeta] = useState<WfMeta>({
     name: wf.name, description: wf.description, trigger_type: wf.trigger_type, trigger_event: wf.trigger_event,
     schedule_cron: wf.schedule_cron, max_concurrent_runs: wf.max_concurrent_runs ?? null,
+    timezone: wf.timezone ?? 'UTC', business_hours: wf.business_hours ?? null,
     trigger_filter: { match: (wf.trigger_filter as RuleSet)?.match ?? 'all', rules: (wf.trigger_filter as RuleSet)?.rules ?? [] },
   });
   const graph = wf.graph ?? { nodes: [], edges: [] };
@@ -264,6 +331,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   const [fitPending, setFitPending] = useState(false);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
+  const { data: allWorkflows } = useQuery({ queryKey: ['wf-list'], queryFn: workflowsApi.list, staleTime: 60000 });
 
   // build RF nodes once from the saved graph
   useEffect(() => {
@@ -300,6 +368,11 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
       switch: { value: '{{payload.severity}}', cases: ['critical', 'high'] },
       wait: { amount: 1, unit: 'hours' }, approval: { approver_user_ids: [], title: 'Approval needed', on_timeout: 'reject' },
       for_each: { items: '{{payload.ids}}' }, action: {}, end: {},
+      parallel: { branches: 2 }, business_hours: {},
+      wait_until: { check: { action: 'helpdesk.lookup_ticket', params: { ticket_id: '{{payload.ticket_id}}' } },
+        rules: [{ field: '', op: 'eq', value: 'Closed' }], every_minutes: 15, timeout_hours: 72 },
+      subflow: { workflow_id: null, payload: {}, wait: true },
+      set_vars: { assignments: [{ name: 'due_date', formula: 'add_days(now(), 7)' }] },
     };
     const node: WfNode = { id, type, label: META[type].title, config: defaults[type] ?? {} };
     const bx = base?.position.x ?? 0;
@@ -435,6 +508,12 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
       }
       if (node.type === 'approval') f.push(`vars.${node.id}.decision`, `vars.${node.id}.decided_by_id`, `vars.${node.id}.comment`);
       if (node.type === 'for_each') f.push('item');
+      if (node.type === 'set_vars') ((node.config.assignments as { name: string }[]) ?? []).forEach((a) => a.name && f.push(`vars.var.${a.name}`));
+      if (node.type === 'subflow') f.push(`vars.${node.id}.status`, `vars.${node.id}.outputs`);
+      if (node.type === 'wait_until') {
+        const ca = catalog.actions.find((x) => x.key === (node.config.check as { action?: string })?.action);
+        (ca?.outputs ?? []).forEach((o) => f.push(`vars.${node.id}.${o}`));
+      }
     }
     return f;
   }, [triggerDef, meta.trigger_type, nodes, catalog.actions]);
@@ -599,7 +678,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
                     </>
                   )}
                   {meta.trigger_type === 'schedule' && (
-                    <Field label="Cron (UTC)" help="minute hour day month weekday — e.g. 0 8 * * 1 = Mondays 08:00 UTC">
+                    <Field label={`Cron (${meta.timezone || 'UTC'})`} help="minute hour day month weekday — e.g. 0 8 * * 1 = Mondays 08:00 in the time zone below">
                       <input className={inputCls} value={meta.schedule_cron ?? ''} onChange={(e) => setMetaD({ schedule_cron: e.target.value })} placeholder="0 8 * * 1" />
                     </Field>
                   )}
@@ -620,6 +699,12 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
                   <Field label="Description">
                     <textarea className={`${inputCls} min-h-[60px]`} value={meta.description ?? ''} onChange={(e) => setMetaD({ description: e.target.value })} />
                   </Field>
+                  <Field label="Time zone" help="Schedules and business hours use this zone (daylight saving handled).">
+                    <input className={inputCls} list="wf-tz" value={meta.timezone ?? 'UTC'} onChange={(e) => setMetaD({ timezone: e.target.value })} />
+                    <datalist id="wf-tz"><option value="UTC" />{TIMEZONES.map((z) => <option key={z} value={z} />)}</datalist>
+                  </Field>
+                  <BusinessHoursEditor value={meta.business_hours ?? null} onChange={(v) => setMetaD({ business_hours: v })}
+                    isSchedule={meta.trigger_type === 'schedule'} />
                   <Field label="Max runs at the same time" help="Leave empty for no limit. Extra runs wait in the queue and start when one finishes.">
                     <input type="number" min={1} max={1000} className={inputCls} placeholder="No limit" value={meta.max_concurrent_runs ?? ''}
                       onChange={(e) => setMetaD({ max_concurrent_runs: e.target.value ? Math.max(1, Math.min(1000, Number(e.target.value))) : null })} />
@@ -731,6 +816,114 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
                 <Field label="List to loop over" help="A template that gives a list, e.g. {{payload.asset_ids}}; inside the loop use {{item}}.">
                   <input className={inputCls} value={(selNode.config.items as string) ?? ''} onChange={(e) => setConfig(selNode.id, { ...selNode.config, items: e.target.value })} />
                 </Field>
+              )}
+
+              {selNode.type === 'parallel' && (
+                <Field label="How many things at once" help="Connect each branch output to its first step. When every branch has finished, the flow continues from 'done' (or 'error' if one failed). Branches must not join back.">
+                  <select className={inputCls} value={Number(selNode.config.branches) || 2}
+                    onChange={(e) => setConfig(selNode.id, { ...selNode.config, branches: Number(e.target.value) })}>
+                    {[2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} branches</option>)}
+                  </select>
+                </Field>
+              )}
+
+              {selNode.type === 'wait_until' && (() => {
+                const chk = (selNode.config.check as { action?: string; params?: Record<string, unknown> }) ?? {};
+                const ca = catalog.actions.find((x) => x.key === chk.action);
+                const setChk = (patch: Partial<typeof chk>) => setConfig(selNode.id, { ...selNode.config, check: { ...chk, ...patch } });
+                return (
+                  <>
+                    <Field label="What to check">
+                      <select className={inputCls} value={chk.action ?? ''} onChange={(e) => setChk({ action: e.target.value, params: {} })}>
+                        <option value="">Choose…</option>
+                        {catalog.actions.filter((a) => CHECK_ACTIONS.includes(a.key)).map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}
+                      </select>
+                    </Field>
+                    {ca?.params.map((p) => (
+                      <Field key={p.key} label={`${p.label}${p.required ? ' *' : ''}`} help={p.help}>
+                        <ParamInput p={p} value={(chk.params ?? {})[p.key]} users={users}
+                          onChange={(v) => setChk({ params: { ...(chk.params ?? {}), [p.key]: v } })} />
+                      </Field>
+                    ))}
+                    <Field label="Continue when" help={`Use the check's results, e.g. vars.${selNode.id}.${ca?.outputs[0] ?? 'status'}`}>
+                      <RulesEditor value={{ match: (selNode.config.match as 'all' | 'any') ?? 'all', rules: (selNode.config.rules as Rule[]) ?? [] }}
+                        onChange={(v) => setConfig(selNode.id, { ...selNode.config, ...v })}
+                        fields={(ca?.outputs ?? []).map((o) => `vars.${selNode.id}.${o}`).concat(fields)} ops={catalog.operators} />
+                    </Field>
+                    <div className="flex gap-2">
+                      <Field label="Check every (min)">
+                        <input type="number" min={1} max={1440} className={inputCls} value={String(selNode.config.every_minutes ?? 15)}
+                          onChange={(e) => setConfig(selNode.id, { ...selNode.config, every_minutes: Number(e.target.value) })} />
+                      </Field>
+                      <Field label="Give up after (h)">
+                        <input type="number" min={1} max={720} className={inputCls} value={String(selNode.config.timeout_hours ?? 72)}
+                          onChange={(e) => setConfig(selNode.id, { ...selNode.config, timeout_hours: Number(e.target.value) })} />
+                      </Field>
+                    </div>
+                    <p className="text-[11px] text-[var(--color-muted)]">&lsquo;met&rsquo; continues when it becomes true; &lsquo;timeout&rsquo; when time runs out.</p>
+                  </>
+                );
+              })()}
+
+              {selNode.type === 'subflow' && (() => {
+                const pl = (selNode.config.payload as Record<string, string>) ?? {};
+                const rows = Object.entries(pl);
+                const setPl = (next: Record<string, string>) => setConfig(selNode.id, { ...selNode.config, payload: next });
+                return (
+                  <>
+                    <Field label="Workflow to run *">
+                      <select className={inputCls} value={String(selNode.config.workflow_id ?? '')}
+                        onChange={(e) => setConfig(selNode.id, { ...selNode.config, workflow_id: e.target.value ? Number(e.target.value) : null })}>
+                        <option value="">Choose…</option>
+                        {(allWorkflows ?? []).filter((w) => w.id !== wf.id).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Data to pass" help="Available in that workflow as {{payload.name}}.">
+                      {rows.map(([k, v], i) => (
+                        <div key={i} className="mb-1 flex gap-1">
+                          <input className={inputCls} placeholder="name" value={k}
+                            onChange={(e) => setPl(Object.fromEntries(rows.map(([kk, vv], j) => (j === i ? [e.target.value, vv] : [kk, vv]))))} />
+                          <input className={inputCls} placeholder="{{payload.x}}" value={v}
+                            onChange={(e) => setPl({ ...pl, [k]: e.target.value })} />
+                          <button type="button" className={btnRow} aria-label="Remove" onClick={() => setPl(Object.fromEntries(rows.filter((_, j) => j !== i)))}><Trash2 size={12} /></button>
+                        </div>
+                      ))}
+                      <button type="button" className={btnRow} onClick={() => setPl({ ...pl, [`field${rows.length + 1}`]: '' })}>+ Add value</button>
+                    </Field>
+                    <label className="mb-3 flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={selNode.config.wait !== false}
+                        onChange={(e) => setConfig(selNode.id, { ...selNode.config, wait: e.target.checked })} />
+                      Wait for it to finish and use its results
+                    </label>
+                  </>
+                );
+              })()}
+
+              {selNode.type === 'set_vars' && (() => {
+                const rows = (selNode.config.assignments as { name: string; formula: string }[]) ?? [];
+                const setRows = (next: typeof rows) => setConfig(selNode.id, { ...selNode.config, assignments: next });
+                return (
+                  <Field label="Variables" help="Use later as {{vars.var.name}}. Functions: now, today, add_days, add_hours, days_between, date_only, concat, upper, lower, trim, len, join, contains, round, min, max, int, coalesce. Example: add_days({{payload.due_date}}, 7)">
+                    {rows.map((r, i) => (
+                      <div key={i} className="mb-2 rounded-lg border border-[var(--color-border)] p-1.5">
+                        <div className="mb-1 flex gap-1">
+                          <input className={inputCls} placeholder="name" value={r.name}
+                            onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+                          <button type="button" className={btnRow} aria-label="Remove variable" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 size={12} /></button>
+                        </div>
+                        <input className={`${inputCls} font-mono text-xs`} placeholder="formula" value={r.formula}
+                          onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, formula: e.target.value } : x)))} />
+                      </div>
+                    ))}
+                    <button type="button" className={btnRow} onClick={() => setRows([...rows, { name: '', formula: '' }])}>+ Add variable</button>
+                  </Field>
+                );
+              })()}
+
+              {selNode.type === 'business_hours' && (
+                <p className="mb-3 text-xs text-[var(--color-muted)]">
+                  Outside business hours the run pauses here and continues when they next start. Set the hours and time zone on the Trigger step.
+                </p>
               )}
 
               {selNode.type !== 'trigger' && (

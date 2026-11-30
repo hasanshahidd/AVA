@@ -29,6 +29,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 
 from . import actions as A
 from . import engine, runtime
+from . import formulas as F
 from .models import WfApproval, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion
 from .triggers import TRIGGERS
 
@@ -59,7 +60,8 @@ def _ser_wf(wf: WfWorkflow, last_run: Optional[WfRun] = None, full: bool = True)
          "trigger_filter": wf.trigger_filter or {}, "schedule_cron": wf.schedule_cron,
          "next_run_at": wf.next_run_at.isoformat() if wf.next_run_at else None,
          "has_webhook_secret": bool(wf.webhook_secret), "version": wf.version,
-         "max_concurrent_runs": wf.max_concurrent_runs,
+         "max_concurrent_runs": wf.max_concurrent_runs, "timezone": wf.timezone or "UTC",
+         "business_hours": wf.business_hours,
          "last_run_at": wf.last_run_at.isoformat() if wf.last_run_at else None,
          "updated_at": wf.updated_at.isoformat() if wf.updated_at else None,
          "last_run_status": last_run.status if last_run else None}
@@ -118,6 +120,8 @@ class WorkflowBody(BaseModel):
     schedule_cron: Optional[str] = None
     graph: Optional[Dict[str, Any]] = None
     max_concurrent_runs: Optional[int] = None
+    timezone: Optional[str] = None
+    business_hours: Optional[Dict[str, Any]] = None
 
 
 DEFINITION = ("name", "description", "trigger_type", "trigger_event", "trigger_filter", "schedule_cron", "graph")
@@ -145,6 +149,19 @@ def _snapshot(db: Session, wf: WfWorkflow, user_id: Optional[int]) -> None:
         db.query(WfWorkflowVersion).filter(WfWorkflowVersion.id.in_([o.id for o in old])).delete(synchronize_session=False)
 
 
+def _subflow_errors(db: Optional[Session], wf: WfWorkflow) -> List[str]:
+    """Sub-workflow steps must point at a workflow of this workspace."""
+    if db is None:
+        return []
+    errs = []
+    for n in (wf.graph or {}).get("nodes") or []:
+        wid = (n.get("config") or {}).get("workflow_id") if n.get("type") == "subflow" else None
+        if isinstance(wid, int) and not db.query(WfWorkflow.id).filter(WfWorkflow.id == wid,
+                                                                     WfWorkflow.tenant_id == wf.tenant_id).first():
+            errs.append(f"'{n.get('label') or n.get('id')}': workflow #{wid} no longer exists")
+    return errs
+
+
 def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int, db: Optional[Session] = None) -> None:
     sent = body.model_fields_set
     if wf.system_key and sent - {"enabled"}:
@@ -162,6 +179,15 @@ def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int, db: Optional[Sessio
         if n is not None and not 1 <= n <= 1000:
             raise HTTPException(status_code=400, detail="Max concurrent runs must be between 1 and 1000 (or empty)")
         wf.max_concurrent_runs = n
+    if "timezone" in sent:
+        if not F.valid_timezone(body.timezone):
+            raise HTTPException(status_code=400, detail="Unknown time zone")
+        wf.timezone = None if body.timezone in (None, "", "UTC") else body.timezone
+    if "business_hours" in sent:
+        problems = F.check_hours(body.business_hours)
+        if problems:
+            raise HTTPException(status_code=400, detail="; ".join(problems))
+        wf.business_hours = body.business_hours or None
     if _definition(wf) != before:
         wf.version = (wf.version or 0) + 1
         if db is not None:
@@ -171,10 +197,10 @@ def _apply(wf: WfWorkflow, body: WorkflowBody, user_id: int, db: Optional[Sessio
     if "enabled" in sent:
         wf.enabled = bool(body.enabled)
     if wf.enabled and not wf.system_key:
-        errs = engine.validate(_ser_wf(wf))
+        errs = engine.validate(_ser_wf(wf)) + _subflow_errors(db, wf)
         if errs:
             raise HTTPException(status_code=400, detail={"message": "Fix these before enabling", "errors": errs})
-    wf.next_run_at = engine.next_fire(wf.schedule_cron, datetime.utcnow()) if (
+    wf.next_run_at = engine.next_fire(wf.schedule_cron, datetime.utcnow(), wf.timezone) if (
         wf.enabled and wf.trigger_type == "schedule") else None
     wf.updated_by_id = user_id
     wf.updated_at = datetime.utcnow()
@@ -517,7 +543,7 @@ def delete_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = D
 def validate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                       _: bool = Depends(can_view)):
     wf = _wf(db, _tenant(user, db), wf_id)
-    return {"errors": engine.validate(_ser_wf(wf))}
+    return {"errors": engine.validate(_ser_wf(wf)) + _subflow_errors(db, wf)}
 
 
 def _ser_version(v: WfWorkflowVersion, full: bool = False) -> dict:

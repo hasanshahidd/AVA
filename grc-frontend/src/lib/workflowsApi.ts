@@ -4,7 +4,9 @@
 import apiClient from './api';
 
 export type TriggerType = 'event' | 'schedule' | 'manual' | 'webhook';
-export type NodeType = 'trigger' | 'condition' | 'switch' | 'action' | 'wait' | 'approval' | 'for_each' | 'end';
+export type NodeType = 'trigger' | 'condition' | 'switch' | 'action' | 'wait' | 'approval' | 'for_each' | 'end'
+  | 'parallel' | 'wait_until' | 'subflow' | 'set_vars' | 'business_hours';
+export interface BusinessHours { days: number[]; start: string; end: string; holidays?: string[]; schedule_only?: boolean }
 export type Op = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'contains' | 'not_contains' | 'exists' | 'not_exists';
 
 export interface Rule { field: string; op: Op; value?: unknown }
@@ -36,6 +38,8 @@ export interface Workflow {
   has_webhook_secret: boolean;
   version: number;
   max_concurrent_runs?: number | null;
+  timezone?: string;
+  business_hours?: BusinessHours | null;
   last_run_at: string | null;
   last_run_status: string | null;
   updated_at: string | null;

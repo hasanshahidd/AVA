@@ -27,12 +27,20 @@ from sqlalchemy.orm import Session
 
 from . import actions as A
 from .hooks import emit
+from . import formulas as F
 from .models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 from .triggers import EVENT_NAMES
 
 logger = logging.getLogger(__name__)
 
-NODE_TYPES = {"trigger", "condition", "switch", "action", "wait", "approval", "for_each", "end"}
+NODE_TYPES = {"trigger", "condition", "switch", "action", "wait", "approval", "for_each", "end",
+              "parallel", "wait_until", "subflow", "set_vars", "business_hours"}
+MAX_PARALLEL_BRANCHES = 5
+MAX_SUBFLOW_DEPTH = 5
+# Wait-until may only poll read-only lookups (polling must never change anything)
+CHECK_ACTIONS = {"helpdesk.lookup_ticket", "helpdesk.find_open_ticket", "vulnerability.lookup", "vulnerability.linked_ticket",
+                 "vulnerability.search", "asset.lookup", "asset.find", "asset.search"}
+TERMINAL = ("completed", "failed", "cancelled")
 OPS = {"eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains", "not_contains", "exists", "not_exists"}
 MAX_STEPS_PER_ADVANCE = 100
 MAX_FOR_EACH_ITEMS = 200
@@ -158,9 +166,12 @@ def validate(wf_fields: dict) -> List[str]:
         errs.append("Pick a trigger event")
     if ttype == "schedule":
         try:
-            next_fire(wf_fields.get("schedule_cron") or "", datetime.utcnow())
+            next_fire(wf_fields.get("schedule_cron") or "", datetime.utcnow(), wf_fields.get("timezone"))
         except Exception:  # noqa: BLE001
-            errs.append("Schedule must be a valid 5-field cron expression (UTC), e.g. '0 8 * * 1'")
+            errs.append("Schedule must be a valid 5-field cron expression, e.g. '0 8 * * 1'")
+    if not F.valid_timezone(wf_fields.get("timezone")):
+        errs.append("Pick a valid time zone")
+    errs += F.check_hours(wf_fields.get("business_hours"))
     for r in (wf_fields.get("trigger_filter") or {}).get("rules") or []:
         if r.get("op") not in OPS:
             errs.append(f"Unknown filter operator '{r.get('op')}'")
@@ -207,6 +218,61 @@ def validate(wf_fields: dict) -> List[str]:
                 errs.append(f"'{name}': approval needs a title")
         elif t == "for_each" and not c.get("items"):
             errs.append(f"'{name}': set the list to loop over")
+        elif t == "parallel":
+            b = _branches(c)
+            if not 2 <= b <= MAX_PARALLEL_BRANCHES:
+                errs.append(f"'{name}': parallel needs 2 to {MAX_PARALLEL_BRANCHES} branches")
+        elif t == "wait_until":
+            chk = c.get("check") or {}
+            if chk.get("action") not in CHECK_ACTIONS:
+                errs.append(f"'{name}': pick what to check (a lookup)")
+            else:
+                for p in A.ACTIONS[chk["action"]]["params"]:
+                    if p.get("required") and (chk.get("params") or {}).get(p["key"]) in (None, "", []):
+                        errs.append(f"'{name}': '{p['label']}' is required")
+            if not c.get("rules"):
+                errs.append(f"'{name}': add the condition to wait for")
+            for r in c.get("rules") or []:
+                if r.get("op") not in OPS:
+                    errs.append(f"'{name}': unknown operator '{r.get('op')}'")
+            ev, to = _num(c.get("every_minutes")), _num(c.get("timeout_hours"))
+            if ev is None or not 1 <= ev <= 1440:
+                errs.append(f"'{name}': check every 1 to 1440 minutes")
+            if to is None or not 0 < to <= 720:
+                errs.append(f"'{name}': give up after 1 to 720 hours")
+        elif t == "subflow":
+            wid = c.get("workflow_id")
+            if not isinstance(wid, int) or isinstance(wid, bool) or wid < 1:
+                errs.append(f"'{name}': pick the workflow to run")
+            elif wid == wf_fields.get("id"):
+                errs.append(f"'{name}': a workflow can't call itself")
+            if not isinstance(c.get("payload") or {}, dict):
+                errs.append(f"'{name}': data to pass must be a list of name/value pairs")
+        elif t == "set_vars":
+            rows = c.get("assignments") or []
+            if not rows:
+                errs.append(f"'{name}': add at least one variable")
+            seen_names = set()
+            for row in rows:
+                nm = str(row.get("name") or "")
+                if not F.NAME_RE.match(nm):
+                    errs.append(f"'{name}': variable name '{nm}' must start with a letter (letters, digits, _)")
+                elif nm in seen_names:
+                    errs.append(f"'{name}': variable '{nm}' is set twice")
+                seen_names.add(nm)
+                try:
+                    F.check(str(row.get("formula") or ""))
+                except F.FormulaError as e:
+                    errs.append(f"'{name}': {nm}: {e}")
+
+    for n in nodes:
+        if n.get("type") == "parallel":
+            done = _reach(g, [e.get("target") for e in g.get("edges") or [] if e.get("source") == n.get("id") and e.get("label") in ("done", "error")])
+            br = _reach(g, [e.get("target") for e in g.get("edges") or []
+                            if e.get("source") == n.get("id") and str(e.get("label", "")).startswith("branch_")])
+            if done & br:
+                errs.append(f"'{n.get('label') or n.get('id')}': branches must end on their own; continue after the "
+                            f"'done' output instead of joining them")
 
     # Steps that need a human go-ahead: they must be unreachable from the trigger
     # without passing an Approval's "approved" output.
@@ -228,6 +294,24 @@ def validate(wf_fields: dict) -> List[str]:
     return errs
 
 
+def _reach(g: dict, starts: List[Optional[str]]) -> set:
+    seen, stack = set(), [s for s in starts if s]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack += [e.get("target") for e in g.get("edges") or [] if e.get("source") == cur]
+    return seen
+
+
+def _branches(c: dict) -> int:
+    try:
+        return int(c.get("branches") or 2)
+    except (TypeError, ValueError):
+        return 0
+
+
 _DOW = ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
@@ -247,7 +331,7 @@ def _dow_names(field: str) -> str:
     return ",".join(dict.fromkeys(out))
 
 
-def next_fire(cron: str, after: datetime) -> datetime:
+def next_fire(cron: str, after: datetime, tz: Optional[str] = None) -> datetime:
     """Next fire time (naive UTC) for a standard 5-field crontab, strictly after `after`.
 
     APScheduler numbers weekdays 0=Monday, standard cron 0/7=Sunday, 1=Monday, so the
@@ -258,7 +342,7 @@ def next_fire(cron: str, after: datetime) -> datetime:
     if len(parts) != 5:
         raise ValueError("cron needs 5 fields")
     parts[4] = _dow_names(parts[4])
-    trig = CronTrigger.from_crontab(" ".join(parts), timezone=timezone.utc)
+    trig = CronTrigger.from_crontab(" ".join(parts), timezone=F.zone(tz))  # tz: the workflow's local time (DST aware)
     nxt = trig.get_next_fire_time(None, after.replace(tzinfo=timezone.utc) + timedelta(seconds=1))
     if nxt is None:
         raise ValueError("cron never fires")
@@ -429,10 +513,155 @@ def _exec_node(db: Session, run: WfRun, node: dict, wf_name: str) -> Tuple[str, 
             db.flush()
         return "completed", "done", {"items": len(items), "child_run_ids": [ch.id for ch in children]}, None
 
+    if t == "set_vars":
+        values = dict((run.vars or {}).get("var") or {})
+        for row in c.get("assignments") or []:
+            try:
+                values[str(row.get("name"))] = F.evaluate(str(row.get("formula") or ""), {**scope, "vars": {**scope["vars"], "var": values}}, _lookup)
+            except F.FormulaError as e:
+                return "failed", None, {"variable": row.get("name")}, f"{row.get('name')}: {e}"
+        run.vars = {**(run.vars or {}), "var": values}
+        return "completed", "", {"set": {str(r.get("name")): values.get(str(r.get("name"))) for r in c.get("assignments") or []}}, None
+
+    if t == "business_hours":
+        if resuming:
+            return "completed", "", {"resumed_at": datetime.utcnow().isoformat()}, None
+        wf = db.get(WfWorkflow, run.workflow_id)
+        tz, bh = (wf.timezone, wf.business_hours) if wf else (None, None)
+        now = datetime.utcnow()
+        if run.dry_run or F.in_business_hours(now, bh, tz):
+            return "completed", "", {"in_hours": True, "simulated": bool(run.dry_run)}, None
+        try:
+            run.resume_at = F.next_business_start(now, bh, tz)
+        except F.FormulaError as e:
+            return "failed", None, None, str(e)
+        return "waiting", None, {"until": run.resume_at.isoformat(), "timezone": tz or "UTC"}, None
+
+    if t == "wait_until":
+        return _wait_until(db, run, node, c, scope, wf_name)
+
+    if t in ("parallel", "subflow"):
+        if resuming:  # the runtime resumes it once every child run has finished
+            result = (run.vars or {}).get(node["id"])
+            if run.resume_edge == "error" and not _first_after(run.graph or {}, node["id"], "error"):
+                what = "A parallel branch" if t == "parallel" else "The sub-workflow"
+                detail = (result or {}).get("error") or next((b.get("error") for b in (result or {}).get("branches") or []
+                                                             if b.get("error")), None)
+                return "failed", None, result, f"{what} failed" + (f": {detail}" if detail else "")
+            return "completed", run.resume_edge, result, None
+        return _spawn(db, run, node, c, scope)
+
     if t == "end":
         return "completed", None, None, None
 
     return "failed", None, None, f"Unknown node type '{t}'"
+
+
+def _wait_until(db: Session, run: WfRun, node: dict, c: dict, scope: dict, wf_name: str):
+    """Poll a read-only lookup every N minutes until the rules match ('met') or time runs out ('timeout')."""
+    nid = node["id"]
+    deadlines = dict((run.vars or {}).get("_until") or {})
+    now = datetime.utcnow()
+    if nid not in deadlines:
+        deadlines[nid] = (now + timedelta(hours=_num(c.get("timeout_hours")) or 72)).isoformat()
+    chk = c.get("check") or {}
+    spec = A.ACTIONS.get(chk.get("action"))
+    if not spec or chk.get("action") not in CHECK_ACTIONS:
+        return "failed", None, None, "Wait until can only check a lookup"
+    params = resolve(chk.get("params") or {}, scope)
+    err = None
+    if run.dry_run:
+        out = {o: simulated_output(o) for o in spec.get("outputs") or []}
+        met = True
+    else:
+        try:
+            out = spec["fn"](A.ActionContext(db, run.tenant_id, run.id, wf_name), params) or {}
+        except Exception as e:  # noqa: BLE001 — a failing check counts as 'not yet', until the deadline
+            db.rollback()
+            out, err = {}, (str(e) if isinstance(e, A.ActionError) else f"{type(e).__name__}: {e}")
+        met = not err and eval_rules({"match": c.get("match") or "all", "rules": c.get("rules") or []},
+                                     {**scope, "vars": {**scope["vars"], nid: out}})
+    deadline = datetime.fromisoformat(deadlines[nid])
+    if met or now >= deadline:
+        deadlines.pop(nid, None)
+        run.vars = {**(run.vars or {}), nid: out, "_until": deadlines}
+        return "completed", "met" if met else "timeout", {"params": params, "result": out, "met": met,
+                                                          "simulated": bool(run.dry_run)}, None
+    every = max(1.0, _num(c.get("every_minutes")) or 15)
+    run.resume_at = min(now + timedelta(minutes=every), deadline)
+    run.vars = {**(run.vars or {}), "_until": deadlines}
+    return "waiting", None, {"params": params, "last_check": out, "last_error": err, "next_check": run.resume_at.isoformat(),
+                             "gives_up_at": deadline.isoformat()}, None
+
+
+def _spawn(db: Session, run: WfRun, node: dict, c: dict, scope: dict):
+    """Parallel: one child run per branch. Sub-workflow: one child run of another workflow.
+    The parent waits (vars._join) until the runtime sees every child finished."""
+    graph = run.graph or {}
+    children = []
+    if node["type"] == "parallel":
+        for i in range(1, _branches(c) + 1):
+            start = _first_after(graph, node["id"], f"branch_{i}")
+            if start:
+                children.append(WfRun(tenant_id=run.tenant_id, workflow_id=run.workflow_id, workflow_version=run.workflow_version,
+                                      trigger_type=run.trigger_type, event_name=run.event_name, payload=run.payload,
+                                      vars={**(run.vars or {}), "_branch": i}, graph=graph, parent_run_id=run.id,
+                                      correlation_id=run.correlation_id, status="queued", current_node_id=start,
+                                      dry_run=run.dry_run))
+        wait = True
+    else:
+        depth = int((run.vars or {}).get("_depth") or 0)
+        if depth >= MAX_SUBFLOW_DEPTH:
+            return "failed", None, None, f"Sub-workflows are nested more than {MAX_SUBFLOW_DEPTH} deep (a loop of workflows?)"
+        target = db.query(WfWorkflow).filter(WfWorkflow.id == c.get("workflow_id"), WfWorkflow.tenant_id == run.tenant_id).first()
+        if not target:
+            return "failed", None, None, f"Workflow #{c.get('workflow_id')} was not found"
+        tg = target.graph or {}
+        root = next((n for n in tg.get("nodes") or [] if n.get("type") == "trigger"), None)
+        payload = resolve(c.get("payload") or {}, scope)
+        children.append(WfRun(tenant_id=run.tenant_id, workflow_id=target.id, workflow_version=target.version,
+                              trigger_type="subflow", event_name=None, payload=payload if isinstance(payload, dict) else {},
+                              vars={"_depth": depth + 1}, graph=tg, parent_run_id=run.id, correlation_id=run.correlation_id,
+                              status="queued", current_node_id=_first_after(tg, root["id"]) if root else None,
+                              dry_run=run.dry_run))
+        wait = c.get("wait", True) is not False
+    for ch in children:
+        db.add(ch)
+    db.flush()
+    ids = [ch.id for ch in children]
+    if not ids:
+        return "completed", "done", {"runs": []}, None
+    if not wait:
+        return "completed", "done", {"run_id": ids[0], "waited": False}, None
+    run.vars = {**(run.vars or {}), "_join": {"node": node["id"], "runs": ids}}
+    return "waiting", None, {"runs": ids}, None
+
+
+def finish_join(db: Session, run: WfRun) -> bool:
+    """If every child of a waiting parallel/sub-workflow step has finished, merge their results
+    and resume the parent down 'done' (all completed) or 'error' (any failed/cancelled)."""
+    join = (run.vars or {}).get("_join")
+    if run.status != "waiting" or not join:
+        return False
+    kids = db.query(WfRun).filter(WfRun.id.in_(join["runs"])).all()
+    if len(kids) < len(join["runs"]) or any(k.status not in TERMINAL for k in kids):
+        return False
+    clean = lambda v: {k: x for k, x in (v or {}).items() if not k.startswith("_")}  # noqa: E731
+    node = _node(run.graph or {}, join["node"]) or {}
+    merged = dict(run.vars or {})
+    if node.get("type") == "parallel":
+        for k in sorted(kids, key=lambda r: (r.vars or {}).get("_branch") or 0):
+            merged.update({key: val for key, val in clean(k.vars).items() if key not in (run.vars or {})})
+        result = {"branches": [{"run_id": k.id, "status": k.status, "error": k.error} for k in kids]}
+    else:
+        k = kids[0]
+        result = {"run_id": k.id, "status": k.status, "error": k.error, "outputs": clean(k.vars)}
+    merged[join["node"]] = result
+    merged.pop("_join", None)
+    run.vars = merged
+    db.commit()
+    resume(db, run, "error" if any(k.status != "completed" for k in kids) else "done")
+    return True
 
 
 def _retry_or_fail(run: WfRun, node: dict, cfg: dict, params: dict, err: str):
@@ -597,6 +826,8 @@ def cancel(db: Session, run: WfRun) -> None:
         {"status": "expired"}, synchronize_session=False)
     _finish(db, run, "cancelled", "Cancelled by a user")
     db.commit()
+    for child in db.query(WfRun).filter(WfRun.parent_run_id == run.id, WfRun.status.notin_(TERMINAL)).all():
+        cancel(db, child)
 
 
 # ── event dispatch ─────────────────────────────────────────────────────────

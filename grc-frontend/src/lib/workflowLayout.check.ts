@@ -61,3 +61,12 @@ const d = diffVersions(base, { ...base, name: 'B', trigger_type: 'schedule',
 assert.deepEqual(d, { added: ['Y'], removed: [], changed: ['X'], links: true, trigger: true, name: true });
 assert.deepEqual(diffVersions({ ...base, graph: undefined }, base).added, ['trigger', 'X'], 'missing graph is handled');
 console.log('workflowDiff: all checks passed');
+
+// ── new step types: outputs ───────────────────────────────────────────────
+assert.deepEqual(outputsOf({ id: 'p', type: 'parallel', config: { branches: 3 } }), ['branch_1', 'branch_2', 'branch_3', 'done', 'error']);
+assert.deepEqual(outputsOf({ id: 'p', type: 'parallel', config: { branches: 99 } }).length, 7, 'clamped to 5 branches');
+assert.deepEqual(outputsOf({ id: 'p', type: 'parallel', config: {} }), ['branch_1', 'branch_2', 'done', 'error']);
+assert.deepEqual(outputsOf({ id: 'w', type: 'wait_until', config: {} }), ['met', 'timeout']);
+assert.deepEqual(outputsOf({ id: 's', type: 'subflow', config: {} }), ['done', 'error']);
+assert.deepEqual(outputsOf({ id: 'v', type: 'set_vars', config: {} }), [NEXT, 'error']);
+console.log('outputs of new step types: all checks passed');

@@ -22,6 +22,7 @@ from sqlalchemy import and_, update
 from sqlalchemy.orm import Session
 
 from . import engine
+from . import formulas as F
 from .hooks import emit
 from .models import WfApproval, WfEvent, WfRun, WfStep, WfWorkflow
 
@@ -104,6 +105,16 @@ def process_due_waits(db: Session, limit: int = 50) -> int:
     return n
 
 
+def process_joins(db: Session, limit: int = 200) -> int:
+    """Resume parallel / sub-workflow steps whose child runs have all finished."""
+    # ponytail: scans waiting runs in Python; add an indexed 'joining' flag if thousands wait at once
+    n = 0
+    for run in db.query(WfRun).filter(WfRun.status == "waiting", WfRun.resume_at.is_(None)).order_by(WfRun.id).limit(limit):
+        if (run.vars or {}).get("_join") and engine.finish_join(db, run):
+            n += 1
+    return n
+
+
 def process_schedules(db: Session) -> int:
     now = datetime.utcnow()
     due = (db.query(WfWorkflow).filter(WfWorkflow.enabled.is_(True), WfWorkflow.trigger_type == "schedule",
@@ -111,12 +122,15 @@ def process_schedules(db: Session) -> int:
     n = 0
     for wf in due:
         try:
-            nxt = engine.next_fire(wf.schedule_cron or "", now)
+            nxt = engine.next_fire(wf.schedule_cron or "", now, wf.timezone)
         except Exception:  # noqa: BLE001
             nxt = None
         if not _claim(db, WfWorkflow, wf.id, [WfWorkflow.next_run_at == wf.next_run_at], {"next_run_at": nxt}):
             continue
         db.refresh(wf)
+        bh = wf.business_hours or {}
+        if bh.get("schedule_only") and not F.in_business_hours(now, bh, wf.timezone):
+            continue  # outside business hours: skip this fire (next one is already set)
         engine.start_run(db, wf, trigger_type="schedule", payload={"fired_at": now.isoformat()})
         n += 1
     return n
@@ -168,6 +182,7 @@ def tick_tenant(db: Session, tenant_id: int, periodic: bool) -> None:
     process_events(db)
     process_queued(db)
     process_due_waits(db)
+    process_joins(db)
 
 
 def _loop() -> None:

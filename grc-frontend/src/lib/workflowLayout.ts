@@ -13,6 +13,14 @@ export function outputsOf(n: WfNode): string[] {
     case 'approval': return ['approved', 'rejected'];
     case 'for_each': return ['each', 'done'];
     case 'switch': return [...((n.config.cases as string[]) ?? []).filter(Boolean), 'default'];
+    case 'parallel': {
+      const b = Math.max(2, Math.min(5, Number(n.config.branches) || 2));
+      return [...Array.from({ length: b }, (_, i) => `branch_${i + 1}`), 'done', 'error'];
+    }
+    case 'wait_until': return ['met', 'timeout'];
+    case 'subflow': return ['done', 'error'];
+    case 'set_vars': return [NEXT, 'error'];
+    case 'business_hours': return [NEXT];
     default: return [];
   }
 }

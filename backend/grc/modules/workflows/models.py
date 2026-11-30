@@ -46,6 +46,8 @@ class WfWorkflow(Base):
     graph = Column(JSON, nullable=False, default=dict)
     version = Column(Integer, nullable=False, default=1)
     max_concurrent_runs = Column(Integer, nullable=True)                # None = no limit; extra runs wait 'queued'
+    timezone = Column(String(64), nullable=True)                         # IANA zone for the schedule + business hours; None = UTC
+    business_hours = Column(JSON, nullable=True)                         # {days:[1-7], start, end, holidays:[], schedule_only:bool}
 
     last_run_at = Column(DateTime, nullable=True)
     created_by_id = Column(Integer, nullable=True)
