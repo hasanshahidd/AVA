@@ -220,7 +220,7 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   return (
     <div data-hd-header className="border-b border-slate-200 bg-white px-6 py-2.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <BackLink fallback={list} label={listLabel} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600"><ArrowLeft size={16} /></BackLink>
+        <BackLink fallback={list} label={listLabel} className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700"><ArrowLeft size={16} /></BackLink>
         <div className="min-w-[260px] flex-1">
           <div className="flex min-w-0 items-baseline gap-2">
             <span className="shrink-0 text-[12px] text-slate-400"><span className="font-mono">#{id}</span> · {processLabel(t.process)}</span>
