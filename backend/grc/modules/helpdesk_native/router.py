@@ -30,6 +30,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
 )
 from . import locations, custom_fields, change_calendar  # wave-e
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
+from . import escalation_stats  # r13: escalation rules page KPI strip
 from .html_sanitize import RICH_MAX  # rte
 from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from . import maintenance  # rfp-b: preventive maintenance schedules
@@ -417,6 +418,7 @@ helpdesk_native_router.include_router(governance_admin.router)               # /
 helpdesk_native_router.include_router(locations.router)                      # /helpdesk/locations + ticket location (wave-e)
 helpdesk_native_router.include_router(custom_fields.router)                  # /helpdesk/custom-fields + ticket values (wave-e)
 helpdesk_native_router.include_router(change_calendar.router)                # /helpdesk/change-calendar + change-freezes (wave-e)
+helpdesk_native_router.include_router(escalation_stats.router)               # /helpdesk/admin/escalation-rules/stats (before /{rid})
 helpdesk_native_router.include_router(escalation_rules.router)               # /helpdesk/admin/escalation-rules CRUD + /tickets/{id}/escalate
 helpdesk_native_router.include_router(channels.router)                       # /helpdesk/channels/whatsapp (config + public provider webhooks)
 helpdesk_native_router.include_router(maintenance.router)                    # /helpdesk/maintenance (rfp-b preventive maintenance)
