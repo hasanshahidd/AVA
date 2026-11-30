@@ -11,9 +11,9 @@
 import Link from "next/link";
 import { useMemo } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Clock, Gauge, Inbox, Star, Sun, Timer } from "lucide-react";
-import { Card, Empty, Loading, T, nfmt } from "../dashboard/_components/kit";
+import { Card, Empty, Loading, T, nfmt, plural } from "../dashboard/_components/kit";
 import { ComplianceGauge, type DeltaInfo, Kpi, NoData, fmtD, fmtH, isOpenT } from "./_dash";
-import type { DrillFn } from "./_drill";
+import { averageOf, percentOf, type DrillFn } from "./_drill";
 import { Chip, PRIORITY_CHIP, SlaBadge, utcDate, useHd } from "./_ui";
 
 type NumberCard = {
@@ -83,9 +83,9 @@ export function MyPerformance({ q, periodLabel, tickets, ticketsLoading, dw, dn 
     { icon: <Sun size={15} />, label: "Assigned today", value: nfmt(queue.today), sub: "created today (UTC) · on my queue", href: dn({ ...mine, created_from: days.today }) },
     { icon: <CalendarDays size={15} />, label: "Assigned this week", value: nfmt(queue.week), sub: "created since Monday (UTC) · on my queue", href: dn({ ...mine, created_from: days.monday }) },
     { icon: <CheckCircle2 size={15} />, label: "Resolved", value: nfmt(resolved ?? 0), sub: `of ${nfmt(assigned?.value ?? 0)} assigned · last ${periodLabel}`, delta: null, href: dw({ ...mine, status_category: "Resolved" }) },
-    { icon: <Gauge size={15} />, label: "SLA attainment", value: sla?.value == null ? <NoData>No verdicts yet</NoData> : `${sla.value}%`, sub: "met ÷ (met + breached)", delta: delta(sla), href: dw({ ...mine, sla: "met,breached" }) },
-    { icon: <Clock size={15} />, label: "Avg first response", value: frt?.value == null ? <NoData>No replies yet</NoData> : fmtH(frt.value), sub: "time to first reply", delta: delta(frt), href: dw({ ...mine, has: "response" }) },
-    { icon: <Timer size={15} />, label: "Avg resolution", value: res?.value == null ? <NoData>None resolved yet</NoData> : fmtD(res.value), sub: "time to resolve", delta: delta(res), href: dw({ ...mine, has: "resolution" }) },
+    { icon: <Gauge size={15} />, label: "SLA attainment", value: sla?.value == null ? <NoData>No verdicts yet</NoData> : `${sla.value}%`, sub: "met ÷ (met + breached)", delta: delta(sla), href: dw({ ...mine, ...percentOf("verdict") }) },
+    { icon: <Clock size={15} />, label: "Avg first response", value: frt?.value == null ? <NoData>No replies yet</NoData> : fmtH(frt.value), sub: "time to first reply", delta: delta(frt), href: dw({ ...mine, ...averageOf("response") }) },
+    { icon: <Timer size={15} />, label: "Avg resolution", value: res?.value == null ? <NoData>None resolved yet</NoData> : fmtD(res.value), sub: "time to resolve", delta: delta(res), href: dw({ ...mine, ...averageOf("resolution") }) },
     { icon: <Star size={15} />, label: "CSAT", value: csat?.value == null ? <NoData>No ratings yet</NoData> : `${csat.value}/5`, sub: "avg feedback on my tickets", delta: delta(csat), href: dw({ ...mine, has: "rating" }) },
   ];
 
@@ -98,12 +98,12 @@ export function MyPerformance({ q, periodLabel, tickets, ticketsLoading, dw, dn 
       </div>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card title="My SLA attainment" sub={`met ÷ (met + breached) · my tickets created in the last ${periodLabel}`} href={dw({ ...mine, sla: "met,breached" })} cta="Open these tickets" ctaIcon>
+        <Card title="My SLA attainment" sub={`met ÷ (met + breached) · my tickets created in the last ${periodLabel}`} href={dw({ ...mine, ...percentOf("verdict") })} cta="Open these tickets" ctaIcon>
           {busy ? <Loading rows={5} /> : (
             <div className="flex flex-1 items-center justify-center py-1"><ComplianceGauge value={sla?.value ?? null} /></div>
           )}
         </Card>
-        <Card title="My overdue tickets" sub={`Open · SLA breached · ${nfmt(queue.overdue.length)} tickets`} href={dn({ ...mine, status: "__open", sla: "breached" })} cta={`All ${nfmt(queue.overdue.length)}`} className="xl:col-span-2">
+        <Card title="My overdue tickets" sub={`Open · SLA breached · ${plural(queue.overdue.length, "ticket")}`} href={dn({ ...mine, status: "__open", sla: "breached" })} cta={`All ${nfmt(queue.overdue.length)}`} className="xl:col-span-2">
           {busy ? <Loading rows={5} /> : queue.overdue.length === 0 ? (
             <Empty icon={<AlertTriangle size={16} />} title="Nothing overdue" body="None of your open tickets is past its resolution due time." compact />
           ) : (

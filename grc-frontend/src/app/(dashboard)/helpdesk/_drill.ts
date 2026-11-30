@@ -17,7 +17,7 @@ export const NONE = "__none";
 
 /** Filters the list sends to the server (applied with the dashboard's own definitions there). */
 export const SERVER_KEYS = ["created_from", "created_to", "resolved_from", "resolved_to", "category", "department",
-  "channel", "has", "csat", "fr_sla", "res_sla", "fcr"] as const;
+  "channel", "has", "csat", "fr_sla", "res_sla", "fcr", "sort"] as const;
 /** Filters with no dropdown on the list: shown as removable chips so the user sees what is applied. */
 export const CHIP_KEYS = [...SERVER_KEYS, "status_category", "age"] as const;
 
@@ -82,11 +82,17 @@ export function chipLabel(k: string, v: string, all: Record<string, string>): st
     case "fr_sla": return `First response ${list(v, WL)}`;
     case "res_sla": return `Resolution ${list(v, WL)}`;
     case "fcr": return "First-contact resolution";
+    case "sort": return SORT_LABEL[v] ?? null;
     case "status_category": return `Status group: ${displayLabel(v)}`;
     case "age": return list(v, AGE_LABEL);
     default: return null;
   }
 }
+const SORT_LABEL: Record<string, string> = { first_response: "Longest first response first", resolution: "Longest resolution first" };
+
+// r11 drill rules (pure, self-checked in scripts/hdFormat.selfcheck.mjs)
+export { averageOf, ofText, percentOf } from "@/lib/hdFormat";
+
 /** Removing a chip clears its partner date too (a half range would change the meaning). */
 export const chipKeys = (k: string): string[] =>
   k.startsWith("created_") ? ["created_from", "created_to"] : k.startsWith("resolved_") ? ["resolved_from", "resolved_to"] : [k];

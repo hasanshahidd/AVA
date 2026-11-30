@@ -408,7 +408,7 @@ class NativeDashboard:
         prev = sum(1 for _ in self._scoped(self._prev))
         # no previous period to compare against: no delta, not a 0% change
         delta = round((current - prev) / prev * 100) if prev else None
-        return {"title": "Tickets", "value": current, "delta": delta,
+        return {"title": "Tickets", "value": current, "delta": delta, "previous": prev if prev else None,
                 "deltaSuffix": "%", "negativeIsBetter": True,
                 "tooltip": "Total number of tickets created"}
 

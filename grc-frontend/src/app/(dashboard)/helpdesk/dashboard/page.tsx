@@ -22,14 +22,14 @@
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { AlertTriangle, Clock, Gauge, Inbox, Layers, LifeBuoy, RefreshCw, ShieldAlert, Star, Timer } from "lucide-react";
-import { Card, Empty, Eyebrow, Loading, T, nfmt } from "../../dashboard/_components/kit";
+import { Card, Empty, Eyebrow, Loading, T, nfmt, plural } from "../../dashboard/_components/kit";
 import {
   AgentLeaderboard, AgentPerformance, type AgentPerfRow, BacklogAging, Breakdown, BreachTrend, ComplianceGauge, CsatDistribution,
   DeltaInfo, ExecSummaryBar, execStats, type FeedbackDist, Kpi, NumLink, type Period, PERIODS, PeriodSelect,
   NoData, SlaPanel, TrendChart, type TrendRow, type ViolationSeries, atRiskTickets, fmtD, fmtH, periodRange, slaBuckets,
 } from "../_dash";
 import { useScrollRestore } from "../_scroll";
-import { createdIn, useDrill } from "../_drill";
+import { averageOf, createdIn, percentOf, useDrill } from "../_drill";
 import { HowThisWorks } from "../_how";
 import { Chip, PRIORITY_CHIP, SlaBadge, slaNotApplicable, timeAgo, useHd } from "../_ui";
 import { MyPerformance } from "../_mykpi";
@@ -79,8 +79,10 @@ export default function HelpDeskDashboard() {
   const dw = useDrill(createdIn(range));
   const dn = useDrill();
 
-  const a = A.data;
-  const nc = cards.data || [];
+  // figures from the previous range are never shown under the new range's label (r11)
+  const now = <D,>(r: { data: D | null; stale: boolean }): D | null => (r.stale ? null : r.data);
+  const a = now(A);
+  const nc = now(cards) || [];
   const recent: any[] = Array.isArray(base.data?.recent) ? base.data.recent : [];
   const tickets: any[] = Array.isArray(tix.data?.tickets) ? tix.data.tickets : [];
   const atRiskAll = useMemo(() => atRiskTickets(tickets), [tickets]);
@@ -95,27 +97,27 @@ export default function HelpDeskDashboard() {
 
   // SLA-fulfilled % per day from the trend payload → attach to the trend chart.
   const slaByDate = useMemo(() => {
-    const tt = (trendX.data || []).find((c) => c.key === "ticket_trend");
+    const tt = (now(trendX) || []).find((c) => c.key === "ticket_trend");
     if (!tt) return undefined;
     const m: Record<string, number | null> = {};
     for (const r of tt.data || []) m[r.date] = r["SLA Fulfilled"] ?? null;
     return m;
-  }, [trendX.data]);
+  }, [trendX.data, trendX.stale]);
 
   // Channel breakdown only comes from the master payload.
   const byChannel = useMemo(() => {
-    const ch = (master.data || []).find((c) => c.key === "tickets_by_channel");
+    const ch = (now(master) || []).find((c) => c.key === "tickets_by_channel");
     if (!ch) return null;
     return Object.fromEntries((ch.data || []).map((r: any) => [r.channel, r.count])) as Record<string, number>;
-  }, [master.data]);
+  }, [master.data, master.stale]);
 
   // each tile opens the tickets its number is computed over; the count in the sub line equals that list's total
   const judged = (a?.sla_met ?? 0) + (a?.sla_breached ?? 0);
   const kpis = [
     { icon: <Layers size={15} />, label: "Tickets", value: nfmt(a?.total ?? 0), sub: `created · last ${periodLabel}`, delta: deltaOf(nc[0]), href: dw({}) },
-    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? <NoData>No verdicts yet</NoData> : `${a.sla_fulfilled_pct}%`, sub: `${nfmt(a?.sla_met ?? 0)} met of ${nfmt(judged)} with a verdict`, delta: deltaOf(nc[1]), href: dw({ sla: "met,breached" }) },
-    { icon: <Clock size={15} />, label: "Avg first response", value: a?.avg_first_response_hours == null ? <NoData>No replies yet</NoData> : fmtH(a.avg_first_response_hours), sub: `over ${nfmt(a?.first_response_count ?? 0)} answered tickets`, delta: deltaOf(nc[2]), href: dw({ has: "response" }) },
-    { icon: <Timer size={15} />, label: "Avg resolution", value: a?.avg_resolution_days == null ? <NoData>None resolved yet</NoData> : fmtD(a.avg_resolution_days), sub: `over ${nfmt(a?.resolution_count ?? 0)} resolved tickets`, delta: deltaOf(nc[3]), href: dw({ has: "resolution" }) },
+    { icon: <Gauge size={15} />, label: "SLA fulfilled", value: a?.sla_fulfilled_pct == null ? <NoData>No verdicts yet</NoData> : `${a.sla_fulfilled_pct}%`, sub: `${nfmt(a?.sla_met ?? 0)} met of ${nfmt(judged)} with a verdict`, delta: deltaOf(nc[1]), href: dw(percentOf("verdict", judged)) },
+    { icon: <Clock size={15} />, label: "Avg first response", value: a?.avg_first_response_hours == null ? <NoData>No replies yet</NoData> : fmtH(a.avg_first_response_hours), sub: `over ${plural(a?.first_response_count ?? 0, "answered ticket")}`, delta: deltaOf(nc[2]), href: dw(averageOf("response")) },
+    { icon: <Timer size={15} />, label: "Avg resolution", value: a?.avg_resolution_days == null ? <NoData>None resolved yet</NoData> : fmtD(a.avg_resolution_days), sub: `over ${plural(a?.resolution_count ?? 0, "resolved ticket")}`, delta: deltaOf(nc[3]), href: dw(averageOf("resolution")) },
     { icon: <Star size={15} />, label: "Avg feedback", value: a?.avg_feedback_rating == null ? <NoData>No ratings yet</NoData> : `${a.avg_feedback_rating}/5`, sub: a?.feedback_count ? `${nfmt(a.feedback_count)} rated` : "on tickets created in the window", delta: deltaOf(nc[4]), href: dw({ has: "rating" }) },
   ];
 
@@ -180,7 +182,7 @@ export default function HelpDeskDashboard() {
         <>
           {/* Executive summary */}
           <ExecSummaryBar tickets={tickets} slaPct={a?.sla_fulfilled_pct ?? null} periodLabel={periodLabel} loading={tix.loading} error={tix.error}
-            drill={dn} slaHref={dw({ sla: "met,breached" })} />
+            drill={dn} slaHref={dw(percentOf("verdict", (a?.sla_met ?? 0) + (a?.sla_breached ?? 0)))} />
 
           {/* Hero: SLA-compliance dial · created-vs-resolved trend */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -217,8 +219,8 @@ export default function HelpDeskDashboard() {
           {/* Operations: backlog aging · agent leaderboard · CSAT distribution */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {ticketsReady ? <BacklogAging tickets={tickets} drill={dn} /> : ticketsPending("Backlog aging")}
-            <AgentLeaderboard rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} drill={dw} />
-            <CsatDistribution fb={feedback.data} drill={dw} periodLabel={periodLabel} />
+            <AgentLeaderboard rows={now(perf)?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} drill={dw} />
+            <CsatDistribution fb={now(feedback)} loading={feedback.loading && !now(feedback)} drill={dw} periodLabel={periodLabel} />
           </div>
 
           {/* Agent performance (windowed, server-computed) */}
@@ -229,7 +231,7 @@ export default function HelpDeskDashboard() {
             agent&apos;s tickets resolved in the window with exactly one agent reply and never reopened. Agents log time with
             <b>Log time</b> in a ticket&apos;s Time card; an admin sets working hours in Settings → SLA &amp; business hours.
           </HowThisWorks>
-          <AgentPerformance rows={perf.data?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} drill={dw} window={range} />
+          <AgentPerformance rows={now(perf)?.agents ?? null} periodLabel={periodLabel} loading={perf.loading} error={perf.error} drill={dw} window={range} />
 
           {/* MIS / TAT per team, priority, agent + export + scheduled email */}
           <TatCard key={`tat-${refreshNonce}`} q={q} periodDays={period} periodLabel={periodLabel} drill={dw} />
@@ -239,7 +241,7 @@ export default function HelpDeskDashboard() {
             {!ticketsReady
               ? ticketsPending("SLA health")
               : <SlaPanel tickets={tickets} drill={dn} />}
-            <BreachTrend series={breaches.data} periodLabel={periodLabel} drill={dw} />
+            <BreachTrend series={now(breaches)} periodLabel={periodLabel} drill={dw} />
           </div>
 
           {/* Breakdowns */}
@@ -252,7 +254,7 @@ export default function HelpDeskDashboard() {
               <Breakdown title="By team" sub="Load across teams" data={a?.by_team} loading={A.loading && !a} drill={dw} param="team" noneLabel="No team" />
               <Breakdown title="By category" sub="Nature of requests" data={a?.by_type} loading={A.loading && !a} drill={dw} param="category" noneLabel="No category" />
               <Breakdown title="By department" sub="Who the work is for" data={a?.by_department} loading={A.loading && !a} drill={dw} param="department" noneLabel="No department" />
-              <Breakdown title="By channel" sub="How tickets arrive" data={byChannel} loading={master.loading && !master.data} drill={dw} param="channel" />
+              <Breakdown title="By channel" sub="How tickets arrive" data={byChannel} loading={master.loading && !now(master)} drill={dw} param="channel" />
             </div>
           </div>
 

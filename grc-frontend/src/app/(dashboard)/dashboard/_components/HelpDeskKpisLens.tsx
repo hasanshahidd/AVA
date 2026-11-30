@@ -100,10 +100,10 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
     <div className="flex flex-1 flex-col">
       <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
         <Fig href={hd({ status_category: 'Open' })} label="Still open" value={nfmt(k.open)} sub={`of ${nfmt(k.total)} created in the last 30 days`} />
-        <Fig href={k.slaPct == null ? undefined : hd({ sla: 'met,breached' })} label="SLA fulfilled" value={k.slaPct == null ? '—' : `${Math.round(k.slaPct)}%`}
+        <Fig href={k.slaPct == null ? undefined : hd({ sla: 'met' })} label="SLA fulfilled" value={k.slaPct == null ? '—' : `${Math.round(k.slaPct)}%`}
           sub={tone ? <span className="inline-flex items-center gap-1.5"><Pill tone={tone} /></span> : 'no SLA-tracked tickets'} />
-        <Fig href={k.firstResponseHours == null ? undefined : hd({ has: 'response' })} label="Avg first response" value={fmtHours(k.firstResponseHours)} sub="time to first reply" />
-        <Fig href={k.resolutionDays == null ? undefined : hd({ has: 'resolution' })} label="Avg resolution" value={fmtDays(k.resolutionDays)} sub="time to resolve" />
+        <Fig href={k.firstResponseHours == null ? undefined : hd({ has: 'response', sort: 'first_response' })} label="Avg first response" value={fmtHours(k.firstResponseHours)} sub="time to first reply" />
+        <Fig href={k.resolutionDays == null ? undefined : hd({ has: 'resolution', sort: 'resolution' })} label="Avg resolution" value={fmtDays(k.resolutionDays)} sub="time to resolve" />
       </div>
 
       <div className="mt-3"><StackBar parts={parts} label="Tickets by status" height={12} /></div>

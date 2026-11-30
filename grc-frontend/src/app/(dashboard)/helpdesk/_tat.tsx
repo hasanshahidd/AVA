@@ -14,7 +14,7 @@ import { Nil, fmtH } from "./_dash";
 import { HowThisWorks } from "./_how";
 import { useHd } from "./_ui";
 import { useQueryParam } from "@/lib/useQueryParam";
-import { NONE, type Drill, type DrillFn } from "./_drill";
+import { NONE, averageOf, percentOf, type Drill, type DrillFn } from "./_drill";
 
 type TatRow = {
   group: string; agent?: string; tickets: number;
@@ -136,7 +136,7 @@ export function TatCard({ q, periodDays, periodLabel, drill }: { q: string; peri
                 const go = (f: Drill, n: number | undefined) => (drill && n ? drill({ ...rowFilter(tab, r), ...f }) : undefined);
                 const cell = (href: string | undefined, body: ReactNode, tip?: string) => href
                   ? <Link href={href} className="rounded-[4px] px-0.5 hover:bg-[#F6F7FB] hover:underline" title={tip}>{body}</Link> : <span title={tip}>{body}</span>;
-                const fr = go({ has: "response" }, r.responded), res = go({ has: "resolution" }, r.resolved);
+                const fr = go(averageOf("response"), r.responded), res = go(averageOf("resolution"), r.resolved);
                 const frTip = `Over ${plural(r.responded, "answered ticket")}`, resTip = `Over ${plural(r.resolved, "resolved ticket")}`;
                 return (
                   <tr key={r.agent || r.group} className="border-t border-[#F1F3F7] tabular-nums text-[#334155]">
@@ -144,10 +144,10 @@ export function TatCard({ q, periodDays, periodLabel, drill }: { q: string; peri
                     <td className="py-1.5 text-right">{cell(go({}, r.tickets), nfmt(r.tickets))}</td>
                     <td className="py-1.5 text-right">{cell(fr, hrsCell(r.avg_first_response_hours, "No replies"), frTip)}</td>
                     <td className="py-1.5 text-right">{cell(fr, hrsCell(r.median_first_response_hours, "No replies"), frTip)}</td>
-                    <td className="py-1.5 text-right">{cell(go({ fr_sla: "within,late" }, r.first_response_judged), pctCell(r.first_response_sla_pct), `Over ${nfmt(r.first_response_judged ?? 0)} tickets with a response target`)}</td>
+                    <td className="py-1.5 text-right">{cell(go(percentOf("fr_target", r.first_response_judged), r.first_response_judged), pctCell(r.first_response_sla_pct), `Over ${plural(r.first_response_judged ?? 0, "ticket")} with a response target`)}</td>
                     <td className="py-1.5 text-right">{cell(res, hrsCell(r.avg_resolution_hours, "None resolved"), resTip)}</td>
                     <td className="py-1.5 text-right">{cell(res, hrsCell(r.median_resolution_hours, "None resolved"), resTip)}</td>
-                    <td className="py-1.5 text-right">{cell(go({ res_sla: "within,late" }, r.resolution_judged), pctCell(r.resolution_sla_pct), `Over ${nfmt(r.resolution_judged ?? 0)} tickets with a resolution target`)}</td>
+                    <td className="py-1.5 text-right">{cell(go(percentOf("res_target", r.resolution_judged), r.resolution_judged), pctCell(r.resolution_sla_pct), `Over ${plural(r.resolution_judged ?? 0, "ticket")} with a resolution target`)}</td>
                   </tr>
                 );
               })}

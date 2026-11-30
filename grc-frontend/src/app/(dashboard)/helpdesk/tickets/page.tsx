@@ -27,7 +27,7 @@ import { HowThisWorks } from "../_how";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
 import { TagChip } from "../_tagchip";
-import { CHIP_KEYS, NONE, SERVER_KEYS, backLabel, chipKeys, chipLabel, safeBack, slaLabel } from "../_drill";
+import { CHIP_KEYS, NONE, SERVER_KEYS, backLabel, chipKeys, chipLabel, ofText, safeBack, slaLabel } from "../_drill";
 import { ageBucket, isOpenT } from "../_dash";
 import { humanize, matchVerb } from "@/lib/hdFormat";
 
@@ -101,11 +101,13 @@ function HelpDeskTickets() {
   const { data: meta } = useHd<any>("/helpdesk/meta");
   const { data: teamsData } = useHd<any>("/helpdesk/teams");
   const { data: agentsData } = useHd<any>("/helpdesk/agents");
-  const { data: meData } = useHd<any>("/auth/me");
+  const { data: meData, loading: meLoading } = useHd<any>("/auth/me");
   const { data: tagsData } = useHd<{ tags: { name: string; color?: string }[] }>("/helpdesk/tags");
   const me: string | null = meData?.user?.email || null;
 
   const [f, setF] = useState<Filters>({});
+  // "assigned to me" can't be matched until we know who "me" is: keep loading, never flash "0 match"
+  const listLoading = loading || (f.agent === ME && meLoading);
   const newForm = useOverlayParam("new"); // ?new=1: browser Back closes the form, not the page
   const showNew = newForm.isOpen;
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -294,7 +296,7 @@ function HelpDeskTickets() {
       )}
 
       <p className="m-0 text-[13px] text-[#334155]" aria-live="polite">
-        {loading ? "Counting tickets…" : <><b className="text-[15px] font-semibold text-[#0F172A]">{rows.length.toLocaleString()}</b> {rows.length === 1 ? "ticket" : "tickets"}{active ? ` ${matchVerb(rows.length)} these filters` : ""}</>}
+        {listLoading ? "Counting tickets…" : ofText(rows.length, (k) => searchParams.get(k)) ?? <><b className="text-[15px] font-semibold text-[#0F172A]">{rows.length.toLocaleString()}</b> {rows.length === 1 ? "ticket" : "tickets"}{active ? ` ${matchVerb(rows.length)} these filters` : ""}</>}
       </p>
 
       <ViewsMenu me={me} current={f} onApply={apply} />
@@ -310,7 +312,7 @@ function HelpDeskTickets() {
         onClear={() => setSel(new Set())}
         onDone={(msg) => { setNotice(msg); setSel(new Set()); reload(); }} />
 
-      {loading ? (
+      {listLoading ? (
         <Loading what="tickets" />
       ) : rows.length === 0 ? (
         <Empty icon={Inbox} title={active ? "No tickets match these filters" : "No tickets yet"}

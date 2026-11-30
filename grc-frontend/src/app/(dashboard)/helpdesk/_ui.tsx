@@ -160,6 +160,7 @@ export function Table({ head, children }: { head: string[]; children: React.Reac
 /** GET a helpdesk endpoint; never throws. */
 export function useHd<T = any>(path: string) {
   const [data, setData] = useState<T | null>(null);
+  const [dataPath, setDataPath] = useState<string | null>(null); // the path `data` was read from
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -167,8 +168,10 @@ export function useHd<T = any>(path: string) {
     try {
       const res = await apiClient.get(path);
       setData((res.data ?? null) as T | null);
+      setDataPath(path);
     } catch (e: any) {
       setData(null);
+      setDataPath(path);
       const code = e?.response?.status;
       setError(
         code === 401 || code === 403
@@ -178,7 +181,10 @@ export function useHd<T = any>(path: string) {
     } finally { setLoading(false); }
   }, [path]);
   useEffect(() => { load(); }, [load]);
-  return { data, loading, error, reload: load };
+  // stale: `data` answers an earlier path (the range just changed) - a screen that labels its
+  // figures with the new window shows its skeleton instead (a Refresh of the same path is not stale)
+  const stale = dataPath !== path;
+  return { data, loading: loading || stale, error, reload: load, stale };
 }
 
 export const Loading = ({ what }: { what: string }) => <div className="py-20 text-center text-slate-400">Loading {what}…</div>;

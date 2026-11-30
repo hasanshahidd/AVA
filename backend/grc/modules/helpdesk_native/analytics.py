@@ -167,7 +167,7 @@ def get_sla_violations(db: Session, tid: int, scope: str, value,
             data.append({"date": label, "count": counts.get(label, 0),
                          "from": max(first, current_from).isoformat(), "to": min(last, current_to).isoformat()})
 
-    return {"data": data, "total": current_total,
+    return {"data": data, "total": current_total, "previous_total": previous_total,  # the chip's "previous: N"
             "percentage_change": pct_change(current_total, previous_total)}
 
 
