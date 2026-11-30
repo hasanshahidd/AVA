@@ -185,6 +185,11 @@ def _hd_opening_date(t: Any) -> Optional[str]:
     return d.isoformat() if d else None
 
 
+def _hd_cancelled(t: Any) -> bool:
+    from ..modules.helpdesk_native import sla_state  # lazy: the HD package is heavy to import
+    return sla_state.is_cancelled(t)
+
+
 def _hd_tat_rows(db: Session, rows: List[Any]) -> List[Dict[str, Any]]:
     from ..modules.helpdesk_native import tat  # lazy: the HD package is heavy to import
     return tat.report_rows(db, rows)
@@ -557,6 +562,8 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
         # is only a legacy fallback), so it matches the day the ticket UI shows.
         # first_response_sla: Met / Breached against response_by (blank = no reply or no target).
         computed={"opening_date": lambda t: _hd_opening_date(t),
+                  # r10: Cancelled / Rejected finished without a resolution (helpdesk_native/cancelled_end.py)
+                  "status_category": lambda t: "Cancelled" if _hd_cancelled(t) else t.status_category,
                   "first_response_sla": lambda t: (None if not (t.first_responded_on and t.response_by)
                                                    else "Met" if t.first_responded_on <= t.response_by
                                                    else "Breached")},

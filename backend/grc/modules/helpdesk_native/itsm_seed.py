@@ -106,6 +106,7 @@ _ALTER_COLUMNS = [
     ("major_parent_id", "INTEGER"),  # wave-b child -> its major incident
     ("location_id", "INTEGER"),  # wave-e site/building/floor
     ("custom_fields", "TEXT"),  # wave-e typed custom-field values (JSON object)
+    ("cancelled_on", "TIMESTAMP"),  # r10-a ended Cancelled/Rejected: no resolution_date
 ]
 
 # §A1 — same mechanism for grc_hd_ticket_template (create_all can't add the new
@@ -1372,8 +1373,10 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     gov_healed = False
     from . import approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
     from . import change  # r7-flow: a submitted change still showing Draft
+    from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
     for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
-                  category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status):
+                  category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
+                  cancelled_end.heal):
         try:
             db.rollback()
             result = _heal(db, tid)

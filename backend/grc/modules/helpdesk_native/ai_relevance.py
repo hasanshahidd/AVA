@@ -8,7 +8,8 @@ The AI rates its own confidence and rates almost everything at the cap, so on op
   * ``grounded``: a text value the form says comes FROM the typed text (a supplier name) must mostly
     be made of words that are in it, so an invented vendor is dropped.
   * ``resolve_consistent``: a resolution code is dropped when the AI's own notes say the issue is
-    not resolved.
+    not resolved; resolution notes must come from the work recorded on the ticket (replies, internal
+    notes, a resolution), never echo the problem as it was reported (QA r10 #3).
 
 Pure: no DB, no AI.
 """
@@ -88,9 +89,56 @@ def says_unresolved(*texts) -> bool:
     return any(_UNRESOLVED.search(str(t or "").replace("’", "'")) for t in texts)
 
 
-def resolve_consistent(picked: dict) -> dict:
-    """Drop the resolution code when the AI's own words say the ticket is not resolved."""
+# r10: the ticket thread (kb_ai.thread_text) labels each line; these say what was reported, the rest what
+# was done about it. A line without a label continues the one before it.
+_REPORTED = ("subject:", "symptom:", "description:", "category:", "requester:")
+_WORK = ("agent reply:", "internal note:", "resolution", "root cause:", "workaround:", "linked problem")
+
+
+def split_thread(text: str) -> tuple[str, str]:
+    """(what was reported, what was done) of a ticket thread."""
+    reported: list = []
+    work: list = []
+    into = None
+    for line in str(text or "").splitlines():
+        low = line.strip().lower()
+        if low.startswith(_REPORTED):
+            into = reported
+        elif low.startswith(_WORK):
+            into = work
+        if into is not None:
+            into.append(line)
+    return "\n".join(reported), "\n".join(work)
+
+
+def work_share(notes, reported: str, work: str) -> float:
+    """0..1: how much of the notes is backed by the work on the ticket, beyond restating the problem. Words the
+    report already holds don't count: notes that only say what was wrong (the description again) score 0."""
+    own = words(notes) - words(reported)
+    if not own:
+        return 0.0
+    return min(1.0, len(own & words(work)) / min(len(own), FULL_MATCH))
+
+
+def resolve_consistent(picked: dict, parts: dict | None = None) -> dict:
+    """Drop the resolution code when the AI's own words say the ticket is not resolved. With the form's text
+    (``parts``: "ticket" = the thread, "notes" = what the agent typed): drop notes that aren't backed by the work
+    recorded (they echo the description or invent a fix), cap their confidence by how much is backed, and drop
+    a code when no work is recorded at all."""
     code = picked.get("code")
-    if code and says_unresolved((picked.get("notes") or {}).get("value"), code.get("reason")):
-        return {k: v for k, v in picked.items() if k != "code"}
+    notes = picked.get("notes")
+    if code and says_unresolved((notes or {}).get("value"), code.get("reason")):
+        picked = {k: v for k, v in picked.items() if k != "code"}
+    if parts is None:
+        return picked
+    reported, work = split_thread(parts.get("ticket") or "")
+    work = f"{work}\n{parts.get('notes') or ''}"
+    if notes:
+        share = work_share(notes.get("value"), reported, work)
+        if share <= 0:
+            picked = {k: v for k, v in picked.items() if k != "notes"}
+        else:
+            picked = {**picked, "notes": {**notes, "confidence": matched_confidence(notes["confidence"], share)}}
+    if "code" in picked and not words(work):
+        picked = {k: v for k, v in picked.items() if k != "code"}  # nothing says how it ended
     return picked

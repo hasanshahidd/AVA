@@ -171,7 +171,9 @@ def _sync_terminal_status(db: Session, tid: int, cid: int, label: str) -> None:
     old_cat = ticket.status_category
     ticket.status_id = st.id
     ticket.status_category = st.category
-    if st.category == tickets.RESOLVED and ticket.resolution_date is None:
+    if tickets.ends_unresolved(st):  # r10: a cancelled change was never resolved
+        tickets.cancelled_end.close_unresolved(ticket, datetime.utcnow())
+    elif st.category == tickets.RESOLVED and ticket.resolution_date is None:
         ticket.resolution_date = datetime.utcnow()
     try:
         sla.recompute(db, ticket, prev_status_category=old_cat)

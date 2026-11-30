@@ -503,6 +503,7 @@ def compute_sla_block(db: Session, ticket) -> dict:
         "breached": status == "Failed",
         "first_responded_on": iso(ticket.first_responded_on),
         "resolution_date": iso(ticket.resolution_date),
+        "cancelled_on": iso(getattr(ticket, "cancelled_on", None)),  # r10: when a cancelled ticket ended
         "response_by": iso(ticket.response_by),
         "resolution_by": iso(ticket.resolution_by),
         "on_hold_since": iso(ticket.on_hold_since),

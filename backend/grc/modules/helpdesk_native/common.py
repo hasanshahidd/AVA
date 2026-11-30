@@ -176,6 +176,7 @@ def ticket_detail(ticket, sla_block: dict) -> dict:
         "status_category": (getattr(ticket.status, "category", None) if ticket.status else None) or ticket.status_category,
         "first_responded_on": iso(ticket.first_responded_on),
         "resolution_date": iso(ticket.resolution_date),
+        "cancelled_on": iso(getattr(ticket, "cancelled_on", None)),  # r10: ended Cancelled/Rejected
         "resolution_code": ticket.resolution_code,
         "resolution_details": ticket.resolution_details,
         "response_by": iso(ticket.response_by),

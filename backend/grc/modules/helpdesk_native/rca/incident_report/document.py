@@ -18,7 +18,13 @@ from grc.modules.report_scheduler import house_dates
 
 STATUS_TEXT = {"draft": "Draft", "in_review": "In review", "approved": "Approved"}
 SOURCE_TEXT = {"incident": "Incident", "rca": "Root cause analysis", "fix": "Fix", "delivery": "RCA sent"}
-HYPOTHESIS_TEXT = {"confirmed": "confirmed", "likely": "open", "ruled_out": "ruled out"}
+HYPOTHESIS_TEXT = {"confirmed": "Confirmed", "likely": "Open", "ruled_out": "Ruled out"}
+
+
+def human(value) -> str | None:
+    """A stored code word as people read it: "critical" -> "Critical", "ruled_out" -> "Ruled out"."""
+    text = " ".join(str(value or "").replace("_", " ").split())
+    return text[:1].upper() + text[1:] if text else None
 
 
 @dataclass
@@ -145,8 +151,8 @@ class _Builder:
         incident, rca = self.facts.get("incident") or {}, self.facts.get("rca") or {}
         number = f"#{incident['number']}" if incident.get("number") else ""
         self.pairs([("Incident", self.t(incident.get("name"))), ("CAIVA reference", f"{number} {incident.get('id')}"),
-                    ("Severity", incident.get("severity")), ("Status", incident.get("status")),
-                    ("Category", rca.get("category")), ("Component at fault", self.t(rca.get("component"))),
+                    ("Severity", human(incident.get("severity"))), ("Status", incident.get("status")),
+                    ("Category", human(rca.get("category"))), ("Component at fault", self.t(rca.get("component"))),
                     ("Alerts", str(incident.get("alerts_count") or 0)),
                     ("Summary by the team", self.t(incident.get("summary")))])
 
@@ -157,10 +163,13 @@ class _Builder:
                     ("Opened in CAIVA (detected)", self.when(incident.get("opened_at"))),
                     ("Acknowledged", self.when(incident.get("acknowledged_at")) + by(incident.get("acknowledged_by"))
                      if incident.get("acknowledged_at") else "Not recorded"),
+                    (f"{incident.get('status') or 'Cancelled'} at", self.when(incident.get("cancelled_at")))
+                    if incident.get("cancelled_at") else
                     ("Resolved", self.when(incident.get("resolved_at")) + by(incident.get("resolved_by"))
                      if incident.get("resolved_at") else "Not resolved"),
                     ("Time to acknowledge", duration(durations.get("to_acknowledge_s"))),
-                    ("Time to resolve", duration(durations.get("to_resolve_s"))),
+                    ("Time to resolve", "Not applicable: closed without a resolution" if incident.get("cancelled_at")
+                     else duration(durations.get("to_resolve_s"))),
                     ("Duration from the first alert", duration(durations.get("outage_s")))])
 
     def fact_services(self):

@@ -83,7 +83,9 @@ def test_a_matching_saved_reply_shows_a_confidence_that_reflects_the_match(db):
 
 def test_resolve_drops_the_code_when_its_own_notes_say_unresolved(db):
     code = str(RESOLUTION_CODES.index("Not reproducible") + 1)
-    out, _ = _run(db, "resolve", {"ticket": PRINTER}, [
+    # r10: resolution notes must come from work recorded on the ticket, so the thread carries the agent's note
+    thread = PRINTER + "\nInternal note: not resolved yet, waiting on the vendor for a new fuser"
+    out, _ = _run(db, "resolve", {"ticket": thread}, [
         {"field": "code", "value": code, "confidence": 0.9, "reason": "could not reproduce"},
         {"field": "notes", "value": "The issue isn't resolved yet; waiting on the vendor for a new fuser.",
          "confidence": 0.8, "reason": "from the thread"}])
@@ -92,7 +94,8 @@ def test_resolve_drops_the_code_when_its_own_notes_say_unresolved(db):
 
 def test_resolve_keeps_a_code_that_agrees_with_its_notes(db):
     code = str(RESOLUTION_CODES.index("Solved (permanently)") + 1)
-    out, _ = _run(db, "resolve", {"ticket": PRINTER}, [
+    thread = PRINTER + "\nAgent reply: replaced the fuser, the printer prints cleanly again"  # r10: recorded work
+    out, _ = _run(db, "resolve", {"ticket": thread}, [
         {"field": "code", "value": code, "confidence": 0.85, "reason": "fuser replaced"},
         {"field": "notes", "value": "Replaced the fuser; the printer prints cleanly again.",
          "confidence": 0.8, "reason": "from the thread"}])
