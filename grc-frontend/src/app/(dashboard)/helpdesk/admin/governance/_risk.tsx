@@ -60,7 +60,7 @@ export function RiskMatrixTab() {
     <Section title="Change risk matrix" description="Risk level and CAB requirement for a change, from its impact and likelihood. Changes save immediately."
       action={<div className="flex items-center gap-2">
         <RefreshBtn onClick={hd.reload} loading={hd.loading} />
-        <Link href="/helpdesk/admin/governance/change-types" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 hover:bg-slate-50">Change types <ArrowRight size={14} /></Link>
+        <Link href="/helpdesk/settings/approvals?tab=change-types" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 hover:bg-slate-50">Change types <ArrowRight size={14} /></Link>
       </div>}>
       <HowThisWorks id="gov-risk-matrix">
         A change&apos;s risk comes from its impact (rows) and how likely it is to go wrong (columns). A cell marked
@@ -79,7 +79,7 @@ export function RiskMatrixTab() {
             sub="force a CAB review" hint="Cells whose risk sends a change to the CAB. The grid is below." onClick={scrollToGrid} />
           <KpiTile label="Change types" value={ct.loading ? "…" : types.length}
             sub={ct.loading ? "" : `${autoTypes.length} auto-approve unless a cell needs CAB`}
-            hint="Change types whose approval this matrix can override. Opens Change types." href="/helpdesk/admin/governance/change-types" />
+            hint="Change types whose approval this matrix can override. Opens Change types." href="/helpdesk/settings/approvals?tab=change-types" />
         </KpiStrip>
       )}
       <div id="risk-grid" />

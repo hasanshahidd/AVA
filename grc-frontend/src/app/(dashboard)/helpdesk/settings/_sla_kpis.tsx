@@ -37,14 +37,14 @@ export function SlaKpis() {
         tone={!pri.loading && coveredN < active.length ? "warn" : "default"}
         sub={coveredN < active.length ? "some priorities have no target" : "every priority has a target"}
         hint="Active priorities with a response and resolution time in an enabled policy. Opens Priority targets."
-        href="/helpdesk/settings/sla-targets" />
+        href="/helpdesk/settings/service-levels?tab=sla-targets" />
       <KpiTile label={`Holidays in ${year}`} value={dash(hol.loading, hol.error, holidays)}
         tone={!hol.loading && !hol.error && !holidays ? "warn" : "default"}
         sub={holidays ? "public holidays, not weekly offs" : `none dated ${year} yet`} hint={`Public holidays dated ${year} in all holiday lists. Opens exactly those dates.`}
         href={`/helpdesk/settings/holidays?year=${year}`} />
       <KpiTile label="Tickets at risk" value={dash(tix.loading, tix.error, atRisk)} tone={atRisk ? "warn" : "good"}
         sub="open, deadline close" hint="Open tickets whose next SLA deadline is close. Opens exactly these tickets."
-        href={drillHref({ sla: "at_risk" }, "/helpdesk/settings/sla")} />
+        href={drillHref({ sla: "at_risk" }, "/helpdesk/settings/service-levels?tab=sla")} />
     </KpiStrip>
   );
 }

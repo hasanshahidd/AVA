@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Mail, Plus, RefreshCw, Save, Send, Trash2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { HowThisWorks } from "../../_how";
+import { HowThisWorks } from "../_how";
 import { RichEditor } from "@/components/editor/RichEditor";
 
 interface EmailAccount {
@@ -109,7 +109,7 @@ const EMPTY_FORM: AccountForm = {
   imap_folder: "INBOX",
 };
 
-export default function HelpDeskEmailSettings() {
+export function EmailAccountsSection() {
   const [accounts, setAccounts] = useState<EmailAccount[]>([]);
   const [form, setForm] = useState<AccountForm | null>(null);
   const [settings, setSettings] = useState<EmailSettings | null>(null);

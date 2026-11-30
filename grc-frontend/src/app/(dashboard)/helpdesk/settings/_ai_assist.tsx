@@ -1,12 +1,23 @@
 "use client";
 
-/** Help Desk Settings → AI root cause analysis tab, second section: the AI suggestion switches
- *  (GET/PUT /helpdesk/ai/settings). They use the same AI connection as the root cause analysis. */
+/** Help Desk Settings → Help Desk AI features: the AI suggestion switches (GET/PUT /helpdesk/ai/settings). They use
+ *  the same AI connection as the root cause analysis; the provider, model and key are set in Administration (r15). */
 import { useState } from "react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ErrorBanner, Loading, useHd } from "../_ui";
 import { Btn, FormError, Note, Section, Toggle, hdCall } from "../_admin";
 import { HowThisWorks } from "../_how";
+import Link from "next/link";
+
+/** r15 (owner): provider, model and API key are platform settings, kept in Administration; this page only switches features. */
+export function AiProviderLine() {
+  return (
+    <p className="m-0 rounded-lg border border-[#E2E5EC] bg-[#F8FAFC] px-3 py-2 text-[12.5px] text-[#334155]">
+      Provider and keys are set in{" "}
+      <Link href="/admin/ai-guardrails" className="font-semibold text-[#005B96] hover:underline">Administration → AI</Link>.
+    </p>
+  );
+}
 
 type Settings = { ai_form_suggestions: boolean; ai_email_category: boolean; ai_configured: boolean };
 type Key = "ai_form_suggestions" | "ai_email_category";
@@ -39,7 +50,7 @@ export function AiAssistSettingsSection() {
     <Section title="AI suggestions" description="Let the AI fill in form fields from what people type, and classify tickets from every channel."
       action={canManage ? <Btn variant="primary" busy={busy} disabled={!Object.keys(draft).length} onClick={save}>Save changes</Btn> : undefined}>
       <HowThisWorks id="settings-ai-assist">
-        These use the same AI connection as the root cause analysis above. When someone types a description or a name in a
+        These use the same AI connection as the root cause analysis below. When someone types a description or a name in a
         form, a small &ldquo;AI suggestions&rdquo; box under it lists values for the other fields, each with how sure the AI is
         and why. The AI may only pick from your own departments, teams, agents, categories, priorities, catalogue items and
         CIs; anything else is thrown away. Nothing changes until the person clicks Apply (or Apply all, which skips any field
@@ -52,7 +63,7 @@ export function AiAssistSettingsSection() {
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">{msg}</div>}
       {loading && !data ? <Loading what="settings" /> : data && (
         <div className="flex max-w-xl flex-col gap-3 rounded-xl border border-[#E2E5EC] bg-white p-4">
-          {!data.ai_configured && <Note>No AI is connected yet, so forms show &ldquo;AI suggestions are off&rdquo;. Connect an AI provider for this workspace first.</Note>}
+          {!data.ai_configured && <Note>No AI is connected yet, so forms show &ldquo;AI suggestions are off&rdquo;. Connect one in Administration → AI first.</Note>}
           {SWITCHES.map(([k, label, hint]) => (
             <div key={k} className="flex flex-col gap-0.5">
               {canManage

@@ -1,15 +1,11 @@
 "use client";
 
 /**
- * Settings sub-pages: which component each /helpdesk/settings/<section> renders, and the icon it
- * shows in the left sub-nav. The nav itself (order, groups, cross-links to Governance) is in
- * ../_subpages.ts. /helpdesk/settings/email is its own folder (the mailbox accounts page).
+ * Settings tabs (r15): which editor each tab renders (the tab key is the old sub-page key, so old links map 1:1),
+ * and the icon of each page in the left sub-nav. Pages, tabs and descriptions are in ../_subpages.ts.
  */
 import type { LucideIcon } from "lucide-react";
-import {
-  Settings, UserCog, CircleDot, ListChecks, Tag, Flag, FileText, Timer, Star, Mail, Inbox, BellRing,
-  Layers, Network, Building2, Users, CalendarDays, Gauge, Sparkles, Tags,
-} from "lucide-react";
+import { Settings, Timer, Users, ListChecks, Inbox, FileText, Sparkles, Megaphone } from "lucide-react";
 import {
   GeneralSection, AgentStatusesSection, TicketTypesSection,
   PrioritiesSection, FeedbackSection, SlaSection,
@@ -18,7 +14,7 @@ import { TemplatesSection } from "./_templates";
 import { TicketStatusesSection } from "./_statuses";
 import { CustomFieldsSection } from "./_custom_fields";
 import { RcaSettingsSection } from "./_rca";
-import { AiAssistSettingsSection } from "./_ai_assist";
+import { AiAssistSettingsSection, AiProviderLine } from "./_ai_assist";
 import { TagsSection } from "./_tags";
 import { EmailTabs } from "./_mail_rules";
 import { ChannelPostsSection } from "./_channel_posts";
@@ -30,8 +26,14 @@ import EscalationRules from "../admin/escalations/_page";
 import Channels from "../admin/channels/_page";
 import AgentsPage from "../agents/page";
 import TeamsPage from "../teams/_page";
+import { GOVERNANCE_PAGES } from "../admin/governance/_tabs";
+import { EmailAccountsSection } from "./_email_accounts";
+import { AnnouncementsSection } from "./_announcements";
 
-export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
+export const SETTINGS_TABS_UI: Record<string, () => JSX.Element> = {
+  ...GOVERNANCE_PAGES, // priority matrix, CAB, change types, risk matrix, transitions, categories, KPIs, departments, roles, support groups
+  email: () => <EmailAccountsSection />,
+  announcements: () => <AnnouncementsSection />,
   general: () => <GeneralSection />,
   "email-rules": () => <EmailTabs />,
   notifications: () => <ChannelPostsSection />,
@@ -48,7 +50,7 @@ export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
   "sla-targets": () => <SlaTargetsSection />,
   holidays: () => <HolidayListsSection />,
   feedback: () => <FeedbackSection />,
-  rca: () => <div className="flex flex-col gap-4"><RcaSettingsSection /><AiAssistSettingsSection /></div>,
+  features: () => <div className="flex flex-col gap-4"><AiProviderLine /><AiAssistSettingsSection /><RcaSettingsSection /></div>, // r15: was "rca"
   // rd-flows: moved in from Service Desk Admin (the old /helpdesk/admin/* links redirect here)
   "approval-chains": () => <ApprovalChains />,
   escalations: () => <EscalationRules />,
@@ -56,10 +58,6 @@ export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
 };
 
 export const SETTINGS_ICONS: Record<string, LucideIcon> = {
-  general: Settings, email: Inbox, "email-rules": Mail, notifications: BellRing, agents: UserCog,
-  "agent-statuses": CircleDot, departments: Building2, "ticket-statuses": ListChecks, "ticket-types": Tag,
-  priorities: Flag, "priority-matrix": Layers, categories: Network, tags: Tags, templates: FileText,
-  "custom-fields": FileText, sla: Timer, "sla-targets": Gauge, holidays: CalendarDays, "support-groups": Users,
-  feedback: Star, rca: Sparkles, roles: UserCog, cab: Users, transitions: ListChecks, "change-types": Tag, "risk-matrix": Gauge,
-  kpis: Gauge, "approval-chains": ListChecks, escalations: BellRing, whatsapp: Inbox, teams: Users,
+  general: Settings, "service-levels": Timer, people: Users, approvals: ListChecks, channels: Inbox,
+  tickets: FileText, ai: Sparkles, portal: Megaphone,
 };
