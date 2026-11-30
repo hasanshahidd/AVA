@@ -33,6 +33,7 @@ PROCESS_OPTS: list[Opt] = [("incident", "Incident (something is broken)"),
                            ("change", "Change (a planned change to a system)")]
 SR_URGENCY: list[Opt] = [("low", "Whenever, it's not blocking me"), ("medium", "Soon, it's slowing me down"),
                          ("high", "Urgent, I can't work until it's fixed")]
+AFFECTED: list[Opt] = [("low", "Just me"), ("medium", "My team"), ("high", "The whole branch or many people")]
 
 
 @dataclass(frozen=True)
@@ -351,6 +352,7 @@ FORMS: dict[str, Form] = {
         Field("subject", "What's the problem?", "text", hint="a short title in the employee's words", max_chars=120),
         Field("category", "What's it about?", source=incident_categories),
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
+        Field("impact", "Who is affected?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
     )),
     "portal_request": Form(REQUEST, "An employee describing what they need, to find the catalogue item.", plain=True,
                            texts=("need",), fields=(
@@ -359,6 +361,7 @@ FORMS: dict[str, Form] = {
     "portal_request_details": Form(REQUEST, "An employee adding details to a request.", plain=True,
                                    texts=("request", "notes"), fields=(
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
+        Field("impact", "Who is it for?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
     )),
     "change_plan": Form(PROCESSES_MANAGE, "A change manager writing the plan of a change.",
                         texts=("subject", "description", "implementation_plan", "backout_plan"), fields=(
