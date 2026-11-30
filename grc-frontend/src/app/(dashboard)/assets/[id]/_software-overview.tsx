@@ -19,6 +19,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { SoftwareSetupDrawer } from '@/components/assets/SoftwareSetupDrawer';
 import { SoftwareAgentPanel } from '@/components/assets/SoftwareAgentPanel';
 import { Card, Row, MONO } from './_telemetry-cards';
+import { signerName } from './_overview-map';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type SoftwareProfile = {
@@ -96,7 +97,7 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
     ];
   }
   const appRows: [string, any][] = [...verRows,
-    ['Signature', [summ.signature, String(summ.signed_by || '').split(',')[0]].filter(Boolean).join(' · ') || null]];
+    ['Signature', [summ.signature, signerName(summ.signed_by)].filter(Boolean).join(' · ') || null]];
   const updates: [string, any][] = [['Auto-update', summ.auto_update], ['Running now', summ.running == null ? null : summ.running ? 'yes' : 'no'],
     ['Starts at boot', summ.starts_at_boot == null ? null : summ.starts_at_boot ? 'yes' : 'no']];
   if (p.kind === 'browser') {
@@ -114,7 +115,7 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
         { title: 'Starts with', keys: ['autostart', 'update_tasks', 'services'], empty: 'agent' },
       ] },
       { key: 'ports', label: 'Listening ports', sections: [{ title: 'Listening ports', empty: 'agent', rows: [
-        ['Listening ports', (summ.listening_ports || swa.ports || []).join(', ') || null], ['Seen without a login', scanPorts.join(' | ') || null]] }] },
+        ['Listening ports', Array.isArray(summ.listening_ports) ? (summ.listening_ports.join(', ') || 'none (it is not listening)') : (swa.ports || []).join(', ') || null], ...(scanPorts.length ? [['Seen without a login', scanPorts.join(' | ')] as [string, any]] : [])] }] },
     ];
   }
   return [{ key: 'app', label: p.kind === 'developer' ? 'Version & install path' : 'Version & publisher',
@@ -168,10 +169,12 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
         const withData = found.filter(([, x]) => has(x!.data));
         const notes = found.filter(([, x]) => !has(x!.data) && x!.note).map(([k, x]) => `${k.replace(/_/g, ' ')}: ${x!.note}`);
         const empty = !rows.length && !withData.length;
+        // reported, and there is nothing (no managed policies, no extensions): say so, not "not collected yet"
+        const none = empty && found.some(([, x]) => x!.status === 'discovered' && !x!.note);
         // a card with some rows still says where the missing ones come from
         const missing = empty ? [] : (s.rows || []).filter(([, v]) => !has(v)).map(([k]) => k.toLowerCase());
         return (
-          <Card key={s.title} title={s.title} meta={empty ? 'not collected yet' : undefined}>
+          <Card key={s.title} title={s.title} meta={none ? 'none found' : empty ? 'not collected yet' : undefined}>
             <div data-software-section={s.title}>
               {rows.map(([k, v]) => <Row key={k} label={k} value={String(v)} />)}
               {withData.map(([k, x]) => (
@@ -186,7 +189,12 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
                   Not collected yet: {missing.join(', ')}. <HowToGet how={s.empty} p={p} onLogin={() => setLogin(true)} onAgent={() => setAgent(true)} />
                 </p>
               )}
-              {empty && (
+              {none && (
+                <p className="m-0 text-[12px] text-[#6b7787]" data-software-none>
+                  None. {p.agent?.reported_at ? `Its CAIVA agent's last report (${String(p.agent.reported_at).slice(0, 16).replace('T', ' ')}) found none.` : 'The last report found none.'}
+                </p>
+              )}
+              {empty && !none && (
                 <p className="m-0 text-[12px] text-[#6b7787]" data-software-empty>
                   {s.note || <HowToGet how={s.empty} p={p} onLogin={() => setLogin(true)} onAgent={() => setAgent(true)} />}
                 </p>
