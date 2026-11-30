@@ -3469,6 +3469,27 @@ def _agent_connection_for_asset(
             .order_by(IntegrationConnection.id.desc()).first())
 
 
+def _software_agent_connection(db: Session, tenant_id: int, asset: Optional[ITAsset]):
+    """(connection, extra runner types) of the software agent (mode 'sw:<key>') bound
+    to this asset, else (None, ()). The agent runs its software's SQL rules and the
+    shell rules of the OS it sits on (linux_ssh on Linux, windows_winrm on Windows)."""
+    if asset is None:
+        return None, ()
+    from grc.models import ComplianceAgent
+    agent = (db.query(ComplianceAgent)
+             .filter(ComplianceAgent.tenant_id == tenant_id, ComplianceAgent.asset_id == asset.id,
+                     ComplianceAgent.mode.like("sw:%"), ComplianceAgent.status.in_(("active", "pending")))
+             .order_by(ComplianceAgent.id.desc()).first())
+    if agent is None:
+        return None, ()
+    conn = (db.query(IntegrationConnection)
+            .filter(IntegrationConnection.tenant_id == tenant_id,
+                    IntegrationConnection.assigned_collector_agent_id == agent.id,
+                    IntegrationConnection.is_active.is_(True)).first())
+    shell = "windows_winrm" if (agent.os_family or "").lower() == "windows" else "linux_ssh"
+    return conn, ((shell,) if conn is not None else ())
+
+
 def _resolve_connection_for_plugin(
     db: Session, tenant_id: int, plugin: CompliancePlugin,
     explicit_connection: Optional[IntegrationConnection],
@@ -3899,6 +3920,7 @@ def _do_scan_all(
     # results as DC-01's. Now we require a real connection for the
     # asset; otherwise 400 with a clear error.
     asset_pinned_connection: Optional[IntegrationConnection] = None
+    _sw_conn, _sw_extra = None, ()
     if asset is not None and (asset.host_name or asset.ip_address):
         from .services.connection_matcher import build_index, candidates_for_asset
         _active = (
@@ -3912,7 +3934,9 @@ def _do_scan_all(
         # key, never fuzzy) so a discovered asset binds to its real connection.
         # Several connections can target one host (its WinRM login AND the login saved for a database on it when
         # that software was set up as its own asset): pick_for_asset binds the one this asset's runner needs.
-        asset_pinned_connection = pick_for_asset(asset, _active)
+        # A software agent bound to THIS asset wins: its rules run on the agent (SQL + the host's shell family).
+        _sw_conn, _sw_extra = _software_agent_connection(db, tenant_id, asset)
+        asset_pinned_connection = _sw_conn or pick_for_asset(asset, _active)
     # Room-scan IP-group fallback: when the opened asset has no integration
     # of its own (typical for application peers like Oracle DB / SQL Server
     # which aren't directly connectable), look for an active connection
@@ -4116,7 +4140,8 @@ def _do_scan_all(
             # a linux_ssh connection and the scan creates 0 runs.
             _accept = {"oscap": ("oscap", "linux_ssh", "netdev_ssh")}.get(
                 plugin.runner_type, (plugin.runner_type,))
-            if connection and plugin.runner_type and connection.integration_type not in _accept:
+            if connection and plugin.runner_type and connection.integration_type not in _accept \
+                    and not (connection is _sw_conn and plugin.runner_type in _sw_extra):
                 continue
             effective_asset = asset
         else:

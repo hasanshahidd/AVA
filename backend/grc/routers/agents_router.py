@@ -869,6 +869,33 @@ class CisResultIn(BaseModel):
     stdout: Optional[str] = None
     exit_status: Optional[int] = None
     stderr: Optional[str] = None
+    # Database checks (software agents): the rows the agent's read-only query
+    # returned (first rows only) + the full row count, or the query error. The
+    # server scores them with the SAME evaluator the agentless SQL runners use.
+    rows: Optional[List[List[Any]]] = None
+    rowcount: Optional[int] = None
+    error: Optional[str] = None
+
+
+_SQL_RUNNERS = ("postgres_sql", "mysql_sql", "mssql_sql")
+
+
+def _score_agent_sql(plugin, r: "CisResultIn"):
+    """RunnerResult for a SQL rule the software agent ran locally."""
+    from grc.modules.compliance_plugins.runners.registry import RunnerResult
+    from grc.modules.compliance_plugins.runners.extended_runners import _evaluate_sql_row
+    cd = plugin.check_definition if isinstance(plugin.check_definition, dict) else {}
+    sql = cd.get("sql") or cd.get("command")
+    if r.error:
+        return RunnerResult(status="error", summary=f"Agent query failed: {r.error}"[:4000],
+                            error_message=r.error[:500], raw_output={"sql": sql, "engine": "agent-sql"})
+    rowcount = int(r.rowcount or 0)
+    first = (r.rows or [None])[0] if r.rows else None
+    ok, detail = _evaluate_sql_row(first, cd.get("expect") or {"kind": "row_count_nonzero"}, rowcount)
+    msg = (cd.get("pass_message") or "Check passed.") if ok else (cd.get("fail_message") or "Check failed.")
+    return RunnerResult(status="passed" if ok else "failed", summary=f"{msg} ({detail})",
+                        raw_output={"sql": sql, "rowcount": rowcount, "first_row": first,
+                                    "expectation_detail": detail, "engine": "agent-sql"})
 
 
 class CisResultsIn(BaseModel):
@@ -932,6 +959,21 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
                 scmd = _ssh_sanitize(scmd)
                 if _ssh_safe(scmd)[0]:
                     sh = {"command": scmd, "timeout": int(scd.get("timeout_seconds") or 30)}
+        # Database CIS (software agents): ship the rule's SQL only when it passes the
+        # read-only gate the agentless SQL runners apply; an unsafe statement is
+        # finalized as an error here instead of being sent (or left pending forever).
+        sql = None
+        if plugin.runner_type in _SQL_RUNNERS:
+            from grc.modules.compliance_plugins.runners.extended_runners import _is_sql_readonly
+            q = cd.get("sql") or cd.get("command")
+            safe, why = _is_sql_readonly(q if isinstance(q, str) else "")
+            if not safe:
+                from grc.modules.compliance_plugins.runners.registry import RunnerResult
+                from grc.modules.compliance_plugins.services.run_service import _finalize_run
+                _finalize_run(db, run, RunnerResult(status="error", summary=why, error_message="unsafe_sql"),
+                              plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
+                continue
+            sql = {"sql": q, "timeout": int(cd.get("timeout_seconds") or 30)}
         jobs.append({
             "run_id": run.id, "plugin_id": plugin.id,
             "rule_id": plugin.rule_id, "plugin_key": plugin.plugin_key,
@@ -939,6 +981,7 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
             "oscap": cd.get("oscap"),  # {rule_id, datastream, profile} for linux oscap rules
             "win": win,                # {shell, command, timeout} for windows checks
             "sh": sh,                  # {command, timeout} for macOS shell checks
+            "sql": sql,                # {sql, timeout} for database checks (software agents)
         })
     if agent.pending_scan_at is not None:  # work pulled — clear the nudge
         agent.pending_scan_at = None
@@ -968,7 +1011,9 @@ def agent_jobs_results(body: CisResultsIn,
         if plugin is None:
             skipped += 1
             continue
-        if plugin.runner_type == "windows_winrm" and r.exit_status is not None:
+        if plugin.runner_type in _SQL_RUNNERS and (r.rowcount is not None or r.error):
+            result = _score_agent_sql(plugin, r)
+        elif plugin.runner_type == "windows_winrm" and r.exit_status is not None:
             # Windows: score the agent's raw output server-side with the SAME
             # evaluator (expect kinds + no-evidence guard) the WinRM runner uses,
             # so an agent verdict is identical to a credentialed-scan verdict.

@@ -1,0 +1,718 @@
+"""Software agents — one CAIVA agent per software type (PostgreSQL, MySQL, MariaDB,
+SQL Server, Apache httpd, Nginx, IIS), next to the OS agents.
+
+Same token model as the OS agent (agents_router): a single-use enrollment token
+becomes a long-lived api_token; heartbeat, /agents/jobs and /agents/jobs/results
+are shared. What differs:
+  * the agent row's ``mode`` is ``sw:<key>`` (no new column);
+  * it is bound to the TRACKED SOFTWARE ASSET (the child of the host), given up
+    front (child_asset_id) or found / created on its first report under the host
+    it runs on;
+  * its report lands version, config facts and sections on that child, plus a
+    collector connection typed with the software's runner (postgres_sql, …) so a
+    CIS scan of the child dispatches to the agent, which runs the rules locally.
+
+The agent never sends database passwords: it reads a local-only login file.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from grc.models import get_db, ITAsset
+from grc.models._37_artifact_catalog_tenant_artifacts import ComplianceAgent
+from grc.routers.auth_router import get_user_primary_tenant, require_auth, GRCUser
+from grc.routers.agents_router import (
+    AGENT_DIST, AGENT_VERSION, ENROLLMENT_TTL, _agent_base, _agent_by_api_token,
+    _auto_cis_first_scan, _effective_status, _new_agent,
+)
+from grc.services.asset_change_log import change_source
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/agents/software-agents", tags=["Software Agents"])
+
+SW_AGENT_VERSION = "1.0.0"   # bump with swagent/main.go swVersion
+
+_OS_STEPS = {
+    "linux": "On the server, open a terminal as root (sudo).",
+    "windows": "On the server, open Windows PowerShell as Administrator (not Command Prompt).",
+}
+
+# ── The library: every agent CAIVA lists. built=False entries never get a command. ──
+# login: what the agent needs to read the product, per OS (shown as an install step).
+LIBRARY: List[Dict[str, Any]] = [
+    # Operating systems (the existing OS agent; installed through POST /agents)
+    {"key": "windows", "name": "Windows", "category": "os", "built": True, "os": ["windows"],
+     "arch": {"windows": ["amd64"]}, "version": AGENT_VERSION,
+     "collects": ["Hardware, OS and installed software", "Security telemetry (Defender, firewall, BitLocker)", "CIS Windows checks run locally"],
+     "cis": "CIS Microsoft Windows 10/11 and Server"},
+    {"key": "linux", "name": "Linux", "category": "os", "built": True, "os": ["linux"],
+     "arch": {"linux": ["amd64"]}, "version": AGENT_VERSION,
+     "collects": ["Hardware, OS and installed packages", "Listening ports and services", "CIS Linux checks run locally (OpenSCAP)"],
+     "cis": "CIS Ubuntu, Debian, RHEL, Alma, Rocky, Amazon Linux"},
+    {"key": "macos", "name": "macOS", "category": "os", "built": True, "os": ["macos"],
+     "arch": {"macos": ["amd64", "arm64"]}, "version": AGENT_VERSION,
+     "collects": ["Hardware, OS and Homebrew software", "CIS macOS shell checks run locally"],
+     "cis": "CIS Apple macOS"},
+    # Databases
+    {"key": "postgresql", "name": "PostgreSQL", "category": "database", "built": True, "runner": "postgres_sql",
+     "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
+     "collects": ["Version, build, port and config files", "Settings: listen addresses, TLS, password hashing, logging",
+                  "Roles and privileges, databases, extensions, pg_hba rules", "CIS PostgreSQL rules run as read-only SQL"],
+     "cis": "CIS PostgreSQL 10 to 18",
+     "login": {"linux": "No login needed: the agent runs as root and reads PostgreSQL as the postgres OS user (peer authentication).",
+               "windows": "PostgreSQL on Windows has no OS login. Create {dir}\\local.json with a read-only role, "
+                          "for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}} (grant it pg_read_all_settings and pg_monitor), "
+                          "then run Restart-Service {svc}. The file stays on this server; the agent never sends it."}},
+    {"key": "mysql", "name": "MySQL", "category": "database", "built": True, "runner": "mysql_sql",
+     "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
+     "collects": ["Version, edition, port and config files", "Variables: file access, logging, passwords, TLS",
+                  "Accounts and their authentication plugins", "CIS MySQL rules run as read-only SQL"],
+     "cis": "CIS Oracle MySQL 5.6 to 8.4",
+     "login": {"linux": "No login needed when root can sign in over the local socket (auth_socket). Otherwise create {dir}/local.json "
+                        "with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}. It never leaves this server.",
+               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}, "
+                          "then run Restart-Service {svc}. The file stays on this server; the agent never sends it."}},
+    {"key": "mariadb", "name": "MariaDB", "category": "database", "built": True, "runner": "mysql_sql",
+     "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
+     "collects": ["Version, port and config files", "Variables: file access, logging, passwords, TLS",
+                  "Accounts and their authentication plugins", "Settings report (no CIS MariaDB benchmark in the library yet)"],
+     "cis": "No CIS MariaDB benchmark in the library",
+     "login": {"linux": "No login needed when root can sign in over the local socket (unix_socket). Otherwise create {dir}/local.json "
+                        "with a read-only user. It never leaves this server.",
+               "windows": "Create {dir}\\local.json with a read-only user, for example {{\"user\": \"caiva_ro\", \"password\": \"...\"}}, "
+                          "then run Restart-Service {svc}. The file stays on this server."}},
+    {"key": "mssql", "name": "Microsoft SQL Server", "category": "database", "built": True, "runner": "mssql_sql",
+     "os": ["windows", "linux"], "arch": {"windows": ["amd64"], "linux": ["amd64", "arm64"]},
+     "collects": ["Version, edition, instance and TCP port", "Server configuration (xp_cmdshell, CLR, remote access, …)",
+                  "Logins with password policy, databases (trustworthy, encryption), audits", "CIS SQL Server rules run as read-only SQL"],
+     "cis": "CIS Microsoft SQL Server 2008 R2 to 2025",
+     "login": {"windows": "The agent signs in with Windows authentication as its service account (LocalSystem). Give that account a "
+                          "read-only login in SQL Server (VIEW SERVER STATE and VIEW ANY DEFINITION), or put a SQL login in "
+                          "{dir}\\local.json and run Restart-Service {svc}. The file stays on this server.",
+               "linux": "Install sqlcmd (mssql-tools18) and create {dir}/local.json with a read-only SQL login, for example "
+                        "{{\"user\": \"caiva_ro\", \"password\": \"...\"}}. It never leaves this server."}},
+    {"key": "oracle", "name": "Oracle Database", "category": "database", "built": False, "os": ["linux", "windows"],
+     "collects": ["Planned: version, parameters, users and profiles, auditing"], "cis": "CIS Oracle Database 11g to 26ai"},
+    {"key": "db2", "name": "IBM Db2", "category": "database", "built": False, "os": ["linux", "windows"],
+     "collects": ["Planned: version, instance configuration, authorities"], "cis": "CIS IBM Db2 9 to 12.1"},
+    # Web and application servers
+    {"key": "apache", "name": "Apache HTTP Server", "category": "web", "built": True, "runner": "linux_ssh",
+     "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
+     "collects": ["Version, loaded modules, config files and Listen ports", "Settings: ServerTokens, TraceEnable, limits, timeouts",
+                  "TLS protocols and ciphers, logging, headers, directory listing", "CIS Apache rules run locally (Linux)"],
+     "cis": "CIS Apache HTTP Server 2.2 and 2.4",
+     "login": {"linux": "No login needed: the agent reads the configuration files as root.",
+               "windows": "No login needed: the agent reads the configuration files as LocalSystem."}},
+    {"key": "nginx", "name": "Nginx", "category": "web", "built": True, "runner": "linux_ssh",
+     "os": ["linux", "windows"], "arch": {"linux": ["amd64", "arm64"], "windows": ["amd64"]},
+     "collects": ["Version, build options, every config file (nginx -T) and listen ports", "Settings: server_tokens, limits, timeouts, user",
+                  "TLS protocols and ciphers, logging, security headers, autoindex", "CIS NGINX rules run locally (Linux)"],
+     "cis": "CIS NGINX",
+     "login": {"linux": "No login needed: the agent reads the configuration as root.",
+               "windows": "No login needed: the agent reads the configuration as LocalSystem."}},
+    {"key": "iis", "name": "Microsoft IIS", "category": "web", "built": True, "runner": "windows_winrm",
+     "os": ["windows"], "arch": {"windows": ["amd64"]},
+     "collects": ["Version, sites, bindings and application pools", "Server settings: directory browsing, request filtering, error pages, authentication",
+                  "Logging, custom headers and SCHANNEL TLS protocols", "CIS IIS rules run locally in PowerShell"],
+     "cis": "CIS Microsoft IIS 8 and 10",
+     "login": {"windows": "No login needed: the agent reads IIS configuration as LocalSystem."}},
+    {"key": "websphere", "name": "IBM WebSphere Liberty", "category": "web", "built": False, "os": ["linux", "windows"],
+     "collects": ["Planned: version, server.xml security settings"], "cis": "CIS IBM WebSphere Liberty"},
+    {"key": "safari", "name": "Safari", "category": "browser", "built": False, "os": ["macos"],
+     "collects": ["Planned: version, managed profiles and extensions (macOS)"], "cis": "No CIS Safari benchmark in the library"},
+    # Collaboration
+    {"key": "sharepoint", "name": "Microsoft SharePoint", "category": "collaboration", "built": False, "os": ["windows"],
+     "collects": ["Planned: version, farm and web application security settings"], "cis": "CIS Microsoft SharePoint 2016 and 2019"},
+]
+from grc.routers.software_agent_apps import APP_ENTRIES  # noqa: E402
+
+# Aliases of the dedicated / planned rows (app rows carry their own).
+_ALIASES = {
+    "windows": r"^windows\b|microsoft.?windows", "linux": r"\blinux\b|ubuntu|debian|rhel|red.?hat|centos|rocky|alma",
+    "macos": r"macos|mac.?os|os.?x", "postgresql": r"postgres", "mysql": r"^mysql|mysql.?server", "mariadb": r"mariadb",
+    "mssql": r"^mssql|sql.?server|microsoft.?sql", "apache": r"^apache.?(httpd|http|2\b|$)|^httpd$|^apache2$",
+    "nginx": r"nginx", "iis": r"^iis\b|internet.?information", "oracle": r"oracle.?(db|database)",
+    "db2": r"\bdb2\b", "websphere": r"websphere", "sharepoint": r"sharepoint", "safari": r"^safari\b",
+}
+for _e in LIBRARY:
+    _e.setdefault("aliases", _ALIASES.get(_e["key"], "^" + _e["key"] + "$"))
+    _e.setdefault("level", "os" if _e["category"] == "os" else ("full" if _e.get("built") else "planned"))
+LIBRARY.extend(APP_ENTRIES)
+LIB = {e["key"]: e for e in LIBRARY}
+SOFTWARE_KEYS = {e["key"] for e in LIBRARY if e["category"] != "os"}
+_ALIAS_RE = [(re.compile(e["aliases"], re.I), e["key"]) for e in LIBRARY if e["category"] != "os"]
+
+
+def library_key_for(software: Optional[str]) -> Optional[str]:
+    """'postgresql-18', 'PostgreSQL 18 (x64)', 'postgres' → 'postgresql'. None when no agent covers it."""
+    s = (software or "").strip()
+    if not s:
+        return None
+    from grc.modules.compliance_plugins.services.software_normaliser import normalise_software
+    cands = []
+    try:
+        k = normalise_software(s)
+        if k:
+            cands.append(k)
+    except Exception:  # noqa: BLE001 — a normaliser hiccup must not hide a plain match below
+        pass
+    cands += [s.lower(), re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")]
+    for c in cands:
+        if c in SOFTWARE_KEYS:
+            return c
+    for c in cands:
+        for pat, key in _ALIAS_RE:
+            if pat.search(c):
+                return key
+    return None
+
+
+# ── binaries ──────────────────────────────────────────────────────────────────
+def _bin_key(key: str) -> str:
+    """Dedicated agents have their own binary; every app-level product shares the app agent."""
+    return "app" if LIB.get(key, {}).get("level") == "app" else key
+
+
+def _bin_name(key: str, platform: str) -> str:
+    return f"ava-swagent-{_bin_key(key)}-{platform}" + (".exe" if platform.startswith("windows") else "")
+
+
+def _platforms(e: Dict[str, Any]) -> List[str]:
+    return [f"{o}-{a}" for o, archs in (e.get("arch") or {}).items() for a in archs]
+
+
+def _binaries(e: Dict[str, Any]) -> Dict[str, bool]:
+    if e["category"] == "os" or not e.get("built"):
+        return {}
+    return {p: os.path.exists(os.path.join(AGENT_DIST, _bin_name(e["key"], p))) for p in _platforms(e)}
+
+
+def _public_entry(e: Dict[str, Any]) -> Dict[str, Any]:
+    out = {k: v for k, v in e.items() if k not in ("login", "runner", "spec", "aliases")}
+    out["version"] = e.get("version") or (SW_AGENT_VERSION if e.get("built") else None)
+    out["mode"] = None if e["category"] == "os" else f"sw:{e['key']}"
+    out["binaries"] = _binaries(e)
+    return out
+
+
+# ── install commands + steps ──────────────────────────────────────────────────
+_TOKEN_RE = re.compile(r"^enr_[A-Za-z0-9_-]{20,80}$")
+_SLUG_RE = re.compile(r"^[a-z0-9_-]{0,63}$")
+
+
+def _state_dir(key: str, os_name: str) -> str:
+    return f"C:\\ProgramData\\AvaAgent-{key}" if os_name == "windows" else f"/etc/ava-agent-{key}"
+
+
+def _install(request: Request, key: str, token: str, tenant: str, reach: Optional[str]) -> Dict[str, Any]:
+    e = LIB[key]
+    base = _agent_base(request, reach)
+    params = [f"tenant_slug={tenant}"] if tenant else []
+    if (reach or "public").strip().lower() == "private":
+        params.append("reach=private")
+    q = ("?" + "&".join(params)) if params else ""
+    out: Dict[str, Any] = {}
+    for os_name in ("linux", "windows"):
+        if os_name not in e["os"]:
+            out[os_name] = None
+            continue
+        url = f"{base}/api/agents/software-agents/installer/{key}/{os_name}/{token}{q}"
+        cmd = (f'iwr "{url}" -UseBasicParsing | iex' if os_name == "windows" else f'curl -fsSL "{url}" | sudo sh')
+        svc = f"AvaAgent-{key}" if os_name == "windows" else f"ava-agent-{key}"
+        login = (e.get("login") or {}).get(os_name, "").format(dir=_state_dir(key, os_name), svc=svc) or (
+            f"No login needed: the agent reads {e['name']}'s install, services, processes and settings as "
+            f"{'LocalSystem' if os_name == 'windows' else 'root'}, read-only.")
+        out[os_name] = {"command": cmd, "service": svc, "state_dir": _state_dir(key, os_name), "steps": [
+            f"{_OS_STEPS[os_name]} Use the server where {e['name']} runs.",
+            f"Paste the command and press Enter. It installs the CAIVA {e['name']} agent as the "
+            f"{'Windows service' if os_name == 'windows' else 'systemd service'} {svc}.",
+            login,
+            "Within a minute this panel shows Connected, and the asset gets the version, the settings and its CIS results.",
+        ]}
+    return out
+
+
+def _cleanup_unused(db: Session, tenant_id: int, mode: str, asset_id: Optional[int], user_id: Optional[int]) -> None:
+    """Drop this user's earlier never-used tokens for the same agent + asset, so
+    opening the panel again does not pile up pending rows in the fleet list."""
+    q = (db.query(ComplianceAgent)
+         .filter(ComplianceAgent.tenant_id == tenant_id, ComplianceAgent.mode == mode,
+                 ComplianceAgent.status == "pending", ComplianceAgent.enrolled_at.is_(None),
+                 ComplianceAgent.api_token_hash.is_(None), ComplianceAgent.created_by_user_id == user_id))
+    q = q.filter(ComplianceAgent.asset_id == asset_id) if asset_id else q.filter(ComplianceAgent.asset_id.is_(None))
+    for a in q.all():
+        db.delete(a)
+
+
+def _tenant_asset(db: Session, tenant_id: int, asset_id: Optional[int], what: str) -> Optional[ITAsset]:
+    if asset_id is None:
+        return None
+    a = db.get(ITAsset, asset_id)
+    if a is None or a.tenant_id != tenant_id:
+        raise HTTPException(404, f"{what} not found")
+    return a
+
+
+def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
+           host_asset_id: Optional[int], child_asset_id: Optional[int], reach: Optional[str]) -> Dict[str, Any]:
+    e = LIB.get(key)
+    if e is None or e["category"] == "os":
+        raise HTTPException(404, "Unknown software agent")
+    if not e.get("built"):
+        raise HTTPException(409, f"The {e['name']} agent is not built yet")
+    tenant_id = get_user_primary_tenant(current_user, db)
+    host = _tenant_asset(db, tenant_id, host_asset_id, "Host asset")
+    child = _tenant_asset(db, tenant_id, child_asset_id, "Software asset")
+    if host is not None and child is not None and child.parent_asset_id not in (None, host.id):
+        raise HTTPException(400, "That software asset is not on this host")
+    mode = f"sw:{key}"
+    _cleanup_unused(db, tenant_id, mode, child.id if child else None, current_user.id)
+    where = (child.name if child else None) or (host.host_name or host.name if host else None)
+    agent, enr = _new_agent(db, tenant_id, name=f"{e['name']} agent" + (f" · {where}" if where else ""),
+                            mode=mode, os_family=None, asset_id=child.id if child else None,
+                            user_id=current_user.id,
+                            hostname=(host.host_name if host else (child.host_name if child else None)))
+    agent.agent_name = agent.agent_name[:255]
+    db.commit()
+    db.refresh(agent)
+    tenant = getattr(request.state, "tenant_slug", None) or ""
+    return {"agent_id": agent.id, "expires_in": int(ENROLLMENT_TTL.total_seconds()),
+            "bound_asset_id": agent.asset_id, "install": _install(request, key, enr, tenant, reach)}
+
+
+# ── USER-facing ───────────────────────────────────────────────────────────────
+@router.get("/library")
+def library(current_user: GRCUser = Depends(require_auth)):
+    """Every agent CAIVA lists (OS + software), built or not, with binaries present."""
+    return {"agents": [_public_entry(e) for e in LIBRARY], "os_agent_version": AGENT_VERSION,
+            "software_agent_version": SW_AGENT_VERSION}
+
+
+class SwEnrollIn(BaseModel):
+    reachability: Optional[str] = "public"
+    host_asset_id: Optional[int] = None
+    child_asset_id: Optional[int] = None
+
+
+@router.post("/{key}/enroll")
+def enroll_software_agent(key: str, body: SwEnrollIn, request: Request,
+                          current_user: GRCUser = Depends(require_auth), db: Session = Depends(get_db)):
+    """A fresh single-use install command for one software agent (24 h)."""
+    return _issue(db, request, current_user, key, host_asset_id=body.host_asset_id,
+                  child_asset_id=body.child_asset_id, reach=body.reachability)
+
+
+@router.get("/for-software")
+def for_software(request: Request, software_key: str, host_asset_id: Optional[int] = None,
+                 child_asset_id: Optional[int] = None, reachability: Optional[str] = "public",
+                 current_user: GRCUser = Depends(require_auth), db: Session = Depends(get_db)):
+    """Contract for the Track-as-asset drawer: is there an agent for this software,
+    and if so the install commands, with an enrollment token bound to the child
+    asset (child_asset_id) or, without one, attached on first report to the
+    software on the host it runs on. Each call issues a new token and retires this
+    user's earlier unused one for the same asset."""
+    key = library_key_for(software_key)
+    e = LIB.get(key) if key else None
+    if e is None:
+        return {"available": False, "agent": None, "install": None,
+                "reason": f"No CAIVA agent covers '{software_key}'."}
+    agent_meta = {"key": e["key"], "name": e["name"], "versions": [SW_AGENT_VERSION] if e.get("built") else [],
+                  "os_supported": e["os"], "collects": e["collects"], "cis": e.get("cis")}
+    if not e.get("built"):
+        return {"available": False, "agent": agent_meta, "install": None,
+                "reason": f"The {e['name']} agent is not built yet."}
+    out = _issue(db, request, current_user, e["key"], host_asset_id=host_asset_id,
+                 child_asset_id=child_asset_id, reach=reachability)
+    return {"available": True, "agent": agent_meta, "agent_id": out["agent_id"], "bound_asset_id": out["bound_asset_id"],
+            "expires_in": out["expires_in"], "install": out["install"], "reason": None}
+
+
+@router.get("/status/{agent_id}")
+def agent_status(agent_id: int, current_user: GRCUser = Depends(require_auth), db: Session = Depends(get_db)):
+    """Live state for the install panel: waiting → connected → reported."""
+    tenant_id = get_user_primary_tenant(current_user, db)
+    a = db.get(ComplianceAgent, agent_id)
+    if a is None or a.tenant_id != tenant_id:
+        raise HTTPException(404, "Agent not found")
+    now = datetime.utcnow()
+    st = _effective_status(a, now)
+    asset = db.get(ITAsset, a.asset_id) if a.asset_id else None
+    sw = ((asset.platform_properties or {}).get("software_agent") if asset is not None else None) or {}
+    return {"agent_id": a.id, "status": st, "connected": st == "active", "reported": a.last_result_at is not None,
+            "hostname": a.hostname, "asset_id": a.asset_id, "asset_name": asset.name if asset is not None else None,
+            "product": sw.get("product"), "version": sw.get("version"),
+            "last_heartbeat_at": a.last_heartbeat_at.isoformat() if a.last_heartbeat_at else None,
+            "last_result_at": a.last_result_at.isoformat() if a.last_result_at else None}
+
+
+# ── downloads (token / file gated, no session — same model as the OS agent) ───
+@router.get("/bin/{key}/{platform}")
+def download_binary(key: str, platform: str):
+    e = LIB.get(key)
+    if e is None or e["category"] == "os" or not e.get("built") or platform not in _platforms(e):
+        raise HTTPException(404, "Unknown agent or platform")
+    path = os.path.join(AGENT_DIST, _bin_name(key, platform))
+    if not os.path.exists(path):
+        raise HTTPException(503, "Agent binary not built yet for this platform")
+    return FileResponse(path, media_type="application/octet-stream", filename=_bin_name(key, platform))
+
+
+def _linux_script(url: str, key: str, token: str, tenant: str) -> str:
+    bkey = _bin_key(key)
+    args = f" --app {key}" if bkey == "app" else ""
+    return f"""#!/bin/sh
+# CAIVA {LIB[key]['name']} agent installer (Linux): installs the agent as the systemd
+# service ava-agent-{key}; it enrols, reports the instance and runs its CIS rules locally.
+set -e
+AVA_URL="{url}"
+AVA_ENROLL="{token}"
+AVA_TENANT="{tenant}"
+KEY="{key}"
+[ "$(id -u)" -eq 0 ] || {{ echo "Run as root (sudo)"; exit 1; }}
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
+esac
+DIR="/etc/ava-agent-$KEY"
+install -d -m 755 /opt/ava-agent
+install -d -m 700 "$DIR"
+systemctl stop "ava-agent-$KEY" 2>/dev/null || true
+rm -f "$DIR/agent.json"   # this (re)install claims the fresh enrollment; local.json is kept
+echo "Downloading the CAIVA $KEY agent..."
+curl -fsSL "$AVA_URL/api/agents/software-agents/bin/$KEY/linux-$ARCH" -o "/opt/ava-agent/ava-swagent-$KEY"   # {bkey} agent
+chmod 755 "/opt/ava-agent/ava-swagent-$KEY"
+umask 077
+cat > "$DIR/config.json" <<CFG
+{{"URL": "$AVA_URL", "Tenant": "$AVA_TENANT", "Enroll": "$AVA_ENROLL", "Proxy": "${{HTTPS_PROXY:-}}"}}
+CFG
+cat > "/etc/systemd/system/ava-agent-$KEY.service" <<UNIT
+[Unit]
+Description=CAIVA $KEY agent
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/opt/ava-agent/ava-swagent-$KEY{args}
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now "ava-agent-$KEY"
+echo "CAIVA $KEY agent installed and started (log: $DIR/agent.log, optional local login: $DIR/local.json)."
+"""
+
+
+def _windows_script(url: str, key: str, token: str, tenant: str) -> str:
+    args = f" --app {key}" if _bin_key(key) == "app" else ""
+    return f"""# CAIVA {LIB[key]['name']} agent installer (Windows). Run in an elevated PowerShell.
+$ErrorActionPreference = "Stop"
+$AvaUrl = "{url}"
+$AvaEnroll = "{token}"
+$AvaTenant = "{tenant}"
+$Key = "{key}"
+$Svc = "AvaAgent-$Key"
+$dir = "$env:ProgramData\\AvaAgent-$Key"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+icacls "$dir" /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" 2>$null | Out-Null
+$ErrorActionPreference = "SilentlyContinue"
+sc.exe failure $Svc reset= 0 actions= "" 2>$null | Out-Null
+sc.exe stop $Svc 2>$null | Out-Null
+Stop-Process -Name "ava-swagent-$Key" -Force -ErrorAction SilentlyContinue
+sc.exe delete $Svc 2>$null | Out-Null
+Remove-Item "$dir\\agent.json" -Force -ErrorAction SilentlyContinue   # claim the fresh enrollment; local.json is kept
+$exe = "$dir\\ava-swagent-$Key.exe"
+for ($i = 0; $i -lt 20; $i++) {{
+  if (-not (Test-Path $exe)) {{ break }}
+  try {{ $fh = [System.IO.File]::Open($exe, 'Open', 'ReadWrite', 'None'); $fh.Close(); break }}
+  catch {{ Stop-Process -Name "ava-swagent-$Key" -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1000 }}
+}}
+$ErrorActionPreference = "Stop"
+Write-Host "Downloading the CAIVA $Key agent..."
+Invoke-WebRequest "$AvaUrl/api/agents/software-agents/bin/$Key/windows-amd64" -OutFile $exe -UseBasicParsing
+$cfg = @{{ URL = $AvaUrl; Tenant = $AvaTenant; Enroll = $AvaEnroll; Proxy = $env:HTTPS_PROXY }} | ConvertTo-Json -Compress
+Set-Content -Path "$dir\\config.json" -Value $cfg -Encoding UTF8
+$bin = "`"$exe`"{args}"
+sc.exe create $Svc binPath= $bin start= auto obj= LocalSystem DisplayName= "CAIVA $Key agent" 2>$null | Out-Null
+sc.exe config $Svc binPath= $bin start= auto obj= LocalSystem | Out-Null
+sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
+sc.exe description $Svc "CAIVA $Key agent - read-only instance facts + CIS checks" | Out-Null
+sc.exe start $Svc | Out-Null
+Write-Host "CAIVA $Key agent installed as the Windows service $Svc (log: $dir\\agent.log, optional local login: $dir\\local.json)."
+"""
+
+
+@router.get("/installer/{key}/{os_name}/{enrollment_token}", response_class=PlainTextResponse)
+def download_installer(key: str, os_name: str, enrollment_token: str, request: Request, reach: str = "public"):
+    """Personalised installer with the enrollment token and tenant baked in. The token
+    is the auth (as for the OS agent). Inputs are whitelisted: they end up in a script."""
+    e = LIB.get(key)
+    if e is None or e["category"] == "os" or not e.get("built") or os_name not in e["os"]:
+        raise HTTPException(404, "Unknown agent or OS")
+    tenant = getattr(request.state, "tenant_slug", None) or ""
+    if not _TOKEN_RE.match(enrollment_token) or not _SLUG_RE.match(tenant):
+        raise HTTPException(400, "Malformed enrollment token")
+    url = _agent_base(request, reach)
+    return (_linux_script if os_name == "linux" else _windows_script)(url, key, enrollment_token, tenant)
+
+
+@router.get("/app-spec")
+def app_spec(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
+    """What the application agent looks for (its product's AppSpec). Agent token auth."""
+    agent = _agent_by_api_token(db, authorization)
+    e = LIB.get((agent.mode or "")[3:]) if (agent.mode or "").startswith("sw:") else None
+    if e is None or e.get("level") != "app":
+        raise HTTPException(404, "No application spec for this agent")
+    return e["spec"]
+
+
+# ── AGENT-facing: the report ──────────────────────────────────────────────────
+class SoftwareReportIn(BaseModel):
+    software_key: str
+    hostname: Optional[str] = None
+    ip_address: Optional[str] = None
+    os_family: Optional[str] = None
+    agent_version: Optional[str] = None
+    product: Optional[str] = None
+    version: Optional[str] = None
+    edition: Optional[str] = None
+    ports: Optional[List[int]] = None
+    config_paths: Optional[List[str]] = None
+    properties: Optional[Dict[str, Any]] = None
+
+
+_MAX_PROPS_BYTES = 2 * 1024 * 1024
+_RESERVED_PP = {"software_agent", "agent", "recon"}
+
+
+def _find_host(db: Session, tenant_id: int, hostname: Optional[str], ip: Optional[str]) -> Optional[ITAsset]:
+    base = db.query(ITAsset).filter(ITAsset.tenant_id == tenant_id, ITAsset.parent_asset_id.is_(None),
+                                    ITAsset.asset_type != "application")
+    if hostname:
+        h = base.filter(ITAsset.host_name.ilike(hostname.strip())).order_by(ITAsset.id).first()
+        if h is not None:
+            return h
+    if ip:
+        return base.filter(ITAsset.ip_address == ip.strip()).order_by(ITAsset.id).first()
+    return None
+
+
+def _resolve_child(db: Session, agent: ComplianceAgent, key: str, body: SoftwareReportIn, now: datetime) -> ITAsset:
+    """The child asset this agent reports into: the bound one, else the host's
+    child for this software, else a new child under the host (or standalone)."""
+    if agent.asset_id:
+        child = db.get(ITAsset, agent.asset_id)
+        if child is not None and child.tenant_id == agent.tenant_id:
+            return child
+    host = _find_host(db, agent.tenant_id, body.hostname or agent.hostname, body.ip_address)
+    name = body.product or LIB[key]["name"]
+    if host is not None:
+        for c in db.query(ITAsset).filter(ITAsset.tenant_id == agent.tenant_id, ITAsset.parent_asset_id == host.id).all():
+            if library_key_for(c.os_normalized or "") == key or library_key_for(c.name or "") == key:
+                return c
+        from grc.routers.assets_router import _create_child_from_software_entry
+        from grc.modules.compliance_plugins.services.software_normaliser import normalise_software
+        sk = normalise_software(f"{name} {body.version or ''}".strip(), body.version) or key
+        # attributes present → the constructor skips its remote profiling probe (agent hosts are never reached remotely)
+        child = _create_child_from_software_entry(db, host, {
+            "software_key": sk, "name": name, "version": body.version, "source": "software-agent",
+            "attributes": {"monitored_by": f"CAIVA {LIB[key]['name']} agent"}})
+        import copy as _copy
+        inv = _copy.deepcopy(host.detected_software_json or [])
+        for entry in inv:
+            if isinstance(entry, dict) and not entry.get("promoted_asset_id") and \
+                    library_key_for(entry.get("software_key") or entry.get("name") or "") == key:
+                entry["promoted_asset_id"] = child.id
+                host.detected_software_json = inv
+                break
+        return child
+    host_label = (body.hostname or agent.hostname or "host").strip()
+    child = ITAsset(tenant_id=agent.tenant_id, name=f"{name} @ {host_label}", asset_type="application",
+                    asset_role="application", host_name=body.hostname, ip_address=body.ip_address,
+                    os_family=body.os_family, origin_source="agent", source_system="agent",
+                    discovery_state="discovered", first_seen_at=now)
+    db.add(child)
+    db.flush()
+    return child
+
+
+@change_source("agent")
+def _apply_report(db: Session, agent: ComplianceAgent, child: ITAsset, key: str, body: SoftwareReportIn, now: datetime) -> bool:
+    """Land the report on the child. Returns True when the version changed (or is new)."""
+    from grc.modules.compliance_plugins.services.software_normaliser import normalise_software
+    e = LIB[key]
+    product = (body.product or e["name"]).strip()[:120]
+    version = (body.version or "").strip()[:60]
+    ports = [p for p in (body.ports or []) if isinstance(p, int) and 0 < p < 65536][:50]
+    paths = [str(p)[:500] for p in (body.config_paths or [])][:100]
+    pp = dict(child.platform_properties or {})
+    old_version = (pp.get("software_agent") or {}).get("version")
+    for k, v in (body.properties or {}).items():
+        if isinstance(k, str) and 0 < len(k) <= 64 and k not in _RESERVED_PP:
+            pp[k] = v
+    pp["software_agent"] = {"agent_id": agent.id, "key": key, "product": product, "version": version,
+                            "edition": (body.edition or "")[:300], "ports": ports, "config_paths": paths,
+                            "agent_version": body.agent_version, "reported_at": now.isoformat()}
+    child.platform_properties = pp
+    if e["category"] == "database":
+        child.platform_kind = "database"
+    if version:
+        child.os_version = f"{product} {version}"
+        sk = normalise_software(f"{product} {version}", version)
+        if sk:
+            child.os_normalized = sk
+        child.detected_software_json = [{"name": product, "version": version, "software_key": sk or key,
+                                         "source": "software-agent"}]
+    attrs = dict(child.app_attributes_json or {})
+    attrs.update({"monitored_by": f"CAIVA {e['name']} agent", "config_paths": paths, "listen_ports": ports,
+                  "edition": (body.edition or "")[:300] or None})
+    if ports:
+        attrs["listen_port"] = ports[0]
+    child.app_attributes_json = attrs
+    child.last_seen_at = now
+    child.last_seen_source = "agent"
+    return bool(version) and version != old_version
+
+
+def _ensure_sw_connection(db: Session, agent: ComplianceAgent, child: ITAsset, runner: str, now: datetime) -> None:
+    """Collector connection for the child, typed with the software's runner, tagged
+    with this agent: a CIS scan of the child creates PENDING runs the agent pulls."""
+    from grc.models import IntegrationConnection
+    host = (child.host_name or child.ip_address or "").strip()
+    if not host:
+        return
+    c = (db.query(IntegrationConnection)
+         .filter(IntegrationConnection.tenant_id == agent.tenant_id,
+                 IntegrationConnection.assigned_collector_agent_id == agent.id).first())
+    if c is None:
+        db.add(IntegrationConnection(
+            tenant_id=agent.tenant_id, integration_type=runner, category="collector",
+            connection_name=f"Software agent · {LIB[agent.mode[3:]]['name']} (#{agent.id})"[:200],
+            console_url=host, assigned_collector_agent_id=agent.id, is_active=True, status="connected",
+            created_at=now, updated_at=now))
+        return
+    c.console_url, c.integration_type, c.is_active, c.status, c.updated_at = host, runner, True, "connected", now
+
+
+def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
+    """Version → CVEs with the existing installed-software matcher (CPE + grype), the
+    same tail the agent host sweep runs. Background; never raises into the report."""
+    import threading
+
+    def _worker():
+        from sqlalchemy.orm import sessionmaker
+        from grc.models import PentestScanJob
+        from grc.modules.pentest import service as _pt
+        wdb = sessionmaker(bind=tenant_engine, expire_on_commit=False)()
+        sj = None
+        try:
+            asset = wdb.get(ITAsset, asset_id)
+            if asset is None:
+                return
+            target = asset.host_name or asset.ip_address or ""
+            sj = PentestScanJob(tenant_id=tenant_id, asset_id=asset_id, target=target, lane="host",
+                                find_mcp="agent", status="running", stage="software-cve", progress=10,
+                                started_at=datetime.utcnow())
+            wdb.add(sj)
+            wdb.commit()
+            _pt._software_cve_findings(wdb, tenant_id, asset_id, target)
+            for fn in (_pt._enrich_cve_metadata, _pt._arm_cve_signals):
+                try:
+                    fn(wdb, asset_id, tenant_id)
+                except Exception:  # noqa: BLE001
+                    logger.warning("software-agent vuln enrich failed (non-fatal)", exc_info=True)
+            sj.status, sj.progress, sj.finished_at = "done", 100, datetime.utcnow()
+            wdb.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception("software-agent vuln scan failed (non-fatal)")
+            if sj is not None:
+                try:
+                    sj.status, sj.finished_at = "failed", datetime.utcnow()
+                    wdb.commit()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            wdb.close()
+
+    threading.Thread(target=_worker, daemon=True, name=f"sw-agent-vuln-t{tenant_id}-a{asset_id}").start()
+
+
+@router.post("/report")
+def software_report(body: SoftwareReportIn, authorization: Optional[str] = Header(default=None),
+                    db: Session = Depends(get_db)):
+    """A software agent POSTs what it found. Authed by its api_token; a token may only
+    report for its own software type."""
+    agent = _agent_by_api_token(db, authorization)
+    key = (body.software_key or "").strip().lower()
+    if agent.mode != f"sw:{key}" or key not in LIB or not LIB[key].get("built"):
+        raise HTTPException(403, "This agent token is not for that software")
+    if len(json.dumps(body.properties or {}, default=str)) > _MAX_PROPS_BYTES:
+        raise HTTPException(413, "Report too large")
+    now = datetime.utcnow()
+    first_report = agent.last_result_at is None
+    child = _resolve_child(db, agent, key, body, now)
+    changed = _apply_report(db, agent, child, key, body, now)
+    agent.asset_id = child.id
+    runner = LIB[key].get("runner") or ("windows_winrm" if (body.os_family or "").lower() == "windows" else "linux_ssh")
+    _ensure_sw_connection(db, agent, child, runner, now)
+    agent.last_result_at = agent.last_heartbeat_at = now
+    agent.status = "active"
+    agent.hostname = body.hostname or agent.hostname
+    agent.os_family = body.os_family or agent.os_family
+    agent.agent_version = body.agent_version or agent.agent_version
+    agent.updated_at = now
+    # One agent per software asset: a re-install supersedes the older agent row.
+    from grc.models import IntegrationConnection
+    for old in (db.query(ComplianceAgent)
+                .filter(ComplianceAgent.tenant_id == agent.tenant_id, ComplianceAgent.asset_id == child.id,
+                        ComplianceAgent.id != agent.id, ComplianceAgent.mode == agent.mode,
+                        ComplianceAgent.status != "revoked").all()):
+        old.status, old.revoked_at, old.updated_at = "revoked", now, now
+        old.revoke_reason = f"superseded by re-install (agent #{agent.id})"
+        old.api_token_hash = old.enrollment_token_hash = None
+        (db.query(IntegrationConnection).filter(IntegrationConnection.assigned_collector_agent_id == old.id)
+         .update({"is_active": False, "status": "revoked"}, synchronize_session=False))
+    db.commit()
+    if first_report:
+        _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id)
+    if first_report or changed:
+        _auto_software_vuln_scan(db.get_bind(), agent.tenant_id, child.id)
+    return {"ok": True, "asset_id": child.id}
+
+
+if __name__ == "__main__":  # self-check — pure logic, no DB
+    assert library_key_for("postgresql-18") == "postgresql"
+    assert library_key_for("PostgreSQL 18 (x64)") == "postgresql"
+    assert library_key_for("Microsoft SQL Server 2022 (64-bit)") == "mssql"
+    assert library_key_for("apache-httpd-2.4") == "apache"
+    assert library_key_for("nginx") == "nginx" and library_key_for("iis-10") == "iis"
+    assert library_key_for("Notepad++") is None and library_key_for("") is None
+    assert library_key_for("tomcat-9.0") == "tomcat"
+    for name, want in [("Google Chrome", "chrome"), ("chrome", "chrome"), ("WhatsApp Desktop", "whatsapp"),
+                       ("Microsoft Edge", "edge"), ("Microsoft Edge WebView2 Runtime", None), ("Mozilla Firefox (x64 en-US)", "firefox"),
+                       ("Microsoft Teams", "teams"), ("Zoom Workplace", "zoom"), ("Microsoft 365 - en-us", "msoffice"),
+                       ("Microsoft 365 Copilot", "copilot"), ("AnyDesk", "anydesk"), ("Cisco Secure Client - AnyConnect VPN", "anyconnect"),
+                       ("Docker Desktop", "docker"), ("7-Zip 24.08 (x64)", "7zip"), ("Microsoft Visual Studio Code (User)", "vscode"),
+                       ("Git", "git"), ("GitHub Desktop", None), ("Python 3.12.4 (64-bit)", "python"), ("Node.js", "nodejs"),
+                       ("MariaDB 11.4 (x64)", "mariadb"), ("mysql-8.4", "mysql"), ("Microsoft .NET Runtime - 8.0.6 (x64)", "dotnet"),
+                       ("Microsoft .NET Framework 4.8", None), ("mongodb-7", "mongodb"), ("OpenVPN 2.6.10-I001 amd64", "openvpn")]:
+        got = library_key_for(name)
+        assert got == want, (name, got, want)
+    keys = [e["key"] for e in LIBRARY]
+    assert len(keys) == len(set(keys)), "duplicate library keys"
+    assert all(e["level"] in ("os", "full", "app", "planned") for e in LIBRARY)
+    assert _bin_name("chrome", "linux-amd64") == "ava-swagent-app-linux-amd64"
+    assert _bin_name("iis", "windows-amd64") == "ava-swagent-iis-windows-amd64.exe"
+    assert all(e.get("runner") for e in LIBRARY if e["level"] == "full")
+    print("software_agents_router self-check PASSED")
