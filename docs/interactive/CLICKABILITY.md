@@ -54,16 +54,16 @@ the whole number. `context` is a regular expression searched in the text around 
 | admin-discover | `10\.0\.0\.0/24` | `e\.g\.` | identifier | an example range in help text |
 | admin-discover | `[123]` | `Discover hosts|Import as assets|Done` | identifier | wizard step numbers |
 | vuln-detail | `\d+` | `^VULN-|VULN-\d+ ·` | identifier | the finding's own id |
-| vuln-detail | `[\d.]+` | `CVSS|EPSS|/ ?100|/20|/15|/10|Severity \d|Total|Before|After` | score | scoring inputs and points of this one finding (CVSS, EPSS, weighted parts, before/after totals) |
+| vuln-detail | `[\d.]+` | `CVSS|EPSS|/ ?100|/20|/15|/10|Severity \d|Total|Before|After` | attribute | scoring inputs and points of this one finding (CVSS, EPSS, weighted parts, before/after totals) |
 | vuln-sla | `7|30|90|180|365` | `days` | target | SLA policy targets per severity (remediation windows), not counts |
 | vuln-ctem-scopes,vuln-ctem | `\d+` | `Cycle \d+ live` | identifier | the cycle number of a CTEM scope |
 | vuln-ctem-scopes | `[\d.]+%?` | `of real vulns|Coverage` | ratio | coverage percentage |
-| risk-asset | `[\d.]+%?` | `signals|of live weight|% · muted|pts` | score | risk-score weights and points of one asset (each dimension row opens its breakdown). The last two (75, 4) were traced to the card footnote "Data quality 75% · 4 of 5 signals known": a completeness ratio, not a count |
+| risk-asset | `[\d.]+%?` | `signals|of live weight|% · muted|pts` | attribute | risk-score weights and points of one asset (each dimension row opens its breakdown). The last two (75, 4) were traced to the card footnote "Data quality 75% · 4 of 5 signals known": a completeness ratio, not a count |
 | inv-register | `55` | `Inventory score` | score | the inventory data-quality score (0-100) |
 | inv-history | `\d+` | `fields|Ownership|Business|Platform|Lifecycle|Identity|Network|Security|Software|Hardware` | ratio | field-change tallies inside changes (one change carries many fields); the change count beside them drills to the changes |
 | asset-detail,asset-hardware,asset-software,asset-security | `.+` | `GB|DDR|Cores|Sockets|VRAM|modules installed|Version|Uptime|Signature|Engine|Signatures|Days since patch|Hotfixes installed|Encrypted` | attribute | a hardware or software attribute of this one device as reported by its agent, not a count of records |
 | asset-compliance | `\d+%?` | `^\d+%$|this asset host|% of \d+ assessed|of \d+ rules assessed` | score | the CIS score ring, its pass rate, the coverage ratio ("2 of 562 rules assessed") and each co-located asset's own score; pass, fail, error and assessed counts drill |
-| asset-compliance | `20\d\d` | `EOL` | date | the benchmark OS's end-of-life year |
+| asset-compliance | `20\d\d` | `EOL|Benchmark v|support ends|end of life` | date | the benchmark OS's end-of-life year |
 | asset-compliance | `\d+` | `IP Group|co-located|software benchmark` | pager | counts of the co-located rows listed directly under the IP-group heading |
 | cis-dashboard | `[\d.]+%?` | `Pass Rate|of \d+ assessed` | ratio | pass rate and its denominator |
 | cis-dashboard | `[\d,]+` | `Showing [\d,]+ of` | pager | rows shown of the rule list on screen |

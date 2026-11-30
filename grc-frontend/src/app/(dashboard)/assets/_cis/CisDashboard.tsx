@@ -205,7 +205,7 @@ function WorstList({ rows }: { rows: { a: FlatAsset; r: number | null }[] }) {
             <span className="block text-[10px] text-[#94A3B8]">failing</span>
           </span>
           {(() => { const cov = cisScoreCoverage((a.passed || 0) + (a.failed || 0), a.applicable_rules || 0);   // a provisional score is never a green badge
-            return <span className="w-[52px] shrink-0 text-right" data-cis-low={cov.low ? '1' : '0'} title={`${cov.text}. ${cov.note}`}><Pill tone={cov.low && r != null ? { ...SEV.info, label: `${r}%` } : rateTone(r)} /></span>; })()}
+            return <span className="w-[52px] shrink-0 text-right" data-cis-low={cov.low ? '1' : '0'} title={`${cov.text}. ${cov.note}`}><D entity="cisResults" f={{ asset: String(a.id), status: 'passed' }} n={a.passed || 0} label={`Passed checks on ${a.name} (the pass rate's numerator)`}><Pill tone={cov.low && r != null ? { ...SEV.info, label: `${r}%` } : rateTone(r)} /></D></span>; })()}
         </li>
       ))}
     </ul>

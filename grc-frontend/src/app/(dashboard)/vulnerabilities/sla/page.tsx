@@ -193,7 +193,10 @@ export default function SLAConfigPage() {
                           min="1"
                         />
                       ) : (
-                        <span className="cw-text-default font-medium">{config.remediation_days} days</span>
+                        /* a policy target opens its setting (edit this row); without edit rights it opens the open findings of that severity */
+                        canEdit
+                          ? <button type="button" onClick={() => handleEdit(config)} title={`Change the ${severity} remediation target`} className="cw-text-default cursor-pointer border-0 bg-transparent p-0 font-medium underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{config.remediation_days} days</button>
+                          : <Drill entity="findings" scope="none" filters={{ severity }} label={`Open ${severity} findings (target ${config.remediation_days} days)`} variant="text" as="span" className="cw-text-default font-medium">{config.remediation_days} days</Drill>
                       )
                     ) : (
                       <span className="cw-text-muted">Not configured</span>

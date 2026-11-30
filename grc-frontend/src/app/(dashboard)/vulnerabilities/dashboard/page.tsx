@@ -41,7 +41,7 @@ import {
   CartesianGrid,
   Treemap,
 } from 'recharts';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Drill, FilterChips, useRechartsDrill } from '@/components/interactive';
@@ -54,7 +54,7 @@ import type { Filters } from '@/lib/interactive/filters';
    The dashboard endpoints count distinct findings in every state (ALL); the threat-intel and heat-map cards
    count open findings (no state filter). Chart marks carry their filters in `f` and open the same drawer. */
 const ALL: Filters = { state: 'all' };
-const N = ({ n, f, label }: { n: number; f: Filters; label: string }) => <FindingsNum n={n} filters={f} label={label} />;
+const N = ({ n, f, label, children }: { n: number; f: Filters; label: string; children?: ReactNode }) => <FindingsNum n={n} filters={f} label={label}>{children}</FindingsNum>;
 const markF = (d: any): Filters | null => d?.f ?? null;
 /** Cards the Vulnerabilities overview also shows: a link to that card (it cross-filters; this page does not). */
 const SameOnOverview = ({ what }: { what: string }) => (
@@ -428,7 +428,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
           Threat Intelligence &amp; Real-World Risk
         </h3>
         <div className="text-xs text-gray-500">
-          Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings ({enrichedPct}%) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
+          Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings (<N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (the coverage numerator)">{`${enrichedPct}%`}</N>) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
           {data.enrichment_coverage.kev_count > 0 && (
             <> · <span className="font-semibold text-red-700"><N n={data.enrichment_coverage.kev_count} f={{ kev: '1' }} label="Open findings in CISA KEV" /></span> actively exploited</>
           )}
@@ -673,7 +673,7 @@ function HeatmapNode(props: TreemapContentProps & { maxValue: number }) {
   // (not a value ratio, which white-washed light/medium pink tiles).
   const dark = _isDarkFill(fill);
   return (
-    <g>
+    <g style={{ cursor: 'pointer' }} role="button" aria-label={`Open ${payload.asset_name ?? 'this asset'}`}>
       <rect
         x={x} y={y} width={width} height={height}
         style={{ fill, stroke: isKev ? '#dc2626' : '#ffffff', strokeWidth: isKev ? 2 : 1 }}

@@ -929,7 +929,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
       {/* ══ HEADER CARD ══ */}
       <article className={CARD}>
         <div className="flex items-center gap-4 px-[18px] py-3.5 flex-wrap">
-          <span title={cov.note || undefined} data-cis-score={headScore ?? ''} data-cis-low={cov.low ? '1' : '0'}><ScoreRing pct={headScore} muted={cov.low} /></span>
+          <span title={cov.note || undefined} data-cis-score={headScore ?? ''} data-cis-low={cov.low ? '1' : '0'}>{headScore == null ? <ScoreRing pct={headScore} muted={cov.low} /> : <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the score's numerator)" variant="none" as="span"><ScoreRing pct={headScore} muted={cov.low} /></Drill>}</span>
           <div className="flex-1 min-w-[260px]">
             <b className="text-[12.5px] font-semibold">
               {bench.title}{' '}
@@ -952,7 +952,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                 <>
                   <b className={'text-[#1F7A54] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset" variant="text" as="span">{scanStats.passed}</Drill></b> pass ·{' '}
                   <b className={'text-[#B23A3A] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'failed' }} count={scanStats.failed} label="Failed CIS checks on this asset" variant="text" as="span">{scanStats.failed}</Drill></b> fail{scanStats.errored > 0 && <> · <b className={'text-[#9A6410] font-semibold ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'error' }} count={scanStats.errored} label="Errored CIS checks on this asset" variant="text" as="span">{scanStats.errored}</Drill></b> error</>} ·{' '}
-                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}>{scanStats.passRate}%</b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
+                  <span data-cis-coverage title={cov.note || undefined}><b className={'font-semibold text-[#3A4653] ' + MONO}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the pass rate's numerator)" variant="text" as="span">{scanStats.passRate}%</Drill></b> of <Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed,failed' }} count={scanStats.evaluated} label="Assessed CIS checks on this asset (pass or fail)" variant="text" as="span">{scanStats.evaluated.toLocaleString()}</Drill> assessed · {cov.text}</span>
                   {/* the parts of that total, so the 537 on the host row reconciles; each part opens its rules */}
                   {' · '}<button type="button" data-cis-part="benchmark" data-count={ruleCount} onClick={() => setCTab('bench')} title={`Open the ${ruleCount.toLocaleString()} rules of ${bench.title} that run on this asset`} className={PART}>host benchmark {ruleCount.toLocaleString()} ({(scanStats.evaluated - manualAssessed).toLocaleString()} assessed)</button>
                   {(manualCount ?? 0) > 0 && <>{' + '}<button type="button" data-cis-part="manual" data-count={manualCount ?? 0} onClick={() => setCTab('manual')} title={`Open the ${(manualCount ?? 0).toLocaleString()} manual attestation checks of this asset`} className={PART}>manual attestations {(manualCount ?? 0).toLocaleString()} ({manualAssessed.toLocaleString()} assessed)</button></>}
@@ -960,7 +960,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
                 </>
               ) : (
                 <>
-                  <span className={MONO}>{ruleCount.toLocaleString()}</span> rules · <b className="text-[#9A6410] font-semibold">Not scanned</b> · agent scans every 30s when installed, or via scheduled cron
+                  <span className={MONO}><a href={`/compliance-plugins/asset/${asset.id}`} title="The CIS rules that apply to this asset (none run yet)" className="underline decoration-dotted underline-offset-[3px]">{ruleCount.toLocaleString()}</a></span> rules · <b className="text-[#9A6410] font-semibold">Not scanned</b> · agent scans every 30s when installed, or via scheduled cron
                 </>
               )}
             </div>

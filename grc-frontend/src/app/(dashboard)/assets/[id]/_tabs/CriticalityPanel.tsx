@@ -158,7 +158,7 @@ export default function CriticalityPanel({ assetId }: { assetId: number }) {
         </td>
         <td className={TD + ' text-right [font-variant-numeric:tabular-nums]'}>
           {typeof item.total_score === 'number'
-            ? (kind === 'iaca' ? item.total_score.toFixed(2) : item.total_score)
+            ? <Drill entity="critAssessments" scope="none" filters={{ id: String(item.id) }} count={1} label={`${item.name}: the assessment behind this score`} variant="text" as="span">{kind === 'iaca' ? item.total_score.toFixed(2) : String(item.total_score)}</Drill>
             : <span className="text-[#AEB8C2]">—</span>}
         </td>
         <td className={TD}>
@@ -192,7 +192,7 @@ export default function CriticalityPanel({ assetId }: { assetId: number }) {
           {guide}
         </div>
         <span className="text-[11px] text-[#8A95A1] font-medium whitespace-nowrap">
-          {count} assessment{count === 1 ? '' : 's'}
+          <Drill entity="critAssessments" scope="none" filters={{ asset: String(assetId), kind: title.startsWith('Information') ? 'isca' : 'iaca' }} count={count} label={title} variant="text" as="span">{count}</Drill> assessment{count === 1 ? '' : 's'}
         </span>
       </div>
       <div className="overflow-x-auto">

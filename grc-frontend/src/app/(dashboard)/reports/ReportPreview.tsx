@@ -393,7 +393,9 @@ function TrendCard({ trend, noun }: { trend: { column: string; points: TrendPoin
           </div>
           <div>
             <div className="text-[18px] font-bold leading-none tabular-nums" style={{ color: delta > 0 ? '#B45309' : delta < 0 ? '#047857' : '#0F172A' }}>
-              {delta > 0 ? '+' : ''}{delta.toLocaleString('en-US')}
+              {/* the change opens the latest month's records (the side that moved) */}
+              {pts.length ? <button type="button" title={`The ${last} ${noun} of ${pts[pts.length - 1].label} (against ${prev} the month before)`} onClick={() => ctx.month(trend.column, String(pts[pts.length - 1].month), last)}
+                className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-inherit underline decoration-dotted underline-offset-[3px]">{delta > 0 ? '+' : ''}{delta.toLocaleString('en-US')}</button> : '0'}
             </div>
             <div className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">vs last month</div>
           </div>
