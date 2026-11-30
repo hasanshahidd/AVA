@@ -15,8 +15,7 @@ import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
-import { isHtml } from "@/components/editor/content";
-import { planSteps, stepsAsHtml } from "./_steps";
+import { planHtml, stepsAsHtml } from "./_steps";
 import { fmtDateTime } from "../_dates";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
@@ -28,9 +27,7 @@ function TextBlock({ label, text }: { label: string; text?: string | null }) {
     <div>
       <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
       <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
-        {!text?.trim() ? dash : !isHtml(text) && planSteps(text).length
-          ? <ol className="m-0 list-decimal space-y-0.5 pl-5">{planSteps(text).map((x, i) => <li key={i}>{x}</li>)}</ol>
-          : <RichView value={text} />}
+        {!text?.trim() ? dash : <RichView value={planHtml(text)} />}
       </div>
     </div>
   );

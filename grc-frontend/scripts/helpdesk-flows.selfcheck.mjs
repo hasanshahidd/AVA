@@ -116,4 +116,9 @@ const { planSteps, stepsAsHtml } = await import(SRC + "app/(dashboard)/helpdesk/
 assert.deepEqual(planSteps("1. Back up the DB 2. Stop the service 3) Patch it"), ["Back up the DB", "Stop the service", "Patch it"]);
 assert.equal(stepsAsHtml("1. Back up <db> 2. Patch"), "<ol><li>Back up &lt;db&gt;</li><li>Patch</li></ol>");
 assert.deepEqual(planSteps("Upgrade to version 2. Then reboot."), []);
+// deploy 4: numbered paragraphs (the editor's save) show as a list; other HTML is left alone
+const { planHtml } = await import(SRC + "app/(dashboard)/helpdesk/changes/_steps.ts");
+assert.equal(planHtml("<p>1. Back up</p><p>2. Patch <b>it</b></p>"), "<ol><li>Back up</li><li>Patch <b>it</b></li></ol>");
+assert.equal(planHtml("<p>Restore the config.</p><p>Reboot.</p>"), "<p>Restore the config.</p><p>Reboot.</p>");
+assert.equal(planHtml("1. Back up 2. Patch"), "<ol><li>Back up</li><li>Patch</li></ol>");
 console.log("helpdesk-flows self-check: ok");
