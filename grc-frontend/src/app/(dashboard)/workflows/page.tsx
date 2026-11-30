@@ -8,16 +8,16 @@
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Copy, History, Inbox, Loader2, Play, Plus, Search, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
+import { CheckCircle2, Copy, History, Inbox, Loader2, Pencil, Play, Plus, Search, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { useQueryParam } from '@/lib/useQueryParam';
 import { workflowsApi, wfError, type Catalog, type TriggerType, type Workflow } from '@/lib/workflowsApi';
-import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen, inputCls } from '../reports/shared';
-import { FilterChips } from './_components/FilterChips';
+import { ACCENT, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from '../reports/shared';
 import RunDetail, { StatusChip } from './_components/RunDetail';
 import { RunsTable, triggerSummary } from './_components/RunsTable';
-import TemplatesTab, { TRIGGER_LABEL } from './_components/TemplatesTab';
+import TemplatesTab, { TRIGGER_LABEL, ToolbarSearch, ToolbarSelect } from './_components/TemplatesTab';
 import { ListGuide, RunsGuide } from './_components/HowItWorks';
+import { RowActionsMenu } from '../vulnerabilities/_workspace/RowActionsMenu';
 
 const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals'] as const;
 type TabId = (typeof TAB_IDS)[number];
@@ -143,28 +143,29 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
         <EmptyBlock icon={WorkflowIcon} title="Add your first workflow">Start from a ready flow in the Templates tab, or click New workflow to build your own.</EmptyBlock>
       ) : (
         <>
-        <div className="mt-4 space-y-2">
-          <div className="relative w-72">
-            <Search size={14} className="absolute left-2.5 top-2.5 text-[var(--color-muted)]" />
-            <input className={`${inputCls} pl-8`} placeholder="Search workflows" value={q} onChange={(e) => setQ(e.target.value)} />
-          </div>
-          <FilterChips label="Status" value={state} onChange={setState}
-            options={[{ value: 'on', label: 'Enabled', count: view.stateCounts.on ?? 0 }, { value: 'off', label: 'Disabled', count: view.stateCounts.off ?? 0 }]} />
-          <FilterChips label="Starts" value={trig} onChange={setTrig}
-            options={(Object.keys(TRIGGER_LABEL) as TriggerType[]).map((k) => ({ value: k, label: TRIGGER_LABEL[k], count: view.trigCounts[k] ?? 0 }))} />
-          <FilterChips label="Category" value={cat} onChange={setCat}
-            options={Object.keys(view.catCounts).sort().map((c) => ({ value: c, label: c, count: view.catCounts[c] }))} />
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <ToolbarSearch value={q} onChange={setQ} placeholder="Search workflows" />
+          <ToolbarSelect label="Status" value={state} onChange={setState}
+            options={[{ value: '', label: 'Any status' }, { value: 'on', label: `Enabled (${view.stateCounts.on ?? 0})` },
+              { value: 'off', label: `Disabled (${view.stateCounts.off ?? 0})` }]} />
+          <ToolbarSelect label="Trigger" value={trig} onChange={setTrig}
+            options={[{ value: '', label: 'Any trigger' }, ...(Object.keys(TRIGGER_LABEL) as TriggerType[])
+              .map((k) => ({ value: k, label: `${TRIGGER_LABEL[k]} (${view.trigCounts[k] ?? 0})` }))]} />
+          <ToolbarSelect label="Category" value={cat} onChange={setCat}
+            options={[{ value: '', label: 'Any category' }, ...Object.keys(view.catCounts).sort()
+              .map((c) => ({ value: c, label: `${c} (${view.catCounts[c]})` }))]} />
+        </div>
+        <div className="mt-3 flex items-baseline gap-2 text-xs text-[var(--color-muted)]">
+          <span>{filtered ? `${view.rows.length} of ${data.length} workflows` : `${data.length} workflows`}</span>
           {filtered && (
-            <div className="text-xs text-[var(--color-muted)]">
-              Showing {view.rows.length} of {data.length} ·{' '}
-              <button className="underline" onClick={() => { setQ(''); setCat(''); setTrig(''); setState(''); }}>Clear filters</button>
-            </div>
+            <button type="button" className="ml-auto font-medium hover:underline" style={{ color: ACCENT }}
+              onClick={() => { setQ(''); setCat(''); setTrig(''); setState(''); }}>Reset filters</button>
           )}
         </div>
         {view.rows.length === 0 ? (
-          <EmptyBlock icon={Search} title="No workflows match" />
+          <EmptyBlock icon={Search} title="No workflows match">Try a different search or filter.</EmptyBlock>
         ) : (
-        <div className="mt-5 overflow-x-auto">
+        <div className="mt-2 overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-[var(--color-border)] text-left text-xs uppercase tracking-wide text-[var(--color-muted)]">
@@ -193,10 +194,14 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
                     {w.last_run_status ? <><StatusChip status={w.last_run_status} /> <span className="text-xs text-[var(--color-muted)]">{fmtWhen(w.last_run_at)}</span></> : <span className="text-[var(--color-muted)]">never</span>}
                   </td>
                   <td className="py-2.5 text-right">
-                    <span className="inline-flex gap-1">
+                    <span className="inline-flex items-center gap-1">
                       {!w.system && <button className={btnRow} onClick={() => runNow(w)} disabled={busy === w.id}><Play size={12} /> Run</button>}
-                      <button className={btnRow} onClick={() => duplicate(w)} disabled={busy === w.id} title="Make an editable copy (switched off)"><Copy size={12} /> Duplicate</button>
-                      {!w.system && <ConfirmButton label="Delete" confirmLabel="Delete" icon={<Trash2 size={12} />} onConfirm={() => remove(w)} busy={busy === w.id} />}
+                      <RowActionsMenu actions={[
+                        { key: 'open', label: 'Open in builder', icon: Pencil, onClick: () => router.push(`/workflows/${w.id}`) },
+                        { key: 'dup', label: 'Duplicate', icon: Copy, onClick: () => duplicate(w) },
+                        { key: 'del', label: 'Delete', icon: Trash2, variant: 'danger', hidden: w.system,
+                          onClick: () => { if (window.confirm(`Delete "${w.name}"? Any run in progress is cancelled. This can't be undone.`)) remove(w); } },
+                      ]} />
                     </span>
                   </td>
                 </tr>
