@@ -166,6 +166,8 @@ def _recheck(db: Session, tenant_id: int, trigger: str, now: datetime) -> Adviso
                          detail={"affected": c["asset_affected_count"], "possible": c["asset_possible_count"],
                                  "total": c["asset_total_count"], "scope": "all", "auto": True,
                                  "trigger": trigger})
+        from .notify import notify_newly_affected  # bell for every one, email for critical/high; never raises
+        notify_newly_affected(db, tenant_id, r["newly_affected"])
         run.ok, run.fetched, run.updated = True, r["advisories"], len(r["changed"])
         run.affected, run.newly_affected = r["affected"], r["newly_affected"]
     except Exception as exc:  # noqa: BLE001

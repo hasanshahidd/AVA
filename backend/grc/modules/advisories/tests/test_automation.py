@@ -169,7 +169,7 @@ def test_recheck_all_affected_possible_pending_and_idempotent(db):
 
 def test_affected_is_exactly_the_registers_open_findings(db):
     """affected == assets where the register shows an open finding row for the CVE (template_type NULL,
-    inventory asset, not resolved) — whatever the link_source, and tolerant of how cve_id is written."""
+    not resolved; AI-pentest ad-hoc targets included) — whatever the link_source, and tolerant of how cve_id is written."""
     from grc.modules.advisories.applicability import _register_finding_details, recheck_advisory
 
     def finding(asset, cve, status="open", link_source="scan", template_type=None):
@@ -193,7 +193,7 @@ def test_affected_is_exactly_the_registers_open_findings(db):
     finding(multi, "CVE-2026-0102, CVE-2026-0101")                          # several CVEs in one field
     finding(multi, "CVE-2026-01011")                                        # longer id must not match 0101
     finding(fixed, "CVE-2026-0101", status="auto_closed_fixed")             # resolved
-    finding(adhoc, "CVE-2026-0101")                                         # ad-hoc pentest target: not inventory
+    finding(adhoc, "CVE-2026-0101")                                         # ad-hoc pentest target: affected too (owner)
     a = _advisory(db, "CVE-2026-0101")
     b = _advisory(db, "CVE-2026-0102")
     db.commit()
@@ -201,14 +201,14 @@ def test_affected_is_exactly_the_registers_open_findings(db):
     recheck_all(db, T)
     affected = lambda x: {r.asset_id for r in db.query(AdvisoryAssetApplicability)  # noqa: E731
                           .filter_by(verdict="affected", advisory_cve_id=x.cves[0].id)}
-    assert affected(a) == {nul.id, fmt.id, multi.id}
+    assert affected(a) == {nul.id, fmt.id, multi.id, adhoc.id}
     assert affected(b) == {multi.id}
-    assert a.asset_total_count == 4  # scope: inventory assets with a register finding (not adv, not adhoc)
+    assert a.asset_total_count == 5  # scope: assets with a register finding (not the advisory-row asset)
 
     scope = {nul.id, adv.id, fmt.id, multi.id, fixed.id, adhoc.id}
-    assert recheck_advisory(a, db, scope)["asset_affected_count"] == 3
+    assert recheck_advisory(a, db, scope)["asset_affected_count"] == 4
     details = _register_finding_details(db, T, "cve-2026-0101", scope)
-    assert {d["asset_id"] for d in details} == {nul.id, fmt.id, multi.id}
+    assert {d["asset_id"] for d in details} == {nul.id, fmt.id, multi.id, adhoc.id}
     assert v_nul.id in {d["vulnerability_id"] for d in details}
 
 

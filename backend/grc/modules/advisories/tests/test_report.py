@@ -103,3 +103,15 @@ def test_match_session_pdf_and_docx(db):
     assert pdf.body.startswith(b"%PDF")
     docx = adv_router.download_match_session(s.id, fmt="docx", db=db, user=SimpleNamespace(id=1))
     assert docx.body.startswith(b"PK")
+
+
+def test_advisories_report_builder_dataset_uses_real_columns():
+    """Report Builder / scheduled reports: the Advisories dataset is offered and names only real columns."""
+    from grc.modules.advisories.models import Advisory
+    from grc.routers.reporting_router import AVA_DATASET_ALLOWLIST, DATASET_LABELS, SERVER_DATASETS
+
+    spec = SERVER_DATASETS["advisories"]
+    cols = set(Advisory.__table__.columns.keys())
+    assert "advisories" in AVA_DATASET_ALLOWLIST and DATASET_LABELS["advisories"]
+    assert set(spec.fields) <= cols and set(spec.sortable) <= cols and set(spec.filterable) <= cols
+    assert spec.default_order[0] in cols

@@ -597,7 +597,7 @@ def advisories_by_asset(
             .filter(
                 Vulnerability.tenant_id == tenant_id,
                 VulnerabilityAssetLink.asset_id == asset_id,
-                VulnerabilityAssetLink.link_source != "advisory",
+                Vulnerability.template_type.is_(None),  # register finding rows only (the matcher's basis)
                 func.upper(Vulnerability.cve_id).in_([c.upper() for c in cve_ids]),
             ).all()
         ):

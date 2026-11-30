@@ -103,7 +103,8 @@ export function AdvCount({ ids, label, tone = '' }: { ids: number[]; label: stri
 
 function lastStamp(d?: AutomationStatus): string {
   if (!d) return '';
-  return [d.recheck.last?.finished_at, ...d.sources.map((s) => s.last_run?.finished_at)].filter(Boolean).sort().pop() ?? '';
+  return [d.recheck.last?.finished_at, ...[...d.sources, ...(d.pdf_sources ?? [])].map((s) => s.last_run?.finished_at)]
+    .filter(Boolean).sort().pop() ?? '';
 }
 
 export function AutomationStrip() {

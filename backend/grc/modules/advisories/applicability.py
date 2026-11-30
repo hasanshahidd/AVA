@@ -7,7 +7,7 @@ software / CPE inventory.
 
 An asset is **affected** by an advisory CVE when a real register finding for
 that exact CVE exists on it: an open ``Vulnerability`` finding row
-(``template_type`` NULL, cve_id) linked to the inventory asset via
+(``template_type`` NULL, cve_id) linked to the asset via
 ``VulnerabilityAssetLink`` — i.e. a pentest scan, a connector/Nessus sync, or a
 manual entry; the same rows the asset's open-findings drill lists. The Pentest page writes into this same register, so
 advisory → register is the one source of truth.
@@ -35,7 +35,6 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
 from ...models import ITAsset, Vulnerability, VulnerabilityAssetLink
-from grc.modules.vuln_management._adhoc_filter import inventory_assets_only
 from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
 from .models import Advisory, AdvisoryAssetApplicability, AdvisoryCve
 
@@ -56,13 +55,13 @@ def _cves_in(text: Optional[str]) -> Set[str]:
 
 def _register_links(db: Session, tenant_id: int, *cols):
     """(finding, asset) links on the register's own basis: a finding row (template_type IS NULL, so
-    advisory/NCA-template rows and their back-links are out) on an inventory asset (ad-hoc pentest
-    targets are out) — as assets_router._open_finding_pairs + _adhoc_filter.inventory_assets_only."""
+    advisory/NCA-template rows and their back-links are out) on an asset that still exists — as
+    assets_router._open_finding_pairs. AI-pentest ad-hoc targets stay IN (owner, 1 Dec 2026: their
+    open findings are real, so the advisory affects them); the UI tags them "not in inventory"."""
     return (db.query(*cols)
             .join(Vulnerability, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
             .join(ITAsset, ITAsset.id == VulnerabilityAssetLink.asset_id)
-            .filter(Vulnerability.tenant_id == tenant_id, Vulnerability.template_type.is_(None),
-                    *inventory_assets_only(ITAsset)))
+            .filter(Vulnerability.tenant_id == tenant_id, Vulnerability.template_type.is_(None)))
 
 
 def _cve_like(cve_ids: Iterable[str]):
