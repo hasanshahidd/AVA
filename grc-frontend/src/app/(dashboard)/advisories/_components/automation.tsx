@@ -195,7 +195,7 @@ function RunLog({ onClose }: { onClose: () => void }) {
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
       <div className="relative flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-[var(--color-surface)] shadow-xl" data-run-log>
         <div className="flex items-center justify-between !bg-primary-700 px-5 py-3 !text-white">
-          <h2 className="text-base font-bold">Automatic updates: run log</h2>
+          <h2 className="text-base font-bold !text-white">Automatic updates: run log</h2>
           <button onClick={onClose} className="rounded p-1 hover:bg-white/20" aria-label="Close"><X size={18} /></button>
         </div>
         <p className="border-b border-[var(--color-border)] px-5 py-2 text-[11px] cw-text-muted">
