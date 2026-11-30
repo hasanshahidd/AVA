@@ -85,13 +85,17 @@ def scale(db: Session, tid) -> dict:
              .order_by(HDChangeRiskMatrix.id.asc()).all())
     if not cells:
         return {"matrix": None, "levels": [v for v, _ in LEVELS]}
-    impacts, likes, grid = [], [], {}
+    # deploy 4 (prod 502): a matrix saved twice ("high" and "High") offered both and mixed them into a cell
+    # that did not exist. Levels are one per name whatever the case; the newest row names it and sets the cell.
+    impacts, likes, grid = {}, {}, {}
     for c in cells:
-        impacts += [c.impact] if c.impact not in impacts else []
-        likes += [c.likelihood] if c.likelihood not in likes else []
-        grid[(c.impact, c.likelihood)] = c.risk_level
-    levels = list(dict.fromkeys(c.risk_level for c in cells))
-    return {"matrix": {"impacts": impacts, "likelihoods": likes, "grid": grid}, "levels": levels}
+        impacts[_key(c.impact)] = c.impact
+        likes[_key(c.likelihood)] = c.likelihood
+        grid[(_key(c.impact), _key(c.likelihood))] = c.risk_level
+    grid = {(impacts[i], likes[lk]): v for (i, lk), v in grid.items()}
+    levels = list({_key(c.risk_level): c.risk_level for c in cells}.values())
+    return {"matrix": {"impacts": list(impacts.values()), "likelihoods": list(likes.values()), "grid": grid},
+            "levels": levels}
 
 
 # --- evidence -------------------------------------------------------------------------------------------------
@@ -296,11 +300,36 @@ def _ask(connection, text: str) -> dict:
     return answer
 
 
+_SYNONYMS = {"moderate": "medium", "med": "medium", "average": "medium", "possible": "medium",
+             "minor": "low", "unlikely": "low", "rare": "very low", "negligible": "very low", "minimal": "very low",
+             "major": "high", "likely": "high", "significant": "high", "severe": "very high",
+             "critical": "very high", "extreme": "very high", "almost certain": "very high"}
+_ORDER = ("very low", "low", "medium", "high", "very high")
+
+
+def _key(v) -> str:
+    """"Very_High " -> "very high": one spelling per level, whatever the case or separator."""
+    return re.sub(r"[\s_-]+", " ", str(v or "")).strip().lower()
+
+
+def _rank(v) -> Optional[int]:
+    k = _key(v)
+    k = _SYNONYMS.get(k, k)
+    return _ORDER.index(k) if k in _ORDER else None
+
+
 def _pick(raw, values: list) -> Optional[str]:
+    """The listed option the AI meant: its number, its name in any case, a synonym ("moderate"), or else the
+    closest level on the very low .. very high scale. None when it names nothing on the scale."""
     raw = str(raw or "").strip()
     if raw.isdigit() and 1 <= int(raw) <= len(values):
         return values[int(raw) - 1]
-    return next((v for v in values if v.lower() == raw.lower()), None)
+    exact = next((v for v in values if _key(v) == _key(raw)), None)
+    if exact is not None:
+        return exact
+    want = _rank(raw)
+    ranked = [(abs(r - want), i, v) for i, v in enumerate(values) if want is not None and (r := _rank(v)) is not None]
+    return min(ranked)[2] if ranked else None
 
 
 _LEVEL_WORD = r"(very high|very low|critical|high|medium|moderate|low)"

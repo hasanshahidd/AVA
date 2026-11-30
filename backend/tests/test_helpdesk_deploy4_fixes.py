@@ -213,3 +213,32 @@ def test_cancel_pending_change_without_cancelled_status_ends_closed(chg_db):
     assert sla_state.is_cancelled(t) and sla_state.live_status(t) == "Not Applicable"
     assert t.resolution_details == "Vendor pulled the patch"
     assert {a.state for a in chg_db.query(HDApproval).all()} == {"withdrawn"}
+
+
+# ─── V3: Assess risk reads a mismatched label (case, synonym, closest level) instead of a 502 ──
+def test_risk_pick_tolerates_case_synonyms_and_closest_level():
+    from grc.modules.helpdesk_native import change_risk_ai as R
+    levels = ["Low", "Medium", "High"]
+    assert R._pick("HIGH", levels) == "High"
+    assert R._pick("moderate", levels) == "Medium"
+    assert R._pick("very_high", levels) == "High"      # closest on the scale
+    assert R._pick("2", levels) == "Medium"
+    assert R._pick("banana", levels) is None
+
+
+def test_risk_scale_merges_a_matrix_saved_twice_in_different_case():
+    from grc.models import HDChangeRiskMatrix
+    from grc.modules.helpdesk_native import change_risk_ai as R
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    HDChangeRiskMatrix.__table__.create(engine)
+    s = sessionmaker(bind=engine)()
+    rows = [("low", "low", "low"), ("high", "low", "medium"), ("high", "high", "very_high"),  # the old seed
+            ("High", "High", "High"), ("Low", "Low", "Low"), ("Low", "High", "Medium")]           # saved again later
+    s.add_all([HDChangeRiskMatrix(tenant_id=1, impact=i, likelihood=lk, risk_level=lv) for i, lk, lv in rows])
+    s.commit()
+    sc = R.scale(s, 1)
+    assert sc["matrix"]["impacts"] == ["Low", "High"] and sc["matrix"]["likelihoods"] == ["Low", "High"]
+    # the AI answered with a number for impact and a lower-case word for likelihood: one real cell
+    impact, like = R._pick("2", sc["matrix"]["impacts"]), R._pick("high", sc["matrix"]["likelihoods"])
+    assert sc["matrix"]["grid"][(impact, like)] == "High"   # the newest row wins
+    assert sc["matrix"]["grid"][("High", "Low")] == "medium"
