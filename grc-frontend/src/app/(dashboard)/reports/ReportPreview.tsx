@@ -74,18 +74,19 @@ interface PreviewData {
 // A mark = the report's own definition + one more filter (this column = this value), run through the same
 // /reporting/query the table uses, so the row total equals the number on the mark.
 export type MarkPick = { title: string; expect: number; filters: ReportFilter[] };
-const PickCtx = createContext<{ pick: (col: string, name: string, n: number) => void; can: (col: string, name: string) => boolean; month: (column: string, ym: string, n: number) => void }>({ pick: () => {}, can: () => false, month: () => {} });
+const PickCtx = createContext<{ pick: (col: string, name: string, n: number) => void; can: (col: string, name: string) => boolean; month: (column: string, ym: string, n: number, toYm?: string) => void }>({ pick: () => {}, can: () => false, month: () => {} });
 /** The filter that selects one group value. Booleans: "No" must not swallow the NULL ("Unknown") rows. */
 function filterFor(col: string, raw: unknown): ReportFilter[] {
   if (raw === null || raw === undefined || raw === '') return [{ col, op: 'empty' }];
   if (raw === false) return [{ col, op: 'eq', value: 'false' }, { col, op: 'notempty' }];
   return [{ col, op: 'eq', value: raw === true ? 'true' : String(raw) }];
 }
-function monthFilters(column: string, ym: string): ReportFilter[] {
+function monthFilters(column: string, ym: string, toYm: string = ym): ReportFilter[] {
   const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+  const y2 = Number(toYm.slice(0, 4)), m2 = Number(toYm.slice(5, 7));
   const iso = (d: Date) => d.toISOString().slice(0, 10);
   // server: after D = on or after D+1 · before D = strictly before D
-  return [{ col: column, op: 'after', value: iso(new Date(Date.UTC(y, m - 1, 0))) }, { col: column, op: 'before', value: iso(new Date(Date.UTC(y, m, 1))) }];
+  return [{ col: column, op: 'after', value: iso(new Date(Date.UTC(y, m - 1, 0))) }, { col: column, op: 'before', value: iso(new Date(Date.UTC(y2, m2, 1))) }];
 }
 const markBtn = 'w-full cursor-pointer rounded-md border-0 bg-transparent p-0 text-left outline-none hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96]';
 function Mark({ col, s, className = '', children }: { col: string; s: Slice; className?: string; children: React.ReactNode }) {
@@ -377,18 +378,21 @@ function TrendCard({ trend, noun }: { trend: { column: string; points: TrendPoin
   const last = pts[pts.length - 1]?.count ?? 0;
   const prev = pts[pts.length - 2]?.count ?? 0;
   const delta = last - prev;
+  // the period's figures open every record of the period (first to last month)
+  const periodBtn = (txt: string, title: string) => (pts.length ? <button type="button" title={title} onClick={() => ctx.month(trend.column, String(pts[0].month), inPeriod, String(pts[pts.length - 1].month))}
+    className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-inherit underline decoration-dotted underline-offset-[3px]">{txt}</button> : txt);
   return (
     <div className={`flex min-w-[320px] flex-[2_1_560px] flex-col p-4 break-inside-avoid ${CARD}`}>
       <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-slate-800">Trend: new {noun} per month</h3>
           <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
-            Last {pts.length} months, by {labelize(trend.column).toLowerCase()}.
+            Last {periodBtn(String(pts.length), `Open the ${inPeriod} ${noun} of these ${pts.length} months`)} months, by {labelize(trend.column).toLowerCase()}.
           </p>
         </div>
         <div className="flex gap-5 text-right">
           <div>
-            <div className="text-[18px] font-bold leading-none tabular-nums text-slate-800">{inPeriod.toLocaleString('en-US')}</div>
+            <div className="text-[18px] font-bold leading-none tabular-nums text-slate-800">{periodBtn(inPeriod.toLocaleString('en-US'), `Open the ${inPeriod} ${noun} of the period`)}</div>
             <div className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">in period</div>
           </div>
           <div>
@@ -587,7 +591,7 @@ export default function ReportPreview({
   const picker = {
     can: (col: string, name: string) => andOk && !!data && !!data.raws[col] && name in data.raws[col],
     pick: (col: string, name: string, n: number) => { if (data && data.raws[col] && name in data.raws[col]) setMark({ title: `${req.label} · ${labelize(col)}: ${name}`, expect: n, filters: filterFor(col, data.raws[col][name]) }); },
-    month: (column: string, ym: string, n: number) => { if (andOk) setMark({ title: `${req.label} · ${labelize(column)} in ${monthLabel(ym)}`, expect: n, filters: monthFilters(column, ym) }); },
+    month: (column: string, ym: string, n: number, toYm?: string) => { if (andOk) setMark({ title: `${req.label} · ${labelize(column)} in ${monthLabel(ym)}${toYm && toYm !== ym ? ` – ${monthLabel(toYm)}` : ''}`, expect: n, filters: monthFilters(column, ym, toYm) }); },
   };
 
   return (

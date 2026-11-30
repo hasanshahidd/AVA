@@ -1036,7 +1036,7 @@ export default function CompliancePanel({ asset }: { asset: any }) {
               </span>
             </div>
             {scored
-              ? <Pill tone={cov.low ? 'neutral' : scanStats.passRate >= 75 ? 'ok' : 'warn'} title={cov.low ? `${cov.note} ${cov.text}.` : cov.text}>{scanStats.passRate}%{cov.low ? ' · provisional' : ''}</Pill>
+              ? <Pill tone={cov.low ? 'neutral' : scanStats.passRate >= 75 ? 'ok' : 'warn'} title={cov.low ? `${cov.note} ${cov.text}.` : cov.text}><Drill entity="cisResults" scope="none" filters={{ asset: String(asset.id), status: 'passed' }} count={scanStats.passed} label="Passed CIS checks on this asset (the pass rate's numerator)" variant="text" as="span">{scanStats.passRate}%</Drill>{cov.low ? ' · provisional' : ''}</Pill>
               : <Pill tone="warn">Not scanned</Pill>}
             {scanBtn(scored ? 'Rescan' : 'Set up scan', true)}
           </div>

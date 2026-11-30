@@ -1322,6 +1322,16 @@ export default function VulnerabilityDashboardPage() {
             total: (openBy[sev] ?? 0) + (closedBy[sev] ?? 0),
           }))
           .filter((d) => d.total > 0);
+        // each point opens that severity's open / closed findings; each polygon opens its whole side
+        const radarDot = (closed: boolean, fill: string) => (p: any) => {
+          const sev = String(p?.payload?.subject ?? '').toLowerCase();
+          return <circle key={`${closed}-${sev}`} cx={p.cx} cy={p.cy} r={4} fill={fill} style={{ cursor: 'pointer' }}
+            onClick={(e) => rd.act({ f: closed ? { state: 'closed', severity: sev } : { severity: sev } }, e)}><title>{`${closed ? 'Closed' : 'Open'} ${sev} findings`}</title></circle>;
+        };
+        const radarShape = (closed: boolean) => (p: any) => (
+          <polygon points={(p.points ?? []).map((q: any) => `${q.x},${q.y}`).join(' ')} fill={p.fill} fillOpacity={p.fillOpacity} stroke={p.stroke} strokeWidth={p.strokeWidth}
+            style={{ cursor: 'pointer' }} onClick={(e) => rd.act({ f: closed ? { state: 'closed' } : {} }, e)}><title>{closed ? 'Every closed finding' : 'Every open finding'}</title></polygon>
+        );
         return (
           <div className="bg-white border border-gray-200 rounded-xl p-4">
             <div className="flex items-start justify-between mb-1">
@@ -1344,9 +1354,9 @@ export default function VulnerabilityDashboardPage() {
                     <PolarAngleAxis dataKey="subject" tick={false} />
                     <PolarRadiusAxis tick={false} axisLine={false} />
                     <Radar name="Active" dataKey="active"
-                      stroke="#ef4444" fill="#ef4444" fillOpacity={0.65} strokeWidth={2.5} dot={{ r: 3, fill: '#ef4444' }} />
+                      stroke="#ef4444" fill="#ef4444" fillOpacity={0.65} strokeWidth={2.5} shape={radarShape(false)} dot={radarDot(false, '#ef4444')} />
                     <Radar name="Resolved" dataKey="resolved"
-                      stroke="#22c55e" fill="#22c55e" fillOpacity={0.45} strokeWidth={2.5} dot={{ r: 3, fill: '#22c55e' }} />
+                      stroke="#22c55e" fill="#22c55e" fillOpacity={0.45} strokeWidth={2.5} shape={radarShape(true)} dot={radarDot(true, '#22c55e')} />
                     <Tooltip formatter={(v: number, name: string) => [v, name]} />
                   </RadarChart>
                 </ResponsiveContainer>
