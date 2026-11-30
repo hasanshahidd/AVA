@@ -382,7 +382,8 @@ FORMS: dict[str, Form] = {
         Field("backout_plan", "Backout plan", "text", hint="how to roll back and how to check the rollback", max_chars=1500),
     )),
     "problem": Form(PROCESSES_MANAGE, "A problem manager investigating the cause behind recurring incidents.", kb_first=True,
-                    texts=("subject", "description", "symptom", "root_cause"), fields=(
+                    # rd-flows G3: "ticket" = the problem's thread + its linked incidents' threads + the approved RCA
+                    thread=True, texts=("subject", "description", "symptom", "root_cause", "ticket"), fields=(
         Field("impact", "Impact", source=_fixed(LEVELS)),
         Field("urgency", "Urgency", source=_fixed(LEVELS)),
         Field("symptom", "Symptom", "text", hint="what users observe", max_chars=800),
