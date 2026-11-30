@@ -102,8 +102,21 @@ export function loadCisResultsFor(a: CisAssetRow): Promise<CisResultRow[]> {
   covCache.set(a.id, { at: Date.now(), data });
   return data;
 }
-/** Every result on the scanned assets a filter set can touch (asset / family / benchmark narrow the fan-out). */
+/** One teammate's results: their latest run of each rule (GET /compliance-plugins/per-user-results), the rows
+ *  behind their pass rate on the CIS Plugins page. Keyed by the id the runs are recorded under. */
+const userCache = new Map<string, Cached<CisResultRow[]>>();
+function loadCisUserResults(user: string): Promise<CisResultRow[]> {
+  const hit = userCache.get(user);
+  if (hit && Date.now() - hit.at < TTL) return hit.data;
+  const data = apiClient.get('/compliance-plugins/per-user-results', { params: { user_id: user } }).then((r) => (r.data?.rules ?? []) as CisResultRow[]);
+  data.catch(() => userCache.delete(user));
+  userCache.set(user, { at: Date.now(), data });
+  return data;
+}
+/** Every result on the scanned assets a filter set can touch (asset / family / benchmark narrow the fan-out);
+ *  with `user`: that user's own latest runs instead of the fleet's. */
 export async function loadCisResults(f: Filters = {}): Promise<CisResultRow[]> {
+  if (f.user) return loadCisUserResults(f.user);
   const assets = (await loadCisAssets()).filter((a) => (a.scanned_rules || 0) > 0 && pass(String(a.id), f.asset) && pass(familyOf(a), f.family));
   return (await Promise.all(assets.map(loadCisResultsFor))).flat();
 }
@@ -194,6 +207,7 @@ const RESULT_FACETS: Facet[] = [
   { key: 'benchmark', label: 'Benchmark', type: 'enum' },
   { key: 'asset', label: 'Asset', type: 'text' },
   { key: 'family', label: 'OS family', type: 'enum' },
+  { key: 'user', label: 'Run by (user id)', type: 'text', pick: false },   // a teammate's own latest runs (CIS Plugins panel)
 ];
 const SEV_RANK = ['info', 'low', 'medium', 'high', 'critical'];
 const RESULT_SORTS: Record<string, (a: CisResultRow, b: CisResultRow) => number> = {
@@ -221,7 +235,7 @@ export const cisResults: EntityDef<CisResultRow> = {
   title: (f) => {
     const st = f.status ? dec.include(f.status).map((v) => optLabel(STATUSES, v)).join(' or ') : 'All';
     const bits = [f.severity && `Severity: ${dec.include(f.severity).map((v) => SEV[sevOf(v)].label).join(' or ')}`, f.rule && `Rule #${f.rule}`, f.benchmark && `Benchmark: ${prettyBenchmark(f.benchmark)}`,
-      f.asset && `Asset: ${f.asset}`, f.family && `OS family: ${f.family}`].filter(Boolean);
+      f.asset && `Asset: ${f.asset}`, f.family && `OS family: ${f.family}`, f.user && 'run by one teammate (their latest run of each rule)'].filter(Boolean);
     return [`CIS check results · ${st}`, ...bits].join(' · ');
   },
   facets: RESULT_FACETS,

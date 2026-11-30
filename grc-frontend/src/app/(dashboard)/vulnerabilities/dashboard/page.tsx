@@ -5,7 +5,7 @@ import { PageLoader } from '@/components/ui';
 export const dynamic = 'force-dynamic';
 
 import { useQuery } from '@tanstack/react-query';
-import { findingsFlow, findingsSummary } from '@/lib/interactive/api';
+import { findingsFlow, findingsParams, findingsSummary } from '@/lib/interactive/api';
 import { vulnManagementApi } from '@/lib/api';
 import { Abbr } from '@/components/common/Abbr';
 import {
@@ -60,11 +60,6 @@ const N = ({ n, f, label, children }: { n: number; f: Filters; label: string; ch
   // a severity the number names and a severity the page picks: both apply (critical+high under "Critical" = critical)
   const sev = pf.filters.severity && f.severity ? f.severity.split(',').filter((s) => pf.filters.severity.split(',').includes(s)).join(',') || 'none' : f.severity;
   return pf.active ? <FindingsTotal filters={merge(pf.filters, { ...f, ...(sev ? { severity: sev } : {}) })} label={label} /> : <FindingsNum n={n} filters={f} label={label}>{children}</FindingsNum>;
-};
-/** A panel drawn from a server aggregate that takes no record filters: says so while the page is filtered. */
-const NotFiltered = ({ why }: { why: string }) => {
-  const pf = usePageFilters();
-  return pf.active ? <span data-not-filtered title={`Not filtered by the page search and filters: ${why}`} className="ml-2 whitespace-nowrap rounded-full border border-dashed border-[#CBD5E1] px-2 py-[1px] text-[10.5px] font-medium text-[#64748B]">not filtered</span> : null;
 };
 const markF = (d: any): Filters | null => d?.f ?? null;
 /** Cards the Vulnerabilities overview also shows: a link to that card (it cross-filters; this page does not). */
@@ -436,7 +431,7 @@ function ThreatIntelligenceSection({ data, heat }: { data?: ThreatIntelDashboard
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
           <Shield size={14} className="text-rose-600" />
-          Threat Intelligence &amp; Real-World Risk<NotFiltered why="threat-intel enrichment is aggregated by the threat-intel service over every finding, without record filters." />
+          Threat Intelligence &amp; Real-World Risk
         </h3>
         <div className="text-xs text-gray-500">
           Enrichment coverage: <span className="font-semibold text-gray-700"><N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (NVD, EPSS, KEV or exploit feed)" /></span>/<N n={totalOpen} f={{}} label="Open findings" /> open findings (<N n={enriched} f={{ enriched: '1' }} label="Open findings with threat-intel enrichment (the coverage numerator)">{`${enrichedPct}%`}</N>) · <N n={totalOpen - enriched} f={{ enriched: '0' }} label="Open findings not enriched yet" /> not enriched
@@ -791,7 +786,7 @@ function AssetRiskHeatmapSection({ data }: { data?: AssetHeatmapResponse }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
           <Server size={14} className="text-rose-600" />
-          Asset Risk Heatmap<NotFiltered why="the heat map is aggregated per asset by the server over every finding, without record filters." />
+          Asset Risk Heatmap
         </h3>
         <div className="text-xs text-gray-500">
           <SameOnOverview what="Where the risk concentrates" /> · <AssetsWithFindings /> · heat map: {assetsDrill(rows, data.summary.total_assets, 'Assets in the heat map: any stored vulnerability row, not de-duplicated')} asset{data.summary.total_assets === 1 ? '' : 's'} with any stored vulnerability row
@@ -835,6 +830,8 @@ export default function VulnerabilityDashboardPage() {
   // The page search and Filters (?pf.*) narrow every finding-basis number and chart; the chart marks' drawers carry them.
   const pf = usePageFilters();
   const P = pf.filters, PA = { ...ALL, ...P };
+  // the same cross-filter, as finding facets for the server-aggregated panels (SLA gauge, trends, threat intel, heat map)
+  const pfp = useMemo(() => (pf.active ? findingsParams(pf.filters) : {}), [pf.active, pf.filters]);
   const byAssigneeQ = useQuery({ queryKey: ['idash', 'olddash-assignee', P], queryFn: () => findingsSummary(PA, 'assignee'), staleTime: 60_000 });
   const byDeptQ = useQuery({ queryKey: ['idash', 'olddash-dept', P], queryFn: () => findingsSummary(PA, 'department'), staleTime: 60_000 });
   const byMitQ = useQuery({ queryKey: ['idash', 'olddash-mit', P], queryFn: () => findingsSummary(PA, 'mitigated'), staleTime: 60_000 });
@@ -875,7 +872,7 @@ export default function VulnerabilityDashboardPage() {
   const { data: dashboard, isLoading, refetch } = useQuery({
     queryKey: ['vuln-dashboard'],
     queryFn: async () => {
-      const res = await vulnManagementApi.dashboard.get();
+      const res = await vulnManagementApi.dashboard.get(pfp);
       return res.data as DashboardData;
     },
     refetchInterval: 60000,
@@ -883,12 +880,12 @@ export default function VulnerabilityDashboardPage() {
 
   const { data: trends } = useQuery({
     // Key includes the resolved range so a custom-date change refetches.
-    queryKey: ['vuln-trends', activeRange.mode, activeRange.period ?? '', activeRange.start ?? '', activeRange.end ?? ''],
+    queryKey: ['vuln-trends', activeRange.mode, activeRange.period ?? '', activeRange.start ?? '', activeRange.end ?? '', pfp],
     queryFn: async () => {
       const res = await vulnManagementApi.dashboard.getTrends(
         activeRange.mode === 'custom'
-          ? { start_date: activeRange.start, end_date: activeRange.end }
-          : { period: activeRange.period },
+          ? { start_date: activeRange.start, end_date: activeRange.end, ...pfp }
+          : { period: activeRange.period, ...pfp },
       );
       return res.data as TrendsResponse;
     },
@@ -953,9 +950,9 @@ export default function VulnerabilityDashboardPage() {
   // buckets, EPSS bands, asset-criticality × severity matrix, top-10).
   // Cheap query, refreshed on the same cadence as the main dashboard.
   const { data: threatIntel } = useQuery({
-    queryKey: ['vuln-threat-intel'],
+    queryKey: ['vuln-threat-intel', pfp],
     queryFn: async () => {
-      const res = await vulnManagementApi.dashboard.getThreatIntel();
+      const res = await vulnManagementApi.dashboard.getThreatIntel(pfp);
       return res.data as ThreatIntelDashboard;
     },
     refetchInterval: 60000,
@@ -965,9 +962,9 @@ export default function VulnerabilityDashboardPage() {
   // server-side so the JSON stays compact even on tenants with thousands of
   // assets.
   const { data: assetHeatmap } = useQuery({
-    queryKey: ['vuln-asset-heatmap'],
+    queryKey: ['vuln-asset-heatmap', pfp],
     queryFn: async () => {
-      const res = await vulnManagementApi.dashboard.getAssetRiskHeatmap();
+      const res = await vulnManagementApi.dashboard.getAssetRiskHeatmap(pfp);
       return res.data as AssetHeatmapResponse;
     },
     refetchInterval: 60000,
@@ -1145,7 +1142,7 @@ export default function VulnerabilityDashboardPage() {
           <div>
             <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2">
               <TrendingUp size={14} className="text-blue-600" />
-              Trends &amp; Historical Breakdown<NotFiltered why="the trend series come from the trends service (daily history), which takes no record filters." />
+              Trends &amp; Historical Breakdown
             </h3>
             <p className="text-xs text-gray-400 mt-0.5">
               Vulnerabilities discovered, resolved, and status changes over the selected window.
@@ -1480,7 +1477,7 @@ export default function VulnerabilityDashboardPage() {
         <div className="bg-white border border-gray-200 rounded-xl p-4 flex flex-col">
           <div className="flex items-center gap-2 mb-4">
             <Shield size={15} className="text-gray-500" />
-            <h3 className="text-sm font-semibold text-gray-700">SLA Compliance Gauge<NotFiltered why="SLA compliance rates are computed per severity by the SLA service over every finding, without record filters." /></h3>
+            <h3 className="text-sm font-semibold text-gray-700">SLA Compliance Gauge</h3>
           </div>
           <div className="flex flex-col items-center justify-center flex-1">
             {(() => {

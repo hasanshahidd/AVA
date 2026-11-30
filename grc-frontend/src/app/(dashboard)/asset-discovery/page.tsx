@@ -13,8 +13,9 @@ import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Radar, Inbox, Network, History, Play, Plus, Trash2, X,
-  ShieldCheck, RefreshCw, Check, Plug,
+  ShieldCheck, RefreshCw, Check, Plug, Pencil,
 } from 'lucide-react';
+import { DB_LOGIN_KINDS, EditDbLogin, type DbLogin } from '@/components/assets/EditDbLogin';
 import apiClient, { discoveryApi } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTabParam } from '@/lib/useTabParam';
@@ -1297,6 +1298,7 @@ const CRED_CATEGORIES: { key: string; label: string; hint: string }[] = [
 
 function Credentials() {
   const qc = useQueryClient();
+  const [editing, setEditing] = useState<DbLogin | null>(null);
   const creds = useQuery({ queryKey: ['disc-creds'], queryFn: async () => (await discoveryApi.listCredentials()).data.credentials as any[] });
   const refresh = () => qc.invalidateQueries({ queryKey: ['disc-creds'] });
   const del = useMutation({ mutationFn: (id: number) => discoveryApi.deleteCredential(id), onSuccess: refresh });
@@ -1333,7 +1335,11 @@ function Credentials() {
                         <td style={{ ...td, textTransform: 'uppercase', fontSize: 11.5 }}>{c.kind}</td>
                         <td className="as-mono" style={td}>{c.username || '—'}</td>
                         <td style={td}>{(c.applies_to_cidrs && c.applies_to_cidrs.length) ? c.applies_to_cidrs.join(', ') : (cat.key === 'host' ? 'Any host' : 'Account-wide')}</td>
-                        <td style={td}>
+                        <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                          {DB_LOGIN_KINDS.includes(c.kind) && (
+                            <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 6 }} data-edit-login={c.id}
+                              title="Change host, port, user or password (tested before saving)" onClick={() => setEditing(c)}><Pencil size={11} /> Edit</button>
+                          )}
                           <button className="as-btn as-btn-secondary" style={{ padding: '4px 8px', fontSize: 11.5 }}
                             disabled={del.isPending} onClick={() => { if (confirm(`Delete login "${c.name}"?`)) del.mutate(c.id); }}><Trash2 size={11} /></button>
                         </td>
@@ -1346,6 +1352,7 @@ function Credentials() {
           ))}
         </div>
       )}
+      {editing && <EditDbLogin login={editing} onClose={() => { setEditing(null); refresh(); }} />}
     </div>
   );
 }

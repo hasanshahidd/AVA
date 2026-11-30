@@ -448,6 +448,24 @@ class FindingFacets:
             member_ids = narrow(changed_ids(db, tenant_ids, *changed))
         return basis, dict(state=self.state, member_ids=member_ids, **self.match)
 
+    def any_set(self) -> bool:
+        """A record filter is present (a page cross-filter reaching a server-aggregated panel)."""
+        return bool(any(v not in (None, "") for v in self.match.values()) or self.ids or self.scope or self.department_id
+                    or self.first_scan or self.last_scan or self.reach or self.report or any(getattr(self, "changed", (None, None))))
+
+    def member_ids(self, db: Session, tenant_ids: List[int], now: Optional[datetime] = None) -> Optional[set]:
+        """Every stored vulnerability id behind the findings these facets select, IN ANY STATE (each panel keeps its
+        own open/closed rule); None when no facet is set, so a panel without a page filter counts everything as
+        before. The classic dashboard's SLA gauge, trends, threat intel and heat map recount through this."""
+        if not self.any_set():
+            return None
+        from ..dedup_count import RESOLVED_STATUSES
+        from ..finding_basis import match_findings
+        basis, kw = self.load(db, tenant_ids)
+        kw["state"] = "all"
+        rows = match_findings(basis, now or datetime.utcnow(), RESOLVED_STATUSES, **kw)
+        return {m for r in rows for m in basis.members.get(r["id"], [r["id"]])}
+
     def rows(self, db: Session, tenant_ids: List[int], now: datetime):
         """(basis, matching rows)."""
         from ..dedup_count import RESOLVED_STATUSES

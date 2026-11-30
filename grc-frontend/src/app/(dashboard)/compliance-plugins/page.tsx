@@ -250,6 +250,7 @@ export default function CompliancePluginsPage() {
       your_user_email: string | null;
       users: Array<{
         user: { id: number; username: string; email: string | null; display_name: string };
+        runs_user_id?: number | null;   // the id the runs are recorded under (the row's drawer: cisResults user=)
         passed: number;
         failed: number;
         errored: number;
@@ -757,7 +758,15 @@ export default function CompliancePluginsPage() {
                   </div>
                   <div className="text-right flex-shrink-0 ml-2">
                     <div className={`text-sm font-semibold tabular-nums ${rowCov.low ? 'text-gray-400' : 'text-gray-900'}`} data-activity-rate={rowRate ?? ''} data-cis-low={rowCov.low ? '1' : '0'} title={rowCov.note || undefined}>
-                      {rowRate !== null ? `${rowRate}%` : '—'} <span className="text-xs font-normal text-gray-500">{rowRate !== null ? `of ${rowAssessed.toLocaleString()} assessed${rowCov.low ? ' · provisional' : ''}` : 'no pass or fail yet'}</span>
+                      {/* the rate opens this person's passed results (numerator), "of N assessed" their pass + fail results */}
+                      {rowRate !== null && row.runs_user_id
+                        ? <Drill entity="cisResults" scope="none" filters={{ user: String(row.runs_user_id), status: 'passed' }} count={row.passed} label={`${row.user.display_name || row.user.username}: passed CIS checks (their latest run of each rule)`} variant="text" as="span">{`${rowRate}%`}</Drill>
+                        : rowRate !== null ? `${rowRate}%` : '—'}{' '}
+                      <span className="text-xs font-normal text-gray-500">{rowRate !== null
+                        ? <>of {row.runs_user_id
+                          ? <Drill entity="cisResults" scope="none" filters={{ user: String(row.runs_user_id), status: 'passed,failed' }} count={rowAssessed} label={`${row.user.display_name || row.user.username}: assessed CIS checks (pass or fail)`} variant="text" as="span">{rowAssessed.toLocaleString()}</Drill>
+                          : rowAssessed.toLocaleString()} assessed{rowCov.low ? ' · provisional' : ''}</>
+                        : 'no pass or fail yet'}</span>
                     </div>
                     <div className="text-xs text-gray-500 tabular-nums">
                       {isYou && rowAssessed > 0

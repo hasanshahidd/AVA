@@ -9,12 +9,14 @@
  *                     saved logins under Asset Discovery -> Connections -> Saved logins.
  * The two are separate stores; each line says which one it is and links where that store is managed.
  */
+import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { KeyRound } from 'lucide-react';
+import { KeyRound, Pencil } from 'lucide-react';
 import apiClient from '@/lib/api';
+import { DB_LOGIN_KINDS, EditDbLogin, type DbLogin } from './EditDbLogin';
 
-type Login = { id: number; name: string; type?: string; kind?: string; host?: string; port?: number | null; username?: string | null; status?: string | null };
+type Login = { id: number; name: string; type?: string; kind?: string; host?: string; port?: number | null; username?: string | null; status?: string | null; database?: string | null };
 type ScanLoginsRes = { asset_id: number; connection: Login | null; credential_profile: Login | null };
 
 const TYPE: Record<string, string> = {
@@ -28,8 +30,11 @@ export function ScanLogins({ assetId, className = '' }: { assetId: number; class
     queryFn: async () => (await apiClient.get<ScanLoginsRes>(`/assets/${assetId}/scan-logins`)).data,
     retry: false,
   });
+  const [editing, setEditing] = useState<DbLogin | null>(null);
   if (!q.data) return null;
   const { connection: c, credential_profile: p } = q.data;
+  // a database login is edited where it is saved (the profile); its CIS-scan connection follows, bound to this asset
+  const editable = p && DB_LOGIN_KINDS.includes(p.kind ?? '');
   return (
     <div className={`rounded-[13px] border border-[#E2E5EC] bg-white ${className}`} data-scan-logins={assetId}>
       <div className="ix-head flex items-center gap-2" style={{ margin: 0, padding: '9px 14px 8px' }}>
@@ -44,6 +49,11 @@ export function ScanLogins({ assetId, className = '' }: { assetId: number; class
               <span>{TYPE[c.type ?? ''] ?? c.type}</span>{' '}
               <span className="font-mono text-[11.5px]">{[c.username, c.host].filter(Boolean).join(' @ ')}{c.port ? `:${c.port}` : ''}</span>
               <span className="text-[#64748B]"> · saved as “{c.name}”{c.status ? ` · ${c.status}` : ''}</span>
+              {editable && (
+                <button type="button" data-edit-login={p!.id} onClick={() => setEditing({ id: p!.id, name: p!.name, kind: p!.kind ?? '', username: c.username, port: c.port, host: p!.host ?? null, database: p!.database ?? null })}
+                  className="ml-2 inline-flex cursor-pointer items-center gap-1 rounded-[6px] border border-[#005B96] bg-white px-1.5 py-[1px] text-[11px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]">
+                  <Pencil className="h-3 w-3" />Edit login</button>
+              )}
             </>
           ) : <span className="text-[#64748B]">no saved login for this asset yet, so a CIS scan cannot run.</span>}
         </div>
@@ -57,6 +67,7 @@ export function ScanLogins({ assetId, className = '' }: { assetId: number; class
           ) : <span className="text-[#64748B]">no discovery login linked to this asset.</span>}
         </div>
       </div>
+      {editing && <EditDbLogin login={editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }

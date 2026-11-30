@@ -917,6 +917,9 @@ export const discoveryApi = {
     applies_to_cidrs?: string[]; priority?: number;
   }) => apiClient.post('/discovery/credentials', data),
   deleteCredential: (id: number) => apiClient.delete(`/discovery/credentials/${id}`),
+  // edit a saved DATABASE login: tested live before saving; blank password keeps the stored one
+  updateCredential: (id: number, data: { host?: string; port?: number; username?: string; password?: string; database?: string }) =>
+    apiClient.put(`/discovery/credentials/${id}`, data),
 };
 
 export const isProjectsApi = {
@@ -2760,7 +2763,7 @@ export const vulnManagementApi = {
       apiClient.put('/vuln-management/notifications/read-all'),
   },
   dashboard: {
-    get: () => apiClient.get('/vuln-management/dashboard'),
+    get: (params?: Record<string, unknown>) => apiClient.get('/vuln-management/dashboard', { params }),
     getOverdue: () => apiClient.get('/vuln-management/dashboard/overdue'),
     getAssetExposure: () => apiClient.get('/vuln-management/dashboard/asset-exposure'),
     getDepartmentMetrics: () => apiClient.get('/vuln-management/dashboard/department-metrics'),
@@ -2775,12 +2778,12 @@ export const vulnManagementApi = {
     // Threat-intelligence metrics — KEV exposure, composite-priority buckets,
     // EPSS bands, asset-criticality matrix, top-10 priority table. Returns
     // empty/zero series when the tenant hasn't enriched anything yet.
-    getThreatIntel: (params?: { tenant_id?: number }) =>
+    getThreatIntel: (params?: { tenant_id?: number } & Record<string, unknown>) =>
       apiClient.get('/vuln-management/dashboard/threat-intel', { params }),
     // Asset risk heatmap (treemap data). One row per asset with at least
     // one open vuln; size = asset criticality, value = total open priority.
     // Designed for "where should the next patching cycle focus?" answer.
-    getAssetRiskHeatmap: (params?: { tenant_id?: number; limit?: number }) =>
+    getAssetRiskHeatmap: (params?: { tenant_id?: number; limit?: number } & Record<string, unknown>) =>
       apiClient.get('/vuln-management/dashboard/asset-risk-heatmap', { params }),
     // Trend series + report download for the overview "intuitive graphs"
     // section. `period` accepts "60d", "90d", "quarter", "180d", "365d".
@@ -2793,7 +2796,7 @@ export const vulnManagementApi = {
       tenant_id?: number;
       start_date?: string;
       end_date?: string;
-    }) => apiClient.get('/vuln-management/dashboard/trends', { params }),
+    } & Record<string, unknown>) => apiClient.get('/vuln-management/dashboard/trends', { params }),
     downloadReport: (params?: {
       period?: string;
       bucket?: 'day' | 'week' | 'month';

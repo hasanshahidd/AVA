@@ -18,6 +18,7 @@ from ....schemas import (
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant
 from .._adhoc_filter import exclude_adhoc as _exclude_adhoc, inventory_assets_only
 # Single source of truth: RESOLVED_STATUSES + the shared deduped-distinct count helper.
+from .vulnerabilities import FindingFacets
 from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, basis_findings_only, distinct_vuln_count, real_findings_only  # noqa: F401 (re-exported for callers)
 
 router = APIRouter(prefix="/dashboard", tags=["Vulnerability Dashboard"])
@@ -43,6 +44,12 @@ def _register_open_counts(db: Session, tenant_ids: list, asset_ids: Optional[lis
     return _open_findings_by_asset(db, q.all(), tenant_ids)
 
 
+def _facet_in(facets: "FindingFacets", db: Session, tenant_ids) -> list:
+    """The page cross-filter as a SQL condition on Vulnerability.id ([] = no filter: count everything)."""
+    ids = facets.member_ids(db, tenant_ids)
+    return [] if ids is None else [Vulnerability.id.in_(ids or {0})]
+
+
 def validate_tenant_access(user: GRCUser, tenant_id: int, db: Session) -> None:
     user_tenants = get_user_tenants(user, db)
     if tenant_id not in user_tenants:
@@ -55,6 +62,7 @@ def validate_tenant_access(user: GRCUser, tenant_id: int, db: Session) -> None:
 @router.get("", response_model=VulnerabilityDashboard)
 def get_dashboard(
     tenant_id: Optional[int] = None,
+    facets: FindingFacets = Depends(),
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth)
 ):
@@ -88,7 +96,8 @@ def get_dashboard(
     # The finding basis of the drawers (finding_basis.load_basis): advisory rows, false positives and retired-asset
     # closures are not findings, so total_vulnerabilities = the "distinct findings" drawer total.
     query = db.query(Vulnerability).filter(
-        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), basis_findings_only())
+        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), basis_findings_only(),
+        *_facet_in(facets, db, user_tenants))
 
     if tenant_id:
         validate_tenant_access(current_user, tenant_id, db)
@@ -1282,6 +1291,7 @@ def get_dashboard_trends(
     bucket: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    facets: FindingFacets = Depends(),
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
 ):
@@ -1345,13 +1355,14 @@ def get_dashboard_trends(
     # Retired findings (asset deleted) and false positives were never new risk: excluded.
     from sqlalchemy.orm import load_only as _lo
     from ..dedup_count import fold_distinct_vulns as _fold
+    _fi = _facet_in(facets, db, filter_tenants)   # the page cross-filter (none = every finding)
     _all = db.query(Vulnerability).options(_lo(
         Vulnerability.id, Vulnerability.cve_id, Vulnerability.title, Vulnerability.affected_url,
         Vulnerability.affected_component, Vulnerability.severity, Vulnerability.status,
         Vulnerability.discovered_at, Vulnerability.created_at,
     )).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
-        exclude_adhoc(db),
+        exclude_adhoc(db), *_fi,
         real_findings_only(),
         or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
     ).all()
@@ -1368,7 +1379,7 @@ def get_dashboard_trends(
             discovered_rows.append((_first, _first))
     resolved_rows = db.query(Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
-        exclude_adhoc(db),
+        exclude_adhoc(db), *_fi,
         real_findings_only(),  # FP / retired closures are not remediations
         or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
         Vulnerability.resolved_at != None,
@@ -1382,7 +1393,7 @@ def get_dashboard_trends(
         Vulnerability.id == GRCVulnWorkflowHistory.vulnerability_id,
     ).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
-        exclude_adhoc(db),
+        exclude_adhoc(db), *_fi,
         GRCVulnWorkflowHistory.performed_at != None,
         GRCVulnWorkflowHistory.performed_at >= start,
         GRCVulnWorkflowHistory.performed_at <= end_dt,
@@ -1416,7 +1427,7 @@ def get_dashboard_trends(
     # both discovered and resolved during the window.
     mttr_rows = db.query(Vulnerability.discovered_at, Vulnerability.resolved_at).filter(
         Vulnerability.tenant_id.in_(filter_tenants),
-        exclude_adhoc(db),
+        exclude_adhoc(db), *_fi,
         real_findings_only(),
         or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RETIRED_STATUSES)),
         Vulnerability.resolved_at != None,
@@ -2209,6 +2220,7 @@ def download_dashboard_report(
 @router.get("/threat-intel")
 def get_threat_intel_dashboard(
     tenant_id: Optional[int] = None,
+    facets: FindingFacets = Depends(),
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
 ):
@@ -2235,7 +2247,7 @@ def get_threat_intel_dashboard(
 
     base_query = db.query(Vulnerability).filter(
         Vulnerability.tenant_id.in_(user_tenants),
-        exclude_adhoc(db),
+        exclude_adhoc(db), *_facet_in(facets, db, user_tenants),
         ~Vulnerability.status.in_(RESOLVED_STATUSES),
     )
     if tenant_id:
@@ -2411,6 +2423,7 @@ def get_threat_intel_dashboard(
 def get_asset_risk_heatmap(
     tenant_id: Optional[int] = None,
     limit: int = 60,
+    facets: FindingFacets = Depends(),
     db: Session = Depends(get_db),
     current_user: GRCUser = Depends(require_auth),
 ):
@@ -2438,7 +2451,7 @@ def get_asset_risk_heatmap(
         db.query(Vulnerability)
         .filter(
             Vulnerability.tenant_id.in_(filter_tenants),
-            exclude_adhoc(db),
+            exclude_adhoc(db), *_facet_in(facets, db, filter_tenants),
             or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)),
         )
     )

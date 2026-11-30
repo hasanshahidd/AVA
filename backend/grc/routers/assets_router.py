@@ -2811,6 +2811,9 @@ def get_asset_scan_logins(
         } if c else None,
         "credential_profile": {
             "id": prof.id, "name": prof.name, "kind": prof.kind, "username": prof.username,
+            # a database login's endpoint (never the secret), for its Edit form
+            **({"host": prof.extra_json.get(f"{prof.kind}_host"), "database": prof.extra_json.get(f"{prof.kind}_database")}
+               if isinstance(prof.extra_json, dict) else {}),
         } if prof else None,
     }
 

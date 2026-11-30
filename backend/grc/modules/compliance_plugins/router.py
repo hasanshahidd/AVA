@@ -371,6 +371,23 @@ def list_plugins(
     }
 
 
+def _latest_runs_by_user(db: Session, tenant_id) -> dict:
+    """user id -> {plugin id -> that user's LATEST run of the plugin} (leaked runs excluded). The ONE fold behind the
+    per-user panel (/per-user-summary) and its drawer (/per-user-results), so a teammate's pass rate equals the
+    rows it opens."""
+    R = CompliancePluginRun
+    runs = (
+        db.query(R.id, R.plugin_id, R.asset_id, R.status, R.started_at, R.triggered_by_user_id)
+        .filter(R.tenant_id == tenant_id, R.is_leaked.is_(False), R.triggered_by_user_id.isnot(None))
+        .order_by(R.started_at.desc().nullslast(), R.id.desc())
+        .all()
+    )
+    out: dict[int, dict] = {}
+    for run in runs:
+        out.setdefault(run.triggered_by_user_id, {}).setdefault(run.plugin_id, run)
+    return out
+
+
 @router.get("/per-user-summary")
 def per_user_summary(
     db: Session = Depends(get_db),
@@ -403,25 +420,9 @@ def per_user_summary(
         .count()
     )
 
-    # Pull all runs in the tenant ordered newest-first so we can fold
-    # them into "latest per (user, plugin)" in one pass.
-    runs = (
-        db.query(CompliancePluginRun)
-        .filter(
-            CompliancePluginRun.tenant_id == tenant_id,
-            CompliancePluginRun.is_leaked.is_(False),
-        )
-        .order_by(CompliancePluginRun.started_at.desc().nullslast(), CompliancePluginRun.id.desc())
-        .all()
-    )
-    per_user_latest: dict[int, dict[int, str]] = {}
-    for r in runs:
-        uid = r.triggered_by_user_id
-        if uid is None:
-            continue
-        bucket = per_user_latest.setdefault(uid, {})
-        if r.plugin_id not in bucket:
-            bucket[r.plugin_id] = r.status
+    # "latest per (user, plugin)" - the same fold as the drawer behind each row (/per-user-results)
+    per_user_latest: dict[int, dict[int, str]] = {
+        uid: {pid: run.status for pid, run in latest.items()} for uid, latest in _latest_runs_by_user(db, tenant_id).items()}
 
     # Build the FULL tenant member list — even users who have never run a
     # scan should appear in the panel with 0/total. That way the operator
@@ -495,6 +496,7 @@ def per_user_summary(
         scanned = len(plugin_statuses)
         rows.append({
             "user": entry["user"],
+            "runs_user_id": runs_uid,   # the id the runs are recorded under: /per-user-results?user_id=
             "passed": passed,
             "failed": failed,
             "errored": errored,
@@ -914,6 +916,34 @@ def assets_overview(
             "total_rules": total_rules,
         },
     }
+
+
+@router.get("/per-user-results")
+def per_user_results(
+    user_id: int = Query(..., ge=1),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """The CIS results behind one teammate's row of the per-user panel: that user's latest run of every rule they ran
+    (one row per rule, on the asset of that run). Passed / failed rows here = the row's passed / failed counts."""
+    tenant_id = get_user_primary_tenant(current_user, db)
+    latest = _latest_runs_by_user(db, tenant_id).get(user_id, {})
+    if not latest:
+        return {"rules": []}
+    plugins = {p.id: p for p in db.query(CompliancePlugin).filter(CompliancePlugin.id.in_(list(latest))).all()}
+    aids = {run.asset_id for run in latest.values() if run.asset_id}
+    assets = {a.id: a for a in db.query(ITAsset).filter(ITAsset.id.in_(aids), ITAsset.tenant_id == tenant_id).all()} if aids else {}
+    rows = []
+    for pid, run in latest.items():
+        p, a = plugins.get(pid), assets.get(run.asset_id)
+        rows.append({
+            "plugin_id": pid, "rule_id": getattr(p, "rule_id", None), "title": getattr(p, "title", None) or f"Rule #{pid}",
+            "severity": getattr(p, "severity", None), "benchmark": getattr(p, "benchmark", None) or "",
+            "status": run.status, "started_at": utc_iso(run.started_at),
+            "asset_id": run.asset_id, "asset_name": a.name if a else (f"Asset #{run.asset_id}" if run.asset_id else "No asset"),
+            "family": (getattr(a, "os_family", None) or "unknown").lower() if a else "unknown",
+        })
+    return {"rules": rows}
 
 
 @router.get("/per-asset-coverage")

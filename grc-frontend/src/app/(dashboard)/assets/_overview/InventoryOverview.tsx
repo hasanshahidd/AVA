@@ -48,6 +48,7 @@ import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DSta
 import { ASSET_FACETS, applyAssetFilters, loadAssets } from '@/lib/interactive/assetBasis';
 import { getEntity } from '@/lib/interactive/entities';
 import { usePageEntity } from '@/lib/interactive/pageFilters';
+import { softwareRegister, softwareRegisterKey } from '@/lib/interactive/softwareApi';
 
 /* ---------- API shapes (only the fields this page reads; all additive keys optional) ---------- */
 type Named = { label: string; n: number; gap?: boolean };
@@ -1184,6 +1185,8 @@ function useProductMembers() {
 }
 function SoftwareCard({ q, className }: { q: Q<Estate>; className: string }) {
   const members = useProductMembers();
+  // "N titles" = the Software register's own total (the page it opens); the register is cached server-side
+  const reg = useQuery({ queryKey: softwareRegisterKey, queryFn: () => softwareRegister(), staleTime: 60_000 });
   return (
     <Box title="Software & versions" icon={<Package size={15} />} sub="Products running across the estate — databases, web & app servers and applications — with their versions and host counts" busy={busy(q)} className={className}
       aside={<MoreLink href={`${REG}&view=internal`}>Internal</MoreLink>}>
@@ -1200,7 +1203,11 @@ function SoftwareCard({ q, className }: { q: Q<Estate>; className: string }) {
               <div className="flex flex-col">
                 <div className="mb-1 flex items-baseline justify-between gap-2">
                   <Eyebrow>Installed on internal hosts</Eyebrow>
-                  <span className="text-[11px] font-medium text-[#64748B]">{plural(sw!.products, 'product')} · {plural(sw!.hosts_reporting, 'host')}</span>
+                  <span className="text-[11px] font-medium text-[#64748B]">
+                    {reg.data
+                      ? <Link href="/assets?tab=software" className="font-semibold text-[#005B96] hover:underline" title={`The Software register: ${nfmt(reg.data.total)} titles installed across the inventory`} data-register-link={reg.data.total}>{plural(reg.data.total, 'title')}</Link>
+                      : plural(sw!.products, 'product')}
+                    {' · '}<D f={{ software: '1' }} n={sw!.hosts_reporting} label="Hosts reporting installed software" className="font-semibold text-[#0F172A]">{plural(sw!.hosts_reporting, 'host')}</D></span>
                 </div>
                 <SwGrid rows={inst} more={sw!.more} unit="host" members={members?.software} />
               </div>

@@ -2275,6 +2275,9 @@ def _credential_dict(c: CredentialProfile) -> dict:
         "is_active": c.is_active,
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "created_by_name": c.created_by_name,
+        # a database login's endpoint (not secret) so its Edit form can show it; extra_json itself is never sent
+        **({"host": (c.extra_json or {}).get(f"{c.kind}_host"), "database": (c.extra_json or {}).get(f"{c.kind}_database")}
+           if c.kind in ("postgres", "mysql", "mssql", "oracle") and isinstance(c.extra_json, dict) else {}),
     }
 
 
@@ -2383,6 +2386,59 @@ def create_credential(
         raise HTTPException(409, f"A credential named '{body.name}' already exists.")
     db.refresh(c)
     return _credential_dict(c)  # no secret in the response
+
+
+class CredentialEditIn(BaseModel):
+    """What changed on a saved database login; omitted / blank = keep. The password is write-only."""
+    host: Optional[str] = Field(None, max_length=255, pattern=r"^[A-Za-z0-9._:\-\[\]]*$")
+    port: Optional[int] = Field(None, ge=1, le=65535)
+    username: Optional[str] = Field(None, max_length=200)
+    password: Optional[str] = Field(None, max_length=500)
+    database: Optional[str] = Field(None, max_length=200)
+
+
+@router.put("/credentials/{cred_id}")
+def edit_credential(
+    cred_id: int,
+    body: CredentialEditIn,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(_require_discover),
+):
+    """Edit a saved DATABASE login (host / port / user / password / database). The new values are tested live first
+    (the setup's own preflight); nothing is saved when the test fails. Saved: the login itself and the CIS-scan
+    connection of every software asset set up with it, keeping each connection's asset binding
+    (credentials_extra_json.asset_id). Never returns a secret."""
+    from grc.modules.compliance_plugins.services.preflight import preflight_check
+    from .services.login_edit import DB_KINDS, apply_to_connection, apply_to_profile, merged_login
+
+    tid = get_user_primary_tenant(current_user, db)
+    c = db.query(CredentialProfile).filter(CredentialProfile.id == cred_id, CredentialProfile.tenant_id == tid).first()
+    if not c:
+        raise HTTPException(404, "Credential not found")
+    kind = (c.kind or "").lower()
+    if kind not in DB_KINDS:
+        raise HTTPException(400, "Only database logins (PostgreSQL, MySQL, SQL Server, Oracle) can be edited here.")
+    change = {k: v for k, v in body.model_dump().items() if v not in (None, "")}
+    v, creds = merged_login(kind, c.extra_json, c.username, c.port, change, decrypt_secret(c.secret_encrypted) or "")
+    if not v["host"] or not v["username"] or not v["password"]:
+        raise HTTPException(400, "Host, username and password are required.")
+    pf = preflight_check(v["integration_type"], creds)
+    if not pf.ok and v["integration_type"] != "oracle_sql":   # as the setup: Oracle has no preflight yet
+        raise HTTPException(400, detail={"preflight_failed": True, "code": pf.code, "message": pf.detail,
+                                         "hint": "Nothing was saved. Fix the host, port or login and test again."})
+    apply_to_profile(c, kind, v, encrypt_secret)
+    # the software assets set up with this login, and their CIS-scan connection(s) bound to them
+    aids = {r[0] for r in db.query(ITAsset.id).filter(ITAsset.tenant_id == tid, ITAsset.credential_profile_id == c.id).all()}
+    conns = [x for x in db.query(IntegrationConnection).filter(
+        IntegrationConnection.tenant_id == tid, IntegrationConnection.integration_type == v["integration_type"]).all()
+        if isinstance(x.credentials_extra_json, dict) and x.credentials_extra_json.get("asset_id") in aids] if aids else []
+    for x in conns:
+        apply_to_connection(x, kind, v, encrypt_secret)
+    db.commit()
+    db.refresh(c)
+    return {**_credential_dict(c), "host": v["host"], "database": v["database"], "test": pf.code,
+            "connections_updated": len(conns)}
 
 
 @router.delete("/credentials/{cred_id}", status_code=204)
