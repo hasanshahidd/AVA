@@ -1,9 +1,8 @@
 // Where a ticket's root cause analysis lives, per ITIL process (rd-rca-kb, owner decision A). Mirrors
 // backend root_cause.rules exactly; self-checked in scripts/ticketView.selfcheck.mjs. Private file: not a route.
 //   own      a Problem or a major incident runs its own RCA (unchanged);
-//   problem  an incident (any, on request) or a change that failed / was rolled back finds its root cause through
-//            a Problem ("Find root cause"); the RCA tab shows the problem's RCA. Incidents: the tab shows for P1/P2
-//            and once linked;
+//   problem  every incident (whatever its priority) or a change that failed / was rolled back finds its root cause
+//            through a Problem ("Find root cause"); the RCA tab shows the problem's RCA, or explains the flow;
 //   none     a service request never gets one.
 // A closed or cancelled ticket only views an existing RCA.
 
@@ -40,8 +39,7 @@ export function rcaRules(t: RcaRuleTicket, linked: boolean, isMajor = !!t.is_maj
   if (p === "problem" || (p === "incident" && isMajor)) return { mode: "own", tab: true, find: false, why: null };
   if (p !== "incident" && p !== "change") return { mode: "none", tab: false, find: false, why: WHY_REQUEST };
   const eligible = p === "incident" || ["failed", "rolled_back"].includes(pirOutcome(t.pir) || "");
-  const p12 = ["P1", "P2"].includes(priorityCode(t.priority) || "");
-  const tab = linked || (p === "incident" ? p12 : eligible);
+  const tab = linked || eligible; // every incident; a change only once failed or rolled back
   const why = !eligible ? WHY_CHANGE : isEnded(t) ? WHY_ENDED : linked ? WHY_LINKED : null;
   return { mode: "problem", tab, find: why === null, why };
 }
