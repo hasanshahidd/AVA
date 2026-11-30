@@ -616,11 +616,11 @@ export function VulnsWorkspace(props: VulnsWorkspaceProps) {
                               onClick={() => { rUrl.set('sel', String(v.id), 'replace'); onView(v); }}
                               style={{ cursor: 'pointer', ...(rv('sel') === String(v.id) ? { background: '#EFF5FA', boxShadow: `inset 3px 0 0 ${AC}` } : null) }} className="vrow">
                               <td style={{ ...td, fontFamily: MONO }}>VULN-{v.id}</td>
-                              <td style={{ ...td, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.title}>{shortenVulnTitle(v.title)}{v.kev_flag && <span style={{ ...pill('#C2453F', '#FBEAEA'), fontSize: 9, marginLeft: 6 }}>KEV</span>}{v.scan_mode === 'surface' && <span style={{ ...pill(MUTED, '#EEF1F3'), fontSize: 9, marginLeft: 6 }} title="Surface / Unauthenticated scan">Surface</span>}{v.scan_mode === 'credentialed' && <span style={{ ...pill(ACS, '#EFF5FA'), fontSize: 9, marginLeft: 6 }} title="Authenticated scan">Auth</span>}</td>
+                              <td style={{ ...td, maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.title}>{shortenVulnTitle(v.title)}{v.kev_flag && <span style={{ ...pill('#C2453F', '#FBEAEA'), fontSize: 9, marginLeft: 6 }}>KEV</span>}{v.scan_mode === 'surface' && <span style={{ ...pill(MUTED, '#EEF1F3'), fontSize: 9, marginLeft: 6 }} title="Surface / Unauthenticated scan">Surface</span>}{v.scan_mode === 'credentialed' && <span style={{ ...pill(ACS, '#EFF5FA'), fontSize: 9, marginLeft: 6 }} title="Authenticated scan">Auth</span>}</td>
                               {/* LINKED ASSET — promoted to a prominent lead field so "this finding → this asset" reads at a glance */}
-                              <td style={{ ...td, maxWidth: 180 }}>
+                              <td style={{ ...td, maxWidth: 160 }}>
                                 {assets.length ? (
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, maxWidth: 180 }} title={assets.join(', ')}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, maxWidth: 160 }} title={assets.join(', ')}>
                                     <span style={{ width: 22, height: 22, borderRadius: 6, background: ACSOFT, color: AC, display: 'grid', placeItems: 'center', flex: 'none' }}><Server size={12} /></span>
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><b style={{ fontWeight: 600, color: INK }}>{assets[0]}</b>{assets.length > 1 && <span style={{ color: FAINT, fontWeight: 500 }}> +{assets.length - 1}</span>}</span>
                                   </span>
