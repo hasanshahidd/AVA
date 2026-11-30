@@ -230,7 +230,13 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db),
         err = tickets._unassignable_reason(db, tid, data["assigned_agent"])
         if err:
             raise HTTPException(status_code=400, detail=err)
-    return tickets.create_ticket(db, tid, data, raised_by=current_user.email, enforce_required_fields=True)
+    res = tickets.create_ticket(db, tid, data, raised_by=current_user.email, enforce_required_fields=True)
+    if res.get("ok"):  # r13 (prod #18): raised in the agent console, even on behalf of a requester
+        made = tickets._get_ticket(db, tid, res["name"])
+        if made is not None:
+            made.intake_channel = "Agent console"
+            db.commit()
+    return res
 
 
 @router.post("/tickets/{name}/status")

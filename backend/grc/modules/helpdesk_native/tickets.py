@@ -594,6 +594,8 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     derived from the finding link, the email/portal intake flags, and the raiser."""
     if from_finding:
         return "Security finding"
+    if getattr(t, "intake_channel", None):  # r13 (prod #18): stamped at create, wins over the guesses below
+        return t.intake_channel
     if t.email_account:
         return "Email"
     if t.via_customer_portal:
@@ -601,8 +603,10 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     raiser = (t.raised_by or "").strip().lower()
     if raiser.startswith("whatsapp:"):  # channels.py chat intake
         return "WhatsApp"
-    if raiser.startswith(("api:", "alert:", "integration:")):  # itsm_integrations intake
-        return "Integration"
+    if raiser.startswith("alert:"):  # r13: an NMS / SIEM alert (itsm_integrations intake)
+        return "Monitoring"
+    if raiser.startswith(("api:", "integration:")):  # itsm_integrations intake
+        return "API"
     if raiser.startswith("maintenance:"):  # maintenance.py recurring schedules
         return "Preventive maintenance"
     # a non-agent raiser is a requester self-serving (rows from before the portal flag)

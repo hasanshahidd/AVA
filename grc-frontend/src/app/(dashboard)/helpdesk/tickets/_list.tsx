@@ -48,7 +48,7 @@ const PROCESS_LABEL: Record<string, string> = {
 // backend _origin_fields source_kind -> filter label
 const SOURCE_LABEL: Record<string, string> = {
   vulnerability: "Vulnerability finding", linked: "Linked ticket", email: "Email", portal: "Portal",
-  agent: "Agent", integration: "Integration", whatsapp: "WhatsApp",
+  agent: "Agent", "agent console": "Agent console", integration: "Integration", api: "API", monitoring: "Monitoring", whatsapp: "WhatsApp",
 };
 const FILTER_KEYS = ["process", "stage", "status", "priority", "team", "agent", "source", "sla", "major", "location", "tag", "q", ...CHIP_KEYS] as const;
 const MORE_KEYS = ["team", "source", "location", "tag", "major"] as const;

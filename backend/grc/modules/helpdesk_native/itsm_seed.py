@@ -139,6 +139,7 @@ _TICKET_ITSM_ALTER_COLUMNS = [
     ("problem_category_id", "INTEGER REFERENCES grc_hd_problem_category(id)"),
     ("change_category_id", "INTEGER REFERENCES grc_hd_change_category(id)"),
     ("support_group_code", "VARCHAR(40)"),
+    ("intake_channel", "VARCHAR(30)"),  # r13 (prod #18): where the ticket was raised
 ]
 # Catalogue request item — optional CI-type (asset kind) association. References
 # grc_hd_ci_type, which ensure_itsm_tables creates first (both in _ITSM_MODELS).
