@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...models import ITAsset, Vulnerability, VulnerabilityAssetLink
@@ -50,7 +51,11 @@ def get_settings(db: Session, tenant_id: int) -> AdvisoryAutomation:
         row = AdvisoryAutomation(tenant_id=tenant_id, enabled=True, recheck_minutes=DEFAULT_RECHECK_MINUTES,
                                  source_minutes={}, disabled_sources=[])
         db.add(row)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:  # the tick and a page view created it at the same moment
+            db.rollback()
+            row = db.query(AdvisoryAutomation).filter(AdvisoryAutomation.tenant_id == tenant_id).one()
     return row
 
 
@@ -82,7 +87,8 @@ def next_fetch_at(cfg: AdvisoryAutomation, key: str, last: Optional[AdvisoryRun]
 
 
 def _due_sources(cfg: AdvisoryAutomation, runs: Dict[str, AdvisoryRun], now: datetime) -> List[str]:
-    forced = set(cfg.run_sources or SOURCE_REGISTRY) if cfg.run_requested_at else set()
+    req = cfg.run_requested_at
+    forced = set(cfg.run_sources or SOURCE_REGISTRY) if req else set()
     out = []
     for key in SOURCE_REGISTRY:
         if key in (cfg.disabled_sources or []):
@@ -90,8 +96,11 @@ def _due_sources(cfg: AdvisoryAutomation, runs: Dict[str, AdvisoryRun], now: dat
         last = runs.get(key)
         if last is not None and last.finished_at is None and now - last.started_at < STALE_RUN:
             continue  # still running from an earlier tick
+        # "Fetch now" is satisfied once the feed has run since the press (a tick cut short by
+        # its budget carries on with the rest next minute instead of starting over).
+        asked = key in forced and not (last is not None and last.started_at >= req)
         nxt = next_fetch_at(cfg, key, last)
-        if key in forced or (nxt is not None and (last is None or nxt <= now)):  # never run = due
+        if asked or (nxt is not None and (last is None or nxt <= now)):  # never run = due
             out.append(key)
     return out
 
@@ -164,7 +173,8 @@ def run_cycle(db: Session, tenant_id: int, fetch: Optional[Fetch] = None,
     db.commit()
     if not cfg.enabled:
         return {"enabled": False}
-    forced = cfg.run_requested_at is not None
+    seen_request = cfg.run_requested_at
+    forced = seen_request is not None
     trigger = "manual" if forced else "schedule"
 
     fetched: List[AdvisoryRun] = []
@@ -191,7 +201,11 @@ def run_cycle(db: Session, tenant_id: int, fetch: Optional[Fetch] = None,
 
     cfg = get_settings(db, tenant_id)
     if forced and not cut:  # every asked-for feed ran; else the next tick carries on
-        cfg.run_requested_at, cfg.run_sources = None, None
+        # only the request this cycle served: a press made meanwhile stays queued
+        (db.query(AdvisoryAutomation)
+         .filter(AdvisoryAutomation.id == cfg.id, AdvisoryAutomation.run_requested_at == seen_request)
+         .update({AdvisoryAutomation.run_requested_at: None, AdvisoryAutomation.run_sources: None},
+                 synchronize_session=False))
     if rc is not None:
         cfg.last_recheck_at = rc.started_at
     (db.query(AdvisoryRun).filter(AdvisoryRun.tenant_id == tenant_id, AdvisoryRun.started_at < now - KEEP_RUNS)

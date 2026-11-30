@@ -207,6 +207,7 @@ def _apply(db: Session, advisory: Advisory, scope: Set[int], hits: Dict[str, Set
            sw_index, now: datetime, existing: Dict[int, Set[Tuple[int, str]]]) -> Dict[str, Any]:
     """Write this advisory's verdict rows (only where they changed) and its rollup."""
     affected_all: Set[int] = set()
+    rewrote = False
     possible_all: Set[int] = set()
     per_cve: List[Dict[str, Any]] = []
     for cve in advisory.cves:
@@ -215,6 +216,7 @@ def _apply(db: Session, advisory: Advisory, scope: Set[int], hits: Dict[str, Set
                  if a not in found}
         want = {(a, "affected") for a in found} | {(a, "possible") for a in maybe}
         if want != existing.get(cve.id, set()):
+            rewrote = True
             (db.query(AdvisoryAssetApplicability)
              .filter(AdvisoryAssetApplicability.advisory_cve_id == cve.id)
              .delete(synchronize_session=False))
@@ -250,7 +252,8 @@ def _apply(db: Session, advisory: Advisory, scope: Set[int], hits: Dict[str, Set
         "asset_total_count": advisory.asset_total_count,
         "evaluated_any": True,
         "per_cve": per_cve,
-        "changed": before != (advisory.asset_affected_count, advisory.asset_possible_count),
+        # which assets, not only how many: A fixed + B newly hit keeps the count but is a change
+        "changed": rewrote or before != (advisory.asset_affected_count, advisory.asset_possible_count),
         "newly_affected": before[0] == 0 and advisory.asset_affected_count > 0,
     }
 
@@ -295,7 +298,8 @@ def recheck_all(db: Session, tenant_id: int) -> Dict[str, Any]:
     hits = _finding_assets_by_cve(db, tenant_id, scope)
     sw = _software_index(db, tenant_id, None)
     advisories = (db.query(Advisory).options(selectinload(Advisory.cves))
-                  .filter(Advisory.tenant_id == tenant_id, Advisory.status != "pending").all())
+                  .filter(Advisory.tenant_id == tenant_id,
+                          or_(Advisory.status.is_(None), Advisory.status != "pending")).all())
     existing = _existing_rows(db, [c.id for a in advisories for c in a.cves])
     changed: List[Dict[str, Any]] = []
     affected = 0

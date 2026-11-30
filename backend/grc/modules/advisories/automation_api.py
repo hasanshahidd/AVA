@@ -108,7 +108,7 @@ def _check_minutes(v: int, what: str) -> int:
 
 @router.put("")
 def update_settings(body: AutomationSettings, db: Session = Depends(get_db),
-                    user: GRCUser = Depends(require_permission("admin:organization:view"))):
+                    user: GRCUser = Depends(require_permission("admin:settings:edit"))):
     """Administration -> Advisory automation."""
     tid = get_user_primary_tenant(user, db)
     cfg = get_settings(db, tid)

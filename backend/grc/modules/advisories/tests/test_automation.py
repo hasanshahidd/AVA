@@ -182,3 +182,11 @@ def test_cycle_past_deadline_starts_no_feed_and_keeps_fetch_now(db):
     out = automation.run_cycle(db, T, fetch=fetch, deadline=datetime.utcnow() - timedelta(seconds=1))
     assert fetch.calls == [] and out["recheck"] == "manual"   # matching still runs
     assert automation.get_settings(db, T).run_requested_at is not None  # next tick fetches
+
+    # next tick: every feed runs once, the request is cleared; the one after fetches nothing again
+    automation.run_cycle(db, T, fetch=fetch, now=datetime.utcnow() + timedelta(seconds=5))
+    assert sorted(fetch.calls) == sorted(SOURCE_REGISTRY)
+    assert automation.get_settings(db, T).run_requested_at is None
+    fetch.calls.clear()
+    automation.run_cycle(db, T, fetch=fetch, now=datetime.utcnow() + timedelta(seconds=65))
+    assert fetch.calls == []
