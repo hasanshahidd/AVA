@@ -10,7 +10,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { Btn, FormError, Modal, Textarea, hdCall } from "../../_admin";
 import { timeAgo, useHd } from "../../_ui";
 import type { AnalysisHistory, AnalysisRun, IncidentAnalysis, RcaAnswer } from "./_rca_types";
-import { Block, CARD, Callout, CONFIDENCE_TONE, Pill, ROW, Rows, TONE, rcaBase, useRcaZone, whenAt } from "./_rca_parts";
+import { Block, CARD, Callout, CONFIDENCE_TONE, Pill, ROW, Rows, TONE, rcaBase, useRcaZone, whenAt, localTimes } from "./_rca_parts";
 import { humanize } from "@/lib/hdFormat";
 import { ReportSection } from "./_rca_report";
 import { CorrelationSection } from "./_rca_chains";
@@ -44,14 +44,14 @@ function Headline({ a, action }: { a: IncidentAnalysis; action: React.ReactNode 
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0 max-w-3xl">
         <h2 className="text-[17px] font-semibold leading-snug text-slate-800">{first}{second && <span className="block text-[14px] font-normal text-slate-400"> {second}</span>}</h2>
-        {running && a.trigger === "incident_changed" && a.reason && <p className="mt-1 text-[12.5px] text-slate-500">Analysing again: {a.reason.text}.</p>}
+        {running && a.trigger === "incident_changed" && a.reason && <p className="mt-1 text-[12.5px] text-slate-500">Analysing again: {localTimes(a.reason.text)}.</p>}
         {!running && (
           <p className="mt-1 text-[12.5px] text-slate-500">
             {a.status !== "failed" && (
               <>
                 Analysed {timeAgo(a.finished_at)}
                 {a.trigger === "incident_created" ? " when the major incident was declared" : ""}
-                {a.trigger === "incident_changed" ? (a.reason ? ` again as the ticket changed: ${a.reason.text}` : " again as the ticket changed") : ""}
+                {a.trigger === "incident_changed" ? (a.reason ? ` again as the ticket changed: ${localTimes(a.reason.text)}` : " again as the ticket changed") : ""}
                 {a.requested_by ? ` by ${a.requested_by}` : ""}.
                 {a.same_as && <span className="ml-1.5">Same cause and confidence as the RCA before.</span>}
               </>
@@ -66,7 +66,7 @@ function Headline({ a, action }: { a: IncidentAnalysis; action: React.ReactNode 
 
 function whyItRan(run: AnalysisRun): string {
   if (run.trigger === "incident_created") return "When the major incident was declared";
-  if (run.trigger === "incident_changed") return run.reason ? `Re-analysed: ${run.reason}` : "Re-analysed as the ticket changed";
+  if (run.trigger === "incident_changed") return run.reason ? `Re-analysed: ${localTimes(run.reason)}` : "Re-analysed as the ticket changed";
   return run.requested_by ? `Run by ${run.requested_by}` : "Run by hand";
 }
 
@@ -81,7 +81,7 @@ function RunHistory({ name, latest, onNewRun }: { name: string; latest: Incident
     <Block title="Runs">
       {data.pending && (
         <p className={`${CARD} px-4 py-3 text-[13px]`} role="status">
-          <span className="font-medium text-slate-700">Re-analysis due at {whenAt(data.pending.due_at)}</span><span className="text-slate-500">: {data.pending.reason}.</span>
+          <span className="font-medium text-slate-700">Re-analysis due at {whenAt(data.pending.due_at)}</span><span className="text-slate-500">: {localTimes(data.pending.reason)}.</span>
         </p>
       )}
       <Rows>

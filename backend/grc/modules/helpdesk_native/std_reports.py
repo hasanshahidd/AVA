@@ -168,13 +168,15 @@ def agent_performance(db: Session, rows: list, now: Optional[datetime] = None) -
     for agent, ts in mine.items():
         new = [t for t in ts if inside(t.created_at)]
         done = resolved[agent]
-        judged = [t for t in done if t.resolution_by]
+        # r12: the dashboard leaderboard's SLA figure - met / (met + breached) over the same tickets
+        # (assigned and created in the window), judged by sla_state's one live rule
+        verdicts = [v for v in (_verdict(t, now) for t in new) if v]
         x = extra.get(agent, {})
         out.append({"agent": names.get(agent, agent), "assigned": len(new), "resolved": len(done),
                     "open_now": sum(1 for t in ts if (t.status_category or "") != RESOLVED),
                     "avg_first_response_hours": _avg_hours((t.created_at, t.first_responded_on) for t in new),
                     "avg_resolution_hours": _avg_hours((t.created_at, t.resolution_date) for t in done),
-                    "resolution_sla_pct": _pct(sum(1 for t in judged if t.resolution_date <= t.resolution_by), len(judged)),
+                    "sla_pct": _pct(verdicts.count("met"), len(verdicts)),
                     "fcr_pct": x.get("fcr_pct"), "utilisation_pct": x.get("utilisation_pct"),
                     "logged_hours": x.get("logged_hours")})
     out.sort(key=lambda r: (-r["resolved"], r["agent"]))

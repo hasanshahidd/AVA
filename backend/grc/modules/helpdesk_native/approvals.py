@@ -485,6 +485,10 @@ def approval_detail(db: Session, tid: int, ticket_id: int,
     names = role_names(db, tid, codes + [v.approver_role for v in votes]
                        + [c for st in (ap.stages or []) for c in (st.get("role_codes") or [])])
     held = _roles_held(db, tid, [v for v in live if (v.decision or "") == "approve"]) if codes else set()
+    # r12: a vote shows the approver's name, the email only when the account has none
+    voters = {(v.approver or "").lower() for v in votes if v.approver}
+    who = {(u.email or "").lower(): u.display_name or u.username for u in
+           db.query(GRCUser).filter(func.lower(GRCUser.email).in_(voters)).all()} if voters else {}
     return {
         "id": ap.id, "kind": ap.kind, "state": ap.state,
         "current_stage": ap.current_stage,
@@ -501,6 +505,7 @@ def approval_detail(db: Session, tid: int, ticket_id: int,
         "decided_at": ap.decided_at.isoformat() if ap.decided_at else None,
         "votes": [{
             "approver": v.approver,
+            "approver_name": who.get((v.approver or "").lower()) or v.approver,
             "role": v.approver_role,
             "role_name": names.get(v.approver_role) if v.approver_role else None,
             "decision": v.decision,

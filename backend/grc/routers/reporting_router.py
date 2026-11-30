@@ -140,7 +140,7 @@ _HD_STD: Dict[str, tuple] = {   # key -> (label, [(column, header), ...])
     "hd_std_agent_performance": ("Help Desk: Agent performance (last 30 days)", [
         ("agent", "Agent"), ("assigned", "Assigned"), ("resolved", "Resolved"), ("open_now", "Open now"),
         ("avg_first_response_hours", "Avg first response"), ("avg_resolution_hours", "Avg resolution"),
-        ("resolution_sla_pct", "Resolution within SLA %"), ("fcr_pct", "First-contact resolution %"),
+        ("sla_pct", "SLA met % (met / met + breached)"), ("fcr_pct", "First-contact resolution %"),
         ("utilisation_pct", "Utilisation %"), ("logged_hours", "Logged hours")]),
     "hd_std_change_success": ("Help Desk: Change success rate", [
         ("month", "Month"), ("reviewed", "Reviewed"), ("successful", "Successful"),
@@ -586,6 +586,8 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
                   "feedback_rating": _hd_rating5,
                   # r10: Cancelled / Rejected finished without a resolution (helpdesk_native/cancelled_end.py)
                   "status_category": lambda t: "Cancelled" if _hd_cancelled(t) else t.status_category,
+                  # r12: "Not applicable" as the ticket screens write it (the stored word stays)
+                  "agreement_status": lambda t: "Not applicable" if t.agreement_status == "Not Applicable" else t.agreement_status,
                   "first_response_sla": lambda t: (None if not (t.first_responded_on and t.response_by)
                                                    else "Met" if t.first_responded_on <= t.response_by
                                                    else "Breached")},

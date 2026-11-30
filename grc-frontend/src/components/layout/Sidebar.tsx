@@ -150,12 +150,12 @@ const navigation: NavEntry[] = [
         items: [
           { name: 'Dashboard',        href: '/helpdesk/dashboard',  icon: LayoutDashboard, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Tickets',          href: '/helpdesk/tickets',    icon: Ticket,          requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Incidents',        href: '/helpdesk/incidents',  icon: AlertCircle,     requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Problems',         href: '/helpdesk/problems',   icon: Bug,             requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Change calendar',  href: '/helpdesk/changes/calendar', icon: CalendarClock, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Incidents',        href: '/helpdesk/incidents',  icon: AlertCircle,     requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Problems',         href: '/helpdesk/problems',   icon: Bug,             requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Change calendar',  href: '/helpdesk/changes/calendar', icon: CalendarClock, requiredPermissions: ['helpdesk:processes:view'] },
           { name: 'Releases',         href: '/helpdesk/releases',   icon: Rocket,          requiredPermissions: ['helpdesk:processes:view'] },
-          { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:processes:view'] },
           { name: 'Agents',           href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Teams',            href: '/helpdesk/teams',      icon: UsersRound,      requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
@@ -230,6 +230,11 @@ function flattenLeaves(entries: NavEntry[]): NavItem[] {
   for (const e of entries) { if (isGroup(e)) out.push(...flattenLeaves(e.items)); else out.push(e); }
   return out;
 }
+
+/** r12: the Help Desk items in sidebar order with their gates (each = its page's API gate). The /helpdesk
+ *  landing and the Help Desk route guard read these, so a page opens for exactly who sees it here. */
+export const helpdeskNavItems = (): { name: string; href: string; requiredPermissions?: string[] }[] =>
+  flattenLeaves(navigation.filter((e) => e.name === 'Help Desk'));
 
 // A nested collapsible (Assessments ΓåÆ Cyber Security ΓåÆ templates). Indented one
 // level under its parent group; auto-opens when a descendant route is active.

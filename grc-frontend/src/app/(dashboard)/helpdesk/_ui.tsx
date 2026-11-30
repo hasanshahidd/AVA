@@ -55,12 +55,14 @@ export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?
   return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>{value}</span>;
 }
 
+/** r12: the server's "Not Applicable" reads "Not applicable", as everywhere else (display only). */
+export const slaStatusLabel = (status?: string | null) => (status === "Not Applicable" ? "Not applicable" : status);
 /** r10: the SLA verdict in the words of this kind of ticket. A met target is "Met" (incident, problem, change) or
  *  "Fulfilled" (service request); a missed one is "Breached". Other states read as they are. */
 export function slaWord(status?: string | null, process?: string | null): string {
   if (status === "Failed") return "Breached";
   if (status === "Fulfilled") return process === "service_request" ? "Fulfilled" : "Met";
-  return status || "";
+  return slaStatusLabel(status) || "";
 }
 
 /**
@@ -163,8 +165,9 @@ export function useHd<T = any>(path: string) {
   const [dataPath, setDataPath] = useState<string | null>(null); // the path `data` was read from
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [denied, setDenied] = useState(false); // r12: 401/403 - the page shows NoAccess, not an empty "add your first"
   const load = useCallback(async () => {
-    setLoading(true); setError(null);
+    setLoading(true); setError(null); setDenied(false);
     try {
       const res = await apiClient.get(path);
       setData((res.data ?? null) as T | null);
@@ -173,6 +176,7 @@ export function useHd<T = any>(path: string) {
       setData(null);
       setDataPath(path);
       const code = e?.response?.status;
+      setDenied(code === 401 || code === 403);
       setError(
         code === 401 || code === 403
           ? "You don't have permission to view this. Ask an administrator to grant access."
@@ -184,7 +188,7 @@ export function useHd<T = any>(path: string) {
   // stale: `data` answers an earlier path (the range just changed) - a screen that labels its
   // figures with the new window shows its skeleton instead (a Refresh of the same path is not stale)
   const stale = dataPath !== path;
-  return { data, loading: loading || stale, error, reload: load, stale };
+  return { data, loading: loading || stale, error, reload: load, stale, denied };
 }
 
 export const Loading = ({ what }: { what: string }) => <div className="py-20 text-center text-slate-400">Loading {what}…</div>;

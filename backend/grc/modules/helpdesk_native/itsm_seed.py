@@ -1376,7 +1376,7 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
     for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
                   category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
-                  cancelled_end.heal):
+                  cancelled_end.heal, seed_hd_roles):  # r12: preset roles regain missing perms on boot
         try:
             db.rollback()
             result = _heal(db, tid)

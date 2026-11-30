@@ -18,6 +18,7 @@ import type { Choice, Playbook } from "../../tickets/[name]/_rca_types";
 import { confirmDialog } from "../../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
 import { fmtDate } from "../../_dates";
+import { NoAccess } from "../../_access";
 
 type Episode = {
   id: string; incident_id: number; name: string | null; resolved_at: string | null; source: string; problem_summary: string;
@@ -133,7 +134,7 @@ function EpisodesTab({ canManage }: { canManage: boolean }) {
   const [open, setOpen] = useState<Episode | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { const t = setTimeout(() => setQuery(q.trim()), 300); return () => clearTimeout(t); }, [q]);
-  const { data, loading, error, reload } = useHd<EpisodeList>(
+  const { data, loading, error, reload, denied } = useHd<EpisodeList>(
     `/helpdesk/rca/memory/episodes?forgotten=${forgotten}&limit=100${query ? `&q=${encodeURIComponent(query)}` : ""}`);
   const causeLabel = (key: string | null) => data?.options.causes.find((c) => c.key === key)?.label ?? "—";
 
@@ -156,9 +157,9 @@ function EpisodesTab({ canManage }: { canManage: boolean }) {
         </div>
         <Toggle checked={forgotten} onChange={setForgotten} label="Show forgotten episodes" />
       </div>
-      {error && <ErrorBanner msg={error} />}
+      {denied ? <NoAccess what="incident memory" perm="helpdesk:settings:manage" /> : error && <ErrorBanner msg={error} />}
       <FormError msg={err} />
-      {loading && !data ? <Loading what="episodes" /> : !data?.items.length ? (
+      {denied ? null : loading && !data ? <Loading what="episodes" /> : !data?.items.length ? (
         <Empty icon={Brain} title={query ? "No episode matches" : forgotten ? "Nothing has been forgotten" : "No episodes yet"}
           hint={query ? "Try another word or a ticket number." : forgotten ? undefined
             : "Each resolved ticket leaves one. Resolve a ticket, or add the tickets resolved earlier with the button above."} />

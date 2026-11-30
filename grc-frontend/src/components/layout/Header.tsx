@@ -257,7 +257,7 @@ export default function Header() {
             else if (['incidents', 'problems', 'changes', 'service-requests'].includes(seg) && id) crumb = `${LABEL[seg]} #${id}`;
             return (
               <div className="flex items-center gap-1.5 min-w-0 text-sm leading-none">
-                <Link href="/helpdesk/dashboard" className="font-medium text-[var(--color-muted)] truncate">Help Desk</Link>
+                <Link href="/helpdesk" className="font-medium text-[var(--color-muted)] truncate">Help Desk</Link>
                 <span className="text-[var(--color-muted)]">/</span>
                 <span className="font-medium text-[var(--color-muted)] truncate">{section}</span>
                 {crumb && <><span className="text-[var(--color-muted)]">/</span><span className="font-semibold text-[var(--color-text)] truncate">{crumb}</span></>}

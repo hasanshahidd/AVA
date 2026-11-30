@@ -83,6 +83,9 @@ def _require_any(*perms: str):
 
 
 require_masterdata_view = _require_any("helpdesk:tickets:view", "helpdesk:settings:view")
+# r12: Customers, Contacts and Incident memory sit under Service Desk Admin (sidebar gate
+# settings:manage) and agents read them from tickets, so their reads accept either permission.
+require_view_or_admin = _require_any("helpdesk:tickets:view", "helpdesk:settings:manage")
 
 
 def current_user_email(user: GRCUser = Depends(require_auth)) -> str:

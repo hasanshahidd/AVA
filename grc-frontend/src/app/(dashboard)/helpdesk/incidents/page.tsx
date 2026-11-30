@@ -8,7 +8,7 @@
 import Link from "next/link";
 import { useMemo, useRef } from "react";
 import { AlertCircle, Inbox, Search } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, timeAgo, useHd } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, slaNotApplicable, slaStatusLabel, timeAgo, useHd } from "../_ui";
 import { useScrollRestore } from "../_scroll";
 import { Btn } from "../_admin";
 import { NewTicketDialog } from "../_newticket";
@@ -42,7 +42,7 @@ export default function HelpDeskIncidents() {
   return (
     <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={AlertCircle} title="Incidents" subtitle="Unplanned disruptions — triaged by impact & urgency"
-        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => humanize(t.impact)], ["Urgency", (t) => humanize(t.urgency)], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => t.agreement_status], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
+        actions={<><ExportButtons name="incidents" rows={filtered} cols={[["#", (t) => t.name], ["Subject", (t) => t.subject], ["Status", (t) => t.status], ["Priority", (t) => t.priority], ["Impact", (t) => humanize(t.impact)], ["Urgency", (t) => humanize(t.urgency)], ["Team", (t) => t.team], ["Assignee", (t) => t.agent], ["Contact", (t) => t.contact], ["SLA status", (t) => slaStatusLabel(t.agreement_status)], ["Response by", (t) => t.response_by], ["Resolution by", (t) => t.resolution_by], ["Created", (t) => t.created]]} /><Btn variant="primary" onClick={newForm.open}>New incident</Btn></>} />
 
       <HowThisWorks>
         An incident is an unplanned disruption: something that used to work and now doesn&apos;t. Use <b>New incident</b> and set
