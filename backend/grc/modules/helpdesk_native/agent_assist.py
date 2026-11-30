@@ -58,6 +58,9 @@ def summarise(db: Session, tid, name: str) -> dict:
     ticket = _ticket(db, tid, name)
     with kb_ai._bound(db):
         text = kb_ai.thread_text(db, tid, ticket, kb_ai.Masker(db, tid, ticket))
+        if (ticket.process or "") == "problem":  # rd-flows G2: a problem is summarised with its linked incidents
+            from .ai_assist import _problem_sources
+            text += _problem_sources(db, tid, ticket)
     schema = kb_ai._obj({k: {"type": "string"} for k in ("summary", "needs", "done", "next_step")})
     answer = _ask(db, tid, SUMMARY_SYSTEM, f"<ticket>\n{text}\n</ticket>", "ticket_summary", schema)
     return {k: " ".join(str(answer.get(k) or "").split())[:1200] for k in ("summary", "needs", "done", "next_step")}

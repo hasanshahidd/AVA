@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from grc.models import HDCommunication, HDRcaAnalysis, HDRcaSettings, HDTicket, HDTicketComment, Tenant
-from grc.modules.helpdesk_native import ai_assist
+from grc.modules.helpdesk_native import agent_assist, ai_assist, kb_ai
 from grc.modules.helpdesk_native import ai_assist_forms as forms
 
 
@@ -58,3 +58,16 @@ def test_an_incident_thread_is_unchanged(db):
     db.add(inc)
     db.commit()
     assert "Linked incident" not in ai_assist._thread(db, 1, inc)
+
+
+def test_a_problem_summary_reads_its_linked_incidents(db, monkeypatch):
+    inc = HDTicket(tenant_id=1, subject="Card payments failing", process="incident")
+    db.add(inc)
+    db.commit()
+    prob = HDTicket(tenant_id=1, subject="Payment gateway errors", process="problem", linked_incident_ids=json.dumps([inc.id]))
+    db.add(prob)
+    db.commit()
+    seen = {}
+    monkeypatch.setattr(kb_ai, "ask", lambda db, tid, system, user, name, schema: seen.setdefault("user", user) and {})
+    agent_assist.summarise(db, 1, str(prob.id))
+    assert f"Linked incident #{inc.id}:" in seen["user"] and "Card payments failing" in seen["user"]
