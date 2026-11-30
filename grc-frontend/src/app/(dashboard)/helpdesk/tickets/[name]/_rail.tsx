@@ -6,7 +6,7 @@
 import Link from "next/link";
 import { ExternalLink, GitBranch, ShieldAlert } from "lucide-react";
 import { ComboBoxInput } from "@/components/ui/ComboBoxInput";
-import { Chip, PRIORITY_CHIP } from "../../_ui";
+import { Chip, PRIORITY_CHIP, statusName } from "../../_ui";
 import { AffectedCiPicker, inventoryUrl } from "../../_ci";
 import { fmtDate } from "../../_dates";
 import { SlaCard } from "./_sla";
@@ -50,7 +50,7 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
         <RailRow label="Status">
           {statuses.length > 0 && canEdit ? (
             <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="Select a status"
-              options={statuses.map((s) => ({ value: s.name, label: s.name }))}
+              options={statuses.map((s) => ({ value: s.name, label: statusName(s.name) }))}
               onChange={(v) => {
                 if (!v || v === t.status) return;
                 // r9: resolving needs a code + notes, so a resolving pick opens Resolve (the server refuses it otherwise)

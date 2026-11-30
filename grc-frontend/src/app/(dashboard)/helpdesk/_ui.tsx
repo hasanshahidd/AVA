@@ -49,11 +49,20 @@ const STATUS_WORDS: [RegExp, string][] = [
 export const statusTone = (value: string): string =>
   STATUS_CHIP[key(value)] || STATUS_WORDS.find(([re]) => re.test(value.toLowerCase()))?.[1] || "bg-slate-100 text-slate-600";
 
+/** qa5: ONE display wording per status, wherever a status name is shown (chips, filters, pickers, portal).
+ *  The tenant's status row keeps its own name; only what people read changes. */
+export const WAITING_FOR_APPROVAL = "Waiting for approval";
+const STATUS_NAME: Record<string, string> = {
+  pending_approval: WAITING_FOR_APPROVAL, awaiting_approval: WAITING_FOR_APPROVAL, waiting_for_approval: WAITING_FOR_APPROVAL,
+};
+export const statusName = (value?: string | null): string => (value ? STATUS_NAME[key(value)] || value : "");
+
 export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?: Record<string, string> }) {
   if (!value) return <span className="text-slate-300">—</span>;
   const tone = map === STATUS_CHIP ? statusTone(value) : map[key(value)] || "bg-slate-100 text-slate-600";
+  const shown = map === STATUS_CHIP ? statusName(value) : value;
   // qa7 #14: never wraps; a long value is cut with an ellipsis and the full text as its tooltip
-  return <span title={value} className={`inline-block max-w-[16rem] truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-xs font-medium ${tone}`}>{value}</span>;
+  return <span title={shown} className={`inline-block max-w-[16rem] truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-xs font-medium ${tone}`}>{shown}</span>;
 }
 
 /** r12: the server's "Not Applicable" reads "Not applicable", as everywhere else (display only). */

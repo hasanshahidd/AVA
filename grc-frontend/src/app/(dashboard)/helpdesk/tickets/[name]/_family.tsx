@@ -16,6 +16,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { Btn, Field, FormError, Input, Modal, Select, Toggle, hdCall } from "../../_admin";
 import { HowThisWorks } from "../../_how";
+import { statusName } from "../../_ui";
 import { LinkedBy } from "./_related";
 
 type Ref = { name: string; subject?: string | null; process?: string | null; status?: string | null; resolved?: boolean; linked_by_name?: string | null; linked_at?: string | null };
@@ -36,7 +37,7 @@ function RefRow({ r, onRemove, why }: { r: Ref; onRemove?: () => void; why?: str
         <Link href={`/helpdesk/tickets/${encodeURIComponent(r.name)}`} className="flex min-w-0 flex-1 items-center gap-1.5 hover:underline">
           <span className="font-mono text-[11px] text-[var(--color-base)]">#{r.name}</span>
           <span className={`min-w-0 flex-1 truncate ${r.resolved ? "text-slate-400 line-through" : "text-slate-700"}`}>{r.subject || "(no subject)"}</span>
-          {r.status && <span className="shrink-0 text-[10.5px] text-slate-400">{r.status}</span>}
+          {r.status && <span className="shrink-0 text-[10.5px] text-slate-400">{statusName(r.status)}</span>}
           {why && <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{why}</span>}
         </Link>
         {onRemove && <button onClick={onRemove} aria-label={`Unlink #${r.name}`} className="text-slate-300 hover:text-rose-500"><X size={13} /></button>}

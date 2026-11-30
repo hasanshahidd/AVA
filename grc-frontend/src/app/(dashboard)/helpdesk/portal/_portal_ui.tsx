@@ -11,7 +11,7 @@ import {
   AppWindow, Building2, Check, ChevronRight, Clock, Database, FolderOpen, History, KeyRound, Laptop, Mail, Printer,
   ShieldCheck, Users, Wallet, Wifi, type LucideIcon,
 } from "lucide-react";
-import { statusTone, useHd } from "../_ui";
+import { WAITING_FOR_APPROVAL, statusName, statusTone, useHd } from "../_ui";
 import { type Choice, slaSentence } from "./_priority";
 import { iconKey } from "./request/_catalogue";
 
@@ -62,16 +62,14 @@ export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], 
 
 // ── status words ────────────────────────────────────────────────────────────
 /** qa5: the ONE wording of each request bucket: the filter, its count tile and the status chip all say it. */
-export const BUCKET_LABEL = { awaiting: "Awaiting your reply", approval: "Waiting for approval" } as const;
+export const BUCKET_LABEL = { awaiting: "Awaiting your reply", approval: WAITING_FOR_APPROVAL } as const;
 const FRIENDLY: Record<string, string> = {
   open: "Received", new: "Received", replied: BUCKET_LABEL.awaiting, in_progress: "In progress",
   paused: "On hold", on_hold: "On hold", resolved: "Resolved", closed: "Closed", cancelled: "Cancelled",
-  // a tenant's own status name stays in the database; only its chip reads as the filter does
-  pending_approval: BUCKET_LABEL.approval, awaiting_approval: BUCKET_LABEL.approval, waiting_for_approval: BUCKET_LABEL.approval,
 };
 const k = (s?: string | null) => (s || "").toLowerCase().replace(/\s+/g, "_");
 /** The agent's status in the requester's words (a tenant's own status names keep their wording). */
-export const friendlyStatus = (s?: string | null) => FRIENDLY[k(s)] || (s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ") : "Received");
+export const friendlyStatus = (s?: string | null) => FRIENDLY[k(s)] || (s ? statusName(s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ")) : "Received");
 
 export type Bucket = "open" | "awaiting" | "approval" | "resolved" | "closed";
 /** Which tile / filter a request counts in. */

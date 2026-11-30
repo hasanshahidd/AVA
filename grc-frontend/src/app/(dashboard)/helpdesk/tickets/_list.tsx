@@ -20,7 +20,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft, SlidersHorizontal, type LucideIcon } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, SlaBadge, timeAgo, useHd, changeSlaWaiting, slaNotApplicable, slaPaused, slaStatusLabel } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, SlaBadge, timeAgo, useHd, changeSlaWaiting, slaNotApplicable, slaPaused, slaStatusLabel, statusName } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
@@ -239,6 +239,7 @@ export function TicketList({ proc, icon: Icon, nav }: {
     </select>
   );
   const plain = (xs: string[]) => xs.map((x) => ({ v: x, l: x }));
+  const named = (xs: string[]) => xs.map((x) => ({ v: x, l: statusName(x) })); // qa5: status names as the chips show them
   const tab = (v: string, l: string, n: number) => (
     <button key={v || "all"} onClick={() => set("process", v)} aria-pressed={(f.process || "") === v}
       className={`rounded-full px-3 py-1 text-[12.5px] font-medium ${(f.process || "") === v ? "!bg-[#005B96] !text-white" : "bg-[#EEF1F5] text-[#475569] hover:bg-[#E2E5EC]"}`}>
@@ -309,7 +310,7 @@ export function TicketList({ proc, icon: Icon, nav }: {
             <input value={f.q || ""} onChange={(e) => set("q", e.target.value)} aria-label={`Search ${noun(2)}`} placeholder="Search subject, #id or contact…"
               className="h-8 w-full rounded-[9px] border border-[#E2E5EC] bg-white pl-9 pr-3 text-[13px] outline-none focus:border-[#005B96] focus:ring-2 focus:ring-[#005B96]/15" />
           </div>
-          {pick("status", "Status", [{ v: OPEN, l: "Any open status (not resolved)" }, ...plain(statuses)])}
+          {pick("status", "Status", [{ v: OPEN, l: "Any open status (not resolved)" }, ...named(statuses)])}
           {pick("priority", "Priority", withCurrent("priority", [...plain(priorities), { v: NONE, l: "No priority" }], (v) => v))}
           {pick("agent", "Assignee", withCurrent("agent", [{ v: ME, l: "Me" }, { v: UNASSIGNED, l: "Unassigned" }, ...agents.map((a: any) => ({ v: a.email, l: a.label }))], (v) => v))}
           {pick("sla", "SLA", withCurrent("sla", SLA_OPTS, slaLabel))}
