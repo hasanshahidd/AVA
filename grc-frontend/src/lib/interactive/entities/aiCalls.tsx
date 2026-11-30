@@ -11,7 +11,7 @@ import { Muted, Two, time, words } from './_cShared';
 
 const when = (iso: string) => utc(iso)?.toISOString().slice(0, 16).replace('T', ' ') ?? '';
 const RESULT: Record<string, { label: string; c: string; bg: string }> = {
-  blocked: { label: 'Blocked', c: '#991B1B', bg: '#FDECEC' }, redacted: { label: 'Hidden parts', c: '#92400E', bg: '#FEF4E4' },
+  blocked: { label: 'Blocked', c: '#991B1B', bg: '#FDECEC' }, redacted: { label: 'Hidden', c: '#92400E', bg: '#FEF4E4' },
   warned: { label: 'Warned', c: '#854D0E', bg: '#FEF9C3' }, allowed: { label: 'Passed', c: '#065F46', bg: '#E7F6EF' },
 };
 const what = (r: GuardEvent) => r.hits.length

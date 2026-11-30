@@ -13,9 +13,15 @@ You find them in **Administration → AI Guardrails**.
 
 ![Settings](img/02-settings-1440.png)
 
-The 12 guardrails are in four boxes:
+**The strip at the top** sums it up: how many guardrails there are, how many are on, how many are locked, and the
+last 30 days of AI calls (all, blocked, with hidden parts). Click **on**, **off** or **locked** to show only those
+guardrails in the table (click **guardrails** to show all again). Click an AI-call number to open exactly the records
+it counts, the same as on the Activity page. **About the engines** shows which open-source engines are installed.
 
-| Box | Guardrail | What it does |
+**The table** lists the 12 guardrails in four groups, one line each. Each group band says how many of its guardrails
+are on ("4 of 4 on").
+
+| Group | Guardrail | What it does |
 |---|---|---|
 | Before the AI sees it | Hide personal data | Replaces names, e-mail addresses, phone numbers, national ID (CNIC) and card numbers before the text leaves CAIVA. You can also hide IP addresses and internal host names. |
 | | Hide passwords and keys | Replaces passwords, API keys, tokens, private keys and database connection strings. |
@@ -30,27 +36,34 @@ The 12 guardrails are in four boxes:
 | | Allowed AI tools only | The AI may only use the tools on the list. |
 | Record and limits | Record every AI call and keep within limits | Records every AI call; you can set a limit on AI calls per day, tokens per month and cost per month. |
 
-For each guardrail you choose:
+On each line you choose:
 
-- **On / Off** — the switch on the left.
-- **What it does when it finds something**: **Block** (stop the AI call, or throw the answer away),
+- **On / Off**: the switch on the left.
+- **Mode**, what it does when it finds something: **Block** (stop the AI call, or throw the answer away),
   **Hide** (replace the found text, then continue), **Warn** (continue, but show a warning in Activity) or
   **Log only** (continue and just record it).
-- **Applies to** — all AI features, or only the ones you tick.
+- **Applies to**: all AI features, or only some (click it to choose).
 
-When something is blocked, the feature does what it does when AI is not available — for example the asset
+**Click a guardrail** to see it in the panel on the right: what it does, which AI features it applies to (tick
+**All AI features** or pick them one by one), its options (for example *Also hide IP addresses and internal host
+names*, *Also ask the AI to double-check*, the allowed tools list, or the daily and monthly limits with what has been
+used so far) and the engine it runs on.
+
+When something is blocked, the feature does what it does when AI is not available. For example the asset
 importance suggestion falls back to CAIVA's built-in rules. Nothing breaks.
 
 ### Locked guardrails
 
-Seven guardrails are **locked for banks**: Hide personal data, Hide passwords and keys, Stop prompt attacks,
-Check facts, AI only suggests, A person approves changes, and Record every AI call. They are on by default.
-Only a user with the **Administrator** role can change them. Other users see a lock and the controls are greyed out;
-if they try anyway, CAIVA refuses and says why.
+Seven guardrails are **locked on** for every organisation: Hide personal data, Hide passwords and keys, Stop prompt
+attacks, Check facts, AI only suggests, A person approves changes, and Record every AI call. They show a small lock
+(hover it: *Locked on: only an Administrator can change this*). Only a user with the **Administrator** role can change
+them. For other users their controls are greyed out; if they try anyway, CAIVA refuses and says why.
 
 ![A locked guardrail for a non-Administrator](img/12-locked-non-admin.png)
 
 ### Save, Cancel, Reset
+
+The buttons are on the right of the strip. The strip also says how many changes are not saved yet.
 
 - **Save** stores your changes. They apply to new AI calls within 30 seconds.
 - **Cancel** throws away changes you have not saved.
@@ -60,13 +73,17 @@ Every save is written to **Audit Logs** with what changed, who changed it and wh
 
 ### Test a prompt
 
-At the bottom of Settings you can try any text without using the AI. CAIVA shows exactly what the AI would
-receive and what each guardrail did. The test uses the settings on screen, even if you have not saved them yet,
-so you can try a change first.
+Click **Test a prompt** on the strip to try any text without using the AI. Pick the AI feature, type a prompt or
+click an example (**Personal data**, **Prompt attack**, **Off-topic**; the examples use made-up text), and click
+**Run**. The test uses the settings on screen, even if you have not saved them yet, so you can try a change first.
+Each test is recorded in Activity.
+
+The result shows the **Overall result** (Passed, Hidden, Warned or Blocked), the text **Before** and **After** the
+checks with every hidden part marked (for example `<EMAIL_ADDRESS>`), and one line for each guardrail that acted.
 
 ![Test a prompt](img/05-test-a-prompt.png)
 
-Paste an AI answer in the second box to see the answer checks (facts, leaks, shape, confidence label):
+Paste an AI answer in the second box to see the answer checks too (facts, leaks, shape, confidence label):
 
 ![Answer checks](img/06-test-answer-checks.png)
 
@@ -74,8 +91,9 @@ Paste an AI answer in the second box to see the answer checks (facts, leaks, sha
 
 ![Activity](img/07-activity-1440.png)
 
-Activity shows every AI call in the last 7, 30 or 90 days: how many were blocked, had parts hidden, got a warning
-or passed; which AI features were used; which guardrails acted; calls per day; tokens and cost.
+Activity shows every AI call in the last 7, 30 or 90 days: the strip at the top counts how many were blocked, had
+parts hidden, got a warning or passed, and the tokens and cost; below it, which guardrails acted, which AI features
+were used and the calls per day; then the records themselves.
 
 **Every number can be clicked.** It opens the exact records it counts, with the same total. From there,
 **Open in register** shows them in the Records list at the bottom of the page, and the browser **Back** button
