@@ -139,7 +139,7 @@ export function ProblemPanel({ problem, onClose, onChanged }: { problem: any; on
           </div>
           {aiOpen && (
             <div className="mt-2">
-              <AiSuggest form="problem" ticket={problem.name} text={{ subject: problem.subject, description: problem.description, symptom, root_cause: rootCause }} fields={{ impact: [impact, setImpact], urgency: [urgency, setUrgency], symptom: [symptom, (v: string) => setSymptom(toEditorHtml(String(v ?? "")))], workaround: [workaround, (v: string) => setWorkaround(toEditorHtml(String(v ?? "")))] }} />
+              <AiSuggest form="problem" ticket={problem.name} text={{ subject: problem.subject, description: problem.description, symptom, root_cause: rootCause }} fields={{ impact: [impact, setImpact], urgency: [urgency, setUrgency], symptom: [symptom, (v: string) => setSymptom(toEditorHtml(String(v ?? ""), "markdown"))], workaround: [workaround, (v: string) => setWorkaround(toEditorHtml(String(v ?? ""), "markdown"))] }} />
             </div>
           )}
         </div>

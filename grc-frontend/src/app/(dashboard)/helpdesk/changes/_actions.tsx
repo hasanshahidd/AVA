@@ -228,7 +228,7 @@ export function PirModal({ change, onClose, onDone }: { change: any; onClose: ()
         <Field label="Lessons learned">
           <RichEditor value={lessons} onChange={setLessons} minHeight={120} placeholder="What went well, what to do differently next time" />
         </Field>
-        <div className="mt-3"><AiSuggest form="pir" ticket={String(change.name)} text={{ lessons_learned: lessons }} fields={{ outcome: [outcome, setOutcome], lessons_learned: [lessons, (v: string) => setLessons(toEditorHtml(v))] }} /></div>
+        <div className="mt-3"><AiSuggest form="pir" ticket={String(change.name)} text={{ lessons_learned: lessons }} fields={{ outcome: [outcome, setOutcome], lessons_learned: [lessons, (v: string) => setLessons(toEditorHtml(v, "markdown"))] }} /></div>
       </div>
     </Modal>
   );

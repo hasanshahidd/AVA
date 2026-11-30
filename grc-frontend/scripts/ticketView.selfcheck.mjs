@@ -9,21 +9,23 @@ const done = (process) => ({ process, status: "Resolved", status_category: "Reso
 // tabs adapt to the process
 assert.deepEqual(ticketTabs(open("incident")), ["conversation", "rca", "related", "details"], "every incident runs its own RCA (owner 30 Nov)");
 assert.deepEqual(ticketTabs(open("incident"), { isMajor: true }), ["conversation", "rca", "related", "details"]);
-assert.deepEqual(ticketTabs(open("problem")), ["rca", "conversation", "related", "details"], "owner G6: Root cause first, with the record in it");
+assert.deepEqual(ticketTabs(open("problem")), ["conversation", "rca", "related", "details"], "r14: Conversation first on every process");
 assert.deepEqual(ticketTabs(open("change")), ["conversation", "change", "related", "details"], "plan, risk, CAB, release: numbered Change steps");
 assert.equal(tabLabel("approvals", open("service_request")), "Approvals");
 assert.equal(tabLabel("rca", open("problem")), "Root cause");
 for (const k of Object.keys(TAB_SUB)) assert.ok(TAB_SUB[k].length > 10, `${k} explains itself`);
-assert.deepEqual(ticketTabs(open("service_request")), ["conversation", "related", "details"]);
-assert.deepEqual(ticketTabs(open("service_request"), { hasApproval: true }), ["conversation", "approvals", "related", "details"]);
+assert.deepEqual(ticketTabs(open("service_request")), ["conversation", "work", "related", "details"], "r14: fulfilment is the Work tab");
+assert.deepEqual(ticketTabs(open("service_request"), { hasApproval: true }), ["conversation", "work", "related", "details"], "its approval sits in Work");
+assert.equal(pickTab("approvals", ticketTabs(open("service_request"), { hasApproval: true })), "work", "old ?tab=approvals links land on Work");
+assert.equal(tabLabel("change", open("change")), "Work");
 assert.deepEqual(ticketTabs({ process: null }), ["conversation", "rca", "related", "details"], "no process reads as an incident");
 
 // a URL tab the ticket doesn't have falls back
 const pt = ticketTabs(open("problem"));
 assert.equal(pickTab("rca", pt), "rca");
 assert.equal(pickTab("problem", pt), "rca", "old ?tab=problem links open Root cause");
-assert.equal(pickTab("change", pt), "rca", "a problem opens on its first tab");
-assert.equal(pickTab(null, pt), "rca");
+assert.equal(pickTab(null, pt), "conversation", "r14: a problem opens on Conversation too");
+assert.equal(pickTab("change", pt), "conversation", "a tab the problem lacks falls back to its first tab");
 assert.equal(pickTab("nonsense", ticketTabs(open("incident"))), "conversation");
 
 // finished = resolved, closed or cancelled
@@ -145,3 +147,30 @@ assert.equal(ai({ process: "problem", status: "Closed" }, false).label, "View ro
 assert.equal(ai(open("problem"), false).label, "Run root-cause analysis");
 
 console.log("ticketView self-check: ok");
+
+// r14: system events fold into one line; the #82 team ping-pong becomes one group
+{
+  const { foldSystem, systemSummary } = await import("../src/app/(dashboard)/helpdesk/tickets/[name]/_timeline.ts");
+  const ev = ["SLA escalation L2: first-response SLA breached", "moved to team Support Rotation",
+    "Moved to Support Rotation: auto-assigned to admin@caiva.io", "moved to team Finance Ops", "cleared team",
+    "moved to team IT Helpdesk", "assigned to Tahir.Ikram@caiva.io", "cleared team"];
+  assert.equal(systemSummary(ev), "8 system events (escalations, team moves, assignments)");
+  assert.deepEqual(foldSystem(ev), [{ kind: "one", index: 0 }, { kind: "group", indexes: [1, 2, 3, 4, 5] },
+    { kind: "one", index: 6 }, { kind: "one", index: 7 }]);
+  assert.deepEqual(foldSystem(["moved to team A", "moved to team B"]), [{ kind: "one", index: 0 }, { kind: "one", index: 1 }], "two moves stay as they are");
+  assert.equal(systemSummary(["replied"]), "1 system event");
+}
+console.log("r14 timeline fold self-check: ok");
+
+// r14: Resolve's Fill with AI (replace a few words after a confirm, else insert below) and remediation steps
+{
+  const { aiNotesAction, remediationSteps } = await import("../src/app/(dashboard)/helpdesk/tickets/[name]/_resolve_ai.ts");
+  assert.equal(aiNotesAction(""), "fill");
+  assert.equal(aiNotesAction("<p><br></p>"), "fill", "an empty editor counts as empty");
+  assert.equal(aiNotesAction("<p>rebooted it</p>"), "ask", "a few words: replace after a confirm");
+  assert.equal(aiNotesAction("<p>" + "Replaced the faulty SFP on core switch two and re-ran the test. ".repeat(2) + "</p>"), "insert");
+  assert.deepEqual(remediationSteps("Patch now.\n\n1. Download **KB5034441**\n2. Install it\n- Reboot the host\nnot a step"),
+    ["Download KB5034441", "Install it", "Reboot the host"]);
+  assert.deepEqual(remediationSteps("<ol><li>Stop the service</li><li>Apply the patch</li></ol>"), ["Stop the service", "Apply the patch"]);
+}
+console.log("r14 resolve self-check: ok");
