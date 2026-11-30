@@ -37,7 +37,10 @@ function useWatchers(name: string) {
 const watchersChanged = () => window.dispatchEvent(new Event(WATCH_EVENT));
 
 // ── header menu ──────────────────────────────────────────────────────────────
-export function MoreMenu({ name, data }: { name: string; data: any }) {
+/** One header More-menu action (owner #30): Escalate, Convert, Raise change, Declare major, Incident report. */
+export type MoreItem = { key: string; label: string; title: string; icon: React.ReactNode; onClick: () => void; danger?: boolean };
+
+export function MoreMenu({ name, data, items = [] }: { name: string; data: any; items?: MoreItem[] }) {
   const router = useRouter();
   const { hasPermission } = usePermissions();
   const canEdit = hasPermission("helpdesk:tickets:edit");
@@ -65,19 +68,26 @@ export function MoreMenu({ name, data }: { name: string; data: any }) {
       {links.merged_into && chip("Merged into", links.merged_into)}
       {links.split_from && chip("Split from", links.split_from)}
       <div className="relative">
-        <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}
+        <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} title="More actions: escalate, convert, watch, merge, split"
           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-600 hover:bg-slate-50">
           More <ChevronDown size={14} />
         </button>
         {open && (
-          <div role="menu" className="absolute right-0 z-30 mt-1 w-52 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-            <button role="menuitem" className={item} onClick={toggleWatch}>
+          <div role="menu" className="absolute right-0 z-30 mt-1 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+            {items.map((it) => (
+              <button key={it.key} role="menuitem" title={it.title} className={`${item} ${it.danger ? "!text-red-700" : ""}`}
+                onClick={() => { setOpen(false); it.onClick(); }}>
+                {it.icon} {it.label}
+              </button>
+            ))}
+            {items.length > 0 && <div className="my-1 border-t border-slate-100" />}
+            <button role="menuitem" className={item} onClick={toggleWatch} title="Get notified of every reply and change on this ticket">
               {w?.watching ? <><EyeOff size={14} /> Stop watching</> : <><Eye size={14} /> Watch this ticket</>}
             </button>
-            <button role="menuitem" className={item} disabled={!canEdit || !!links.merged_into} onClick={() => { setOpen(false); setDialog("merge"); }}>
+            <button role="menuitem" className={item} disabled={!canEdit || !!links.merged_into} title="Close this ticket as a duplicate of another and move its thread there" onClick={() => { setOpen(false); setDialog("merge"); }}>
               <GitMerge size={14} /> Merge into another ticket…
             </button>
-            <button role="menuitem" className={item} disabled={!canEdit} onClick={() => { setOpen(false); setDialog("split"); }}>
+            <button role="menuitem" className={item} disabled={!canEdit} title="Make a new ticket from one message of this thread" onClick={() => { setOpen(false); setDialog("split"); }}>
               <Scissors size={14} /> Split a message out…
             </button>
           </div>

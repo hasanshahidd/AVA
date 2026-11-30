@@ -80,8 +80,10 @@ export function ticketStages(t: LifecycleTicket): Stage[] {
     : {
         key: "assigned",
         label: "Assigned",
-        done: !!(t.agent || t.team),
-        detail: t.agent || t.team || (started ? "Not assigned" : "Not yet assigned — routes by department"),
+        // owner #23: a team alone is not an assignment: the step is done once a PERSON has it, and says both
+        done: !!t.agent,
+        detail: [t.team ? `Team: ${t.team}` : started || t.agent ? null : "Team: routes by department",
+          `Person: ${t.agent || "not assigned yet"}`].filter(Boolean).join("\n"),
       };
 
   const progress: Stage = {
@@ -194,7 +196,7 @@ export function TicketLifecycle({ t }: { t: LifecycleTicket }) {
               {s.ended ? <X size={13} strokeWidth={3} /> : s.done ? <Check size={13} strokeWidth={3} /> : skipped ? "–" : i + 1}
             </span>
             <span className={`mt-1.5 text-[12px] font-semibold ${reached ? "text-[#0F172A]" : "text-slate-400"}`}>{s.label}</span>
-            {s.detail && <span className="mt-0.5 break-words text-[11px] leading-snug text-slate-500">{s.detail}</span>}
+            {s.detail && <span className="mt-0.5 whitespace-pre-line break-words text-[11px] leading-snug text-slate-500">{s.detail}</span>}
             {s.dueLabel && (
               <span className={`mt-0.5 break-words text-[11px] font-medium leading-snug ${overdue ? "text-rose-600" : "text-amber-700"}`}>
                 {overdue ? `Overdue · ${s.dueLabel.replace(/^Reply due |^Resolve by /, "was due ")}` : s.dueLabel}

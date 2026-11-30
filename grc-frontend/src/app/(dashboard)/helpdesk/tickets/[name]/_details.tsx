@@ -46,14 +46,13 @@ export function DetailsTab({ t, data, name, canEdit, act, reload, onNote }: {
       </Card>
 
       <Card title="Record" sub="Where it came from and how it went.">
-        <RailRow label="Source">
-          {t.source_kind === "vulnerability" && t.source_finding_id ? (
-            <Link href={`/vulnerabilities/${encodeURIComponent(String(t.source_finding_id))}`} className="font-medium text-[var(--color-base)] hover:underline">
-              {t.source || "Vulnerability finding"}
-            </Link>
-          ) : (t.source || <span className="text-slate-400">Not recorded</span>)}
-        </RailRow>
-        <RailRow label="Created">{fmtDateTime(t.created || t.creation)}</RailRow>
+        {/* owner #29: where it came from and when, as one compact meta line */}
+        <p className="m-0 mb-1 text-[12px] text-[#64748B]">
+          Raised {t.source_kind === "vulnerability" && t.source_finding_id ? (
+            <>from <Link href={`/vulnerabilities/${encodeURIComponent(String(t.source_finding_id))}`} className="font-medium text-[var(--color-base)] hover:underline">
+              {t.source || "a vulnerability finding"}</Link></>
+          ) : t.source ? <>via <span className="font-medium text-[#334155]">{t.source}</span></> : null} on {fmtDateTime(t.created || t.creation)}
+        </p>
         {t.feedback_rating ? <RailRow label="Satisfaction"><span title={`${stars} out of 5`}>{"★".repeat(stars)}<span className="ml-1 text-xs text-slate-400">{stars}/5</span></span></RailRow> : null}
         {t.feedback_comment && (
           <div className="mt-1 rounded-lg bg-[#F9FAFC] px-3 py-2">

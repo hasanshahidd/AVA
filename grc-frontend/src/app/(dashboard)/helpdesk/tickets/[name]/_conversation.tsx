@@ -16,6 +16,8 @@ import { KbFileChips } from "../../_kbfiles";
 import { ClusterSuggestion } from "./_cluster";
 import { AiTicketSuggestions } from "./_ai_suggest";
 import { AgentAssist } from "./_assist";
+import { ApplyMacro } from "./_macro";
+import { isFinished } from "./_view";
 
 // Markdown renderer for the ticket description. The default `prose` scale blew
 // the finding's `#` heading up to a page-title H1 and dropped list markers
@@ -117,11 +119,17 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
     if (await act("reply", body, isComment ? "Note added." : "Reply logged.")) { resetDraft(); setThread(isComment ? "comments" : "replies"); }
   };
   const to = t.contact || t.raised_by || t.customer || "the requester";
+  const finished = isFinished(t);
 
   return (
     <div className="space-y-3">
-      <AiTicketSuggestions name={name} onChanged={reload} />
-      <ClusterSuggestion name={name} block={data?.cluster_suggestion} onChanged={reload} />
+      {/* owner #27: ONE inline AI result area (the header AI menu is the only entry point); it shows only when there
+          is something: the menu's summary / reply draft, the AI classification of a channel ticket, a suspected
+          major incident. Empty = not rendered. */}
+      <section aria-label="AI on this ticket" className="space-y-2 empty:hidden">
+          <AiTicketSuggestions name={name} onChanged={reload} />
+        <ClusterSuggestion name={name} block={data?.cluster_suggestion} onChanged={reload} />
+      </section>
 
       {t.description && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -184,6 +192,8 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
                   {cannedList.map((c) => <option key={c.name} value={c.name}>{c.title || c.name}</option>)}
                 </select>
               )}
+              {/* owner #30: macros run from the composer (a saved reply + its actions in one go) */}
+              {mode === "reply" && !finished && <ApplyMacro name={name} onDone={(m) => { onNote(m); reload(); setOpen(false); resetDraft(); }} />}
               <button onClick={() => { setOpen(false); resetDraft(); }} className="ml-auto rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600" title="Close the composer" aria-label="Close the composer"><XCircle size={16} /></button>
             </div>
             <div className="mb-2 text-[11px] text-slate-400">

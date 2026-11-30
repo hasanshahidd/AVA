@@ -9,7 +9,10 @@ export const TAB_LABEL: Record<TabId, string> = {
 };
 export const ALL_TABS = Object.keys(TAB_LABEL) as TabId[];
 
-export type ViewTicket = { process?: string | null; status_category?: string | null; status?: string | null };
+export type ViewTicket = {
+  process?: string | null; status_category?: string | null; status?: string | null; priority?: string | null;
+  agent?: string | null; team?: string | null; first_responded_on?: string | null;
+};
 
 export const processOf = (t: ViewTicket) => (t.process || "incident").toLowerCase();
 
@@ -29,8 +32,8 @@ export function ticketTabs(t: ViewTicket, o: { isMajor?: boolean; hasApproval?: 
   const p = processOf(t);
   const tabs: TabId[] = ["conversation"];
   if (p === "problem") tabs.push("problem");
+  // owner #26: the incident report lives in Reports (opened from the header More menu), not in a ticket tab
   if (hasRca(t, !!o.isMajor)) tabs.push("rca");
-  else if (p === "incident") tabs.push("report");
   if (p === "change") tabs.push("change");
   if (p === "change" || o.hasApproval) tabs.push("approvals");
   tabs.push("related", "details", "activity");
@@ -61,8 +64,54 @@ export function headerActions(t: ViewTicket, o: { isMajor?: boolean; isChild?: b
   if (o.canManage && open && (p === "incident" || p === "problem")) out.push("raise_change");
   if (o.canManage && p === "incident" && open && !o.isMajor && !o.isChild) out.push("declare_major");
   if (o.canEdit && open && hasRca(t, !!o.isMajor)) out.push("run_rca");
-  if (hasRca(t, !!o.isMajor) && o.rcaApproved) out.push("incident_report");
+  // owner #26: Reports → Incident reports, for a major or P1/P2 incident whose RCA is approved
+  if (p === "incident" && (o.isMajor || isP1P2(t)) && o.rcaApproved) out.push("incident_report");
   return out;
+}
+
+export const isP1P2 = (t: ViewTicket) => /^P[12]\b/i.test((t.priority || "").trim());
+
+/** Reports → Incident reports pre-filled with this ticket (the Reports builder owns that page). */
+export const incidentReportHref = (name: string) => `/helpdesk/reports/incident-reports?ticket=${encodeURIComponent(name)}`;
+
+const NOT_STARTED = ["", "new", "open", "draft", "submitted", "assigned", "pending approval"];
+
+export type NextStep = { title: string; text: string; cta: "assign_me" | "start" | "resolve" | "close" | null; note?: string };
+
+/** owner #24: the stepper's call to action: what happens next on this ticket and who does it. */
+export function nextStep(t: ViewTicket, o: { canResolve?: boolean; autoCloseDays?: number | null; fromAlert?: boolean }): NextStep | null {
+  if (processOf(t) === "change") return null; // a change moves through its own approval lifecycle (Change tab)
+  if (isClosed(t)) return null;
+  const alert = o.fromAlert
+    ? "This ticket was opened by a monitoring alert: it resolves itself when the alert's recovery arrives (if the integration allows it)."
+    : "Nothing resolves this ticket on its own: only tickets opened by a monitoring alert auto-resolve, when the alert recovers.";
+  if (isFinished(t)) {
+    return {
+      title: "Next: Close",
+      text: o.autoCloseDays
+        ? `It closes automatically after ${o.autoCloseDays} day${o.autoCloseDays === 1 ? "" : "s"} unless the requester replies or reopens it. Close it now once they confirm the fix.`
+        : "Close it once the requester confirms the fix. Until then they can reopen it.",
+      cta: "close",
+    };
+  }
+  if (!t.agent) {
+    return {
+      title: "Next: Assign",
+      text: t.team
+        ? `The ${t.team} team has it, but no person yet. Pick someone in Assignee (right), or take it yourself.`
+        : "Pick a team and a person in the Properties panel (right), or take it yourself.",
+      cta: "assign_me",
+    };
+  }
+  const label = (t.status || "").toLowerCase();
+  if (!t.first_responded_on && NOT_STARTED.includes(label) && (t.status_category || "").toLowerCase() !== "paused") {
+    return { title: "Next: Start work", text: "Reply to the requester, or move it to In progress so everyone sees it is being worked.", cta: "start", note: alert };
+  }
+  return {
+    title: "Next: Resolve",
+    text: "When the fix is done, click Resolve: you add a resolution code and notes, and the requester is told.",
+    cta: o.canResolve ? "resolve" : null, note: alert,
+  };
 }
 
 export type AiItem = { id: "reply" | "summary" | "resolution" | "rca" | "kb"; label: string; hint: string; disabled?: string };
@@ -71,9 +120,9 @@ export type AiItem = { id: "reply" | "summary" | "resolution" | "rca" | "kb"; la
 export function aiMenu(t: ViewTicket, o: { isMajor?: boolean; canEdit?: boolean; canResolve?: boolean }): AiItem[] {
   const done = isFinished(t);
   const items: AiItem[] = [
-    { id: "reply", label: "Suggest a reply", hint: "Drafts a reply from your knowledge base into the reply box.",
+    { id: "reply", label: "Draft a reply", hint: "Searches the knowledge base first and drafts from the best article (cited); with no match, an AI draft.",
       disabled: isClosed(t) ? "This ticket is closed: reopen it to reply." : undefined },
-    { id: "summary", label: "Summarise the thread", hint: "A short summary: what is needed, done so far, next step." },
+    { id: "summary", label: "Summarise the thread", hint: "A short summary: what is needed, what was done, the next step." },
     { id: "resolution", label: "Suggest a resolution", hint: "Opens Resolve with the AI's resolution code and notes.",
       disabled: done ? "This ticket is already resolved." : !o.canResolve ? "This ticket can't be resolved from here yet." : undefined },
     { id: "rca", label: "Run root-cause analysis", hint: "Collects the evidence and writes a draft RCA for review.",

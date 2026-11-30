@@ -14,6 +14,7 @@ import { withParams } from "@/lib/queryString";
 import { ErrorBanner, Loading, useHd } from "../../_ui";
 import { BackLink } from "../../_back";
 import { TicketLifecycle } from "./_lifecycle";
+import { NextStepBar } from "./_nextstep";
 import { RelatedTickets } from "./_related";
 import { ImpactedCis } from "./_impacted";
 import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
@@ -160,6 +161,7 @@ export default function TicketDetail() {
             <TicketHowTo />
             {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
             <TicketLifecycle t={t} />
+            <NextStepBar t={t} data={data} canEdit={canEdit} act={act} assign={assign} onResolve={() => setResolving(true)} />
             <MajorIncident t={t} major={major} name={id} onChanged={reload} declaring={declaring} onDeclaring={setDeclaring} />
           </div>
           <div role="tablist" aria-label="Ticket sections" className="sticky top-0 z-10 mt-3 flex gap-0.5 overflow-x-auto border-b border-slate-200 bg-[#F6F7FB] px-6">
