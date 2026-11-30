@@ -36,10 +36,11 @@ export function ResolveDialog({ t, rca, canAuthorKb, onClose, onResolved }: {
   onResolved: (msg: string) => void;
 }) {
   const { data } = useHd<{ codes: string[] }>("/helpdesk/resolution-codes");
-  const cap = useHd<{ mode: string; ai: boolean }>("/helpdesk/kb/capture-settings").data;
-  const capturing = !!cap?.ai && cap.mode !== "off";
+  const cap = useHd<{ mode: string; ai: boolean; skip_codes?: string[] }>("/helpdesk/kb/capture-settings").data;
   const [publishKb, setPublishKb] = useState(false);
   const [code, setCode] = useState("");
+  // deploy 4: a code set to be skipped writes no article, so capture (and its line) only applies to a code that does
+  const capturing = !!cap?.ai && cap.mode !== "off" && !(cap.skip_codes || []).includes(code);
   const [notes, setNotes] = useState("");
   const [notify, setNotify] = useState(true);
   const [kb, setKb] = useState(false);
