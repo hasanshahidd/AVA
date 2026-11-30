@@ -21,7 +21,6 @@ import {
 import { applyLocal } from '@/lib/interactive/localEntity';
 import { toAdvisoryRows, type AdvisoryRow } from '@/lib/interactive/cData';
 import { ADV_FACETS, ADV_GET, ADV_STATUS, advisoryAssetsTarget } from '@/lib/interactive/entities/advisories';
-import { idList, useInventoryIds } from '@/lib/interactive/cHooks';
 import { SEV } from '@/lib/interactive/tokens';
 import { useUrlState } from '@/lib/interactive/nav';
 
@@ -41,6 +40,8 @@ interface AffectedAsset {
   asset_id: number;
   asset_name: string;
   host?: string | null;
+  /** an AI-pentest ad-hoc target: affected, but kept out of the inventory register */
+  adhoc?: boolean;
   items: { advisory_id: number; advisory_title: string; cve_id: string }[];
 }
 
@@ -207,7 +208,10 @@ export default function AdvisoriesPage() {
   }, [advisories, rows, listFilters, s.q, s.matchOn]);
   /** rows under the page cross-filter with this datum on top (its own dimension lifted) */
   const under = (d: Record<string, string> = {}): AdvisoryRow[] => applyLocal(rows, merge(pf.filters, d), ADV_FACETS, ADV_GET);
-  const affectedIds = useInventoryIds(Array.from(new Set(under().flatMap((r) => r.affected_asset_ids))));
+  // Every affected asset, AI-pentest ad-hoc targets included (the inventory register hides those, so
+  // this opens the page's own affected-assets list, which shows exactly these ids).
+  const affectedIds = new Set(under().flatMap((r) => r.affected_asset_ids));
+  const affectedList = (affectedData?.assets ?? []).filter((a) => affectedIds.has(a.asset_id));
 
   // Group the filtered list hierarchically: region → source → advisories.
   // Region order = REGION_ORDER then name; sources A–Z within a region.
@@ -358,9 +362,8 @@ export default function AdvisoriesPage() {
           { l: 'Advisories', hint: 'Open the list', entity: 'advisories', f: {}, n: under().length, title: undefined },
           { l: 'Not resolved (status open)', hint: `${under({ status: 'open', checked: '0' }).length} not yet matched against assets`, entity: 'advisories', f: { status: 'open' }, n: under({ status: 'open' }).length, title: undefined },
           { l: 'Affecting our assets', hint: 'Advisories with an affected asset', entity: 'advisories', f: { has_exposure: '1' }, n: under({ has_exposure: '1' }).length, title: undefined },
-          { l: 'Assets affected', hint: 'See which assets', entity: 'assets', f: { id: idList(affectedIds) }, n: affectedIds.length, title: 'Assets affected by advisories' },
         ] as const).map((k) => (
-          <Drill as="div" key={k.l} entity={k.entity} filters={k.f} count={k.n} label={k.l} title={k.title} variant="none" scope={k.entity === 'assets' ? 'none' : 'page'}
+          <Drill as="div" key={k.l} entity={k.entity} filters={k.f} count={k.n} label={k.l} title={k.title} variant="none" scope="page"
             className="cw-card group flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:border-[var(--color-primary)]">
             <div className="min-w-0">
               <p className="text-[11px] font-medium cw-text-muted">{k.l}</p>
@@ -369,6 +372,14 @@ export default function AdvisoriesPage() {
             <p className="text-xl font-semibold leading-none cw-text-default">{k.n}</p>
           </Drill>
         ))}
+        <button onClick={() => setAffectedOpen(true)} data-tile-assets-affected={affectedList.length}
+          className="cw-card group flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:border-[var(--color-primary)]">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium cw-text-muted">Assets affected</p>
+            <p className="mt-0.5 text-[10px] font-medium text-[var(--color-primary)]">See which assets →</p>
+          </div>
+          <p className="text-xl font-semibold leading-none cw-text-default">{affectedList.length}</p>
+        </button>
         <button onClick={() => setSourcesOpen(true)}
           className="cw-card group flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:border-[var(--color-primary)]">
           <div className="min-w-0">
@@ -689,14 +700,14 @@ export default function AdvisoriesPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/30" onClick={() => setAffectedOpen(false)} />
           <div className="relative flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-[var(--color-surface)] shadow-xl">
-            <div className="flex items-center justify-between bg-[var(--color-primary)] px-5 py-4 text-white">
-              <h2 className="flex items-center gap-2 text-base font-bold"><Server size={18} /> Affected assets</h2>
-              <button onClick={() => setAffectedOpen(false)} className="rounded p-1 hover:bg-white/20"><X size={18} /></button>
+            <div className="flex items-center justify-between !bg-primary-700 px-5 py-4 !text-white">
+              <h2 className="flex items-center gap-2 text-base font-bold !text-white"><Server size={18} /> Affected assets ({affectedList.length})</h2>
+              <button onClick={() => setAffectedOpen(false)} className="rounded p-1 hover:bg-white/20" aria-label="Close"><X size={18} /></button>
             </div>
             <div className="flex-1 overflow-y-auto p-5">
               {!affectedData ? (
                 <div className="flex justify-center py-10"><Loader2 className="animate-spin cw-text-muted" /></div>
-              ) : affectedData.assets.length === 0 ? (
+              ) : affectedList.length === 0 ? (
                 <div className="py-10 text-center cw-text-muted">
                   <Server className="mx-auto mb-3 h-10 w-10" />
                   <p>No assets are affected yet.</p>
@@ -704,10 +715,20 @@ export default function AdvisoriesPage() {
                 </div>
               ) : (
                 <ul className="space-y-3">
-                  {affectedData.assets.map((a) => (
-                    <li key={a.asset_id} className="rounded-lg border border-[var(--color-border)] p-4">
+                  {affectedList.map((a) => (
+                    <li key={a.asset_id} className="rounded-lg border border-[var(--color-border)] p-4" data-affected-asset={a.asset_id}>
                       <div className="flex items-center justify-between gap-2">
-                        <p className="font-medium cw-text-default">{a.asset_name}{a.host ? <span className="cw-text-muted"> · {a.host}</span> : null}</p>
+                        <p className="min-w-0 font-medium cw-text-default">
+                          {a.adhoc ? a.asset_name : (
+                            <button onClick={() => { setAffectedOpen(false); router.push(`/assets/${a.asset_id}`); }}
+                              className="text-left hover:text-[var(--color-primary)] hover:underline">{a.asset_name}</button>
+                          )}
+                          {a.host ? <span className="cw-text-muted"> · {a.host}</span> : null}
+                          {a.adhoc && (
+                            <span className="ml-2 rounded bg-[var(--color-subtle)] px-1.5 py-0.5 text-[10px] font-medium cw-text-muted"
+                              title="A target added for an AI pentest run. It is not part of the inventory register.">AI pentest target · not in inventory</span>
+                          )}
+                        </p>
                         <span className="text-xs cw-text-muted">{a.items.length} finding{a.items.length === 1 ? '' : 's'}</span>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
