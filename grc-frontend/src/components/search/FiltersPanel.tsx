@@ -106,7 +106,7 @@ function Values({ d, value, set }: { d: FilterDef; value: string; set: (v: strin
   );
 }
 
-export function FiltersPanel({ cat, picks, onChange, single = false, typeKeys, counts, className = '' }: {
+export function FiltersPanel({ cat, picks, onChange, single = false, typeKeys, counts, only, className = '' }: {
   cat: FilterCatalogue | undefined; picks: Picks; onChange: (p: Picks) => void;
   /** Explore lists one record type: "What to search" becomes a single choice. */
   single?: boolean;
@@ -114,12 +114,15 @@ export function FiltersPanel({ cat, picks, onChange, single = false, typeKeys, c
   typeKeys?: string[];
   /** Matches per type for the current search; shown instead of the type's total. */
   counts?: Record<string, number | undefined>;
+  /** A dashboard offers only the filters its cards can apply; the rest are named as not available there. */
+  only?: string[];
   className?: string;
 }) {
   if (!cat) return <div className={`px-3 py-3 text-[12px] text-[#64748B] ${className}`} data-filters-panel aria-busy>Loading the filters from your data…</div>;
   const types = cat.types.filter((t) => !typeKeys || typeKeys.includes(t.key));
   const scope = picks.types.length ? picks.types : typeKeys ?? [];                  // the types the filters must reach
-  const shown = cat.filters.filter((d) => applies(d, scope)), hidden = cat.filters.filter((d) => !applies(d, scope));
+  const ok = (d: FilterDef) => (only ? only.includes(d.key) : applies(d, scope));
+  const shown = cat.filters.filter(ok), hidden = cat.filters.filter((d) => !ok(d));
   const flipType = (k: string) => onChange({ ...picks, types: single ? [k] : picks.types.includes(k) ? picks.types.filter((x) => x !== k) : [...picks.types, k] });
   const set = (key: string, v: string) => onChange({ ...picks, f: Object.fromEntries(Object.entries({ ...picks.f, [key]: v }).filter(([, x]) => x)) });
   return (
@@ -156,7 +159,7 @@ export function FiltersPanel({ cat, picks, onChange, single = false, typeKeys, c
         ))}
         {hidden.length > 0 && (
           <p className="m-0 pt-1.5 text-[11px] leading-[1.45] text-[#94A3B8]" data-filters-hidden={hidden.map((d) => d.key).join(',')}>
-            Hidden for this selection: {hidden.map((d) => `${d.label} (applies to ${names(cat, d.applies)})`).join(' · ')}.
+            {only ? `Not available on this page (its cards cannot apply them): ${hidden.map((d) => d.label).join(' · ')}.` : `Hidden for this selection: ${hidden.map((d) => `${d.label} (applies to ${names(cat, d.applies)})`).join(' · ')}.`}
           </p>
         )}
       </div>

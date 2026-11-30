@@ -112,8 +112,10 @@ export function DrillOr({ href, children, className = '', ...p }: DrillProps & {
 export function NotFiltered() {
   const pf = usePageFilters();
   if (!pf.active) return null;
+  const keys = Object.keys(pf.filters), q = keys.includes('q');
+  const words = q ? (keys.length > 1 ? 'not filtered by search or filters' : 'not filtered by search') : 'not filtered';
   return (
-    <span data-not-filtered title="The page filter is about findings; this tile's source cannot apply it, so it still shows every record."
-      className="shrink-0 cursor-help rounded-full border border-dashed border-[#CBD5E1] px-2 py-[1px] text-[10.5px] font-medium leading-[1.5] text-[#64748B]">not filtered</span>
+    <span data-not-filtered title={`The page ${q ? 'search and filters are' : 'filter is'} about findings; this tile's source cannot apply ${q ? 'them' : 'it'}, so it still shows every record.`}
+      className="shrink-0 cursor-help whitespace-nowrap rounded-full border border-dashed border-[#CBD5E1] px-2 py-[1px] text-[10.5px] font-medium leading-[1.5] text-[#64748B]">{words}</span>
   );
 }

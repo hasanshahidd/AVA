@@ -247,7 +247,7 @@ export default function RiskPostureWorkspace() {
     .sort((a, b) => (b.n ?? 0) - (a.n ?? 0));
 
   // Risk concentration = the page's register: the ranked host list under the page filters AND its own ?f.* filters.
-  const concentration = applyRiskFilters(allAssets, merge(pf.filters, search.filters), search.q, search.matchOn) as AssetRow[];
+  const concentration = applyRiskFilters(allAssets, merge(pf.filters, search.filters), search.q || undefined, search.matchOn) as AssetRow[];   // empty box: the page search (?pf.q) applies
   return (
     <Shell weightsOpen={weightsOpen} setWeightsOpen={setWeightsOpen}>
       {/* ── Hero strip — the only full-width element ── */}
@@ -393,7 +393,7 @@ export default function RiskPostureWorkspace() {
         {/* Row 2B — Risk concentration (searchable ranked list of all assets) */}
         <Card title="Risk concentration" sub="Every host ranked by score · open the breakdown" menu={<TileMenu entity="riskAssets" filters={search.filters} title="Hosts ranked by risk" />}>
           <SmartSearch entity="riskAssets" value={search} onChange={setSearch} placeholder="Search assets…  ( / )" className="mb-2">
-            <span className="whitespace-nowrap text-[11.5px] text-[#64748B]"><b className="tabular-nums text-[#0F172A]" data-register-total={concentration.length}><Drill entity="riskAssets" scope="none" filters={search.filters} count={concentration.length} disabled={!!search.q} label="Hosts in this ranked list" variant="text" as="span">{nfmt(concentration.length)}</Drill></b> hosts</span>
+            <span className="whitespace-nowrap text-[11.5px] text-[#64748B]"><b className="tabular-nums text-[#0F172A]" data-register-total={concentration.length}><Drill entity="riskAssets" scope="none" filters={merge(pf.filters, search.filters)} count={concentration.length} disabled={!!search.q} label="Hosts in this ranked list" variant="text" as="span">{nfmt(concentration.length)}</Drill></b> hosts</span>
           </SmartSearch>
           {/* a filter that arrived in ?f.* but this list cannot apply (e.g. a telemetry state) is shown, never dropped silently */}
           <NotApplied entity="riskAssets" filters={search.filters} onRemove={(k) => setSearch({ ...search, filters: Object.fromEntries(Object.entries(search.filters).filter(([x]) => x !== k)) })} />

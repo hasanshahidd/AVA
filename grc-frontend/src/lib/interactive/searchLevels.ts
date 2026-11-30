@@ -22,6 +22,7 @@ export type Level = {
   types?: string[];                        // search-engine record types of this level
   base?: (m: RegExpMatchArray) => string;  // a pinned query (records of ONE asset, ONE run)
   rows?: string;                           // CSS selector of the listed rows (default: the largest table)
+  pf?: 'findings' | 'riskAssets';          // a dashboard whose cards follow the page cross-filter (?pf.*): Enter and Filters write it
 };
 
 const L = (id: string, module: string, sub: string, path: RegExp, rest: Partial<Level> & { scope: string }): Level => ({ id, module, sub, path, ...rest });
@@ -29,13 +30,13 @@ const own = (id: string, module: string, sub: string, path: RegExp, scope: strin
 const VULN = ['findings', 'cves', 'advisories'];
 
 export const LEVELS: Level[] = [
-  L('performance', 'Performance', 'Dashboard', /^\/dashboard$/, { mode: 'records', scope: 'Performance: a tile or metric, or the assets and vulnerabilities behind it', types: ['assets', 'findings', 'advisories', 'hosts', 'agents', 'pentest_findings'] }),
+  L('performance', 'Performance', 'Dashboard', /^\/dashboard$/, { mode: 'records', pf: 'findings', scope: 'Performance: a tile or metric, or the assets and vulnerabilities behind it', types: ['assets', 'findings', 'advisories', 'hosts', 'agents', 'pentest_findings'] }),
 
   // the register and scan panes keep their own plain box; the level strip adopts it (scope, column filters, N of M, Search everywhere)
   L('vuln-register', 'Vulnerabilities', 'Register', /^\/vulnerabilities$/, { when: { pane: ['reg'] }, scope: 'vulnerabilities in this register', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-scan', 'Vulnerabilities', 'Scan', /^\/vulnerabilities$/, { when: { pane: ['scan'] }, scope: 'scan results by asset or CVE', noun: 'vulnerabilities', types: ['findings', 'assets', 'cves'] }),
   L('vuln-ctem', 'Vulnerabilities', 'CTEM', /^\/vulnerabilities$/, { when: { pane: ['ctem'] }, mode: 'records', scope: 'the vulnerabilities CTEM works on', noun: 'vulnerabilities', types: ['findings'] }),
-  L('vuln-overview', 'Vulnerabilities', 'Overview', /^\/vulnerabilities$/, { mode: 'records', scope: 'vulnerabilities, CVEs and advisories behind this overview', types: VULN }),
+  L('vuln-overview', 'Vulnerabilities', 'Overview', /^\/vulnerabilities$/, { mode: 'records', pf: 'findings', scope: 'vulnerabilities, CVEs and advisories behind this overview', types: VULN }),
   L('vuln-sla', 'Vulnerabilities', 'SLA', /^\/vulnerabilities\/sla$/, { scope: 'the SLA list on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-exceptions', 'Vulnerabilities', 'Exceptions', /^\/vulnerabilities\/exceptions$/, { scope: 'the exceptions on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-departments', 'Vulnerabilities', 'Departments', /^\/vulnerabilities\/departments$/, { scope: 'departments and their vulnerabilities', noun: 'vulnerabilities', types: ['findings'] }),
@@ -45,7 +46,8 @@ export const LEVELS: Level[] = [
   L('vuln-detail', 'Vulnerabilities', 'Vulnerability detail', /^\/vulnerabilities\/(\d+)$/, { mode: 'records', scope: 'the assets this vulnerability is on', noun: 'assets with this vulnerability', types: ['assets'], base: (m) => `has:findings(id=${m[1]})` }),
   L('vuln-dashboard', 'Vulnerabilities', 'Dashboard (classic)', /^\/vulnerabilities\/dashboard$/, { mode: 'records', scope: 'vulnerabilities behind this dashboard', types: VULN }),
 
-  own('risk', 'Risk Posture', 'Assets', /^\/risk-posture$/, 'assets by risk'),
+  // the page bar filters every card (?pf.*); the ranked list keeps its own box inside its card
+  L('risk', 'Risk Posture', 'Assets', /^\/risk-posture$/, { mode: 'records', pf: 'riskAssets', scope: 'Risk Posture: the assets behind every card', noun: 'assets', types: ['assets'] }),
   L('risk-asset', 'Risk Posture', 'Asset detail', /^\/risk-posture\/asset\/(\d+)$/, { mode: 'records', scope: "this asset's open vulnerabilities", noun: 'vulnerabilities on this asset', types: ['findings'], base: (m) => `has:assets(id=${m[1]})` }),
 
   own('inv-register', 'Inventory', 'Register', /^\/assets$/, 'assets in the inventory register', { tab: ['inventory'] }),
