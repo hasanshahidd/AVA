@@ -23,7 +23,7 @@ class _Req:
     ("postgresql-18", "postgresql"), ("PostgreSQL 18 (x64)", "postgresql"), ("Microsoft SQL Server 2022 (64-bit)", "mssql"),
     ("apache-httpd-2.4", "apache"), ("iis-10", "iis"), ("Google Chrome", "chrome"), ("chrome", "chrome"),
     ("WhatsApp Desktop", "whatsapp"), ("Microsoft Edge", "edge"), ("Zoom Workplace", "zoom"), ("Docker Desktop", "docker"),
-    ("Microsoft Edge WebView2 Runtime", None), ("Notepad++", None), ("", None),
+    ("Microsoft Edge WebView2 Runtime", None), ("Chrome Remote Desktop Host", None), ("Notepad++", None), ("", None),
 ])
 def test_for_software_aliases_map_to_the_library_card(name, key):
     assert sw.library_key_for(name) == key
@@ -82,3 +82,35 @@ def test_agent_sql_results_are_scored_like_the_agentless_runner():
     assert zero.status == "passed"
     err = _score_agent_sql(_plugin({"kind": "row_count_zero"}), CisResultIn(run_id=1, error="permission denied"))
     assert err.status == "error" and "permission denied" in err.summary
+
+
+def _child(**kw):
+    base = dict(id=9, name="PostgreSQL 18 @ host", os_normalized="postgresql-18", platform_properties={
+        "agent_software_scan": {"status": "waiting", "agent_id": 4, "software_key": "postgresql-18"}},
+        app_attributes_json=None, platform_kind=None, os_version=None, detected_software_json=None,
+        last_seen_at=None, last_seen_source=None)
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_host_agent_request_carries_the_collector_to_run():
+    assert sw.host_agent_request(_child(), {"software_key": "postgresql-18"}) == {"library_key": "postgresql", "level": "full", "spec": None}
+    chrome = sw.host_agent_request(_child(os_normalized="google-chrome"), {"software_key": "google-chrome", "name": "Google Chrome"})
+    assert chrome["library_key"] == "chrome" and chrome["level"] == "app" and chrome["spec"]["win"]["procs"] == ["chrome"]
+    assert sw.host_agent_request(_child(os_normalized="notepad"), {"name": "Notepad++"})["library_key"] is None
+
+
+def test_host_agent_result_lands_like_a_software_report_and_flips_waiting():
+    child = _child()
+    agent = SimpleNamespace(id=4)
+    changed = sw.land_host_agent_result(None, agent, child, {
+        "software_key": "postgresql-18", "product": "PostgreSQL", "version": "18.0", "ports": [5433],
+        "config_paths": ["/etc/postgresql/18/main/postgresql.conf"], "properties": {"settings": {"status": "discovered", "data": {"ssl": "on"}}},
+        "unexpected": "ignored"})
+    pp = child.platform_properties
+    assert changed and child.os_version == "PostgreSQL 18.0" and child.os_normalized == "postgresql-18"
+    assert child.platform_kind == "database" and pp["settings"]["data"]["ssl"] == "on"
+    assert pp["agent_software_scan"]["status"] == "done" and pp["agent_software_scan"]["result"]["version"] == "18.0"
+    assert pp["software_agent"]["agent_id"] == 4 and child.app_attributes_json["listen_port"] == 5433
+    with pytest.raises(HTTPException):
+        sw.land_host_agent_result(None, agent, _child(name="Notepad++ @ h", os_normalized="notepad"), {"product": "x", "properties": {}})

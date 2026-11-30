@@ -31,7 +31,7 @@ def _app(key: str, name: str, category: str, aliases: str, *, win: Optional[Dict
 P = "SOFTWARE\\Policies\\"
 APP_ENTRIES: List[Dict[str, Any]] = [
     # ── Browsers ──
-    _app("chrome", "Google Chrome", "browser", r"google.?chrome|^chrome\b", kind="browser",
+    _app("chrome", "Google Chrome", "browser", r"google.?chrome(?!.?remote)|^chrome\b(?!.?remote)", kind="browser",
          win={"display": "^Google Chrome$", "procs": ["chrome"], "services": ["gupdate*", "GoogleUpdater*"],
               "tasks": "GoogleUpdate", "policy": [P + "Google\\Chrome", P + "Google\\Update"],
               "ext": ["AppData\\Local\\Google\\Chrome\\User Data"], "exe": ["%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"]},
@@ -92,7 +92,7 @@ APP_ENTRIES: List[Dict[str, Any]] = [
     _app("teamviewer", "TeamViewer", "remote", r"teamviewer",
          win={"display": "TeamViewer", "procs": ["TeamViewer", "TeamViewer_Service"], "services": ["TeamViewer"]},
          linux={"packages": ["teamviewer"], "procs": ["teamviewerd", "TeamViewer"], "units": ["teamviewerd"]}),
-    _app("rdp", "Remote Desktop (RDP)", "remote", r"remote.?desktop|^rdp\b|xrdp|termservice",
+    _app("rdp", "Remote Desktop (RDP)", "remote", r"^(microsoft.?|windows.?)?remote.?desktop|^rdp\b|xrdp|termservice",
          win={"services": ["TermService", "UmRdpService"], "policy": [P + "Microsoft\\Windows NT\\Terminal Services"],
               "exe": ["%SystemRoot%\\System32\\mstsc.exe"]},
          linux={"packages": ["xrdp"], "procs": ["xrdp", "xrdp-sesman"], "units": ["xrdp"]}),

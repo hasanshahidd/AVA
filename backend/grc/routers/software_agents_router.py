@@ -315,22 +315,25 @@ def enroll_software_agent(key: str, body: SwEnrollIn, request: Request,
 @router.get("/for-software")
 def for_software(request: Request, software_key: str, host_asset_id: Optional[int] = None,
                  child_asset_id: Optional[int] = None, reachability: Optional[str] = "public",
+                 name: Optional[str] = None, issue: bool = True,
                  current_user: GRCUser = Depends(require_auth), db: Session = Depends(get_db)):
     """Contract for the Track-as-asset drawer: is there an agent for this software,
     and if so the install commands, with an enrollment token bound to the child
     asset (child_asset_id) or, without one, attached on first report to the
     software on the host it runs on. Each call issues a new token and retires this
     user's earlier unused one for the same asset."""
-    key = library_key_for(software_key)
+    key = library_key_for(software_key) or (library_key_for(name) if name else None)
     e = LIB.get(key) if key else None
     if e is None:
         return {"available": False, "agent": None, "install": None,
                 "reason": f"No CAIVA agent covers '{software_key}'."}
     agent_meta = {"key": e["key"], "name": e["name"], "versions": [SW_AGENT_VERSION] if e.get("built") else [],
-                  "os_supported": e["os"], "collects": e["collects"], "cis": e.get("cis")}
+                  "os_supported": e["os"], "collects": e["collects"], "cis": e.get("cis"), "level": e.get("level")}
     if not e.get("built"):
         return {"available": False, "agent": agent_meta, "install": None,
                 "reason": f"The {e['name']} agent is not built yet."}
+    if not issue:   # preview (before the software asset exists): what would be installed, no token minted
+        return {"available": True, "agent": agent_meta, "install": None, "reason": None}
     out = _issue(db, request, current_user, e["key"], host_asset_id=host_asset_id,
                  child_asset_id=child_asset_id, reach=reachability)
     return {"available": True, "agent": agent_meta, "agent_id": out["agent_id"], "bound_asset_id": out["bound_asset_id"],
@@ -561,6 +564,11 @@ def _apply_report(db: Session, agent: ComplianceAgent, child: ITAsset, key: str,
     for k, v in (body.properties or {}).items():
         if isinstance(k, str) and 0 < len(k) <= 64 and k not in _RESERVED_PP:
             pp[k] = v
+    req = pp.get("agent_software_scan")
+    if isinstance(req, dict) and req.get("status") != "done":
+        # Track as asset -> Agent: the asset waited for an agent; this report is the answer
+        pp["agent_software_scan"] = {**req, "status": "done", "completed_at": now.isoformat(), "reported_by_agent_id": agent.id,
+                                     "result": {"product": product, "version": version, "ports": ports}}
     pp["software_agent"] = {"agent_id": agent.id, "key": key, "product": product, "version": version,
                             "edition": (body.edition or "")[:300], "ports": ports, "config_paths": paths,
                             "agent_version": body.agent_version, "reported_at": now.isoformat()}
@@ -648,6 +656,30 @@ def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> No
     threading.Thread(target=_worker, daemon=True, name=f"sw-agent-vuln-t{tenant_id}-a{asset_id}").start()
 
 
+def land_host_agent_result(db: Session, agent: ComplianceAgent, child: ITAsset, result: Dict[str, Any]) -> bool:
+    """The HOST's OS agent ran this software's collector for a tracked child (Track as asset -> Agent on an
+    agent-managed host, POST /agents/software-results): land it exactly like a software agent's report.
+    Returns True when the version changed (the caller re-runs the CVE pass)."""
+    key = library_key_for(str(result.get("software_key") or "")) or library_key_for(child.os_normalized or "")         or library_key_for((child.name or "").split(" @ ")[0])
+    if key is None or key not in LIB:
+        raise HTTPException(422, "No CAIVA collector covers this software")
+    allowed = set(SoftwareReportIn.model_fields)
+    body = SoftwareReportIn(**{**{k: v for k, v in result.items() if k in allowed}, "software_key": key})
+    if len(json.dumps(body.properties or {}, default=str)) > _MAX_PROPS_BYTES:
+        raise HTTPException(413, "Report too large")
+    return _apply_report(db, agent, child, key, body, datetime.utcnow())
+
+
+def host_agent_request(child: ITAsset, req: Dict[str, Any]) -> Dict[str, Any]:
+    """What the host's OS agent needs to collect a tracked child: the library card and, for app-level
+    products, the AppSpec (so the OS agent runs the same collector as the software / App agent)."""
+    key = library_key_for(str(req.get("software_key") or "")) or library_key_for(req.get("name") or "")         or library_key_for(child.os_normalized or "")
+    e = LIB.get(key) if key else None
+    if e is None or e["category"] == "os" or not e.get("built"):
+        return {"library_key": None, "level": None, "spec": None}
+    return {"library_key": key, "level": e["level"], "spec": e.get("spec") if e["level"] == "app" else None}
+
+
 @router.post("/report")
 def software_report(body: SoftwareReportIn, authorization: Optional[str] = Header(default=None),
                     db: Session = Depends(get_db)):
@@ -684,8 +716,9 @@ def software_report(body: SoftwareReportIn, authorization: Optional[str] = Heade
         (db.query(IntegrationConnection).filter(IntegrationConnection.assigned_collector_agent_id == old.id)
          .update({"is_active": False, "status": "revoked"}, synchronize_session=False))
     db.commit()
-    if first_report:
-        _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id)
+    # Every report re-checks (fire-once is guarded inside: any prior run = skip), so a first report that
+    # could not scan yet (no benchmark key, a lock, an error) heals on the next hourly report.
+    _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id)
     if first_report or changed:
         _auto_software_vuln_scan(db.get_bind(), agent.tenant_id, child.id)
     return {"ok": True, "asset_id": child.id}

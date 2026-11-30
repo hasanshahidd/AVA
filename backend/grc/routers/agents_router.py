@@ -580,6 +580,48 @@ def _ensure_agent_connection(db: Session, agent: ComplianceAgent, asset: ITAsset
     ))
 
 
+def _first_cis_scan(wdb, tenant_id: int, asset_id: int) -> str:
+    """One fire-once CIS sweep of a freshly reporting agent's asset. Returns the outcome
+    and LOGS every outcome (queued N rules / why it was skipped / the error), so a first
+    report that scans nothing is never silent again. Never raises."""
+    import logging
+    from grc.modules.compliance_plugins.router import _do_scan_all, _scan_lock_acquire, _scan_lock_release
+    from grc.models._37_artifact_catalog_tenant_artifacts import CompliancePluginRun
+    log = logging.getLogger(__name__)
+    acquired = False
+    try:
+        asset = wdb.get(ITAsset, asset_id)
+        if asset is None or not asset.os_normalized:
+            log.warning("agent auto-CIS: asset %s has no benchmark key yet; no first scan", asset_id)
+            return "no_benchmark_key"
+        prior = (wdb.query(CompliancePluginRun.id)
+                 .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.asset_id == asset_id).first())
+        if prior is not None:
+            log.info("agent auto-CIS: asset %s already scanned; no first scan", asset_id)
+            return "already_scanned"
+        actor = wdb.query(GRCUser).filter(GRCUser.is_active.is_(True)).order_by(GRCUser.id).first()
+        if actor is None:
+            log.warning("agent auto-CIS: no active user to attribute the scan of asset %s to", asset_id)
+            return "no_actor"
+        if not _scan_lock_acquire(tenant_id, asset_id):
+            log.info("agent auto-CIS: a scan of asset %s is already running", asset_id)
+            return "locked"
+        acquired = True
+        res = _do_scan_all(wdb, tenant_id, asset_id, actor, benchmark=None, runner_type=None, connection_id=None) or {}
+        n = len(res.get("runs") or [])
+        if n:
+            log.info("agent auto-CIS: asset %s first scan queued %s rule(s)", asset_id, n)
+            return f"queued:{n}"
+        log.warning("agent auto-CIS: asset %s first scan queued nothing (%s)", asset_id, res.get("hint") or "no runnable rule")
+        return "queued:0"
+    except Exception:
+        log.exception("agent auto-CIS first scan of asset %s failed (non-fatal)", asset_id)
+        return "error"
+    finally:
+        if acquired:
+            _scan_lock_release(tenant_id, asset_id)
+
+
 def _auto_cis_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
     """Enrolment IS the trigger — the agent host shouldn't have to click 'Scan'.
     On a fresh install's FIRST report we auto-run its CIS sweep in the background
@@ -593,37 +635,10 @@ def _auto_cis_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
 
     def _worker():
         from sqlalchemy.orm import sessionmaker
-        from grc.modules.compliance_plugins.router import (
-            _do_scan_all, _scan_lock_acquire, _scan_lock_release,
-        )
-        from grc.models._37_artifact_catalog_tenant_artifacts import CompliancePluginRun
-        Sess = sessionmaker(bind=tenant_engine, expire_on_commit=False)
-        wdb = Sess()
-        acquired = False
+        wdb = sessionmaker(bind=tenant_engine, expire_on_commit=False)()
         try:
-            asset = wdb.get(ITAsset, asset_id)
-            if asset is None or not asset.os_normalized:
-                return  # no OS benchmark key → the scan would run zero plugins
-            prior = (wdb.query(CompliancePluginRun.id)
-                     .filter(CompliancePluginRun.tenant_id == tenant_id,
-                             CompliancePluginRun.asset_id == asset_id).first())
-            if prior is not None:
-                return  # already scanned once (install run done, or a user run)
-            actor = (wdb.query(GRCUser)
-                     .filter(GRCUser.is_active.is_(True))
-                     .order_by(GRCUser.id).first())
-            if actor is None:
-                return
-            if not _scan_lock_acquire(tenant_id, asset_id):
-                return  # a scan is already running for this asset
-            acquired = True
-            _do_scan_all(wdb, tenant_id, asset_id, actor,
-                         benchmark=None, runner_type=None, connection_id=None)
-        except Exception:
-            logging.getLogger(__name__).exception("agent auto-CIS first scan failed (non-fatal)")
+            _first_cis_scan(wdb, tenant_id, asset_id)
         finally:
-            if acquired:
-                _scan_lock_release(tenant_id, asset_id)
             wdb.close()
 
     threading.Thread(target=_worker, daemon=True,
@@ -1001,8 +1016,9 @@ def _software_requests(db: Session, agent) -> list:
     for a in db.query(ITAsset).filter(ITAsset.tenant_id == agent.tenant_id, ITAsset.parent_asset_id == agent.asset_id).all():
         req = (a.platform_properties or {}).get("agent_software_scan") if isinstance(a.platform_properties, dict) else None
         if isinstance(req, dict) and req.get("status") == "waiting" and req.get("agent_id") == agent.id:
+            from grc.routers.software_agents_router import host_agent_request
             out.append({"asset_id": a.id, "software_key": req.get("software_key"), "name": req.get("name"),
-                        "version": req.get("version")})
+                        "version": req.get("version"), **host_agent_request(a, req)})
     return out
 
 
@@ -1025,12 +1041,20 @@ def agent_software_results(body: SoftwareResultIn,
     req = (a.platform_properties or {}).get("agent_software_scan") if a is not None and isinstance(a.platform_properties, dict) else None
     if not isinstance(req, dict) or req.get("agent_id") != agent.id:
         raise HTTPException(404, "No software scan is waiting for this agent on that asset.")
+    if body.result.get("product") is not None and isinstance(body.result.get("properties"), dict):
+        # a collector report (the same shape a software agent sends): version, facts, history on the asset
+        from grc.routers.software_agents_router import land_host_agent_result, _auto_software_vuln_scan
+        changed = land_host_agent_result(db, agent, a, body.result)
+        db.commit()
+        if changed:
+            _auto_software_vuln_scan(db.get_bind(), agent.tenant_id, a.id)
+        return {"ok": True, "landed": True}
     pp = dict(a.platform_properties)
     pp["agent_software_scan"] = {**req, "status": "done", "completed_at": _dt.utcnow().isoformat(),
                                  "result": body.result}
     a.platform_properties = pp
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "landed": False}
 
 
 @router.post("/jobs/results")

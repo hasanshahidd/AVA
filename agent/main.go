@@ -38,6 +38,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"avaagent/collectors"
 )
 
 const agentVersion = "1.3.2"
@@ -914,9 +916,14 @@ func cisRun(apiToken string) {
 		return
 	}
 	var jr struct {
-		Jobs []cisJob `json:"jobs"`
+		Jobs     []cisJob `json:"jobs"`
+		Software []swReq  `json:"software"`
 	}
-	if json.Unmarshal(rb, &jr) != nil || len(jr.Jobs) == 0 {
+	if json.Unmarshal(rb, &jr) != nil {
+		return
+	}
+	softwareRun(apiToken, jr.Software) // tracked software on this host waiting for an agent-side read
+	if len(jr.Jobs) == 0 {
 		return
 	}
 	switch runtime.GOOS {
@@ -1192,5 +1199,55 @@ func runAgent(stop <-chan struct{}) {
 				}
 			}
 		}
+	}
+}
+
+// ─────────────────────────── tracked software (Track as asset → Agent) ──────
+// The server lists software on this host that a user tracked as its own asset and
+// asked the host's agent to read. The OS agent runs the SAME read-only collector
+// the software / App agent uses (avaagent/collectors) and posts the report to
+// /agents/software-results, where it lands on that software's asset.
+type swReq struct {
+	AssetID    int                 `json:"asset_id"`
+	LibraryKey string              `json:"library_key"`
+	Level      string              `json:"level"`
+	Spec       *collectors.AppSpec `json:"spec"`
+}
+
+// swLocalConfig reads the optional local login file of that software
+// (%ProgramData%\AvaAgent-<key>\local.json, /etc/ava-agent-<key>/local.json); it never leaves the host.
+func swLocalConfig(key string) collectors.Config {
+	var c collectors.Config
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(statePath())+"-"+key, "local.json")); err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	return c
+}
+
+func softwareRun(apiToken string, reqs []swReq) {
+	for _, r := range reqs {
+		var col *collectors.Collector
+		switch {
+		case r.LibraryKey == "":
+			continue // no collector for it: the asset keeps waiting for a software agent
+		case r.Level == "app" && r.Spec != nil:
+			collectors.CurrentApp = r.Spec
+			col = collectors.Get("app")
+		default:
+			col = collectors.Get(r.LibraryKey)
+		}
+		if col == nil {
+			continue
+		}
+		rep, err := col.Collect(swLocalConfig(r.LibraryKey))
+		if err != nil || rep == nil {
+			fmt.Fprintln(os.Stderr, "software collect error:", r.LibraryKey, err)
+			continue
+		}
+		_, code, err := post(base()+"/api/agents/software-results", apiToken, map[string]any{"asset_id": r.AssetID, "result": map[string]any{
+			"software_key": r.LibraryKey, "product": rep.Product, "version": rep.Version, "edition": rep.Edition,
+			"ports": rep.Ports, "config_paths": rep.ConfigPaths, "properties": rep.Props, "agent_version": agentVersion,
+		}})
+		fmt.Printf("software %s (asset %d): reported %s %s (%d %v)\n", r.LibraryKey, r.AssetID, rep.Product, rep.Version, code, err)
 	}
 }
