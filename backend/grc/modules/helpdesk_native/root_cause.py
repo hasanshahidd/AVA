@@ -125,7 +125,7 @@ def candidates(db: Session, tid, ticket: HDTicket) -> list:
             .order_by(HDTicket.id.desc()).limit(MAX_CANDIDATES).all())
     rows = [p for p in rows if _open(p)]
     members = {i for p in rows for i in _linked_ids(p.linked_incident_ids)}
-    by_id = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(members))} \
+    by_id = {t.id: t for t in db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id.in_(list(members)))} \
         if members else {}
     out = []
     for p in rows:

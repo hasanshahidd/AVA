@@ -4,7 +4,8 @@
  *  left; on the right the actions that fit this process and state, and one "AI" menu holding every AI action.
  *  Private file: not a route. */
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, ChevronDown, FileText, MessageSquare, RotateCcw, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
+import Link from "next/link";
+import { ArrowLeft, CheckCircle2, ChevronDown, FileText, MessageSquare, RotateCcw, Search, ShieldAlert, Siren, Sparkles, XCircle } from "lucide-react";
 import { Chip, PRIORITY_CHIP } from "../../_ui";
 import { BackLink, processList } from "../../_back";
 import { AI_OFF, useAiStatus } from "../../_ai_assist";
@@ -17,6 +18,8 @@ import { SlaVerdict } from "./_sla";
 import { useCreateKbArticle } from "./_kbdraft";
 import { aiMenu, headerActions, processLabel, type AiItem } from "./_view";
 import { btn, btnPrimary } from "./_kit";
+import { rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
+import { FindRootCauseDialog } from "./_find_root_cause";
 
 function AiMenu({ items, onPick, busy }: { items: AiItem[]; onPick: (id: AiItem["id"]) => void; busy: boolean }) {
   const [open, setOpen] = useState(false);
@@ -66,13 +69,16 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   const canClose = statuses.some((s) => s.name === "Closed" && !s.current);
   const reopenTo = /resolved|closed/i.test(statuses.find((s) => s.current)?.category || "")
     ? statuses.find((s) => !s.current && s.category === "Open")?.name : undefined;
-  const actions = headerActions(t, { isMajor: !!major?.is_major, isChild: !!major?.parent, canEdit, canManage, rcaApproved });
+  const rca = rcaRules(t, !!data?.related?.problems?.length, !!major?.is_major);
+  const [finding, setFinding] = useState(false);
+  const actions = headerActions(t, { isMajor: !!major?.is_major, isChild: !!major?.parent, canEdit, canManage, rcaApproved, rca });
   const kb = useCreateKbArticle(t, onNote);
   const done = (msg: string) => { onNote(msg); reload(); };
   const pick = (id: AiItem["id"]) => {
     if (id === "reply" || id === "summary") onAssist(id);
     else if (id === "resolution") onResolve();
-    else if (id === "rca") goTab("rca", { view: null, run: "1" });
+    else if (id === "rca" && rca.mode === "own") goTab("rca", { view: null, run: "1" });
+    else if (id === "rca") (rca.find ? setFinding(true) : goTab("rca", { view: null, run: null }));
     else if (id === "kb") kb.create();
   };
   const [list, listLabel] = processList(t.process);
@@ -99,7 +105,7 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
           </div>
         </div>
         <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
-          <AiMenu items={aiMenu(t, { isMajor: !!major?.is_major, canEdit, canResolve: !!data?.can_resolve })} onPick={pick} busy={kb.busy} />
+          <AiMenu items={aiMenu(t, { isMajor: !!major?.is_major, canEdit, canManage, canResolve: !!data?.can_resolve, rca })} onPick={pick} busy={kb.busy} />
           <button onClick={onReply} className={btnPrimary}><MessageSquare size={14} /> Reply</button>
           {data?.can_resolve ? (
             <button onClick={onResolve} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[12.5px] font-medium text-emerald-700 hover:bg-emerald-100"><CheckCircle2 size={14} /> Resolve</button>
@@ -113,8 +119,13 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
             <button onClick={() => goTab("rca", { view: null, run: "1" })} title="Collect the evidence and have the AI write a draft root cause"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#005B96]/25 bg-white px-3 text-[12.5px] font-medium text-[#005B96] hover:bg-[#F5F9FC]"><Sparkles size={14} /> Run RCA</button>
           )}
+          {actions.includes("find_root_cause") && (
+            <button onClick={() => setFinding(true)} title="Raise a problem from this ticket (or link an open one) and run the RCA on it"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#005B96]/25 bg-white px-3 text-[12.5px] font-medium text-[#005B96] hover:bg-[#F5F9FC]"><Search size={14} /> Find root cause</button>
+          )}
           {actions.includes("incident_report") && (
-            <button onClick={() => goTab("rca", { view: "report", run: null })} title="Write the incident report from the approved root cause" className={btn}><FileText size={14} /> Incident report</button>
+            // owner decision C: the incident report is written in Reports → Incident reports (SBP)
+            <Link href={`/reports?tab=incident&ticket=${encodeURIComponent(t.name || name)}`} title="Write or open this ticket's incident report in Reports" className={btn}><FileText size={14} /> Incident report</Link>
           )}
           {actions.includes("declare_major") && (
             <button onClick={onDeclare} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-[12.5px] font-medium text-red-700 hover:bg-red-50"><Siren size={14} /> Declare major incident</button>
@@ -124,6 +135,8 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
           <ApplyMacro name={t.name || name} onDone={done} />
           <MoreMenu name={t.name || name} data={data} />
         </div>
+        {finding && <FindRootCauseDialog name={t.name || name} onClose={() => setFinding(false)}
+          onDone={(msg) => { setFinding(false); done(msg); goTab("rca", { view: null, run: null }); }} />}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 // Self-check for the ticket page's per-process tabs and actions. Run: node scripts/ticketView.selfcheck.mjs (Node 22.18+).
 import assert from "node:assert/strict";
 import { aiMenu, headerActions, isFinished, pickTab, processLabel, ticketTabs } from "../src/app/(dashboard)/helpdesk/tickets/[name]/_view.ts";
+import { WHY_CHANGE, WHY_ENDED, WHY_REQUEST, rcaRules } from "../src/app/(dashboard)/helpdesk/tickets/[name]/_rca_rules.ts";
 
 const open = (process) => ({ process, status: "Open", status_category: "Open" });
 const done = (process) => ({ process, status: "Resolved", status_category: "Resolved" });
@@ -59,5 +60,51 @@ assert.match(fin.rca, /edit rights/);
 assert.equal(processLabel("service_request"), "Service request");
 assert.equal(processLabel(null), "Incident");
 assert.equal(processLabel("change"), "Change");
+
+// rd-rca-kb: RCA per ITIL process (mirrors backend root_cause.rules; tests/test_helpdesk_root_cause.py)
+const r = (t, linked = false) => { const x = rcaRules(t, linked); return [x.mode, x.tab, x.find]; };
+assert.deepEqual(r(open("problem")), ["own", true, false]);
+assert.deepEqual(r({ ...open("incident"), is_major: true }), ["own", true, false]);
+assert.deepEqual(r(open("incident")), ["problem", false, true], "any incident may find its root cause on request");
+assert.deepEqual(r({ ...open("incident"), priority: "P1 – Critical" }), ["problem", true, true], "P1/P2: the RCA tab shows");
+assert.deepEqual(r({ ...open("incident"), priority: "High" }), ["problem", true, true], "legacy High = P2");
+assert.deepEqual(r({ ...open("incident"), priority: "P3 – Medium" }), ["problem", false, true]);
+assert.deepEqual(r(open("incident"), true), ["problem", true, false], "linked: the problem's RCA covers it");
+assert.deepEqual(r({ process: "incident", status: "Closed", priority: "P2" }), ["problem", true, false], "closed: view only");
+assert.deepEqual(r({ process: "incident", status: "Cancelled" }, true), ["problem", true, false]);
+assert.deepEqual(r(done("incident")), ["problem", false, true], "a resolved incident may still look for its cause");
+assert.deepEqual(r({ ...open("change"), pir: { outcome: "failed" } }), ["problem", true, true]);
+assert.deepEqual(r({ ...open("change"), pir: JSON.stringify({ outcome: "rolled_back" }) }), ["problem", true, true]);
+assert.deepEqual(r({ ...open("change"), pir: { outcome: "successful" } }), ["problem", false, false]);
+assert.deepEqual(r(open("change")), ["problem", false, false]);
+assert.deepEqual(r({ process: "change", status: "Closed", pir: { outcome: "failed" } }), ["problem", true, false]);
+assert.deepEqual(r(open("service_request")), ["none", false, false]);
+assert.deepEqual(r(open("service_request"), true), ["none", false, false], "never, even when linked");
+assert.equal(rcaRules(open("change"), false).why, WHY_CHANGE);
+assert.equal(rcaRules({ process: "incident", status: "Closed" }, false).why, WHY_ENDED);
+
+// tabs: the linked problem's RCA tab
+assert.deepEqual(ticketTabs(open("incident"), { rcaTab: true }), ["conversation", "rca", "related", "details", "activity"]);
+assert.deepEqual(ticketTabs(open("change"), { rcaTab: true }), ["conversation", "rca", "change", "approvals", "related", "details", "activity"]);
+// header: find root cause for a manager on P1/P2 incidents and failed changes; none on closed / cancelled; none on requests
+const p1 = { ...open("incident"), priority: "P1" };
+assert.ok(headerActions(p1, { ...mgr, rca: rcaRules(p1, false) }).includes("find_root_cause"));
+assert.ok(!headerActions(p1, { canEdit: true, rca: rcaRules(p1, false) }).includes("find_root_cause"), "needs processes:manage");
+const failed = { ...open("change"), pir: { outcome: "failed" } };
+assert.deepEqual(headerActions(failed, { ...mgr, rca: rcaRules(failed, false) }), ["find_root_cause"]);
+const closedP1 = { process: "incident", status: "Closed", priority: "P1" };
+assert.deepEqual(headerActions(closedP1, { ...mgr, rca: rcaRules(closedP1, false) }), ["incident_report"], "closed: only the report link");
+assert.deepEqual(headerActions(open("service_request"), { ...mgr, rca: rcaRules(open("service_request"), false) }), []);
+assert.deepEqual(headerActions({ process: "problem", status: "Closed" }, mgr), [], "no Run RCA on a closed problem");
+// AI menu: Find root cause / View root cause / why not
+const ai = (t, linked, o = {}) => aiMenu(t, { canEdit: true, canManage: true, ...o, rca: rcaRules(t, linked) }).find((i) => i.id === "rca");
+assert.deepEqual([ai(open("incident"), false).label, ai(open("incident"), false).disabled], ["Find root cause", undefined]);
+assert.match(ai(open("incident"), false, { canManage: false }).disabled, /problem-management/);
+assert.deepEqual([ai(open("incident"), true).label, ai(open("incident"), true).disabled], ["View root cause", undefined]);
+assert.equal(ai(open("service_request"), false).disabled, WHY_REQUEST);
+assert.equal(ai({ process: "incident", status: "Cancelled" }, false).disabled, WHY_ENDED);
+assert.equal(ai(open("change"), false).disabled, WHY_CHANGE);
+assert.match(ai({ process: "problem", status: "Closed" }, false).disabled, /closed or cancelled/);
+assert.equal(ai(open("problem"), false).label, "Run root-cause analysis");
 
 console.log("ticketView self-check: ok");
