@@ -20,6 +20,8 @@ __all__ = [
     "AdvisoryAssetApplicability",
     "AdvisoryEvent",
     "AdvisoryMatchSession",
+    "AdvisoryAutomation",
+    "AdvisoryRun",
 ]
 
 
@@ -65,6 +67,9 @@ class Advisory(Base):
     # Rollup across this advisory's CVEs, recomputed on applicability recheck.
     asset_affected_count = Column(Integer, default=0)
     asset_total_count = Column(Integer, default=0)
+    # Assets that have the named product installed at a version in range, but no
+    # finding for the CVE yet ("possibly affected"; never added to the affected count).
+    asset_possible_count = Column(Integer, default=0)
     # Multi-stage extraction report (method/confidence/warnings/stages) kept for
     # the review screen — set for PDF-sourced (upload/scrape) advisories.
     extraction_meta = Column(JSON, nullable=True)
@@ -170,3 +175,46 @@ class AdvisoryMatchSession(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (Index("ix_advisory_match_tenant", "tenant_id", "created_at"),)
+
+
+class AdvisoryAutomation(Base):
+    """One row per tenant: the scheduler's settings (Administration -> Advisory
+    automation). Missing row = defaults (on, built-in intervals)."""
+
+    __tablename__ = "grc_advisory_automation"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, unique=True)
+    enabled = Column(Boolean, default=True, nullable=False)
+    recheck_minutes = Column(Integer, default=30, nullable=False)
+    source_minutes = Column(JSON, default=dict)     # {source_key: minutes}; missing = default
+    disabled_sources = Column(JSON, default=list)   # [source_key]
+    run_requested_at = Column(DateTime, nullable=True)  # "Fetch now": the next tick runs it
+    run_sources = Column(JSON, nullable=True)            # sources asked for; null = every enabled source
+    last_recheck_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AdvisoryRun(Base):
+    """Run log: one row per scheduled fetch of a source, or per re-check of all advisories."""
+
+    __tablename__ = "grc_advisory_runs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("grc_tenants.id"), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)        # fetch | recheck
+    source_key = Column(String(40), nullable=True)
+    source_name = Column(String(200), nullable=True)
+    trigger = Column(String(20), nullable=True)      # schedule | manual | new_items | estate_change
+    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    finished_at = Column(DateTime, nullable=True)
+    ok = Column(Boolean, nullable=True)
+    fetched = Column(Integer, default=0)
+    created = Column(Integer, default=0)
+    updated = Column(Integer, default=0)
+    advisory_ids = Column(JSON, default=list)        # new advisories this fetch created
+    affected = Column(Integer, default=0)            # recheck: advisories that affect >=1 asset
+    newly_affected = Column(JSON, default=list)      # recheck: advisory ids that went 0 -> affected
+    error = Column(String(300), nullable=True)
+
+    __table_args__ = (Index("ix_advisory_run_tenant", "tenant_id", "kind", "started_at"),)

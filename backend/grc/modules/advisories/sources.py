@@ -252,9 +252,9 @@ def parse_rss_items(xml_text: str) -> List[Dict[str, str]]:
 
 def _item_to_draft(it: Dict[str, str], source_url: str, cves: List[str]) -> AdvisoryDraft:
     return AdvisoryDraft(
-        external_id=(it["link"] or it["title"])[:160] or cves[0],
-        title=it["title"] or cves[0],
-        url=it["link"] or source_url,
+        external_id=(it["link"] or it["title"])[:120] or cves[0],  # column is String(120)
+        title=(it["title"] or cves[0])[:500],
+        url=(it["link"] or source_url)[:500],
         published_at=_parse_rss_date(it.get("pubDate")),
         cves=[{"cve_id": c, "product": None, "versions": None} for c in cves],
     )
@@ -270,17 +270,31 @@ def rss_text_to_drafts(xml_text: str, source_url: str) -> List[AdvisoryDraft]:
     return out
 
 
+# Item pages already read (link -> CVEs), so a feed polled every few minutes does not
+# re-download the same advisory pages. shortcut: per worker process and unbounded until
+# _PAGE_CACHE_MAX, then cleared; move to Redis if several workers poll the same feeds.
+_PAGE_CACHE: Dict[str, List[str]] = {}
+_PAGE_CACHE_MAX = 5000
+
+
 def _cves_from_page(url: str) -> List[str]:
+    if url in _PAGE_CACHE:
+        return _PAGE_CACHE[url]
     try:
         resp = requests.get(url, headers=_UA, timeout=_TIMEOUT)
         resp.raise_for_status()
-        return find_cves(resp.text)
+        cves = find_cves(resp.text)
     except Exception:
         logger.info("advisory rss: item page fetch failed %s", url)
         return []
+    if len(_PAGE_CACHE) >= _PAGE_CACHE_MAX:
+        _PAGE_CACHE.clear()
+    _PAGE_CACHE[url] = cves
+    return cves
 
 
-def _make_rss_fetcher(url: str) -> Callable[[int], List[AdvisoryDraft]]:
+def _make_rss_fetcher(url: str, follow: bool = True) -> Callable[[int], List[AdvisoryDraft]]:
+    """``follow=False`` for news sites: read the feed only, never their article pages."""
     def _fetch(limit: int = 50) -> List[AdvisoryDraft]:
         resp = requests.get(url, headers=_UA, timeout=_TIMEOUT)
         resp.raise_for_status()
@@ -288,7 +302,7 @@ def _make_rss_fetcher(url: str) -> Callable[[int], List[AdvisoryDraft]]:
         followed = 0
         for it in parse_rss_items(resp.text)[:limit]:
             cves = find_cves(f"{it['title']} {it['desc']}")
-            if not cves and it["link"] and followed < _RSS_PAGE_FOLLOW_CAP:
+            if not cves and follow and it["link"] and followed < _RSS_PAGE_FOLLOW_CAP:
                 followed += 1
                 cves = _cves_from_page(it["link"])
             if cves:
@@ -310,7 +324,31 @@ SOURCE_REGISTRY: Dict[str, Dict[str, Any]] = {
                "kind": "api", "fetch": fetch_redhat},
     "cert_eu": {"name": "CERT-EU Advisories", "region": "EU", "kind": "rss",
                 "fetch": _make_rss_fetcher("https://cert.europa.eu/publications/security-advisories-rss")},
+    # Vendor PSIRTs (public RSS, no key; MSRC's Security Update Guide feed is keyless too).
+    "msrc": {"name": "Microsoft Security Update Guide", "region": "Global", "kind": "rss",
+             "fetch": _make_rss_fetcher("https://api.msrc.microsoft.com/update-guide/rss", follow=False)},
+    "cisco_psirt": {"name": "Cisco Security Advisories", "region": "Global", "kind": "rss",
+                    "fetch": _make_rss_fetcher(
+                        "https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml")},
+    "fortinet_psirt": {"name": "Fortinet PSIRT", "region": "Global", "kind": "rss",
+                       "fetch": _make_rss_fetcher("https://filestore.fortinet.com/fortiguard/rss/ir.xml")},
+    "paloalto_psirt": {"name": "Palo Alto Networks Security Advisories", "region": "Global", "kind": "rss",
+                       "fetch": _make_rss_fetcher("https://security.paloaltonetworks.com/rss.xml")},
+    "ubuntu_usn": {"name": "Ubuntu Security Notices", "region": "Global", "kind": "rss",
+                   "fetch": _make_rss_fetcher("https://ubuntu.com/security/notices/rss.xml", follow=False)},
+    # Security news: feed text only (items that name a CVE), never the article pages.
+    "news_thn": {"name": "The Hacker News", "region": "Global", "kind": "news",
+                 "fetch": _make_rss_fetcher("https://feeds.feedburner.com/TheHackersNews", follow=False)},
+    "news_securityweek": {"name": "SecurityWeek", "region": "Global", "kind": "news",
+                          "fetch": _make_rss_fetcher("https://www.securityweek.com/feed/", follow=False)},
 }
+
+# Scheduler defaults (minutes between fetches); a tenant can override each in
+# Administration -> Advisory automation.
+DEFAULT_FETCH_MINUTES: Dict[str, int] = {
+    "cisa_kev": 60, "github": 60, "redhat": 60, "nvd_recent": 120, "msrc": 30,
+}
+DEFAULT_RSS_MINUTES = 10
 
 
 def list_sources() -> List[Dict[str, str]]:

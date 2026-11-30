@@ -83,6 +83,7 @@ celery_app = Celery(
         "grc.tasks.pentest_reconcile",
         # Scheduled report e-mails — beat-driven fan-out of due schedules.
         "grc.modules.report_scheduler.tasks",
+        "grc.modules.advisories.tasks",
         # Help Desk SLA-breach auto-escalation (L1 -> L2 -> L3), beat-driven.
         "grc.tasks.helpdesk_escalation",
         # Help Desk email -> ticket inbox poll, beat-driven.
@@ -311,6 +312,14 @@ celery_app.conf.update(
             "task": "grc.tasks.helpdesk_directory_sync.run_due",
             "schedule": 15 * 60,
             "options": {"queue": "parsing", "expires": 14 * 60},
+        },
+        # Advisory automation: every minute, fetch each feed that is due (per-tenant intervals,
+        # default 10 min RSS / 1 h KEV) and re-check advisories against the estate when something
+        # changed. expires: a tick still queued when the next is due is dropped.
+        "advisory-automation-tick": {
+            "task": "grc.modules.advisories.tasks.advisory_automation_tick",
+            "schedule": 60,
+            "options": {"queue": "parsing", "expires": 55},
         },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {

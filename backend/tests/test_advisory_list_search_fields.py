@@ -15,7 +15,7 @@ def _cve(cve_id, product=None):
 
 def _advisory(cves):
     return SimpleNamespace(id=7, external_id="X-1", title="t", summary=None, severity="high", url=None,
-                           status="open", source_id=None, cves=cves, asset_affected_count=0,
+                           status="open", source_id=None, cves=cves, asset_affected_count=0, asset_possible_count=0,
                            asset_total_count=0, published_at=None, created_at=None, updated_at=None)
 
 

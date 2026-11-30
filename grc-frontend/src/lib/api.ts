@@ -2366,6 +2366,13 @@ export const advisoriesApi = {
   downloadMatchSession: (id: number, fmt: 'csv' | 'json' = 'csv') =>
     apiClient.get(`/advisories/match-sessions/${id}/download?fmt=${fmt}`, { responseType: 'blob' }),
   delete: (id: number) => apiClient.delete(`/advisories/${id}`),
+  // Automation: scheduled fetch + re-check (status strip, Administration settings, Fetch now, run log).
+  automation: () => apiClient.get('/advisories/automation'),
+  saveAutomation: (body: { enabled?: boolean; recheck_minutes?: number; sources?: Record<string, { enabled?: boolean; minutes?: number | null }> }) =>
+    apiClient.put('/advisories/automation', body),
+  fetchNow: (sources?: string[]) => apiClient.post('/advisories/automation/run-now', { sources: sources?.length ? sources : null }),
+  automationRuns: (params?: { kind?: 'fetch' | 'recheck'; source?: string; limit?: number }) =>
+    apiClient.get('/advisories/automation/runs', { params }),
 };
 
 export const vulnManagementApi = {
