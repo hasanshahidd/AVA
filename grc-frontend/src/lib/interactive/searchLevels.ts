@@ -54,6 +54,7 @@ export const LEVELS: Level[] = [
   own('inv-register', 'Inventory', 'Register', /^\/assets$/, 'assets in the inventory register', { tab: ['inventory'] }),
   L('inv-cis', 'Inventory', 'CIS', /^\/assets$/, { when: { tab: ['cis'] }, scope: 'the CIS rule library', noun: 'CIS rules', types: ['cis_rules'] }),
   L('inv-history', 'Inventory', 'History', /^\/assets$/, { when: { tab: ['history'] }, scope: 'assets (open one for its change history)', noun: 'assets', types: ['assets'] }),
+  own('inv-software', 'Inventory', 'Software', /^\/assets$/, 'software installed on your assets', { tab: ['software'] }),
   L('inv-agents', 'Inventory', 'Agents', /^\/assets$/, { when: { tab: ['agents'] }, scope: 'agents listed here', noun: 'agents', types: ['agents'] }),
   L('inv-overview', 'Inventory', 'Overview', /^\/assets$/, { mode: 'records', scope: 'the inventory: assets, their software, services and agents', types: ['assets', 'packages', 'services', 'agents'] }),
   own('asset-detail', 'Inventory', 'Asset detail (tabs and cards)', /^\/assets\/\d+$/, 'this asset, each tab and each card'),
