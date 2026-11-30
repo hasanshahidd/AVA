@@ -19,14 +19,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft, SlidersHorizontal, ArrowRight, type LucideIcon } from "lucide-react";
+import { Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, SlaBadge, timeAgo, useHd, changeSlaWaiting, slaNotApplicable, slaPaused, slaStatusLabel } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
 import { useOverlayParam } from "@/lib/useQueryParam";
 import { useScrollRestore } from "../_scroll";
-import { HowThisWorks } from "../_how";
 import { KpiStrip, KpiTile } from "../_kit";
 import { BulkBar } from "./_bulk";
 import { ViewsMenu, type Filters } from "./_views";
@@ -100,12 +99,11 @@ function writeUrl(f: Filters, page = 1) {
   window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
 }
 
-export function TicketList({ proc, icon: Icon, nav, how }: {
+export function TicketList({ proc, icon: Icon, nav }: {
   /** A process page; none = All tickets. */
   proc?: Proc; icon: LucideIcon;
   /** Sub-navigation under the header (Changes · Calendar · Releases). */
   nav?: React.ReactNode;
-  how: React.ReactNode;
 }) {
   const searchParams = useSearchParams();
   // drill-down filters go to the server (same definitions as the dashboard card); the rest filter here
@@ -251,13 +249,13 @@ export function TicketList({ proc, icon: Icon, nav, how }: {
   const moreCount = MORE_KEYS.filter((k) => f[k]).length;
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-4 text-[#0F172A]">
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-5 py-3.5">
+    <div ref={rootRef} className="flex flex-col gap-3 text-[#0F172A]">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#005B96]/10 text-[#005B96]"><Icon size={21} strokeWidth={1.75} /></div>
           <div className="min-w-0">
             <h1 className="m-0 text-[18px] font-semibold">{flow ? flow.plural : "All tickets"}</h1>
-            <p className="m-0 max-w-3xl text-[12.5px] text-[#64748B]">{flow ? flow.what : "Every ticket from every process and department. The process pages (Incidents, Service requests, Problems, Changes) guide each one through its steps."}</p>
+            <p className="m-0 truncate text-[12.5px] text-[#64748B]" title={flow?.what}>{flow ? flow.what : "Every ticket from every process and department."}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -268,22 +266,6 @@ export function TicketList({ proc, icon: Icon, nav, how }: {
         </div>
       </header>
       {nav}
-
-      {flow && (
-        <ol aria-label={`How a ${flow.noun} moves`} className="m-0 flex list-none flex-wrap items-stretch gap-1.5 p-0">
-          {flow.steps.map((s, i) => (
-            <li key={s.key} title={s.what} className="flex items-center gap-1.5">
-              <span className="rounded-lg border border-[#E2E5EC] bg-white px-2.5 py-1.5 text-[12px] leading-tight">
-                <b className="font-semibold text-[#0F172A]">{i + 1}. {s.label}</b>
-                <span className="block text-[11px] text-[#64748B]">{s.who}</span>
-              </span>
-              {i < flow.steps.length - 1 && <ArrowRight size={13} className="text-[#CBD5E1]" aria-hidden />}
-            </li>
-          ))}
-        </ol>
-      )}
-
-      <HowThisWorks>{how}</HowThisWorks>
 
       {flow && (
         <KpiStrip>
