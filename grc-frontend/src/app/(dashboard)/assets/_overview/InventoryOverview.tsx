@@ -1595,7 +1595,7 @@ function CovRow({ label, n, of, scope, bare, note, f }: { label: string; n: numb
         <span className="h-[7px] min-w-[40px] flex-1 overflow-hidden rounded-full bg-[#EEF1F5]">
           <span className="block h-full rounded-full" style={{ width: `${pct}%`, minWidth: n > 0 ? 3 : 0, background: low ? SEV.medium.c : T.base }} />
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums text-[#64748B]">{f ? <D f={f} n={n} label={label} className="font-semibold text-[#0F172A]" /> : nfmt(n)} / {f ? <D f={scope === 'internal' ? { side: 'internal' } : {}} n={of} label={scope === 'internal' ? 'Internal assets' : 'Every asset'} /> : nfmt(of)}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-[#64748B]">{f ? <D f={f} n={n} label={label} className="font-semibold text-[#0F172A]" /> : nfmt(n)} / {f ? <D f={f.side || scope === 'internal' ? { side: f.side || 'internal' } : {}} n={of} label={f.side || scope === 'internal' ? 'Internal assets' : 'Every asset'} /> : nfmt(of)}</span>
       </div>
     </li>
   );
