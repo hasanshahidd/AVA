@@ -311,6 +311,17 @@ class OriginBody(BaseModel):
     origin_ticket_id: int
 
 
+def _log_origin(db: Session, tid: int, change: HDTicket, before: Optional[int], after: Optional[int]) -> None:
+    """r13 (prod #22): linking / unlinking a change's origin shows in both tickets' activity."""
+    if before == after:
+        return
+    for oid, verb in ((before, "unlinked"), (after, "linked")):
+        other = _get_change(db, tid, oid) if oid else None  # tenant-scoped fetch by id
+        if other is not None:
+            tickets._activity(db, tid, change, f"{verb} {'from' if verb == 'unlinked' else 'to'} #{oid}")
+            tickets._activity(db, tid, other, f"{verb} change #{change.id}")
+
+
 def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
                actor_email: Optional[str] = None) -> dict:
     """Link (or, with None, unlink) the incident/problem a change originated from.
@@ -340,8 +351,10 @@ def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
                                 detail="a change can only originate from an incident or problem")
         payload = {"origin_ticket_id": origin.id, "origin_process": op}
 
+    before = change.origin_ticket_id
     r = tickets.update_ticket(db, tid, cid, payload)
     if r.get("ok"):
+        _log_origin(db, tid, change, before, payload["origin_ticket_id"])
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.set_origin",
                  entity="change", entity_id=cid, after=payload)
         db.commit()  # the request session rolls back after the endpoint: persist the audit row
@@ -536,6 +549,10 @@ def cancel_change(cid: int, db: Session = Depends(get_db),
     tid = tenant_id(db)
     r = _apply(db, tid, cid, "cancel", actor_email=current_user.email)
     if r.get("ok"):
+        ticket = _get_change(db, tid, cid)
+        if ticket is not None:  # r13: a cancelled change withdraws its pending CAB approval
+            approvals.withdraw_pending(db, tid, ticket, current_user.email)
+            db.commit()
         _sync_terminal_status(db, tid, cid, "Cancelled")
     return r
 

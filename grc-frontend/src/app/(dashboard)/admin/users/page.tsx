@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { DataTable, IfPermission, PageLoader } from '@/components/ui';
 import { BarChart3, Edit2, KeyRound, Plus, Trash2 } from 'lucide-react';
-import { adminApi, AdminUser, AdminRole } from '@/lib/api';
+import apiClient, { adminApi, AdminUser, AdminRole } from '@/lib/api';
 import { authedFetch } from '@/lib/auth-fetch';
 import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
 import { ADMIN_USERS } from '@/lib/interactive/adminLists';
@@ -51,6 +51,8 @@ export default function UsersManagementPage() {
     role_ids: [] as number[],
   });
   const [saving, setSaving] = useState(false);
+  // Department is picked from Administration → Departments; the user keeps storing its name, as before
+  const [departments, setDepartments] = useState<string[]>([]);
   const [resetUser, setResetUser] = useState<AdminUser | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [resetting, setResetting] = useState(false);
@@ -77,6 +79,10 @@ export default function UsersManagementPage() {
       ]);
       setUsers(usersRes.data);
       setRoles(rolesRes.data);
+      apiClient.get('/helpdesk/departments')
+        .then((r) => setDepartments(((r.data?.departments || []) as { name: string; enabled?: boolean }[])
+          .filter((d) => d.enabled !== false).map((d) => d.name)))
+        .catch(() => setDepartments([])); // no departments readable: the picker offers only the current value
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to load users');
     } finally {
@@ -421,15 +427,22 @@ export default function UsersManagementPage() {
                     <label className="block text-xs font-medium text-slate-600 mb-0.5">
                       Department
                     </label>
-                    <input
-                      type="text"
+                    <select
                       value={formData.department}
                       onChange={(e) =>
                         setFormData((prev) => ({ ...prev, department: e.target.value }))
                       }
-                      placeholder="e.g., IT, Finance, HR"
                       className="w-full rounded border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:border-primary-500"
-                    />
+                    >
+                      <option value="">No department</option>
+                      {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                      {formData.department && !departments.includes(formData.department) && (
+                        <option value={formData.department}>{formData.department} (not in Departments)</option>
+                      )}
+                    </select>
+                    <Link href="/admin/departments" className="mt-1 inline-block text-xs font-medium text-[var(--color-base)] hover:underline">
+                      Manage departments
+                    </Link>
                   </div>
 
                   <div>

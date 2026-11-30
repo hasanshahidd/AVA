@@ -4,6 +4,8 @@
 // Pure: checked by scripts/helpdesk-nav.selftest.mjs. Private file: not a route.
 
 export type Level = "low" | "medium" | "high";
+/** An answer the requester may not have given yet (""): "Who is affected?" starts unanswered and is required. */
+export type Answer = Level | "";
 export type Choice = { value: Level; label: string; hint: string };
 
 export const AFFECTED: Choice[] = [
@@ -30,13 +32,16 @@ export const HOW_SOON: Choice[] = [
 
 const LEVELS: readonly string[] = ["low", "medium", "high"];
 /** A stored or AI value as a level; anything else falls back (never sent raw). */
-export const asLevel = (v: unknown, fallback: Level): Level =>
-  typeof v === "string" && LEVELS.includes(v.trim().toLowerCase()) ? (v.trim().toLowerCase() as Level) : fallback;
+export function asLevel(v: unknown, fallback: Level): Level;
+export function asLevel(v: unknown, fallback: Answer): Answer;
+export function asLevel(v: unknown, fallback: Answer): Answer {
+  return typeof v === "string" && LEVELS.includes(v.trim().toLowerCase()) ? (v.trim().toLowerCase() as Level) : fallback;
+}
 
 /** The matrix input for the two answers: impact from who is affected, urgency from how urgent. */
-export const matrixInput = (affected: Level, urgency: Level) => ({ impact: affected, urgency });
+export const matrixInput = (affected: Answer, urgency: Answer) => ({ impact: affected, urgency });
 
-export const choiceLabel = (list: Choice[], v: string) => list.find((c) => c.value === v)?.label ?? "Not set";
+export const choiceLabel = (list: Choice[], v: string) => list.find((c) => c.value === v)?.label ?? "Not answered yet";
 
 /** "first response within 1h, resolution within 8h (business hours)" from GET /helpdesk/priority-preview. */
 export function slaSentence(p: { response?: string | null; resolution?: string | null; window?: string | null }): string {

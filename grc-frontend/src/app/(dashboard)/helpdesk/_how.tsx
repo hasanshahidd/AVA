@@ -1,36 +1,35 @@
 "use client";
 
-/** The short "How this works" note at the top of a Help Desk screen. Collapsed by default; the
- *  open/closed choice is remembered per page (or per `id`) in localStorage. Private file: not a route. */
-import { useEffect, useState, type ReactNode } from "react";
-import { usePathname } from "next/navigation";
-import { ChevronDown, ChevronRight, Info } from "lucide-react";
+/** "How this works" for a Help Desk screen (r13, owner: no explanatory bars above working content). A small
+ *  (i) link, right-aligned under the header; a click opens the note as a popover over the page, Escape or a
+ *  click outside closes it. `id` is kept for callers; nothing is remembered. Private file: not a route. */
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Info, X } from "lucide-react";
 
-export function HowThisWorks({ children, id }: { children: ReactNode; id?: string }) {
-  const path = usePathname();
-  const key = `hd-how:${id || path}`;
+export function HowThisWorks({ children }: { children: ReactNode; id?: string }) {
   const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    try { setOpen(localStorage.getItem(key) === "1"); } catch { /* storage blocked: stay collapsed */ }
-  }, [key]);
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    try { localStorage.setItem(key, next ? "1" : "0"); } catch { /* storage blocked: choice not kept */ }
-  };
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("mousedown", onDown); };
+  }, [open]);
   return (
-    <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[12.5px] leading-relaxed text-[#1E3A5F]">
-      <button
-        type="button"
-        onClick={toggle}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2.5 px-4 py-2 text-left font-semibold text-[#0F172A]"
-      >
-        <Info size={16} className="shrink-0 text-[#005B96]" />
-        <span className="flex-1">How this works</span>
-        {open ? <ChevronDown size={15} className="text-[#005B96]" /> : <ChevronRight size={15} className="text-[#005B96]" />}
+    <div ref={ref} className="relative -my-1 flex justify-end">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} title="How this works"
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold text-[#005B96] hover:bg-[#005B96]/10">
+        <Info size={13} /> How this works
       </button>
-      {open && <div className="px-4 pb-3 pl-[42px]">{children}</div>}
+      {open && (
+        <div role="dialog" aria-label="How this works"
+          className="absolute right-0 top-full z-30 mt-1 w-[min(560px,92vw)] rounded-xl border border-[#BFDBFE] bg-white p-3 pr-8 text-[12.5px] leading-relaxed text-[#1E3A5F] shadow-lg">
+          <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="absolute right-2 top-2 rounded p-0.5 text-[#64748B] hover:bg-slate-100"><X size={14} /></button>
+          {children}
+        </div>
+      )}
     </div>
   );
 }

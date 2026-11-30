@@ -50,11 +50,11 @@ def convert_payload(src, target: str) -> dict:
                             detail=f"a {sp.replace('_', ' ')} cannot be converted to a {target}")
     payload = {f: getattr(src, f) for f in _COPIED if getattr(src, f, None) not in (None, "")}
     payload["process"] = target
+    payload.update(origin_ticket_id=src.id, origin_process=sp)  # r13: where it came from (Related tag)
     if target == "problem":
         payload["linked_incident_ids"] = [src.id]
     else:
-        payload.update(origin_ticket_id=src.id, origin_process=sp,
-                       change_type="normal", change_risk="medium")  # New-change form defaults
+        payload.update(change_type="normal", change_risk="medium")  # New-change form defaults
     return payload
 
 
@@ -105,6 +105,15 @@ def convert_ticket(db: Session, tid: int, name: str, target: str,
         payload[_CATEGORY[target][1]] = cat
     r = tickets.create_ticket(db, tid, payload, raised_by=actor)
     if r.get("ok"):
+        new = tickets._get_ticket(db, tid, r["name"])
+        if target == "problem":  # r13 (prod #17): both activity logs say what happened
+            tickets._activity(db, tid, src, f"converted to problem #{r['name']}")
+            if new is not None:
+                tickets._activity(db, tid, new, f"converted from #{src.id}")
+        else:
+            tickets._activity(db, tid, src, f"raised change #{r['name']}")
+            if new is not None:
+                tickets._activity(db, tid, new, f"change raised from #{src.id}")
         hd_audit(db, tenant_id=tid, actor_email=actor, action=f"ticket.convert_{target}",
                  entity="ticket", entity_id=src.id, after={"new_ticket": r["name"]})
         db.commit()  # the request session rolls back after the endpoint: persist the audit row

@@ -23,4 +23,11 @@ assert.deepEqual(ids(autoFillable([s("sla", 4), s("approval", true)], { ...base,
 assert.equal(normFill(null), "");
 assert.equal(normFill("  x "), "x");
 
+// r13 (owner): the AI runs only on "Fill with AI": no timer-driven ask in the agent or the portal fill
+import { readFileSync } from "node:fs";
+for (const f of ["_ai_assist.tsx", "portal/_ai_fill.tsx", "_ai_scope.tsx"]) {
+  const src = readFileSync(new URL(`../src/app/(dashboard)/helpdesk/${f}`, import.meta.url), "utf8");
+  assert.ok(!/DEBOUNCE|setTimeout\(/.test(src), `${f} must not ask the AI on its own`);
+}
+
 console.log("aiFill self-check: ok");

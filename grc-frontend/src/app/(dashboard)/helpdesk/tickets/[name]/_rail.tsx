@@ -104,11 +104,23 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
           {canEdit && people.length === 0 && !t.agent ? (
             <p className="m-0 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11.5px] leading-snug text-amber-800">
               {data?.assign?.reason || "No agent can take tickets yet: give someone the Help Desk agent role."}
+              {data?.assign?.fix && <Link href={data.assign.fix.href} className="mt-1 block font-semibold text-[var(--color-base)] hover:underline">{data.assign.fix.label}</Link>}
             </p>
           ) : (
             <ComboBoxInput ariaLabel="Assignee" value={t.agent || ""} allowCustom={false} displayLabelInsteadOfValue
               disabled={!canEdit} placeholder={canEdit ? "Choose a person…" : "Not assigned yet"}
               options={people} onChange={(v) => assign(v || null, undefined)} />
+          )}
+          {/* r13 #28: team members left out of the list, and why, each with its fix (Agents & access) */}
+          {canEdit && (data?.assign?.blocked || []).length > 0 && (
+            <p className="m-0 mt-1 text-[11px] leading-snug text-[#94A3B8]">
+              Can&apos;t take tickets:{" "}
+              {(data.assign.blocked as { email: string; name: string; why: string; fix: string }[]).map((b, i) => (
+                <span key={b.email}>{i > 0 && " · "}
+                  <Link href={b.fix} title={`Fix: ${b.why}`} className="hover:text-[var(--color-base)] hover:underline">{b.name} ({b.why})</Link>
+                </span>
+              ))}
+            </p>
           )}
           {canEdit && me && !t.agent && people.some((p) => p.value.toLowerCase() === me) && (
             <button onClick={() => assign(me, undefined)} title="Make yourself the person working this ticket"

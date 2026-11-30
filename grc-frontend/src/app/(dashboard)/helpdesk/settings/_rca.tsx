@@ -66,10 +66,9 @@ export function RcaSettingsSection() {
                 ? <Toggle checked={value(k)} onChange={(v) => setDraft((d) => ({ ...d, [k]: v }))} label={label} />
                 : <span className="text-[12.5px] text-[#334155]">{label}: <b>{value(k) ? "on" : "off"}</b></span>}
               {k === "rca_reanalyse_auto" && (
-                <span className="pl-11 text-[11.5px] text-[#64748B]">
-                  Newer evidence is an incident linked to an analysed major incident or Problem, or a reply or note on an analysed Problem.
-                  The analysis runs again within about 5 minutes of the evidence settling, at most once every 30 minutes and 6 times a day
-                  per ticket. Off: the RCA card only shows a &ldquo;Newer evidence&rdquo; banner and an agent re-analyses by hand.
+                <span className="pl-11 text-[11.5px] text-[#64748B]"
+                  title="Newer evidence: an incident linked to an analysed major incident or Problem, or a reply or note on an analysed Problem. At most once every 30 minutes and 6 times a day per ticket.">
+                  Re-runs about 5 minutes after newer evidence arrives. Off: the RCA card shows a &ldquo;Newer evidence&rdquo; banner instead.
                 </span>
               )}
               {k === "rca_drilldown" && data.drilldown_server_allows === false && (

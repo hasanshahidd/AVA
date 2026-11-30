@@ -32,7 +32,7 @@ export default function ContactsPage() {
   }, [contacts, q]);
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={Contact} title="Contacts" subtitle={denied ? undefined : `${contacts.length} contact${contacts.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
@@ -71,7 +71,7 @@ export default function ContactsPage() {
           ))}
         </Table>
       )}
-      <EditModal ai="contact" open={editing !== undefined} title={editing ? "Edit contact" : "New contact"}
+      <EditModal open={editing !== undefined} title={editing ? "Edit contact" : "New contact"}
         fields={FIELDS} row={editing ?? null} onClose={() => setEditing(undefined)}
         save={(v) => (editing
           ? hdCall("post", `/helpdesk/contacts/${encodeURIComponent(editing.name)}`, v)

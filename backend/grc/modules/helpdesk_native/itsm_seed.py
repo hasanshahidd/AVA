@@ -139,6 +139,7 @@ _TICKET_ITSM_ALTER_COLUMNS = [
     ("problem_category_id", "INTEGER REFERENCES grc_hd_problem_category(id)"),
     ("change_category_id", "INTEGER REFERENCES grc_hd_change_category(id)"),
     ("support_group_code", "VARCHAR(40)"),
+    ("intake_channel", "VARCHAR(30)"),  # r13 (prod #18): where the ticket was raised
 ]
 # Catalogue request item — optional CI-type (asset kind) association. References
 # grc_hd_ci_type, which ensure_itsm_tables creates first (both in _ITSM_MODELS).
@@ -1375,9 +1376,10 @@ def seed_if_empty(db: Session, tid: int) -> bool:
     from . import approver_resolve, category_dedupe  # round-4: duplicate categories + unanswerable approvals
     from . import change  # r7-flow: a submitted change still showing Draft
     from . import cancelled_end  # r10-a: cancelled tickets stamped as resolved before the rule
+    from . import kb_visibility  # r13: platform how-to articles are agents-only
     for _heal in (ensure_governance_baseline, _ensure_departments, sla_unify.unify,
                   category_dedupe.heal, approver_resolve.heal_pending, change.heal_lifecycle_status,
-                  cancelled_end.heal, seed_hd_roles):  # r12: preset roles regain missing perms on boot
+                  cancelled_end.heal, kb_visibility.heal, seed_hd_roles):  # r12: preset roles regain missing perms on boot
         try:
             db.rollback()
             result = _heal(db, tid)

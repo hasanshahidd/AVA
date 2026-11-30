@@ -79,7 +79,7 @@ export default function ChannelsPage() {
   };
 
   return (
-    <div className="flex flex-col gap-4 p-6 text-[#0F172A]">
+    <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={MessageSquareText} title="Channels"
         subtitle="Let requesters raise and follow up tickets from WhatsApp." />
       <HowThisWorks>
@@ -94,7 +94,7 @@ export default function ChannelsPage() {
       {loading || !f ? <Loading what="channels" /> : (
         <Section title="WhatsApp"
           description="A message from a new number opens an incident; a number with an open WhatsApp ticket adds a reply to it. Agents' public replies are sent back to WhatsApp.">
-          <div className="grid gap-5 rounded-xl border border-[#E2E5EC] bg-white p-5 lg:grid-cols-[1fr_340px]">
+          <div className="grid gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4 lg:grid-cols-[1fr_340px]">
             <div className="flex flex-col gap-3">
               <FormError msg={err} />
               <Toggle checked={f.enabled} onChange={(v) => set({ enabled: v })} label="Enabled" />

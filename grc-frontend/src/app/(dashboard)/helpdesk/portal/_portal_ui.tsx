@@ -26,14 +26,14 @@ export function CategoryIcon({ name, size = 20 }: { name: string; size?: number 
 }
 
 // ── page shell ──────────────────────────────────────────────────────────────
-export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], wide, children }: {
+export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], children }: {
   icon: LucideIcon; title: string; subtitle: string; actions?: ReactNode;
   /** between "Self-service" and the title */
   crumbs?: { label: string; href: string }[];
-  wide?: boolean; children: ReactNode;
+  children: ReactNode;
 }) {
   return (
-    <div className={`mx-auto flex w-full ${wide ? "max-w-[1240px]" : "max-w-[1100px]"} flex-col gap-4 text-[#0F172A]`}>
+    <div className="flex w-full flex-col gap-3 text-[#0F172A]">{/* r13: full width of the main area (owner: no padding) */}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-[12px] text-[#64748B]">
         <Link href="/helpdesk/portal" className="hover:text-[#005B96] hover:underline">Self-service</Link>
         {crumbs.map((c) => (
@@ -45,7 +45,7 @@ export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], 
         <ChevronRight size={13} className="text-[#CBD5E1]" />
         <span className="font-semibold text-[#0F172A]">{title}</span>
       </nav>
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-5 py-3.5">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E5EC] bg-white px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#005B96]/10 text-[#005B96]"><Icon size={21} strokeWidth={1.75} /></div>
           <div className="min-w-0">
@@ -101,7 +101,8 @@ export function usePriorityPreview(impact: string, urgency: string, process: str
 export function PriorityLine({ impact, urgency, process, boxed = true }: { impact: string; urgency: string; process: string; boxed?: boolean }) {
   const { data, loading } = usePriorityPreview(impact, urgency, process);
   const sla = data ? slaSentence(data) : "";
-  const body = loading ? <span className="text-[#94A3B8]">Working out the priority…</span>
+  const body = !impact || !urgency ? <span className="text-[#64748B]">Answer {!impact ? "who is affected" : "how urgent it is"} to see the priority and response times.</span>
+    : loading ? <span className="text-[#94A3B8]">Working out the priority…</span>
     : !data?.priority ? <span className="text-[#64748B]">The team sets the priority when they pick it up.</span>
     : (
       <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -140,16 +141,16 @@ export function Question({ label, n, required, tag, hint, error, children }: {
 
 const DOT: Record<string, string> = { low: "bg-sky-400", medium: "bg-amber-400", high: "bg-red-500" };
 /** Pick-one cards (a radio group). */
-export function ChoiceCards({ label, options, value, onChange, cols = 3 }: {
-  label: string; options: Choice[]; value: string; onChange: (v: string) => void; cols?: 2 | 3;
+export function ChoiceCards({ id, label, options, value, onChange, cols = 3 }: {
+  id?: string; label: string; options: Choice[]; value: string; onChange: (v: string) => void; cols?: 2 | 3;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className={`grid gap-2 ${cols === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+    <div id={id} role="radiogroup" aria-label={label} className={`grid gap-2 ${cols === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
       {options.map((o) => {
         const on = value === o.value;
         return (
           <button key={o.value} type="button" role="radio" aria-checked={on} onClick={() => onChange(o.value)}
-            className={`rounded-xl border px-3.5 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#005B96]/40 ${
+            className={`cursor-pointer rounded-xl border px-3.5 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#005B96]/40 ${
               on ? "border-[#005B96] bg-[#005B96]/5 shadow-sm" : "border-[#E2E5EC] bg-white hover:border-[#005B96]/40"}`}>
             <span className="flex items-center gap-2">
               <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[o.value] || "bg-slate-400"}`} aria-hidden="true" />

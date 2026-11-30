@@ -11,7 +11,6 @@ import { ShieldCheck, Pencil, Trash2, Plus, X } from "lucide-react";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Select, Toggle, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
-import { AiSuggest } from "../../_ai_assist";
 import { MultiSelectDropdown } from "@/components/ui/MultiSelectDropdown";
 
 const BASE = "/helpdesk/admin/approval-chains";
@@ -78,7 +77,7 @@ export default function ApprovalChainsAdmin() {
   };
 
   return (
-    <div className="flex flex-col gap-4 p-6">
+    <div className="flex flex-col gap-4">
       <PageHeader icon={ShieldCheck} title="Approval chains"
         subtitle="Multi-step approvals: stages in order, approvers in a stage in parallel. No match = single-stage approval."
         actions={<><RefreshBtn onClick={reload} loading={loading} /><NewBtn label="New chain" onClick={() => openP.open("new")} /></>} />
@@ -150,7 +149,6 @@ export default function ApprovalChainsAdmin() {
               )}
               <div className="flex items-end"><Toggle checked={draft.enabled} onChange={(v) => setDraft({ ...draft, enabled: v })} label="Enabled" /></div>
             </div>
-            <AiSuggest form="approval_chain" text={{ name: draft.name }} deps={[draft.process]} obj={draft} keys={["process", "change_type", "request_category"]} patch={(p) => setDraft((d) => d && { ...d, ...p })} />
             {draft.stages.map((s, i) => (
               <div key={i} className="rounded-lg border border-slate-200 p-3">
                 <div className="mb-2 flex items-center justify-between text-[12px] font-semibold text-slate-600">

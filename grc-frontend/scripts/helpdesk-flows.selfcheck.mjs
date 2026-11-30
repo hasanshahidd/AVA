@@ -98,8 +98,22 @@ const { MOVED, movedTarget } = await import(SRC + "app/(dashboard)/helpdesk/_sub
 assert.equal(movedTarget("/helpdesk/admin/approvals", "?chain=3"), "/helpdesk/settings/approval-chains?chain=3");
 assert.equal(movedTarget("/helpdesk/admin/escalations/", ""), "/helpdesk/settings/escalations");
 assert.equal(movedTarget("/helpdesk/admin/channels", ""), "/helpdesk/settings/whatsapp");
-assert.equal(movedTarget("/helpdesk/settings/agents", "?q=ann"), "/helpdesk/agents?q=ann");
+assert.equal(movedTarget("/helpdesk/change-calendar", "?month=2026-12"), "/helpdesk/changes/calendar?month=2026-12");
 assert.equal(movedTarget("/helpdesk/tickets", ""), null);
+// r13 (prod #16): every old route has a redirect page and every target is a real page (settings/<x> = settings/[section])
+import { existsSync, readFileSync } from "node:fs";
+const APP = new URL("../src/app/(dashboard)", import.meta.url);
+const pageOf = (route) => new URL(`.${route}/page.tsx`, APP.href + "/");
+for (const [from, to] of Object.entries(MOVED)) {
+  assert.ok(existsSync(pageOf(from)) && /MovedPage/.test(readFileSync(pageOf(from), "utf8")), `${from} redirects`);
+  const real = existsSync(pageOf(to)) || (/^\/helpdesk\/settings\/[\w-]+$/.test(to) && existsSync(pageOf("/helpdesk/settings/[section]")));
+  assert.ok(real, `${to} is a page`);
+}
 for (const to of Object.values(MOVED)) assert.ok(to.startsWith("/helpdesk/") && !Object.keys(MOVED).includes(to), `${to} is a final page`);
 
+// r13 (prod #21): a one-paragraph numbered plan shows as a list
+const { planSteps, stepsAsHtml } = await import(SRC + "app/(dashboard)/helpdesk/changes/_steps.ts");
+assert.deepEqual(planSteps("1. Back up the DB 2. Stop the service 3) Patch it"), ["Back up the DB", "Stop the service", "Patch it"]);
+assert.equal(stepsAsHtml("1. Back up <db> 2. Patch"), "<ol><li>Back up &lt;db&gt;</li><li>Patch</li></ol>");
+assert.deepEqual(planSteps("Upgrade to version 2. Then reboot."), []);
 console.log("helpdesk-flows self-check: ok");

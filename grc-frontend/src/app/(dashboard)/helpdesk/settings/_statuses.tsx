@@ -12,7 +12,6 @@ import { Chip, ErrorBanner, Loading, useHd } from "../_ui";
 import { Card, EmptyCta, KpiStrip, KpiTile } from "../_kit";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, hdCall } from "../_admin";
 import { HowThisWorks } from "../_how";
-import { AiSuggest } from "../_ai_assist";
 import { alertDialog, confirmDialog } from "../_confirm";
 import { STATUS_CATEGORIES, moveStatus, sortStatuses } from "../admin/governance/_gov_order";
 
@@ -158,7 +157,6 @@ function TicketStatusForm({ row, onClose, onSaved }: { row: any | null; onClose:
       <div className="flex flex-col gap-3.5">
         <Field label="Agent label" required><Input value={labelAgent} onChange={(e) => setLabelAgent(e.target.value)} placeholder="e.g. In Progress" autoFocus /></Field>
         <Field label="Customer label" hint="Leave blank to show customers the agent label."><Input value={labelCustomer} onChange={(e) => setLabelCustomer(e.target.value)} placeholder="What the customer sees" /></Field>
-        <AiSuggest form="ticket_status" text={{ label_agent: labelAgent }} fields={{ category: [category, setCategory], label_customer: [labelCustomer, setLabelCustomer] }} />
         <div className="grid grid-cols-2 gap-3.5">
           <Field label="Category" required hint={MEANING[category]}>
             <Select value={category} onChange={(e) => setCategory(e.target.value)}>

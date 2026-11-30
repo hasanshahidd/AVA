@@ -527,11 +527,11 @@ def used_line(thread: str, out: Optional[dict]) -> str:
     lines = [l.strip().lower() for l in (thread or "").splitlines()]
     def n(prefixes):
         return sum(1 for l in lines if l.startswith(prefixes))
-    def count(k, word):
-        return f"{k} {word}{'' if k == 1 else 's'}" if k else None
+    def count(k, word, plural):
+        return f"{k} {word if k == 1 else plural}" if k else None
     parts = [p for p in (
         "subject" if n(("subject:",)) else None, "description" if n(("description:", "symptom:")) else None,
-        count(n(("agent reply:", "requester:")), "reply"), count(n(("internal note:",)), "note"),
+        count(n(("agent reply:", "requester:")), "reply", "replies"), count(n(("internal note:",)), "note", "notes"),
     ) if p]
     if out is not None:
         kb = out.get("kb_match")

@@ -263,9 +263,25 @@ def write_article(db: Session, tid, ticket: HDTicket) -> Optional[dict]:
 
 
 # ─── ranking ────────────────────────────────────────────────────────────────
+_MD_MARK = re.compile(r"[*_`>]+|^\s*(?:[-+]|\d+[.)])\s+")
+_SENTENCE = re.compile(r"(.+?[.!?])(?:\s|$)")
+
+
+def summary(content: Optional[str], limit: int = 160) -> str:
+    """The article's own first sentence (its words, never AI's): headings and Markdown marks skipped."""
+    for line in re.split(r"\n+|</(?:p|h\d|li|div)>|<br\s*/?>", content or ""):
+        text = re.sub(r"\s+([.,!?;:])", r"\1", " ".join(_MD_MARK.sub("", _TAG.sub(" ", line)).split()))
+        if not text or line.lstrip().startswith("#") or (len(text.split()) < 4 and not text.endswith((".", "!", "?"))):
+            continue  # a heading ("## Purpose", "<h2>Purpose</h2>", "**Remediation**")
+        m = _SENTENCE.match(text)
+        first = m.group(1) if m else text
+        return first if len(first) <= limit else first[:limit - 1].rsplit(" ", 1)[0] + "…"
+    return ""
+
+
 def article_ref(a: HDArticle, reason: Optional[str] = None) -> dict:
     out = {"name": str(a.id), "title": a.title, "category": a.category.category_name if a.category else None,
-           "status": a.status, "url": KB_URL}
+           "status": a.status, "url": KB_URL, "summary": summary(a.content)}
     if reason:
         out["reason"] = reason
     return out

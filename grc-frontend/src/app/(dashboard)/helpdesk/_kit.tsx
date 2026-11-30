@@ -61,7 +61,7 @@ export function AreaShell({ area, areaHref, icon: Icon, subtitle, groups, icons,
             ))}
           </div>
         </aside>
-        <main className="min-w-0 flex-1 rounded-xl border border-[#E2E5EC] bg-white p-5">
+        <main className="min-w-0 flex-1 rounded-xl border border-[#E2E5EC] bg-white p-4">
           <Suspense fallback={<div className="py-20 text-center text-slate-400">Loading…</div>}>{children}</Suspense>
         </main>
       </div>

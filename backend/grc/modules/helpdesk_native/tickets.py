@@ -449,6 +449,8 @@ def transition_allowed(db: Session, tid: int, ticket, new_status,
         return True, None
     if not ticket.assigned_agent and (new_status.label_agent or "").strip().lower() == "assigned":
         return False, "Pick an assignee first. The ticket moves to Assigned once someone owns it."
+    if resolution_gate.approval_refusal(ticket, new_status):  # r13: approval pending -> only Cancel
+        return False, resolution_gate.NEEDS_DECISION
     if system and new_status.category == RESOLVED:
         return True, None
     process = (ticket.process or "incident")
@@ -540,6 +542,9 @@ def _apply_status_change(db: Session, tid: int, ticket: HDTicket, new_status: HD
             ticket.cancelled_on = None
         elif ends_unresolved(new_status):  # r10: Cancelled/Rejected ends without a resolution
             cancelled_end.close_unresolved(ticket, now)
+            if (ticket.approval_state or "") in resolution_gate.PENDING:  # r13: cancelling withdraws it
+                from .approvals import withdraw_pending  # lazy: approvals imports tickets
+                withdraw_pending(db, tid, ticket)
         elif ticket.resolution_date is None or old_cat != RESOLVED:
             ticket.resolution_date = now
         # r7: no first-response stamp here. This runs for system moves too (approval
@@ -589,6 +594,8 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     derived from the finding link, the email/portal intake flags, and the raiser."""
     if from_finding:
         return "Security finding"
+    if getattr(t, "intake_channel", None):  # r13 (prod #18): stamped at create, wins over the guesses below
+        return t.intake_channel
     if t.email_account:
         return "Email"
     if t.via_customer_portal:
@@ -596,8 +603,10 @@ def ticket_channel(t, from_finding: bool, agents: set) -> str:
     raiser = (t.raised_by or "").strip().lower()
     if raiser.startswith("whatsapp:"):  # channels.py chat intake
         return "WhatsApp"
-    if raiser.startswith(("api:", "alert:", "integration:")):  # itsm_integrations intake
-        return "Integration"
+    if raiser.startswith("alert:"):  # r13: an NMS / SIEM alert (itsm_integrations intake)
+        return "Monitoring"
+    if raiser.startswith(("api:", "integration:")):  # itsm_integrations intake
+        return "API"
     if raiser.startswith("maintenance:"):  # maintenance.py recurring schedules
         return "Preventive maintenance"
     # a non-agent raiser is a requester self-serving (rows from before the portal flag)

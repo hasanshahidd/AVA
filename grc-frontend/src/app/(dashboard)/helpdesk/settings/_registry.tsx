@@ -28,13 +28,15 @@ import { SlaKpis } from "./_sla_kpis";
 import ApprovalChains from "../admin/approvals/_page";
 import EscalationRules from "../admin/escalations/_page";
 import Channels from "../admin/channels/_page";
-import { MovedPage } from "../_redirect";
+import AgentsPage from "../agents/page";
+import TeamsPage from "../teams/_page";
 
 export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
   general: () => <GeneralSection />,
   "email-rules": () => <EmailTabs />,
   notifications: () => <ChannelPostsSection />,
-  agents: () => <MovedPage />, // rd-flows: one Agents & access page (/helpdesk/agents)
+  agents: () => <AgentsPage />, // r13: Agents & access lives only here (Settings → People); /helpdesk/agents still opens
+  teams: () => <TeamsPage />, // r13: was /helpdesk/teams (redirects here)
   "agent-statuses": () => <AgentStatusesSection />,
   "ticket-statuses": () => <TicketStatusesSection />,
   "ticket-types": () => <TicketTypesSection />,
@@ -42,11 +44,11 @@ export const SETTINGS_PAGES: Record<string, () => JSX.Element> = {
   tags: () => <TagsSection />,
   templates: () => <TemplatesSection />,
   "custom-fields": () => <CustomFieldsSection />,
-  sla: () => <div className="flex flex-col gap-5"><SlaKpis /><SlaSection /></div>,
+  sla: () => <div className="flex flex-col gap-4"><SlaKpis /><SlaSection /></div>,
   "sla-targets": () => <SlaTargetsSection />,
   holidays: () => <HolidayListsSection />,
   feedback: () => <FeedbackSection />,
-  rca: () => <div className="flex flex-col gap-6"><RcaSettingsSection /><AiAssistSettingsSection /></div>,
+  rca: () => <div className="flex flex-col gap-4"><RcaSettingsSection /><AiAssistSettingsSection /></div>,
   // rd-flows: moved in from Service Desk Admin (the old /helpdesk/admin/* links redirect here)
   "approval-chains": () => <ApprovalChains />,
   escalations: () => <EscalationRules />,
