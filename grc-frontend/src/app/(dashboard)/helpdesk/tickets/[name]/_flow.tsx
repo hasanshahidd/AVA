@@ -8,9 +8,11 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CalendarClock, Check, CheckCircle2, ClipboardCheck, ClipboardList, GitPullRequest, Pencil, Play, Send, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, UserPlus, X, XCircle } from "lucide-react";
 import { useMyEmail } from "../../_me";
-import { utcDate } from "../../_ui";
+import { useHd, utcDate } from "../../_ui";
 import { fmtDateTime } from "../../_dates";
-import { flowPosition, type Cta } from "../../_flows";
+import { flowPosition, rcaSub, type Cta } from "../../_flows";
+import { rcaBase } from "./_rca_parts";
+import { FindRootCauseDialog } from "./_find_root_cause";
 import { CompleteModal, PirModal, ScheduleModal, post as changePost } from "../../changes/_actions";
 import { ConvertDialog } from "./_convert";
 
@@ -19,6 +21,8 @@ const BTN2 = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border bo
 
 type Props = {
   t: any; data: any; base: string; canEdit: boolean; rcaApproved: boolean;
+  /** the latest RCA run (incident / problem), null before one ran */
+  rca?: any;
   act: (path: string, body: any, ok: string) => Promise<boolean>;
   assign: (agent?: string | null, team?: string | null) => void;
   onResolve: () => void; onNote: (m: string) => void; reload: () => void;
@@ -31,6 +35,8 @@ export function FlowPanel(p: Props) {
     canResolve: !!data?.can_resolve, autoCloseDays: data?.auto_close_days, fromAlert: !!data?.from_alert,
     hasChange: !!data?.related?.changes?.length, rcaApproved: p.rcaApproved,
   });
+  const sub = rcaSub(t, p.rca);
+  const openRca = () => p.goTab("rca", { view: null, run: null, step: sub?.action === "Review" ? "approve" : null });
   return (
     <section aria-label="Where this ticket is" className="rounded-xl border border-slate-200 bg-white">
       <ol aria-label="Process steps" className="m-0 grid list-none px-2 pb-2 pt-3"
@@ -51,6 +57,12 @@ export function FlowPanel(p: Props) {
               </span>
               <span className={`mt-1.5 text-[12px] font-semibold leading-tight ${reached ? "text-[#0F172A]" : "text-slate-400"}`}>{s.label}</span>
               <span className="mt-0.5 text-[10.5px] leading-snug text-slate-500">{s.state === "skipped" ? "Not needed" : s.state === "ended" ? (t.status || "Ended") : s.who}</span>
+              {sub && sub.step === s.key && (
+                <button type="button" onClick={openRca} title={`${sub.text}. Open the Root cause tab.`}
+                  className="mt-0.5 line-clamp-2 max-w-full rounded px-1 text-[10.5px] leading-snug text-[#005B96] hover:bg-[#005B96]/10">
+                  <span className="text-slate-600">{sub.text}</span> · <span className="font-semibold underline-offset-2 hover:underline">{sub.action}</span>
+                </button>
+              )}
             </li>
           );
         })}
@@ -125,6 +137,8 @@ function NextBar(p: Props & { next: NonNullable<ReturnType<typeof flowPosition>[
           </p>
           {next.cta === "assign_me" && data?.assign?.reason && <p className="m-0 mt-0.5 text-[12px] text-amber-800">{data.assign.reason}</p>}
           {next.note && <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">{next.note}</p>}
+          {next.cta === "close" && t.process === "incident" && p.rcaApproved && !data?.related?.problems?.length && canEdit
+            && <Recurring name={t.name} onNote={p.onNote} reload={p.reload} />}
         </div>
         {canEdit && next.cta && next.cta !== "vote" && buttons[next.cta]}
       </div>
@@ -134,6 +148,22 @@ function NextBar(p: Props & { next: NonNullable<ReturnType<typeof flowPosition>[
       {modal === "complete" && <CompleteModal change={t} onClose={() => setModal(null)} onDone={done} />}
       {modal === "change" && <ConvertDialog base={p.base} target="change" onClose={() => setModal(null)} />}
     </div>
+  );
+}
+
+/** Resolved with an approved RCA and similar incidents in the memory: offer "Track as a problem" (pre-filled from
+ *  the approved root cause, the Root cause tab's step 3 dialog). */
+function Recurring({ name, onNote, reload }: { name: string; onNote: (m: string) => void; reload: () => void }) {
+  const { data } = useHd<{ items: unknown[] }>(`${rcaBase(name)}/similar`);
+  const [open, setOpen] = useState(false);
+  const n = data?.items?.length || 0;
+  if (!n) return null;
+  return (
+    <p className="m-0 mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-amber-800">
+      It has happened before ({n} similar {n === 1 ? "incident" : "incidents"}).
+      <button type="button" onClick={() => setOpen(true)} className="font-semibold text-[#005B96] hover:underline">Track as a problem</button>
+      {open && <FindRootCauseDialog name={name} onClose={() => setOpen(false)} onDone={(m) => { setOpen(false); onNote(m); reload(); }} />}
+    </p>
   );
 }
 

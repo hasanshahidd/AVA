@@ -7,17 +7,22 @@
  * is linked to the ticket so it shows in its Knowledge card).
  * ai-kb: with knowledge capture on (and AI connected) the AI drafts the article itself
  * after the resolve; in auto-publish mode a KB author can tick "Publish" instead.
+ * r13: an APPROVED RCA pre-fills the notes (cause + fix) and the code, tagged "From approved RCA", still editable
+ * (resolvePrefill in ../../_flows.ts, self-checked); nothing typed is replaced.
  */
-import { useState } from "react";
-import { CheckCircle2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, Sparkles } from "lucide-react";
 import { useHd } from "../../_ui";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { isHtml, toEditorHtml } from "@/components/editor/content";
 import { Btn, Field, FormError, Modal, Select, Textarea, hdCall } from "../../_admin";
 import { AiSuggest } from "../../_ai_assist";
+import { resolvePrefill } from "../../_flows";
 
-export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
+export function ResolveDialog({ t, rca, canAuthorKb, onClose, onResolved }: {
   t: any;
+  /** the ticket's latest RCA run: when approved it pre-fills the notes and code */
+  rca?: any;
   canAuthorKb: boolean;
   onClose: () => void;
   onResolved: (msg: string) => void;
@@ -33,6 +38,22 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const id = encodeURIComponent(t.name);
+  const [fromRca, setFromRca] = useState<{ code?: string; notes?: string }>({});
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (prefilled.current || !data) return; // once, after the codes are known
+    prefilled.current = true;
+    const p = resolvePrefill(rca, { code, notes }, data.codes || []);
+    if (p.notes) setNotes(p.notes);
+    if (p.code) setCode(p.code);
+    setFromRca(p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  const rcaTag = (
+    <p className="m-0 inline-flex w-fit items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+      <Sparkles size={11} /> From approved RCA: the code and notes below come from its cause and fix. Edit them as you need.
+    </p>
+  );
 
   const submit = async () => {
     if (!code) return setErr("Pick a resolution code.");
@@ -67,6 +88,7 @@ export function ResolveDialog({ t, canAuthorKb, onClose, onResolved }: {
       </>}>
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
+        {((fromRca.notes && notes === fromRca.notes) || (fromRca.code && code === fromRca.code)) && rcaTag}
         <Field label="Resolution code" required>
           <Select value={code} onChange={(e) => setCode(e.target.value)} autoFocus>
             <option value="">— Select —</option>

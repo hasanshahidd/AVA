@@ -38,12 +38,12 @@ const TAB_ICON: Record<TabId, typeof MessageSquare> = {
   approvals: ShieldCheck, related: GitBranch, details: ClipboardList, activity: Activity,
 };
 
-/** Whether the ticket's latest RCA is approved (the header then offers the incident report). Mounted only on
- *  tickets that have an RCA; `tick` re-reads it after the page reloads the ticket. */
-function RcaApproved({ name, tick, onState }: { name: string; tick: number; onState: (approved: boolean) => void }) {
+/** The ticket's latest RCA (approved: the header offers the incident report; the stepper and Resolve use it).
+ *  Mounted only on tickets that have an RCA; `tick` re-reads it after the page reloads the ticket. */
+function RcaApproved({ name, tick, onState }: { name: string; tick: number; onState: (analysis: any) => void }) {
   const { data, reload } = useHd<any>(rcaBase(name));
   useEffect(() => { if (tick) reload(); }, [tick, reload]);
-  useEffect(() => { onState(!!data?.analysis?.approved_by); }, [data, onState]);
+  useEffect(() => { if (data) onState(data.analysis ?? null); }, [data, onState]);
   return null;
 }
 
@@ -62,7 +62,8 @@ export default function TicketDetail() {
   const [declaring, setDeclaring] = useState(false);
   const [composerAsk, setComposerAsk] = useState<ComposerAsk | null>(null);
   const [assistAsk, setAssistAsk] = useState<AssistAsk | null>(null);
-  const [rcaApproved, setRcaApproved] = useState(false);
+  const [rcaA, setRcaA] = useState<any>(null); // the latest RCA run (incident / problem)
+  const rcaApproved = !!rcaA?.approved_by;
   const [tick, setTick] = useState(0);
   const reload = () => { load(); setTick((n) => n + 1); };
 
@@ -128,7 +129,7 @@ export default function TicketDetail() {
 
   return (
     <div className="flex h-full flex-col">
-      {["problem", "incident"].includes(t.process || "incident") && <RcaApproved name={id} tick={tick} onState={setRcaApproved} />}
+      {["problem", "incident"].includes(t.process || "incident") && <RcaApproved name={id} tick={tick} onState={setRcaA} />}
       <TicketHeader t={t} data={data} name={name} base={base} canEdit={canEdit} canManage={canManage} canConvert={canConvert}
         rcaApproved={rcaApproved} onNote={setNote} reload={reload} act={act} goTab={goTab}
         onReply={() => { toConversation(); setComposerAsk({ mode: "reply", at: Date.now() }); }}
@@ -144,7 +145,7 @@ export default function TicketDetail() {
             </div>
           )}
           {resolving && (
-            <ResolveDialog t={t} canAuthorKb={hasPermission("helpdesk:kb:author")}
+            <ResolveDialog t={t} rca={rcaA} canAuthorKb={hasPermission("helpdesk:kb:author")}
               onClose={() => setResolving(false)}
               onResolved={(msg) => { setResolving(false); setNote(msg); reload(); }} />
           )}
@@ -156,7 +157,7 @@ export default function TicketDetail() {
           <div className="space-y-3 px-6 pt-4">
             <TicketHowTo />
             {/* owner 30 Nov: the process flow (who acts at each step) and what happens next, with the button */}
-            <FlowPanel t={t} data={data} base={base} canEdit={canEdit} rcaApproved={rcaApproved} act={act} assign={assign}
+            <FlowPanel t={t} data={data} base={base} canEdit={canEdit} rcaApproved={rcaApproved} rca={rcaA} act={act} assign={assign}
               onResolve={() => setResolving(true)} onNote={setNote} reload={reload} goTab={goTab} />
             <MajorIncident t={t} major={major} name={id} onChanged={reload} declaring={declaring} onDeclaring={setDeclaring} />
           </div>
