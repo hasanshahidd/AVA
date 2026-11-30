@@ -64,6 +64,17 @@ rails:
           supported_entity: "PK_CNIC"
           patterns:
             - {name: "cnic", regex: "\\b\\d{5}-\\d{7}-\\d\\b", score: 0.9}
+        # Phone numbers (Presidio's built-in PhoneRecognizer rejects numbers it cannot validate, e.g. +1 555 ...).
+        # Each pattern needs a phone-only signal (a leading +, 03xx, a 0-prefixed area code or "(area)") and refuses
+        # digits glued on either side, so CVE IDs, IPs, versions, dates, ports and long numeric IDs never match.
+        - name: "Phone number"
+          supported_language: "en"
+          supported_entity: "PHONE_NUMBER"
+          patterns:
+            - {name: "international", regex: "(?<![\\w+.\\-/:])\\+(?=(?:[ .()\\-]{0,2}\\d){8,15}(?!\\d))\\d{1,3}(?:[ .\\-]?\\(?\\d{1,5}\\)?){1,6}(?!\\d|[.\\-]\\d)", score: 0.75}
+            - {name: "pk mobile", regex: "(?<![\\w+.\\-/:])03\\d{2}[ \\-]?\\d{7}(?!\\d|[.\\-]\\d)", score: 0.7}
+            - {name: "landline 0-area", regex: "(?<![\\w+.\\-/:])\\(?0\\d{2,4}\\)?[ \\-]\\d{3,4}[ \\-]?\\d{3,5}(?!\\d|[.\\-]\\d)", score: 0.6}
+            - {name: "landline (area)", regex: "(?<![\\w+.\\-/:(])\\(\\d{2,5}\\)[ \\-]?\\d{3,4}[ \\-]\\d{3,5}(?!\\d|[.\\-]\\d)", score: 0.6}
         - name: "Internal host name"
           supported_language: "en"
           supported_entity: "HOSTNAME"

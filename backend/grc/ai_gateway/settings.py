@@ -111,13 +111,13 @@ def locked_keys(is_bank: bool) -> list:
 
 
 def check_locked_change(current: Dict[str, Any], proposed: Dict[str, Any], *, is_bank: bool, is_admin: bool) -> None:
-    """A locked guardrail (bank tenants) may only be changed by an Administrator. Raises PermissionError."""
+    """A locked guardrail (every tenant unless the operator lifted the locks) may only be changed by an Administrator. Raises PermissionError."""
     if is_admin:
         return
     for key in locked_keys(is_bank):
         if current["guardrails"][key] != proposed["guardrails"][key]:
             label = GUARDRAIL_BY_KEY[key]["label"]
-            raise PermissionError(f"'{label}' is locked for banks. Only an Administrator can change it.")
+            raise PermissionError(f"'{label}' is locked on. Only an Administrator can change it.")
 
 
 def stored(tenant: Any) -> Optional[Dict[str, Any]]:

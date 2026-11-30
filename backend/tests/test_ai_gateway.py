@@ -344,3 +344,43 @@ def test_decision_precedence():
     h = lambda a: {"action": a}
     assert rails.decision_of([h("logged"), h("warned"), h("redacted")]) == "redacted"
     assert rails.decision_of([h("logged")]) == "allowed"
+
+
+# ------------------------------------------------------------------ phone numbers (Presidio path and regex fallback)
+PHONES = ["+1 555 010 2233", "+44 20 7946 0958", "+92 300 1234567", "+92-300-1234567", "+923001234567",
+          "+49.30.1234.5678", "0300-1234567", "0321 7654321", "03001234567", "042-35761234", "(042) 3576 1234",
+          "051 2345678", "(555) 010-2233"]
+NOT_PHONES = ["CVE-2024-12345", "CVE-2021-44228", "10.1.2.3", "192.168.100.200", "openssl 3.0.13", "Apache 2.4.58",
+              "build 10.0.19045.3803", "2026-11-30", "30/11/2026", "30-11-2026", "03-12-2024", "port 3389",
+              "10.0.0.5:8080", "443/tcp", "finding 123456789012", "plugin 156032", "KB5034441", "asset 000123456789",
+              "serial 4C4C4544-0044-3510-8052-B4C04F4D4D32", "ticket #20261130001"]
+
+
+def _fallback_phone(text):
+    from grc.ai_gateway import detectors
+    recs = detectors._load()["raw"]["rails"]["config"]["sensitive_data_detection"]["recognizers"]
+    return [m.group(0) for rx in detectors._fallback_patterns(recs)["PHONE_NUMBER"] for m in rx.finditer(text)]
+
+
+def _live_phone(text):
+    from grc.ai_gateway import detectors
+    return [text[h.start:h.end] for h in detectors.find(text, ["PHONE_NUMBER"])]
+
+
+@pytest.mark.parametrize("detect", [_live_phone, _fallback_phone], ids=["presidio", "fallback"])
+@pytest.mark.parametrize("phone", PHONES)
+def test_phone_numbers_are_found(detect, phone):
+    found = detect(f"Call the owner on {phone} today.")
+    assert any(phone in f for f in found), found
+
+
+@pytest.mark.parametrize("detect", [_live_phone, _fallback_phone], ids=["presidio", "fallback"])
+@pytest.mark.parametrize("text", NOT_PHONES)
+def test_phone_rule_ignores_ids_ips_versions_dates_ports(detect, text):
+    assert detect(f"Finding on host: {text} needs a fix.") == []
+
+
+def test_pii_redact_hides_phone_before_it_leaves(env):
+    ask(env, "Please send the risk report to the owner and call her on +1 555 010 2233 or 0300-1234567.")
+    text = sent_user_text(env)
+    assert "555 010 2233" not in text and "1234567" not in text and text.count("<PHONE_NUMBER>") == 2

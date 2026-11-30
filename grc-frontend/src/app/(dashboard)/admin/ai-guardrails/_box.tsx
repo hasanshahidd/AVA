@@ -18,3 +18,6 @@ export function Box({ title, sub, children, right, ...rest }: { title: string; s
     </section>
   );
 }
+
+/** The app's compact-density rule pads every `main table td` by 10px (higher specificity than utilities): tighten these tables. */
+export const DENSE = '[&_td]:!py-[4px] [&_th]:!py-[6px]';

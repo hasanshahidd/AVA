@@ -1,6 +1,6 @@
 """Administration > AI guardrails: settings, Test a prompt, and the activity records.
 
-Read: ``admin:organization:view``. Save: ``admin:settings:edit``; a guardrail locked for banks additionally
+Read: ``admin:organization:view``. Save: ``admin:settings:edit``; a locked guardrail additionally
 needs the Administrator role. Every save is written to the audit trail with before/after.
 """
 from __future__ import annotations
