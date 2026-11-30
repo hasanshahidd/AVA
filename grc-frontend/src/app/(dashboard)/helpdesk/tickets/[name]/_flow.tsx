@@ -1,8 +1,8 @@
 "use client";
 
 /** The ticket's progress (r14, owner on prod #82: "calm"): ONE slim bar of the process steps (names only, the
- *  current one highlighted) and under it ONE short "Next:" sentence with its button and an (i) that holds the rest
- *  (who acts at each step, what it means). The same next-step button is the header's primary action (NextButton).
+ *  current one highlighted) and under it ONE short "Next:" sentence (text only) and an (i) that holds the rest
+ *  (who acts at each step, what it means). Its button is the header's primary action (NextButton), shown once (qa5).
  *  Which step and which button: flowPosition() / nextSentence() in ../../_flows.ts (self-checked). A change waiting
  *  for approval shows who it waits on, Approve / Reject for an approver and the segregation-of-duties line for its
  *  raiser. Private file: not a route. */
@@ -65,7 +65,6 @@ export function FlowPanel(p: FlowProps) {
           {sentence ? <><b className="font-semibold">Next:</b> {sentence}</>
             : <span className="text-slate-500">{ended ? `Ended${t.status ? ` as ${t.status}` : ""}: nothing more to do.` : "Every step is done."}</span>}
         </p>
-        {p.canEdit && pos.next?.cta && pos.next.cta !== "vote" && <NextButton {...p} />}
         <FlowHelp t={t} pos={pos} note={pos.next?.note} />
       </div>
       {pos.next?.cta === "assign_me" && p.canEdit && data?.assign?.reason && <p className="m-0 mt-1 text-[11.5px] text-amber-800">{data.assign.reason}</p>}

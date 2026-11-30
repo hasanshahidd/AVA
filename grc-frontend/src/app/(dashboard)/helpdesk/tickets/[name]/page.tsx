@@ -158,7 +158,7 @@ export default function TicketDetail() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="min-w-0 flex-1 overflow-y-auto bg-[#F6F7FB]">
           <div className="space-y-3 px-6 pt-4">
-            {/* r14: one slim bar of the steps and ONE "Next:" line with its button; the how-to is its (i) */}
+            {/* r14: one slim bar of the steps and ONE "Next:" line (its button is the header's); the how-to is its (i) */}
             <FlowPanel {...flow} />
             <MajorIncident t={t} major={major} name={id} onChanged={reload} declaring={declaring} onDeclaring={setDeclaring} />
           </div>
