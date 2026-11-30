@@ -10,8 +10,6 @@ import {
   Plug,
   FileText,
   ClipboardCheck,
-  Rss,
-  AlertTriangle,
   Users,
   ClipboardList,
   Server,
@@ -25,7 +23,6 @@ import {
   AlertCircle,
   Bug,
   GitPullRequest,
-  Rocket,
   Clock,
   Workflow,
   Calendar,
@@ -44,7 +41,6 @@ import {
   Bookmark,
   Building2,
   Ticket,
-  UsersRound,
   Contact,
   BookOpen,
   MessageSquareText,
@@ -72,9 +68,13 @@ interface NavItem {
   requiredModules?: string[];
   /** Path prefix for active-highlighting when it differs from href. */
   activeMatch?: string;
+  /** Other path prefixes that belong to this item (rd-flows: Releases is a tab of Changes). */
+  alsoMatch?: string[];
   /** Visible only to requester-only users: hidden for admins and for anyone who
    *  holds the agent-console permission (helpdesk:tickets:view). */
   requesterOnly?: boolean;
+  /** Hidden for agent-only users (agent-console permission, not admin): the self-service portal pages. */
+  hideForAgents?: boolean;
 }
 
 interface NavGroup {
@@ -152,20 +152,18 @@ const navigation: NavEntry[] = [
         icon: LayoutDashboard,
         defaultOpen: true,
         items: [
+          // rd-flows: the process pages are the guided flows; Tickets is the all-process list. Change calendar and
+          // Releases are tabs inside Changes, Teams is under Settings → People, My notifications is in the user menu.
           { name: 'Dashboard',        href: '/helpdesk/dashboard',  icon: LayoutDashboard, requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Tickets',          href: '/helpdesk/tickets',    icon: Ticket,          requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'All tickets',      href: '/helpdesk/tickets',    icon: Ticket,          requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Incidents',        href: '/helpdesk/incidents',  icon: AlertCircle,     requiredPermissions: ['helpdesk:processes:view'] },
+          { name: 'Service requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:processes:view'] },
           { name: 'Problems',         href: '/helpdesk/problems',   icon: Bug,             requiredPermissions: ['helpdesk:processes:view'] },
-          { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:processes:view'] },
-          { name: 'Change calendar',  href: '/helpdesk/changes/calendar', icon: CalendarClock, requiredPermissions: ['helpdesk:processes:view'] },
-          { name: 'Releases',         href: '/helpdesk/releases',   icon: Rocket,          requiredPermissions: ['helpdesk:processes:view'] },
-          { name: 'Service Requests', href: '/helpdesk/service-requests', icon: ClipboardList, requiredPermissions: ['helpdesk:processes:view'] },
-          { name: 'Agents',           href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Teams',            href: '/helpdesk/teams',      icon: UsersRound,      requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Changes',          href: '/helpdesk/changes',    icon: GitPullRequest,  requiredPermissions: ['helpdesk:processes:view'], alsoMatch: ['/helpdesk/releases'] },
           { name: 'Knowledge base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Canned Responses & Macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'My notifications', href: '/helpdesk/my-notifications', icon: Rss,         requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Saved replies & macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
+          { name: 'Agents & access',  href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
         ],
       },
       {
@@ -175,32 +173,29 @@ const navigation: NavEntry[] = [
         name: 'Service Desk Admin',
         icon: Settings,
         items: [
-          { name: 'Customers',         href: '/helpdesk/customers',         icon: Building2, requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Contacts',          href: '/helpdesk/contacts',          icon: Contact,   requiredPermissions: ['helpdesk:settings:manage'] },
+          // rd-flows: Settings is the one hub (People, Service levels, Approvals & escalations, Channels, Tickets);
+          // Governance, Escalations, Approval chains and Channels open inside it. Workflows is its own top-level module.
+          { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'], alsoMatch: ['/helpdesk/admin/governance', '/helpdesk/admin/escalations', '/helpdesk/admin/approvals', '/helpdesk/admin/channels', '/helpdesk/teams'] },
           { name: 'Service Catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'CMDB',              href: '/helpdesk/admin/cmdb',        icon: Server,   requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Governance',        href: '/helpdesk/admin/governance',  icon: Shield,   requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Escalations',       href: '/helpdesk/admin/escalations', icon: AlertTriangle, requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Approval chains',   href: '/helpdesk/admin/approvals',   icon: ShieldCheck, requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Workflows',         href: '/workflows?tab=templates&q=Help%20Desk', icon: Workflow, requiredPermissions: ['workflows:definitions:view'] },
+          { name: 'Customers',         href: '/helpdesk/customers',         icon: Building2, requiredPermissions: ['helpdesk:settings:manage'] },
+          { name: 'Contacts',          href: '/helpdesk/contacts',          icon: Contact,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Locations',         href: '/helpdesk/admin/locations',   icon: MapPin, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Maintenance',       href: '/helpdesk/admin/maintenance', icon: CalendarClock, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Incident memory',   href: '/helpdesk/admin/memory',      icon: Bot,      requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Integrations',      href: '/helpdesk/integrations',      icon: Plug,     requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Channels',          href: '/helpdesk/admin/channels',    icon: MessageSquareText, requiredPermissions: ['helpdesk:settings:manage'] },
-          { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'] },
         ],
       },
       {
         name: 'End-user Portal',
         icon: ClipboardCheck,
         items: [
-          { name: 'Self-service home', href: '/helpdesk/portal',           icon: Home,              requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
-          { name: 'Request something', href: '/helpdesk/portal/request',     icon: ClipboardCheck,    requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'] },
-          { name: 'My Requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
+          { name: 'Self-service home', href: '/helpdesk/portal',           icon: Home,              requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
+          { name: 'Request something', href: '/helpdesk/portal/request',     icon: ClipboardCheck,    requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'], hideForAgents: true },
+          { name: 'My Requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
           { name: 'My Approvals',      href: '/helpdesk/portal/my-approvals', icon: ShieldCheck,      requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
-          { name: 'Report an issue',   href: '/helpdesk/portal/report',      icon: MessageSquareText, requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'] },
-          { name: 'Help / Knowledge Base', href: '/helpdesk/portal/kb',      icon: BookOpen,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
+          { name: 'Report an issue',   href: '/helpdesk/portal/report',      icon: MessageSquareText, requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'], hideForAgents: true },
+          { name: 'Help / Knowledge Base', href: '/helpdesk/portal/kb',      icon: BookOpen,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
         ],
       },
     ],
@@ -221,13 +216,11 @@ function leafHrefs(entries: NavEntry[]): string[] {
 }
 function bestActiveHref(pathname: string, items: NavItem[]): string | undefined {
   const matchPath = (it: NavItem) => it.activeMatch ?? it.href;
+  const hit = (m: string) => pathname === m || (m !== '/dashboard' && pathname.startsWith(m + '/'));
   return items
-    .filter((it) => {
-      const m = matchPath(it);
-      return pathname === m || (m !== '/dashboard' && pathname.startsWith(m + '/'));
-    })
-    .sort((a, b) => matchPath(b).length - matchPath(a).length)
-    .map((it) => it.href)[0];
+    .flatMap((it) => [matchPath(it), ...(it.alsoMatch ?? [])].filter(hit).map((m) => ({ href: it.href, len: m.length })))
+    .sort((a, b) => b.len - a.len)
+    .map((x) => x.href)[0];
 }
 function flattenLeaves(entries: NavEntry[]): NavItem[] {
   const out: NavItem[] = [];
@@ -238,7 +231,19 @@ function flattenLeaves(entries: NavEntry[]): NavItem[] {
 /** r12: the Help Desk items in sidebar order with their gates (each = its page's API gate). The /helpdesk
  *  landing and the Help Desk route guard read these, so a page opens for exactly who sees it here. */
 export const helpdeskNavItems = (): { name: string; href: string; requiredPermissions?: string[] }[] =>
-  flattenLeaves(navigation.filter((e) => e.name === 'Help Desk'));
+  [...flattenLeaves(navigation.filter((e) => e.name === 'Help Desk')), ...HELPDESK_HIDDEN_GATES];
+
+/** rd-flows: pages that left the sidebar (now tabs, Settings sub-pages or the user menu) keep their gate, so the
+ *  route guard still says "no access" instead of letting the page's calls fail. */
+const HELPDESK_HIDDEN_GATES: { name: string; href: string; requiredPermissions: string[] }[] = [
+  { name: 'Releases', href: '/helpdesk/releases', requiredPermissions: ['helpdesk:processes:view'] },
+  { name: 'Teams', href: '/helpdesk/teams', requiredPermissions: ['helpdesk:tickets:view'] },
+  { name: 'My notifications', href: '/helpdesk/my-notifications', requiredPermissions: ['helpdesk:tickets:view'] },
+  { name: 'Governance', href: '/helpdesk/admin/governance', requiredPermissions: ['helpdesk:settings:manage'] },
+  { name: 'Escalations', href: '/helpdesk/admin/escalations', requiredPermissions: ['helpdesk:settings:manage'] },
+  { name: 'Approval chains', href: '/helpdesk/admin/approvals', requiredPermissions: ['helpdesk:settings:manage'] },
+  { name: 'Channels', href: '/helpdesk/admin/channels', requiredPermissions: ['helpdesk:settings:manage'] },
+];
 
 // A nested collapsible (Assessments ΓåÆ Cyber Security ΓåÆ templates). Indented one
 // level under its parent group; auto-opens when a descendant route is active.
@@ -674,6 +679,7 @@ export default function Sidebar() {
       if (matchesPermission('helpdesk:tickets:view')) return false;
       return (item.requiredPermissions ?? []).some((perm) => matchesPermission(perm));
     }
+    if (item.hideForAgents && !isAdmin && matchesPermission('helpdesk:tickets:view')) return false;
     if (!hasModuleAccess(item.requiredModules)) return false;
     return hasPermission(item.requiredPermissions);
   };

@@ -37,7 +37,7 @@ export function NavTrail() {
 
 const PLACES: [string, string][] = [
   ["/helpdesk/incidents", "Incidents"], ["/helpdesk/changes", "Changes"], ["/helpdesk/problems", "Problems"],
-  ["/helpdesk/service-requests", "Service requests"], ["/helpdesk/tickets", "Tickets"],
+  ["/helpdesk/service-requests", "Service requests"], ["/helpdesk/tickets", "All tickets"],
   ["/helpdesk/admin/memory", "Incident memory"], ["/helpdesk/dashboard", "Help Desk dashboard"],
   ["/helpdesk/my-notifications", "My notifications"], ["/helpdesk/portal/my-requests", "My Requests"],
   ["/helpdesk/portal/approve", "My approvals"], ["/helpdesk/portal/kb", "Knowledge Base"], ["/helpdesk/kb", "Knowledge Base"],
@@ -64,7 +64,7 @@ export function processList(process?: string | null): [string, string] {
     case "change": return ["/helpdesk/changes", "Changes"];
     case "problem": return ["/helpdesk/problems", "Problems"];
     case "service_request": return ["/helpdesk/service-requests", "Service requests"];
-    default: return ["/helpdesk/tickets", "Tickets"];
+    default: return ["/helpdesk/tickets", "All tickets"];
   }
 }
 

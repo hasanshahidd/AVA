@@ -117,7 +117,7 @@ export function AgentsSection() {
   );
 }
 
-function AgentForm({ statuses, onClose, onSaved }: { statuses: any[]; onClose: () => void; onSaved: () => void }) {
+export function AgentForm({ statuses, onClose, onSaved }: { statuses: any[]; onClose: () => void; onSaved: () => void }) {
   const [user, setUser] = useState("");
   const [agentName, setAgentName] = useState("");
   const [availability, setAvailability] = useState(statuses[0]?.agent_status || "");
