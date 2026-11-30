@@ -225,7 +225,8 @@ def validate(db: Session, tid, offered: list, raw: list, values: dict, ctx: dict
         elif f.kind == "choice" and not _named(f, label, ctx):
             # qa7 #17: the shown confidence follows the evidence, not the AI's habit of rating everything 0.9:
             # words the option shares with the text set it; a pure judgement call stays below "High"
-            rel = ai_relevance.overlap(label, ctx.get("text") or "")
+            opt = next((o for o in opts if str(o[0]) == str(value)), (value, label))
+            rel = ai_relevance.overlap(" ".join(str(x) for x in opt[1:]), ctx.get("text") or "")  # name + what it handles
             confidence = ai_relevance.matched_confidence(confidence, rel) if rel > 0                 else min(confidence, ai_relevance.JUDGED_MAX)
             if confidence < MIN_CONFIDENCE:
                 continue

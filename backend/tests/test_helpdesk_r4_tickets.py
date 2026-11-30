@@ -17,10 +17,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from grc.models import (
+    HDArticle,
     AuditLog, GRCUser, HDCommunication, HDDepartment, HDIncidentCategory, HDRcaSettings, HDSavedReply,
     HDStateTransition, HDTicket, HDTicketActivity, HDTicketComment, HDTicketStatus, HDTicketTemplate, HDTicketType,
     Team, Tenant,
 )
+from grc.modules.helpdesk_native import ai_relevance
 from grc.modules.helpdesk_native import ai_assist, merge, status_flow, tickets
 from grc.modules.helpdesk_native import ai_assist_forms as forms
 from grc.modules.helpdesk_native import router as hd_router
@@ -40,7 +42,7 @@ def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (Tenant, GRCUser, AuditLog, Team, HDDepartment, HDTicketType, HDTicketTemplate, HDIncidentCategory,
               HDSavedReply, HDTicketStatus, HDStateTransition, HDTicket, HDTicketActivity, HDCommunication,
-              HDTicketComment, HDRcaSettings):
+              HDTicketComment, HDRcaSettings, HDArticle):  # HDArticle: Fill with AI looks in the KB first
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([Tenant(id=1, name="Bank A", slug="bank-a"), Tenant(id=2, name="Bank B", slug="bank-b")])
@@ -182,7 +184,10 @@ def test_inferred_confidence_is_capped_and_a_named_value_keeps_it(db, ai):
                       {"field": "impact", "value": "1", "confidence": 1, "reason": "one team"}]
     out = {s["field"]: s for s in ai_assist.run(db, T, forms.FORMS["ticket"], text, {"process": "incident"}, wanted=WANTED)["suggestions"]}
     assert out["department"]["label"] == "Information Technology"  # the person sees the name, not the AI's notes
-    assert out["department"]["confidence"] == ai_assist.MAX_INFERRED and out["impact"]["confidence"] == 0.9
+    # qa7 #17: the shown confidence follows the evidence: never above the inferred cap, and a judgement call the
+    # text shares no word with (impact "Low") stays below "High"
+    assert out["department"]["confidence"] <= ai_assist.MAX_INFERRED
+    assert out["impact"]["confidence"] == ai_relevance.JUDGED_MAX
     text = {"description": "Please route to Information Technology: Outlook crashes"}
     out = ai_assist.run(db, T, forms.FORMS["ticket"], text, {"process": "incident"}, wanted=WANTED)["suggestions"]
     assert next(s for s in out if s["field"] == "department")["confidence"] == 1.0
