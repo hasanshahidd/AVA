@@ -21,7 +21,7 @@ import { Btn, Field, FormError, Input, Note, Select, Textarea, hdCall, useConfir
 import { ErrorBanner, Loading, useHd } from "../_ui";
 import { BoxLabel, Card, Drawer, EmptyCta, KpiStrip, KpiTile } from "../_kit";
 import { fmtDateTime } from "../_dates";
-import { CONNECTOR_CATEGORIES, INTEGRATIONS, categoryLabel } from "../_subpages";
+import { CONNECTOR_CATEGORIES, INTEGRATIONS, categoryLabel, inSentence } from "../_subpages";
 import { connectorState, validateConnector, type ConnState } from "./_connector_state";
 
 type PField = { key: string; label: string; kind: string; required: boolean; placeholder?: string | null; help_text?: string | null; options?: { value: string; label: string }[]; is_credential: boolean };
@@ -76,7 +76,7 @@ export function ConnectorCatalog() {
   const other = shown.filter((p) => !CONNECTOR_CATEGORIES.some(([k]) => k === p.category));
 
   const count = (s: ConnState) => inCat.filter((p) => stateOf(p) === s).length;
-  const scope = category ? categoryLabel(category).toLowerCase() : "all";
+  const scope = category ? inSentence(categoryLabel(category)) : "all";
   const tileHref = (s: StatusKey) => {
     const sp = new URLSearchParams();
     if (category) sp.set("cat", category);
@@ -149,7 +149,7 @@ export function ConnectorCatalog() {
           return (
             <Card key={k} title={`${label} · ${items.length}`}
               subtitle={on ? `${on} connected or set up` : "None connected yet"}
-              actions={!category && k !== "other" ? <Link href={`${INTEGRATIONS}/connectors?cat=${k}`} className="text-[12px] font-semibold text-[#005B96] hover:underline">Only {label.toLowerCase()}</Link> : undefined}>
+              actions={!category && k !== "other" ? <Link href={`${INTEGRATIONS}/connectors?cat=${k}`} className="text-[12px] font-semibold text-[#005B96] hover:underline">Only {inSentence(label)}</Link> : undefined}>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
                 {items.map((p) => {
                   const s = stateOf(p);

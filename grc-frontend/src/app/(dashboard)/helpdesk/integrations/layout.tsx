@@ -12,7 +12,7 @@ import { CATEGORY_ICON } from "./_catalog";
 
 const ICONS: Record<string, LucideIcon> = {
   all: LayoutGrid, ...CATEGORY_ICON, "api-keys": KeyRound, webhooks: Webhook, "itsm-sync": ArrowLeftRight,
-  powerbi: BarChart3, network: Network, directory: Users,
+  powerbi: BarChart3, network: Network, "directory-sync": Users,
 };
 
 function Shell({ children }: { children: ReactNode }) {
