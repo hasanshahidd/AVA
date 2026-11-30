@@ -141,6 +141,7 @@ function EntityTab({
   reloadAll: () => void;
   renderExpanded?: (row: any) => ReactNode;
 }) {
+  const nouns = noun.endsWith("y") ? `${noun.slice(0, -1)}ies` : `${noun}s`; // Category -> Categories
   const [q, setQ] = useState("");
   const [showRetired, setShowRetired] = useState(true);
   const [editing, setEditing] = useState<{ row: any | null } | null>(null);
@@ -217,8 +218,8 @@ function EntityTab({
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${noun.toLowerCase()}s…`}
-              aria-label={`Search ${noun.toLowerCase()}s`}
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${nouns.toLowerCase()}…`}
+              aria-label={`Search ${nouns.toLowerCase()}`}
               className="w-72 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)] focus:ring-2 focus:ring-[var(--color-base)]/15" />
           </div>
           {rows.length > 0 && (
@@ -240,14 +241,14 @@ function EntityTab({
         </div>
       )}
 
-      {loading && rows.length === 0 ? <Loading what={`${noun.toLowerCase()}s`} />
+      {loading && rows.length === 0 ? <Loading what={nouns.toLowerCase()} />
         : rows.length === 0 ? (
-          <EmptyAction icon={icon} title={`No ${noun.toLowerCase()}s yet — add your first`}
-            hint={`${noun}s you create here appear in the catalogue and can be retired or restored at any time.`}
+          <EmptyAction icon={icon} title={`No ${nouns.toLowerCase()} yet — add your first`}
+            hint={`${nouns} you create here appear in the catalogue and can be retired or restored at any time.`}
             action={<NewBtn onClick={openCreate} label={`New ${noun.toLowerCase()}`} />} />
         )
         : visible.length === 0 ? (
-          <Empty icon={icon} title={`No ${noun.toLowerCase()}s found`}
+          <Empty icon={icon} title={`No ${nouns.toLowerCase()} found`}
             hint={q ? "Try a different search, or show retired rows." : "Everything here is retired — turn on “Show retired” to see it."} />
         ) : (
           <Table head={head}>
