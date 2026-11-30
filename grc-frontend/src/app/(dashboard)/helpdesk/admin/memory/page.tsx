@@ -11,7 +11,7 @@ import Link from "next/link";
 import { BookOpen, Brain, DatabaseBackup, Eye, Search, Trash2 } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { Empty, ErrorBanner, Loading, PageHeader, useHd, utcDate } from "../../_ui";
-import { Btn, FormError, Input, Modal, Note, Section, Toggle, hdCall } from "../../_admin";
+import { Btn, FormError, Input, Modal, Note, Toggle, hdCall } from "../../_admin";
 import { PlaybookView } from "../../tickets/[name]/_rca_similar";
 import { Pill, TONE } from "../../tickets/[name]/_rca_parts";
 import type { Choice, Playbook } from "../../tickets/[name]/_rca_types";
@@ -19,6 +19,7 @@ import { confirmDialog } from "../../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
 import { fmtDate } from "../../_dates";
 import { NoAccess } from "../../_access";
+import { HowThisWorks } from "../../_how";
 
 type Episode = {
   id: string; incident_id: number; name: string | null; resolved_at: string | null; source: string; problem_summary: string;
@@ -242,8 +243,8 @@ export default function IncidentMemoryPage() {
     <div className="flex flex-col gap-4 text-[#0F172A]">
       <PageHeader icon={Brain} title="Incident memory"
         subtitle="What resolved tickets taught: the cause people confirmed, whether the AI RCA was right and the fix that worked." />
-      <Section title="How this works">
-        <div className="rounded-xl border border-[#E2E5EC] bg-white p-4 text-[12.5px] leading-relaxed text-slate-600">
+      <HowThisWorks id="hd-memory">
+        <div>
           <p>Every ticket that is resolved leaves an <b>episode</b> here. When the AI analyses a Problem or a major incident it recalls
             the most similar episodes and shows them on the ticket, with what fixed them. Once enough tickets share a kind of problem
             or a cause, a <b>playbook</b> is drawn from them.</p>
@@ -253,7 +254,7 @@ export default function IncidentMemoryPage() {
             <Link href="/helpdesk/settings/rca" className="font-semibold text-[#005B96] hover:underline">Settings → AI settings</Link>.</p>
           {!canManage && <p className="mt-1.5 text-slate-400">You can read the memory; changing it needs the Help Desk settings manage permission.</p>}
         </div>
-      </Section>
+      </HowThisWorks>
       <div className="flex gap-1" role="tablist" aria-label="Incident memory">
         <button role="tab" aria-selected={tab === "episodes"} className={tabCls(tab === "episodes")} onClick={() => setTab("episodes")}>Episodes</button>
         <button role="tab" aria-selected={tab === "playbooks"} className={tabCls(tab === "playbooks")} onClick={() => setTab("playbooks")}>Playbooks</button>

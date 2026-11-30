@@ -162,15 +162,9 @@ export function SlaTargetsSection() {
 /** The escalation part: L1/L2/L3 are support tiers, never priorities. */
 function SupportTiers() {
   return (
-    <div className="mt-5 rounded-xl border border-[#E2E5EC] bg-[#FAFBFD] p-4">
-      <h3 className="text-[12.5px] font-semibold text-[#334155]">Escalation: support tiers L1, L2, L3</h3>
-      <p className="mt-1 text-[12.5px] leading-relaxed text-[#475569]">
-        Support tier L1/L2/L3 (escalation) is <b>who gets the ticket when the clock runs out</b>, not how important it is.
-        A ticket starts with its team&apos;s L1 support group; when its response or resolution deadline is missed it moves to
-        the L2 group, then L3. Tiers are support groups whose codes end in L1/L2/L3 (for example GRP-NET-L1), each mapped to
-        a team in Governance → Support groups. Extra rules (notify, reassign, raise priority) live on the Escalations page.
-      </p>
-      <div className="mt-2 flex flex-wrap gap-3 text-[12.5px] font-medium">
+    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[#E2E5EC] bg-[#FAFBFD] px-3 py-2 text-[12.5px] text-[#475569]">
+      <span><b className="text-[#334155]">Support tiers L1 → L2 → L3</b> are who gets the ticket when its clock runs out, not its priority.</span>
+      <div className="flex flex-wrap gap-3 font-medium">
         <Link href="/helpdesk/admin/governance/support-groups" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Support groups <ArrowRight size={13} /></Link>
         <Link href="/helpdesk/admin/escalations" className="inline-flex items-center gap-1 text-[#005B96] hover:underline">Escalation rules <ArrowRight size={13} /></Link>
       </div>
