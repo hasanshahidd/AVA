@@ -2,12 +2,14 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import {
-  ShieldCheck, Layers, Timer, GitBranch, AlertTriangle, Users, Network, Building2, KeyRound,
+  ShieldCheck, Layers, Timer, Flag, GitBranch, AlertTriangle, Users, Network, Building2, KeyRound,
   Pencil, Trash2, Plus, ChevronRight, ChevronDown, ArrowRight, Archive, RotateCcw, Gauge, type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { apiClient } from "@/lib/api";
-import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
+import { Chip, RefreshBtn, Empty, ErrorBanner, Loading, Table, useHd } from "../../_ui";
+import { EmptyCta, KpiStrip, KpiTile } from "../../_kit";
+import { humanize, impactUrgency } from "@/lib/hdFormat";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle } from "../../_admin";
 import { KpisTab } from "./_kpis";
 import { HowThisWorks } from "../../_how";
@@ -97,8 +99,9 @@ function Pill({ on, onLabel = "Enabled", offLabel = "Retired" }: { on: boolean; 
   );
 }
 
+// an empty cell says so in words, never a bare dash
 function Muted({ children }: { children: ReactNode }) {
-  return <span className="text-slate-300">{children}</span>;
+  return <span className="text-slate-400">{children === "—" ? "Not set" : children}</span>;
 }
 
 function toList(v: any, key: string): any[] {
@@ -154,8 +157,8 @@ function MatrixGrid({ rows, cols, rowLabel, colLabel, cell }: {
           </tr>
           <tr>
             {cols.map((c) => (
-              <th key={c} scope="col" className="min-w-[170px] border-b border-l border-slate-200 px-4 py-2 text-center font-medium normal-case tracking-normal text-slate-700 first:border-l-0">
-                {c}
+              <th key={c} scope="col" className="min-w-[130px] border-b border-l border-slate-200 px-4 py-2 text-center font-medium normal-case tracking-normal text-slate-700 first:border-l-0">
+                {humanize(c)}
               </th>
             ))}
           </tr>
@@ -163,7 +166,7 @@ function MatrixGrid({ rows, cols, rowLabel, colLabel, cell }: {
         <tbody>
           {rows.map((r) => (
             <tr key={r} className="border-b border-slate-100 last:border-b-0">
-              <th scope="row" className="border-r border-slate-200 bg-slate-50/70 px-4 py-3 text-left font-medium text-[var(--color-text)]">{r}</th>
+              <th scope="row" className="border-r border-slate-200 bg-slate-50/70 px-4 py-3 text-left font-medium text-[var(--color-text)]">{humanize(r)}</th>
               {cols.map((c, ci) => (
                 <td key={c} className={`px-3 py-2.5 align-middle ${ci > 0 ? "border-l border-slate-100" : ""}`}>{cell(r, c)}</td>
               ))}
@@ -239,13 +242,41 @@ function PriorityMatrixTab() {
     act(key, () => call("put", `${G}/priority-matrix`, { impact: i, urgency: u, priority_id: Number(val) }));
   };
 
+  const total = impacts.length * urgencies.length;
+  const set = impacts.reduce((n, i) => n + urgencies.filter((u) => find(i, u)).length, 0);
+  const used = new Set(cells.map((c) => c.priority_id)).size;
   return (
     <Section title="Priority matrix" description="Which priority a ticket gets from its impact and urgency. Changing a cell saves immediately."
-      action={<RefreshBtn onClick={hd.reload} loading={hd.loading} />}>
+      action={<div className="flex items-center gap-2">
+        <RefreshBtn onClick={hd.reload} loading={hd.loading} />
+        <Link href="/helpdesk/settings/priorities" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 hover:bg-slate-50">Edit priorities <ArrowRight size={14} /></Link>
+      </div>}>
+      <HowThisWorks id="gov-priority-matrix">
+        When a ticket is raised with an impact and an urgency, this grid picks its priority (P1 – Critical … P5 – Planning).
+        The priority names and their SLA times are set once, in{" "}
+        <Link href="/helpdesk/settings/priorities" className="font-semibold text-[#005B96] hover:underline">Settings → Priorities</Link> and{" "}
+        <Link href="/helpdesk/settings/sla" className="font-semibold text-[#005B96] hover:underline">Settings → SLA policies</Link>.
+        A combination left as Not set uses the standard ITIL priority for that impact and urgency.
+      </HowThisWorks>
+      {!hd.loading && !hd.error && (
+        <KpiStrip>
+          <KpiTile label="Combinations set" value={`${set} of ${total}`} tone={set < total ? "warn" : "good"}
+            sub={set < total ? `${total - set} not set` : "every combination has a priority"}
+            hint="Impact × urgency cells that have a priority. The grid is below." onClick={() => document.getElementById("priority-grid")?.scrollIntoView({ behavior: "smooth" })} />
+          <KpiTile label="Priorities used" value={`${used} of ${priorities.length}`} sub="active priorities in the grid"
+            hint="Active priorities that at least one cell gives. Opens Settings → Priorities." href="/helpdesk/settings/priorities" />
+          <KpiTile label="Impact levels" value={impacts.length} sub={impacts.map((x) => humanize(x)).join(", ")}
+            hint="Rows of the grid. Add a level under the grid." onClick={() => document.getElementById("priority-grid")?.scrollIntoView({ behavior: "smooth" })} />
+          <KpiTile label="Urgency levels" value={urgencies.length} sub={urgencies.map((x) => humanize(x)).join(", ")}
+            hint="Columns of the grid. Add a level under the grid." onClick={() => document.getElementById("priority-grid")?.scrollIntoView({ behavior: "smooth" })} />
+        </KpiStrip>
+      )}
+      <div id="priority-grid" />
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="priority matrix">
         {priorities.length === 0 && !pri.loading ? (
-          <Empty icon={Layers} title="No priorities defined" hint="Create ticket priorities in Settings first, then map them here." />
+          <EmptyCta icon={Layers} title="No priorities yet" hint="The grid maps impact and urgency to a priority, so create the priorities first."
+            action={<Link href="/helpdesk/settings/priorities" className="inline-flex h-8 items-center rounded-lg bg-[#005B96] px-3 text-[13px] font-medium text-white hover:opacity-90">Open Settings → Priorities</Link>} />
         ) : (
           <>
             <MatrixGrid rows={impacts} cols={urgencies} rowLabel="Impact" colLabel="Urgency"
@@ -253,10 +284,10 @@ function PriorityMatrixTab() {
                 const c = find(i, u);
                 return (
                   <Select value={c ? String(c.priority_id) : ""} disabled={busy === `${i}|${u}`}
-                    aria-label={`Priority for ${i} impact, ${u} urgency`}
+                    aria-label={`Priority for ${impactUrgency(i, u)}`}
                     onChange={(e) => change(i, u, e.target.value)}>
-                    <option value="">— unset —</option>
-                    {priorities.map((p) => <option key={p.id} value={String(p.id)}>{p.name || p.level}</option>)}
+                    <option value="">Not set</option>
+                    {priorities.map((p) => <option key={p.id} value={String(p.id)}>{p.name || humanize(p.level)}</option>)}
                     {c && !priorities.some((p) => p.id === c.priority_id) && (
                       <option value={String(c.priority_id)}>{c.priority || `#${c.priority_id}`}</option>
                     )}
@@ -268,52 +299,6 @@ function PriorityMatrixTab() {
               <AddLevel label="Add urgency level" onAdd={(v) => setExtraUrgencies((x) => [...x, v])} />
             </AxisAdders>
           </>
-        )}
-      </Gate>
-    </Section>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// 2. SLA (read-only here; edited in Settings -> SLA, the one SLA screen)
-// ════════════════════════════════════════════════════════════════════════════
-function SlaSummaryTab() {
-  const pol = useHd<any>("/helpdesk/sla");
-  const tgt = useHd<any>(`${G}/sla-targets`);
-  const policies: any[] = toList(pol.data, "slas");
-  const targets: any[] = toList(tgt.data, "targets");
-  const hrs = (s?: number | null) => (s == null ? "—" : fmtMin(Math.round(s / 60)));
-  return (
-    <Section title="SLA" description="Read-only summary. Policies, process targets, warnings and holidays are edited in one place."
-      action={<Link href="/helpdesk/settings?tab=sla" className="inline-flex h-8 items-center gap-1.5 rounded-lg !bg-[#005B96] px-3 text-[13px] font-medium !text-white hover:opacity-90">Edit in Settings → SLA <ArrowRight size={14} /></Link>}>
-      <Gate hd={pol} what="SLA policies">
-        <h3 className="mb-2 text-sm font-semibold text-[var(--color-text)]">Policies</h3>
-        {policies.length === 0 ? <p className="mb-4 text-sm text-slate-400">No SLA policies.</p> : (
-          <Table head={["Policy", "Default", "Enabled", "Targets (response / resolution)"]}>
-            {policies.map((p) => (
-              <tr key={p.name}>
-                <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{p.service_level}</td>
-                <td className="px-4 py-2.5"><Pill on={!!p.default_sla} onLabel="Default" offLabel="—" /></td>
-                <td className="px-4 py-2.5"><Pill on={!!p.enabled} offLabel="Disabled" /></td>
-                <td className="px-4 py-2.5 text-slate-600">{(p.priorities || []).map((x: any) => `${x.priority || "?"} ${hrs(x.response_time)} / ${hrs(x.resolution_time)}`).join(" · ") || <Muted>—</Muted>}</td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Gate>
-      <Gate hd={tgt} what="process targets">
-        <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Priority targets (the policies above mirror these)</h3>
-        {targets.length === 0 ? <p className="text-sm text-slate-400">No process targets.</p> : (
-          <Table head={["Process", "Priority", "Response", "Resolution"]}>
-            {targets.map((t) => (
-              <tr key={t.id}>
-                <td className="px-4 py-2.5 text-slate-600">{procLabel(t.process)}</td>
-                <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{t.priority_label}</td>
-                <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.response_minutes)}</td>
-                <td className="px-4 py-2.5 text-slate-600">{fmtMin(t.resolution_minutes)}</td>
-              </tr>
-            ))}
-          </Table>
         )}
       </Gate>
     </Section>
@@ -385,7 +370,7 @@ function ChangeTypesTab() {
                 <td className="px-4 py-2.5">
                   <Toggle checked={!!t.auto_approve} label={t.auto_approve ? "Yes" : "No"} onChange={(v) => act(`aa${t.id}`, () => call("patch", `${G}/change-types/${t.id}`, { auto_approve: v }))} />
                 </td>
-                <td className="max-w-[320px] truncate px-4 py-2.5 text-slate-500" title={t.description || ""}>{t.description || <Muted>—</Muted>}</td>
+                <td className="max-w-[320px] truncate px-4 py-2.5 text-slate-500" title={t.description || ""}>{t.description || <Muted>No description</Muted>}</td>
                 <td className="px-4 py-2.5">
                   <div className="flex justify-end gap-1">
                     <IconBtn title="Edit" disabled={busy === `cab${t.id}` || busy === `aa${t.id}`} onClick={() => setEdit({ type: t })}><Pencil size={14} /></IconBtn>
@@ -442,9 +427,9 @@ function RiskMatrixTab() {
             return (
               <div className={`space-y-1.5 rounded-lg p-2 transition-colors ${tint}`}>
                 <Select value={c ? c.risk_level : ""} disabled={busy === k}
-                  aria-label={`Risk level for ${i} impact, ${l} likelihood`}
+                  aria-label={`Risk level for ${humanize(i)} impact, ${humanize(l)} likelihood`}
                   onChange={(e) => { const v = e.target.value; if (!v) { if (c) clear(c, i, l); } else put(i, l, v, c ? !!c.cab_required : true); }}>
-                  <option value="">— unset —</option>
+                  <option value="">Not set</option>
                   {opts.map((o) => <option key={o} value={o}>{o}</option>)}
                 </Select>
                 {c && (
@@ -609,8 +594,8 @@ function TransitionsTab() {
                 <td className="px-4 py-2.5"><span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 font-medium text-[var(--color-text)]">{t.from_status || `#${t.from_status_id}`}</span></td>
                 <td className="w-8 px-0 text-slate-300"><ArrowRight size={14} aria-label="moves to" /></td>
                 <td className="px-4 py-2.5"><span className="inline-flex rounded-md bg-[var(--color-base)]/10 px-2 py-0.5 font-medium text-[var(--color-base)]">{t.to_status || `#${t.to_status_id}`}</span></td>
-                <td className="px-4 py-2.5 text-slate-600">{t.guard || <Muted>—</Muted>}</td>
-                <td className="px-4 py-2.5 text-slate-600">{t.required_role || <Muted>—</Muted>}</td>
+                <td className="px-4 py-2.5 text-slate-600">{t.guard || <Muted>No condition</Muted>}</td>
+                <td className="px-4 py-2.5 text-slate-600">{t.required_role ? humanize(t.required_role) : <Muted>Any role</Muted>}</td>
                 <td className="px-4 py-2.5">
                   <div className="flex justify-end">
                     <IconBtn title="Remove" danger disabled={busy === `del${t.id}`} onClick={() => remove(t)}><Trash2 size={14} /></IconBtn>
@@ -804,6 +789,13 @@ function DepartmentsTab() {
         <RefreshBtn onClick={hd.reload} loading={hd.loading} />
         <Btn variant="primary" icon={<Plus size={14} />} onClick={() => setEdit({ dept: null })}>New department</Btn>
       </div>}>
+      <HowThisWorks id="gov-departments">
+        A department is what a requester or agent picks when raising a ticket (Sales, Finance, IT...). Give each one a
+        default team: a new ticket for that department is put on that team, then auto-assignment picks one of the
+        team&apos;s active agents. A team picked by hand on the New ticket form wins over the department&apos;s default.
+        Changing the default team only affects tickets raised after you save. Teams are managed in Administration → Teams.
+        Retiring a department hides it from new tickets; tickets that already have it keep it.
+      </HowThisWorks>
       {err && <FormError msg={err} />}
       <Gate hd={hd} what="departments">
         {depts.length === 0 ? (
@@ -819,7 +811,7 @@ function DepartmentsTab() {
                   {d.description && <div className="max-w-[360px] truncate text-xs text-slate-400" title={d.description}>{d.description}</div>}
                 </td>
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{d.code || <Muted>—</Muted>}</td>
-                <td className="px-4 py-2.5 text-slate-600">{d.default_team || <Muted>—</Muted>}</td>
+                <td className="px-4 py-2.5 text-slate-600">{d.default_team || <span className="text-amber-700">No default team</span>}</td>
                 <td className="px-4 py-2.5"><Pill on={!!d.enabled} /></td>
                 <td className="px-4 py-2.5">
                   <div className="flex justify-end gap-1">
@@ -878,10 +870,10 @@ function RolesTab() {
                 <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{r.name || <Muted>—</Muted>}</td>
                 <td className="px-4 py-2.5">
                   {r.rbac_preset
-                    ? <span className="inline-flex rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{r.rbac_preset}</span>
+                    ? <span title={r.rbac_preset} className="inline-flex rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{humanize(r.rbac_preset)}</span>
                     : <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">Unmapped</span>}
                 </td>
-                <td className="max-w-[320px] truncate px-4 py-2.5 text-slate-500" title={r.description || ""}>{r.description || <Muted>—</Muted>}</td>
+                <td className="max-w-[320px] truncate px-4 py-2.5 text-slate-500" title={r.description || ""}>{r.description || <Muted>No description</Muted>}</td>
                 <td className="px-4 py-2.5"><div className="flex justify-end"><IconBtn title="Edit" onClick={() => setEdit(r)}><Pencil size={14} /></IconBtn></div></td>
               </tr>
             ))}
@@ -926,7 +918,7 @@ function SupportGroupsTab() {
               <tr key={g.id} className="hover:bg-slate-50/60">
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{g.code}</td>
                 <td className="px-4 py-2.5 font-medium text-[var(--color-text)]">{g.name || <Muted>—</Muted>}</td>
-                <td className="px-4 py-2.5 text-xs text-slate-600">{/L([1-3])$/i.test(g.code || "") ? `Support tier L${(g.code as string).slice(-1)} (escalation)` : <Muted>—</Muted>}</td>
+                <td className="px-4 py-2.5 text-xs text-slate-600">{/L([1-3])$/i.test(g.code || "") ? `Support tier L${(g.code as string).slice(-1)} (escalation)` : <Muted>Not an escalation tier</Muted>}</td>
                 <td className="w-72 px-4 py-2">
                   <Select value={g.team_id != null ? String(g.team_id) : ""} disabled={busy === `g${g.id}`}
                     aria-label={`CAIVA team for ${g.name || g.code}`}
@@ -1023,57 +1015,24 @@ function SupportTiersModal({ teams, onClose, onSaved }: { teams: any[]; onClose:
 // ════════════════════════════════════════════════════════════════════════════
 // page
 // ════════════════════════════════════════════════════════════════════════════
-// Two groups: the ITSM rulebook, then the mapping onto AVA's org structure.
-const TABS: { id: string; label: string; icon: LucideIcon; group: "rules" | "org"; Comp: () => JSX.Element }[] = [
-  { id: "priority", label: "Priority matrix", icon: Layers, group: "rules", Comp: PriorityMatrixTab },
-  { id: "sla", label: "SLA", icon: Timer, group: "rules", Comp: SlaSummaryTab },
-  { id: "change-types", label: "Change types", icon: GitBranch, group: "rules", Comp: ChangeTypesTab },
-  { id: "risk", label: "Risk matrix", icon: AlertTriangle, group: "rules", Comp: RiskMatrixTab },
-  { id: "cab", label: "CAB config", icon: ShieldCheck, group: "rules", Comp: CabTab },
-  { id: "transitions", label: "State transitions", icon: ArrowRight, group: "rules", Comp: TransitionsTab },
-  { id: "categories", label: "Incident categories", icon: Network, group: "rules", Comp: CategoriesTab },
-  { id: "kpis", label: "KPI targets", icon: Gauge, group: "rules", Comp: KpisTab },
-  { id: "departments", label: "Departments", icon: Building2, group: "org", Comp: DepartmentsTab },
-  { id: "roles", label: "Roles", icon: KeyRound, group: "org", Comp: RolesTab },
-  { id: "groups", label: "Support groups", icon: Users, group: "org", Comp: SupportGroupsTab },
-];
 
-export default function GovernancePage() {
-  // ?tab= in the URL: Back returns to the previous section, reload keeps it
-  const [tab, setTab] = useQueryParam("tab", TABS[0].id, TABS.map((t) => t.id));
-  const active = TABS.find((t) => t.id === tab) || TABS[0];
-  const Active = active.Comp;
-  return (
-    <div className="space-y-5 p-6">
-      <PageHeader icon={ShieldCheck} title="Governance & Org Mapping" subtitle="ITSM rules, lifecycle and the mapping of Help Desk roles, groups and departments to CAIVA" />
-      <HowThisWorks>
-        These are the rules every ticket follows. The tabs on the left set how a ticket behaves: its priority from impact
-        and urgency, its SLA, which status moves are allowed, and how changes are typed, risk-scored and sent to CAB. The{" "}
-        <b>Org mapping</b> tabs tie Help Desk departments, roles and support groups to your CAIVA teams and permissions, so
-        routing and approvals reach real people. Changes apply to new actions straight away; existing tickets are not
-        rewritten. Start with the Priority matrix and Departments.
-      </HowThisWorks>
-      <div role="tablist" aria-label="Governance sections" className="flex flex-wrap items-end gap-1 border-b border-slate-200">
-        {TABS.map((t, idx) => {
-          const Icon = t.icon;
-          const on = t.id === tab;
-          const startsOrg = idx > 0 && t.group !== TABS[idx - 1].group;
-          return (
-            <div key={t.id} className="flex shrink-0 items-end">
-              {startsOrg && (
-                <div className="mx-2 mb-2 flex items-center gap-2 self-center border-l border-slate-200 pl-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                  Org mapping
-                </div>
-              )}
-              <button type="button" role="tab" aria-selected={on} onClick={() => setTab(t.id)}
-                className={`-mb-px flex shrink-0 items-center gap-2 rounded-t-lg border-b-2 px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-base)]/30 ${on ? "border-[var(--color-base)] bg-[var(--color-base)]/5 text-[var(--color-base)]" : "border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}>
-                <Icon size={15} /> {t.label}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-      <Active key={active.id} />
-    </div>
-  );
-}
+// Each section is its own sub-page: /helpdesk/admin/governance/<key> (nav in ../../_subpages.ts).
+// Priorities and SLA are listed in the nav as links to Settings, where they are edited.
+export const GOVERNANCE_PAGES: Record<string, () => JSX.Element> = {
+  "priority-matrix": PriorityMatrixTab,
+  "change-types": ChangeTypesTab,
+  "risk-matrix": RiskMatrixTab,
+  cab: CabTab,
+  transitions: TransitionsTab,
+  categories: CategoriesTab,
+  kpis: KpisTab,
+  departments: DepartmentsTab,
+  roles: RolesTab,
+  "support-groups": SupportGroupsTab,
+};
+
+export const GOVERNANCE_ICONS: Record<string, LucideIcon> = {
+  "priority-matrix": Layers, priorities: Flag, sla: Timer, "change-types": GitBranch, "risk-matrix": AlertTriangle,
+  cab: ShieldCheck, transitions: ArrowRight, categories: Network, kpis: Gauge, departments: Building2,
+  roles: KeyRound, "support-groups": Users,
+};
