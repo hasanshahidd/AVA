@@ -321,6 +321,8 @@ func flatten(prefix string, v any, out map[string]string) {
 	}
 }
 
+var updaterSvc = regexp.MustCompile(`(?i)update|maintenance|adobearm`)
+
 var updateOffPolicy = regexp.MustCompile(`(?i)(UpdateDefault|AutoUpdateCheckPeriodMinutes|DisableAppUpdate|AppAutoUpdate|AutoUpdateEnabled|UpdatesSuppressed)`)
 
 // AppSummary derives the headline facts the owner asked for: version, install
@@ -354,9 +356,20 @@ func AppSummary(s *AppSpec, f appFacts) map[string]any {
 		}
 	}
 	sum["running"] = len(f.Running) > 0
-	boot := len(f.Autostart) > 0
+	// An updater service (gupdate, edgeupdate, MozillaMaintenance, AdobeARM…) is how the product
+	// keeps itself current, not the product starting at boot: count it for auto-update instead.
+	boot, updater := len(f.Autostart) > 0, ""
 	for _, sv := range f.Services {
-		if m, _ := sv["start_mode"].(string); strings.EqualFold(m, "Auto") || strings.HasPrefix(m, "enabled") {
+		name, _ := sv["name"].(string)
+		m, _ := sv["start_mode"].(string)
+		on := strings.EqualFold(m, "Auto") || strings.HasPrefix(m, "enabled")
+		if updaterSvc.MatchString(name) {
+			if on || strings.EqualFold(m, "Manual") {
+				updater = name
+			}
+			continue
+		}
+		if on {
 			boot = true
 		}
 	}
@@ -369,6 +382,9 @@ func AppSummary(s *AppSpec, f appFacts) map[string]any {
 	auto := "not detected"
 	if f.UpdateNote != "" {
 		auto = f.UpdateNote
+	}
+	if updater != "" {
+		auto = "on (" + updater + " service)"
 	}
 	for _, t := range f.UpdateTasks {
 		if st, _ := t["state"].(string); !strings.EqualFold(st, "Disabled") {

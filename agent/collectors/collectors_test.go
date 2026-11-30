@@ -196,8 +196,13 @@ func TestAppSummary(t *testing.T) {
 	}
 	f.Policies = nil
 	f.Services = []map[string]any{{"name": "gupdate", "start_mode": "Auto"}}
+	f.UpdateTasks = nil
 	sum = AppSummary(s, f)
-	if sum["auto_update"] != "on (GoogleUpdateTaskMachineUA)" || sum["starts_at_boot"] != true {
+	if sum["auto_update"] != "on (gupdate service)" || sum["starts_at_boot"] != false {
+		t.Fatal("an updater service is auto-update, not the app starting at boot:", sum)
+	}
+	f.Services = []map[string]any{{"name": "AnyDesk", "start_mode": "Auto"}}
+	if sum = AppSummary(s, f); sum["starts_at_boot"] != true || sum["auto_update"] != "not detected" {
 		t.Fatal(sum)
 	}
 	out := map[string]string{}

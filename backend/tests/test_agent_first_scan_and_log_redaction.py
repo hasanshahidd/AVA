@@ -87,3 +87,21 @@ def test_tokens_are_masked_in_every_log_line(caplog):
     assert tok not in caplog.text and api not in caplog.text
     assert "/windows/enr_***?tenant_slug=ava" in caplog.text and "Bearer aak_***" in caplog.text
     assert log_redact.redact("no token here") == "no token here"
+
+
+def test_uvicorn_access_formatter_still_formats_a_redacted_record():
+    """The access log keeps working: its formatter reads record.args positionally, so redaction must not flatten them."""
+    import io
+    from uvicorn.logging import AccessFormatter
+    log_redact.install()
+    out = io.StringIO()
+    h = logging.StreamHandler(out)
+    h.setFormatter(AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False))
+    lg = logging.getLogger("uvicorn.access.test")
+    lg.addHandler(h)
+    lg.propagate = False
+    lg.setLevel(logging.INFO)
+    tok = "enr_" + "Qw3_-" * 8
+    lg.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:5", "GET", f"/agents/installer/windows/{tok}?tenant_slug=ava", "1.1", 200)
+    text = out.getvalue()
+    assert "GET /agents/installer/windows/enr_***?tenant_slug=ava HTTP/1.1" in text and tok not in text
