@@ -4,7 +4,7 @@ import { withParams } from "@/lib/queryString";
 
 export type WizardPos = { step: number; cat: string | null; svc: string | null; item: string | null };
 
-export const LAST_STEP = 4;
+export const LAST_STEP = 5; // Category, Service, Request, Details, Who & when, Review
 
 export function readWizard(search: string): WizardPos {
   const p = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);

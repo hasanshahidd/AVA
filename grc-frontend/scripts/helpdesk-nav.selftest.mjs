@@ -39,7 +39,7 @@ assert.equal(readParam("?month=2026-11", "month", "", (v) => /^\d{4}-(0[1-9]|1[0
 
 // wizard position: clamp the step, round-trip, keep foreign params, drop step 0
 assert.deepEqual(readWizard("?step=3&cat=c1&svc=s2&item=item-9"), { step: 3, cat: "c1", svc: "s2", item: "item-9" });
-assert.equal(readWizard("?step=99").step, 4);
+assert.equal(readWizard("?step=99").step, 5);
 assert.equal(readWizard("?step=-2").step, 0);
 assert.equal(readWizard("?step=abc").step, 0);
 assert.equal(readWizard("?step=1.5").step, 0);
@@ -69,5 +69,32 @@ assert.equal(draftHasContent({ linkedIncs: [12] }, keys), true);
 assert.equal(draftHasContent({ cf: { asset_tag: "" } }, keys), false);
 assert.equal(draftHasContent({ cf: { asset_tag: "A-1" } }, keys), true);
 assert.equal(draftHasContent({ process: "change" }, keys), false); // a non-content key alone is not a draft
+
+// rd-portal: "Who is affected?" is the impact and "How urgent?" the urgency, so all nine matrix cells are reachable
+const { AFFECTED, URGENCY, FOR_WHOM, HOW_SOON, matrixInput, asLevel, slaSentence } = await import(SRC + "app/(dashboard)/helpdesk/portal/_priority.ts");
+const cells = new Set(AFFECTED.flatMap((a) => URGENCY.map((u) => JSON.stringify(matrixInput(a.value, u.value)))));
+assert.equal(cells.size, 9);
+assert.deepEqual(matrixInput("high", "medium"), { impact: "high", urgency: "medium" }); // not impact = urgency
+assert.deepEqual([AFFECTED, URGENCY, FOR_WHOM, HOW_SOON].map((l) => l.map((c) => c.value).join()), Array(4).fill("low,medium,high"));
+assert.equal(asLevel(" High ", "low"), "high");
+assert.equal(asLevel("P1", "medium"), "medium");
+assert.equal(slaSentence({ response: "1h", resolution: "8h", window: "business hours" }), "first response within 1h, resolution within 8h (business hours)");
+assert.equal(slaSentence({ response: null, resolution: null, window: "business hours" }), "");
+
+// rd-portal: catalogue links open an item on its details step; search needs every word; icons by name
+const { itemHref, searchItems, iconKey, normalise, groupCategories } = await import(SRC + "app/(dashboard)/helpdesk/portal/request/_catalogue.ts");
+const cat = { categories: [{ id: 1, name: "Hardware" }], services: [{ id: 2, name: "Laptops", category_id: 1 }],
+  requests: [{ id: 7, name: "New laptop", description: "<p>A standard laptop</p>", category_id: 1, business_service_id: 2, approval_required: true, approver: "Line Manager", team: "IT" },
+    { id: 8, name: "Mouse", category_id: 1, business_service_id: 2, approver: "ignored when no approval" }] };
+const its = normalise(cat, null);
+assert.equal(itemHref(its[0]), "/helpdesk/portal/request?step=3&cat=c1&svc=s2&item=item-7");
+assert.deepEqual(readWizard(itemHref(its[0]).split("?")[1]), { step: 3, cat: "c1", svc: "s2", item: "item-7" });
+assert.deepEqual([its[0].approver, its[1].approver, its[0].team], ["Line Manager", null, "IT"]);
+assert.deepEqual(searchItems(its, "standard laptop").map((i) => i.name), ["New laptop"]);
+assert.deepEqual(searchItems(its, "laptop keyboard"), []);
+assert.deepEqual(groupCategories(its).map((g) => [g.name, g.count]), [["Hardware", 2]]);
+assert.equal(iconKey("Hardware & Devices"), "hardware");
+assert.equal(iconKey("Access Management"), "access");
+assert.equal(iconKey("Miscellaneous"), "other");
 
 console.log("helpdesk-nav selftest: all checks passed");
