@@ -449,6 +449,8 @@ def transition_allowed(db: Session, tid: int, ticket, new_status,
         return True, None
     if not ticket.assigned_agent and (new_status.label_agent or "").strip().lower() == "assigned":
         return False, "Pick an assignee first. The ticket moves to Assigned once someone owns it."
+    if resolution_gate.approval_refusal(ticket, new_status):  # r13: approval pending -> only Cancel
+        return False, resolution_gate.NEEDS_DECISION
     if system and new_status.category == RESOLVED:
         return True, None
     process = (ticket.process or "incident")
@@ -540,6 +542,9 @@ def _apply_status_change(db: Session, tid: int, ticket: HDTicket, new_status: HD
             ticket.cancelled_on = None
         elif ends_unresolved(new_status):  # r10: Cancelled/Rejected ends without a resolution
             cancelled_end.close_unresolved(ticket, now)
+            if (ticket.approval_state or "") in resolution_gate.PENDING:  # r13: cancelling withdraws it
+                from .approvals import withdraw_pending  # lazy: approvals imports tickets
+                withdraw_pending(db, tid, ticket)
         elif ticket.resolution_date is None or old_cat != RESOLVED:
             ticket.resolution_date = now
         # r7: no first-response stamp here. This runs for system moves too (approval

@@ -269,6 +269,8 @@ def resolve_ticket(name: str, body: ResolveBody, db: Session = Depends(get_db),
                           body.notify_requester, actor_email=current_user.email)
     if queued and not res.get("ok"):
         kb_capture.drop_request(db, tid, name)
+    if res.get("ok"):  # r13: the banner states the real capture outcome, not "the AI is writing…"
+        res["kb_capture"] = kb_capture.outcome(db, tid, name)
     return res
 
 

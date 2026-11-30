@@ -57,6 +57,20 @@ def _linked_ids(raw) -> list:
     return out
 
 
+def _tagged(ref: dict, relation: Optional[str]) -> dict:
+    """r13 (prod #17): the relation tag the Related tab shows ("Converted from #12", "Change raised from #12")."""
+    if relation:
+        ref["relation"] = relation
+    return ref
+
+
+def _converted(parent: HDTicket, child: HDTicket) -> Optional[str]:
+    """The tag when `child` (a problem or change) was raised from `parent`, else None."""
+    if child.origin_ticket_id != parent.id:
+        return None
+    return f"Change raised from #{parent.id}" if (child.process or "") == "change" else f"Converted from #{parent.id}"
+
+
 def _by_ids(db: Session, tid: int, ids: list) -> list:
     if not ids:
         return []
@@ -80,7 +94,7 @@ def _changes_from(db: Session, tid: int, ticket: HDTicket) -> list:
         .order_by(HDTicket.id.asc())
         .all()
     )
-    return [_ref(r) for r in rows]
+    return [_tagged(_ref(r), _converted(ticket, r)) for r in rows]
 
 
 def _problems_referencing(db: Session, tid: int, incident_id: int) -> list:
@@ -98,7 +112,7 @@ def _problems_referencing(db: Session, tid: int, incident_id: int) -> list:
     )
     for p in rows:
         if incident_id in _linked_ids(p.linked_incident_ids):
-            out.append(_ref(p))
+            out.append(_tagged(_ref(p), f"Converted from #{incident_id}" if p.origin_ticket_id == incident_id else None))
     return out
 
 
@@ -113,7 +127,8 @@ def related_block(db: Session, tid: int, ticket: HDTicket) -> dict:
     origin: Optional[dict] = None
 
     if proc == "problem":
-        incidents = _by_ids(db, tid, _linked_ids(ticket.linked_incident_ids))
+        incidents = [_tagged(r, f"Converted from #{r['name']}" if str(ticket.origin_ticket_id) == r["name"] else None)
+                     for r in _by_ids(db, tid, _linked_ids(ticket.linked_incident_ids))]
         changes = _changes_from(db, tid, ticket)
     elif proc == "incident":
         problems = _problems_referencing(db, tid, ticket.id)
@@ -128,7 +143,7 @@ def related_block(db: Session, tid: int, ticket: HDTicket) -> dict:
                 .first()
             )
             if row is not None:
-                origin = _ref(row)
+                origin = _tagged(_ref(row), f"Change raised from #{row.id}")
 
     return {
         "related": {
