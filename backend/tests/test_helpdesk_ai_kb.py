@@ -249,6 +249,17 @@ def test_suggestions_fall_back_to_keyword_search_without_ai(db, monkeypatch):
     assert agent["ai"] is False and [a["name"] for a in agent["suggestions"]] == ["11"]
 
 
+def test_ticket_suggestions_need_a_shared_term(db, monkeypatch):
+    """rd-flows: the ranker fills its top N; on the ticket page an article must share a meaningful term."""
+    _published(db)
+    monkeypatch.setattr(kb_ai, "rank", lambda *a, **k: [{"name": "11", "title": "VPN keeps disconnecting"},
+                                                       {"name": "10", "title": "Reset your password"}])
+    t = db.get(HDTicket, 1)
+    t.subject, t.description = "VPN drops every hour", None
+    db.commit()
+    assert [a["name"] for a in kb_suggest.for_ticket(db, 1, t)["suggestions"]] == ["11"]
+
+
 def test_ai_reranks_by_meaning_published_only(db, monkeypatch):
     _published(db)
     fake = FakeAI({"kb_matches": {"matches": [{"id": 10, "reason": "Forgotten password is a login problem"},
