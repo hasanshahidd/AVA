@@ -64,12 +64,12 @@ function PortalHome() {
   const recent = tickets.slice(0, 5);
 
   return (
-    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-4 text-[#0F172A]">
-      <section className="rounded-2xl border border-[#E2E5EC] bg-gradient-to-br from-[#005B96] to-[#014A81] px-6 py-6 text-white">
+    <div className="flex w-full flex-col gap-3 text-[#0F172A]">
+      <section className="rounded-xl border border-[#E2E5EC] bg-gradient-to-br from-[#005B96] to-[#014A81] px-5 py-4 text-white">
         <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-white/70"><LifeBuoy size={14} /> Self-service</div>
         <h1 className="m-0 mt-1 text-[24px] font-semibold">{greeting()}{name ? `, ${name}` : ""}</h1>
         <p className="m-0 mt-0.5 text-[13.5px] text-white/80">Find an answer, report a problem or ask for something new.</p>
-        <div className="relative mt-4">
+        <div className="relative mt-3">
           <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
           <input value={q} onChange={(e) => setQ(e.target.value || null, { replace: true })} aria-label="What do you need help with?"
             placeholder="What do you need help with? e.g. VPN, printer, new laptop, password"
@@ -99,7 +99,7 @@ function PortalHome() {
               <div><h2 className="m-0 text-[13.5px] font-bold">My requests</h2><p className="m-0 text-[12px] text-[#64748B]">Only yours. Click a number to see those requests.</p></div>
               <Link href="/helpdesk/portal/my-requests" className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#005B96] hover:underline">All my requests <ArrowRight size={13} /></Link>
             </div>
-            <div className="p-4">
+            <div className="p-3">
               {mine.loading ? <p className="m-0 text-[13px] text-slate-400">Loading your requests…</p> : (
                 <KpiStrip>
                   <KpiTile label="Open" value={count("open") + count("approval") + count("awaiting")} sub="not resolved yet" hint="Every request that isn't resolved or closed yet" href="/helpdesk/portal/my-requests?status=open" />
@@ -118,8 +118,8 @@ function PortalHome() {
             </div>
           </section>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Panel title="Recent requests" subtitle="What you asked us most recently" href="/helpdesk/portal/my-requests" more="All my requests">
+          <div className="grid gap-3 lg:grid-cols-2">
+            <Panel title="Recent requests" subtitle="Your last requests and their status" href="/helpdesk/portal/my-requests" more="All my requests">
               {mine.loading ? null : recent.length === 0 ? (
                 <EmptyCta icon={ListTodo} title="You haven't raised anything yet" hint="When you report an issue or request something it shows here, with its status."
                   action={<Link href="/helpdesk/portal/report"><Btn variant="primary">Report an issue</Btn></Link>} />
@@ -138,7 +138,7 @@ function PortalHome() {
                 </ul>
               )}
             </Panel>
-            <Panel title="Most requested" subtitle="What colleagues ask for most (last 90 days)" href="/helpdesk/portal/request" more="Browse the catalogue">
+            <Panel title="Most requested" subtitle="What colleagues ask for most in the last 90 days; click to start that request with the form pre-picked" href="/helpdesk/portal/request" more="Browse the catalogue">
               {top.length === 0 ? (
                 items.length ? (
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -185,7 +185,7 @@ function SearchResults({ q, items }: { q: string; items: ReturnType<typeof norma
             {kb.map((a) => (
               <li key={a.name}><Link href={`/helpdesk/portal/kb/${encodeURIComponent(a.name)}`} className="flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-[#FAFBFD]">
                 <FileText size={15} className="mt-0.5 shrink-0 text-[#005B96]" />
-                <span><span className="block text-[13px] font-medium">{a.title}</span>{(a.reason || a.category) && <span className="block text-[11.5px] text-[#94A3B8]">{a.reason || a.category}</span>}</span>
+                <span><span className="block text-[13px] font-medium">{a.title}</span>{(a.summary || a.category) && <span className="block text-[11.5px] text-[#94A3B8]">{a.summary || a.category}</span>}</span>
               </Link></li>
             ))}
           </ul>
@@ -209,7 +209,7 @@ function SearchResults({ q, items }: { q: string; items: ReturnType<typeof norma
 
 function BigCard({ href, icon: Icon, title, text }: { href: string; icon: typeof ClipboardList; title: string; text: string }) {
   return (
-    <Link href={href} className="group flex items-center gap-4 rounded-xl border border-[#E2E5EC] bg-white p-5 transition hover:border-[#005B96] hover:shadow-md">
+    <Link href={href} className="group flex items-center gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4 transition hover:border-[#005B96] hover:shadow-md">
       <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[#005B96]/10 text-[#005B96] transition group-hover:bg-[#005B96] group-hover:text-white"><Icon size={26} strokeWidth={1.75} /></span>
       <span className="min-w-0 flex-1"><span className="block text-[16px] font-semibold">{title}</span><span className="mt-0.5 block text-[12.5px] text-[#64748B]">{text}</span></span>
       <ArrowRight size={18} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[#005B96]" />
@@ -224,7 +224,7 @@ function Panel({ title, subtitle, href, more, children }: { title: string; subti
         <div><h2 className="m-0 text-[13.5px] font-bold">{title}</h2><p className="m-0 text-[12px] text-[#64748B]">{subtitle}</p></div>
         <Link href={href} className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#005B96] hover:underline">{more} <ArrowRight size={13} /></Link>
       </div>
-      <div className="p-4">{children}</div>
+      <div className="p-3">{children}</div>
     </section>
   );
 }
