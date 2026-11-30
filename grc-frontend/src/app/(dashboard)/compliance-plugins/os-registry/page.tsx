@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ListBar, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
 import { compliancePluginsApi } from '@/lib/api';
 import { Server, ShieldAlert, Loader2 } from 'lucide-react';
 
@@ -19,6 +20,19 @@ import { Server, ShieldAlert, Loader2 } from 'lucide-react';
 //   - asset_count (live assets at this OS)
 // This is the "ground truth" Hassan asked for: every Windows version,
 // every Cisco minor, every Linux LTS — listed, supported, mapped to rules.
+
+const OS_REGISTRY: ListDef<RegistryItem> = {
+  key: 'os-registry', scope: 'operating systems in the registry',
+  fields: [
+    { key: 'display_name', label: 'Display name', get: (i) => i.display_name }, { key: 'normalized_key', label: 'Normalized key', get: (i) => i.normalized_key },
+    { key: 'family', label: 'Family', get: (i) => i.family }, { key: 'build', label: 'Build', get: (i) => i.build }, { key: 'benchmark_hint', label: 'Benchmark hint', get: (i) => i.benchmark_hint },
+  ],
+  facets: [
+    { key: 'family', label: 'Family', type: 'enum', get: (i) => i.family },
+    { key: 'has_assets', label: 'Assets on this OS', type: 'bool', trueLabel: 'Operating systems with assets', falseLabel: 'Operating systems with no asset', get: (i) => (i.asset_count ?? 0) > 0 },
+    { key: 'has_rules', label: 'Rules for this OS', type: 'bool', trueLabel: 'Operating systems with rules', falseLabel: 'Operating systems with no rule', get: (i) => (i.plugin_count ?? 0) > 0 },
+  ],
+};
 
 type RegistryItem = {
   id: number;
@@ -53,19 +67,22 @@ export default function OsRegistryPage() {
     return Array.from(set).sort();
   }, [items]);
 
-  const filtered = items
+  // Search + filters over the registry rows, in the URL (?c.os-registry.*).
+  const L = useListSearch(OS_REGISTRY, items);
+  const filtered = (L.rows as RegistryItem[])
     .filter(i => familyFilter === 'all' || i.family === familyFilter)
     .filter(i => showEol || i.is_supported);
 
   // Group by parent so the tree is readable (parent rows first, builds nested)
   const grouped = useMemo(() => {
+    if (L.active) return filtered.map(p => ({ parent: p, children: [] as RegistryItem[] }));   // a search lists every matching row flat: a matching build must not vanish with its non-matching parent
     const parents = filtered.filter(i => !i.parent_key);
     const childrenByParent: Record<string, RegistryItem[]> = {};
     filtered.filter(i => i.parent_key).forEach(c => {
       (childrenByParent[c.parent_key!] ||= []).push(c);
     });
     return parents.map(p => ({ parent: p, children: childrenByParent[p.normalized_key] || [] }));
-  }, [filtered]);
+  }, [filtered, L.active]);
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
@@ -81,6 +98,7 @@ export default function OsRegistryPage() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+        <ListBar def={OS_REGISTRY} list={L} slash className="basis-full" />
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-slate-700">Family</span>
           <select

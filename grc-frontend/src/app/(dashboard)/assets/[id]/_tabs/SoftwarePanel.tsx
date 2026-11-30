@@ -34,6 +34,8 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { ListBar, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronRight, X, ShieldCheck, ShieldAlert, Search,
@@ -204,6 +206,21 @@ function SoftwareLoadingBar() {
   );
 }
 
+/** What the Software tab's search looks through. */
+const SOFTWARE_LIST: ListDef<any> = {
+  key: 'software', scope: 'software installed on this asset',
+  fields: [
+    { key: 'name', label: 'Name', get: (s) => s.name ?? s.product }, { key: 'version', label: 'Version', get: (s) => s.version },
+    { key: 'publisher', label: 'Publisher', get: (s) => s.publisher ?? s.vendor }, { key: 'source', label: 'Source', get: (s) => s.source ?? 'scan' },
+  ],
+  facets: [
+    { key: 'source', label: 'Source', type: 'enum', get: (s) => s.source ?? 'scan' },
+    { key: 'publisher', label: 'Publisher', type: 'enum', get: (s) => s.publisher ?? s.vendor },
+    { key: 'tracked', label: 'Tracked as its own asset', type: 'bool', trueLabel: 'Tracked as its own asset', falseLabel: 'Not tracked as an asset', get: (s) => !!s.promoted_asset_id },
+    { key: 'no_version', label: 'Version missing', type: 'bool', trueLabel: 'Software with no version recorded', falseLabel: 'Software with a version', get: (s) => !s.version },
+  ],
+};
+
 export default function SoftwarePanel({
   assetId,
   canEdit,
@@ -220,9 +237,6 @@ export default function SoftwarePanel({
   const qc = useQueryClient();
   const { enabled: guideEnabled } = useGuide();
   const [setupEntry, setSetupEntry] = useState<SoftwareSetupEntry | null>(null);
-  const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('all');
-  const [publisherFilter, setPublisherFilter] = useState('all');
 
   const detected = useQuery({
     queryKey: ['asset-detected-software', assetId],
@@ -242,26 +256,15 @@ export default function SoftwarePanel({
   const posture = Array.isArray(detected.data) ? null : (detected.data?.security_posture ?? null);
   const ids = identifiers.data ?? [];
 
-  const publishers = useMemo(
-    () => Array.from(new Set(items.map((s: any) => s.publisher ?? s.vendor).filter(Boolean))).sort(),
-    [items],
-  );
-  const sources = useMemo(
-    () => Array.from(new Set(items.map((s: any) => s.source ?? 'scan'))).sort(),
-    [items],
-  );
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((s: any) => {
-      if (sourceFilter !== 'all' && (s.source ?? 'scan') !== sourceFilter) return false;
-      const pub = s.publisher ?? s.vendor ?? '';
-      if (publisherFilter !== 'all' && pub !== publisherFilter) return false;
-      if (!q) return true;
-      const name = String(s.name ?? s.product ?? '').toLowerCase();
-      return name.includes(q) || String(pub).toLowerCase().includes(q);
-    });
-  }, [items, search, sourceFilter, publisherFilter]);
+  // Search + filters over the installed software of this asset, in the URL (?c.software.*).
+  const itemsKey = detected.dataUpdatedAt;
+  const stableItems = useMemo(() => items, [itemsKey]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const L = useListSearch(SOFTWARE_LIST, stableItems);
+  const publishers = useMemo(() => Array.from(new Set(stableItems.map((x: any) => x.publisher ?? x.vendor).filter(Boolean))), [stableItems]);   // "Unique publishers" tile
+  const filtered = L.rows;
   const shown = Math.min(filtered.length, 200);
+  // a summary count shows its packages: the full list below, filters cleared
+  const showList = () => { L.clear(); document.getElementById('asset-software-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 
   const cats: Record<string, number> = posture?.categories ?? {};
   const catEntries = Object.entries(cats).sort((a, b) => (b[1] as number) - (a[1] as number));
@@ -319,17 +322,17 @@ export default function SoftwarePanel({
             <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))' }}>
               <div className="px-[18px] py-[14px]" style={{ borderRight: `1px solid ${BORDER2}` }}>
                 <span style={{ fontSize: 11, color: MUTED }}>Installed packages</span>
-                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}>{items.length}</b>
+                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}><button type="button" onClick={showList} title="Show every installed package in the list below" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{items.length}</button></b>
                 {lastUpdated && <span style={{ display: 'block', fontSize: 10.5, color: FAINT, marginTop: 2 }}>detected-software scan · {lastUpdated}</span>}
               </div>
               <div className="px-[18px] py-[14px]" style={{ borderRight: `1px solid ${BORDER2}` }}>
                 <span style={{ fontSize: 11, color: MUTED }}>Unique publishers</span>
-                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}>{publishers.length}</b>
+                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}><button type="button" onClick={showList} title="Show the packages below (filter them by publisher with Filters)" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{publishers.length}</button></b>
                 <span style={{ display: 'block', fontSize: 10.5, color: FAINT, marginTop: 2 }}>across all detected packages</span>
               </div>
               <div className="px-[18px] py-[14px]">
                 <span style={{ fontSize: 11, color: MUTED }}>Categories</span>
-                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}>{catEntries.length}</b>
+                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}><button type="button" onClick={showList} title="Show the installed packages below" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{catEntries.length}</button></b>
                 <span style={{ display: 'block', fontSize: 10.5, color: FAINT, marginTop: 2 }}>see breakdown below</span>
               </div>
             </div>
@@ -346,7 +349,7 @@ export default function SoftwarePanel({
                   {catEntries.map(([cat, n], i) => (
                     <span key={cat} className="inline-flex items-center" style={{ gap: 6, fontSize: 11.5, color: SEC }}>
                       <i className="inline-block rounded-sm" style={{ width: 7, height: 7, background: CAT_COLORS[i % CAT_COLORS.length] }} />
-                      {CAT_LABELS[cat] ?? cat} · <b style={{ color: INK, fontWeight: 600 }}>{n as number}</b>
+                      {CAT_LABELS[cat] ?? cat} · <b style={{ color: INK, fontWeight: 600 }}><button type="button" onClick={showList} title="Show the installed packages below" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{n as number}</button></b>
                     </span>
                   ))}
                 </div>
@@ -360,29 +363,11 @@ export default function SoftwarePanel({
         <>
           {/* ===== SEARCH / FILTER ROW ===== */}
           <div className="flex flex-wrap items-center" style={{ gap: 8 }}>
-            <div className="relative" style={{ width: 260 }}>
-              <Search className="h-3.5 w-3.5 absolute pointer-events-none" style={{ left: 10, top: 10, color: FAINT }} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search installed software…"
-                className="border border-[#E8ECEE] bg-white focus:outline-none focus:border-[#005B96]"
-                style={{ width: '100%', height: 33, borderRadius: 10, padding: '0 10px 0 30px', fontSize: 12, fontFamily: 'inherit', color: INK }}
-              />
-            </div>
-            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className="border border-[#E8ECEE] bg-white cursor-pointer" style={selStyle}>
-              <option value="all">All sources</option>
-              {sources.map((s) => <option key={s} value={s}>{prettySource(s)}</option>)}
-            </select>
-            <select value={publisherFilter} onChange={(e) => setPublisherFilter(e.target.value)} className="border border-[#E8ECEE] bg-white cursor-pointer" style={selStyle}>
-              <option value="all">All publishers</option>
-              {publishers.map((p) => <option key={p} value={p}>{p}</option>)}
-            </select>
-            <span className="tabular-nums" style={{ marginLeft: 'auto', fontSize: 11.5, color: FAINT }}>{shown} of {items.length} shown</span>
+            <ListBar def={SOFTWARE_LIST} list={L} className="flex-1" views="asset.software" />
           </div>
 
           {/* ===== INSTALLED SOFTWARE TABLE ===== */}
-          <div className={CARD} style={{ overflow: 'hidden' }}>
+          <div id="asset-software-list" className={CARD} style={{ overflow: 'hidden' }}>
             <div className={CH}>
               <h4 className="flex-1" style={{ fontSize: 12.5, fontWeight: 600, color: INK }}>Installed software</h4>
               <GuideMarker id="asset.swIntro" n={1} />
@@ -392,7 +377,7 @@ export default function SoftwarePanel({
             ) : (
               <>
                 <div style={{ overflowX: 'auto' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', }}>
                     <thead>
                       <tr>
                         {['Name', 'Version', 'Publisher', 'Source', 'Tracked separately', ''].map((h, i) => (
@@ -414,9 +399,9 @@ export default function SoftwarePanel({
                             className={clickable ? 'hover:bg-[#F7FBFA]' : undefined}
                             style={{ borderBottom: `1px solid ${BORDER2}`, cursor: clickable ? 'pointer' : undefined }}
                           >
-                            <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, whiteSpace: 'nowrap' }}>{s.name ?? s.product ?? '—'}</td>
-                            <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, whiteSpace: 'nowrap' }}>{s.version ?? '—'}</td>
-                            <td style={{ padding: '8px 14px', fontSize: 11.8, color: SEC, whiteSpace: 'nowrap' }}>{s.publisher ?? s.vendor ?? '—'}</td>
+                            <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{s.name ?? s.product ?? '—'}</td>
+                            <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, overflowWrap: 'anywhere' }}>{s.version ?? '—'}</td>
+                            <td style={{ padding: '8px 14px', fontSize: 11.8, color: SEC, overflowWrap: 'anywhere' }}>{s.publisher ?? s.vendor ?? '—'}</td>
                             <td style={{ padding: '8px 14px' }}>
                               <span className="inline-flex items-center rounded-md font-semibold whitespace-nowrap" style={{ fontSize: 10.5, padding: '2px 8px', background: srcStyle.bg, color: srcStyle.fg }}>
                                 {prettySource(src)}

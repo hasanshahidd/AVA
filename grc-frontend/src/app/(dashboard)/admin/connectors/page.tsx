@@ -59,6 +59,10 @@ function ProviderLogo({ provider }: { provider: ConnectorProviderMeta }) {
     </div>
   );
 }
+import { Drill, FilterChips, LegendRows, StackBar, SmartSearch, TileMenu, usePageFilters, useUrlSmartSearch, merge, type Datum } from '@/components/interactive';
+import { applyLocal } from '@/lib/interactive/localEntity';
+import { loadConnectors, type ConnectorEntRow } from '@/lib/interactive/cData';
+import { CONN_FACETS, CONN_GET, CONN_HEALTH } from '@/lib/interactive/entities/connectors';
 
 const CLOUD_PROVIDERS = [
   { provider: 'aws_inspector', label: 'AWS Inspector v2', icon: AwsIcon, description: 'Cross-account assume-role — we never store an AWS access key.' },
@@ -92,6 +96,26 @@ export default function ConnectorsAdminPage() {
 
   const isLoading = catalogLoading || connsLoading;
 
+  // ---- interactive layer: every connection (connectors + scanners + cloud) as one list; tiles, cards and drawer count it the same way ----
+  const [s, setS] = useUrlSmartSearch('f');
+  const pf = usePageFilters();
+  const allQ = useQuery({ queryKey: ['idash', 'connectors-all', (connections || []).length], queryFn: loadConnectors, refetchInterval: 30000 });
+  const rows: ConnectorEntRow[] = allQ.data ?? [];
+  const under = (d: Record<string, string> = {}) => applyLocal(rows, merge(pf.filters, d), CONN_FACETS, CONN_GET);
+  const lf = merge(pf.filters, s.filters);
+  const hits = applyLocal(rows, lf, CONN_FACETS, CONN_GET, s.q, s.matchOn);
+  const catalogOnly = Object.keys(lf).every((k) => k === 'category' || k === 'provider');
+  const catalogFilters = Object.fromEntries(Object.entries(lf).filter(([k]) => k === 'category' || k === 'provider'));
+  /** A provider card stays visible when the provider itself matches the search / category / provider filter, or one of its connections matches. */
+  const show = (provider: string, label: string, category: string) =>
+    hits.some((r) => r.provider === provider && r.category === category) ||
+    (catalogOnly && applyLocal([{ provider, provider_label: label, category, name: '' } as unknown as ConnectorEntRow], catalogFilters, CONN_FACETS, CONN_GET, s.q, ['provider', 'provider_label', 'category']).length > 0);
+  const healthParts: Datum[] = CONN_HEALTH.map((h) => ({ key: h.value, label: h.label, n: under({ health: h.value }).length, c: h.color, filters: { health: h.value } }));
+  const CAT_COLORS = ['#005B96', '#0E9F6E', '#7C3AED', '#D97706', '#DB2777', '#0891B2', '#64748B', '#B45309'];
+  const catParts: Datum[] = Array.from(new Set(rows.map((r) => r.category))).sort().map((c, i) => ({ key: c, label: c[0].toUpperCase() + c.slice(1), n: under({ category: c }).length, c: CAT_COLORS[i % CAT_COLORS.length], filters: { category: c } }));
+  const visibleProviders = catalog ? catalog.providers.filter((p) => show(p.provider, p.label, p.category)).length
+    + (show('nessus', 'Tenable Nessus', 'scanner') ? 1 : 0) + CLOUD_PROVIDERS.filter((p) => show(p.provider, p.label, 'cloud')).length + (show('ldap', 'Active Directory / LDAP', 'directory') ? 1 : 0) : 0;
+
   return (
     <div className="space-y-3">
       <header className="flex items-start justify-between gap-4">
@@ -115,6 +139,38 @@ export default function ConnectorsAdminPage() {
         )}
       </header>
 
+      <div><FilterChips entity="connectors" label="Page filtered by" floating /></div>
+      <div className="grid gap-2 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)]" data-connector-status>
+        <div className="rounded-lg border border-slate-200 bg-white p-3" data-tile>
+          <div className="mb-2 flex items-center justify-between"><h3 className="text-xs font-semibold text-slate-900">Connections</h3><TileMenu entity="connectors" title="Connections" /></div>
+          <div className="grid grid-cols-5 gap-2">
+            {[{ l: 'All', f: {} as Record<string, string>, c: '#0F172A' }, ...CONN_HEALTH.map((h) => ({ l: h.label, f: { health: h.value } as Record<string, string>, c: h.color }))].map((k) => { const n = under(k.f).length; return (
+              <Drill key={k.l} as="div" entity="connectors" filters={k.f} count={n} label={k.l === 'All' ? 'All connections' : `Connections · ${k.l}`} variant="cell" className="cursor-pointer rounded-md border border-slate-200 px-2 py-1.5 hover:border-primary-300">
+                <div className="text-lg font-semibold leading-none tabular-nums" style={{ color: k.c }}>{allQ.isLoading ? '…' : n}</div>
+                <div className="mt-1 text-[10.5px] font-medium text-slate-500">{k.l}</div>
+              </Drill>
+            ); })}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white p-3" data-tile>
+          <div className="mb-2 flex items-center justify-between"><h3 className="text-xs font-semibold text-slate-900">Connections by health</h3><TileMenu entity="connectors" title="Connections by health" /></div>
+          <StackBar entity="connectors" parts={healthParts} label="Connections by health" />
+          <div className="mt-1.5"><LegendRows entity="connectors" parts={healthParts} total={healthParts.reduce((a, p) => a + p.n, 0)} /></div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white p-3" data-tile>
+          <div className="mb-2 flex items-center justify-between"><h3 className="text-xs font-semibold text-slate-900">Connections by category</h3><TileMenu entity="connectors" title="Connections by category" /></div>
+          {catParts.length ? <><StackBar entity="connectors" parts={catParts} label="Connections by category" /><div className="mt-1.5"><LegendRows entity="connectors" parts={catParts} total={catParts.reduce((a, p) => a + p.n, 0)} /></div></> : <p className="text-xs text-slate-400">No connections yet.</p>}
+        </div>
+      </div>
+      <SmartSearch entity="connectors" value={s} onChange={setS} placeholder="Search providers and connections: name, provider, category, console URL…">
+        <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}><button type="button" title="Show the provider list below" className="cursor-pointer hover:text-[#005B96] hover:underline" onClick={() => document.querySelector('[data-provider-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{visibleProviders}</button></b> provider{visibleProviders === 1 ? '' : 's'}</span>
+      </SmartSearch>
+      {catalog && visibleProviders === 0 && (
+        <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500" data-register-state="empty">
+          No provider or connection matches. <button type="button" className="font-semibold text-primary-700 underline" onClick={() => { setS({ q: '', matchOn: [], filters: {} }); pf.clear(); }}>Clear filters</button>
+        </div>
+      )}
+
       {isLoading && (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -123,12 +179,13 @@ export default function ConnectorsAdminPage() {
       )}
 
       {catalog && CATEGORY_ORDER.map((category) => {
-        const providers = catalog.providers.filter((p) => p.category === category);
-        if (providers.length === 0) return null;
+        const providers = catalog.providers.filter((p) => p.category === category && show(p.provider, p.label, p.category));
+        const scanner = category === 'pentest' && show('nessus', 'Tenable Nessus', 'scanner');
+        if (providers.length === 0 && !scanner) return null;
         const meta = CATEGORY_META[category];
         const Icon = meta.icon;
         return (
-          <section key={category} className="space-y-1.5">
+          <section key={category} className="space-y-1.5" data-provider-section>
             <div className="flex items-center gap-2">
               <Icon className="h-4 w-4 text-slate-500" />
               <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
@@ -147,14 +204,14 @@ export default function ConnectorsAdminPage() {
                 />
               ))}
               {/* Nessus sits with the offensive-security tools; its connections show inline. */}
-              {category === 'pentest' && <ScannerCard />}
+              {scanner && <ScannerCard />}
             </div>
           </section>
         );
       })}
 
       {/* Directory — import users from on-prem Active Directory / LDAP. */}
-      {catalog && (
+      {catalog && show('ldap', 'Active Directory / LDAP', 'directory') && (
         <section className="space-y-1.5">
           <div className="flex items-center gap-2">
             <Fingerprint className="h-4 w-4 text-slate-500" />
@@ -168,7 +225,7 @@ export default function ConnectorsAdminPage() {
       )}
 
       {/* Cloud posture — each provider shows its own connectors inline. */}
-      {catalog && (
+      {catalog && CLOUD_PROVIDERS.some((p) => show(p.provider, p.label, 'cloud')) && (
         <section className="space-y-1.5">
           <div className="flex items-center gap-2">
             <Cloud className="h-4 w-4 text-slate-500" />
@@ -176,7 +233,7 @@ export default function ConnectorsAdminPage() {
             <span className="text-xs text-slate-400">— Pull vulnerability findings from your cloud security posture (AWS / Azure / GCP).</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-2">
-            {CLOUD_PROVIDERS.map((p) => (
+            {CLOUD_PROVIDERS.filter((p) => show(p.provider, p.label, 'cloud')).map((p) => (
               <CloudProviderCard key={p.provider} provider={p.provider} label={p.label} icon={p.icon} description={p.description} />
             ))}
           </div>
@@ -265,9 +322,9 @@ function ScannerCard() {
           <div className="flex flex-wrap items-center gap-1.5">
             <h4 className="truncate text-sm font-semibold text-slate-900">Tenable Nessus</h4>
             {conns.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'scanner' }} count={conns.length} label="Scanner connections" variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
-              </span>
+              </Drill>
             )}
           </div>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">Authenticated vulnerability scanner. Pull findings into the register; two-way sync and auto-close on re-scan.</p>
@@ -329,11 +386,11 @@ function CloudProviderCard({ provider, label, icon: Icon, description }: {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">{label}</h4>
+            <h4 className="truncate text-sm font-semibold text-slate-900" title={label}>{label}</h4>
             {conns.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'cloud', provider }} count={conns.length} label={`${label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{conns.length} connected
-              </span>
+              </Drill>
             )}
           </div>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">{description}</p>
@@ -588,11 +645,11 @@ function ProviderCard({ provider, connections, onAdd, onEdit }: ProviderCardProp
         <ProviderLogo provider={provider} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-sm font-semibold text-slate-900">{provider.label}</h4>
+            <h4 className="truncate text-sm font-semibold text-slate-900" title={provider.label}>{provider.label}</h4>
             {connections.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <Drill entity="connectors" scope="none" filters={{ kind: 'connector', provider: provider.provider }} count={connections.length} label={`${provider.label} connections`} variant="none" className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 <CheckCircle className="h-2.5 w-2.5" />{connections.length} connected
-              </span>
+              </Drill>
             )}
             {provider.beta && (
               <span className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase bg-amber-100 text-amber-700">

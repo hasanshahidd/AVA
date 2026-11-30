@@ -437,11 +437,14 @@ function MarqueeRow({ variant }: { variant: 'onWhite' | 'onBlue' }) {
     ? 'border-[#6FB1DC] bg-[#2E86C2] shadow-[0_8px_20px_-10px_rgba(0,91,150,.45)]'
     : 'border-white/70 bg-white/85 shadow-[0_8px_20px_-10px_rgba(10,11,26,.45)]';
   return (
-    <div className="lg-marq-slow flex w-max gap-2 py-0.5">
+    // shrink-0 on the track and on every chip: the track is a flex item of the clipped layer, and without it the
+    // browser shrinks it to its minimum width, where the favicon <img> (max-width:100%) counts as 0. Each chip then
+    // came out about 22px narrower than its content and the label ran past the chip's right edge.
+    <div className="lg-marq-slow flex w-max shrink-0 gap-2 py-0.5">
       {[...SOURCES, ...SOURCES].map(([n, d, dom], i) => (
-        <div key={i} className={clsx('flex items-center gap-2 whitespace-nowrap rounded-[11px] border py-1 pl-1 pr-3 backdrop-blur-md', chip)}>
+        <div key={i} className={clsx('flex shrink-0 items-center gap-2 whitespace-nowrap rounded-[11px] border py-1 pl-1 pr-3 backdrop-blur-md', chip)}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={fav(dom)} alt="" className="h-[22px] w-[22px] rounded-[6px] bg-white p-0.5" />
+          <img src={fav(dom)} alt="" className="h-[22px] w-[22px] max-w-none shrink-0 rounded-[6px] bg-white p-0.5" />
           <span className="flex flex-col text-left leading-tight">
             <span className={clsx('text-[.68rem] font-semibold', onWhite ? 'text-white' : 'text-[#0A0B1A]')}>{n}</span>
             <span className={clsx('text-[.56rem]', onWhite ? 'text-white/80' : 'text-[#475569]')}>{d}</span>
@@ -568,9 +571,9 @@ function BrandPanel({ mode, onMode }: { mode: 'signin' | 'register'; onMode: (m:
         </p>
 
         <div className="lg-mask max-w-[28rem] overflow-hidden">
-          <div className="lg-marq-chips flex w-max gap-2 py-0.5">
+          <div className="lg-marq-chips flex w-max shrink-0 gap-2 py-0.5">
             {[...CHIPS, ...CHIPS].map((c, i) => (
-              <span key={i} className="inline-flex items-center whitespace-nowrap rounded-[11px] border border-white/35 bg-white/[0.18] px-3 py-1.5 text-[.76rem] font-semibold text-white">{c}</span>
+              <span key={i} className="inline-flex shrink-0 items-center whitespace-nowrap rounded-[11px] border border-white/35 bg-white/[0.18] px-3 py-1.5 text-[.76rem] font-semibold text-white">{c}</span>
             ))}
           </div>
         </div>

@@ -14,6 +14,8 @@
 
 import { useMemo, useState, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { TRAJECTORY_VULNS } from '@/lib/interactive/pageLists';
 import {
   ReactFlow,
   Background,
@@ -193,6 +195,21 @@ export function TrajectoryMap({ assetId }: Props) {
   const [showLegend, setShowLegend] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
+  // Search over the vulnerability nodes of the map (?c.trajectory.*): the map keeps the matching
+  // vulnerabilities and the risks they lead to. The count on the bar is the number of vulnerability nodes drawn.
+  const chipVulns = useMemo(() => {
+    if (!data) return [];
+    const withRisk = new Set(data.edges.filter((e) => e.kind === 'via_control').map((e) => e.from));
+    let v = data.vulnerabilities;
+    if (filters.kevOnly) v = v.filter((x) => x.kev_flag);
+    if (filters.criticalOnly) v = v.filter((x) => x.severity?.toLowerCase() === 'critical');
+    if (filters.riskBearingOnly) v = v.filter((x) => withRisk.has(`vuln:${x.id}`));
+    return v;
+  }, [data, filters]);
+  const L = useListSearch(TRAJECTORY_VULNS, chipVulns);
+  const searchRows = L.rows as VulnPayload[];
+  const searching = L.active;
+
   // ── Apply client-side filters ───────────────────────────────────────
   const filtered = useMemo(() => {
     if (!data) return null;
@@ -207,10 +224,12 @@ export function TrajectoryMap({ assetId }: Props) {
     if (filters.kevOnly) vulns = vulns.filter((v) => v.kev_flag);
     if (filters.criticalOnly) vulns = vulns.filter((v) => v.severity?.toLowerCase() === 'critical');
     if (filters.riskBearingOnly) vulns = vulns.filter((v) => vulnsWithRisk.has(`vuln:${v.id}`));
+    if (searching) vulns = searchRows;
     const vulnIds = new Set(vulns.map((v) => `vuln:${v.id}`));
 
     let edges = data.edges;
-    if (filters.kevOnly || filters.criticalOnly || filters.riskBearingOnly) {
+    if (searching) edges = edges.filter((e) => e.kind !== 'direct');   // a search is about vulnerabilities: keep only the risks they lead to
+    if (searching || filters.kevOnly || filters.criticalOnly || filters.riskBearingOnly) {
       edges = edges.filter((e) => {
         if (e.kind === 'affects') return vulnIds.has(e.to);
         if (e.kind === 'via_control') return vulnIds.has(e.from);
@@ -224,7 +243,7 @@ export function TrajectoryMap({ assetId }: Props) {
     const risks = data.risks.filter((r) => riskIdsAfter.has(`risk:${r.id}`));
 
     return { asset: data.asset, vulnerabilities: vulns, risks, edges, stats: data.stats };
-  }, [data, filters]);
+  }, [data, filters, searching, searchRows]);
 
   // ── Adjacency for highlight ripple ──────────────────────────────────
   const adjacency = useMemo(
@@ -407,6 +426,10 @@ export function TrajectoryMap({ assetId }: Props) {
         stats={data.stats}
       />
       {showLegend && <TrajectoryLegend onClose={() => setShowLegend(false)} />}
+      <div className="border-b border-slate-200 px-3 py-2" data-trajectory-nodes={filtered?.vulnerabilities.length ?? 0}>
+        <ListBar def={TRAJECTORY_VULNS} list={L} />
+        <ListEmpty def={TRAJECTORY_VULNS} list={L} />
+      </div>
       <div className="h-[640px]">
         <ReactFlowProvider>
           <ReactFlow

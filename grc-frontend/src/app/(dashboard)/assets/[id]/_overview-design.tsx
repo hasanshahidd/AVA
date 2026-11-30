@@ -13,9 +13,13 @@
  * is dropped. Missing data is shown as an honest muted state, never invented.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { MONO, CARD, TONE, Card, Row, Muted, Sub, SectionCards, ProvenanceCard, HardwareCards, SoftwareCards, SecurityCards, securityReview, claimedKeys } from './_telemetry-cards';
 import { isLinux } from './_overview-map';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { AssetQ, Spec } from './_card-defs';
+import { SmartSearch, EMPTY_SEARCH } from '@/components/interactive/SmartSearch';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -50,7 +54,7 @@ function SurfacePage({ A, surface }: { A: any; surface: SurfaceFacts }) {
       <Card title="Surface facts" meta="credential-free discovery · agentless">
         {facts.map(([k, v, m]) => <Row key={k} label={k} value={v === '—' ? null : v} mono={m} />)}
         <Sub>Open ports</Sub>
-        {ports.length ? <div className="flex flex-wrap gap-1.5">{ports.map((p) => <span key={p} className={'text-[11.5px] font-semibold text-[#28578f] bg-[#e7f0f8] border border-[#cfe0f0] rounded-md px-2 py-0.5 ' + MONO}>{p}</span>)}</div> : <Muted>No open ports recorded</Muted>}
+        {ports.length ? <div className="flex flex-wrap gap-1.5">{ports.map((p) => <span key={p} className={'text-[11.5px] font-semibold text-[#28578f] bg-[#e7f0f8] border border-[#cfe0f0] rounded-md px-2 py-0.5 ' + MONO}><Spec spec={{ kind: 'port', value: p }}>{p}</Spec></span>)}</div> : <Muted>No open ports recorded</Muted>}
       </Card>
       <Card title="Surface intelligence" meta="inferred, no credentials">
         {intel.length ? intel.map(([k, v]) => <Row key={k} label={k} value={v} mono={k !== 'Classification'} />) : <Muted>No banners or service versions captured by network discovery</Muted>}
@@ -64,6 +68,7 @@ function SurfacePage({ A, surface }: { A: any; surface: SurfaceFacts }) {
 }
 
 export default function AssetOverview({ A, surface, riskProfile }: { A: any; surface?: SurfaceFacts | null; riskProfile?: any }) {
+  const router = useRouter();
   const pp = A.raw?.pp || {};
   const hostCurated = !!A.server && !surface;
   const review = useMemo(() => securityReview(pp), [pp]);
@@ -88,8 +93,27 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
         ? A.deep.map((g: any) => ({ key: 'g:' + g.key, label: g.pill || g.label, sub: g.sub }))
         : [{ key: 'telemetry', label: A.external ? 'Outside-in telemetry' : 'Telemetry' }];
   if (A.manual?.length) tabs.push({ key: 'ownership', label: 'Ownership & context' });
-  const [tab, setTab] = useState<string>(tabs[0].key);
+  // the telemetry page lives in the URL (?a.ov=software), so a link, Back and the asset-wide search all land on it
+  const a = useUrlFilters('a');
+  const tab = a.text('ov');
+  const setTab = (k: string) => a.patch({ ov: k, card: null });   // a history entry: Back steps back through the telemetry pages
   const active = tabs.some((t) => t.key === tab) ? tab : tabs[0].key;
+  // sub-module search: one box per telemetry page; it highlights matching values in every card of the page
+  // (cards with long lists also have their own box with filters). The asset-wide text is used when this one is empty.
+  const pageQ = a.text('pq');
+  const assetQ = pageQ || a.text('q');
+  const pageLabel = (tabs.find((t) => t.key === active)?.label ?? 'Telemetry').toLowerCase();
+  const [marks, setMarks] = useState(0);
+  useEffect(() => {
+    const t = window.setTimeout(() => setMarks(document.querySelectorAll('[data-asset-overview] [data-telemetry-page] mark').length), 150);
+    return () => window.clearTimeout(t);
+  });
+  const hl = a.text('hl');
+  useEffect(() => {   // a specification picked in the asset-wide search: bring its highlighted value into view
+    if (!hl) return;
+    const t = window.setTimeout(() => document.querySelector('[data-asset-overview] mark')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 120);
+    return () => window.clearTimeout(t);
+  }, [hl, active]);
   const [openKpi, setOpenKpi] = useState<number | null>(null);
   const [riskView, setRiskView] = useState<'before' | 'after' | null>(null);
 
@@ -101,7 +125,8 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
   const kpiCell = 'flex-1 min-w-[112px] px-3 py-1.5 border-r border-[#f0f3f5] last:border-r-0';
 
   return (
-    <div className="inv2" style={{ fontSize: 13.5 }}>
+    <AssetQ.Provider value={assetQ}>
+    <div className="inv2" style={{ fontSize: 13.5 }} data-asset-overview>
       {/* toggle pages */}
       <div className="flex gap-5 border-b border-[#e8ecee] mb-2.5 overflow-x-auto overflow-y-hidden px-0.5">
         {tabs.map((t) => (
@@ -118,7 +143,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
           {A.kpis.map((k: any, i: number) => {
             const openable = Array.isArray(k.breakdown) && k.breakdown.length > 0;
             return (
-              <div key={i} onClick={openable ? () => setOpenKpi(openKpi === i ? null : i) : undefined} className={kpiCell + (openable ? ' cursor-pointer hover:bg-[#fafbfc]' : '')}>
+              <div key={i} onClick={openable ? () => setOpenKpi(openKpi === i ? null : i) : k.href ? () => router.push(k.href) : undefined} role={!openable && k.href ? 'link' : undefined} title={!openable && k.href ? `${k.label}: open the breakdown` : undefined} className={kpiCell + (openable || k.href ? ' cursor-pointer hover:bg-[#fafbfc]' : '')}>
                 <div className="text-[10px] text-[#8a95a1] whitespace-nowrap">{k.label}{openable && <span className="ml-1 text-[#005B96]">{openKpi === i ? '▴' : '▾'}</span>}</div>
                 <div className={'text-[17px] font-bold leading-none mt-0.5 ' + MONO} style={{ color: k.tone ? (k.tone === 'muted' ? '#8a95a1' : TONE[k.tone]) : '#0f1f2b' }}>{k.value}</div>
                 <div className="text-[9.5px] mt-0.5" style={{ color: k.tone === 'ok' ? '#1f7a54' : k.tone === 'warn' ? '#9a6410' : '#aeb8c2' }}>{k.sub}</div>
@@ -191,7 +216,16 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
         </div>
       )}
 
+      {active !== 'ownership' && active !== 'telemetry' && (
+        <div className="mb-2.5" data-list="telemetry-page" data-list-scope={`${pageLabel} of this asset`} role="search" aria-label={`Search ${pageLabel} of this asset`}>
+          <SmartSearch slash={false} value={{ ...EMPTY_SEARCH, q: pageQ }} onChange={(n) => a.set('pq', n.q || null, 'replace')} placeholder={`Search ${pageLabel} of this asset: any value on this page…`}>
+            {assetQ.trim() && <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-[#64748B]" data-page-marks={marks} aria-live="polite"><b className="font-semibold text-[#0F172A]">{marks}</b> match{marks === 1 ? '' : 'es'} highlighted on this page{!pageQ && a.text('q') ? ' (asset search)' : ''}</span>}
+          </SmartSearch>
+        </div>
+      )}
+
       {/* pages */}
+      <div data-telemetry-page={active}>
       {active === 'surface' && surface && <SurfacePage A={A} surface={surface} />}
       {active === 'hardware' && <><HardwareCards A={A} /><SectionCards secs={hostDoms.hardware} /></>}
       {active === 'software' && <><SoftwareCards A={A} /><SectionCards secs={hostDoms.software} /></>}
@@ -207,6 +241,8 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
           {A.manual.map((c: any, i: number) => <ProvenanceCard key={i} card={c} wide={i === 0} />)}
         </div>
       )}
+      </div>
     </div>
+    </AssetQ.Provider>
   );
 }

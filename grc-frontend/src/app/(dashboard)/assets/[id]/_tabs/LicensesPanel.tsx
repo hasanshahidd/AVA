@@ -15,7 +15,9 @@
  *   - Nothing is shown for software the scan never saw; an asset with no scan reports
  *     an empty state, not "0 unlicensed".
  */
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
+import { ListBar, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, ArrowUpRight, Plus, Search } from 'lucide-react';
@@ -81,11 +83,23 @@ function StatusChip({ status }: { status?: string | null }) {
 const addLicenseHref = (r: AssetLicense) =>
   `/licenses?add=1&publisher=${encodeURIComponent(r.publisher ?? '')}&product=${encodeURIComponent(r.detected_name)}`;
 
+/** What the Licenses tab's search looks through. */
+const ASSET_LICENSES: ListDef<any> = {
+  key: 'asset-licenses', scope: 'license status of the software on this asset',
+  fields: [
+    { key: 'detected_name', label: 'Installed product', get: (r) => r.detected_name }, { key: 'publisher', label: 'Publisher', get: (r) => r.publisher },
+    { key: 'entitlement_product', label: 'Entitlement', get: (r) => r.entitlement_product }, { key: 'status', label: 'License status', get: (r) => normStatus(r.status) || 'unknown' },
+  ],
+  facets: [
+    { key: 'status', label: 'License status', type: 'enum', get: (r) => normStatus(r.status) || 'unknown' },
+    { key: 'publisher', label: 'Publisher', type: 'enum', get: (r) => r.publisher },
+    { key: 'has_entitlement', label: 'Entitlement', type: 'bool', trueLabel: 'Covered by an entitlement', falseLabel: 'No entitlement recorded', get: (r) => !!r.entitlement_product },
+  ],
+};
+
 export default function LicensesPanel({ assetId }: { assetId: number }) {
   const { hasPermission } = usePermissions();
   const canAdd = hasPermission(LICENSE_PERMS.create);
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
 
   const q = useQuery({
     queryKey: ['licenses', 'asset', assetId],
@@ -106,14 +120,11 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
   }, [items]);
   const count = (key: string) => tallies.find((t) => t.key === key)?.n ?? 0;
 
-  const filtered = useMemo(() => {
-    const t = search.trim().toLowerCase();
-    return items
-      .filter((r) => (statusFilter === 'all' || (normStatus(r.status) || 'unknown') === statusFilter)
-        && (!t || r.detected_name.toLowerCase().includes(t) || (r.publisher ?? '').toLowerCase().includes(t)
-          || (r.entitlement_product ?? '').toLowerCase().includes(t)))
-      .sort((a, b) => styleOf(a.status).rank - styleOf(b.status).rank || a.detected_name.localeCompare(b.detected_name));
-  }, [items, search, statusFilter]);
+  // Search + filters over this asset's license status rows, in the URL (?c.asset-licenses.*).
+  const L = useListSearch(ASSET_LICENSES, items);
+  // a summary count lists its products below: the status filter set, the search cleared
+  const pick = (status: string | null) => { L.setS({ q: '', matchOn: [], filters: status ? { status } : {} }); document.getElementById('asset-license-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  const filtered = useMemo(() => (L.sort ? L.rows : [...L.rows].sort((a, b) => styleOf(a.status).rank - styleOf(b.status).rank || a.detected_name.localeCompare(b.detected_name))), [L.rows, L.sort]);
   const shown = Math.min(filtered.length, 200);
 
   const problems = count('unlicensed') + count('over_deployed');
@@ -144,7 +155,7 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
             <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))' }}>
               <div className="px-[18px] py-[14px]" style={{ borderRight: `1px solid ${BORDER2}` }}>
                 <span style={{ fontSize: 11, color: MUTED }}>Installed products</span>
-                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}>{items.length}</b>
+                <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3 }}><button type="button" onClick={() => pick(null)} title="Show every installed product in the list below" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{items.length}</button></b>
                 <span style={{ display: 'block', fontSize: 10.5, color: FAINT, marginTop: 2 }}>checked against entitlements</span>
               </div>
               {(['licensed', 'unlicensed', 'over_deployed', 'expiring'] as const).map((key) => {
@@ -153,7 +164,7 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
                 return (
                   <div key={key} className="px-[18px] py-[14px]" style={{ borderRight: `1px solid ${BORDER2}` }}>
                     <span style={{ fontSize: 11, color: MUTED }}>{st.label}</span>
-                    <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3, color: n > 0 && key !== 'licensed' ? st.fg : INK }}>{n}</b>
+                    <b className="tabular-nums" style={{ display: 'block', fontSize: 21, fontWeight: 600, marginTop: 3, color: n > 0 && key !== 'licensed' ? st.fg : INK }}><button type="button" onClick={() => pick(key)} title={`List the ${st.label.toLowerCase()} products below`} style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{n}</button></b>
                   </div>
                 );
               })}
@@ -169,7 +180,7 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
                 {tallies.map((t) => (
                   <span key={t.key} className="inline-flex items-center" style={{ gap: 6, fontSize: 11.5, color: SEC }}>
                     <i className="inline-block rounded-sm" style={{ width: 7, height: 7, background: t.st.bar }} />
-                    {t.st.label} · <b style={{ color: INK, fontWeight: 600 }}>{t.n}</b>
+                    {t.st.label} · <b style={{ color: INK, fontWeight: 600 }}><button type="button" onClick={() => pick(t.key)} title={`List the ${t.st.label.toLowerCase()} products below`} style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{t.n}</button></b>
                   </span>
                 ))}
               </div>
@@ -182,30 +193,15 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
         <>
           {/* ===== SEARCH / FILTER ROW ===== */}
           <div className="flex flex-wrap items-center" style={{ gap: 8 }}>
-            <div className="relative" style={{ width: 260 }}>
-              <Search className="h-3.5 w-3.5 absolute pointer-events-none" style={{ left: 10, top: 10, color: FAINT }} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search installed software…"
-                aria-label="Search installed software"
-                className="border border-[#E8ECEE] bg-white focus:outline-none focus:border-[#005B96]"
-                style={{ width: '100%', height: 33, borderRadius: 10, padding: '0 10px 0 30px', fontSize: 12, fontFamily: 'inherit', color: INK }}
-              />
-            </div>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by license status" className="border border-[#E8ECEE] bg-white cursor-pointer" style={selStyle}>
-              <option value="all">All statuses</option>
-              {tallies.map((t) => <option key={t.key} value={t.key}>{t.st.label} ({t.n})</option>)}
-            </select>
-            <span className="tabular-nums" style={{ marginLeft: 'auto', fontSize: 11.5, color: FAINT }}>{shown} of {items.length} shown</span>
+            <ListBar def={ASSET_LICENSES} list={L} className="flex-1" />
           </div>
 
           {/* ===== LICENSE STATUS TABLE ===== */}
-          <div className={CARD} style={{ overflow: 'hidden' }}>
+          <div id="asset-license-list" className={CARD} style={{ overflow: 'hidden' }}>
             <div className={CH}>
               <h4 className="flex-1" style={{ fontSize: 12.5, fontWeight: 600, color: INK }}>
                 License status by installed product
-                {problems > 0 && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: RED }}>{problems} need attention</span>}
+                {problems > 0 && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: RED }}><button type="button" onClick={() => pick('unlicensed,over_deployed')} title="List the products that need attention" style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{problems}</button> need attention</span>}
               </h4>
             </div>
             {filtered.length === 0 ? (
@@ -213,7 +209,7 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
             ) : (
               <>
                 <div style={{ overflowX: 'auto' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 780 }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', }}>
                     <thead>
                       <tr>
                         {['Software', 'Version', 'Publisher', 'License status', 'Covered by', ''].map((h, i) => (
@@ -224,9 +220,9 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
                     <tbody>
                       {filtered.slice(0, 200).map((r, i) => (
                         <tr key={`${r.software_key ?? r.detected_name}-${i}`} style={{ borderBottom: `1px solid ${BORDER2}` }}>
-                          <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, whiteSpace: 'nowrap' }}>{r.detected_name}</td>
-                          <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, whiteSpace: 'nowrap' }}>{r.detected_version || '—'}</td>
-                          <td style={{ padding: '8px 14px', fontSize: 11.8, color: SEC, whiteSpace: 'nowrap' }}>{r.publisher || '—'}</td>
+                          <td style={{ padding: '8px 14px', fontSize: 11.8, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{r.detected_name}</td>
+                          <td className="font-mono" style={{ padding: '8px 14px', fontSize: 11.5, color: SEC, overflowWrap: 'anywhere' }}>{r.detected_version || '—'}</td>
+                          <td style={{ padding: '8px 14px', fontSize: 11.8, color: SEC, overflowWrap: 'anywhere' }}>{r.publisher || '—'}</td>
                           <td style={{ padding: '8px 14px', whiteSpace: 'nowrap' }}>
                             <span title={r.note || undefined}><StatusChip status={r.status} /></span>
                             {r.reclaim_candidate && (
@@ -236,7 +232,7 @@ export default function LicensesPanel({ assetId }: { assetId: number }) {
                               </span>
                             )}
                           </td>
-                          <td style={{ padding: '8px 14px', fontSize: 11.8, whiteSpace: 'nowrap' }}>
+                          <td style={{ padding: '8px 14px', fontSize: 11.8 }}>
                             {r.entitlement_id != null ? (
                               <Link href={`/licenses?entitlement=${r.entitlement_id}`} className="inline-flex items-center gap-1 font-semibold hover:underline" style={{ color: AC }}>
                                 {r.entitlement_product || `Entitlement #${r.entitlement_id}`}<ArrowUpRight className="h-3 w-3" />

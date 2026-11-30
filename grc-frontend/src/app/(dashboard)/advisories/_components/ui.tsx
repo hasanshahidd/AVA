@@ -3,12 +3,15 @@
 // Shared types + small badge components for the Advisory pages. Kept inside the
 // feature folder so the whole module stays self-contained.
 import { useState } from 'react';
+import { Drill } from '@/components/interactive';
+import { useLocalSearch } from '@/components/interactive/LocalSearchBar';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, RefreshCw, Download, ArrowLeft, Play, History } from 'lucide-react';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { advisoriesApi, assetsApi, ctemScopesApi } from '@/lib/api';
+import { navigate } from '@/lib/interactive/nav';
 
 export interface AdvisoryApplicabilityRow {
   asset_id: number;
@@ -212,13 +215,25 @@ export function VulnCard({ cve, selected, onToggleSelect }: {
         <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed cw-text-muted">{cve.description}</p>
       )}
       <div className="mt-2.5 border-t border-[var(--color-border)] pt-2">
-        <p className="mb-1 text-[11px] font-semibold cw-text-muted">Affected assets ({ap?.affected_count ?? 0})</p>
+        <p className="mb-1 flex flex-wrap items-center gap-x-3 text-[11px] font-semibold cw-text-muted">
+          {/* one chain: CVE -> the assets it lands on -> each asset's open findings */}
+          {affected.length > 0 && affected.length === (ap?.affected_count ?? 0) ? (
+            <Drill as="span" entity="assets" scope="none" filters={{ id: affected.map((a) => a.id).join(',') }} count={affected.length}
+              label={`Assets affected by ${cve.cve_id}`} title={`Assets affected by ${cve.cve_id}`} variant="text" className="cursor-pointer underline decoration-dotted">Affected assets ({ap?.affected_count ?? 0})</Drill>
+          ) : <span>Affected assets ({ap?.affected_count ?? 0})</span>}
+          {/* a span, not <a>: the card itself can be a link and links must not nest */}
+          <span role="link" tabIndex={0} data-cve-register={cve.cve_id}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/vulnerabilities?pane=reg&f.cve=${encodeURIComponent(cve.cve_id)}`); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); navigate(`/vulnerabilities?pane=reg&f.cve=${encodeURIComponent(cve.cve_id)}`); } }}
+            className="cursor-pointer font-medium text-[var(--color-primary)] hover:underline" title={`Findings that carry ${cve.cve_id} in the Vulnerability Register`}>Findings for this CVE →</span>
+        </p>
         {affected.length === 0 ? (
           <span className="text-[11px] cw-text-muted">No asset in the checked scope has a finding for this CVE.</span>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {affected.map((a) => (
-              <span key={a.id} className="inline-flex rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600">{a.name}</span>
+              <Drill as="span" key={a.id} entity="findings" scope="none" filters={{ asset: String(a.id) }} label={`Open findings on ${a.name}`} title={`Open findings on ${a.name}`} variant="none"
+                className="inline-flex cursor-pointer rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600 hover:underline">{a.name}</Drill>
             ))}
           </div>
         )}
@@ -736,7 +751,18 @@ export function MatchHistory({ onOpen, onBack }: { onOpen: (id: number) => void;
     queryKey: ['advisory-match-sessions'],
     queryFn: async () => (await advisoriesApi.listMatchSessions()).data as { sessions: MatchSessionRow[] },
   });
-  const sessions = data?.sessions ?? [];
+  const all = data?.sessions ?? [];
+  const periodOf = (r: MatchSessionRow) => { const d = r.created_at ? (Date.now() - new Date(r.created_at).getTime()) / 864e5 : Infinity; return d <= 7 ? 'Last 7 days' : d <= 30 ? 'Last 30 days' : 'Older'; };
+  // Search + facets in the URL (?h.*): by label, by who ran it, by period.
+  const hs = useLocalSearch(all, {
+    ns: 'h', noun: 'match runs', placeholder: 'Search match runs: label, who ran it…',
+    fields: [{ key: 'label', label: 'Label' }, { key: 'actor', label: 'Run by' }],
+    facets: [{ key: 'period', label: 'When', type: 'enum' }, { key: 'actor', label: 'Run by', type: 'enum' }],
+    text: (r, f) => (f === 'period' ? periodOf(r) : f === 'actor' ? r.actor ?? '' : r.label ?? `Match #${r.id}`),
+  });
+  const sessions = hs.shown;
+  const tally = (key: 'period' | 'actor') => { const m = new Map<string, number>(); for (const r of all) { const k = key === 'period' ? periodOf(r) : r.actor || '—'; m.set(k, (m.get(k) ?? 0) + 1); } return Array.from(m.entries()).sort((a, b) => b[1] - a[1]); };
+  const pick = (key: 'period' | 'actor', v: string) => { const cur = hs.filters[key] === v.toLowerCase(); const rest = Object.fromEntries(Object.entries(hs.filters).filter(([k]) => k !== key)); hs.set({ ...hs.state, filters: cur ? rest : { ...rest, [key]: v.toLowerCase() } }); };
   const download = async (id: number) => {
     try {
       const res = await advisoriesApi.downloadMatchSession(id, 'csv');
@@ -753,9 +779,25 @@ export function MatchHistory({ onOpen, onBack }: { onOpen: (id: number) => void;
       </button>
       <h2 className="mt-2 flex items-center gap-2 text-sm font-semibold cw-text-default"><History size={15} /> Match history</h2>
       <p className="mt-0.5 text-xs cw-text-muted">Every match run is saved here. Open one to see its full report, or download it.</p>
-      {sessions.length === 0 ? (
+      {all.length > 0 && (
+        <div className="mt-3 space-y-2" data-tile data-tile-title="Match history">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(['period', 'actor'] as const).flatMap((key) => tally(key).map(([v, n]) => (
+              <button key={`${key}:${v}`} type="button" onClick={() => pick(key, v)} aria-pressed={hs.filters[key] === v.toLowerCase()} data-history-tile={`${key}=${v}`} data-count={n}
+                title={`${n} match run${n === 1 ? '' : 's'} ${key === 'period' ? `in: ${v}` : `by ${v}`}. Click to show only these.`}
+                className={`rounded-full border px-2 py-0.5 ${hs.filters[key] === v.toLowerCase() ? 'border-[var(--color-primary)] font-semibold text-[var(--color-primary)]' : 'border-[var(--color-border)] cw-text-muted'}`}>
+                <b>{n}</b> {key === 'actor' ? `by ${v}` : v}
+              </button>
+            )))}
+          </div>
+          {hs.bar}
+        </div>
+      )}
+      {all.length === 0 && <div className="mt-3">{hs.bar}</div>}{/* the search bar shows (with 0) before the first run too */}
+      {hs.none}
+      {all.length === 0 ? (
         <p className="mt-3 text-xs cw-text-muted">No match runs yet. Select advisories or CVEs and run a match.</p>
-      ) : (
+      ) : sessions.length === 0 ? null : (
         <div className="mt-3 overflow-x-auto rounded-lg border border-[var(--color-border)]">
           <table className="w-full text-xs">
             <thead>
@@ -780,9 +822,12 @@ export function MatchHistory({ onOpen, onBack }: { onOpen: (id: number) => void;
                   </td>
                   <td className="whitespace-nowrap px-3 py-1.5 cw-text-muted">{fmtWhen(row.created_at)}</td>
                   <td className="px-3 py-1.5 cw-text-muted">{row.actor || '—'}</td>
-                  <td className="px-3 py-1.5 text-right cw-text-default">{row.summary?.cves_checked ?? 0}</td>
-                  <td className="px-3 py-1.5 text-right font-semibold text-red-600">{row.summary?.matched ?? 0}</td>
-                  <td className="px-3 py-1.5 text-right cw-text-muted">{row.summary?.not_found ?? 0}</td>
+                  {/* the three counts are rows of this run's report: a click opens that report */}
+                  {([['cves_checked', 'CVEs checked', 'cw-text-default'], ['matched', 'matched CVEs', 'font-semibold text-red-600'], ['not_found', 'CVEs not found', 'cw-text-muted']] as const).map(([k, what, cls]) => (
+                    <td key={k} className={`px-3 py-1.5 text-right ${cls}`}>
+                      <button type="button" onClick={() => onOpen(row.id)} title={`${row.summary?.[k] ?? 0} ${what} in this run. Click to open its report.`} className="border-0 bg-transparent p-0 hover:underline">{row.summary?.[k] ?? 0}</button>
+                    </td>
+                  ))}
                   <td className="px-3 py-1.5 text-right cw-text-muted">{row.summary?.scope_size ?? 0}</td>
                   <td className="px-3 py-1.5 text-right">
                     <button onClick={() => download(row.id)} className="btn-secondary inline-flex items-center gap-1 text-xs">

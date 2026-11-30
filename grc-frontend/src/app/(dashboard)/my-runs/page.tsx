@@ -22,6 +22,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { compliancePluginsApi } from "@/lib/api";
+import { useLocalSearch } from "@/components/interactive/LocalSearchBar";
 import {
   Activity, CheckCircle2, AlertTriangle, AlertCircle, Loader2,
   ShieldCheck, Users, Clock, ChevronRight,
@@ -122,6 +123,22 @@ export default function MyRunsPage() {
       (await compliancePluginsApi.listRuns({ limit: 200 })).data as { runs: RunRow[]; total: number },
     refetchInterval: 15_000,
   });
+
+  // Runs feed: search (rule, asset, who) + Status / Triggered-by facets, all in the URL (?f.*).
+  const whoOf = (r: RunRow) => r.triggered_by_user?.display_name || r.triggered_by_user?.username || r.triggered_by || "—";
+  const allRuns = runsQ.data?.runs ?? [];
+  const feed = useLocalSearch(allRuns, {
+    noun: "runs", placeholder: "Search runs: rule, benchmark, asset, who triggered it…",
+    fields: [{ key: "rule", label: "Rule / benchmark" }, { key: "asset", label: "Asset" }, { key: "user", label: "Triggered by" }],
+    facets: [{ key: "status", label: "Status", type: "enum" }, { key: "user", label: "Triggered by", type: "enum" }],
+    text: (r, f) => (f === "rule" ? `${r.plugin_key ?? ""} ${r.plugin_title ?? ""}` : f === "asset" ? r.asset_name ?? "" : f === "status" ? r.status : whoOf(r)),
+  });
+  const statusCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of allRuns) m.set(r.status, (m.get(r.status) ?? 0) + 1);
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1]);
+  }, [allRuns]);
+  const pickStatus = (st: string) => feed.set({ ...feed.state, filters: feed.filters.status === st.toLowerCase() ? Object.fromEntries(Object.entries(feed.filters).filter(([k]) => k !== "status")) : { ...feed.filters, status: st.toLowerCase() } });
 
   // KPIs computed off the per-user summary so they always agree with
   // the activity panel below (single source of truth per render).
@@ -344,6 +361,20 @@ export default function MyRunsPage() {
             Last {runsQ.data?.runs.length ?? 0} scan attempts in this tenant,
             newest first. Click an asset name to open its detail page.
           </p>
+          {allRuns.length > 0 && (
+            <div className="mt-2 space-y-2" data-tile data-tile-title="Recent runs">
+              <div className="flex flex-wrap gap-1.5">
+                {statusCounts.map(([st, n]) => (
+                  <button key={st} type="button" onClick={() => pickStatus(st)} aria-pressed={feed.filters.status === st.toLowerCase()} data-run-status={st} data-count={n}
+                    title={`${n} of the latest ${allRuns.length} runs are ${st}. Click to show only these.`}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] ${feed.filters.status === st.toLowerCase() ? "border-[#005B96] bg-[#EAF2F8] font-semibold text-[#005B96]" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}>
+                    <b className="tabular-nums">{n}</b> {st}
+                  </button>
+                ))}
+              </div>
+              {feed.bar}
+            </div>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-xs">
@@ -390,8 +421,10 @@ export default function MyRunsPage() {
                     .
                   </td>
                 </tr>
+              ) : feed.none ? (
+                <tr><td colSpan={6}>{feed.none}</td></tr>
               ) : (
-                (runsQ.data?.runs ?? []).map((r) => {
+                feed.shown.map((r) => {
                   const { ruleId, benchShort } = prettyRule(r.plugin_key, r.plugin_title);
                   const triggererName =
                     r.triggered_by_user?.display_name ||
@@ -404,7 +437,7 @@ export default function MyRunsPage() {
                         {fmtAgo(r.started_at)}
                       </td>
                       <td className="px-3 py-1.5">
-                        <span className={statusBadge(r.status)}>{r.status}</span>
+                        <button type="button" onClick={() => pickStatus(r.status)} title={`Show only ${r.status} runs`} className="border-0 bg-transparent p-0"><span className={statusBadge(r.status)}>{r.status}</span></button>
                       </td>
                       <td className="px-3 py-1.5">
                         <div className="font-mono text-[10px] text-slate-700">

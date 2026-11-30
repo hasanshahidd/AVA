@@ -25,6 +25,9 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+
 import Link from 'next/link';
 import { Plus, X, ExternalLink } from 'lucide-react';
 import { assetsApi, entityExtrasApi } from '@/lib/api';
@@ -158,7 +161,8 @@ function Head({ title, right }: { title: string; right?: React.ReactNode }) {
   return <div className="ch"><h4>{title}</h4>{right}</div>;
 }
 function Count({ n }: { n: number }) {
-  return <span className="chip" style={{ background: '#EEF1F3', color: '#6B7787' }}>{n}</span>;
+  // the count of the list directly below: it takes you to that list
+  return <span className="chip" style={{ background: '#EEF1F3', color: '#6B7787' }}><a href="#asset-rel-list" title={`The ${n} relationships listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{n}</a></span>;
 }
 function Empty({ text, hint }: { text: string; hint?: string }) {
   return (
@@ -196,6 +200,20 @@ export interface RelationshipsPanelProps {
   ipPeers?: any;
   canEdit?: boolean;
 }
+
+/** What the Relationships tab's search looks through. */
+const RELATIONSHIPS: ListDef<any> = {
+  key: 'relationships', scope: 'relationships of this asset',
+  fields: [
+    { key: 'other_asset_name', label: 'Related asset', get: (r) => r.other_asset_name ?? `Asset #${r.other_asset_id}` }, { key: 'type', label: 'Relationship type', get: (r) => String(r.relationship_type ?? '').replace(/_/g, ' ') },
+    { key: 'direction', label: 'Direction', get: (r) => (r.direction === 'incoming' ? 'Inbound' : 'Outbound') }, { key: 'criticality', label: 'Criticality', get: (r) => r.other_asset_criticality },
+  ],
+  facets: [
+    { key: 'type', label: 'Relationship type', type: 'enum', get: (r) => String(r.relationship_type ?? '').replace(/_/g, ' ') },
+    { key: 'direction', label: 'Direction', type: 'enum', get: (r) => (r.direction === 'incoming' ? 'Inbound' : 'Outbound') },
+    { key: 'criticality', label: 'Criticality of the related asset', type: 'enum', get: (r) => String(r.other_asset_criticality ?? '').toLowerCase() },
+  ],
+};
 
 export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }: RelationshipsPanelProps) {
   const qc = useQueryClient();
@@ -236,6 +254,8 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
   });
 
   const items = rels.data ?? [];
+  // Search + filters over the relationships of this asset, in the URL (?c.relationships.*). The map above keeps showing all of them.
+  const L = useListSearch(RELATIONSHIPS, items as any[]);
   const subdomains = items.filter((r: any) => r.relationship_type === 'subdomain_of' && r.direction === 'incoming');
   const parentDomain = items.find((r: any) => r.relationship_type === 'subdomain_of' && r.direction === 'outgoing');
   const candidates: any[] = ((Array.isArray(allAssets.data) ? allAssets.data : allAssets.data?.items ?? []) as any[])
@@ -351,6 +371,7 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
       )}
 
       {/* ===== relationships table ===== */}
+      <div id="asset-rel-list" />
       <Card>
         <Head
           title="All relationships"
@@ -395,6 +416,9 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
           ) : items.length === 0 ? (
             <>
               <Empty text="No relationships mapped." hint="Add one to record what this asset depends on — it drives the blast radius on the finding's Exploit Test tab." />
+              <p data-list-hint="relationships" style={{ fontSize: 11, color: 'var(--muted)', margin: '8px 0 0', textAlign: 'center' }}>
+                Once a relationship is added, a search box appears here: it searches this asset&apos;s relationships by the other asset&apos;s name, and filters them by type, direction and the other asset&apos;s criticality.
+              </p>
               {guideEnabled && <div style={{ marginTop: 8 }}><GuideMarker id="asset.relEmptyState" n={3} /></div>}
             </>
           ) : (
@@ -405,17 +429,19 @@ export default function RelationshipsPanel({ asset, assetId, ipPeers, canEdit }:
                   <GuideMarker id="asset.relFeedsLateralMovement" n={4} />
                 </div>
               )}
-              <div style={{ overflowX: 'auto' }}>
+              <ListBar def={RELATIONSHIPS} list={L} className="mb-2" />
+              <ListEmpty def={RELATIONSHIPS} list={L} />
+              <div style={{ overflowX: 'auto' }} ref={L.box}>
                 <table className="reltable">
                   <colgroup><col style={{ width: '32%' }} /><col style={{ width: '18%' }} /><col style={{ width: '16%' }} /><col style={{ width: '16%' }} /><col style={{ width: 40 }} /></colgroup>
                   <thead>
-                    <tr><th>Target asset</th><th>Type</th><th>Direction</th><th>Criticality</th><th /></tr>
+                    <tr><th><SortBtn list={L} k="other_asset_name">Target asset</SortBtn></th><th><SortBtn list={L} k="type">Type</SortBtn></th><th><SortBtn list={L} k="direction">Direction</SortBtn></th><th><SortBtn list={L} k="criticality">Criticality</SortBtn></th><th /></tr>
                   </thead>
                   <tbody>
-                    {items.map((r: any) => (
+                    {L.rows.map((r: any) => (
                       <tr key={r.id}>
                         <td>
-                          <Link href={`/assets/${r.other_asset_id}`} style={{ fontWeight: 600, color: 'var(--ink)' }}>{r.other_asset_name ?? `Asset #${r.other_asset_id}`}</Link>
+                          <Link href={`/assets/${r.other_asset_id}`} style={{ fontWeight: 600, color: 'var(--ink)' }}><Mark text={r.other_asset_name ?? `Asset #${r.other_asset_id}`} q={L.q} /></Link>
                           <div style={{ fontSize: 10.5, color: 'var(--muted)', marginTop: 2 }}>#{r.other_asset_id}</div>
                         </td>
                         <td><span className="chip" style={tone(REL_TONE[r.relationship_type] ?? 'blue')}>{relPhrase(r.relationship_type, r.direction)}</span></td>

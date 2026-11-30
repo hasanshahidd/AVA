@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { DataTable, IfPermission, SearchInput, PageLoader } from '@/components/ui';
+import { DataTable, IfPermission, PageLoader } from '@/components/ui';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { ADMIN_ROLES } from '@/lib/interactive/adminLists';
 import { Edit2, Eye, Plus, Trash2, Users, X } from 'lucide-react';
 import { adminApi, AdminRole, PermissionModule } from '@/lib/api';
 import { authedFetch } from '@/lib/auth-fetch';
@@ -57,7 +59,6 @@ export default function RolesManagementPage() {
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editingRole, setEditingRole] = useState<AdminRole | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
   const [formData, setFormData] = useState({
     name: '',
     description: '',
@@ -281,7 +282,8 @@ export default function RolesManagementPage() {
             <span>{role.user_count}</span>
           </button>
         ) : (
-          <span className="text-slate-400">0</span>
+          <button type="button" onClick={() => handleViewMembers(role)} title="No users hold this role — open the (empty) member list"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-slate-400 hover:bg-slate-100 hover:text-primary-600 transition-colors"><Users size={14} /><span>0</span></button>
         )
       ),
     },
@@ -289,7 +291,7 @@ export default function RolesManagementPage() {
       id: 'permissions',
       header: 'Permissions',
       accessor: (role: AdminRole) => (
-        <span className="text-slate-600">{role.bypasses_all ? 'Full access' : role.permissions.length}</span>
+        <button type="button" onClick={() => handleEdit(role)} title="Open this role's permissions" className="rounded-md px-2 py-0.5 text-slate-600 hover:bg-slate-100 hover:text-primary-600">{role.bypasses_all ? 'Full access' : role.permissions.length}</button>
       ),
     },
     {
@@ -324,14 +326,9 @@ export default function RolesManagementPage() {
     },
   ];
 
-  const filteredRoles = useMemo(() => {
-    if (!searchTerm.trim()) return roles;
-    const q = searchTerm.toLowerCase();
-    return roles.filter((r) =>
-      r.name?.toLowerCase().includes(q) ||
-      r.description?.toLowerCase().includes(q)
-    );
-  }, [roles, searchTerm]);
+  // Search + filters over the loaded roles (name, description, permission), in the URL (?c.roles.*).
+  const list = useListSearch(ADMIN_ROLES, roles);
+  const filteredRoles = list.rows;
 
   if (loading) {
     return (
@@ -340,7 +337,7 @@ export default function RolesManagementPage() {
   }
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="flex flex-col gap-3 h-[calc(100vh-80px)] min-h-0 overflow-hidden" data-one-window>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <h1 className="text-lg sm:text-xl font-semibold text-slate-900 tracking-tight">Role Management</h1>
@@ -367,19 +364,10 @@ export default function RolesManagementPage() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex-1 min-w-[180px] sm:max-w-md">
-          <SearchInput
-            value={searchTerm}
-            onChange={setSearchTerm}
-            placeholder="Search roles..."
-            size="md"
-          />
-        </div>
-      </div>
+      <ListBar def={ADMIN_ROLES} list={list} slash />
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <DataTable data={filteredRoles} columns={columns} />
+      <div className="bg-white border border-slate-200 rounded-lg overflow-auto flex-1 min-h-0" ref={list.box}>
+        {list.active && !filteredRoles.length ? <ListEmpty def={ADMIN_ROLES} list={list} /> : <DataTable data={filteredRoles} columns={columns} />}
       </div>
 
       {showModal && (

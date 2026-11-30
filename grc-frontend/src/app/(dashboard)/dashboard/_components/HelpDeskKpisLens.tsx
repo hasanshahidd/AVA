@@ -18,7 +18,9 @@
  */
 import type { ReactNode } from 'react';
 import { LifeBuoy } from 'lucide-react';
-import { FlowChart, NEW_C, PartLegend, RES_C, StackBar, type Part } from './charts';
+import { FlowChart, NEW_C, RES_C } from './charts';
+import { Drill, LegendRows, StackBar, type Datum } from '@/components/interactive';
+import { ymdOf } from '@/lib/interactive/entities/tickets';
 import { BAND, Card, Empty, Eyebrow, Figure, Key, Loading, Pill, SEV, T, Unavailable, alpha, nfmt, plural, type Tone } from './kit';
 import { LensBoundary } from './LensBoundary';
 import { fmtDays, fmtHours, hdKpis, slaBand, type HdResult, type LensQuery, type SlaBand } from '@/lib/dashboardExtrasApi';
@@ -76,12 +78,18 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
     );
   }
 
-  const parts: Part[] = [
-    { key: 'open', label: 'Open', n: k.open, c: T.base },
-    { key: 'paused', label: 'On hold', n: k.paused, c: SEV.medium.c },
-    { key: 'resolved', label: 'Resolved', n: k.resolved, c: BAND.contained.c },
-    ...(k.other ? [{ key: 'other', label: 'Other', n: k.other, c: SEV.info.c }] : []),
+  // every figure opens the tickets behind it (GET /idash/helpdesk-window-tickets: same window and rules)
+  const W = { window: '1' };
+  const parts: Datum[] = [
+    { key: 'open', label: 'Open', n: k.open, c: T.base, filters: { ...W, category: 'open' } },
+    { key: 'paused', label: 'On hold', n: k.paused, c: SEV.medium.c, filters: { ...W, category: 'paused' } },
+    { key: 'resolved', label: 'Resolved', n: k.resolved, c: BAND.contained.c, filters: { ...W, category: 'resolved' } },
+    ...(k.other ? [{ key: 'other', label: 'Other', n: k.other, c: SEV.info.c, filters: { ...W, category: '!open,!paused,!resolved' } }] : []),
   ];
+  const T_ = (filters: Record<string, string>, label: string, n: number | null, body: ReactNode) =>
+    <Drill entity="tickets" scope="none" filters={filters} count={n} label={label} title={label} variant="text" as="span">{body}</Drill>;
+  const today = new Date(), from = new Date(today.getTime() - ((k.windowDays || 30) - 1) * 864e5);
+  const span = `${ymdOf(from.toISOString())}..${ymdOf(today.toISOString())}`;
   const tone = k.slaPct == null ? null : SLA_TONE[slaBand(k.slaPct)];
   const netColor = k.net > 0 ? SEV.critical.ink : k.net < 0 ? T.success : T.text;
   const days = k.windowDays || 30; // the endpoint always sends 30 daily rows without a window; 30 is only a wording fallback
@@ -89,15 +97,16 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
   return frame(
     <div className="flex flex-1 flex-col">
       <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-        <Figure label="Still open" value={nfmt(k.open)} sub={`of ${nfmt(k.total)} created in the last 30 days`} />
-        <Figure label="SLA fulfilled" value={k.slaPct == null ? '—' : `${Math.round(k.slaPct)}%`}
+        <Figure label="Still open" value={T_({ ...W, category: 'open' }, 'Tickets still open (created in the last 30 days)', k.open, nfmt(k.open))}
+          sub={<>of {T_(W, 'Tickets created in the last 30 days', k.total, nfmt(k.total))} created in the last 30 days</>} />
+        <Figure label="SLA fulfilled" value={k.slaPct == null ? '—' : T_({ ...W, sla: 'met' }, 'Tickets that met their SLA (the numerator; breached ones are under the SLA filter)', null, `${Math.round(k.slaPct)}%`)}
           sub={tone ? <span className="inline-flex items-center gap-1.5"><Pill tone={tone} /></span> : 'no SLA-tracked tickets'} />
-        <Figure label="Avg first response" value={fmtHours(k.firstResponseHours)} sub="time to first reply" />
-        <Figure label="Avg resolution" value={fmtDays(k.resolutionDays)} sub="time to resolve" />
+        <Figure label="Avg first response" value={k.firstResponseHours == null ? '—' : T_({ ...W, responded: '1', sortby: 'first_response' }, 'Tickets with a first response, slowest first', null, fmtHours(k.firstResponseHours))} sub="time to first reply" />
+        <Figure label="Avg resolution" value={k.resolutionDays == null ? '—' : T_({ ...W, resolved_in: '1', sortby: 'resolution' }, 'Resolved tickets, slowest first', null, fmtDays(k.resolutionDays))} sub="time to resolve" />
       </div>
 
-      <div className="mt-3"><StackBar parts={parts} label="Tickets by status" height={12} /></div>
-      <div className="mt-2.5"><PartLegend parts={parts} total={k.total} cols={parts.length > 3 ? 2 : 3} /></div>
+      <div className="mt-3"><StackBar entity="tickets" scope="none" parts={parts} label="Tickets by status" height={12} /></div>
+      <div className="mt-2.5"><LegendRows entity="tickets" scope="none" parts={parts} total={k.total} cols={parts.length > 3 ? 2 : 3} /></div>
 
       {/* flex-1: takes any height the row adds, so the empty state fills the card instead of leaving a white bottom */}
       <div className="mt-3 flex flex-1 flex-col border-t border-[#F1F3F7] pt-3">
@@ -109,12 +118,14 @@ function HelpDeskKpis({ q, className }: { q: LensQuery<HdResult>; className: str
         ) : (
           <>
             <div className="grid grid-cols-3 gap-3">
-              <Figure label="New" value={nfmt(k.created)} sub="created" />
-              <Figure label="Resolved" value={nfmt(k.resolvedInWindow)} sub="closed" />
-              <Figure label="Net change" value={<span style={{ color: netColor }}>{k.net > 0 ? '+' : ''}{nfmt(k.net)}</span>}
+              <Figure label="New" value={T_({ created: span }, `Tickets created in the last ${days} days`, k.created, nfmt(k.created))} sub="created" />
+              <Figure label="Resolved" value={T_({ closed: span }, `Tickets resolved in the last ${days} days`, k.resolvedInWindow, nfmt(k.resolvedInWindow))} sub="closed" />
+              <Figure label="Net change" value={T_({ created: span }, `Net change: the ${k.created} new tickets (minus the ${k.resolvedInWindow} resolved)`, null, <span style={{ color: netColor }}>{k.net > 0 ? '+' : ''}{nfmt(k.net)}</span>)}
                 sub={k.net > 0 ? 'backlog growing' : k.net < 0 ? 'backlog shrinking' : 'backlog flat'} />
             </div>
-            <FlowChart weeks={k.weeks} />
+            <FlowChart entity="tickets" weeks={k.weeks} drillOf={(w, kind) => ({
+              filters: { [kind === 'added' ? 'created' : 'closed']: `${ymdOf(w.from)}..${ymdOf(w.to)}` } as Record<string, string>,
+              title: `Tickets ${kind === 'added' ? 'created' : 'resolved'} ${w.from} – ${w.to}` })} />
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11.5px] text-[#334155]">
               <span className="inline-flex items-center gap-1.5"><Key c={NEW_C} />New tickets</span>
               <span className="inline-flex items-center gap-1.5"><Key c={RES_C} />Resolved</span>

@@ -19,6 +19,8 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
 import { MessageSquare, Send, Loader2, User } from 'lucide-react';
 import { entityExtrasApi } from '@/lib/api';
 import { GuideMarker, useGuide } from '@/components/guide';
@@ -60,6 +62,12 @@ function relativeTime(iso: string) {
   return new Date(iso).toLocaleDateString();
 }
 
+const NOTES_LIST: ListDef<any> = {
+  key: 'notes', scope: 'notes on this record',
+  fields: [{ key: 'body', label: 'Note text', get: (n) => n.body }, { key: 'author_name', label: 'Author', get: (n) => n.author_name }],
+  facets: [{ key: 'author', label: 'Author', type: 'enum', get: (n) => n.author_name || 'Unknown' }],
+};
+
 export default function NotesPanel({ entityType, entityId }: { entityType: Entity; entityId: number }) {
   const qc = useQueryClient();
   const { enabled: guideEnabled } = useGuide();
@@ -76,12 +84,15 @@ export default function NotesPanel({ entityType, entityId }: { entityType: Entit
     onSuccess: () => { qc.invalidateQueries({ queryKey: key }); setDraft(''); },
   });
 
-  const items = notes.data ?? [];
+  const all = notes.data ?? [];
+  // Search + filter over the notes of this record, in the URL (?c.notes.*).
+  const L = useListSearch(NOTES_LIST, all as any[]);
+  const items = L.rows as typeof all;
 
   return (
     <div style={{ background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 15, boxShadow: '0 1px 2px rgba(16,24,40,.04)', overflow: 'hidden', fontFamily: "'Poppins',system-ui,sans-serif", fontSize: 13.5, color: INK }}>
       {/* Header — icon + title + guide markers + count badge */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '13px 16px', borderBottom: `1px solid ${BORDER2}` }}>
+      <div id="asset-notes-list" style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '13px 16px', borderBottom: `1px solid ${BORDER2}` }}>
         <MessageSquare className="h-4 w-4 flex-shrink-0" style={{ color: AC_STRONG }} strokeWidth={1.8} />
         <span style={{ fontSize: 12.5, fontWeight: 600 }}>Notes</span>
         <GuideMarker id={`${gPrefix}.notesWhy`} n={1} />
@@ -90,7 +101,7 @@ export default function NotesPanel({ entityType, entityId }: { entityType: Entit
           className="tabular-nums"
           style={{ marginLeft: 'auto', fontSize: 11, fontWeight: 600, color: MUTED, background: BORDER2, borderRadius: 999, padding: '2px 9px' }}
         >
-          {items.length}
+          <a href="#asset-notes-list" title={`The ${items.length} notes listed below`} style={{ color: 'inherit', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>{items.length}</a>
         </span>
       </div>
 
@@ -132,12 +143,14 @@ export default function NotesPanel({ entityType, entityId }: { entityType: Entit
       <div style={{ padding: '14px 16px 16px' }}>
         {notes.isLoading ? (
           <p style={{ fontSize: 13, color: FAINT }}>Loading…</p>
-        ) : items.length === 0 ? (
+        ) : all.length === 0 ? (
           <p style={{ padding: '16px 0', textAlign: 'center', fontSize: 13, color: FAINT }}>
             No notes yet. Be the first to add context.
           </p>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} ref={L.box}>
+            <ListBar def={NOTES_LIST} list={L} />
+            <ListEmpty def={NOTES_LIST} list={L} />
             {guideEnabled && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, letterSpacing: 0.6, textTransform: 'uppercase', color: MUTED }}>
                 How this reads in an audit
@@ -158,10 +171,10 @@ export default function NotesPanel({ entityType, entityId }: { entityType: Entit
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 12.5, fontWeight: 600, color: INK }}>{author}</span>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: INK }}><Mark text={author} q={L.q} /></span>
                       <span style={{ fontSize: 11, color: FAINT }}>{n.created_at ? relativeTime(n.created_at) : ''}</span>
                     </div>
-                    <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12.5, lineHeight: 1.55, color: SEC, marginTop: 5 }}>{n.body}</p>
+                    <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12.5, lineHeight: 1.55, color: SEC, marginTop: 5 }}><Mark text={n.body} q={L.q} /></p>
                   </div>
                 </div>
               );

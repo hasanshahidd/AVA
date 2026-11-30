@@ -29,7 +29,10 @@ import ItsmPanel from '../_components/ItsmPanel';
 import HelpDeskLinkCard from '../_components/HelpDeskLinkCard';
 import { shortenVulnTitle, assessmentType } from '../../_workspace/lib';
 import { NotesPanel } from '@/components/shared/EntityExtras';
+import RelatedChips from './RelatedChips';
 import { KillChainList, exploitVerdict, EXPLOIT_VERDICT_LABEL, classLabel, type ExploitVerdictKey } from '../../../pentest/_evidence';
+import { BackLink } from '@/components/interactive/BackLink';
+import { useUrlState } from '@/lib/interactive/nav';
 
 // ── mock palette ──
 const AC = '#005B96', ACS = '#014A81', BORDER = '#E8ECEE', BORDER2 = '#F0F3F5', INK = '#0F1F2B', SEC = '#3A4653', MUTED = '#8A95A1', FAINT = '#AEB8C2';
@@ -146,7 +149,7 @@ function computeScore(v: any, asset: any) {
 
 export default function FindingDetail({ vulnId }: { vulnId: number }) {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'an' | 'rm' | 'ex' | 'hi' | 'no' | 'xc'>('an');
+  const [tab, setTab] = useUrlState<'an' | 'rm' | 'ex' | 'hi' | 'no' | 'xc'>('tab', 'an', ['an', 'rm', 'ex', 'hi', 'no', 'xc']);
 
   const { data: v, isLoading } = useQuery({
     queryKey: ['vulnerability', vulnId],
@@ -222,7 +225,7 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
 
   return (
     <div className="inv2" style={{ margin: '-16px', background: '#F4F6F7', minHeight: '100vh', padding: '10px 22px 40px', fontSize: 13.5, color: INK }}>
-      <Link href="/vulnerabilities?tab=vulnerabilities&pane=reg" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: MUTED, marginBottom: 8 }}><ArrowLeft size={14} />Back to register</Link>
+      <BackLink fallback="/vulnerabilities?tab=vulnerabilities&pane=reg" fallbackLabel="Vulnerability register" icon={<ArrowLeft size={14} />} style={{ gap: 6, fontSize: 12, color: MUTED, marginBottom: 8 }} />
 
       {/* header */}
       <div style={{ ...card, padding: '11px 16px', marginBottom: 10 }}>
@@ -238,6 +241,7 @@ export default function FindingDetail({ vulnId }: { vulnId: number }) {
               {v.scan_mode === 'surface' && <span style={pill(MUTED, '#EEF1F3')}>Surface / Unauthenticated</span>}
               {v.scan_mode === 'credentialed' && <span style={pill(AC, '#EFF5FA')}>Authenticated</span>}
             </div>
+            <RelatedChips v={v} links={assetLinks} />
           </div>
           <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ ...pill('#B23A3A', '#fff'), border: '1px solid #F3D3DA', textTransform: 'capitalize' }}>{status}</span>
@@ -405,7 +409,7 @@ function AffectedAssets({ links, vulnId }: { links?: any[]; vulnId: number }) {
                   {l?.asset_internet_facing && <span style={{ ...pill('#C0682F', '#FCEEE2'), fontSize: 10 }}><Globe size={10} />Internet-exposed</span>}
                 </div>
               )}
-              {opens > 0 && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>{opens} other open finding{opens === 1 ? '' : 's'} on this host</div>}
+              {opens > 0 && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>{l?.asset_id != null ? <Link href={`/vulnerabilities?pane=reg&f.asset=${l.asset_id}`} title="Open this host's findings in the register" style={{ color: INK, fontWeight: 600 }}>{opens}</Link> : opens} other open finding{opens === 1 ? '' : 's'} on this host</div>}
               {l?.asset_id != null && <Link href={`/assets/${l.asset_id}`} style={{ ...btn, textDecoration: 'none', width: '100%', justifyContent: 'center', marginTop: 9, padding: '6px 10px' }}>View asset details →</Link>}
             </div>
           );
@@ -516,7 +520,7 @@ function Analysis({ v, asset, score, vTone, verdictKey, hasAsset, onExploit }: a
         <section style={{ ...card, padding: 0, overflow: 'hidden', border: '1px solid #CFF2E7' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 16px 6px' }}>
             <span style={{ width: 34, height: 34, borderRadius: 9, background: '#EFF5FA', color: '#014A81', display: 'grid', placeItems: 'center', flex: 'none' }}><Crosshair size={17} /></span>
-            <div style={{ flex: 1, minWidth: 0 }}><b style={{ fontSize: 15 }}>After</b><div style={{ fontSize: 11, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>scored on this host · {asset?.name || '—'}</div></div>
+            <div style={{ flex: 1, minWidth: 0 }}><b style={{ fontSize: 15 }}>After</b><div style={{ fontSize: 11, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`scored on this host · ${asset?.name || '—'}`}>scored on this host · {asset?.name || '—'}</div></div>
             {score.delta > 0 && <span style={{ ...pill('#1F7A54', '#E7F5EE'), fontSize: 10.5 }}>↓{score.delta}</span>}
             {score.delta < 0 && <span style={{ ...pill('#B23A3A', '#FBEAEA'), fontSize: 10.5 }}>↑{-score.delta}</span>}
             <b className="num" style={{ fontSize: 30, fontWeight: 600 }}>{score.contextual}</b>

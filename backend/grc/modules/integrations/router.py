@@ -1142,6 +1142,27 @@ def analytics_overview(
     return AnalyticsService.get_overview(db, tenant_id, connection_id)
 
 
+@router.get("/analytics/findings")
+def analytics_findings(
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+    _perm: bool = Depends(require_tenant_permission("vulnerabilities:vulnerability_register:view")),
+    connection_id: Optional[int] = None,
+    severity: Optional[str] = Query(default=None, max_length=60),
+    state: Optional[str] = Query(default=None, max_length=10),
+    search: Optional[str] = Query(default=None, max_length=120),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=0, le=500),
+):
+    """The scanner findings behind the dashboard tiles (same basis as /analytics/overview), with a total."""
+    from .services.analytics_service import FINDING_STATES
+    if state and state not in FINDING_STATES:
+        raise HTTPException(status_code=400, detail=f"state must be one of {', '.join(FINDING_STATES)}")
+    tenant_id = get_user_primary_tenant(current_user, db)
+    return AnalyticsService.list_findings(db, tenant_id, connection_id=connection_id, severity=severity,
+                                          state=state, search=search, skip=skip, limit=limit)
+
+
 @router.get("/analytics/trends")
 def analytics_trends(
     db: Session = Depends(get_db),

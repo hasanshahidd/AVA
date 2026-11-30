@@ -16,9 +16,41 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { vulnManagementApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
+import { Drill, getEntity } from '@/components/interactive';
+import { FindingsNum } from '@/components/interactive/FindingsNum';
+import { findingsSummary } from '@/lib/interactive/api';
+import type { Filters } from '@/lib/interactive/filters';
+
+// Attack-path state of every distinct finding (all states), counted on the finding basis itself so each
+// number IS the total of the list it opens. (The engine's own coverage counters also count advisory rows.)
+
+/** The assets on a choke point's chains. A chain can sit on an ad-hoc scan target, which is not in the asset
+ *  inventory: the number opens the inventory list only when that list holds every one of them. */
+function ChainAssets({ ids, label, children, className }: { ids: number[]; label: string; children: React.ReactNode; className?: string }) {
+  const f: Filters = { id: ids.join(',') || '0' };
+  const q = useQuery({ queryKey: ['idash', 'choke-assets', f.id], queryFn: async () => (await getEntity('assets')!.fetch(f, { skip: 0, limit: 1 })).total, staleTime: 60_000 });
+  if (q.data !== ids.length) {
+    if (q.data == null) return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
+    return <Drill as="span" variant="text" scope="none" entity="assets" disabled data-findings-num-plain="" className={className} label={`${label} (${ids.length - q.data} of ${ids.length} ${ids.length === 1 ? 'is an ad-hoc scan target' : 'are ad-hoc scan targets'}, not in the inventory)`}>{children}</Drill>;
+  }
+  return <Drill as="span" variant="text" scope="none" entity="assets" filters={f} count={ids.length} label={label} title={label} className={className}>{children}</Drill>;
+}
+const REACH: { key: string; label: string; hint: string }[] = [
+  { key: 'reachable', label: 'Viable chain', hint: 'distinct findings with at least one viable chain' },
+  { key: 'not_calculated', label: 'No chain stored', hint: 'attack path not calculated yet (generation)' },
+  { key: 'severed', label: 'Severed', hint: 'every way in is blocked on the asset: real posture' },
+  { key: 'undeterminable', label: 'Cannot derive', hint: 'no CWE or CVSS vector to reason from: a data gap' },
+];
+function ReachCount({ bucket, label }: { bucket?: string; label: string }) {
+  const f: Filters = { state: 'all', ...(bucket ? { reach: bucket } : {}) };
+  const q = useQuery({ queryKey: ['idash', 'choke-reach', bucket ?? 'all'], queryFn: () => findingsSummary(f), staleTime: 60_000 });
+  if (!q.data) return <span className="text-slate-300">…</span>;
+  return <Drill as="span" variant="text" scope="none" entity="findings" filters={f} count={q.data.total} label={label} title={label}>{q.data.total}</Drill>;
+}
 import {
   Crosshair, RefreshCw, Loader2, ChevronDown, ChevronRight, AlertTriangle,
 } from 'lucide-react';
+import { BackLink } from '@/components/interactive/BackLink';
 
 interface Chain { asset_id: number; snapshot_id: number; verdict: string }
 interface Entry {
@@ -53,7 +85,7 @@ export default function ChokePointsPage() {
   const cov = data?.coverage;
 
   return (
-    <div className="space-y-4">
+    <div data-choke className="h-full overflow-y-auto space-y-4">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
@@ -69,9 +101,7 @@ export default function ChokePointsPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link href="/vulnerabilities" className="text-xs text-slate-500 hover:text-slate-800">
-            ← Register
-          </Link>
+          <BackLink fallback="/vulnerabilities?pane=reg" fallbackLabel="Register" icon="←" prefix="" className="text-xs text-slate-500 hover:text-slate-800" />
           {canEdit && (
             <button
               onClick={() => recompute.mutate()}
@@ -93,10 +123,19 @@ export default function ChokePointsPage() {
         </p>
       )}
       {cov && (
-        <p className="flex items-start gap-1.5 rounded-md border border-slate-200 bg-slate-50/60 p-2.5 text-xs text-slate-600">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" strokeWidth={1.75} />
-          {data.coverage_note}
-        </p>
+        <section data-tile aria-label="Findings by attack-path state" className="rounded-md border border-slate-200 bg-slate-50/60 p-2.5">
+          <div className="flex items-stretch gap-5 flex-wrap">
+            <div><div className="text-[10px] uppercase tracking-wide text-slate-500">Findings · distinct, all states</div><div className="text-lg font-semibold text-slate-900 tabular-nums"><ReachCount label="All findings (distinct, every state)" /></div></div>
+            {REACH.map((r) => (
+              <div key={r.key} title={r.hint}><div className="text-[10px] uppercase tracking-wide text-slate-500">{r.label}</div><div className="text-lg font-semibold text-slate-900 tabular-nums"><ReachCount bucket={r.key} label={`Findings · ${r.label.toLowerCase()} (${r.hint})`} /></div><div className="text-[10px] text-slate-400">{r.hint}</div></div>
+            ))}
+            <div><div className="text-[10px] uppercase tracking-wide text-slate-500">Viable chains</div><div className="text-lg font-semibold text-slate-900 tabular-nums" title="Chains are per finding-on-asset; this is the sum over the ranked list below"><button type="button" className="cursor-pointer hover:text-[#005B96] hover:underline" title="Show the ranked list these chains add up from" onClick={() => document.querySelector('[data-choke-list]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{cov.total_viable_chains}</button></div><div className="text-[10px] text-slate-400">sum of the list below</div></div>
+          </div>
+          <p className="mt-2 flex items-start gap-1.5 text-[11px] text-slate-500">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" strokeWidth={1.75} />
+            Three levers move the ranked list, not one: chain generation, severance (real posture, not a fixable gap) and derivability (enrichment helps only when the finding has a CVE). A short list is coverage-limited, not broken.
+          </p>
+        </section>
       )}
 
       {isLoading ? (
@@ -106,34 +145,18 @@ export default function ChokePointsPage() {
       ) : entries.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-8 text-center text-sm text-slate-500">
           No ranked choke points — no finding currently has a <em>viable</em> stored attack chain.
-          {cov && (
-            <span className="block mt-2 text-xs text-slate-400 text-left max-w-xl mx-auto space-y-1">
-              <span className="block">
-                Three levers move this list, and they are not one:
-              </span>
-              <span className="block">
-                • <strong className="text-slate-500">{cov.findings_chainless}</strong> of {cov.total_findings} findings
-                carry no attack chain at all <span className="text-slate-400">(generation)</span>.
-              </span>
-              <span className="block">
-                • <strong className="text-slate-500">{cov.findings_severed}</strong> carry a chain we derived as
-                <em> severed</em> — every way in is blocked on the asset. Real posture; enrichment won&apos;t revive it.
-              </span>
-              <span className="block">
-                • <strong className="text-slate-500">{cov.findings_undeterminable}</strong> carry a chain we
-                <em> can&apos;t derive</em> — no CWE or CVSS recorded to reason from. A data gap, not a conclusion;
-                only enrichable when the finding has a CVE to enrich from.
-              </span>
-            </span>
-          )}
+          <span className="block mt-2 text-xs text-slate-400">The counters above open the findings in each state.</span>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
+        <>
+        <p className="m-0 text-[11.5px] text-slate-500">Ranked list: <b className="tabular-nums text-slate-700">{entries.length}</b> stored finding {entries.length === 1 ? 'record' : 'records'} with a viable chain, widest reach first. A finding found on several hosts or scans has one record each, so this can exceed the distinct count above. Each finding sits in one state above (viable chain first).</p>
+        <div data-choke-list className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
           {entries.map((e) => (
             <div key={e.vulnerability_id}>
+              <div className="flex items-center hover:bg-slate-50">
               <button
                 onClick={() => setExpanded(expanded === e.vulnerability_id ? null : e.vulnerability_id)}
-                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-50"
+                className="flex flex-1 min-w-0 items-center gap-3 px-4 py-3 text-left"
               >
                 <span className="w-7 text-center text-sm font-bold text-slate-400 tabular-nums">#{e.rank}</span>
                 {expanded === e.vulnerability_id
@@ -157,6 +180,11 @@ export default function ChokePointsPage() {
                   breaks {e.chain_count} chain{e.chain_count === 1 ? '' : 's'}
                 </span>
               </button>
+              <span className="shrink-0 pr-4 text-xs text-slate-500 flex items-center gap-3 tabular-nums">
+                <span><FindingsNum n={1} filters={{ ids: String(e.vulnerability_id), raw: '1', state: 'all' }} label={`The finding behind choke point #${e.rank}: ${e.title || e.vuln_id || e.vulnerability_id}`} /> finding</span>
+                <span><ChainAssets ids={Array.from(new Set(e.chains.map((c) => c.asset_id)))} label={`Assets behind choke point #${e.rank} · ${e.title || e.vuln_id || ''}`}>{new Set(e.chains.map((c) => c.asset_id)).size}</ChainAssets> asset{new Set(e.chains.map((c) => c.asset_id)).size === 1 ? '' : 's'}</span>
+              </span>
+              </div>
               {expanded === e.vulnerability_id && (
                 <div className="bg-slate-50/50 px-4 py-3 pl-14">
                   <p className="text-[11px] font-medium text-slate-500 mb-1.5">
@@ -165,9 +193,10 @@ export default function ChokePointsPage() {
                   <ul className="space-y-1">
                     {e.chains.map((ch) => (
                       <li key={ch.snapshot_id} className="text-xs text-slate-600 flex items-center gap-2">
-                        <span className="inline-flex rounded-full bg-white border border-slate-200 px-1.5 py-0 text-[10px] font-mono">
+                        <ChainAssets ids={[ch.asset_id]} label={`Asset on the chain · choke point #${e.rank}`}
+                          className="inline-flex rounded-full bg-white border border-slate-200 px-1.5 py-0 text-[10px] font-mono">
                           asset {ch.asset_id}
-                        </span>
+                        </ChainAssets>
                         <span className={`inline-flex rounded-full px-1.5 py-0 text-[10px] font-semibold ${
                           ch.verdict === 'likely' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'
                         }`}>
@@ -182,6 +211,7 @@ export default function ChokePointsPage() {
             </div>
           ))}
         </div>
+        </>
       )}
     </div>
   );

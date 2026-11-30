@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any, List, Optional
+from .services.utc_iso import utc_iso
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -233,6 +234,8 @@ def _run_to_dict(r: CompliancePluginRun, plugin: Optional[CompliancePlugin] = No
         "plugin_id": r.plugin_id,
         "plugin_key": plugin.plugin_key if plugin else None,
         "plugin_title": plugin.title if plugin else None,
+        # how the rule is evaluated ('manual' = a human attestation, else the automated runner)
+        "runner_type": plugin.runner_type if plugin else None,
         "asset_id": r.asset_id,
         "asset_name": asset.name if asset else None,
         "connection_id": r.connection_id,
@@ -248,8 +251,8 @@ def _run_to_dict(r: CompliancePluginRun, plugin: Optional[CompliancePlugin] = No
         "triggered_by": r.triggered_by,
         "triggered_by_user": _user_label(triggered_by_user),
         "triggered_by_user_id": getattr(r, "triggered_by_user_id", None),
-        "started_at": r.started_at.isoformat() if r.started_at else None,
-        "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+        "started_at": utc_iso(r.started_at),
+        "completed_at": utc_iso(r.completed_at),
         "error_message": r.error_message,
     }
 
@@ -284,6 +287,15 @@ def list_plugins(
     if severity:
         q = q.filter(CompliancePlugin.severity == severity)
     total = q.count()
+    # Rules that can actually be run: the same filter, switched on. This is the denominator the Assets
+    # tab, the rule search and the per-user panel use ("approved, enabled rules").
+    enabled_total = q.filter(CompliancePlugin.enabled.is_(True)).count()
+    # Severity counts over the WHOLE filtered library (not the capped page of rows sent back), on the
+    # page's one basis: approved AND enabled, the same rules the rule search lists.
+    severity_counts = {str(sev or "").lower(): int(n) for sev, n in
+                       q.filter(CompliancePlugin.enabled.is_(True))
+                        .with_entities(CompliancePlugin.severity, func.count(CompliancePlugin.id))
+                        .group_by(CompliancePlugin.severity).all()}
     plugins = q.order_by(CompliancePlugin.benchmark.asc(), CompliancePlugin.rule_id.asc()).limit(limit).all()
     # Aggregate per-plugin pass/fail/error counts for the library table.
     from sqlalchemy import func as _f
@@ -349,6 +361,8 @@ def list_plugins(
         "returned": len(plugins),   # how many actually shipped in this response
         "limit": limit,
         "pending_total": pending_total,
+        "enabled_total": enabled_total,
+        "severity_counts": severity_counts,
         "available_runner_types": sorted(RUNNERS.keys()),
     }
 
@@ -756,7 +770,7 @@ def assets_overview(
     # KPI / pass-rate denominator, benchmark label so each asset card can
     # show "what benchmark is this scanning against" without a second
     # match-preview round-trip per asset.
-    from .services.strict_matcher import applicable_plugins_for_asset
+    from .services.strict_matcher import applicable_plugins_for_asset, manual_plugin_ids_for_asset
     applicable_count_by_asset: dict[int, int] = {}
     matched_benchmark_by_asset: dict[int, Optional[str]] = {}
     # Plugin ids that are CURRENTLY applicable, per asset. Results from a
@@ -773,9 +787,12 @@ def assets_overview(
             plugins_for_a, bench_for_a = applicable_plugins_for_asset(
                 db, tenant_id, a.os_normalized,
             )
-            applicable_count_by_asset[a.id] = len(plugins_for_a)
+            _ids = {p.id for p in plugins_for_a}
+            if _ids and a.id in per_asset_latest:   # manual attestations are verdicts too (one combined score)
+                _ids |= manual_plugin_ids_for_asset(db, tenant_id, a)
+            applicable_count_by_asset[a.id] = len(_ids)
             matched_benchmark_by_asset[a.id] = bench_for_a
-            applicable_ids_by_asset[a.id] = {p.id for p in plugins_for_a}
+            applicable_ids_by_asset[a.id] = _ids
         else:
             applicable_count_by_asset[a.id] = 0
             matched_benchmark_by_asset[a.id] = None
@@ -799,8 +816,9 @@ def assets_overview(
         # 63 / 4855 = 1.3% which was the historical mis-reporting.
         # Skipped / not_applicable / not_assessed results drop from the
         # denominator (same n/a scoring rule as inventory scoring).
-        applicable_for_this_asset = applicable_count_by_asset.get(a.id, 0) or total_rules
-        denom = max(int(applicable_for_this_asset) - int(skipped), 0)
+        # pass % = passed / (passed + failed), the ONE CIS rule (asset card, inventory scorecard, Performance
+        # "passed ÷ (passed + failed)"); unassessed rules are coverage, not failures. None = nothing assessed.
+        denom = passed + failed
         pass_rate = round(passed / denom * 100, 1) if denom else None
         last_scan = per_asset_last_scan.get(a.id)
 
@@ -839,7 +857,7 @@ def assets_overview(
             "runner_type": matched_conn.integration_type if matched_conn else None,
             "connection_id": matched_conn.id if matched_conn else None,
             "has_connection": matched_conn is not None,
-            "last_scan_at": last_scan.isoformat() if last_scan else None,
+            "last_scan_at": utc_iso(last_scan),
             "scanned_rules": scanned,
             "passed": passed,
             "failed": failed,
@@ -852,8 +870,11 @@ def assets_overview(
             "applicable_rules": applicable_count_by_asset.get(a.id, 0),
         })
 
-        if scanned > 0:
+        # "Scanned" = the asset has a CIS run (same basis as the list's filter, last_scan_at): an asset whose
+        # results are all from a benchmark it no longer matches still HAS been scanned (asset 296)
+        if last_scan is not None:
             totals_scanned += 1
+        if scanned > 0:
             if pass_rate is not None:
                 total_pass_rate_sum += pass_rate
                 total_pass_rate_count += 1
@@ -876,7 +897,7 @@ def assets_overview(
 
     avg_pass = (
         round(total_pass_rate_sum / total_pass_rate_count, 1)
-        if total_pass_rate_count else 0.0
+        if total_pass_rate_count else None   # nothing assessed: "—", never a 0% that reads as failing
     )
 
     return {
@@ -925,6 +946,13 @@ def per_asset_coverage(
         plugins, matched_benchmark = applicable_plugins_for_asset(
             db, tenant_id, asset.os_normalized,
         )
+        if plugins:  # manual attestations are CIS results too (one combined score, as the asset card counts)
+            from .services.strict_matcher import applicable_manual_plugins_for_asset
+            try:
+                plugins = list({p.id: p for p in [*plugins, *applicable_manual_plugins_for_asset(db, tenant_id, asset)[0]]}.values())
+            except Exception:  # noqa: BLE001 - keep the automated rules if the manual lookup fails
+                logger.warning("manual rules lookup failed for asset %s", asset.id, exc_info=True)
+                db.rollback()
     if not plugins:
         plugins = (
             db.query(CompliancePlugin)
@@ -979,16 +1007,14 @@ def per_asset_coverage(
             "runner_type": p.runner_type,
             "status": status,
             "result_summary": r.result_summary if r else None,
-            "started_at": r.started_at.isoformat() if (r and r.started_at) else None,
+            "started_at": utc_iso(r.started_at) if r else None,
             "run_id": r.id if r else None,
         })
 
     total = len(plugins)
-    # Pass rate over the asset's applicable rules, with skipped/not-applicable
-    # dropped from the denominator — identical rule to the /compliance-overview
-    # card and inventory scoring (passed / (applicable - skipped)).
-    denom = max(total - counts["skipped"], 0)
-    pass_rate = round(counts["passed"] / denom * 100, 1) if denom else 0.0
+    # Pass rate = passed / (passed + failed) - the one CIS rule (asset card, assets-overview, inventory scoring).
+    denom = counts["passed"] + counts["failed"]   # the one CIS rule: passed / (passed + failed)
+    pass_rate = round(counts["passed"] / denom * 100, 1) if denom else None
 
     # Asset os classification (reuse the same helper)
     connections = (
@@ -1025,7 +1051,7 @@ def per_asset_coverage(
             "running": counts["running"],
             "never_run": counts["never_run"],
             "pass_rate": pass_rate,
-            "last_scan_at": last_scan.isoformat() if last_scan else None,
+            "last_scan_at": utc_iso(last_scan),
             "matched_benchmark": matched_benchmark,
             # the reason most errored rules share (e.g. "OpenSCAP is not installed…") so the page can say WHY
             "top_error": max(error_msgs, key=error_msgs.get) if error_msgs else None,
@@ -1626,6 +1652,88 @@ def library_tree_benchmark_sections(
     }
 
 
+@router.get("/rule-search")
+def rule_search(
+    q: Optional[str] = Query(None, max_length=200, description="Text to find"),
+    search_in: Optional[str] = Query(None, description="csv of rule_id,title,benchmark,section_path,description"),
+    benchmark: Optional[str] = Query(None, description="csv of exact benchmark names"),
+    severity: Optional[str] = Query(None, description="csv of critical,high,medium,low,info"),
+    level: Optional[str] = Query(None, description="csv of CIS profile levels as stored (e.g. L1,L2)"),
+    runner_type: Optional[str] = Query(None, description="csv of runner types"),
+    automated: Optional[bool] = Query(None, description="true = has an automated check, false = manual assessment"),
+    category: Optional[str] = Query(None, description="csv of library-tree families (windows,linux,...,other)"),
+    group_by: Optional[str] = Query(None, description="also return counts per benchmark|severity|level|runner_type|assessment_status"),
+    sort: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """Search the rule library server-side (it holds 20,000+ rules, too many to filter in the browser).
+
+    Same visibility as the library tree: enabled, approved rules, global or of the caller's tenant.
+    `total` is the full match count for the filters; `groups` (when asked) are counts under the same filters.
+    """
+    from .services import rule_search as rs
+    tenant_id = get_user_primary_tenant(current_user, db)
+    try:
+        fields = rs.split_csv(search_in, rs.SEARCH_FIELDS) or list(rs.DEFAULT_SEARCH_FIELDS)
+        sevs = rs.split_csv(severity, rs.SEVERITIES)
+        sort_key, sort_desc = rs.parse_sort(sort)
+        if group_by and group_by not in rs.GROUP_FIELDS:
+            raise ValueError(f"group_by must be one of: {', '.join(rs.GROUP_FIELDS)}")
+        benchmarks, levels, runners = rs.split_csv(benchmark), rs.split_csv(level), rs.split_csv(runner_type)
+        cats = rs.split_csv(category, rs.CATEGORIES)
+        cat_clause = rs.category_clause(cats) if cats else None
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    base = db.query(CompliancePlugin).filter(
+        CompliancePlugin.enabled.is_(True),
+        CompliancePlugin.review_status.in_(["approved", "auto_approved"]),
+        (CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
+    )
+    pattern = rs.like_pattern(q)
+    if pattern:
+        from sqlalchemy import or_
+        base = base.filter(or_(*[getattr(CompliancePlugin, f).ilike(pattern, escape="\\") for f in fields]))
+    if benchmarks:
+        base = base.filter(CompliancePlugin.benchmark.in_(benchmarks))
+    if sevs:
+        base = base.filter(CompliancePlugin.severity.in_(sevs))
+    if levels:
+        base = base.filter(CompliancePlugin.level.in_(levels))
+    if runners:
+        base = base.filter(CompliancePlugin.runner_type.in_(runners))
+    if automated is not None:
+        is_manual = CompliancePlugin.runner_type == "manual"
+        base = base.filter(~is_manual if automated else is_manual)
+    if cat_clause is not None:
+        base = base.filter(cat_clause)
+
+    total = base.count()
+    col = getattr(CompliancePlugin, sort_key)
+    rows = (
+        base.order_by(col.desc() if sort_desc else col.asc(), CompliancePlugin.benchmark.asc(), CompliancePlugin.rule_id.asc(), CompliancePlugin.id.asc())
+        .offset(skip).limit(limit).all()
+    )
+    out = {
+        "total": total,
+        "rows": [{
+            "id": r.id, "rule_id": r.rule_id, "title": r.title or "", "benchmark": r.benchmark,
+            "severity": r.severity, "level": r.level, "runner_type": r.runner_type,
+            "section_path": r.section_path, "assessment_status": r.assessment_status,
+        } for r in rows],
+    }
+    if group_by:
+        gcol = getattr(CompliancePlugin, group_by)
+        out["groups"] = [
+            {"key": k if k is not None else "", "count": int(n)}
+            for k, n in base.with_entities(gcol, func.count(CompliancePlugin.id)).group_by(gcol).order_by(func.count(CompliancePlugin.id).desc()).limit(500).all()
+        ]
+    return out
+
+
 @router.get("/library-tree")
 def library_tree(
     db: Session = Depends(get_db),
@@ -2100,8 +2208,18 @@ def list_benchmarks(
     )
     counts: dict[str, dict[str, Any]] = {}
     for b, rt in rows:
-        c = counts.setdefault(b, {"benchmark": b, "runner_type": rt, "rule_count": 0})
+        c = counts.setdefault(b, {"benchmark": b, "runner_type": rt, "rule_count": 0, "approved_count": 0})
         c["rule_count"] += 1
+    # rule_count is every rule ever ingested (pending, rejected and approved); the library lists only
+    # approved rules, so the picker needs that count to match the rows it opens.
+    for b, n in (
+        db.query(CompliancePlugin.benchmark, func.count(CompliancePlugin.id))
+        .filter((CompliancePlugin.tenant_id.is_(None)) | (CompliancePlugin.tenant_id == tenant_id),
+                CompliancePlugin.review_status.in_(["approved", "auto_approved"]))
+        .group_by(CompliancePlugin.benchmark).all()
+    ):
+        if b in counts:
+            counts[b]["approved_count"] = int(n)
     return {"benchmarks": list(counts.values())}
 
 
@@ -3059,7 +3177,7 @@ def asset_manual_checks(
                 status_by_plugin[r.plugin_id] = {
                     "status": r.status,
                     "note": r.result_summary,
-                    "at": (r.completed_at or r.started_at).isoformat()
+                    "at": utc_iso(r.completed_at or r.started_at)
                     if (r.completed_at or r.started_at) else None,
                 }
 

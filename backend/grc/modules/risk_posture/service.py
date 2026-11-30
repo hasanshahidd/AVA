@@ -43,7 +43,7 @@ from grc.modules.it_assets.asset_rollup import (
     is_external as _rollup_is_external,
     unit_key_for as _rollup_unit_key,
 )
-from grc.modules.vuln_management._adhoc_filter import not_uncredentialed
+from grc.modules.vuln_management._adhoc_filter import is_uncredentialed_sweep
 
 # ─── Tunables ───────────────────────────────────────────────────────────────
 
@@ -959,21 +959,27 @@ def _easm_cve_counts(asset: ITAsset, ep: Dict[str, Any], db=None) -> Tuple[int, 
     if db is None:
         return cve, kev
     try:
+        # DISTINCT OPEN findings (dedup_key fold, resolved statuses out): the same basis as the asset's
+        # open-findings list (GET /assets/{id}/open-findings) and the register's open_findings number.
+        # It used to count every raw link row, resolved and duplicate ones included.
+        from sqlalchemy import or_
         from grc.models import Vulnerability, VulnerabilityAssetLink
-        cve = int(
-            db.query(VulnerabilityAssetLink)
-            .filter(VulnerabilityAssetLink.asset_id == asset.id)
-            .count()
-        )
-        kev = int(
-            db.query(VulnerabilityAssetLink)
-            .join(Vulnerability, Vulnerability.id == VulnerabilityAssetLink.vulnerability_id)
+        from grc.modules.pentest.service import _fold_distinct
+        from grc.modules.vuln_management.dedup_count import RESOLVED_STATUSES
+        cols = ("id", "cve_id", "title", "severity", "affected_url", "affected_component", "kev_flag")
+        rows = (
+            db.query(*(getattr(Vulnerability, c) for c in cols))
+            .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
             .filter(
                 VulnerabilityAssetLink.asset_id == asset.id,
-                Vulnerability.kev_flag.is_(True),
+                or_(Vulnerability.status.is_(None), Vulnerability.status.notin_(RESOLVED_STATUSES)),
+                Vulnerability.template_type.is_(None),  # findings only: advisory / NCA-template rows are not findings
             )
-            .count()
+            .all()
         )
+        dicts =[dict(zip(cols, r)) for r in rows]
+        cve = len(_fold_distinct(dicts, getattr(asset, "asset_type", None)))
+        kev = len(_fold_distinct([d for d in dicts if d.get("kev_flag")], getattr(asset, "asset_type", None)))
         return cve, kev
     except Exception:
         return cve, kev
@@ -1096,6 +1102,7 @@ def _compute_easm_risk(asset: ITAsset, ep: Dict[str, Any], db=None, sub_rollup: 
             "components": hcomps,
             "weights": health.get("weights") or {k: c.get("weight") for k, c in hcomps.items()},
         },
+        "open_findings": cve_n,  # distinct open findings linked to this host (dashboard "open findings" pill)
         "cve_detection": ep.get("cve_detection") or {
             "method": "banner_cpe_plus_linked_findings",
             "linked_findings": cve_n, "kev_findings": kev_n,
@@ -1393,9 +1400,9 @@ def compute_tenant_posture(
         # averages and band counts (and the per-day risk snapshots written from these rows).
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
-        # Uncredentialed sweep hosts are not inventory either: keeps "N of N scored"
-        # and the band distribution on the same basis as the inventory dashboard.
-        *not_uncredentialed(),
+        # Uncredentialed sweep hosts are scored too, but returned apart (`sweep_hosts`) and kept out of
+        # "N of N scored" and the bands (owner rule: not managed inventory). Their findings ARE counted,
+        # so a host card / Compare must still show their score instead of "Not scored".
     )
     if owner_id is not None:
         # Owner-scoped callers (e.g. Banking User) see assets they own PLUS
@@ -1446,18 +1453,23 @@ def compute_tenant_posture(
             # external asset in the estate doesn't KeyError the whole dashboard.
             "mode": r.get("mode"),
             "cis_pass_rate": (r["components"].get("cis") or {}).get("pass_rate"),
-            "active_vulns": (r["components"].get("vuln") or {}).get("active_count"),
+            # internal model: its vuln dimension; outside-in model has no vuln dimension, so its linked open findings
+            "active_vulns": (r["components"]["vuln"].get("active_count") if r["components"].get("vuln") else r.get("open_findings")),
             "total_vulns": (r["components"].get("vuln") or {}).get("total_linked"),
             "cia_known": (r["components"].get("cia") or {}).get("known"),
             "control_coverage_pct": (r["components"].get("ctrl") or {}).get("coverage_pct"),
             "active_risks": (r["components"].get("risk") or {}).get("active_count"),
             "total_risks": (r["components"].get("risk") or {}).get("total_linked"),
+            "sweep_only": is_uncredentialed_sweep(a),   # found by a sweep, never logged into
         })
+    sweep_hosts = [r for r in rows if r["sweep_only"]]
+    rows = [r for r in rows if not r["sweep_only"]]
 
     # Sort: unknown scores last (None), then by score desc
     def sort_key(row: Dict[str, Any]):
         return (row["score"] is None, -(row["score"] or 0))
     rows.sort(key=sort_key)
+    sweep_hosts.sort(key=sort_key)
 
     # Persist today's per-asset risk snapshot (owner-requested; grc_asset_risk_snapshots).
     # Deduped to one row per asset per day, write-on-change, so routine dashboard
@@ -1501,6 +1513,7 @@ def compute_tenant_posture(
     units: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         k = _rollup_unit_key(r)
+        r["unit"] = k   # additive: lets a client list exactly the hosts behind one rolled-up asset
         u = units.get(k)
         if u is None:
             u = {"score": None, "band": "unknown", "external": bool(r.get("is_external"))}
@@ -1520,6 +1533,7 @@ def compute_tenant_posture(
 
     return {
         "assets": rows,
+        "sweep_hosts": sweep_hosts,
         "summary": {
             # Rolled-up managed-asset counts (apex domain = one asset). The flat
             # per-host figures are kept under *_hosts so a host-level card can show both.
@@ -1538,3 +1552,15 @@ def compute_tenant_posture(
         },
         "weights": weights,
     }
+
+
+# ── Connector telemetry dimension (telemetry.py). Appended as a wrapper so the scorer above stays untouched:
+# every caller of compute_asset_risk (and the tenant sweep) gets the telemetry-aware result; an asset with
+# no connector telemetry gets the base result back unchanged.
+from .telemetry import with_telemetry as _with_telemetry  # noqa: E402
+
+_compute_asset_risk_base = compute_asset_risk
+
+
+def compute_asset_risk(db: Session, tenant_id: int, asset: ITAsset, *, persist: bool = True) -> Dict[str, Any]:  # noqa: F811
+    return _with_telemetry(db, tenant_id, asset, _compute_asset_risk_base(db, tenant_id, asset, persist=persist))

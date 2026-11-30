@@ -23,12 +23,30 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ctemScopesApi, vulnManagementApi, apiClient } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiControlProposalsPanel } from './_components/AiControlProposalsPanel';
+import { useQuery as useIxQuery } from '@tanstack/react-query';
+import { Drill } from '@/components/interactive';
+import { findingsSummary } from '@/lib/interactive/api';
+import { FindingsTotal } from '@/components/interactive/FindingsNum';
+import type { Filters } from '@/lib/interactive/filters';
+import { rememberName } from '@/lib/interactive/names';
+
+/** A CTEM counter that drills into the findings behind it (docs/interactive/KIT.md). CTEM counts stored
+ *  records on the scope's assets (the scope resolver), so the drill uses the same resolver (`scope`) on raw
+ *  records (`raw`). It becomes a control only when the list total equals the number on screen; otherwise it
+ *  stays a plain number with the reason in its tooltip. Renders a span: safe inside the stage buttons. */
+function ScopeNum({ n, filters, label, children }: { n: number; filters: Filters; label: string; children?: React.ReactNode }) {
+  const q = useIxQuery({ queryKey: ['idash', 'ctem-num', filters], queryFn: () => findingsSummary(filters), staleTime: 60_000, retry: 1 });
+  const total = q.data?.total;
+  if (total !== n) return <span title={total == null ? undefined : `The findings list for this counter holds ${total}: the counter is not on the list's basis, so it does not drill.`}>{children ?? n}</span>;
+  return <Drill as="span" variant="text" scope="none" entity="findings" filters={filters} count={n} label={label} title={label}>{children ?? n}</Drill>;
+}
 import { MobiliseControlCell } from './_components/MobiliseControlCell';
 import {
   Crosshair, Plus, ExternalLink, Square, Play, RefreshCw, ArrowRight,
   ShieldCheck, Server, Search, Send, Loader2, AlertTriangle, Trash2,
   Calendar, Table2, X, PlayCircle, CreditCard, Lock, Users,
 } from 'lucide-react';
+import { useUrlState } from '@/lib/interactive/nav';
 
 /* ────────────────────────────── types ────────────────────────────── */
 
@@ -51,7 +69,7 @@ interface Scope {
   cycleOpen: boolean; cycleId?: number | null; cycleNo: number; cycleDay?: number | null; lastClosed?: string | null;
   cycleHistory?: { no: number; opened: string | null; closed: string | null; closedBy: string; findings: number | null; dangerous: number | null; mobilised: number | null; hash: string }[];
   cycleDueAt?: string | null; cycleOverdue?: boolean;
-  assets: number; findings: number; dangerous: number; dangerousOwnerless?: number; dangerousIds?: number[]; chains: number;
+  assets: number; findings: number; dangerous: number; dangerousOwnerless?: number; dangerousIds?: number[]; mobilisedIds?: number[]; chains: number;
   controls: number; tested: number; failed: number; verified?: number; claimed: number;
   pipeline?: { analysed: number; informational: number; linked: number; patch_only: number; no_specific: number; low_awaiting_review: number; unmapped?: number;
     priority?: { total: number; linked: number; patch_only: number; awaiting: number; unanswered: number };
@@ -156,8 +174,13 @@ export default function CtemScopesRedesign() {
   const canEdit = hasPermission('risks:risk_register:edit');
 
   // Navigation: 'home' = program (scope cards); 'scope' = journey.
-  const [screen, setScreen] = useState<'home' | 'scope'>('home');
-  const [selId, setSelId] = useState<number | null>(null);
+  // The open scope is URL state (?scope=<id>): opening one is a history entry, so Back returns to the scope list
+  // and Back from a finding returns into the scope.
+  const [scopeRaw, setScopeRaw] = useUrlState<string>('scope', '');
+  const selId = scopeRaw && Number.isFinite(Number(scopeRaw)) ? Number(scopeRaw) : null;
+  const screen: 'home' | 'scope' = selId != null ? 'scope' : 'home';
+  const setSelId = (id: number | null) => setScopeRaw(id == null ? null : String(id));
+  const setScreen = (_s: 'home' | 'scope') => { /* derived from ?scope= */ };
   // Resizable sessions column (drag handle + localStorage, delta-based, clamp 220–560).
   const [listW, setListW] = useState<number>(() => { try { return Number(localStorage.getItem('ctem.listW')) || 300; } catch { return 300; } });
   const dragRef = useRef<{ x: number; w: number } | null>(null);
@@ -178,6 +201,7 @@ export default function CtemScopesRedesign() {
   const [approverId, setApproverId] = useState('');
   const [assigneeQuery, setAssigneeQuery] = useState('');
   const [mobFilter, setMobFilter] = useState<'all' | 'unassigned' | 'inprogress' | 'fixed'>('all');
+  const [sessFilter, setSessFilter] = useState<'all' | 'open' | 'overdue'>('all');
   const [mobGroup, setMobGroup] = useState<'status' | 'owner'>('status');
   // Validate sub-tabs: coverage / review queue / by control / decisions audit.
   const [valTab, setValTab] = useState<'coverage' | 'review' | 'control' | 'decisions'>('coverage');
@@ -441,13 +465,52 @@ export default function CtemScopesRedesign() {
   const info = s.analysable?.informational ?? findingsArr.filter((v: any) => v.severity === 'info').length;
   const awaiting = s.pipeline?.low_awaiting_review ?? 0;
   const assetByName = new Map((scopeAssets ?? []).map((a) => [a.name, a]));
-  const exposedCount = s.machines.filter((m) => assetByName.get(m.name)?.internet_facing).length;
+  const exposedIds = s.machines.filter((m) => assetByName.get(m.name)?.internet_facing).map((m) => m.id);
+  const exposedCount = exposedIds.length;
+  const exposedN = (
+    <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: exposedIds.join(',') || '0' }} count={exposedCount}
+      label={`Internet-facing assets in scope ${s.name}`} title={`Internet-facing assets in scope ${s.name}`}>{exposedCount}</Drill>
+  );
 
-  const stageStat = (n: number): string => {
-    if (n === 1) return `${s.assets} machine${s.assets === 1 ? '' : 's'}${scopeAssets ? ` · ${exposedCount} internet-facing` : ''}`;
-    if (n === 2) return g.discover ? `${s.findings} findings · ${real} real / ${info} informational` : 'not run this cycle';
-    if (n === 3) return g.prioritise ? `${real} prioritised · ${s.dangerous} confirmed reachable` : 'runs after Discover';
-    if (n === 4) return g.validate ? (aiFailed && s.controls === 0 ? `AI unavailable — ${aiRun?.model_errors ?? 0} model errors` : `${s.controls} controls mapped${awaiting ? ` · ${awaiting} awaiting review` : ''}`) : 'runs after Prioritise';
+  // What each stage counter stands for, as findings filters on this scope.
+  const SC: Filters = { scope: String(s.id), raw: '1' };
+  rememberName('scope', s.id, s.name);   // chips and drawer titles say the scope's name
+  const dangerF: Filters = { ...SC, ids: (s.dangerousIds ?? []).length ? (s.dangerousIds ?? []).join(',') : '0' };
+  // Any scope's counters (home strip, scope cards, sessions column). ScopeNum only drills when list = number.
+  SCOPES.forEach((x) => rememberName('scope', x.id, x.name));
+  const fOf = (sc: Scope): Filters => ({ scope: String(sc.id), raw: '1' });
+  const idsOf = (ids?: number[]) => (ids && ids.length ? ids.join(',') : '0');
+  const findN = (sc: Scope) => <ScopeNum n={sc.findings} filters={fOf(sc)} label={`Open findings on scope ${sc.name}`} />;
+  const dangN = (sc: Scope) => <ScopeNum n={sc.dangerous} filters={{ ...fOf(sc), ids: idsOf(sc.dangerousIds) }} label={`Confirmed reachable findings on scope ${sc.name}`} />;
+  const mobN = (sc: Scope) => <ScopeNum n={sc.tasks ?? 0} filters={{ ...fOf(sc), ids: idsOf(sc.mobilisedIds) }} label={`Findings assigned to an owner on scope ${sc.name}`} />;
+  const fixedN = (sc: Scope) => <ScopeNum n={sc.closedVerified ?? 0} filters={{ ...fOf(sc), status: 'auto_closed_fixed' }} label={`Scanner-verified fixed findings on scope ${sc.name}`} />;
+  const reachN = (n: number, bucket: string, what: string) => <ScopeNum n={n} filters={{ ...SC, reach: bucket }} label={`${what} on scope ${s.name}`} />;
+  // Portfolio strip: with one scope the total IS that scope's list. shortcut: with several scopes the strip is a
+  // sum of the cards below (a finding in two scopes counts twice), so it stays a number; drill from a card.
+  const one = SCOPES.length === 1 ? SCOPES[0] : null;
+  // Several scopes: the strip counts each finding once across the scopes (their union), read from the same
+  // list it opens, so a finding that sits in two scopes is not counted twice.
+  const allScopes = SCOPES.map((x) => x.id).join(',');
+  const unionIds = (pick: (x: Scope) => number[] | undefined) => idsOf(Array.from(new Set(SCOPES.flatMap((x) => pick(x) ?? []))));
+  const unionN = (extra: Filters, what: string) => <FindingsTotal filters={{ scope: allScopes, raw: '1', ...extra }} label={`${what} across all ${SCOPES.length} scopes (each finding once)`} />;
+  // Scopes / Open cycles / Overdue filter the Sessions column (the list those three numbers count).
+  const sessBtn = (id: typeof sessFilter, n: number, what: string) => (
+    <button type="button" data-sess-filter={id} aria-pressed={sessFilter === id} onClick={() => setSessFilter(sessFilter === id ? 'all' : id)}
+      title={`${n} ${what}: click to list ${sessFilter === id ? 'every scope again' : 'only these in Sessions'}`}
+      style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: sessFilter === id && id !== 'all' ? 'underline' : 'none' }}>{n}</button>
+  );
+  const sessShown = SCOPES.filter((x) => (sessFilter === 'open' ? x.cycleOpen : sessFilter === 'overdue' ? x.cycleOpen && x.cycleOverdue : true));
+  const machinesDrill = (
+    <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: s.machines.length ? s.machines.map((m) => m.id).join(',') : '0' }} count={s.machines.length}
+      label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.assets}</Drill>
+  );
+  const stageStat = (n: number): React.ReactNode => {
+    if (n === 1) return <>{s.machines.length === s.assets ? machinesDrill : s.assets} machine{s.assets === 1 ? '' : 's'}{scopeAssets ? <> · {exposedN} internet-facing</> : ''}</>;
+    if (n === 2) return g.discover ? <><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /> findings · <ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Real vulnerabilities on scope ${s.name}`} /> real / <ScopeNum n={info} filters={{ ...SC, analysable: '0' }} label={`Informational findings on scope ${s.name}`} /> informational</> : 'not run this cycle';
+    if (n === 3) return g.prioritise ? <><ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Prioritised findings on scope ${s.name}`} /> prioritised · <ScopeNum n={s.dangerous} filters={dangerF} label={`Confirmed reachable findings on scope ${s.name}`} /> confirmed reachable</> : 'runs after Discover';
+    if (n === 4) return g.validate ? (aiFailed && s.controls === 0 ? `AI unavailable — ${aiRun?.model_errors ?? 0} model errors` : <><span role="button" tabIndex={0} data-ctem-controls title={`${s.controls} controls mapped: open the By control list`} style={{ cursor: 'pointer', textDecoration: 'underline dotted' }}
+        onClick={(e) => { e.stopPropagation(); setActiveStage(4); setValTab('control'); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); setActiveStage(4); setValTab('control'); } }}>{s.controls}</span> controls mapped{awaiting ? <> · <span role="button" tabIndex={0} title={`${awaiting} findings awaiting review: open the review queue`} style={{ cursor: 'pointer', textDecoration: 'underline dotted' }}
+        onClick={(e) => { e.stopPropagation(); setActiveStage(4); setValTab('review'); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); setActiveStage(4); setValTab('review'); } }}>{awaiting}</span> awaiting review</> : null}</>) : 'runs after Prioritise';
     return g.dispatch ? 'owners on the hook until re-scan' : 'unlocks when Validate dispatches';
   };
   const curStageLabel = (sc: Scope): string | null => {
@@ -465,7 +528,7 @@ export default function CtemScopesRedesign() {
 
   /* ─────────────────── program home ─────────────────── */
   const kpiCell = (label: string, val: React.ReactNode, color?: string) => (
-    <div style={{ flex: '1 1 90px', minWidth: 90 }}>
+    <div style={{ flex: '1 1 0', minWidth: 0 }}>{/* shrinks below 90px at 1366, so the strip never scrolls sideways */}
       <div style={SK}>{label}</div>
       <div style={{ ...SV, ...(color ? { color } : {}) }}>{val}</div>
     </div>
@@ -496,7 +559,7 @@ export default function CtemScopesRedesign() {
     const area = n >= 2 ? `M ${X(0)},104 ` + pts.map((p, i) => `L ${X(i)},${Y(p.v)}`).join(' ') + ` L ${X(n - 1)},104 Z` : '';
     const chartCard = (title: string, sub: string, body: React.ReactNode) => (
       <div style={{ ...CARD, padding: '11px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 }}><b style={{ fontSize: 13, flex: 'none' }}>{title}</b><span style={{ fontSize: 10.5, color: MUTED, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</span></div>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 }}><b style={{ fontSize: 13, flex: 'none' }}>{title}</b><span style={{ fontSize: 10.5, color: MUTED, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={sub}>{sub}</span></div>
         <div style={{ marginTop: 9 }}>{body}</div>
       </div>
     );
@@ -521,13 +584,13 @@ export default function CtemScopesRedesign() {
             </svg>
           ) : n === 1 ? (
             <>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: BLUE }}>{pts[0].v}</b><span style={{ fontSize: 11, color: MUTED }}>findings · Cycle {pts[0].no} live</span></div>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: BLUE }}>{w && w.cycleOpen && pts[0].v === w.findings ? findN(w) : pts[0].v}</b><span style={{ fontSize: 11, color: MUTED }} title="Stored finding records in scope (one per scan result), not distinct findings">records · Cycle {pts[0].no} live</span></div>
               <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>The trend line builds as you close cycles — each close freezes a point.</div>
             </>
           ) : <div style={{ fontSize: 11.5, color: MUTED, padding: '8px 4px' }}>No cycles yet — open one and the trend starts here.</div>)}
         {chartCard('Fixed ✓ by re-scan', 'the only thing that moves the score',
           <>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: GREEN }}>{portfolio.fixed}</b><span style={{ fontSize: 11, color: MUTED }}>re-scan-verified closures · Cycle {w?.cycleNo ?? 1} live</span></div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 7 }}><b style={{ fontSize: 24, ...MONO, color: GREEN }}>{one ? fixedN(one) : unionN({ status: 'auto_closed_fixed' }, 'Scanner-verified fixed findings')}</b><span style={{ fontSize: 11, color: MUTED }}>re-scan-verified closures · Cycle {w?.cycleNo ?? 1} live</span></div>
             <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>Closed cycles will add rows here — per-cycle fixed counts aren&apos;t frozen in the snapshot yet.</div>
           </>)}
         {chartCard('Control coverage', 'share of real vulns with an addressing control',
@@ -539,9 +602,9 @@ export default function CtemScopesRedesign() {
         {chartCard('Discovery mix', w ? 'worst scope · real vs informational' : 'real vs informational',
           w ? (
             <>
-              {hbar('Total findings', 'on this scope', w.findings, 100, BLUE)}
-              {hbar('Real vulnerabilities', 'actionable', w.analysable?.real_vulnerabilities ?? 0, w.findings ? ((w.analysable?.real_vulnerabilities ?? 0) / w.findings) * 100 : 0, REDD)}
-              {hbar('Informational', 'excluded from action', w.analysable?.informational ?? 0, w.findings ? ((w.analysable?.informational ?? 0) / w.findings) * 100 : 0, '#8A95A1')}
+              {hbar('Total findings', 'on this scope', findN(w), 100, BLUE)}
+              {hbar('Real vulnerabilities', 'actionable', <ScopeNum n={w.analysable?.real_vulnerabilities ?? 0} filters={{ ...fOf(w), analysable: '1' }} label={`Real vulnerabilities on scope ${w.name}`} />, w.findings ? ((w.analysable?.real_vulnerabilities ?? 0) / w.findings) * 100 : 0, REDD)}
+              {hbar('Informational', 'excluded from action', <ScopeNum n={w.analysable?.informational ?? 0} filters={{ ...fOf(w), analysable: '0' }} label={`Informational findings on scope ${w.name}`} />, w.findings ? ((w.analysable?.informational ?? 0) / w.findings) * 100 : 0, '#8A95A1')}
               <div style={{ fontSize: 10.5, color: FAINT, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER2}` }}>Only real vulnerabilities move through Prioritise → Validate → Mobilise.</div>
             </>
           ) : <div style={{ fontSize: 11.5, color: MUTED, padding: '14px 4px' }}>Opens with your first scope.</div>)}
@@ -581,9 +644,9 @@ export default function CtemScopesRedesign() {
             </div>
           </div>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', flex: 'none' }}>
-            {num('Findings', sc.findings)}
-            {num('Dangerous', sc.dangerous, REDD)}
-            {num('Fixed ✓', fixed, GREEN)}
+            {num('Findings', findN(sc))}
+            {num('Dangerous', dangN(sc), REDD)}
+            {num('Fixed ✓', fixedN(sc), GREEN)}
           </div>
           <div style={{ marginLeft: 'auto', flex: 'none', display: 'flex', gap: 7 }}>
             {open
@@ -648,10 +711,10 @@ export default function CtemScopesRedesign() {
             {kpiCell('Scopes', portfolio.scopes)}{SEP}
             {kpiCell('Open cycles', portfolio.openCycles, ACS)}{SEP}
             {kpiCell('Overdue', portfolio.overdue, portfolio.overdue ? RED : GREEN)}{SEP}
-            {kpiCell('Findings', portfolio.findings)}{ARROW}
-            {kpiCell('Dangerous', portfolio.dangerous, REDD)}{ARROW}
-            {kpiCell('Mobilised', portfolio.mobilised, BLUE)}{ARROW}
-            {kpiCell('Fixed ✓', portfolio.fixed, GREEN)}
+            {kpiCell('Findings', one ? findN(one) : unionN({}, 'Open findings'))}{ARROW}
+            {kpiCell('Dangerous', one ? dangN(one) : unionN({ ids: unionIds((x) => x.dangerousIds) }, 'Confirmed reachable findings'), REDD)}{ARROW}
+            {kpiCell('Mobilised', one ? mobN(one) : unionN({ ids: unionIds((x) => x.mobilisedIds) }, 'Findings assigned to an owner'), BLUE)}{ARROW}
+            {kpiCell('Fixed ✓', one ? fixedN(one) : unionN({ status: 'auto_closed_fixed' }, 'Scanner-verified fixed findings'), GREEN)}
           </div>
           <div style={{ fontSize: 10.5, color: FAINT, margin: '0 4px 10px' }}>Findings → dangerous → mobilised → fixed ✓ across all scopes · only a re-scan closure moves the score.</div>
         </div>
@@ -768,9 +831,13 @@ export default function CtemScopesRedesign() {
       {sectionDesc(<>A scope is a fixed set of assets. Every stage below counts findings on <b>these machines only</b>; membership freezes into each closed cycle.</>,
         <><Btn sm onClick={() => notify('Edit scope assets — searchable multi-select (coming soon).')}>＋ Edit assets</Btn><Link href="/assets" style={{ textDecoration: 'none' }}><Btn sm>Open in Inventory →</Btn></Link></>)}
       <div style={{ ...STRIP, marginBottom: 12 }}>
-        <div><div style={SK}>Machines</div><div style={SV}>{s.machines.length}</div></div>{SEP}
-        <div><div style={SK}>Findings on scope</div><div style={SV}>{s.findings}</div></div>{SEP}
-        <div><div style={SK}>Internet-exposed</div><div style={{ ...SV, color: exposedCount ? RED : SEC }}>{scopeAssets ? `${exposedCount} of ${s.machines.length}` : '—'}</div></div>
+        <div><div style={SK}>Machines</div><div style={SV}>
+          {/* the scope's assets, in the drawer (asset count -> assets) */}
+          <Drill as="span" variant="text" scope="none" entity="assets" filters={{ id: s.machines.length ? s.machines.map((m) => m.id).join(',') : '0' }} count={s.machines.length}
+            label={`Assets in scope ${s.name}`} title={`Assets in scope ${s.name}`}>{s.machines.length}</Drill>
+        </div></div>{SEP}
+        <div><div style={SK}>Findings on scope</div><div style={SV}><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /></div></div>{SEP}
+        <div><div style={SK}>Internet-exposed</div><div style={{ ...SV, color: exposedCount ? RED : SEC }}>{scopeAssets ? <>{exposedN} of {s.machines.length}</> : '—'}</div></div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(250px,100%),1fr))', gap: 10 }}>
         {s.machines.map((m) => {
@@ -812,9 +879,9 @@ export default function CtemScopesRedesign() {
         {sectionDesc(<>Everything the scanner sees on the scoped machines, <b>as-is and unscored</b> — ranking happens in Prioritise.</>,
           <><Btn sm disabled={!stageReachable(2)} onClick={() => stageReachable(2) && completeStage.mutate({ scopeId: s.id, stage: 'discover' })}>↻ Re-run discovery</Btn><Link href={findingsHref} style={{ textDecoration: 'none' }}><Btn sm>Open in register →</Btn></Link></>)}
         <div style={{ ...STRIP, marginBottom: 12 }}>
-          <div><div style={SK}>Total findings</div><div style={SV}>{s.findings}</div></div>{SEP}
-          <div><div style={SK}>Real vulnerabilities</div><div style={{ ...SV, color: GREEN }}>{real}</div><div style={{ fontSize: 10, color: FAINT }}>carry a CVE → proceed</div></div>{SEP}
-          <div><div style={SK}>Informational</div><div style={{ ...SV, color: MUTED }}>{info}</div><div style={{ fontSize: 10, color: FAINT }}>nothing to fix · excluded</div></div>
+          <div><div style={SK}>Total findings</div><div style={SV}><ScopeNum n={s.findings} filters={SC} label={`Open findings on scope ${s.name}`} /></div></div>{SEP}
+          <div><div style={SK}>Real vulnerabilities</div><div style={{ ...SV, color: GREEN }}><ScopeNum n={real} filters={{ ...SC, analysable: '1' }} label={`Real vulnerabilities on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>carry a CVE, CWE or CVSS vector → proceed</div></div>{SEP}
+          <div><div style={SK}>Informational</div><div style={{ ...SV, color: MUTED }}><ScopeNum n={info} filters={{ ...SC, analysable: '0' }} label={`Informational findings on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>nothing to fix · excluded</div></div>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 11, color: MUTED }}>Asset</span>
             <select value={discAsset} onChange={(e) => setDiscAsset(e.target.value)} style={{ border: `1px solid ${BORDER}`, borderRadius: 9, padding: '6px 10px', fontSize: 11.5, background: '#fff', cursor: 'pointer' }}>
@@ -866,10 +933,10 @@ export default function CtemScopesRedesign() {
         {sectionDesc(<>The reachability engine scores each <b>real</b> vulnerability /100 <b>on this host</b> — severity (abstract), raw CVSS and /100 (here) are different things. Informational excluded.</>,
           canEdit ? <Btn sm disabled={computePaths.isPending} onClick={() => computePaths.mutate(s.id)}>{computePaths.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} ↻ Recalculate attack paths</Btn> : null)}
         <div style={{ ...STRIP, marginBottom: 12 }}>
-          <div><div style={{ ...SK, color: REDD }}>Confirmed reachable</div><div style={{ ...SV, color: REDD }}>{s.buckets.ranked}</div><div style={{ fontSize: 10, color: FAINT }}>fix first</div></div>{SEP}
-          <div><div style={SK}>Can&apos;t tell yet</div><div style={{ ...SV, color: AMBER }}>{s.buckets.undeterminable}</div></div>{SEP}
-          <div><div style={SK}>Not calculated</div><div style={{ ...SV, color: '#6B7787' }}>{s.buckets.chainless}</div></div>{SEP}
-          <div><div style={SK}>Blocked / severed</div><div style={{ ...SV, color: GREEN }}>{s.buckets.severed}</div></div>
+          <div><div style={{ ...SK, color: REDD }}>Confirmed reachable</div><div style={{ ...SV, color: REDD }}>{reachN(s.buckets.ranked, 'reachable', 'Confirmed reachable findings')}</div><div style={{ fontSize: 10, color: FAINT }}>fix first</div></div>{SEP}
+          <div><div style={SK}>Can&apos;t tell yet</div><div style={{ ...SV, color: AMBER }}>{reachN(s.buckets.undeterminable, 'undeterminable', 'Findings with no CWE or CVSS vector to derive a path from')}</div><div style={{ fontSize: 10, color: FAINT }}>no CWE / CVSS vector</div></div>{SEP}
+          <div><div style={SK}>Not calculated</div><div style={{ ...SV, color: '#6B7787' }}>{reachN(s.buckets.chainless, 'not_calculated', 'Findings with no attack path calculated yet')}</div></div>{SEP}
+          <div><div style={SK}>Blocked / severed</div><div style={{ ...SV, color: GREEN }}>{reachN(s.buckets.severed, 'severed', 'Findings whose every way in is blocked')}</div></div>
         </div>
         {!scopeFindings ? <p style={{ padding: '10px 0', textAlign: 'center', fontSize: 12, color: FAINT }}>Loading…</p>
           : ranked.length === 0 ? <p style={{ borderRadius: 10, background: '#F7F9FA', padding: 12, fontSize: 11.5, color: MUTED }}>Only informational notes in this scope — nothing carries a CVE/CVSS to rank.</p>
@@ -942,9 +1009,9 @@ export default function CtemScopesRedesign() {
               : canEdit ? <Btn green sm disabled={completeStage.isPending} title="Hand the linked vulnerabilities to Mobilise" onClick={() => completeStage.mutate({ scopeId: s.id, stage: 'dispatch' })}>{completeStage.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />} Dispatch to Mobilise →</Btn> : null)}
           </>)}
         <div style={{ ...STRIP, marginBottom: 12, alignItems: 'center' }}>
-          <div><div style={SK}>Covered</div><div style={{ ...SV, color: GREEN }}>{linked}</div></div>{SEP}
-          <div><div style={SK}>Awaiting review</div><div style={{ ...SV, color: AMBER }}>{awaiting}</div></div>{SEP}
-          <div><div style={SK}>Proven effective</div><div style={SV}>{proven}<span style={{ fontSize: 11, color: FAINT }}> of {s.controls}</span></div><div style={{ fontSize: 10, color: FAINT }}>re-scan verified · rest claimed</div></div>
+          <div><div style={SK}>Covered</div><div style={{ ...SV, color: GREEN }}><ScopeNum n={linked} filters={{ ...SC, ids: idsOf(p?.linked_ids) }} label={`Findings with a control linked on scope ${s.name}`} /></div><div style={{ fontSize: 10, color: FAINT }}>findings with a control linked</div></div>{SEP}
+          <div><div style={SK}>Awaiting review</div><div style={{ ...SV, color: AMBER }}><button type="button" onClick={() => setValTab('review')} title={`${awaiting} findings with a low-confidence suggestion: open the review queue`} style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer' }}>{awaiting}</button></div></div>{SEP}
+          <div><div style={SK}>Proven effective</div><div style={SV}><button type="button" onClick={() => setValTab('control')} title={`${proven} of ${s.controls} mapped controls are proven by a re-scan: open the By control list`} style={{ border: 0, background: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer' }}>{proven}<span style={{ fontSize: 11, color: FAINT }}> of {s.controls}</span></button></div><div style={{ fontSize: 10, color: FAINT }}>controls · re-scan verified · rest claimed</div></div>
           <div style={{ flex: 1, minWidth: 130, display: 'flex', alignItems: 'center', gap: 9, justifyContent: 'flex-end' }}>
             <span style={{ flex: '0 1 150px', height: 9, borderRadius: 99, background: '#EAEEF1', overflow: 'hidden', display: 'flex' }}><i style={{ width: `${covPct}%`, background: AC }} /><i style={{ flex: 1, background: '#E0AF33' }} /></span>
             <b style={{ fontSize: 12, ...MONO }}>{covPct}%</b>
@@ -1246,8 +1313,8 @@ export default function CtemScopesRedesign() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5, fontSize: 10.5, color: 'var(--muted)' }}>
           {cur && <span style={{ color: 'var(--base-strong)', fontWeight: 600 }}>at {cur}</span>}
           <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 9 }}>
-            <span>{sc.findings} find</span>
-            {sc.dangerous > 0 && <span style={{ color: REDD, fontWeight: 600 }}>{sc.dangerous} danger</span>}
+            <span>{findN(sc)} find</span>
+            {sc.dangerous > 0 && <span style={{ color: REDD, fontWeight: 600 }}>{dangN(sc)} danger</span>}
           </span>
         </div>
       </button>
@@ -1260,13 +1327,13 @@ export default function CtemScopesRedesign() {
       <h1 style={{ fontSize: 20, letterSpacing: '-.02em', fontWeight: 700 }}>Exposure program</h1>
       <p style={{ fontSize: 12, color: 'var(--muted)', margin: '3px 0 12px' }}>Pick a session on the left to work its stages — or review the portfolio below.</p>
       <div style={{ ...STRIP, flexWrap: 'nowrap', gap: 10, marginBottom: 10, alignItems: 'stretch', background: '#fff' }}>
-        {kpiCell('Scopes', portfolio.scopes)}{SEP}
-        {kpiCell('Open cycles', portfolio.openCycles, ACS)}{SEP}
-        {kpiCell('Overdue', portfolio.overdue, portfolio.overdue ? RED : GREEN)}{SEP}
-        {kpiCell('Findings', portfolio.findings)}{ARROW}
-        {kpiCell('Dangerous', portfolio.dangerous, REDD)}{ARROW}
-        {kpiCell('Mobilised', portfolio.mobilised, BLUE)}{ARROW}
-        {kpiCell('Fixed ✓', portfolio.fixed, GREEN)}
+        {kpiCell('Scopes', sessBtn('all', portfolio.scopes, 'scopes'))}{SEP}
+        {kpiCell('Open cycles', sessBtn('open', portfolio.openCycles, 'scopes with an open cycle'), ACS)}{SEP}
+        {kpiCell('Overdue', sessBtn('overdue', portfolio.overdue, 'scopes past their cycle deadline'), portfolio.overdue ? RED : GREEN)}{SEP}
+        {kpiCell('Findings', one ? findN(one) : unionN({}, 'Open findings'))}{ARROW}
+        {kpiCell('Dangerous', one ? dangN(one) : unionN({ ids: unionIds((x) => x.dangerousIds) }, 'Confirmed reachable findings'), REDD)}{ARROW}
+        {kpiCell('Mobilised', one ? mobN(one) : unionN({ ids: unionIds((x) => x.mobilisedIds) }, 'Findings assigned to an owner'), BLUE)}{ARROW}
+        {kpiCell('Fixed ✓', one ? fixedN(one) : unionN({ status: 'auto_closed_fixed' }, 'Scanner-verified fixed findings'), GREEN)}
       </div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '14px 2px 8px' }}><b style={{ fontSize: 14 }}>Trends</b><span style={{ fontSize: 11.5, color: 'var(--muted)' }}>across closed cycles · provable period over period</span></div>
       {trends()}
@@ -1451,12 +1518,12 @@ export default function CtemScopesRedesign() {
             <div style={{ padding: '11px 13px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 13.5, fontWeight: 700 }}>Sessions</div>
-                <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>{SCOPES.length} scope{SCOPES.length === 1 ? '' : 's'} · worst first</div>
+                <div style={{ fontSize: 10.5, color: 'var(--muted)' }}><button type="button" onClick={() => setSessFilter('all')} title="Show every scope in the list below" style={{ all: 'unset', cursor: 'pointer', fontWeight: 700, color: 'var(--text, #0F172A)' }}>{sessShown.length}</button> scope{sessShown.length === 1 ? '' : 's'}{sessFilter === 'all' ? '' : sessFilter === 'open' ? ' with an open cycle' : ' overdue'} · worst first{sessFilter !== 'all' && <> · <button type="button" onClick={() => setSessFilter('all')} style={{ border: 0, background: 'none', padding: 0, color: ACS, cursor: 'pointer', font: 'inherit' }}>show all</button></>}</div>
               </div>
               {canEdit && <Btn green sm onClick={() => setShowCreate(true)}><Plus className="h-3.5 w-3.5" /> New</Btn>}
             </div>
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-              {[...SCOPES].sort((a, b) => (Number(!!(b.cycleOpen && b.cycleOverdue)) - Number(!!(a.cycleOpen && a.cycleOverdue))) || (b.dangerous - a.dangerous) || (b.findings - a.findings)).map(sessionRow)}
+              {[...sessShown].sort((a, b) => (Number(!!(b.cycleOpen && b.cycleOverdue)) - Number(!!(a.cycleOpen && a.cycleOverdue))) || (b.dangerous - a.dangerous) || (b.findings - a.findings)).map(sessionRow)}
             </div>
           </aside>
           {/* drag handle */}

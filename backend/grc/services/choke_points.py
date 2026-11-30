@@ -128,6 +128,58 @@ def rank_choke_points(db: Session, tenant_id: int,
     return ranking
 
 
+REACH_BUCKETS = ("reachable", "undeterminable", "severed", "not_calculated")
+
+
+def _reach_sets(db: Session, tenant_id: int, vset: Optional[set]):
+    """(ranking, chained ids, ranked ids, undeterminable ids) for a slice of findings (None = whole tenant).
+    The one computation behind coverage()'s counters AND reach_bucket_ids(), so a counter and the list it
+    opens cannot drift."""
+    from ..models import Vulnerability, ReachabilitySnapshot
+    from ..modules.vuln_management.attack.selection import is_undeterminable
+
+    chain_q = db.query(func.distinct(ReachabilitySnapshot.vulnerability_id)).filter(
+        ReachabilitySnapshot.tenant_id == tenant_id)
+    if vset is not None:
+        chain_q = chain_q.filter(ReachabilitySnapshot.vulnerability_id.in_(list(vset)))
+    chained_ids = {r[0] for r in chain_q.all()}
+    ranking = rank_choke_points(db, tenant_id, vulnerability_ids=vset)
+    ranked_ids = {c["vulnerability_id"] for c in ranking}
+
+    # Split the unviable set (has a chain, none viable) by WHY, using the SAME
+    # predicate the live engine uses for assumed_insufficient — no drift. The set
+    # is bounded by the chained findings (small), so the per-finding re-selection
+    # is cheap; is_undeterminable is pure/DB-free.
+    unviable_ids = chained_ids - ranked_ids
+    undeterminable_ids = set()
+    if unviable_ids:
+        for v in db.query(Vulnerability).filter(
+                Vulnerability.tenant_id == tenant_id,
+                Vulnerability.id.in_(unviable_ids)).all():
+            if is_undeterminable(getattr(v, "cwe_ids", None) or getattr(v, "cwe_id", None),
+                                 getattr(v, "cvss_vector", None)):
+                undeterminable_ids.add(v.id)
+    return ranking, chained_ids, ranked_ids, undeterminable_ids
+
+
+def reach_bucket_ids(db: Session, tenant_id: int,
+                     vulnerability_ids: Optional[Any] = None) -> Dict[str, set]:
+    """Vulnerability ids per reachability bucket (REACH_BUCKETS) - the lists behind coverage()'s counters:
+    reachable = findings_ranked, undeterminable, severed, not_calculated = findings_chainless.
+    `vulnerability_ids` restricts to a slice (a CTEM scope); None = every row of the tenant."""
+    from ..models import Vulnerability
+    scoped = vulnerability_ids is not None
+    vset = set(vulnerability_ids) if scoped else None
+    if scoped and not vset:
+        return {k: set() for k in REACH_BUCKETS}
+    all_ids = vset if scoped else {r[0] for r in db.query(Vulnerability.id).filter(
+        Vulnerability.tenant_id == tenant_id).all()}
+    _, chained_ids, ranked_ids, undeterminable_ids = _reach_sets(db, tenant_id, vset)
+    return {"reachable": ranked_ids, "undeterminable": undeterminable_ids,
+            "severed": chained_ids - ranked_ids - undeterminable_ids,
+            "not_calculated": all_ids - chained_ids}
+
+
 def coverage(db: Session, tenant_id: int,
              vulnerability_ids: Optional[Any] = None) -> Dict[str, int]:
     """Honesty numbers for the view. Names THREE levers on the empty/short state:
@@ -160,29 +212,11 @@ def coverage(db: Session, tenant_id: int,
         total_findings = db.query(func.count(Vulnerability.id)).filter(
             Vulnerability.tenant_id == tenant_id).scalar() or 0
 
-    chain_q = db.query(func.distinct(ReachabilitySnapshot.vulnerability_id)).filter(
-        ReachabilitySnapshot.tenant_id == tenant_id)
-    if scoped:
-        chain_q = chain_q.filter(ReachabilitySnapshot.vulnerability_id.in_(list(vset)))
-    chained_ids = {r[0] for r in chain_q.all()}
+    ranking, chained_ids, ranked_ids, undeterminable_ids = _reach_sets(db, tenant_id, vset)
     findings_with_chains = len(chained_ids)
-    ranking = rank_choke_points(db, tenant_id, vulnerability_ids=vset)
-    ranked_ids = {c["vulnerability_id"] for c in ranking}
     total_viable_chains = sum(c["chain_count"] for c in ranking)  # disjoint → sums true
-
-    # Split the unviable set (has a chain, none viable) by WHY, using the SAME
-    # predicate the live engine uses for assumed_insufficient — no drift. The set
-    # is bounded by findings_with_chains (small), so the per-finding re-selection
-    # is cheap; is_undeterminable is pure/DB-free.
     unviable_ids = chained_ids - ranked_ids
-    findings_undeterminable = 0
-    if unviable_ids:
-        for v in db.query(Vulnerability).filter(
-                Vulnerability.tenant_id == tenant_id,
-                Vulnerability.id.in_(unviable_ids)).all():
-            if is_undeterminable(getattr(v, "cwe_ids", None) or getattr(v, "cwe_id", None),
-                                 getattr(v, "cvss_vector", None)):
-                findings_undeterminable += 1
+    findings_undeterminable = len(undeterminable_ids)
     findings_unviable = len(unviable_ids)
     return {
         "total_findings": total_findings,

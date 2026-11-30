@@ -22,6 +22,9 @@
 
 import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ListBar, ListEmpty, SortBtn, useListSearch, type ListDef } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+
 import { Loader2, ClipboardCheck, ChevronRight } from 'lucide-react';
 import { compliancePluginsApi } from '@/lib/api';
 
@@ -58,6 +61,17 @@ function splitBenchmark(name: string): { title: string; version: string | null }
   return { title, version: m ? m[2] : null };
 }
 
+/** What the manual-checks search looks through. */
+const MANUAL_CHECKS: ListDef<any> = {
+  key: 'manual-checks', scope: 'manual attestation checks of this asset',
+  fields: [{ key: 'rule_id', label: 'Rule ID', get: (r) => r.rule_id }, { key: 'title', label: 'Title', get: (r) => r.title }, { key: 'note', label: 'Note', get: (r) => r.note }, { key: 'benchmark', label: 'Benchmark', get: (r) => String(r.benchmark ?? '').replace(/_/g, ' ') }, { key: 'section', label: 'Section', get: (r) => r.subsection }],
+  facets: [
+    { key: 'status', label: 'Result', type: 'enum', options: [{ value: 'not_assessed', label: 'Not assessed' }, { value: 'passed', label: 'Pass' }, { value: 'failed', label: 'Fail' }, { value: 'na', label: 'N/A' }, { value: 'skipped', label: 'Skipped' }, { value: 'error', label: 'Error' }], get: (r) => r.status || 'not_assessed' },
+    { key: 'benchmark', label: 'Benchmark', type: 'enum', get: (r) => r.benchmark },
+    { key: 'section', label: 'Section', type: 'enum', get: (r) => r.section },
+  ],
+};
+
 export default function ManualChecksPanel({ asset }: { asset: any }) {
   const qc = useQueryClient();
   const [openSecs, setOpenSecs] = useState<Set<string>>(new Set());
@@ -77,7 +91,20 @@ export default function ManualChecksPanel({ asset }: { asset: any }) {
   });
 
   const data = q.data;
-  const benchmarks: any[] = data?.benchmarks ?? [];
+  const allBenchmarks: any[] = useMemo(() => data?.benchmarks ?? [], [data]);
+  // Search + filters over every manual check of this asset (URL: ?c.manual-checks.*); the benchmark / section tree shows what matches.
+  const flat = useMemo(() => allBenchmarks.flatMap((b: any) => (b.sections ?? []).flatMap((sec: any) => (sec.subsections ?? []).flatMap((sub: any) =>
+    (sub.rules ?? []).map((r: any) => ({ ...r, benchmark: b.benchmark, section: sec.number, subsection: sub.number }))))), [allBenchmarks]);
+  const L = useListSearch(MANUAL_CHECKS, flat);
+  const benchmarks = useMemo(() => {
+    if (!L.active && !L.sort) return allBenchmarks;
+    // the tree keeps its benchmarks and sections; a sort orders the rules inside each section
+    const keep = new Map<any, number>(L.rows.map((r: any, i: number) => [r.id, i]));
+    return allBenchmarks.map((b: any) => ({ ...b, sections: (b.sections ?? []).map((sec: any) => {
+      const subsections = (sec.subsections ?? []).map((sub: any) => ({ ...sub, rules: (sub.rules ?? []).filter((r: any) => keep.has(r.id)).sort((a: any, b: any) => keep.get(a.id)! - keep.get(b.id)!) })).filter((sub: any) => sub.rules.length);
+      return { ...sec, subsections, rule_count: subsections.reduce((n: number, x: any) => n + x.rules.length, 0) };
+    }).filter((sec: any) => sec.subsections.length) })).filter((b: any) => b.sections.length);
+  }, [allBenchmarks, L.active, L.sort, L.rows]);
   const pct = useMemo(() => {
     const t = data?.total_manual ?? 0;
     return t ? Math.round(((data?.assessed ?? 0) / t) * 100) : 0;
@@ -125,6 +152,9 @@ export default function ManualChecksPanel({ asset }: { asset: any }) {
         </div>
       </article>
 
+      <ListBar def={MANUAL_CHECKS} list={L} views="asset.manual-checks" sortMenu />
+      <ListEmpty def={MANUAL_CHECKS} list={L} />
+
       {/* per benchmark → section → subsection → rules */}
       {benchmarks.map((b) => {
         const sb = splitBenchmark(b.benchmark);
@@ -140,7 +170,7 @@ export default function ManualChecksPanel({ asset }: { asset: any }) {
 
             {b.sections.map((sec: any) => {
               const key = b.benchmark + '#' + sec.number;
-              const open = openSecs.has(key);
+              const open = L.active || openSecs.has(key);   // a search opens the sections that hold a match
               return (
                 <div key={key} className="border-b border-[#F0F3F5] last:border-b-0">
                   <button type="button" onClick={() => toggle(key)} className="flex w-full items-center gap-2.5 px-[18px] py-3 text-left hover:bg-[#F7FBFA]">
@@ -158,9 +188,9 @@ export default function ManualChecksPanel({ asset }: { asset: any }) {
                           const busy = pending === r.id && attest.isPending;
                           return (
                             <div key={r.id} className="flex items-start gap-2.5 rounded-[9px] border border-[#EEF1F3] bg-[#FAFBFC] px-3 py-2">
-                              <span className={'mt-0.5 shrink-0 rounded-md border border-[#E4E8EC] bg-white px-1.5 py-0.5 text-[9.5px] font-semibold ' + MONO}>{r.rule_id}</span>
+                              <span className={'mt-0.5 shrink-0 rounded-md border border-[#E4E8EC] bg-white px-1.5 py-0.5 text-[9.5px] font-semibold ' + MONO}><Mark text={r.rule_id} q={L.q} /></span>
                               <div className="min-w-0 flex-1">
-                                <div className="text-[12px] text-[#0F1F2B] [overflow-wrap:anywhere]">{r.title}</div>
+                                <div className="text-[12px] text-[#0F1F2B] [overflow-wrap:anywhere]"><Mark text={r.title} q={L.q} /></div>
                                 {r.note && <div className="text-[10.5px] text-[#8A95A1] mt-0.5 [overflow-wrap:anywhere]">{r.note}</div>}
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">

@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ListBar, ListEmpty, useListSearch } from '@/lib/interactive/cardSearch';
+import { TENANT_USERS } from '@/lib/interactive/adminLists';
 import apiClient from '@/lib/api';
 import {
   Users,
@@ -43,8 +45,6 @@ const STATUS_LABELS: Record<string, { label: string; bg: string; text: string; i
 };
 
 export default function UsersPage() {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('');
 
   const { data: currentUser } = useQuery({
     queryKey: ['current-user'],
@@ -65,17 +65,10 @@ export default function UsersPage() {
     enabled: !!tenantId,
   });
 
-  const filteredUsers = users.filter((user) => {
-    const matchesSearch =
-      user.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      user.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      user.role_name?.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus =
-      !statusFilter ||
-      (statusFilter === 'active' && user.is_active) ||
-      (statusFilter === 'inactive' && !user.is_active);
-    return matchesSearch && matchesStatus;
-  });
+  // Search + filters over this organisation's users, in the URL (?c.people.q= &c.people.active= ...).
+  const list = useListSearch(TENANT_USERS, users);
+  const filteredUsers = list.rows as TenantUser[];
+  const searchTerm = list.q;
 
   const activeCount = users.filter((u) => u.is_active).length;
   const inactiveCount = users.filter((u) => !u.is_active).length;
@@ -104,7 +97,9 @@ export default function UsersPage() {
           </div>
         </div>
 
-        <div className="cw-card p-4">
+        <button type="button" data-stat="active" data-count={activeCount} aria-pressed={list.s.filters.active === '1'} onClick={() => list.toggle('active', '1')}
+          title={`${activeCount} active users — click to ${list.s.filters.active === '1' ? 'clear the filter' : 'filter the list below'}`}
+          className={`cw-card p-4 text-left cursor-pointer hover:border-[#9cc0dd] ${list.s.filters.active === '1' ? 'ring-2 ring-[#005B96]/40' : ''}`}>
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50">
               <UserCheck className="h-5 w-5 text-emerald-600" />
@@ -114,9 +109,11 @@ export default function UsersPage() {
               <p className="text-xs cw-text-muted">Active Users</p>
             </div>
           </div>
-        </div>
+        </button>
 
-        <div className="cw-card p-4">
+        <button type="button" data-stat="inactive" data-count={inactiveCount} aria-pressed={list.s.filters.active === '0'} onClick={() => list.toggle('active', '0')}
+          title={`${inactiveCount} inactive users — click to ${list.s.filters.active === '0' ? 'clear the filter' : 'filter the list below'}`}
+          className={`cw-card p-4 text-left cursor-pointer hover:border-[#9cc0dd] ${list.s.filters.active === '0' ? 'ring-2 ring-[#005B96]/40' : ''}`}>
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-50">
               <UserX className="h-5 w-5 text-slate-600" />
@@ -126,29 +123,11 @@ export default function UsersPage() {
               <p className="text-xs cw-text-muted">Inactive Users</p>
             </div>
           </div>
-        </div>
+        </button>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 cw-text-muted" />
-          <input
-            type="text"
-            placeholder="Search users by name, email, or role..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="cw-field w-full py-2.5 pl-10 pr-4 text-sm"
-          />
-        </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="cw-field px-4 py-2.5 text-sm"
-        >
-          <option value="">All Status</option>
-          <option value="active">Active</option>
-          <option value="inactive">Inactive</option>
-        </select>
+        <ListBar def={TENANT_USERS} list={list} slash className="flex-1" />
       </div>
 
       <div className="cw-card overflow-hidden">

@@ -1,6 +1,8 @@
 ﻿'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
+import { useLocalSearch } from '@/components/interactive/LocalSearchBar';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { integrationsApi } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -129,6 +131,20 @@ export default function ConnectionsPage() {
     refetchInterval: syncingId != null ? 2500 : false,
   });
   const connections: Connection[] = connectionsData?.data?.connections || [];
+  const connSearch = useLocalSearch(connections, {
+    noun: 'connections', drill: { entity: 'connectors', filters: { kind: 'scanner' } }, placeholder: 'Search scanner connections: name, scanner, console URL…',
+    fields: [{ key: 'connection_name', label: 'Name' }, { key: 'integration_type', label: 'Scanner' }, { key: 'console_url', label: 'Console URL' }],
+    facets: [{ key: 'integration_type', label: 'Scanner', type: 'enum' }, { key: 'status', label: 'Status', type: 'enum' }],
+    text: (c, f) => (c as unknown as Record<string, unknown>)[f],
+  });
+  // Deep link from a connector drill: ?r.conn=<id> opens that connection's panel (its sync runs and what they imported).
+  const urlR = useUrlFilters('r');
+  const wantConn = Number(urlR.text('conn')) || null;
+  useEffect(() => {
+    if (!wantConn || !connections.length) return;
+    const c = connections.find((x) => x.id === wantConn);
+    if (c) { setDetailConn(c); urlR.set('conn', null, 'replace'); }
+  }, [wantConn, connections.length]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const { data: historyData, isLoading: historyLoading } = useQuery({
     queryKey: ['sync-history', detailConn?.id],
@@ -572,8 +588,10 @@ export default function ConnectionsPage() {
       </div>
 
       {/* Connection rows */}
+      {connections.length > 0 && connSearch.bar}
+      {connSearch.none}
       <div className="space-y-2">
-        {connections.map((conn) => {
+        {connSearch.shown.map((conn) => {
           const isExpanded = expandedIds.has(conn.id);
           return (
             <div key={conn.id} className="bg-white rounded-xl border border-slate-200 overflow-hidden">

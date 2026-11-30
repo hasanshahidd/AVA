@@ -16,6 +16,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, Search, X } from 'lucide-react';
 import { entityExtrasApi } from '@/lib/api';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 import { GuideMarker } from '@/components/guide';
 import { FilterSelect } from '../../../_workspace/FilterSelect';
 import '../../../inventory-redesign.css';   // .inv2 tokens: .seg / .btn / .search / .fsel
@@ -67,14 +68,16 @@ export function download(name: string, text: string) {
 
 /* ── KPI strip ───────────────────────────────────────────────────────── */
 
-export function KpiStrip({ items }: { items: { label: string; value: ReactNode; sub?: string }[] }) {
+export function KpiStrip({ items }: { items: { label: string; value: ReactNode; sub?: string; /** what a click shows */ open?: { title: string; run: () => void } }[] }) {
   return (
     <div className={`rounded-[12px] bg-white grid grid-cols-2 ${items.length === 5 ? 'md:grid-cols-5' : 'md:grid-cols-4'} overflow-hidden`} style={CARD_STYLE}>
       {items.map((k, i) => (
         <div key={k.label} className={`px-3.5 py-2 min-w-0 ${i % 2 ? 'border-l' : ''} ${i > 1 ? 'border-t md:border-t-0' : ''} ${i > 0 && i % 2 === 0 ? 'md:border-l' : ''}`}
           style={{ borderColor: DIVIDER }}>
           <div className="text-[11.5px]" style={{ color: MUTED }}>{k.label}</div>
-          <div className="text-[17px] font-semibold leading-tight tabular-nums truncate" style={{ color: INK }}>{k.value}</div>
+          <div className="text-[17px] font-semibold leading-tight tabular-nums truncate" style={{ color: INK }}>
+            {k.open ? <button type="button" onClick={k.open.run} title={k.open.title} className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-inherit underline decoration-dotted underline-offset-[3px] hover:text-[#005B96]">{k.value}</button> : k.value}
+          </div>
           {k.sub && <div className="text-[11px] truncate" style={{ color: MUTED }}>{k.sub}</div>}
         </div>
       ))}
@@ -212,9 +215,22 @@ export function EmptyCard({ title, children }: { title: string; children: ReactN
 export default function ChangeHistory({ assetId, variant, action }: {
   assetId: number; variant: 'page' | 'tab'; /** e.g. the tab's "Open full history" link, shown beside the intro. */ action?: ReactNode;
 }) {
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [mode, setMode] = useState<'fields' | 'activity'>('fields');
-  const patch = (p: Partial<Filters>) => setFilters((f) => ({ ...f, ...p }));
+  // Search, filters and the view live in the URL (?c.history.q= &c.history.source= ...): a copied link reopens
+  // the same view, and the asset-wide search can open this tab with its text pre-filled.
+  const url = useUrlFilters('c.history');
+  const filters = useMemo<Filters>(() => ({
+    category: url.text('category') || NO_FILTERS.category, source: url.text('source') || NO_FILTERS.source,
+    actor: url.text('actor') || NO_FILTERS.actor, query: url.text('q'), period: url.text('period') || NO_FILTERS.period,
+  }), [url]);
+  const mode: 'fields' | 'activity' = url.text('mode') === 'activity' || (!url.text('mode') && !!filters.query) ? 'activity' : 'fields';
+  const setMode = (m: 'fields' | 'activity') => url.set('mode', m);
+  const patch = (p: Partial<Filters>) => {
+    const { query, ...rest } = p;
+    const changes: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(rest)) changes[k] = v === 'all' ? null : (v as string);
+    if (query !== undefined) changes.q = query || null;
+    url.patch(changes, 'replace');
+  };
 
   const q = useQuery({
     queryKey: ['entity-history', 'asset', assetId],

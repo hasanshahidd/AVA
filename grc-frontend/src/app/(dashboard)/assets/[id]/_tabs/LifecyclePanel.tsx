@@ -19,8 +19,14 @@
  * panel had, instead of invented rows.
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { GitBranch, Check } from 'lucide-react';
+import { entityExtrasApi } from '@/lib/api';
+import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { LIFECYCLE_EVENTS } from '@/lib/interactive/pageLists';
+import { actorOf, categoryOfField, fieldLabel, fieldsOf, fmtDate, fmtTime, fmtValue, sourceMeta, sourceOf, withUtc, type ChangeEntry } from '../_components/change-history/model';
 import { GuideMarker, useGuide } from '@/components/guide';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -81,6 +87,19 @@ export default function LifecyclePanel({ asset, onTransition }: { asset: any; on
   const eolPastDue = !!(asset.eol_date && new Date(asset.eol_date).getTime() < Date.now());
   const replacedBy = asset.replacement_asset_name ?? (asset.replacement_asset_id ? `#${asset.replacement_asset_id}` : null);
   const currentLabel = current ? current.charAt(0).toUpperCase() + current.slice(1) : null;
+
+  // Transition history = the lifecycle-category rows of this asset's change journal (same query as the History tab),
+  // one row per changed field. Search + filters live in the URL (?c.lifecycle.*).
+  const journal = useQuery({
+    queryKey: ['entity-history', 'asset', asset?.id],
+    queryFn: async () => withUtc((await entityExtrasApi.history('asset', asset.id)).data as ChangeEntry[]),
+    enabled: !!asset?.id,
+  });
+  const events = useMemo(() => (journal.data ?? []).flatMap((e) => fieldsOf(e).filter((f) => categoryOfField(f) === 'lifecycle').map((f) => ({
+    id: `${e.id}:${f.section ?? ''}:${f.field}`, at: e.created_at, when: `${fmtDate(e.created_at)} ${fmtTime(e.created_at)}`, field: fieldLabel(f),
+    from: fmtValue(f.old, f.old_label), to: fmtValue(f.new, f.new_label), actor: actorOf(e), source: sourceMeta(sourceOf(e)).label,
+  }))), [journal.data]);
+  const L = useListSearch(LIFECYCLE_EVENTS, events);
 
   return (
     <div className="text-[13.5px] leading-[1.5]" style={{ fontFamily: 'var(--font-poppins), Poppins, system-ui, sans-serif', color: INK }}>
@@ -208,7 +227,40 @@ export default function LifecyclePanel({ asset, onTransition }: { asset: any; on
           <h4 className="text-[12.5px] font-semibold flex-1">Transition history</h4>
         </div>
         <div className="px-5 py-4">
-          <div className="text-[12px] text-slate-500">No lifecycle transitions recorded yet.</div>
+          <p className="m-0 mb-2 text-[11px]" style={{ color: MUTED }}>Lifecycle changes taken from this asset&apos;s change journal: state, status, decommissioning, retirement reason, replacement and discovery state.</p>
+          {events.length > 0 && <ListBar def={LIFECYCLE_EVENTS} list={L} className="mb-2" />}
+          {journal.isLoading
+            ? <div className="text-[12px] text-slate-500">Loading the change journal…</div>
+            : journal.isError
+              ? <div className="text-[12px]" style={{ color: '#B23A3A' }}>Could not load the change journal.</div>
+              : <>
+                {events.length === 0 && <div className="text-[12px] text-slate-500">No lifecycle transitions recorded yet.</div>}
+                <ListEmpty def={LIFECYCLE_EVENTS} list={L} />
+              </>}
+          {L.rows.length > 0 && (
+            <div ref={L.box} className="overflow-x-auto">
+              <table className="w-full border-separate border-spacing-0 text-[12px]">
+                <thead>
+                  <tr className="text-left text-[9.5px] font-bold uppercase tracking-[0.05em]" style={{ color: MUTED }}>
+                    {([['when', 'When'], ['field', 'What changed'], ['from', 'From'], ['to', 'To'], ['actor', 'By']] as const).map(([k, h]) => (
+                      <th key={k} className="border-b border-[#F0F3F5] py-[7px] pr-3"><SortBtn list={L} k={k}>{h}</SortBtn></th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {L.rows.map((e: any) => (
+                    <tr key={e.id} data-lifecycle-event>
+                      <td className="whitespace-nowrap border-b border-[#F0F3F5] py-[8px] pr-3" style={{ color: SEC }}>{e.when}</td>
+                      <td className="border-b border-[#F0F3F5] py-[8px] pr-3 font-semibold"><Mark text={e.field} q={L.q} /></td>
+                      <td className="border-b border-[#F0F3F5] py-[8px] pr-3" style={{ color: MUTED }}><Mark text={e.from} q={L.q} /></td>
+                      <td className="border-b border-[#F0F3F5] py-[8px] pr-3"><Mark text={e.to} q={L.q} /></td>
+                      <td className="border-b border-[#F0F3F5] py-[8px] pr-3" style={{ color: SEC }}><Mark text={e.actor} q={L.q} /> <span style={{ color: FAINT }}>· {e.source}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 

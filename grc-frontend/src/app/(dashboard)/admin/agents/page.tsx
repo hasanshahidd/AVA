@@ -2,12 +2,16 @@
 
 export const dynamic = 'force-dynamic';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Download, RefreshCw, CheckCircle2, Copy } from 'lucide-react';
 import { agentsApi } from '@/lib/api';
 import { useToast } from '@/components/ui/ToastProvider';
 import { usePermissions } from '@/hooks/usePermissions';
+import { Drill, FilterChips, LegendRows, StackBar, SmartSearch, TileMenu, usePageFilters, useUrlSmartSearch, merge, type Datum } from '@/components/interactive';
+import { applyLocal } from '@/lib/interactive/localEntity';
+import { toAgentRows } from '@/lib/interactive/cData';
+import { AGENT_FACETS, AGENT_GET, agentStateLabel } from '@/lib/interactive/entities/agents';
 
 type Agent = {
   id: number;
@@ -91,7 +95,32 @@ export default function AgentsAdminPage() {
     onError: () => toast.toast({ title: 'Revoke failed', type: 'error' }),
   });
 
-  const agents = q.data?.items ?? [];
+  // Fleet search + filters live in the URL (?f.*); Ctrl+click on a fleet tile cross-filters the page (?pf.*).
+  // Tiles, table and drawer count the same rows with the same matcher (lib/interactive: agents entity).
+  const allAgents = q.data?.items ?? [];
+  const [s, setS] = useUrlSmartSearch('f');
+  const pf = usePageFilters();
+  const rows = useMemo(() => toAgentRows(allAgents), [allAgents]);
+  const under = (d: Record<string, string> = {}) => applyLocal(rows, merge(pf.filters, d), AGENT_FACETS, AGENT_GET);
+  const keep = new Set(applyLocal(rows, merge(pf.filters, s.filters), AGENT_FACETS, AGENT_GET, s.q, s.matchOn).map((r) => r.id));
+  const agents = allAgents.filter((a) => keep.has(a.id));
+  const filtering = !!s.q || Object.keys(s.filters).length > 0 || pf.active;
+  const fleet: { l: string; f: Record<string, string>; tone: string }[] = [
+    { l: 'All agents', f: {}, tone: 'text-slate-900' },
+    { l: 'Online', f: { state: 'active' }, tone: 'text-emerald-700' },
+    { l: 'Stale', f: { state: 'stale' }, tone: 'text-amber-700' },
+    { l: 'Pending enrolment', f: { state: 'pending' }, tone: 'text-amber-700' },
+    { l: 'Outdated version', f: { outdated: '1' }, tone: 'text-rose-700' },
+    { l: 'Never reported', f: { never_reported: '1' }, tone: 'text-rose-700' },
+    { l: 'Revoked', f: { state: 'revoked' }, tone: 'text-slate-500' },
+  ];
+  const OS_COLORS = ['#005B96', '#0E9F6E', '#7C3AED', '#D97706', '#64748B'];
+  const osParts: Datum[] = Array.from(new Set(rows.map((r) => (r.os_family || 'none').toLowerCase()))).sort().map((os, i) => ({
+    key: os, label: os === 'none' ? 'Not reported' : os[0].toUpperCase() + os.slice(1), n: under({ os_family: os }).length, c: OS_COLORS[i % OS_COLORS.length], filters: { os_family: os },
+  }));
+  const verParts: Datum[] = Array.from(new Set(rows.map((r) => (r.agent_version || 'none').toLowerCase()))).sort().reverse().slice(0, 5).map((v, i) => ({
+    key: v, label: v === 'none' ? 'Not reported' : `v${v}`, n: under({ agent_version: v }).length, c: OS_COLORS[i % OS_COLORS.length], filters: { agent_version: v },
+  }));
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
@@ -208,13 +237,41 @@ export default function AgentsAdminPage() {
         </div>
       </div>
 
+      {/* Fleet: every counter drills to the agents behind it; Ctrl+click filters the page */}
+      <div><FilterChips entity="agents" label="Page filtered by" floating /></div>
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]" data-agent-fleet>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" data-tile>
+          <div className="mb-2 flex items-center justify-between"><h2 className="text-sm font-semibold text-slate-900">Fleet status</h2><TileMenu entity="agents" title="Fleet status" /></div>
+          {q.isError && <p className="mb-2 text-xs text-rose-700" data-fleet-error>The agent list could not be loaded, so no fleet numbers are shown. <button onClick={() => q.refetch()} className="font-semibold underline">Retry</button></p>}
+          <div className="grid grid-cols-4 gap-2 xl:grid-cols-7">
+            {fleet.map((k) => { const n = under(k.f).length; return (
+              <Drill key={k.l} as="div" entity="agents" filters={k.f} count={q.data ? n : undefined} label={k.l} variant="cell" className="cursor-pointer rounded-lg border border-slate-200 px-2.5 py-2 hover:border-primary-300">
+                <div className={`text-lg font-semibold leading-none tabular-nums ${k.tone}`}>{q.data ? n : q.isError ? '—' : '…'}</div>
+                <div className="mt-1 text-[10.5px] font-medium text-slate-500">{k.l}</div>
+              </Drill>
+            ); })}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" data-tile>
+          <div className="mb-2 flex items-center justify-between"><h2 className="text-sm font-semibold text-slate-900">Agents by operating system</h2><TileMenu entity="agents" title="Agents by operating system" /></div>
+          {osParts.length ? <><StackBar entity="agents" parts={osParts} label="Agents by operating system" /><div className="mt-2"><LegendRows entity="agents" parts={osParts} total={osParts.reduce((a, p) => a + p.n, 0)} /></div></> : <p className="text-xs text-slate-400">No agents yet.</p>}
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" data-tile>
+          <div className="mb-2 flex items-center justify-between"><h2 className="text-sm font-semibold text-slate-900">Agents by version</h2><TileMenu entity="agents" title="Agents by version" /></div>
+          {verParts.length ? <><StackBar entity="agents" parts={verParts} label="Agents by version" /><div className="mt-2"><LegendRows entity="agents" parts={verParts} total={verParts.reduce((a, p) => a + p.n, 0)} /></div></> : <p className="text-xs text-slate-400">No agents yet.</p>}
+        </div>
+      </div>
+
       {/* Installed agents */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-5 py-3">
+          <SmartSearch entity="agents" value={s} onChange={setS} placeholder="Search agents: name, host name, IP, OS, version…" />
+        </div>
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
           <h2 className="text-sm font-semibold text-slate-900">
             Installed agents
-            {agents.length > 0 && (
-              <span className="ml-2 rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">{agents.length}</span>
+            {!q.isLoading && (   // the bar's "N of M", shown at 0 too
+              <span className="ml-2 rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"><span data-register-total={agents.length}>{agents.length}</span>{filtering ? ` of ${allAgents.length}` : ''}</span>
             )}
           </h2>
           <button
@@ -239,7 +296,21 @@ export default function AgentsAdminPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {agents.length === 0 && (
+              {q.isError && (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-rose-700" data-register-state="error">
+                    Could not load the installed agents. <button onClick={() => q.refetch()} className="font-semibold underline">Retry</button>
+                  </td>
+                </tr>
+              )}
+              {!q.isError && agents.length === 0 && allAgents.length > 0 && (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500" data-register-state="empty">
+                    No agents match. <button onClick={() => { setS({ q: '', matchOn: [], filters: {} }); pf.clear(); }} className="font-semibold text-primary-700 underline">Clear filters</button>
+                  </td>
+                </tr>
+              )}
+              {!q.isError && allAgents.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center">
                     <div className="mx-auto max-w-sm">
@@ -257,7 +328,7 @@ export default function AgentsAdminPage() {
                 const kidsBy = new Map<number, Agent[]>();
                 const top: Agent[] = [];
                 for (const a of agents) {
-                  if (a.spawned_from_agent_id) {
+                  if (a.spawned_from_agent_id && agents.some((p) => p.id === a.spawned_from_agent_id)) {
                     const arr = kidsBy.get(a.spawned_from_agent_id) ?? [];
                     arr.push(a); kidsBy.set(a.spawned_from_agent_id, arr);
                   } else { top.push(a); }
@@ -266,20 +337,28 @@ export default function AgentsAdminPage() {
                   <>
                     <td className="px-4 py-3 text-xs text-slate-700 capitalize">{a.mode}</td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                      {a.hostname || <span className="text-slate-400">—</span>}
+                      {a.hostname
+                        ? (a.asset_id != null
+                          ? <a href={`/assets/${a.asset_id}`} className="text-primary-700 hover:underline" title="Open this host in Inventory (hardware and software telemetry)">{a.hostname}</a>
+                          : a.hostname)
+                        : <span className="text-slate-400">—</span>}
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-700 capitalize">{a.os_family || '—'}</td>
+                    <td className="px-4 py-3 text-xs text-slate-700 capitalize">
+                      <Drill entity="agents" filters={{ os_family: (a.os_family || 'none').toLowerCase() }} count={under({ os_family: (a.os_family || 'none').toLowerCase() }).length} label={`Agents · OS: ${a.os_family || 'not reported'}`} variant="text" className="border-0 bg-transparent p-0 capitalize">{a.os_family || '—'}</Drill>
+                    </td>
                     <td className="px-4 py-3">
                       {(() => {
                         const eff = effectiveStatus(a);
                         const isStale = eff === 'stale' && a.status === 'active';
                         return (
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-medium border uppercase ${STATUS_COLORS[eff] ?? 'bg-slate-100 text-slate-600 border-slate-200'}`}
-                            title={isStale ? 'Heartbeat not received in 5+ minutes' : undefined}
-                          >
-                            {eff}
-                          </span>
+                          <Drill entity="agents" filters={{ state: eff }} count={under({ state: eff }).length} label={`Agents · State: ${agentStateLabel(eff)}`} variant="none" className="border-0 bg-transparent p-0">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-medium border uppercase ${STATUS_COLORS[eff] ?? 'bg-slate-100 text-slate-600 border-slate-200'}`}
+                              title={isStale ? 'Heartbeat not received in 5+ minutes' : undefined}
+                            >
+                              {eff}
+                            </span>
+                          </Drill>
                         );
                       })()}
                     </td>

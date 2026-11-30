@@ -21,10 +21,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useBackTarget } from '@/lib/interactive/nav';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, X, RefreshCw, Sparkles, ExternalLink, SlidersHorizontal } from 'lucide-react';
 import { assetsApi, riskPostureApi } from '@/lib/api';
+import { Drill } from '@/components/interactive';
+import AssetTelemetry from '../_telemetry/AssetTelemetry';
 import { useToast } from '@/components/ui/ToastProvider';
 
 // ── shared design tokens (copied from RiskPostureWorkspace so the landing stays untouched) ──
@@ -116,8 +118,8 @@ function FlatSpark({ col }: { col: string }) {
 function Card({ title, sub, grow, children }: { title: string; sub?: string; grow?: boolean; children: ReactNode }) {
   return (
     <div style={{ ...card, padding: '11px 14px', marginBottom: 10, ...(grow ? { display: 'flex', flexDirection: 'column' } : {}) }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-        <b style={{ fontSize: 12.5, flex: 'none', whiteSpace: 'nowrap' }}>{title}</b>
+      <div className="ix-head" style={{ ['--ix-pad' as any]: '14px', margin: '-11px -14px 0', padding: '8px 14px', display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+        <b style={{ fontSize: 12.5, fontWeight: 700, flex: 'none', whiteSpace: 'nowrap' }}>{title}</b>
         {sub ? <span style={{ fontSize: 10.5, color: MUTED, minWidth: 0 }}>{sub}</span> : null}
       </div>
       <div style={{ marginTop: 7, ...(grow ? { flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 } : {}) }}>{children}</div>
@@ -127,11 +129,11 @@ function Card({ title, sub, grow, children }: { title: string; sub?: string; gro
 function Hbar({ label, sub, pct, pts, ev, col, link }: { label: string; sub: string; pct: number; pts: number; ev: string; col: string; link?: ReactNode }) {
   const w = Math.min(100, Math.max(0, Math.round(pct)));
   return (
-    <div style={{ padding: '8px 0', borderBottom: '1px solid #F4F6F7' }}>
+    <div className={link ? 'ix-hit' : undefined} style={{ padding: '8px 0', borderBottom: '1px solid #F4F6F7' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <span style={{ flex: '0 0 150px', minWidth: 0 }}>
           <span style={{ fontSize: 12, color: SEC, fontWeight: 500, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
-          <span style={{ fontSize: 9.5, color: FAINT, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</span>
+          <span style={{ fontSize: 9.5, color: FAINT, display: 'block', overflowWrap: 'anywhere' }} title={sub}>{sub}</span>
         </span>
         <span style={{ flex: 1, minWidth: 56, height: 8, borderRadius: 99, background: '#F0F3F5', overflow: 'hidden', display: 'block' }}>
           <i style={{ display: 'block', height: '100%', width: `${w}%`, background: col, borderRadius: 99 }} />
@@ -188,6 +190,9 @@ function TypeBadge({ ext }: { ext: boolean }) {
 function BandPill({ b }: { b: { label: string; fg: string; bg: string } }) {
   return <span style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', padding: '1px 7px', borderRadius: 5, background: b.bg, color: b.fg }}>{b.label} risk</span>;
 }
+
+/** "26 linked finding(s)" -> 26: the count the exploitability evidence states (distinct open findings on the asset). */
+const linkedN = (detail?: string): number | undefined => { const m = /^(\d+) linked finding/.exec(detail || ''); return m ? Number(m[1]) : undefined; };
 
 export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   const qc = useQueryClient();
@@ -299,11 +304,8 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
 
   // Back = return to wherever the user came from (usually the asset's Risk &
   // Controls tab). Falls back to the posture dashboard on a cold deep-link.
-  const router = useRouter();
-  const goBack = () => {
-    if (typeof window !== 'undefined' && window.history.length > 1) router.back();
-    else router.push('/risk-posture');
-  };
+  const back = useBackTarget('/risk-posture', 'Risk Posture');
+  const goBack = back.go;
 
   if (postureQ.isLoading || (assetId > 0 && assetQ.isLoading && !postureQ.data)) {
     return <div style={{ padding: 24, fontSize: 13, color: MUTED }}>Loading risk breakdown…</div>;
@@ -311,7 +313,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   if (postureQ.isError || !postureQ.data) {
     return (
       <div style={{ padding: 16, fontFamily: 'Poppins, system-ui, sans-serif' }}>
-        <button style={btnSm} onClick={goBack}><ArrowLeft size={14} /> Back</button>
+        <button style={btnSm} onClick={goBack} data-back-link title={`Back to ${back.label}`}><ArrowLeft size={14} /> Back to {back.label}</button>
         <div style={{ marginTop: 16, fontSize: 13, color: '#B23A3A' }}>Failed to load asset.</div>
       </div>
     );
@@ -326,7 +328,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   // ── shared header shell ──
   const shell = (extraPill: ReactNode, hostLine: string, subLine: string, actions: ReactNode) => (
     <>
-      <button style={{ ...btnSm, marginBottom: 10 }} onClick={goBack}><ArrowLeft size={14} /> Back</button>
+      <button style={{ ...btnSm, marginBottom: 10 }} onClick={goBack} data-back-link title={`Back to ${back.label}`}><ArrowLeft size={14} /> Back to {back.label}</button>
       <div style={{ ...card, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: '12px 16px', marginBottom: 12 }}>
         <Ring score={data.score ?? 0} size={66} col={b.bar} />
         <div style={{ flex: 1, minWidth: 200 }}>
@@ -418,13 +420,14 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
             <div style={{ fontSize: 12, color: MUTED }}>{d.health?.reason || 'Not probed yet — run an external discovery to grade exposure.'}</div>
           ) : comps.map(([k, c]) => {
             const pct = Math.round((c.score ?? 0) * 100);
-            const link = k === 'exploitability' ? <Link href="/vulnerabilities" style={lnkStyle}>Findings →</Link>
+            const link = k === 'exploitability' ? <Drill entity="assetFindings" scope="none" filters={{ asset: String(d.asset?.id) }} count={linkedN(c.detail)} title={`Open findings on ${d.asset?.name ?? 'this asset'}`} label="Open findings behind exploitability" variant="text" style={lnkStyle}>Findings →</Drill>
               : k === 'business' ? <button style={lnkBtn} onClick={() => toast.toast({ title: 'Criticality', message: 'Criticality is set on the asset record.', type: 'info' })}>Record →</button>
                 : undefined;
             return <Hbar key={k} label={c.label || titleCase(k)} sub={`${Math.round((c.weight / effW) * 100)}% of live weight`} pct={pct} pts={d.contributions?.[k] ?? 0} col={sevCol(pct)} ev={c.detail || (c.known ? '' : 'not observed')} link={link} />;
           })}
           <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Observed from outside via EASM — no agent on this asset. Unknown signals are excluded, never zeroed.</div>
         </Card>
+        <AssetTelemetry assetId={d.asset?.id} name={d.asset?.name ?? 'this asset'} telemetry={(d as any).telemetry} points={d.contributions?.telemetry} />
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(280px,100%),1fr))', gap: 12, alignItems: 'stretch' }}>
           <Card title="Top contributors" sub="fix these to shrink the external surface" grow>
@@ -488,11 +491,11 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
   };
   const dimLink = (k: 'vuln' | 'cis' | 'cia' | 'ctrl' | 'risk', muted: boolean): ReactNode => {
     switch (k) {
-      case 'vuln': return <Link href={`/assets/${asset.id}?tab=vulnerabilities`} style={lnkStyle}>Findings →</Link>;
-      case 'cis': return <Link href={`/compliance-plugins/asset/${asset.id}`} style={lnkStyle}>CIS →</Link>;
-      case 'cia': return <button style={lnkBtn} onClick={() => setOpen(true)}>{muted ? 'Set ratings →' : 'Edit →'}</button>;
-      case 'ctrl': return <Link href={`/assets/${asset.id}`} style={lnkStyle}>Link →</Link>;
-      case 'risk': return <button style={lnkBtn} onClick={() => toast.toast({ title: 'Risk register', message: 'Open the risk register to link risks to this asset.', type: 'info' })}>Risks →</button>;
+      case 'vuln': return <Drill data-hit="" entity="assetFindings" scope="none" filters={{ asset: String(asset.id) }} count={comp.vuln.active_count} title={`Open findings on ${asset.name}`} label="Open findings behind the vulnerability points" variant="text" style={lnkStyle}>Findings →</Drill>;
+      case 'cis': return <Link data-hit="" href={`/compliance-plugins/asset/${asset.id}`} style={lnkStyle}>CIS →</Link>;
+      case 'cia': return <button data-hit="" style={lnkBtn} onClick={() => setOpen(true)}>{muted ? 'Set ratings →' : 'Edit →'}</button>;
+      case 'ctrl': return <Link data-hit="" href={`/assets/${asset.id}`} style={lnkStyle}>Link →</Link>;
+      case 'risk': return <button data-hit="" style={lnkBtn} onClick={() => toast.toast({ title: 'Risk register', message: 'Open the risk register to link risks to this asset.', type: 'info' })}>Risks →</button>;
     }
   };
 
@@ -556,6 +559,7 @@ export default function AssetPostureDetail({ assetId }: { assetId: number }) {
         })}
         <div style={{ fontSize: 10, color: FAINT, marginTop: 8 }}>Excluded dimensions are left out of the score rather than counted as zero, so the number isn&apos;t artificially low. Data quality {d.data_quality}% · {d.known_dimensions.length} of 5 signals known.</div>
       </Card>
+      <AssetTelemetry assetId={asset.id} name={asset.name} telemetry={(d as any).telemetry} points={(d.contributions as Record<string, number>).telemetry} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(300px,100%),1fr))', gap: 12, alignItems: 'stretch' }}>
         {/* Top contributors — the real findings adding the most risk */}

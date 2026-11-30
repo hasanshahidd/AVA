@@ -32,6 +32,10 @@ import { AlertsPanel } from '@/components/shared/EntityExtras';
 // pentest exploit-intel) so opening a linked finding here shows the SAME summary
 // the Vulnerabilities register does — one component, no duplication.
 import FindingDetail from '@/app/(dashboard)/vulnerabilities/[id]/_redesign/FindingDetail';
+import { ListBar, ListEmpty, SortBtn, useListSearch } from '@/lib/interactive/cardSearch';
+import { Mark } from '@/lib/interactive/mark';
+import { FindingsNum } from '@/components/interactive/FindingsNum';
+import { LISTS, Spec, distinctFindings, jumpInAsset } from '../_card-defs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -130,13 +134,16 @@ function Chip({ text, cls }: { text: string; cls: string }) {
   return <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${cls}`}>{text}</span>;
 }
 
-function SevTile({ n, label, sub, colorCls }: { n: number; label: string; sub: string; colorCls: string }) {
+/** A severity count: click filters the findings table below to that severity (click again to clear). */
+function SevTile({ n, label, sub, colorCls, on, onClick }: { n: number; label: string; sub: string; colorCls: string; on?: boolean; onClick?: () => void }) {
   return (
-    <div className="border border-[#E8ECEE] rounded-[11px] px-2 py-3 text-center min-w-0">
+    <button type="button" onClick={onClick} aria-pressed={!!on} data-sev-tile={label.toLowerCase()} data-count={n}
+      title={`${n} ${label.toLowerCase()} finding${n === 1 ? '' : 's'} linked to this asset — click to ${on ? 'clear the filter' : 'filter the findings below'}`}
+      className={`border rounded-[11px] px-2 py-3 text-center min-w-0 cursor-pointer bg-white hover:border-[#9cc0dd] outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#005B96] ${on ? 'border-[#005B96] bg-[#EFF5FA] ring-1 ring-[#005B96]/30' : 'border-[#E8ECEE]'}`}>
       <span className={`block text-[21px] font-semibold leading-none ${NUM} ${colorCls}`}>{n}</span>
       <span className="block text-[11px] text-[#8A95A1] mt-[5px] uppercase tracking-[0.03em]">{label}</span>
       <span className="block text-[10.5px] text-[#AEB8C2] mt-0.5">{sub}</span>
-    </div>
+    </button>
   );
 }
 
@@ -156,17 +163,7 @@ export default function VulnerabilitiesPanel({
   // Fold to DISTINCT findings by dedup_key (the backend's _fold_distinct truth —
   // keep the most-severe per group) so the tiles/status/bar/table all read the same
   // deduped count the panel shows up top, matching the register's "truth number".
-  const linkedDistinct = useMemo(() => {
-    const groups = new Map<string, any>();
-    const order: string[] = [];
-    for (const v of linked) {
-      const k = v.dedup_key || `_id:${v.vulnerability_id ?? v.link_id}`;
-      const cur = groups.get(k);
-      if (!cur) { groups.set(k, v); order.push(k); }
-      else if ((SEV_RANK_DISTINCT[(v.severity || '').toLowerCase()] ?? 5) < (SEV_RANK_DISTINCT[(cur.severity || '').toLowerCase()] ?? 5)) groups.set(k, v);
-    }
-    return order.map((k) => groups.get(k));
-  }, [linked]);
+  const linkedDistinct = useMemo(() => distinctFindings(linked), [linked]);   // shared with the asset-wide search, so both count the same rows
 
   // Picker items — same shape/derivation as the tab today (exclude already-linked).
   const vulnPickerItems = allVulnerabilities
@@ -195,6 +192,7 @@ export default function VulnerabilitiesPanel({
   const highN = sevCount('high');
   const medN = sevCount('medium');
   const lowN = sevCount('low');
+  const otherN = totalCount - critN - highN - medN - lowN;   // info + unrated: no tile of their own
   const pct = (n: number) => (totalCount > 0 ? `${((n / totalCount) * 100).toFixed(1)}% of total` : '—');
 
   const statusCounts = linkedDistinct.reduce<Record<string, number>>((acc, v) => {
@@ -204,9 +202,14 @@ export default function VulnerabilitiesPanel({
   }, {});
 
   // Local UI state — filtering/paginating the same `linked` list above; no extra fetch.
-  const [search, setSearch] = useState('');
-  const [sevFilter, setSevFilter] = useState<string | null>(null);
+  // Search + filters over the same distinct findings, in the URL (?c.vulns.q= &c.vulns.severity= ...).
+  const L = useListSearch(LISTS.vulns, linkedDistinct);
+  const sevFilter = L.s.filters.severity ?? null;
+  const statusFilter = L.s.filters.status ?? null;
   const [page, setPage] = useState(1);
+  const searchKey = JSON.stringify(L.s);
+  useEffect(() => { setPage(1); }, [searchKey]);
+  const toTable = () => window.setTimeout(() => document.querySelector('[data-list="vulns"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60);
   // When a linked finding is opened, show the register's full contextual summary
   // inline (replacing the list) with a back control — not just the severity cards.
   const [openVulnId, setOpenVulnId] = useState<number | null>(null);
@@ -266,21 +269,13 @@ export default function VulnerabilitiesPanel({
     </button>
   );
 
-  const filtered = linkedDistinct.filter((v) => {
-    if (sevFilter && (v.severity || '').toLowerCase() !== sevFilter) return false;
-    if (search) {
-      const q = search.toLowerCase();
-      if (!`${v.vuln_id || ''} ${v.title || ''}`.toLowerCase().includes(q)) return false;
-    }
-    return true;
-  });
+  const filtered = L.rows;
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const curPage = Math.min(page, totalPages);
   const pageRows = filtered.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
 
   const setSevAndReset = (s: string | null) => {
-    setSevFilter(s);
-    setPage(1);
+    if (s) L.toggle('severity', s); else if (sevFilter) L.toggle('severity', sevFilter);
   };
 
   const picker = (label: string) => (
@@ -416,25 +411,25 @@ export default function VulnerabilitiesPanel({
 
               {/* quick open/resolved posture line */}
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1 mt-2.5 text-[11.5px]">
-                <span className="text-[#8A95A1]"><b className={`text-[#B23A3A] ${NUM}`}>{openCount}</b> open of <b className={NUM}>{totalCount}</b></span>
-                <span className="text-[#8A95A1]"><b className={`text-[#C0682F] ${NUM}`}>{openHighPriority}</b> critical/high to fix first</span>
-                <span className="text-[#8A95A1]"><b className={`text-[#1F7A54] ${NUM}`}>{resolvedCount}</b> resolved</span>
+                <span className="text-[#8A95A1]"><b className={`text-[#B23A3A] ${NUM}`}><FindingsNum n={openCount} filters={{ asset: String(assetId) }} label="Open findings on this asset" /></b> open of <b className={NUM}><FindingsNum n={totalCount} filters={{ asset: String(assetId), state: 'all' }} label="Findings on this asset, open and closed" /></b></span>
+                <span className="text-[#8A95A1]"><b className={`text-[#C0682F] ${NUM}`}><FindingsNum n={openHighPriority} filters={{ asset: String(assetId), severity: 'critical,high' }} label="Open critical and high findings on this asset" /></b> critical/high to fix first</span>
+                <span className="text-[#8A95A1]"><b className={`text-[#1F7A54] ${NUM}`}><FindingsNum n={resolvedCount} filters={{ asset: String(assetId), state: 'closed' }} label="Resolved findings on this asset" /></b> resolved</span>
               </div>
             </div>
             <div className="grid grid-cols-4 gap-[10px] px-4 py-[15px]">
-              <SevTile n={critN} label="Critical" sub={pct(critN)} colorCls={SEV.critical.text} />
-              <SevTile n={highN} label="High" sub={pct(highN)} colorCls={SEV.high.text} />
-              <SevTile n={medN} label="Medium" sub={pct(medN)} colorCls={SEV.medium.text} />
-              <SevTile n={lowN} label="Low" sub={pct(lowN)} colorCls={SEV.low.text} />
+              {([['critical', 'Critical', critN], ['high', 'High', highN], ['medium', 'Medium', medN], ['low', 'Low', lowN]] as const).map(([k, label, n]) => (
+                <SevTile key={k} n={n} label={label} sub={pct(n)} colorCls={SEV[k].text} on={sevFilter === k} onClick={() => { L.toggle('severity', k); toTable(); }} />
+              ))}
             </div>
 
             <div className="border-t border-[#F0F3F5] px-4 py-[13px]">
-              <div className="text-[11px] text-[#8A95A1] mb-2">Findings by severity · {totalCount} total</div>
+              <div className="text-[11px] text-[#8A95A1] mb-2">Findings by severity · <FindingsNum n={totalCount} filters={{ asset: String(assetId), state: 'all' }} label="Findings on this asset, open and closed" /> total{otherN > 0 ? ` · ${otherN} informational or unrated (not coloured)` : ''}</div>
               <div className="flex h-[9px] rounded-full overflow-hidden bg-[#F0F3F5]">
                 <span className={SEV_DOT.critical} style={{ width: `${(critN / totalCount) * 100}%` }} />
                 <span className={SEV_DOT.high} style={{ width: `${(highN / totalCount) * 100}%` }} />
                 <span className={SEV_DOT.medium} style={{ width: `${(medN / totalCount) * 100}%` }} />
-                <span className={`flex-1 ${SEV_DOT.low}`} />
+                <span className={SEV_DOT.low} style={{ width: `${(lowN / totalCount) * 100}%` }} />
+                {/* the rest of the bar (track colour) is informational / unrated findings: it used to be painted as "low" */}
               </div>
             </div>
 
@@ -444,10 +439,12 @@ export default function VulnerabilitiesPanel({
                 {Object.entries(statusCounts).map(([key, n]) => {
                   const meta = statusMeta(key);
                   return (
-                    <span key={key} className="flex items-center gap-1.5 text-[11.5px] text-[#3A4653]">
+                    <button key={key} type="button" aria-pressed={statusFilter === key} data-status-count={key} data-count={n} onClick={() => { L.toggle('status', key); toTable(); }}
+                      title={`${n} finding${n === 1 ? '' : 's'} with status ${meta.label} — click to ${statusFilter === key ? 'clear the filter' : 'filter the findings below'}`}
+                      className={`flex items-center gap-1.5 text-[11.5px] text-[#3A4653] cursor-pointer rounded-md border px-1.5 py-[1px] bg-transparent hover:border-[#9cc0dd] ${statusFilter === key ? 'border-[#005B96] bg-[#EFF5FA]' : 'border-transparent'}`}>
                       <i className={`inline-block w-[7px] h-[7px] rounded-full ${meta.dot}`} />
                       {meta.label} · <b className={`text-[#0F1F2B] font-semibold ${NUM}`}>{n}</b>
-                    </span>
+                    </button>
                   );
                 })}
               </div>
@@ -462,22 +459,11 @@ export default function VulnerabilitiesPanel({
         <>
           {/* search / severity filter row */}
           <div className="flex flex-wrap items-center gap-[7px]">
-            <div className="relative w-[260px]">
-              <Search size={14} className="absolute left-[10px] top-1/2 -translate-y-1/2 text-[#AEB8C2] pointer-events-none" strokeWidth={1.8} />
-              <input
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                placeholder={`Search ${totalCount} findings by ID or title…`}
-                className="w-full h-[33px] rounded-[10px] border border-[#E8ECEE] bg-white pl-[30px] pr-2.5 text-[12px] text-[#0F1F2B] outline-none focus:border-[#005B96]"
-              />
-            </div>
+            <ListBar def={LISTS.vulns} list={L} className="basis-full" views="asset.vulnerabilities" />
             <button onClick={() => setSevAndReset(null)} className={FILTER_BTN(sevFilter === null)}>
               All {totalCount}
             </button>
-            {(['critical', 'high', 'medium', 'low'] as const).map((s) => (
+            {(['critical', 'high', 'medium', 'low', 'info'] as const).filter((s) => s !== 'info' || sevCount('info') > 0).map((s) => (
               <button key={s} onClick={() => setSevAndReset(s)} className={FILTER_BTN(sevFilter === s)}>
                 {cap(s)} {sevCount(s)}
               </button>
@@ -503,11 +489,12 @@ export default function VulnerabilitiesPanel({
                   <table className="border-collapse w-full">
                     <thead>
                       <tr>
-                        <th className={TH}>CVE / ID</th>
-                        <th className={TH}>Title</th>
-                        <th className={TH}>Severity</th>
-                        <th className={TH}>Status</th>
-                        <th className={TH}>Source</th>
+                        <th className={TH}><SortBtn list={L} k="vuln_id">CVE / ID</SortBtn></th>
+                        <th className={TH}><SortBtn list={L} k="title">Title</SortBtn></th>
+                        <th className={TH} title="What the finding attaches to on this asset: component and port, as the scanner reported them">Attached to</th>
+                        <th className={TH}><SortBtn list={L} k="severity">Severity</SortBtn></th>
+                        <th className={TH}><SortBtn list={L} k="status">Status</SortBtn></th>
+                        <th className={TH}><SortBtn list={L} k="source">Source</SortBtn></th>
                         <th className={TH + ' text-right'}>Actions</th>
                       </tr>
                     </thead>
@@ -520,7 +507,8 @@ export default function VulnerabilitiesPanel({
                         return (
                           <tr key={`${vuln.vulnerability_id}-${vuln.link_id || 'link'}`} className="hover:bg-[#F7FBFA]">
                             <td className={TD + ' ' + MONO + ' text-[10.5px] text-[#8A95A1] whitespace-nowrap'}>
-                              {vuln.vuln_id || `VULN-${vuln.vulnerability_id}`}
+                              <Mark text={vuln.vuln_id || `VULN-${vuln.vulnerability_id}`} q={L.q} />
+                              {vuln.cve_id && <div className="text-[#3A4653]"><Mark text={vuln.cve_id} q={L.q} /></div>}
                             </td>
                             <td className={TD}>
                               <button
@@ -528,8 +516,19 @@ export default function VulnerabilitiesPanel({
                                 className="text-left font-semibold text-[#0F1F2B] text-[11.8px] hover:text-[#014A81] hover:underline"
                                 style={{ overflowWrap: 'anywhere' }}
                               >
-                                {vuln.title || `Vulnerability #${vuln.vulnerability_id}`}
+                                <Mark text={vuln.title || `Vulnerability #${vuln.vulnerability_id}`} q={L.q} />
                               </button>
+                            </td>
+                            <td className={TD + ' text-[11px]'}>
+                              {vuln.affected_component && (
+                                <button type="button" onClick={() => jumpInAsset({ tab: 'overview' , ov: 'software', list: 'packages', q: String(vuln.affected_component) })}
+                                  title={`Component “${vuln.affected_component}” — open the installed packages of this asset searched for it`}
+                                  className="mr-1 max-w-[180px] truncate align-middle cursor-pointer rounded-md border border-[#cfe0f0] bg-[#EFF5FA] px-1.5 py-[1px] text-[10.5px] font-semibold text-[#014A81] hover:border-[#005B96]">
+                                  <Mark text={vuln.affected_component} q={L.q} />
+                                </button>
+                              )}
+                              {vuln.affected_port != null && <span className={MONO + ' text-[10.5px]'}><Spec spec={{ kind: 'port', value: vuln.affected_port }}>port <Mark text={vuln.affected_port} q={L.q} /></Spec></span>}
+                              {!vuln.affected_component && vuln.affected_port == null && <span className="text-[#AEB8C2]">—</span>}
                             </td>
                             <td className={TD}>
                               <Chip text={vuln.severity || 'unknown'} cls={sevTone.chip} />

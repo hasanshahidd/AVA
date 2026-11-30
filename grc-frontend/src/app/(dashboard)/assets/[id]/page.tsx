@@ -7,6 +7,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTabParam } from '@/lib/useTabParam';
+import { BackLink } from '@/components/interactive/BackLink';
 import { apiClient, assetsApi, compliancePluginsApi, criticalityApi, entityExtrasApi, ermApi, evidenceApi, riskPostureApi, vulnManagementApi } from '@/lib/api';
 import type { IacaItem, IscaItem } from '@/lib/api';
 import type { ITAsset } from '@/types';
@@ -41,6 +42,8 @@ import nextDynamic from 'next/dynamic';
 // rendered above the existing ComplianceTab content.
 import { AssetModal, type AssetFormSection } from '../AssetModal';
 import HostApplicationsPanel from './_host-applications-panel';
+import AssetSearch from './_asset-search';
+import { ASSET_TAB_EVENT } from './_card-defs';
 import { PlatformDetails, PLATFORM_META } from './_platform-detail-card';
 import AssetOverviewDesign from './_overview-design';
 import AssetRecordShell from './_AssetRecordShell';
@@ -361,8 +364,14 @@ export default function AssetDetailPage() {
     'overview', 'details', 'compliance', 'controls', 'evidence', 'risks',
     'vulnerabilities', 'criticality', 'trajectory', 'mapping-recommendations',
     'software', 'relationships', 'discovery', 'lifecycle', 'assignments',
-    'activity', 'alerts', 'notes', 'history', 'sbp', 'licenses',
+    'activity', 'alerts', 'notes', 'history', 'sbp', 'licenses', 'advisories',
   ]);
+  // The asset-wide search and the specification menus switch tabs by event (the tab is local state here).
+  useEffect(() => {
+    const on = (e: Event) => setActiveTab((e as CustomEvent).detail as TabType);
+    window.addEventListener(ASSET_TAB_EVENT, on);
+    return () => window.removeEventListener(ASSET_TAB_EVENT, on);
+  }, [setActiveTab]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editSection, setEditSection] = useState<AssetFormSection | undefined>(undefined);
@@ -688,9 +697,7 @@ export default function AssetDetailPage() {
       <div className="flex h-64 flex-col items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600">
         <AlertCircle className="mb-2 h-8 w-8" />
         <p>Failed to load asset details</p>
-        <Link href="/assets" className="mt-4 text-blue-600 hover:underline">
-          Back to Assets
-        </Link>
+        <BackLink fallback="/assets?tab=inventory" fallbackLabel="Assets" icon={null} className="mt-4 text-blue-600 hover:underline" />
       </div>
     );
   }
@@ -887,7 +894,8 @@ export default function AssetDetailPage() {
 
   return (
     <>
-      <AssetRecordShell asset={asset} overviewData={overviewData} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}>
+      <AssetRecordShell asset={asset} overviewData={overviewData} displayName={displayName} sections={sections} activeTab={activeTab} onTab={setActiveTab} tabCounts={tabCounts} canEdit={canEdit} canDelete={canDelete} getIcon={getAssetIcon} onAssessRisk={() => assessRiskMutation.mutate()} assessing={assessRiskMutation.isPending} onEdit={() => { setEditSection(undefined); setShowEditModal(true); }} onLifecycle={() => setShowLifecycleModal(true)} onCisScans={() => router.push(`/compliance-plugins/asset/${assetId}`)} onRiskPosture={() => router.push(`/risk-posture/asset/${assetId}`)} onRunSurfacePentest={(isSurface || outsideOnly) ? () => router.push(`/pentest?new=run&asset=${assetId}`) : undefined} onDelete={() => setShowDeleteConfirm(true)}
+        search={<AssetSearch A={overviewData} asset={asset} advisories={advByAsset?.items} />}>
             {activeTab === 'overview' && (
               <>
                 {/* External (EASM) assets: scanning-scope authorization sits above

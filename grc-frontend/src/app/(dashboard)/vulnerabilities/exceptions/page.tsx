@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { FileCheck, Filter, Loader2 } from 'lucide-react';
 import { vulnManagementApi } from '@/lib/api';
 import { PageLoader } from '@/components/ui';
+import { Drill } from '@/components/interactive';
+import { useUrlFilters } from '@/lib/interactive/useUrlFilters';
 
 const STATES = ['all', 'requested', 'approved', 'denied', 'expired', 'revoked'] as const;
 type State = (typeof STATES)[number];
@@ -27,7 +28,10 @@ const SEVERITY_STYLES: Record<string, string> = {
 };
 
 export default function ExceptionsQueuePage() {
-  const [state, setState] = useState<State>('requested');
+  // The state filter lives in the URL (?r.state=approved): a copied link reopens the same queue, Back undoes a click.
+  const url = useUrlFilters('r');
+  const state: State = (STATES as readonly string[]).includes(url.text('state')) ? (url.text('state') as State) : 'requested';
+  const setState = (s: State) => url.set('state', s === 'requested' ? null : s);
 
   const { data, isLoading } = useQuery({
     queryKey: ['exception-queue', state],
@@ -73,7 +77,7 @@ export default function ExceptionsQueuePage() {
           ) : (
             <>
               <p className="text-xs text-slate-500 mb-3">
-                {data.total} total in {state === 'all' ? 'any state' : `state '${state}'`}. Showing {data.rows.length}.
+                <b data-register-total={data.total}>{data.total}</b> total in {state === 'all' ? 'any state' : `state '${state}'`}. Showing {data.rows.length}.
               </p>
               <table className="w-full text-sm">
                 <thead className="text-xs text-slate-500 border-b border-slate-200">
@@ -102,7 +106,10 @@ export default function ExceptionsQueuePage() {
                           {r.title}
                         </span>
                       </td>
-                      <td className="text-xs font-mono text-slate-600">{r.cve_id || '—'}</td>
+                      <td className="text-xs font-mono text-slate-600">
+                        {/* the relation seen from an exception: every finding that carries the same CVE */}
+                        {r.cve_id ? <Drill as="span" variant="text" scope="none" entity="findings" filters={{ cve: String(r.cve_id).toLowerCase(), state: 'all' }} label={`Findings with ${r.cve_id}`} title={`Findings with ${r.cve_id}, every state`}>{r.cve_id}</Drill> : '—'}
+                      </td>
                       <td className={`text-xs capitalize ${SEVERITY_STYLES[r.severity] || ''}`}>{r.severity}</td>
                       <td className="text-xs text-slate-700">
                         {r.composite_priority != null ? Number(r.composite_priority).toFixed(1) : '—'}
