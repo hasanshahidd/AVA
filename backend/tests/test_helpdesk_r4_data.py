@@ -134,6 +134,8 @@ def test_line_manager_comes_from_the_directory_and_only_they_can_act(env):
         approvals.cast_vote(db, 1, ap.id, "hd@x", "approve")
     approvals.cast_vote(db, 1, ap.id, "mgr@x", "approve")
     assert ap.state == "approved"
+    vote = approvals.approval_detail(db, 1, t.id)["votes"][0]
+    assert (vote["approver"], vote["approver_name"]) == ("mgr@x", "Mgr")  # r12: the name, email kept
 
 
 def test_no_manager_falls_back_to_team_lead_then_help_desk_admin(env):
