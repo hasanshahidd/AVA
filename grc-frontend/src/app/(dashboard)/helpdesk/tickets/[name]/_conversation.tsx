@@ -112,7 +112,8 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   const { data: attachData, reload: reloadAttachments } = useHd<any>(`${base}/attachments`);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
-  const attachments: any[] = attachData?.attachments || [];
+  // qa5: a file waiting in the composer is not on the ticket yet; it joins the list when the reply / note is sent
+  const attachments: any[] = (attachData?.attachments || []).filter((a: any) => !files.some((f) => f.id === Number(a.id)));
   const cannedList: any[] = canned?.responses || [];
 
   const groups = useMemo(() => {
