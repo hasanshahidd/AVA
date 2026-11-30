@@ -1,0 +1,112 @@
+/**
+ * The sub-page maps for Help Desk Settings, Governance and Integrations: which sub-pages each
+ * area has (left sub-nav), where a concept lives when the other area only links to it (one place
+ * per concept), and where the old `?tab=` URLs go now so saved links keep working.
+ * Pure data + string helpers (no React), so scripts/helpdesk-subpages.selfcheck.mjs can test it.
+ * Private file: not a route.
+ */
+
+export type NavItem = {
+  key: string;
+  label: string;
+  href: string;
+  /** Set when the concept is managed in another area: the item links there (shown with an arrow). */
+  elsewhere?: string;
+};
+export type NavGroup = { label: string; items: NavItem[] };
+
+export const SETTINGS = "/helpdesk/settings";
+export const GOVERNANCE = "/helpdesk/admin/governance";
+export const INTEGRATIONS = "/helpdesk/integrations";
+
+const s = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${SETTINGS}/${seg}` });
+const g = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${GOVERNANCE}/${seg}` });
+const inG = (key: string, label: string, seg = key): NavItem => ({ ...g(key, label, seg), elsewhere: "Governance" });
+const inS = (key: string, label: string, seg = key): NavItem => ({ ...s(key, label, seg), elsewhere: "Settings" });
+
+// One home per concept: priorities and SLA live in Settings; the priority matrix, categories,
+// departments and support groups live in Governance. The other area lists them as links.
+export const SETTINGS_NAV: NavGroup[] = [
+  { label: "Workspace", items: [s("general", "General"), s("email", "Email accounts"), s("email-rules", "Email rules and intake"), s("notifications", "Channel notifications")] },
+  { label: "People", items: [s("agents", "Agents"), s("agent-statuses", "Agent statuses"), inG("departments", "Departments")] },
+  {
+    label: "Tickets",
+    items: [s("ticket-statuses", "Ticket statuses"), s("ticket-types", "Ticket types"), s("priorities", "Priorities"),
+      inG("priority-matrix", "Priority matrix"), inG("categories", "Incident categories"), s("tags", "Tags"),
+      s("templates", "Templates"), s("custom-fields", "Custom fields")],
+  },
+  { label: "Service levels", items: [s("sla", "SLA policies"), s("sla-targets", "Priority targets"), s("holidays", "Holiday lists"), inG("support-groups", "Support groups")] },
+  { label: "Feedback and AI", items: [s("feedback", "Feedback options"), s("rca", "AI settings")] },
+];
+
+export const GOVERNANCE_NAV: NavGroup[] = [
+  {
+    label: "ITSM rules",
+    items: [g("priority-matrix", "Priority matrix"), inS("priorities", "Priorities"), inS("sla", "SLA policies"),
+      g("change-types", "Change types"), g("risk-matrix", "Risk matrix"), g("cab", "CAB"), g("transitions", "State transitions"),
+      g("categories", "Incident categories"), g("kpis", "KPI targets")],
+  },
+  { label: "Org mapping", items: [g("departments", "Departments"), g("roles", "Roles"), g("support-groups", "Support groups")] },
+];
+
+/** Integrations: the connector catalogue (one item per category, counts filled in by the page) + intake tools. */
+export const INTEGRATIONS_TOOLS: NavItem[] = [
+  { key: "api-keys", label: "API keys", href: `${INTEGRATIONS}/api-keys` },
+  { key: "webhooks", label: "Webhooks", href: `${INTEGRATIONS}/webhooks` },
+  { key: "itsm-sync", label: "Two-way ITSM sync", href: `${INTEGRATIONS}/itsm-sync` },
+  { key: "powerbi", label: "Power BI / OData feed", href: `${INTEGRATIONS}/powerbi` },
+  { key: "network", label: "Network monitoring", href: `${INTEGRATIONS}/network` },
+  { key: "directory", label: "Directory sync", href: `${INTEGRATIONS}/directory` },
+];
+
+/** Connector categories in display order, with plain names (backend registry `category`). */
+export const CONNECTOR_CATEGORIES: [string, string][] = [
+  ["ticketing", "Ticketing"], ["cmdb", "CMDB"], ["siem", "SIEM"], ["edr", "Endpoint / EDR"], ["identity", "Identity"],
+  ["directory", "Directory"], ["collab", "Collaboration"], ["transcribe", "Transcription"], ["pentest", "Pen-test"],
+  ["easm_source", "External attack surface"],
+];
+export const categoryLabel = (c: string): string =>
+  CONNECTOR_CATEGORIES.find(([k]) => k === c)?.[1] ?? c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
+
+// ── old URLs ────────────────────────────────────────────────────────────────
+/** Old Settings `?tab=` keys → sub-page. Missing keys keep their name as the sub-page. */
+const SETTINGS_TABS: Record<string, string> = {
+  email: `${SETTINGS}/email-rules`,
+  departments: `${GOVERNANCE}/departments`,
+};
+const SETTINGS_KEYS = new Set(["general", "notifications", "agents", "agent-statuses", "ticket-statuses", "ticket-types",
+  "priorities", "tags", "templates", "custom-fields", "sla", "sla-targets", "holidays", "feedback", "rca"]);
+/** Old Governance `?tab=` keys → sub-page. */
+const GOVERNANCE_TABS: Record<string, string> = {
+  priority: `${GOVERNANCE}/priority-matrix`, sla: `${SETTINGS}/sla`, "change-types": `${GOVERNANCE}/change-types`,
+  risk: `${GOVERNANCE}/risk-matrix`, cab: `${GOVERNANCE}/cab`, transitions: `${GOVERNANCE}/transitions`,
+  categories: `${GOVERNANCE}/categories`, kpis: `${GOVERNANCE}/kpis`, departments: `${GOVERNANCE}/departments`,
+  roles: `${GOVERNANCE}/roles`, groups: `${GOVERNANCE}/support-groups`,
+};
+
+/**
+ * Where an old area URL (`/helpdesk/settings?tab=email&sub=rules`) goes now: the sub-page, with every other
+ * query parameter kept (`/helpdesk/settings/email-rules?sub=rules`). An unknown or missing tab opens the
+ * area's first sub-page.
+ */
+export function legacyTarget(area: "settings" | "governance" | "integrations", search: string): string {
+  const sp = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const tab = sp.get("tab") || "";
+  sp.delete("tab");
+  let path: string;
+  if (area === "settings") path = SETTINGS_TABS[tab] ?? (SETTINGS_KEYS.has(tab) ? `${SETTINGS}/${tab}` : `${SETTINGS}/general`);
+  else if (area === "governance") path = GOVERNANCE_TABS[tab] ?? `${GOVERNANCE}/priority-matrix`;
+  else path = `${INTEGRATIONS}/connectors`;
+  const rest = sp.toString();
+  return rest ? `${path}?${rest}` : path;
+}
+
+/** The nav item a path belongs to (longest href that is the path or a parent of it). */
+export function activeItem(groups: NavGroup[], path: string): NavItem | null {
+  let best: NavItem | null = null;
+  for (const it of groups.flatMap((x) => x.items)) {
+    if (it.elsewhere) continue;
+    if ((path === it.href || path.startsWith(`${it.href}/`)) && (!best || it.href.length > best.href.length)) best = it;
+  }
+  return best;
+}

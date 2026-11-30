@@ -18,12 +18,13 @@ export function ItsmSyncSection() {
   const rows = Array.isArray(conns.data) ? conns.data : [];
   return (
     <Section title="Two-way ITSM sync"
-      description="Keep Help Desk tickets and their copies in ServiceNow, Jira, BMC Helix and other ticketing tools in step, both ways.">
+      description="Keep Help Desk tickets and their copies in ServiceNow, Jira, BMC Helix and other ticketing tools in step, both ways."
+      action={<Link href="/helpdesk/integrations/connectors?cat=ticketing" className="inline-flex h-8 items-center rounded-[9px] border border-[#E2E5EC] bg-white px-3 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F6F7FB]">Connect a ticketing tool</Link>}>
       {conns.error ? <ErrorBanner msg={conns.error} /> : conns.loading ? <Loading what="ticketing connections" /> : rows.length === 0 ? (
         <div className="space-y-2">
           <Empty icon={ArrowLeftRight} title="Connect your ticketing tool first"
-            hint="Add ServiceNow, Jira Service Management, BMC Helix, Halo, Broadcom, Freshservice, Zendesk or ManageEngine under Administration → Connectors, then come back here to set up two-way sync." />
-          <p className="m-0 text-center text-[12.5px]"><Link href="/admin?tab=connectors" className="font-medium text-[#005B96] underline">Open Administration → Connectors</Link></p>
+            hint="Connect ServiceNow, Jira Service Management, BMC Helix, Halo, Broadcom, Freshservice, Zendesk, ManageEngine or TOPdesk first, then come back here to set up two-way sync." />
+          <p className="m-0 text-center text-[12.5px]"><Link href="/helpdesk/integrations/connectors?cat=ticketing" className="font-medium text-[#005B96] underline">Open the ticketing connectors</Link></p>
         </div>
       ) : (
         <Table head={["Connection", "Two-way sync", "Linked tickets", "Errors (24h)", "Last poll", ""]}>
