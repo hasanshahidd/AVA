@@ -277,7 +277,8 @@ def _value(f: forms.Field, opts, raw: str, redact) -> Optional[tuple]:
         if raw.lower() not in ("true", "false"):
             return None
         return raw.lower() == "true", "Yes" if raw.lower() == "true" else "No"
-    text = (redact.text(raw) if redact else raw).strip()[: f.max_chars]
+    text = (redact.text(raw) if redact else raw).strip()
+    text = (forms.detail_lines(text) if f.detail_lines else text)[: f.max_chars]
     return (text, text[:80] + ("…" if len(text) > 80 else "")) if text else None
 
 

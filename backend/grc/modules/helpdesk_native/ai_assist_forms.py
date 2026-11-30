@@ -35,6 +35,33 @@ SR_URGENCY: list[Opt] = [("low", "Whenever, it's not blocking me"), ("medium", "
                          ("high", "Urgent, I can't work until it's fixed")]
 AFFECTED: list[Opt] = [("low", "Just me"), ("medium", "My team"), ("high", "The whole branch or many people")]
 
+_LABEL_PREFIX = re.compile(r"^\s*(?:[-*•]\s*)?label\s*:\s*", re.I)
+_ASK_TAIL = re.compile(r"\s*(?::\s*_*|\?|\.)\s*$")
+_NEEDED = re.compile(r"\s+(?:needed|required)$", re.I)
+
+
+def detail_lines(text: str) -> str:
+    """qa5 B1: missing details as "Which account or system: ___" lines. The AI copied the prompt's 'Label: ___'
+    literally ("Label: Which account or system?", "Label: Username needed."): drop a leading "Label:" and give
+    that line, or any line ending in a bare ":", its blank."""
+    out = []
+    for line in text.splitlines():
+        labelled = bool(_LABEL_PREFIX.match(line))
+        s = _LABEL_PREFIX.sub("", line).rstrip()
+        if labelled or (s.endswith(":") and s.strip() != ":"):
+            name = _NEEDED.sub("", _ASK_TAIL.sub("", s)).strip()
+            if not name:
+                continue  # a bare "Label:" says nothing
+            s = f"{name}: ___"
+        out.append(s)
+    return "\n".join(out).strip()
+
+
+def _detail_hint(rewrite: str, example: str) -> str:
+    return (f"{rewrite}, one fact per line, keeping every fact they gave; then one line per detail the team will "
+            f"need that is still missing: the detail's name, a colon and three underscores (e.g. {example}). Never "
+            f"write the word 'Label'. Never invent names, dates or account details.")
+
 
 @dataclass(frozen=True)
 class Field:
@@ -52,6 +79,7 @@ class Field:
     only: tuple = ()                 # offered only while the form's process is one of these
     match: bool = False              # open-ended list: the option must share words with the text (ai_relevance)
     grounded: bool = False           # text taken FROM the typed text: its words must be in it (ai_relevance)
+    detail_lines: bool = False       # a rewrite ending in "Which account or system: ___" lines (detail_lines())
 
 
 @dataclass(frozen=True)
@@ -376,12 +404,11 @@ FORMS: dict[str, Form] = {
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
         Field("impact", "Who is it for?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
         # owner (deploy 4): refine what they typed into a clear request for THIS item; missing details as
-        # "Label: ___" lines. The portal sends the typed notes as text only, so this is a rewrite, not a rival draft.
-        Field("notes", "Anything else we should know?", "text", max_chars=1500,
-              hint="rewrite the typed notes into a clear request for this item, one fact per line, keeping every fact "
-                   "they gave; then one line per detail the team will need that is still missing, written as "
-                   "'Label: ___' (e.g. for a password reset: which account or system, username, locked or forgotten, "
-                   "needed by). Never invent names, dates or account details."),
+        # "Username: ___" lines. The portal sends the typed notes as text only, so this is a rewrite, not a rival draft.
+        Field("notes", "Anything else we should know?", "text", max_chars=1500, detail_lines=True, hint=_detail_hint(
+            "rewrite the typed notes into a clear request for this item",
+            "for a password reset: 'Which account or system: ___', 'Username: ___', 'Locked or forgotten: ___', "
+            "'Needed by: ___'")),
     )),
     "change_plan": Form(PROCESSES_MANAGE, "A change manager writing the plan of a change.",
                         texts=("subject", "description", "implementation_plan", "test_plan", "backout_plan"), fields=(
