@@ -30,7 +30,7 @@ export type CisAssetRow = {
 };
 export type CisResultRow = {
   plugin_id: number; rule_id: string; title: string; severity: string | null; benchmark: string; status: string;
-  started_at?: string | null; asset_id: number; asset_name: string; family: string;
+  started_at?: string | null; asset_id: number | null; asset_name: string; family: string;
 };
 
 /** Canonical CIS pass rate = passed / (passed + failed); errors and skips are left out. */
@@ -230,7 +230,7 @@ export const cisResults: EntityDef<CisResultRow> = {
   },
   groups: async (f, by, o) => count(applyCisResultFilters(await loadCisResults(f), f, o?.q, o?.matchOn), (r) => resultGroup(r, by), (k, r) => resultGroupLabel(k, r, by)),
   rowKey: (r) => `${r.asset_id}:${r.plugin_id}`,
-  rowHref: (r) => `/compliance-plugins/asset/${r.asset_id}`,
+  rowHref: (r) => (r.asset_id ? `/compliance-plugins/asset/${r.asset_id}` : null),   // a teammate's run with no asset has no page
   defaultSort: '-severity',
   title: (f) => {
     const st = f.status ? dec.include(f.status).map((v) => optLabel(STATUSES, v)).join(' or ') : 'All';
