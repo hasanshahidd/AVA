@@ -196,8 +196,49 @@ def thread_text(db: Session, tid, ticket: HDTicket, masker: Masker, with_resolut
             for label, value in (("root cause", p.root_cause), ("workaround", p.workaround)):  # deploy 4: + workaround
                 if plain(value):
                     lines.append(f"Linked problem #{p.id} {label}: {plain(value)}")
+    lines += context_lines(db, tid, ticket)
     text = "\n".join(masker.text(line) for line in lines)
     return text[:MAX_THREAD_CHARS]
+
+
+def context_lines(db: Session, tid, ticket: HDTicket) -> list:
+    """r14: the rest of what the service desk knows about a ticket, for every AI action on it: the affected CI,
+    its own APPROVED root-cause analysis (cause + fix steps; a draft is not evidence), and the outcome of the
+    changes raised from it or the ticket a change was raised from. Never raises: context is best effort."""
+    out = []
+    try:
+        from ...models import HDConfigurationItem, HDRcaAnalysis
+        if ticket.ci_id:
+            ci = db.query(HDConfigurationItem).filter(HDConfigurationItem.id == ticket.ci_id).first()
+            if ci is not None and getattr(ci, "name", None):
+                out.append(f"Affected CI: {ci.name}")
+        rca = (db.query(HDRcaAnalysis).filter(HDRcaAnalysis.tenant_id == tid, HDRcaAnalysis.incident_id == ticket.id,
+                                             HDRcaAnalysis.approved_by.isnot(None))
+               .order_by(HDRcaAnalysis.created_at.desc()).first())
+        if rca is not None:
+            report = rca.report if isinstance(rca.report, dict) else {}
+            cause = plain(rca.approved_root_cause) or plain((report.get("probable_cause") or {}).get("statement"))
+            if cause:
+                out.append(f"Approved RCA root cause: {cause}")
+            steps = [s for s in (plain(x.get("action")) for x in (report.get("fix_steps") or [])
+                                 if isinstance(x, dict)) if s]
+            if steps:
+                out.append("Approved RCA fix steps: " + " ".join(f"{i}. {x}" for i, x in enumerate(steps, 1)))
+        for c in (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.process == "change",
+                                            HDTicket.origin_ticket_id == ticket.id).limit(3).all()):
+            pir = json.loads(c.pir) if c.pir else {}
+            outcome = str(pir.get("outcome") or "").replace("_", " ")
+            state = (c.approval_state or "draft").replace("_", " ")
+            out.append(f"Linked change #{c.id} ({state}): {c.subject or ''}"
+                       + (f"; review outcome: {outcome}" if outcome else ""))
+        if (ticket.process or "") == "change" and ticket.origin_ticket_id:
+            o = db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.id == ticket.origin_ticket_id).first()
+            if o is not None:
+                out.append(f"Raised from {o.process or 'incident'} #{o.id}: {o.subject or ''}")
+    except Exception:  # noqa: BLE001 — a missing table or odd JSON never blocks the AI action
+        db.rollback()
+        logger.info("kb_ai.context_lines skipped for ticket %s", getattr(ticket, "id", None), exc_info=True)
+    return out
 
 
 def _linked_problems(db: Session, tid, ticket: HDTicket) -> list:
