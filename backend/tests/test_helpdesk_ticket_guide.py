@@ -73,6 +73,7 @@ def test_nobody_eligible_says_why(db, case, words):
                "no_role": [_user(db, "b@bank", role=False)]}[case]
     out = ticket_guide.assign_block(db, T, _ticket(db, *members))
     assert out["eligible"] == [] and words in out["reason"] and "IT Helpdesk" in out["reason"]
+    assert out["fix"]["href"].startswith("/helpdesk/agents?team=") and out["fix"]["label"] == "Add an agent to IT Helpdesk"
 
 
 def test_no_team_means_no_block(db):

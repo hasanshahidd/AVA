@@ -104,6 +104,7 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
           {canEdit && people.length === 0 && !t.agent ? (
             <p className="m-0 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11.5px] leading-snug text-amber-800">
               {data?.assign?.reason || "No agent can take tickets yet: give someone the Help Desk agent role."}
+              {data?.assign?.fix && <Link href={data.assign.fix.href} className="mt-1 block font-semibold text-[var(--color-base)] hover:underline">{data.assign.fix.label}</Link>}
             </p>
           ) : (
             <ComboBoxInput ariaLabel="Assignee" value={t.agent || ""} allowCustom={false} displayLabelInsteadOfValue

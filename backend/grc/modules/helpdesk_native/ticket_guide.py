@@ -36,12 +36,15 @@ def assign_block(db: Session, tid: int, t) -> dict:
         elif not db.query(HDAgent.id).filter(HDAgent.tenant_id == tid, HDAgent.user.in_(members),
                                              HDAgent.is_active.isnot(False)).first():
             reason = (f"No one in {name} is an active Help Desk agent: add them as agents "
-                      "(Help Desk → Agents), or pick another team.")
+                      "(Agents & access), or pick another team.")
         else:
             reason = (f"No agent in {name} can take tickets: give someone the Help Desk agent role "
                       "(view and edit tickets) in Administration → Roles.")
-    return {"team": team.name, "eligible": [{"email": e, "name": names.get(e) or e} for e in emails],
-            "reason": reason}
+    out = {"team": team.name, "eligible": [{"email": e, "name": names.get(e) or e} for e in emails],
+           "reason": reason}
+    if reason:  # r13: the note links straight to the fix, filtered to this team
+        out["fix"] = {"href": f"/helpdesk/agents?team={team.id}", "label": f"Add an agent to {team.name}"}
+    return out
 
 
 def auto_close_days(db: Session, tid: int) -> Optional[int]:
