@@ -24,7 +24,7 @@ import { ctemScopesApi, vulnManagementApi, apiClient } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AiControlProposalsPanel } from './_components/AiControlProposalsPanel';
 import { useQuery as useIxQuery } from '@tanstack/react-query';
-import { Drill } from '@/components/interactive';
+import { Drill, matches, usePageFilters } from '@/components/interactive';
 import { findingsSummary } from '@/lib/interactive/api';
 import { FindingsTotal } from '@/components/interactive/FindingsNum';
 import type { Filters } from '@/lib/interactive/filters';
@@ -222,7 +222,10 @@ export default function CtemScopesRedesign() {
     queryKey: ['ctem-portfolio'],
     queryFn: async () => (await ctemScopesApi.portfolio()).data,
   });
-  const SCOPES: Scope[] = data?.scopes ?? [];
+  // The page search (?pf.q) narrows the portfolio to the scopes whose name or owner matches; every portfolio
+  // number below is summed over SCOPES, so it recounts. (Per-scope counts come from the scope resolver.)
+  const pf = usePageFilters();
+  const SCOPES: Scope[] = (data?.scopes ?? []).filter((x) => !pf.filters.q || matches(pf.filters.q, x.name, x.owner ?? '', ...(x.machines ?? []).map((m) => m.name)));
 
   // ── Validate progress poll — the AI mapping run is a backend thread ────────
   const pollScopeId = selId ?? (data?.scopes?.[0]?.id ?? null);

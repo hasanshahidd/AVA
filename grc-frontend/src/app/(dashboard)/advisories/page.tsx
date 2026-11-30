@@ -117,7 +117,7 @@ export default function AdvisoriesPage() {
 
   // Filters live in the URL: ?f.* (this list: search, "Match on", facets) and ?pf.* (page cross-filter set by
   // Ctrl+click on a tile). Both narrow the list; tiles follow the page cross-filter only (KIT count rule).
-  const [s, setS] = useUrlSmartSearch('f');
+  const [s, setS] = useUrlSmartSearch('pf', 'f');
   const pf = usePageFilters();
 
   const { data, isLoading, error } = useQuery({
@@ -414,7 +414,7 @@ export default function AdvisoriesPage() {
             </span>
           )}
           <div className="min-w-[280px] flex-1">
-            <SmartSearch entity="advisories" value={s} onChange={setS} placeholder="Search advisories: title, CVE, source, product…">
+            <SmartSearch entity="advisories" value={s} onChange={setS} chips={false} placeholder="Search advisories: title, CVE, source, product…">
               <span className="whitespace-nowrap text-xs cw-text-muted"><b className="cw-text-default" data-register-total={filtered.length}>{filtered.length}</b> of {advisories.length}</span>
             </SmartSearch>
           </div>

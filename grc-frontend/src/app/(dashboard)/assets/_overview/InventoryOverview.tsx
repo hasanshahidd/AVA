@@ -44,8 +44,8 @@ import {
   alpha, nfmt, pctOf, plural, share, type Tone,
 } from '../../dashboard/_components/kit';
 import { BarList, StackBar, type BarRow, type Part } from '../../dashboard/_components/charts';
-import { Drill, FilterChips, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, type Datum, type Filters } from '@/components/interactive';
-import { ASSET_FACETS } from '@/lib/interactive/assetBasis';
+import { Drill, BarList as DBarList, LegendRows as DLegendRows, StackBar as DStackBar, TileMenu, merge, usePageFilters, type Datum, type Filters } from '@/components/interactive';
+import { ASSET_FACETS, applyAssetFilters, loadAssets } from '@/lib/interactive/assetBasis';
 import { getEntity } from '@/lib/interactive/entities';
 import { usePageEntity } from '@/lib/interactive/pageFilters';
 
@@ -109,6 +109,16 @@ function Go({ href, ...rest }: { href: string; className?: string; title?: strin
    backend pass), so a number and the list its drill opens are the same rows. scope="none": these
    numbers are server sums, so the page has no cross-filter to merge in. */
 const ALL: Filters = { scope: 'all' };
+/** The page search and Filters (?pf.*) as the asset set every card counts over; ids undefined = the whole estate.
+ *  The same applyAssetFilters the drawers run, so a card number and its drawer stay one computation. */
+function useScope(): { on: boolean; ids?: number[]; f: Filters } {
+  const pf = usePageFilters();
+  const q = useQuery({ queryKey: ['assets', 'overview-scope', pf.filters], enabled: pf.active, staleTime: 30_000,
+    queryFn: async () => applyAssetFilters(await loadAssets(), { ...ALL, ...pf.filters }).map((a) => a.id) });
+  return { on: pf.active, ids: pf.active ? q.data : undefined, f: pf.filters };
+}
+/** GET the whole estate, or POST the filtered asset set (an id list does not fit a query string). */
+const overview = async (path: string, ids?: number[]) => (ids ? await apiClient.post(path, { ids }) : await apiClient.get(path)).data;
 const lc = (s: string) => s.trim().toLowerCase();
 /** The filter value behind a server label: the facet option with that label, else the lower-cased label. */
 const facetValue = (key: string, label: string) =>
@@ -119,7 +129,9 @@ function D({ f, n, label, variant = 'text', as = 'span', className, children, en
   entity?: 'assets' | 'findings'; title?: string;
 }) {
   // an explicit `scope: ''` drops the all-rows basis (for numbers counted over managed assets only)
-  return <Drill entity={entity} scope="none" filters={entity === 'assets' ? { ...ALL, ...f } : f} count={n} label={label} title={title} variant={variant} as={as} className={className}>{children ?? nfmt(n)}</Drill>;
+  const sc = useScope();
+  const filters = entity === 'assets' ? merge(sc.f, { ...ALL, ...f }) : sc.ids ? { ...f, asset: sc.ids.join(',') || '0' } : f;
+  return <Drill entity={entity} scope="none" filters={filters} count={n} label={label} title={title} variant={variant} as={as} className={className}>{children ?? nfmt(n)}</Drill>;
 }
 /** An assets number whose members are a known id list (scores, product hosts). Plain text until the ids are loaded. */
 function Ids({ ids, n, label, title, className, children }: { ids?: (number | string)[]; n: number; label: string; title: string; className?: string; children?: ReactNode }) {
@@ -178,10 +190,12 @@ export default function InventoryOverview() {
   // Ctrl+click on an asset figure filters this page (chip below); its asset drawers honour the filter
   usePageEntity('assets');
   const qc = useQueryClient();
-  const estateQ = useQuery<Estate>({ queryKey: KEYS.estate, queryFn: async () => (await apiClient.get('/estate-overview')).data });
+  const sc = useScope();
+  const ready = !sc.on || !!sc.ids;
+  const estateQ = useQuery<Estate>({ queryKey: [...KEYS.estate, sc.ids ?? 'all'], enabled: ready, queryFn: () => overview('/estate-overview', sc.ids) });
   const invQ = useQuery<InvOverview | null>({
-    queryKey: KEYS.inv,
-    queryFn: async () => { try { return (await apiClient.get('/assets/inventory-overview')).data; } catch { return null; } },
+    queryKey: [...KEYS.inv, sc.ids ?? 'all'], enabled: ready,
+    queryFn: async () => { try { return await overview('/assets/inventory-overview', sc.ids); } catch { return null; } },
   });
   const devicesQ = useQuery<Devices>({ queryKey: KEYS.devices, queryFn: async () => (await discoveryApi.discoveredDevices()).data, retry: 1 });
 
@@ -201,7 +215,6 @@ export default function InventoryOverview() {
     // them. 12-col so the matrix (8) can run wider than the attention list (4); everything else pairs 6/6.
     <div data-inv-overview className="mx-auto grid w-full max-w-[1950px] grid-cols-1 gap-3 text-[#0F172A] xl:grid-cols-12" style={{ fontFamily: FONT, zoom: 0.8 }}>
       <style>{SCOPE_CSS}</style>
-      <div className="xl:col-span-12 empty:hidden"><FilterChips entity="assets" label="Page filter (Ctrl+click · carried to the register; tiles show the whole estate)" /></div>
 
       <EstateHeader estate={estateQ} inv={invQ} devices={devicesQ} className="xl:col-span-12"
         stamp={
@@ -285,7 +298,7 @@ function Box({ title, sub, icon, aside, accent, busy: dim, className = '', child
         </div>
         {aside}
         {/* the tile's records = every inventory row (the basis of every count on this page) */}
-        <TileMenu entity="assets" scope="none" filters={ALL} title={typeof title === 'string' ? title : undefined} />
+        <TileMenu entity="assets" filters={ALL} title={typeof title === 'string' ? title : undefined} />
       </header>
       <div className={`flex min-h-0 flex-1 flex-col transition-opacity duration-200 ${dim ? 'opacity-50' : ''}`}>{children}</div>
     </section>
@@ -395,6 +408,7 @@ const GRADE_TONE: Record<string, Tone> = {
 function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Estate>; inv: Q<InvOverview>; devices: Q<Devices>; stamp: ReactNode; className: string }) {
   const d = estate.data;
   const p = inv.data?.performance;
+  const sc = useScope();
   const devs = devices.data?.devices ?? [];
   const onboarded = devs.filter((x) => x.in_inventory).length;
   const active = d?.lifecycle.find((l) => l.label === 'active')?.n ?? 0;
@@ -430,6 +444,8 @@ function EstateHeader({ estate, inv, devices, stamp, className }: { estate: Q<Es
             </>
           );
           // "Onboarded from discovery" is a count of DISCOVERED DEVICES, so it opens devices (entity hosts), whose register is Discovery
+          if (c.key === 'onboarded' && devs.length && sc.on) return <div key={c.key} className={cls} data-not-filtered="asset fields"
+            title="Not filtered: this counts discovered devices (hosts), and the page filters are asset fields that a device not yet in inventory does not have.">{inner}<span className="mt-0.5 text-[10px] font-medium text-[#94A3B8]">not filtered: devices have no asset fields</span></div>;
           if (c.key === 'onboarded' && devs.length) return <Drill key={c.key} as="div" variant="cell" entity="hosts" scope="none" filters={{ in_inventory: '1' }} count={onboarded} label="Discovered devices already in inventory" className={cls}>{inner}</Drill>;
           return c.f && c.n != null
             ? <D key={c.key} as="div" variant="cell" f={c.f} n={c.n} label={c.label} className={cls}>{inner}</D>
@@ -488,9 +504,12 @@ function AdvisoryExposureCard({ className }: { className: string }) {
     queryKey: ['advisories', 'affected-assets'],
     queryFn: async () => { try { return (await apiClient.get('/advisories/affected-assets')).data as any; } catch { return null; } },
   });
-  const assetsN: number = q.data?.total ?? 0;
-  const cveN: number = (q.data?.assets || []).reduce((n: number, a: any) => n + (a.items?.length || 0), 0);
-  const affectedIds: number[] = (q.data?.assets || []).map((a: any) => a.asset_id).filter(Boolean);
+  const sc = useScope();
+  const keep = sc.ids ? new Set(sc.ids) : null;
+  const rows: any[] = (q.data?.assets || []).filter((a: any) => !keep || keep.has(a.asset_id));
+  const assetsN: number = keep ? rows.length : q.data?.total ?? 0;
+  const cveN: number = rows.reduce((n: number, a: any) => n + (a.items?.length || 0), 0);
+  const affectedIds: number[] = rows.map((a: any) => a.asset_id).filter(Boolean);
   const hot = assetsN > 0;
   const red = SEV.high.c;
   return (
@@ -1151,9 +1170,10 @@ function EolCell({ e, n, f }: { e: Eol | null; n: number; f?: Filters }) {
 /* ---------- 3a-bis) Software & versions across the estate ---------- */
 /** The hosts / sites behind each top product row (GET /estate-overview/tags carries them beside the tags). */
 function useProductMembers() {
+  const sc = useScope();
   return useQuery<{ software?: Record<string, number[]>; tech?: Record<string, number[]> }>({
-    queryKey: ['assets', 'estate-overview', 'members'],
-    queryFn: async () => { try { return (await apiClient.get('/estate-overview/tags')).data; } catch { return {}; } },
+    queryKey: ['assets', 'estate-overview', 'members', sc.ids ?? 'all'], enabled: !sc.on || !!sc.ids,
+    queryFn: async () => { try { return await overview('/estate-overview/tags', sc.ids); } catch { return {}; } },
     staleTime: 60_000,
   }).data;
 }
@@ -1230,12 +1250,12 @@ function ClassificationCard({ q, className }: { q: Q<Estate>; className: string 
               <Eyebrow>Business criticality</Eyebrow>
               <span className="text-[11px] text-[#64748B]">{nfmt(rated)} of {nfmt(d.total)} rated</span>
             </div>
-            <DStackBar entity="assets" scope="none" parts={parts} label="Assets by criticality" height={12} />
-            <div className="mt-2.5"><DLegendRows entity="assets" scope="none" parts={parts} total={d.total} /></div>
+            <DStackBar entity="assets" parts={parts} label="Assets by criticality" height={12} />
+            <div className="mt-2.5"><DLegendRows entity="assets" parts={parts} total={d.total} /></div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Data classification</Eyebrow>
               {dc && dc.some((r) => r.n > 0)
-                ? <DBarList entity="assets" scope="none" fill rows={datums(dc, 'data_class')} />
+                ? <DBarList entity="assets" fill rows={datums(dc, 'data_class')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No data classification recorded yet.</p>}
             </div>
           </div>
@@ -1260,12 +1280,12 @@ function LifecycleCard({ q, className }: { q: Q<Estate>; className: string }) {
           <div className="flex flex-1 flex-col">
             <div className="flex flex-1 flex-col">
               <Eyebrow>Lifecycle state</Eyebrow>
-              {life.length ? <DBarList entity="assets" scope="none" fill rows={life} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No lifecycle data.</p>}
+              {life.length ? <DBarList entity="assets" fill rows={life} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No lifecycle data.</p>}
             </div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Deployment environment</Eyebrow>
               {env && env.some((r) => r.n > 0)
-                ? <DBarList entity="assets" scope="none" fill rows={datums(env, 'environment')} />
+                ? <DBarList entity="assets" fill rows={datums(env, 'environment')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No environment tagged yet.</p>}
             </div>
           </div>
@@ -1294,12 +1314,12 @@ function OwnershipCard({ q, className }: { q: Q<Estate>; className: string }) {
               <Fig label="Owner assigned" value={share(owned, d.total) || '0%'} sub={`${nfmt(owned)} of ${nfmt(d.total)} assets`} />
               <Fig label="Without an owner" value={<D f={{ owned: '0' }} n={unowned} label="Without an owner" />} sub="need an accountable owner" alarm={unowned > 0} />
             </div>
-            <div className="mt-3"><DStackBar entity="assets" scope="none" parts={parts} label="Ownership coverage" /></div>
-            <div className="mt-2"><DLegendRows entity="assets" scope="none" parts={parts} total={d.total} /></div>
+            <div className="mt-3"><DStackBar entity="assets" parts={parts} label="Ownership coverage" /></div>
+            <div className="mt-2"><DLegendRows entity="assets" parts={parts} total={d.total} /></div>
             <div className="mt-3 border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Largest owning teams</Eyebrow>
               {o?.teams && o.teams.length
-                ? <DBarList entity="assets" scope="none" rows={datums(o.teams, 'team')} />
+                ? <DBarList entity="assets" rows={datums(o.teams, 'team')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No owning team or department recorded yet.</p>}
             </div>
           </div>
@@ -1326,7 +1346,7 @@ function ProvenanceCard({ q, className }: { q: Q<Estate>; className: string }) {
             <div className="flex flex-1 flex-col">
               <Eyebrow>Origin</Eyebrow>
               {p?.origin && p.origin.some((r) => r.n > 0)
-                ? <DBarList entity="assets" scope="none" fill rows={datums(p.origin, 'origin')} />
+                ? <DBarList entity="assets" fill rows={datums(p.origin, 'origin')} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">Origin not recorded for any asset yet.</p>}
             </div>
             <div className="mt-3 border-t border-[#EEF1F5] pt-3">
@@ -1334,8 +1354,8 @@ function ProvenanceCard({ q, className }: { q: Q<Estate>; className: string }) {
                 <Eyebrow>Management state</Eyebrow>
                 <span className="text-[11px] text-[#64748B]">{nfmt(managed)} confirmed</span>
               </div>
-              <DStackBar entity="assets" scope="none" parts={parts} label="Management state" />
-              <div className="mt-2.5"><DLegendRows entity="assets" scope="none" parts={parts} total={d.total} /></div>
+              <DStackBar entity="assets" parts={parts} label="Management state" />
+              <div className="mt-2.5"><DLegendRows entity="assets" parts={parts} total={d.total} /></div>
             </div>
           </div>
         );
@@ -1365,7 +1385,7 @@ function ComplianceCard({ q, className }: { q: Q<Estate>; className: string }) {
             </div>
             <div className="mt-3 flex flex-1 flex-col border-t border-[#EEF1F5] pt-3">
               <Eyebrow>Regulated data type</Eyebrow>
-              {reg.length ? <DBarList entity="assets" scope="none" fill rows={datums(reg, 'regulated')} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No regulated-data type set.</p>}
+              {reg.length ? <DBarList entity="assets" fill rows={datums(reg, 'regulated')} /> : <p className="m-0 text-[11.5px] text-[#64748B]">No regulated-data type set.</p>}
             </div>
             {scopes.length > 0 && (
               <div className="mt-3 border-t border-[#EEF1F5] pt-3">
@@ -1596,7 +1616,7 @@ function ObsolescenceCard({ q, className }: { q: Q<Estate>; className: string })
                 {fresh && <span className="text-[11px] text-[#64748B]">{nfmt(fresh.stale)} stale (30d+)</span>}
               </div>
               {fresh?.buckets && fresh.buckets.some((b) => b.n > 0)
-                ? <DBarList entity="assets" scope="none" fill rows={fresh.buckets.map((b, i) => ({ key: b.label, label: b.label, n: b.n, c: b.gap ? '#E0A45E' : T.base, filters: { ...ALL, seen: SEEN_KEYS[i] ?? facetValue('seen', b.label) } }))} />
+                ? <DBarList entity="assets" fill rows={fresh.buckets.map((b, i) => ({ key: b.label, label: b.label, n: b.n, c: b.gap ? '#E0A45E' : T.base, filters: { ...ALL, seen: SEEN_KEYS[i] ?? facetValue('seen', b.label) } }))} />
                 : <p className="m-0 text-[11.5px] text-[#64748B]">No last-seen timestamps yet.</p>}
             </div>
           </div>

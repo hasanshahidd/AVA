@@ -6,8 +6,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from types import SimpleNamespace
+from typing import List
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -37,9 +39,21 @@ _COLS = ("id", "name", "fqdn", "host_name", "asset_type", "asset_role", "platfor
 _PP_KEYS = ("fingerprint", "discovery_classification", "external_probe", "engine")
 
 
+class AssetIds(BaseModel):
+    """A page filter's asset set: the overview counts only these assets (still within the caller's tenants)."""
+    ids: List[int] = Field(default_factory=list, max_length=50000)
+
+
 @router.get("")
 def estate_overview(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     return _overview(db, current_user)
+
+
+@router.post("")
+def estate_overview_of(body: AssetIds, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """The same overview over a filtered asset set (the Inventory overview's search and Filters). POST: the id
+    list of a large estate does not fit a query string. Read-only."""
+    return _overview(db, current_user, only=set(body.ids))
 
 
 @router.get("/tags")
@@ -54,7 +68,16 @@ def estate_tags(db: Session = Depends(get_db), current_user: GRCUser = Depends(r
     return {"tags": tags, **members}
 
 
-def _overview(db: Session, current_user: GRCUser, tags_out=None, members_out=None):
+@router.post("/tags")
+def estate_tags_of(body: AssetIds, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """Tile membership over a filtered asset set (pairs with POST /estate-overview)."""
+    tags: dict = {}
+    members: dict = {}
+    _overview(db, current_user, tags, members, only=set(body.ids))
+    return {"tags": tags, **members}
+
+
+def _overview(db: Session, current_user: GRCUser, tags_out=None, members_out=None, only=None):
     now = datetime.utcnow()  # last_seen_at / eol_date are naive UTC
     tids = get_user_tenants(current_user, db)
     if not tids:
@@ -65,6 +88,7 @@ def _overview(db: Session, current_user: GRCUser, tags_out=None, members_out=Non
         # the register's own filter: transient AI-pentest ad-hoc targets are not inventory
         func.coalesce(A.status, "") != "adhoc",
         func.coalesce(A.last_seen_source, "") != "pentest-adhoc",
+        *([A.id.in_(only)] if only is not None else []),   # a page filter's asset set; tenant scope above still applies
     ).all()
     n = len(_COLS)
     assets = [SimpleNamespace(**dict(zip(_COLS, r[:n])),

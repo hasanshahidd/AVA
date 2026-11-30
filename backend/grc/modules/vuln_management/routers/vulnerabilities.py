@@ -345,7 +345,7 @@ class FindingFacets:
         internet_facing: Optional[bool] = None,
         source: Optional[str] = Query(None, max_length=400, description="csv of scan sources; 'manual' = none"),
         assessment: Optional[str] = Query(None, max_length=120, description="csv of vulnerability_scan,web_application_scan,penetration_test"),
-        asset: Optional[str] = Query(None, max_length=400, description="csv of asset ids; 'none' = no linked asset"),
+        asset: Optional[str] = Query(None, max_length=12000, description="csv of asset ids; 'none' = no linked asset"),   # shortcut: ~2k ids in a GET (a filtered overview drill); POST it if estates pass that
         department_id: Optional[int] = None,
         # --- added for the Performance / Vulnerabilities drill-downs ---
         first_from: Optional[str] = Query(None, max_length=40, description="first detected on/after (ISO date or datetime)"),

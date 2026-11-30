@@ -106,7 +106,7 @@ export default function ConnectorsAdminPage() {
   const isLoading = catalogLoading || connsLoading;
 
   // ---- interactive layer: every connection (connectors + scanners + cloud) as one list; tiles, cards and drawer count it the same way ----
-  const [s, setS] = useUrlSmartSearch('f');
+  const [s, setS] = useUrlSmartSearch('pf', 'f');
   const pf = usePageFilters();
   const allQ = useQuery({ queryKey: ['idash', 'connectors-all', (connections || []).length], queryFn: loadConnectors, refetchInterval: 30000 });
   const rows: ConnectorEntRow[] = allQ.data ?? [];
@@ -171,7 +171,7 @@ export default function ConnectorsAdminPage() {
           {catParts.length ? <><StackBar entity="connectors" parts={catParts} label="Connections by category" /><div className="mt-1.5"><LegendRows entity="connectors" parts={catParts} total={catParts.reduce((a, p) => a + p.n, 0)} /></div></> : <p className="text-xs text-slate-400">No connections yet.</p>}
         </div>
       </div>
-      <SmartSearch entity="connectors" value={s} onChange={setS} placeholder="Search providers and connections: name, provider, category, console URL…">
+      <SmartSearch entity="connectors" value={s} onChange={setS} chips={false} placeholder="Search providers and connections: name, provider, category, console URL…">
         <span className="whitespace-nowrap text-xs text-slate-500"><b className="text-slate-900" data-register-total={allQ.isLoading ? undefined : hits.length}><Drill entity="connectors" scope="none" filters={lf} count={hits.length} disabled={!!s.q} label="Connections in this list" variant="text" as="span">{hits.length}</Drill></b> connection{hits.length === 1 ? '' : 's'} · <b className="text-slate-900" data-provider-total={visibleProviders}><button type="button" title="Show the provider list below" className="cursor-pointer hover:text-[#005B96] hover:underline" onClick={() => document.querySelector('[data-provider-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{visibleProviders}</button></b> provider{visibleProviders === 1 ? '' : 's'}</span>
       </SmartSearch>
       {catalog && visibleProviders === 0 && (

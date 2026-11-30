@@ -79,7 +79,7 @@ def fleet_cis_rollup(per_asset_latest, assets, rules_by_id=None):
     }
 
 
-def score_inventory(db, tids, now=None):
+def score_inventory(db, tids, now=None, only_ids=None):
     """Compute the scored inventory overview for the given tenant ids."""
     from ...models import (
         ITAsset, Vulnerability, VulnerabilityAssetLink,
@@ -96,6 +96,7 @@ def score_inventory(db, tids, now=None):
         ITAsset.tenant_id.in_(tids),
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
+        *([ITAsset.id.in_(only_ids)] if only_ids is not None else []),   # a page filter's asset set
     ).all()
     # Sweep hosts never connected are not inventory. Only the fleet CIS rollup counts them, on the same
     # every-row basis as the CIS page (such a host can still be CIS-scanned).

@@ -35,7 +35,7 @@
  * A panel with no backing data shows an empty state, never a zero dressed up as a score.
  */
 
-import { useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { cisCoverage as cisScoreCoverage } from '@/lib/cisCoverage';   // the name cisCoverage here is the entity helper (entities/cis)
 import { useQuery, useQueries } from '@tanstack/react-query';
@@ -46,23 +46,31 @@ import {
   Card, Empty, Loading, Unavailable, Figure, Pill, Eyebrow,
   nfmt, pctOf, plural,
 } from '../../dashboard/_components/kit';
-import { Drill, LegendRows, StackBar, TileMenu, type Datum, type EntityKey, type Filters } from '@/components/interactive';
-import { cisBand, cisCoverage } from '@/lib/interactive/entities/cis';
+import { Drill, LegendRows, StackBar, TileMenu, merge, usePageFilters, type Datum, type EntityKey, type Filters } from '@/components/interactive';
+import { applyCisAssetFilters, cisBand, cisCoverage, flattenCisAssets } from '@/lib/interactive/entities/cis';
+
+/** The page search and Filters (?pf.*, cisAssets facets) as the assets every number counts over (ids null = all).
+ *  Asset numbers carry the page filter into their drawer; check numbers carry the asset ids (results have no asset fields). */
+const Scope = createContext<{ f: Filters; ids: number[] | null }>({ f: {}, ids: null });
+const scopedF = (sc: { f: Filters; ids: number[] | null }, entity: EntityKey, f: Filters): Filters =>
+  entity === 'cisAssets' ? merge(sc.f, f) : sc.ids ? { ...f, asset: sc.ids.join(',') || '0' } : f;
 
 /* ---------- drills ----------
    Assets numbers open the assets (entity cisAssets); check numbers open the check results (entity
    cisResults). Tile numbers and drawers count with the same rules (lib/interactive/entities/cis.tsx).
    scope="none": the numbers are sums over this page's own payload, there is no cross-filter to merge. */
 function D({ entity, f, n, label, className, children }: { entity: EntityKey; f: Filters; n: number; label: string; className?: string; children?: ReactNode }) {
-  return <Drill entity={entity} scope="none" filters={f} count={n} label={label} variant="text" as="span" className={className}>{children ?? nfmt(n)}</Drill>;
+  const sc = useContext(Scope);
+  return <Drill entity={entity} scope="none" filters={scopedF(sc, entity, f)} count={n} label={label} variant="text" as="span" className={className}>{children ?? nfmt(n)}</Drill>;
 }
 /** Pass-rate bars: the bar is the rate, the click opens the assets it is measured over. */
 type RateRow = { key: string; label: string; rate: number | null; assets: number; c: string; title: string; filters: Filters };
 function RateList({ rows, labelWidth }: { rows: RateRow[]; labelWidth: number }) {
+  const sc = useContext(Scope);
   return (
     <ul className="m-0 flex flex-1 list-none flex-col justify-between gap-[3px] p-0">
       {rows.map((x) => (
-        <Drill key={x.key} as="li" variant="row" scope="none" entity="cisAssets" filters={x.filters} count={x.assets} label={`${x.label}: assets measured`} className="flex items-center gap-2.5 py-[4px] text-[12px]">
+        <Drill key={x.key} as="li" variant="row" scope="none" entity="cisAssets" filters={merge(sc.f, x.filters)} count={x.assets} label={`${x.label}: assets measured`} className="flex items-center gap-2.5 py-[4px] text-[12px]">
           <span className="min-w-0 truncate text-[#334155]" style={{ flex: `0 1 ${labelWidth}px` }} title={x.title}>{x.label}</span>
           <span className="relative block h-[8px] min-w-[40px] flex-1 shrink-0 rounded-[4px] bg-[#EEF1F5]">
             {x.rate != null && <i className="absolute inset-y-0 left-0 block rounded-[4px]" style={{ width: `${x.rate}%`, minWidth: 3, background: x.c }} />}
@@ -213,14 +221,25 @@ function WorstList({ rows }: { rows: { a: FlatAsset; r: number | null }[] }) {
 }
 
 /* ---------- dashboard ---------- */
+const overviewQuery = {
+  queryKey: ['cis-dash.assets-overview'],
+  queryFn: async () => (await compliancePluginsApi.assetsOverview()).data as Overview,
+  staleTime: 60_000,
+};
 export default function CisDashboard() {
-  const overviewQ = useQuery({
-    queryKey: ['cis-dash.assets-overview'],
-    queryFn: async () => (await compliancePluginsApi.assetsOverview()).data as Overview,
-    staleTime: 60_000,
-  });
+  const pf = usePageFilters();
+  const data = useQuery(overviewQuery).data;
+  const ids = useMemo(() => (pf.active ? applyCisAssetFilters(flattenCisAssets(data), pf.filters).map((a) => a.id) : null), [pf.active, pf.filters, data]);
+  const value = useMemo(() => ({ f: pf.filters, ids }), [pf.filters, ids]);
+  return <Scope.Provider value={value}><CisDashboardBody /></Scope.Provider>;
+}
 
-  const groups = overviewQ.data?.groups ?? [];
+function CisDashboardBody() {
+  const sc = useContext(Scope);
+  const overviewQ = useQuery(overviewQuery);
+  const keep = useMemo(() => (sc.ids ? new Set(sc.ids) : null), [sc.ids]);
+  const groups = useMemo(() => (overviewQ.data?.groups ?? []).map((g) => (keep ? { ...g, assets: (g.assets ?? []).filter((a) => keep.has(a.id)) } : g))
+    .map((g) => (keep ? { ...g, count: (g.assets ?? []).length } : g)).filter((g) => !keep || (g.assets ?? []).length > 0), [overviewQ.data, keep]);
   const allAssets: FlatAsset[] = useMemo(
     () => groups.flatMap((g) => (g.assets ?? []).map((a) => ({ ...a, _groupLabel: g.label, _family: g.os_family }))),
     [groups],
@@ -320,9 +339,9 @@ export default function CisDashboard() {
     .slice(0, 8), [allAssets]);
 
   const checkParts: Datum[] = [
-    { key: 'passed', label: 'Passed', n: roll.passed, c: T.success, filters: { status: 'passed' } },
-    { key: 'failed', label: 'Failed', n: roll.failed, c: SEV.critical.c, filters: { status: 'failed' } },
-    { key: 'errored', label: 'Errored', n: roll.errored, c: SEV.info.c, filters: { status: 'error' } },
+    { key: 'passed', label: 'Passed', n: roll.passed, c: T.success, filters: scopedF(sc, 'cisResults', { status: 'passed' }) },
+    { key: 'failed', label: 'Failed', n: roll.failed, c: SEV.critical.c, filters: scopedF(sc, 'cisResults', { status: 'failed' }) },
+    { key: 'errored', label: 'Errored', n: roll.errored, c: SEV.info.c, filters: scopedF(sc, 'cisResults', { status: 'error' }) },
   ];
   const covParts: Datum[] = [
     { key: 'scanned', label: 'Scanned', n: roll.scannedAssets, c: T.base, filters: { coverage: 'scanned' } },
@@ -334,7 +353,7 @@ export default function CisDashboard() {
     { key: 'moderate', label: 'Moderate · 55–84%', n: roll.moderate, c: SEV.medium.c, filters: { band: 'moderate' } },
     { key: 'weak', label: 'Weak · <55%', n: roll.weak, c: SEV.critical.c, filters: { band: 'weak' } },
   ];
-  const sevParts: Datum[] = SEV_ORDER.map((s) => ({ key: s, label: SEV[s].label, n: fail.bySev[s] || 0, c: SEV[s].c, filters: { status: 'failed', severity: s } })).filter((p) => p.n > 0);
+  const sevParts: Datum[] = SEV_ORDER.map((s) => ({ key: s, label: SEV[s].label, n: fail.bySev[s] || 0, c: SEV[s].c, filters: scopedF(sc, 'cisResults', { status: 'failed', severity: s }) })).filter((p) => p.n > 0);
 
   const scanned = roll.scannedAssets > 0;
   const band = bandTone(roll.passRate);
@@ -358,8 +377,8 @@ export default function CisDashboard() {
                 <Figure dense label="Matched & ready" value={<D entity="cisAssets" f={{ coverage: 'awaiting' }} n={roll.awaiting} label="Matched to a benchmark, awaiting a scan" />} sub={`of ${nfmt(roll.total)} assets`} />
                 <Figure dense label="No benchmark yet" value={<D entity="cisAssets" f={{ coverage: 'unmapped' }} n={roll.unmapped} label="No benchmark mapped" />} sub="need an OS profile" />
               </div>
-              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" scope="none" parts={covParts} label="Scan coverage" /></div>
-              <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" scope="none" parts={covParts} total={roll.total} /></div>
+              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" parts={covParts} label="Scan coverage" /></div>
+              <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" parts={covParts} total={roll.total} /></div>
             </Card>
             <div className="xl:col-span-7">
               <Empty icon={<ClipboardCheck size={18} />} title="No CIS scan has run yet"
@@ -373,7 +392,7 @@ export default function CisDashboard() {
         <>
           {/* ── Answer + trust: posture · coverage honesty · estate by hardening ── */}
           <div className={grid}>
-            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed) · host benchmarks only, software-benchmark manual attestations are on each asset's Compliance tab" busy={overviewQ.isFetching} className="xl:col-span-4" menu={<TileMenu entity="cisResults" title="CIS check results" />}>
+            <Card title="Overall CIS compliance" sub="Passed ÷ (passed + failed) · host benchmarks only, software-benchmark manual attestations are on each asset's Compliance tab" busy={overviewQ.isFetching} className="xl:col-span-4" menu={<TileMenu entity="cisResults" scope="none" filters={scopedF(sc, 'cisResults', {})} title="CIS check results" />}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <Ring pct={roll.passRate} />
                 <div style={{ flex: 1, minWidth: 128 }}>
@@ -395,8 +414,8 @@ export default function CisDashboard() {
                 <Figure dense label="Scanned" value={<><D entity="cisAssets" f={{ coverage: 'scanned' }} n={roll.scannedAssets} label="Scanned assets" /> / <D entity="cisAssets" f={{}} n={roll.total} label="All assets" /></>} sub={`${pctOf(roll.scannedAssets, roll.total)}% of the estate`} />
                 <Figure dense label="Unmeasured" value={<D entity="cisAssets" f={{ coverage: 'awaiting,unmapped' }} n={unmeasured} label="Unmeasured assets" />} sub="awaiting scan or unmapped" />
               </div>
-              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" scope="none" parts={covParts} label="Scan coverage" /></div>
-              <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" scope="none" parts={covParts} total={roll.total} /></div>
+              <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" parts={covParts} label="Scan coverage" /></div>
+              <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" parts={covParts} total={roll.total} /></div>
               {unmeasured > 0 && (
                 <p className="m-0 mt-3 flex items-start gap-1.5 rounded-[10px] bg-[#F6F7FB] px-3 py-2 text-[11px] leading-[1.5] text-[#475569]">
                   <AlertTriangle size={13} aria-hidden className="mt-[1px] shrink-0" style={{ color: T.warning }} />
@@ -414,8 +433,8 @@ export default function CisDashboard() {
                     <Figure dense label="Well hardened" value={<D entity="cisAssets" f={{ band: 'strong' }} n={roll.strong} label="Well hardened assets" />} sub={`${pctOf(roll.strong, roll.scored)}% of ${plural(roll.scored, 'scored asset')}`} />
                     <Figure dense label="Weak (<55%)" value={<D entity="cisAssets" f={{ band: 'weak' }} n={roll.weak} label="Weakly hardened assets" />} sub={roll.weak > 0 ? 'act first' : 'none'} />
                   </div>
-                  <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" scope="none" parts={hardeningParts} label="Scanned assets by hardening band" /></div>
-                  <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" scope="none" parts={hardeningParts} total={roll.scored} /></div>
+                  <div style={{ marginTop: 'auto', paddingTop: 10 }}><StackBar entity="cisAssets" parts={hardeningParts} label="Scanned assets by hardening band" /></div>
+                  <div style={{ marginTop: 10 }}><LegendRows entity="cisAssets" parts={hardeningParts} total={roll.scored} /></div>
                 </>
               )}
             </Card>
