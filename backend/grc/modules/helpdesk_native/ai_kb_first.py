@@ -25,10 +25,21 @@ _CATEGORY_COLUMN = {"incident": "incident_category_id", "problem": "problem_cate
                     "change": "change_category_id"}
 
 
+MIN_SHARED = 2  # r13 (#82): one shared word ("install") made "Installation" a 95% match for a CVE remediation
+
+
 def _score(title: str, text: str) -> float:
-    if not ai_relevance.shares_term(title, text):
+    """The share of the title's words in the text; 0 unless they share MIN_SHARED meaningful terms."""
+    if len(ai_relevance.terms(title) & ai_relevance.terms(text)) < MIN_SHARED:
         return 0.0
     return ai_relevance.overlap(title, text)
+
+
+def confidence(title: str, text: str, score: float) -> float:
+    """How sure the match is, from the match itself: the title coverage weighted by how many meaningful terms
+    are shared (FULL_MATCH of them = full weight), capped at 0.95. Two shared terms = Medium at best."""
+    shared = len(ai_relevance.terms(title) & ai_relevance.terms(text))
+    return round(min(0.95, 0.5 + 0.45 * score * min(1.0, shared / ai_relevance.FULL_MATCH)), 2)
 
 
 def find(db: Session, tid, text: str, exclude_ticket: Optional[int] = None) -> Optional[dict]:
@@ -39,7 +50,7 @@ def find(db: Session, tid, text: str, exclude_ticket: Optional[int] = None) -> O
     for a in arts:
         s = _score(a.title or "", text)
         if s >= ai_relevance.KB_MATCH_FLOOR and (best is None or s > best["score"]):
-            best = {"kind": "article", "score": s, "obj": a, "title": a.title,
+            best = {"kind": "article", "score": s, "conf": confidence(a.title or "", text, s), "obj": a, "title": a.title,
                     "name": str(a.id), "url": f"/helpdesk/kb/{a.id}"}
     q = (db.query(HDTicket).filter(HDTicket.tenant_id == tid, HDTicket.status_category == "Resolved",
                                    HDTicket.resolution_details.isnot(None)))
@@ -49,7 +60,7 @@ def find(db: Session, tid, text: str, exclude_ticket: Optional[int] = None) -> O
     for t in q.order_by(HDTicket.resolution_date.desc()).limit(MAX_CANDIDATES).all():
         s = _score(t.subject or "", text)
         if s >= ai_relevance.KB_MATCH_FLOOR and (best is None or s > best["score"]):
-            best = {"kind": "ticket", "score": s, "obj": t, "title": t.subject,
+            best = {"kind": "ticket", "score": s, "conf": confidence(t.subject or "", text, s), "obj": t, "title": t.subject,
                     "name": str(t.id), "url": f"/helpdesk/tickets/{t.id}"}
     return best
 
@@ -92,7 +103,7 @@ def fill(db: Session, tid, offered: list, values: dict, match: dict, ctx: dict) 
     else:
         cand = _article_candidates(obj)
     ref = {"kind": match["kind"], "title": match["title"], "url": match["url"], "name": match["name"]}
-    confidence = round(min(0.95, 0.6 + 0.35 * match["score"]), 2)
+    conf = match["conf"]  # from the match itself, never a fixed "High 95%"
     reason = f'From {"the knowledge-base article" if match["kind"] == "article" else "resolved ticket #" + match["name"]}: ' \
              f'{(match["title"] or "")[:80]}'
     out = []
@@ -111,5 +122,5 @@ def fill(db: Session, tid, offered: list, values: dict, match: dict, ctx: dict) 
         else:
             continue
         out.append({"field": f.key, "field_label": f.label, "value": value, "label": label,
-                    "confidence": confidence, "reason": reason, "source": SOURCE, "kb": ref})
+                    "confidence": conf, "reason": reason, "source": SOURCE, "kb": ref})
     return out

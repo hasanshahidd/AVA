@@ -116,12 +116,12 @@ export function Modal({
   const titleId = useId();
   if (!open) return null;
   if (fullscreen) {
-    // Full-screen working view (owner: no side windows); form stays at a readable width.
+    // Full-screen working view (owner: no side windows, fill the screen, no padding).
     return (
       <AiFillScope header>
       <div ref={fullRef} tabIndex={-1} className="fixed inset-0 z-50 flex flex-col bg-[#F6F7FB] outline-none" role="dialog" aria-modal="true" aria-label={title}>
         <div className="border-b border-[#EEF1F5] bg-white">
-          <div className="mx-auto flex max-w-5xl items-start justify-between gap-4 px-6 py-4">
+          <div className="flex w-full items-start justify-between gap-4 px-4 py-3">
             <div>
               <h2 className="m-0 text-[17px] font-semibold text-[#0F172A]">{title}</h2>
               {subtitle && <p className="m-0 mt-0.5 text-[12.5px] text-[#64748B]">{subtitle}</p>}
@@ -135,13 +135,13 @@ export function Modal({
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-5xl px-6 py-6">
-            <div className="rounded-xl border border-[#EEF1F5] bg-white p-6">{children}</div>
+          <div className="w-full px-4 py-3">
+            <div className="rounded-xl border border-[#EEF1F5] bg-white p-4">{children}</div>
           </div>
         </div>
         {footer && (
           <div className="border-t border-[#EEF1F5] bg-white">
-            <div className="mx-auto flex max-w-5xl items-center justify-end gap-2 px-6 py-3">{footer}</div>
+            <div className="flex w-full items-center justify-end gap-2 px-4 py-2.5">{footer}</div>
           </div>
         )}
       </div>

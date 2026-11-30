@@ -539,7 +539,7 @@ export default function CatalogueAdminPage() {
   const activeTab = tabs.find((t) => t.key === tab) || tabs[0];
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-4">
       <PageHeader icon={BookMarked} title="Service Catalogue"
         subtitle="Manage categories, business and technical services, and the request items users can raise"
         actions={<RefreshBtn onClick={reloadAll} loading={loading} />} />
@@ -572,11 +572,11 @@ export default function CatalogueAdminPage() {
 
       {tab === "categories" && (
         <EntityTab noun="Category" icon={FolderTree} rows={categories} loading={cats.loading} path="/categories"
-          fields={categoryFields} columns={categoryCols} reloadAll={reloadAll} ai="catalogue_category" />
+          fields={categoryFields} columns={categoryCols} reloadAll={reloadAll} />
       )}
       {tab === "services" && (
         <EntityTab noun="Business service" icon={Layers} rows={services} loading={svcs.loading} path="/services"
-          fields={serviceFields} columns={serviceCols} reloadAll={reloadAll} ai="catalogue_service"
+          fields={serviceFields} columns={serviceCols} reloadAll={reloadAll}
           renderExpanded={(row) => <Dependencies service={row} technical={technical} reloadAll={reloadAll} />} />
       )}
       {tab === "technical" && (

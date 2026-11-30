@@ -9,7 +9,6 @@ import { Gauge, Pencil, Plus, Trash2 } from "lucide-react";
 import { ErrorBanner, Loading, RefreshBtn, Table, useHd } from "../../_ui";
 import { Btn, Field, FormError, Input, Modal, Section, Select, hdCall, useConfirmDelete } from "../../_admin";
 import { HowThisWorks } from "../../_how";
-import { AiSuggest } from "../../_ai_assist";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 
@@ -63,7 +62,6 @@ function KpiModal({ row, onClose, onSaved }: { row: Kpi | null; onClose: () => v
         <Field label="Definition" hint="How it is measured, so everyone reads the number the same way.">
           <RichEditor value={definition} onChange={setDefinition} minHeight={110} />
         </Field>
-        <AiSuggest form="kpi" text={{ kpi }} context={{ process }} fields={{ definition: [definition, setDefinition], target: [target, setTarget], frequency: [frequency, setFrequency] }} />
       </div>
     </Modal>
   );

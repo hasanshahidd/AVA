@@ -71,7 +71,7 @@ const FLAG_LABELS: Record<string, string> = {
   enable_email_ticket_feedback: "Send the CSAT feedback email",
 };
 
-const card = "rounded-xl border border-slate-200 bg-white p-5 shadow-sm";
+const card = "rounded-xl border border-slate-200 bg-white p-4 shadow-sm";
 const label = "block text-xs font-medium text-slate-500 mb-1";
 const input =
   "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 focus:border-slate-500 focus:outline-none";
@@ -246,7 +246,7 @@ export default function HelpDeskEmailSettings() {
     );
 
   return (
-    <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-6 p-1 text-slate-800">
+    <div className="flex w-full flex-col gap-4 text-slate-800">
       <div className="flex items-center justify-between gap-3">
         <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-900">
           <Mail size={20} /> Email Settings

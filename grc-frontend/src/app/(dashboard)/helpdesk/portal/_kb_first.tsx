@@ -4,12 +4,15 @@
  * Knowledge base first (rd-portal): while a requester describes a problem or a need, the best published
  * help article is shown before anything else: "This might already be solved: <title>", with Open (read it
  * here, without leaving the form) and "This solved it" (counts as helpful and ends the flow, no ticket).
- * Ranked by POST /helpdesk/portal/kb/suggest (AI when connected, else words), the page's own title match
- * until it answers. Private file: not a route.
+ * Ranked by POST /helpdesk/portal/kb/suggest (public articles only, above a strict shared-terms floor; AI when
+ * connected, else words), the page's own title match until it answers. The line under the title is the
+ * article's own first sentence. Private file: not a route.
  */
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { BookOpen, CheckCircle2, ExternalLink, FileText, Lightbulb } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { RichView } from "@/components/editor/RichView";
 import { useHd } from "../_ui";
 import { Btn, hdCall } from "../_admin";
@@ -17,7 +20,8 @@ import { Drawer } from "../_kit";
 import { matchArticles } from "../_kb_match";
 import { useAiKbSuggestions } from "./_kb_suggest";
 
-export type KbRef = { name: string; title: string; category?: string | null; reason?: string };
+/** summary: the article's own first sentence (server-side); no AI-written line is ever shown to a requester. */
+export type KbRef = { name: string; title: string; category?: string | null; summary?: string | null };
 
 /** The best articles for `text` (published only, server-side). */
 export function useKbMatches(text: string): KbRef[] {
@@ -40,7 +44,7 @@ export function KbFirst({ matches, onSolved }: { matches: KbRef[]; onSolved: (a:
         <FileText size={18} className="mt-0.5 shrink-0 text-emerald-700" />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-semibold text-[#0F172A]">{top.title}</div>
-          {(top.reason || top.category) && <div className="text-[12px] text-[#475569]">{top.reason || top.category}</div>}
+          {top.summary && <div className="text-[12px] text-[#475569]">{top.summary}</div>}
         </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
@@ -96,7 +100,7 @@ function ArticleDrawer({ article, onClose, onSolved }: { article: KbRef; onClose
       <div id="kb-drawer-body">
         {loading ? <p className="text-[13px] text-slate-400">Loading the article…</p>
           : error || !data ? <p className="text-[13px] text-slate-500">This article can&apos;t be opened right now. Carry on with your form.</p>
-          : <RichView value={data.content || ""} className="text-[13.5px]"><p className="whitespace-pre-wrap text-[13.5px] text-slate-700">{data.content}</p></RichView>}
+          : <RichView value={data.content || ""} className="rte-sm"><div className="rte-content rte-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{data.content || ""}</ReactMarkdown></div></RichView>}
       </div>
     </Drawer>
   );

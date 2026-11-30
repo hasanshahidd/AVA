@@ -154,7 +154,8 @@ const navigation: NavEntry[] = [
         defaultOpen: true,
         items: [
           // rd-flows: the process pages are the guided flows; Tickets is the all-process list. Change calendar and
-          // Releases are tabs inside Changes, Teams is under Settings → People, My notifications is in the user menu.
+          // Releases are tabs inside Changes, Agents & access and Teams are under Settings → People (r13: one menu place
+          // per page, checked by scripts/helpdesk-nav-unique.selfcheck.mjs), My notifications is in the user menu.
           { name: 'Dashboard',        href: '/helpdesk/dashboard',  icon: LayoutDashboard, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'All tickets',      href: '/helpdesk/tickets',    icon: Ticket,          requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Incidents',        href: '/helpdesk/incidents',  icon: AlertCircle,     requiredPermissions: ['helpdesk:processes:view'] },
@@ -164,7 +165,6 @@ const navigation: NavEntry[] = [
           { name: 'Knowledge base',   href: '/helpdesk/kb',         icon: BookOpen,        requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Saved replies & macros', href: '/helpdesk/canned', icon: MessageSquareText, requiredPermissions: ['helpdesk:tickets:view'] },
           { name: 'Contracts',        href: '/helpdesk/contracts',  icon: FileSignature,   requiredPermissions: ['helpdesk:tickets:view'] },
-          { name: 'Agents & access',  href: '/helpdesk/agents',     icon: Users,           requiredPermissions: ['helpdesk:tickets:view'] },
         ],
       },
       {
@@ -176,7 +176,7 @@ const navigation: NavEntry[] = [
         items: [
           // rd-flows: Settings is the one hub (People, Service levels, Approvals & escalations, Channels, Tickets);
           // Governance, Escalations, Approval chains and Channels open inside it. Workflows is its own top-level module.
-          { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'], alsoMatch: ['/helpdesk/admin/governance', '/helpdesk/admin/escalations', '/helpdesk/admin/approvals', '/helpdesk/admin/channels', '/helpdesk/teams'] },
+          { name: 'Settings',          href: '/helpdesk/settings',          icon: Settings, requiredPermissions: ['helpdesk:settings:manage'], alsoMatch: ['/helpdesk/admin/governance', '/helpdesk/admin/escalations', '/helpdesk/admin/approvals', '/helpdesk/admin/channels', '/helpdesk/teams', '/helpdesk/agents'] },
           { name: 'Service Catalogue', href: '/helpdesk/admin/catalogue',  icon: Bookmark, requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'CMDB',              href: '/helpdesk/admin/cmdb',        icon: Server,   requiredPermissions: ['helpdesk:settings:manage'] },
           { name: 'Customers',         href: '/helpdesk/customers',         icon: Building2, requiredPermissions: ['helpdesk:settings:manage'] },
@@ -192,10 +192,8 @@ const navigation: NavEntry[] = [
         icon: ClipboardCheck,
         items: [
           { name: 'Self-service home', href: '/helpdesk/portal',           icon: Home,              requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
-          { name: 'Request something', href: '/helpdesk/portal/request',     icon: ClipboardCheck,    requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'], hideForAgents: true },
           { name: 'My Requests',       href: '/helpdesk/portal/my-requests', icon: ListTodo,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
           { name: 'My Approvals',      href: '/helpdesk/portal/my-approvals', icon: ShieldCheck,      requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'] },
-          { name: 'Report an issue',   href: '/helpdesk/portal/report',      icon: MessageSquareText, requiredPermissions: ['helpdesk:requests:create', 'helpdesk:requests:view_own'], hideForAgents: true },
           { name: 'Help / Knowledge Base', href: '/helpdesk/portal/kb',      icon: BookOpen,          requiredPermissions: ['helpdesk:requests:view_own', 'helpdesk:requests:create'], hideForAgents: true },
         ],
       },
@@ -239,6 +237,7 @@ export const helpdeskNavItems = (): { name: string; href: string; requiredPermis
 const HELPDESK_HIDDEN_GATES: { name: string; href: string; requiredPermissions: string[] }[] = [
   { name: 'Releases', href: '/helpdesk/releases', requiredPermissions: ['helpdesk:processes:view'] },
   { name: 'Teams', href: '/helpdesk/teams', requiredPermissions: ['helpdesk:tickets:view'] },
+  { name: 'Agents & access', href: '/helpdesk/agents', requiredPermissions: ['helpdesk:tickets:view'] },
   { name: 'My notifications', href: '/helpdesk/my-notifications', requiredPermissions: ['helpdesk:tickets:view'] },
   { name: 'Governance', href: '/helpdesk/admin/governance', requiredPermissions: ['helpdesk:settings:manage'] },
   { name: 'Escalations', href: '/helpdesk/admin/escalations', requiredPermissions: ['helpdesk:settings:manage'] },

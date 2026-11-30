@@ -33,7 +33,7 @@ export default function PortalKbArticle() {
   if (loading) return <div className="p-6"><Loading what="the article" /></div>;
   if (!a || error) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 p-6">
+      <div className="w-full space-y-3">
         <BackLink fallback="/helpdesk/portal/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"><ArrowLeft size={15} /></BackLink>
         {error ? <ErrorBanner msg={error} /> : <div className="mt-10 text-center text-slate-500">We couldn't find that article.</div>}
       </div>
@@ -41,7 +41,7 @@ export default function PortalKbArticle() {
   }
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-4 text-[#0F172A]">
+    <div className="flex w-full flex-col gap-3 text-[#0F172A]">
       <BackLink fallback="/helpdesk/portal/kb" label="Knowledge Base" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-600"><ArrowLeft size={13} /></BackLink>
       <div>
         {a.category_name && (
@@ -57,8 +57,9 @@ export default function PortalKbArticle() {
         us whether it helped with Yes or No; the team sees these votes and uses them to improve the article. If it
         didn't solve your problem, use Report an issue at the bottom.
       </HowThisWorks>
-      <article className="prose prose-sm max-w-none rounded-2xl border border-[#EEF1F5] bg-white p-6">
-        <RichView value={a.content}><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></RichView>
+      {/* r13: no typography plugin, so Markdown ("## Purpose", "**Remediation**") gets the editor's document styles */}
+      <article className="rounded-xl border border-[#EEF1F5] bg-white p-4">
+        <RichView value={a.content} className="rte-sm"><div className="rte-content rte-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.content || "_No content yet._"}</ReactMarkdown></div></RichView>
       </article>
       <KbAttachments files={a.attachments} />
       <Helpful name={name} initial={a.feedback || 0} />

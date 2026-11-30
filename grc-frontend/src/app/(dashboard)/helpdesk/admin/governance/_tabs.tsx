@@ -12,7 +12,6 @@ import { humanize, impactUrgency } from "@/lib/hdFormat";
 import { Btn, Field, FormError, Input, Modal, Section, Select, Textarea, Toggle } from "../../_admin";
 import { KpisTab } from "./_kpis";
 import { HowThisWorks } from "../../_how";
-import { AiSuggest } from "../../_ai_assist";
 import { confirmDialog } from "../../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
 import {
@@ -148,7 +147,6 @@ function ChangeTypeModal({ type, onClose, onSaved }: { type: any | null; onClose
         <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Standard" /></Field>
       </div>
       <div className="mt-3"><Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field></div>
-      <div className="mt-3"><AiSuggest form="change_type" text={{ name, code }} fields={{ description: [description, setDescription] }} /></div>
       <div className="mt-3 flex flex-wrap gap-6">
         <Toggle checked={requiresCab} onChange={setRequiresCab} label="Requires CAB review" />
         <Toggle checked={autoApprove} onChange={setAutoApprove} label="Auto-approve" />
@@ -322,7 +320,6 @@ function DepartmentModal({ dept, teams, onClose, onSaved }: { dept: any | null; 
         </Field>
       </div>
       <div className="mt-3"><Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} /></Field></div>
-      <div className="mt-3"><AiSuggest form="department" text={{ name, description }} fields={{ description: [description, setDescription], default_team: [teamId, setTeamId] }} /></div>
       {dept && <div className="mt-3"><Toggle checked={enabled} onChange={setEnabled} label="Enabled" /></div>}
     </Modal>
   );

@@ -19,6 +19,20 @@ def resolves(status) -> bool:
     return status is not None and (status.category or "") == RESOLVED and not ends_unresolved(status)
 
 
+# r13 (prod #14): a change waiting for CAB approval was resolved by its raiser and the approval was
+# left hanging. While an approval is pending only Cancel ends the ticket (it withdraws the approval).
+PENDING = ("pending", "pending_approval")
+NEEDS_DECISION = ("This is waiting for approval, so it can't be resolved or closed yet. Wait for the "
+                  "approvers' decision, or Cancel it to withdraw the approval request.")
+
+
+def approval_refusal(ticket, new_status):
+    """The reason a move must wait for the pending approval, or None (Cancel / Reject always pass)."""
+    if (getattr(ticket, "approval_state", None) or "") in PENDING and resolves(new_status):
+        return NEEDS_DECISION
+    return None
+
+
 def refusal(ticket, new_status):
     """The plain-words reason this move must go through Resolve, or None. A ticket already in the
     Resolved group (Resolved -> Closed) was resolved with its record, so it moves freely."""

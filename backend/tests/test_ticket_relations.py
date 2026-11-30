@@ -18,13 +18,13 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from grc.models import AuditLog, GRCUser, HDTicket, HDTicketStatus, Tenant
+from grc.models import AuditLog, GRCUser, HDTicket, HDTicketActivity, HDTicketStatus, Tenant
 from grc.modules.helpdesk_native import change as change_mod, relations
 
 TENANT = 1
 OTHER = 2
 
-TABLES = (Tenant, GRCUser, AuditLog, HDTicket, HDTicketStatus)
+TABLES = (Tenant, GRCUser, AuditLog, HDTicket, HDTicketStatus, HDTicketActivity)  # r13: linking logs activity
 
 
 @pytest.fixture

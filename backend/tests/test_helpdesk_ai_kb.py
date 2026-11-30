@@ -266,9 +266,10 @@ def test_ai_reranks_by_meaning_published_only(db, monkeypatch):
                                               {"id": 12, "reason": "draft"}, {"id": 13, "reason": "foreign"}]}})
     monkeypatch.setattr(kb_ai, "ai_on", lambda db, tid: True)
     monkeypatch.setattr(kb_ai, "_complete", fake)
-    out = kb_suggest.for_text(db, 1, "I can't sign in, call me on +44 20 7946 0958", "1:8")
-    assert out["ai"] is True and [(a["name"], a["reason"]) for a in out["articles"]] == \
-        [("10", "Forgotten password is a login problem")]
+    out = kb_suggest.for_text(db, 1, "I can't sign in, forgot my password, call me on +44 20 7946 0958", "1:8")
+    # r13: the requester never sees the AI's own words, only the article's first sentence
+    assert out["ai"] is True and [(a["name"], a.get("reason"), a["summary"]) for a in out["articles"]] == \
+        [("10", None, "Use the self-service portal to reset a forgotten password.")]
     assert "7946" not in fake.prompts[0] and "[10]" in fake.prompts[0] and "secret draft" not in fake.prompts[0]
 
 

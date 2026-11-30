@@ -46,7 +46,7 @@ export default function ApproveFromEmail() {
   };
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-4 p-6">
+    <div className="flex w-full flex-col gap-3">
       <PageHeader icon={ShieldCheck} title="Approval" subtitle="Your decision on a request sent to you by email" />
       <HowThisWorks>
         You reached this page from an approval email. Check the request below, add a comment if you want to, and press
@@ -63,7 +63,7 @@ export default function ApproveFromEmail() {
         </div>
       )}
       {info && !done && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="text-[11.5px] font-semibold uppercase tracking-wide text-slate-400">
             #{info.ticket?.name} · Stage {info.stage} of {info.stages}
           </div>

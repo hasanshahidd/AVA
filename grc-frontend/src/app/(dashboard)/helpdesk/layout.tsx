@@ -7,6 +7,6 @@ import { HelpDeskGuard } from "./_access"; // r12: a page the role can't read sa
 
 export default function HelpDeskLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="mx-auto w-full max-w-[1600px]"><HelpDeskGuard>{children}</HelpDeskGuard><ConfirmHost /><NavTrail /></div>
+    <div className="w-full"><HelpDeskGuard>{children}</HelpDeskGuard><ConfirmHost /><NavTrail /></div>
   );
 }

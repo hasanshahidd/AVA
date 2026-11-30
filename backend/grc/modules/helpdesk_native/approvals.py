@@ -331,6 +331,30 @@ def vote_by_token(db: Session, tid: int, token: str, email: str, decision: str,
     return cast_vote(db, tid, ap.id, email.strip().lower(), decision, comment=comment)
 
 
+def withdraw_pending(db: Session, tid: int, ticket: HDTicket, actor_email: Optional[str] = None) -> int:
+    """r13 (prod #14): the ticket was cancelled while its approval was pending. Withdraw the approval
+    (nothing is left "Waiting on ...") and tell the approvers there is nothing to decide. Returns n."""
+    from . import notify  # lazy, like the other cross-module calls here
+    aps = db.query(HDApproval).filter_by(tenant_id=tid, ticket_id=ticket.id, state="pending").all()
+    for ap in aps:
+        try:
+            with db.begin_nested():
+                ids = notify.approver_user_ids(db, tid, ap, ticket)
+        except Exception:  # noqa: BLE001 — a failed lookup must not block the cancel
+            ids = []
+        ap.state, ap.decided_at = "withdrawn", datetime.utcnow()
+        if ids:
+            notify.notify_users(db, tid, subject=f"Approval withdrawn: #{ticket.id} {ticket.subject}"[:200],
+                                message=f"#{ticket.id} '{ticket.subject}' was cancelled"
+                                        + (f" by {actor_email}" if actor_email else "")
+                                        + ", so its approval request is withdrawn. Nothing to decide.",
+                                user_ids=ids, exclude=[actor_email], ticket_id=ticket.id)
+    if (ticket.approval_state or "") in ("pending", "pending_approval"):
+        ticket.approval_state = "withdrawn"
+    db.flush()
+    return len(aps)
+
+
 def _decide(db: Session, ap: HDApproval, state: str) -> None:
     ap.state = state
     ap.decided_at = datetime.utcnow()

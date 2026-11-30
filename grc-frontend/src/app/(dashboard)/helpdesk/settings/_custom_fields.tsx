@@ -9,7 +9,6 @@ import { Chip, Empty, ErrorBanner, Loading, Table, useHd } from "../_ui";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../_admin";
 import type { CustomFieldDef } from "../_customfields";
 import { HowThisWorks } from "../_how";
-import { AiSuggest } from "../_ai_assist";
 
 const R = "/helpdesk/custom-fields";
 const TYPES: [CustomFieldDef["field_type"], string][] = [
@@ -92,7 +91,6 @@ function FieldEditor({ def, onClose, onSaved }: { def: Def; onClose: () => void;
       <FormError msg={err} />
       <div className="flex flex-col gap-3.5">
         <Field label="Label" required><Input value={f.label} maxLength={120} autoFocus onChange={(e) => set({ label: e.target.value })} /></Field>
-        <AiSuggest form="custom_field" text={{ label: f.label }} deps={[f.field_type]} fields={{ field_type: [f.field_type, (v: any) => set({ field_type: v })], process: [f.process || "", (v: string) => set({ process: v || null })], ...(f.field_type === "select" ? { options: [opts, setOpts] } : {}) }} />
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <Field label="Type">
             <Select value={f.field_type} onChange={(e) => set({ field_type: e.target.value as Def["field_type"] })}>

@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { Btn, Field, FormError, Section, Select, hdCall } from "../_admin";
 import { useHd } from "../_ui";
+import { HowThisWorks } from "../_how";
 
 export function CsatFollowupCard() {
   const { data, loading, reload } = useHd<any>("/helpdesk/settings");
@@ -38,13 +39,13 @@ export function CsatFollowupCard() {
             </Select>
           </Field>
         </div>
-        <p className="m-0 mt-3 text-[12.5px] text-[#475569]">
-          <b className="text-[#0F172A]">How this works:</b> when a requester rates a ticket (portal or the email rating link) at or below this,
+        <div className="mt-3"><HowThisWorks id="hd-csat-followup">
+          when a requester rates a ticket (portal or the email rating link) at or below this,
           a ticket “Low CSAT follow-up: #…” opens, linked to the original. It goes to the original ticket&apos;s team (or the
           original agent&apos;s team), assigned to that team&apos;s lead, who gets a bell and email. Teams without a lead
           route it as usual. One follow-up per ticket, even if the customer rates again. Set team leads under
           Administration → Teams.
-        </p>
+        </HowThisWorks></div>
       </div>
     </Section>
   );

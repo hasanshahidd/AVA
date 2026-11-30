@@ -25,7 +25,7 @@ export default function CannedResponsesPage() {
   }, [items, q]);
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-3">
       <PageHeader icon={MessageSquareText} title="Saved replies & macros" subtitle={`${items.length} saved repl${items.length === 1 ? "y" : "ies"} · inserted from the reply box on a ticket`}
         actions={<>
           <div className="relative">

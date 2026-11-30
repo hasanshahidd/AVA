@@ -36,12 +36,43 @@ def assign_block(db: Session, tid: int, t) -> dict:
         elif not db.query(HDAgent.id).filter(HDAgent.tenant_id == tid, HDAgent.user.in_(members),
                                              HDAgent.is_active.isnot(False)).first():
             reason = (f"No one in {name} is an active Help Desk agent: add them as agents "
-                      "(Help Desk → Agents), or pick another team.")
+                      "(Agents & access), or pick another team.")
         else:
             reason = (f"No agent in {name} can take tickets: give someone the Help Desk agent role "
                       "(view and edit tickets) in Administration → Roles.")
-    return {"team": team.name, "eligible": [{"email": e, "name": names.get(e) or e} for e in emails],
-            "reason": reason}
+    out = {"team": team.name, "eligible": [{"email": e, "name": names.get(e) or e} for e in emails],
+           "reason": reason, "blocked": blocked_members(db, tid, team, set(emails))}
+    if reason:  # r13: the note links straight to the fix, filtered to this team
+        out["fix"] = {"href": f"/helpdesk/agents?team={team.id}", "label": f"Add an agent to {team.name}"}
+    return out
+
+
+# r13 #28: why a team member is missing from the Assignee list, in the words the dropdown shows
+BLOCK_WORDS = {"deactivated": "sign-in switched off", "no_agent": "no agent access", "inactive": "inactive",
+               "no_ticket_access": "no ticket access"}
+
+
+def blocked_members(db: Session, tid: int, team, eligible: set) -> list:
+    """Administration -> Teams members who can't take tickets, each with the first reason (people_directory) and
+    the fix link (Agents & access, filtered to this team and person)."""
+    from urllib.parse import quote
+    from .people_directory import blockers
+    from .workable import workable
+    users = [m.user for m in (team.members or []) if m.user and m.user.email and m.user.email not in eligible]
+    if not users:
+        return []
+    emails = [u.email for u in users]
+    agents = {a.user: a for a in db.query(HDAgent).filter(HDAgent.tenant_id == tid, HDAgent.user.in_(emails))}
+    able = workable(db, emails)
+    out = []
+    for u in users:
+        why = blockers(is_user=True, user_active=u.is_active is not False, agent=agents.get(u.email),
+                       can_work=u.email in able, teams=[team.id])
+        a = agents.get(u.email)
+        out.append({"email": u.email, "name": (a.agent_name if a else None) or getattr(u, "display_name", None) or u.email,
+                    "why": BLOCK_WORDS.get(why[0], "can't take tickets") if why else "can't take tickets",
+                    "fix": f"/helpdesk/agents?team={team.id}&q={quote(u.email)}"})
+    return out
 
 
 def auto_close_days(db: Session, tid: int) -> Optional[int]:

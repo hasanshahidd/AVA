@@ -10,7 +10,6 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Filter, Inbox, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Empty, ErrorBanner, Loading, Table, timeAgo, useHd } from "../_ui";
-import { AiSuggest } from "../_ai_assist";
 import { Btn, Field, FormError, Input, Modal, NewBtn, Section, Select, Textarea, Toggle, hdCall, useConfirmDelete } from "../_admin";
 import { EmailSection } from "./_sections";
 import { HowItWorks } from "./_guide";
@@ -117,7 +116,7 @@ export function MailRulesSection() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <Section title="Mailbox rules" description="Decide what happens to inbound email before it becomes a ticket."
         action={<NewBtn label="New rule" onClick={() => setEdit(null)} />}>
         <HowItWorks>
@@ -217,7 +216,6 @@ function RuleForm({ row, masters, onClose, onSaved }: { row: any | null; masters
       <FormError msg={err} />
       <div className="flex flex-col gap-4">
         <Field label="Name" required><Input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Vendor mail to Procurement" autoFocus /></Field>
-        <AiSuggest form="mail_rule" text={{ name: f.name }} obj={f} keys={["set_process", "set_ticket_type_id", "set_priority_id", "set_department_id", "set_team_id"]} patch={set} />
         <div className="rounded-xl border border-[#E2E5EC] p-3.5">
           <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[#334155]">
             When

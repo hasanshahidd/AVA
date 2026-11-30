@@ -38,11 +38,24 @@ def for_ticket(db: Session, tid, ticket, limit: int = 5) -> dict:
     return {"suggestions": ranked, "ai": True}
 
 
+def portal_relevant(title: str, text: str, summary: str = "") -> bool:
+    """r13 strict floor for requesters (no stopwords or generic words such as "request" or "ticket"): the
+    article's TITLE shares a word with the request, or its title + own first sentence share two. "Access
+    Request" never pulls in "Raise a ticket from a vulnerability"; "forgotten password" finds "Reset your
+    password"."""
+    want = ai_relevance.words(text)
+    return bool(want & ai_relevance.words(title)) or len(want & ai_relevance.words(f"{title} {summary}")) >= 2
+
+
 def for_text(db: Session, tid, text: str, user_key: str, limit: int = PORTAL_LIMIT) -> dict:
-    ranked = kb_ai.rank(db, tid, text, limit=limit) if kb_ai.allow(user_key) else None
+    """Public, published articles only (kb_ai), above the strict floor. No AI-written line goes back: the
+    requester sees the article's own title and first sentence (``summary``), never a generated "reason"."""
+    ranked = kb_ai.rank(db, tid, text, limit=limit * 3) if kb_ai.allow(user_key) else None
+    ai = ranked is not None
     if ranked is None:
-        return {"articles": kb_ai.keyword(db, tid, text, limit=limit), "ai": False}
-    return {"articles": ranked, "ai": True}
+        ranked = kb_ai.keyword(db, tid, text, limit=limit * 3)
+    keep = [{k: v for k, v in a.items() if k != "reason"} for a in ranked if portal_relevant(a.get("title") or "", text, a.get("summary") or "")]
+    return {"articles": keep[:limit], "ai": ai}
 
 
 class SuggestBody(BaseModel):

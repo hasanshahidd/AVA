@@ -220,6 +220,7 @@ class HDTicket(Base):
     customer_id = Column(Integer, ForeignKey("grc_hd_customer.id"), nullable=True)
     email_account = Column(String(255), nullable=True)     # -> Frappe Email Account
     via_customer_portal = Column(Boolean, default=False)
+    intake_channel = Column(String(30), nullable=True)      # r13: "Agent console" etc., set at create (itsm_seed ALTER)
 
     # --- split & merge (self references) ---
     is_merged = Column(Boolean, default=False)

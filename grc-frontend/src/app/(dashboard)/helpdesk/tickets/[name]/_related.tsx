@@ -15,8 +15,10 @@ import Link from "next/link";
 import { GitBranch, Link2, Unlink } from "lucide-react";
 import { useHd } from "../../_ui";
 import { hdCall } from "../../_admin";
+import { alertDialog, confirmDialog } from "../../_confirm";
 
-type TicketRef = { name: string; subject?: string | null; process?: string | null; status?: string | null };
+/** relation: r13 tag from the server ("Converted from #12", "Change raised from #12"). */
+type TicketRef = { name: string; subject?: string | null; process?: string | null; status?: string | null; relation?: string | null };
 export type RelatedBlock = { incidents: TicketRef[]; problems: TicketRef[]; changes: TicketRef[]; origin: TicketRef | null };
 
 const PROCESS_CHIP: Record<string, string> = {
@@ -32,25 +34,43 @@ export const WhyTag = ({ why }: { why: string }) => (
   <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{why}</span>
 );
 
-function RefLink({ r, why }: { r: TicketRef; why?: string }) {
+function RefLink({ r, why, onUnlink }: { r: TicketRef; why?: string; onUnlink?: () => void }) {
   const proc = (r.process || "").toLowerCase();
-  return (
+  const link = (
     <Link href={`/helpdesk/tickets/${encodeURIComponent(r.name)}`}
       className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] hover:bg-slate-50">
       <span className="font-mono text-[11px] text-[var(--color-base)]">#{r.name}</span>
       <span className="min-w-0 flex-1 truncate text-slate-700">{r.subject || "(no subject)"}</span>
       {proc && <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${PROCESS_CHIP[proc] || "bg-slate-100 text-slate-600"}`}>{titleize(proc)}</span>}
-      {why && <WhyTag why={why} />}
+      {(r.relation || why) && <WhyTag why={r.relation || why!} />}
     </Link>
+  );
+  if (!onUnlink) return link;
+  return (
+    <div className="flex items-center gap-1">
+      <div className="min-w-0 flex-1">{link}</div>
+      <button onClick={onUnlink} title={`Unlink #${r.name}`} aria-label={`Unlink #${r.name}`}
+        className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-rose-600">
+        <Unlink size={13} />
+      </button>
+    </div>
   );
 }
 
-function Section({ title, items, why }: { title: string; items: TicketRef[]; why: string }) {
+/** r13 (prod #22): unlink a related problem / change / incident, after an in-page confirm. */
+async function unlinkRef(label: string, url: string, body: unknown, onChanged?: () => void) {
+  if (!(await confirmDialog({ title: `Unlink ${label}?`, message: "The link is removed from both tickets and noted in their activity.", confirmLabel: "Unlink", danger: true }))) return;
+  const r = await hdCall("post", url, body);
+  if (!r.ok) { await alertDialog(r.error || "Could not unlink it. Refresh and try again."); return; }
+  onChanged?.();
+}
+
+function Section({ title, items, why, unlink }: { title: string; items: TicketRef[]; why: string; unlink?: (r: TicketRef) => void }) {
   if (!items.length) return null;
   return (
     <div className="space-y-1">
       <div className="text-[11px] font-medium text-slate-400">{title}</div>
-      <div className="space-y-1">{items.map((r) => <RefLink key={r.name} r={r} why={why} />)}</div>
+      <div className="space-y-1">{items.map((r) => <RefLink key={r.name} r={r} why={why} onUnlink={unlink && (() => unlink(r))} />)}</div>
     </div>
   );
 }
@@ -93,7 +113,7 @@ function OriginSection({ name, origin, onChanged }: { name: string; origin: Tick
       <div className="text-[11px] font-medium text-slate-400">Raised from</div>
       {origin ? (
         <div className="flex items-center gap-1">
-          <div className="min-w-0 flex-1"><RefLink r={origin} why="Raised from" /></div>
+          <div className="min-w-0 flex-1"><RefLink r={origin} why={origin.relation || "Raised from"} /></div>
           <button onClick={unlink} disabled={busy} title="Unlink origin"
             className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-rose-600 disabled:opacity-50">
             <Unlink size={13} />
@@ -129,6 +149,12 @@ export function RelatedTickets({ name, process, related, onChanged }: {
 }) {
   const rel: RelatedBlock = related || { incidents: [], problems: [], changes: [], origin: null };
   const isChange = (process || "").toLowerCase() === "change";
+  const isProblem = (process || "").toLowerCase() === "problem";
+  const enc = encodeURIComponent;
+  // a problem keeps the incident ids it explains; a change keeps the ticket it was raised from
+  const unlinkProblem = (r: TicketRef) => unlinkRef(`problem #${r.name}`, `/helpdesk/problems/${enc(r.name)}/unlink-incident`, { incident_id: Number(name) }, onChanged);
+  const unlinkIncident = (r: TicketRef) => unlinkRef(`incident #${r.name}`, `/helpdesk/problems/${enc(name)}/unlink-incident`, { incident_id: Number(r.name) }, onChanged);
+  const unlinkChange = (r: TicketRef) => unlinkRef(`change #${r.name}`, `/helpdesk/changes/${enc(r.name)}/unlink-origin`, undefined, onChanged);
   const hasAny = isChange || rel.origin || rel.incidents.length || rel.problems.length || rel.changes.length;
   if (!hasAny) return null;
   return (
@@ -137,9 +163,9 @@ export function RelatedTickets({ name, process, related, onChanged }: {
         <GitBranch size={13} /> Related
       </h3>
       {isChange && <OriginSection name={name} origin={rel.origin} onChanged={onChanged} />}
-      <Section title="Part of problem" items={rel.problems} why="Tracked as this problem (Convert / Track as a problem)" />
-      <Section title="Linked incidents" items={rel.incidents} why="Linked to this problem" />
-      <Section title="Changes raised" items={rel.changes} why="Raised change" />
+      <Section title="Part of problem" items={rel.problems} why="Tracked as this problem" unlink={unlinkProblem} />
+      <Section title="Linked incidents" items={rel.incidents} why="Linked to this problem" unlink={isProblem ? unlinkIncident : undefined} />
+      <Section title="Changes raised" items={rel.changes} why="Raised change" unlink={unlinkChange} />
     </div>
   );
 }

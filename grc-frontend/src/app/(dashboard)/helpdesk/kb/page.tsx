@@ -264,7 +264,7 @@ function KnowledgeBasePage() {
   const onSaved = () => { composeP.close(); reload(); catsRes.reload(); };
 
   return (
-    <div ref={rootRef} className="space-y-5 p-6">
+    <div ref={rootRef} className="space-y-3">
       <PageHeader icon={BookOpen} title="Knowledge Base" subtitle={`${articles.length} article${articles.length === 1 ? "" : "s"}`}
         actions={<>
           <div className="relative">
@@ -290,7 +290,7 @@ function KnowledgeBasePage() {
         <Empty icon={BookOpen} title={q ? "No articles match this search" : "No articles yet"}
           hint={q ? "Try other words, or clear the search box." : 'Write your first one with "New article" and set it to Published so requesters can find it.'} />
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {groups.map(([cat, list]) => (
             <section key={cat}>
               <div className="mb-2 flex items-center gap-2">

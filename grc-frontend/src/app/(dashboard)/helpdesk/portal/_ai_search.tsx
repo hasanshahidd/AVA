@@ -39,7 +39,7 @@ function usePortalAi<T>(path: string, text: string): { data: T | null; busy: boo
   return { data, busy };
 }
 
-type Article = { name: string; title: string; category?: string | null; reason?: string };
+type Article = { name: string; title: string; category?: string | null; summary?: string | null };
 type Search = { articles: Article[]; ai: boolean; configured: boolean; note: string };
 
 /** Best matches for the portal KB search box (shown above the topic list while the person types). */
@@ -64,7 +64,7 @@ export function AiKbResults({ q }: { q: string }) {
                 <span>
                   <span className="font-medium group-hover:text-[#005B96] group-hover:underline">{a.title || a.name}</span>
                   {a.category && <span className="ml-1.5 text-xs text-slate-500">{a.category}</span>}
-                  {a.reason && <span className="block text-xs text-slate-500">{a.reason}</span>}
+                  {a.summary && <span className="block text-xs text-slate-500">{a.summary}</span>}
                 </span>
               </Link>
             </li>

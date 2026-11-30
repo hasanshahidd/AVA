@@ -202,7 +202,7 @@ export function DirectorySync() {
         stops and asks you to confirm; a scheduled run never confirms on its own, so check the last-run line below.
       </HowThisWorks>
       {dir.error ? <ErrorBanner msg={dir.error} /> : dir.loading ? <Loading what="directory settings" /> : (
-        <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-5">
+        <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-4">
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Source">
               <Select value={src} onChange={(e) => setSource(e.target.value)}>
