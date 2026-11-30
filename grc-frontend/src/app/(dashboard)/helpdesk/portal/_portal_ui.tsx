@@ -61,9 +61,13 @@ export function PortalPage({ icon: Icon, title, subtitle, actions, crumbs = [], 
 }
 
 // ── status words ────────────────────────────────────────────────────────────
+/** qa5: the ONE wording of each request bucket: the filter, its count tile and the status chip all say it. */
+export const BUCKET_LABEL = { awaiting: "Awaiting your reply", approval: "Waiting for approval" } as const;
 const FRIENDLY: Record<string, string> = {
-  open: "Received", new: "Received", replied: "Awaiting your reply", in_progress: "In progress",
+  open: "Received", new: "Received", replied: BUCKET_LABEL.awaiting, in_progress: "In progress",
   paused: "On hold", on_hold: "On hold", resolved: "Resolved", closed: "Closed", cancelled: "Cancelled",
+  // a tenant's own status name stays in the database; only its chip reads as the filter does
+  pending_approval: BUCKET_LABEL.approval, awaiting_approval: BUCKET_LABEL.approval, waiting_for_approval: BUCKET_LABEL.approval,
 };
 const k = (s?: string | null) => (s || "").toLowerCase().replace(/\s+/g, "_");
 /** The agent's status in the requester's words (a tenant's own status names keep their wording). */

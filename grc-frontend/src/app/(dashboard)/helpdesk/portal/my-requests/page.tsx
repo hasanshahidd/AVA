@@ -18,11 +18,11 @@ import { Btn } from "../../_admin";
 import { EmptyCta, KpiStrip, KpiTile } from "../../_kit";
 import { HowThisWorks } from "../../_how";
 import { fmtDateTime } from "../../_dates";
-import { PortalPage, StatusChip, bucketOf } from "../_portal_ui";
+import { BUCKET_LABEL, PortalPage, StatusChip, bucketOf } from "../_portal_ui";
 import { Stars, canRate, starIndex, useRatingScale } from "./_rate";
 
 const FILTERS = [
-  { v: "all", l: "All" }, { v: "open", l: "Open" }, { v: "awaiting", l: "Awaiting your reply" }, { v: "approval", l: "Waiting for approval" },
+  { v: "all", l: "All" }, { v: "open", l: "Open" }, { v: "awaiting", l: BUCKET_LABEL.awaiting }, { v: "approval", l: BUCKET_LABEL.approval },
   { v: "resolved", l: "Resolved" }, { v: "torate", l: "To rate" }, { v: "closed", l: "Closed" },
 ] as const;
 type F = (typeof FILTERS)[number]["v"];
@@ -75,8 +75,8 @@ function MyRequests() {
 
       <KpiStrip>
         <KpiTile label="Open" value={loading ? "…" : n("open")} sub="not resolved yet" hint="Show every request that isn't resolved or closed" onClick={() => setStatus("open")} />
-        <KpiTile label="Awaiting your reply" value={loading ? "…" : n("awaiting")} tone={n("awaiting") ? "warn" : "default"} sub="the team asked you something" hint="Show the requests waiting for your answer" onClick={() => setStatus("awaiting")} />
-        <KpiTile label="Waiting for approval" value={loading ? "…" : n("approval")} sub="before work starts" hint="Show the requests waiting for an approver" onClick={() => setStatus("approval")} />
+        <KpiTile label={BUCKET_LABEL.awaiting} value={loading ? "…" : n("awaiting")} tone={n("awaiting") ? "warn" : "default"} sub="the team asked you something" hint="Show the requests waiting for your answer" onClick={() => setStatus("awaiting")} />
+        <KpiTile label={BUCKET_LABEL.approval} value={loading ? "…" : n("approval")} sub="before work starts" hint="Show the requests waiting for an approver" onClick={() => setStatus("approval")} />
         <KpiTile label="To rate" value={loading ? "…" : n("torate")} tone={n("torate") ? "good" : "default"} sub="resolved, not rated yet" hint="Show the resolved requests you haven't rated" onClick={() => setStatus("torate")} />
       </KpiStrip>
 

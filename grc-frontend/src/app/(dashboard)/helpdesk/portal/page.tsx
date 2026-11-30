@@ -21,7 +21,7 @@ import { Btn } from "../_admin";
 import { EmptyCta, KpiStrip, KpiTile } from "../_kit";
 import { HowThisWorks } from "../_how";
 import { useKbMatches } from "./_kb_first";
-import { CategoryIcon, StatusChip, bucketOf } from "./_portal_ui";
+import { BUCKET_LABEL, CategoryIcon, StatusChip, bucketOf } from "./_portal_ui";
 import { PortalAnnouncements } from "./_announcements"; // r15: portal announcements
 import { itemHref, normalise, searchItems } from "./request/_catalogue";
 
@@ -105,9 +105,9 @@ function PortalHome() {
               {mine.loading ? <p className="m-0 text-[13px] text-slate-400">Loading your requests…</p> : (
                 <KpiStrip>
                   <KpiTile label="Open" value={count("open") + count("approval") + count("awaiting")} sub="not resolved yet" hint="Every request that isn't resolved or closed yet" href="/helpdesk/portal/my-requests?status=open" />
-                  <KpiTile label="Awaiting your reply" value={count("awaiting")} sub={count("awaiting") ? "the team asked you something" : "nothing to answer"} tone={count("awaiting") ? "warn" : "default"}
+                  <KpiTile label={BUCKET_LABEL.awaiting} value={count("awaiting")} sub={count("awaiting") ? "the team asked you something" : "nothing to answer"} tone={count("awaiting") ? "warn" : "default"}
                     hint="Requests where the team is waiting for you" href="/helpdesk/portal/my-requests?status=awaiting" />
-                  <KpiTile label="Waiting for approval" value={count("approval")} sub="before work starts" hint="Requests waiting for an approver" href="/helpdesk/portal/my-requests?status=approval" />
+                  <KpiTile label={BUCKET_LABEL.approval} value={count("approval")} sub="before work starts" hint="Requests waiting for an approver" href="/helpdesk/portal/my-requests?status=approval" />
                   <KpiTile label="To rate" value={toRate} sub={toRate ? "resolved, not rated yet" : "all rated"} tone="good" hint="Resolved requests you haven't rated yet (rate them to tell the team how they did)"
                     href="/helpdesk/portal/my-requests?status=torate" />
                 </KpiStrip>
