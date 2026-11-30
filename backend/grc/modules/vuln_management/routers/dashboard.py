@@ -18,7 +18,7 @@ from ....schemas import (
 from ....routers.auth_router import require_auth, get_user_tenants, get_user_primary_tenant
 from .._adhoc_filter import exclude_adhoc as _exclude_adhoc, inventory_assets_only
 # Single source of truth: RESOLVED_STATUSES + the shared deduped-distinct count helper.
-from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, distinct_vuln_count, real_findings_only  # noqa: F401 (re-exported for callers)
+from ..dedup_count import RESOLVED_STATUSES, RETIRED_STATUSES, basis_findings_only, distinct_vuln_count, real_findings_only  # noqa: F401 (re-exported for callers)
 
 router = APIRouter(prefix="/dashboard", tags=["Vulnerability Dashboard"])
 
@@ -85,9 +85,10 @@ def get_dashboard(
             contextual_priority={"urgent": 0, "moderate": 0, "low": 0},
         )
     
-    # False positives are not findings: out of every total / status bar (open count unaffected).
+    # The finding basis of the drawers (finding_basis.load_basis): advisory rows, false positives and retired-asset
+    # closures are not findings, so total_vulnerabilities = the "distinct findings" drawer total.
     query = db.query(Vulnerability).filter(
-        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), real_findings_only())
+        Vulnerability.tenant_id.in_(user_tenants), exclude_adhoc(db), basis_findings_only())
 
     if tenant_id:
         validate_tenant_access(current_user, tenant_id, db)
