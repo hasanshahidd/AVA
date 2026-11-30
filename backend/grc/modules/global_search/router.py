@@ -132,7 +132,7 @@ def search_software(
     the vulnerability numbers only with the vulnerability register view permission)."""
     t0 = time.perf_counter()
     try:
-        out = software_register(_ctx(db, user, fresh))
+        out = dict(software_register(_ctx(db, user, fresh)))   # a copy: the register is memoised in the row store
     except PermissionError as e:
         _fail(e)
     out["took_ms"] = round((time.perf_counter() - t0) * 1000)
