@@ -23,14 +23,14 @@ const s = (key: string, label: string, seg = key): NavItem => ({ key, label, hre
 const g = (key: string, label: string, seg = key): NavItem => ({ key, label, href: `${GOVERNANCE}/${seg}` });
 
 // rd-flows (owner, 30 Nov): ONE Settings hub. Settings and Governance pages share this nav, grouped the way the work
-// is organised; every concept has one home. Items marked `elsewhere` open a page outside the hub (with an arrow).
-const out = (key: string, label: string, href: string, where: string): NavItem => ({ key, label, href, elsewhere: where });
+// is organised. r13: every page sits in exactly ONE menu place, so no item here repeats a sidebar entry or an
+// Administration page (scripts/helpdesk-nav-unique.selfcheck.mjs).
 export const SETTINGS_NAV: NavGroup[] = [
   { label: "Workspace", items: [s("general", "General")] },
   {
     label: "People",
-    items: [out("agents", "Agents & access", "/helpdesk/agents", "Agent Console"), s("agent-statuses", "Agent statuses"),
-      out("teams", "Teams", "/helpdesk/teams", "Agent Console"), g("support-groups", "Support groups"),
+    items: [s("agents", "Agents & access"), s("agent-statuses", "Agent statuses"),
+      s("teams", "Teams"), g("support-groups", "Support groups"),
       g("departments", "Service departments"), g("roles", "Roles")],
   },
   {
@@ -64,7 +64,7 @@ export const MOVED: Record<string, string> = {
   "/helpdesk/admin/approvals": `${SETTINGS}/approval-chains`,
   "/helpdesk/admin/escalations": `${SETTINGS}/escalations`,
   "/helpdesk/admin/channels": `${SETTINGS}/whatsapp`,
-  [`${SETTINGS}/agents`]: "/helpdesk/agents",
+  "/helpdesk/teams": `${SETTINGS}/teams`, // r13: one menu place (Settings → People)
 };
 
 /** Where an old URL goes now, with its query kept; null when the path did not move. */
@@ -104,7 +104,7 @@ export const categoryLabel = (c: string): string =>
 const SETTINGS_TABS: Record<string, string> = {
   email: `${SETTINGS}/email-rules`,
   departments: `${GOVERNANCE}/departments`,
-  agents: "/helpdesk/agents", // rd-flows: one Agents & access page
+  agents: `${SETTINGS}/agents`, // r13: Agents & access lives in Settings → People
 };
 const SETTINGS_KEYS = new Set(["general", "notifications", "agent-statuses", "ticket-statuses", "ticket-types",
   "priorities", "tags", "templates", "custom-fields", "sla", "sla-targets", "holidays", "feedback", "rca"]);

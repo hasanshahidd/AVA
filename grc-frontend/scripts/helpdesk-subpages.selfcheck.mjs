@@ -2,7 +2,7 @@
 // Run: node scripts/helpdesk-subpages.selfcheck.mjs   (Node 22.18+ strips TypeScript types natively)
 import assert from "node:assert/strict";
 
-const { legacyTarget, activeItem, SETTINGS_NAV, GOVERNANCE_NAV, categoryLabel } =
+const { legacyTarget, movedTarget, activeItem, SETTINGS_NAV, GOVERNANCE_NAV, categoryLabel } =
   await import(new URL("../src/app/(dashboard)/helpdesk/_subpages.ts", import.meta.url).href);
 
 // old Settings ?tab= links land on their sub-page; other params are kept
@@ -43,7 +43,8 @@ assert.deepEqual(group("Service levels"), ["priorities", "priority-matrix", "sla
 assert.deepEqual(group("Approvals & escalations"), ["approval-chains", "cab", "transitions", "escalations", "change-types", "risk-matrix"]);
 assert.deepEqual(group("Channels"), ["email", "email-rules", "notifications", "whatsapp"]);
 assert.ok(all.filter((i) => i.elsewhere).every((i) => i.href.startsWith("/helpdesk/") && !i.href.startsWith("/helpdesk/settings")), "arrows only for pages outside the hub");
-assert.equal(legacyTarget("settings", "?tab=agents"), "/helpdesk/agents", "one Agents & access page");
+assert.equal(legacyTarget("settings", "?tab=agents"), "/helpdesk/settings/agents", "Agents & access lives in Settings → People");
+assert.equal(movedTarget("/helpdesk/teams", "?q=it"), "/helpdesk/settings/teams?q=it", "old Teams links land in Settings");
 
 assert.equal(categoryLabel("easm_source"), "External attack surface");
 assert.equal(categoryLabel("new_kind"), "New kind");
