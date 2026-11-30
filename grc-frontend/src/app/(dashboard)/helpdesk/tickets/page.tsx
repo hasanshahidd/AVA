@@ -17,7 +17,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Ticket, Inbox, Search, X, Download, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
-import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, changeSlaWaiting, slaNotApplicable } from "../_ui";
+import { Chip, PRIORITY_CHIP, ErrorBanner, Empty, Loading, PageHeader, SlaBadge, Table, timeAgo, useHd, changeSlaWaiting, slaNotApplicable, slaStatusLabel } from "../_ui";
 import { Btn, NewBtn } from "../_admin";
 import { downloadCsv, downloadXlsx, toCsv } from "../_csv";
 import { NewTicketDialog } from "../_newticket";
@@ -200,7 +200,7 @@ function HelpDeskTickets() {
   const EXPORT_HEAD = ["#", "Subject", "Type", "Source", "Department", "Status", "Priority", "Team", "Assignee", "Contact",
     "SLA status", "Resolution by", "Time spent (min)", "Created", "Modified"];
   const exportRows = () => rows.map((t) => [t.name, t.subject, PROCESS_LABEL[t.process] || "Incident", t.source, t.department, t.status,
-    t.priority, t.team, t.agent, t.contact, t.agreement_status, t.resolution_by, t.time_spent_minutes ?? 0,
+    t.priority, t.team, t.agent, t.contact, slaStatusLabel(t.agreement_status), t.resolution_by, t.time_spent_minutes ?? 0,
     t.created, t.modified]);
   const exportCsv = () => downloadCsv(`tickets-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(EXPORT_HEAD, exportRows()));
   const exportXlsx = () => downloadXlsx(`tickets-${new Date().toISOString().slice(0, 10)}.xlsx`, EXPORT_HEAD, exportRows(), "Tickets");

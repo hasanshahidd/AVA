@@ -586,6 +586,8 @@ SERVER_DATASETS: Dict[str, DatasetSpec] = {
                   "feedback_rating": _hd_rating5,
                   # r10: Cancelled / Rejected finished without a resolution (helpdesk_native/cancelled_end.py)
                   "status_category": lambda t: "Cancelled" if _hd_cancelled(t) else t.status_category,
+                  # r12: "Not applicable" as the ticket screens write it (the stored word stays)
+                  "agreement_status": lambda t: "Not applicable" if t.agreement_status == "Not Applicable" else t.agreement_status,
                   "first_response_sla": lambda t: (None if not (t.first_responded_on and t.response_by)
                                                    else "Met" if t.first_responded_on <= t.response_by
                                                    else "Breached")},

@@ -55,12 +55,14 @@ export function Chip({ value, map = STATUS_CHIP }: { value?: string | null; map?
   return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>{value}</span>;
 }
 
+/** r12: the server's "Not Applicable" reads "Not applicable", as everywhere else (display only). */
+export const slaStatusLabel = (status?: string | null) => (status === "Not Applicable" ? "Not applicable" : status);
 /** r10: the SLA verdict in the words of this kind of ticket. A met target is "Met" (incident, problem, change) or
  *  "Fulfilled" (service request); a missed one is "Breached". Other states read as they are. */
 export function slaWord(status?: string | null, process?: string | null): string {
   if (status === "Failed") return "Breached";
   if (status === "Fulfilled") return process === "service_request" ? "Fulfilled" : "Met";
-  return status || "";
+  return slaStatusLabel(status) || "";
 }
 
 /**
