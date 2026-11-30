@@ -1135,9 +1135,12 @@ def _handshake_inner(body: "HandshakeIn", db: Session) -> dict:
                     resolve_credentials_for_connection,
                 )
                 _pcreds = resolve_credentials_for_connection(conn)
+                db.commit()   # no open transaction (and its table locks) while the slow collect runs
                 _result = collect_platform(integration_type, _pcreds)
                 if _result:
-                    asset.platform_kind, asset.platform_properties = _result
+                    from grc.services.software_track import keep_tracking
+                    asset.platform_kind = _result[0]
+                    asset.platform_properties = keep_tracking(asset.platform_properties, _result[1])
                     db.commit()
                     db.refresh(asset)
                     deep_collected = True

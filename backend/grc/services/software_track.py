@@ -1,0 +1,274 @@
+"""A tracked piece of software becomes a full asset: what it inherits from its host, how it is linked, and the
+credential-free ("non-credential") scan of its network service.
+
+  inherit_from_host      hardware, ownership, business context, network identity and security telemetry from the
+                         host (editable afterwards; nothing is invented: only what the host record has)
+  record_tracking        the "runs on" relationship (shown on both records) and a history entry on both records:
+                         "Tracked from host X on <date>, via <way>"
+  link_findings_in_software  the host's findings that are IN this software (same basis as the Software register:
+                         on the host AND naming the product by title or CPE) are linked to the new asset
+  software_ports / probe_service / scan_software   the credential-free scan: which ports the software answers on,
+                         what each port says without a login (banner / handshake / TLS), the version, a CPE, and the
+                         CVEs on the host whose NVD entry lists that CPE
+  queue_agent_scan       agent-managed host: the request is queued on the asset and the agent is nudged
+                         (pending_scan_at); GET /agents/jobs hands it to the agent and POST /agents/software-results
+                         stores what the agent found. The agent-side collectors are built separately.
+"""
+from __future__ import annotations
+
+import logging
+import socket
+import struct
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+# hardware / platform telemetry sections a software asset shares with its host
+HOST_SECTIONS = ("cpu", "memory", "storage", "gpu", "firmware", "network", "os", "identity",
+                 "defender", "firewall", "bitlocker", "security_products", "windows_update")
+INHERITED_COLUMNS = (
+    "manufacturer", "model", "serial_number", "cpu_cores", "memory_gb", "storage_gb",
+    "department", "department_id", "owning_team", "location", "environment", "assigned_user", "custodian",
+    "business_owner", "business_unit", "cost_center", "known_ips", "network_segment", "security_posture",
+)
+
+# (product word in the package name) -> (CPE vendor, CPE product, ports it listens on by default)
+PRODUCTS = (
+    ("postgresql", "postgresql", "postgresql", (5432, 5433)),
+    ("mariadb", "mariadb", "mariadb", (3306, 3307)),
+    ("mysql", "oracle", "mysql", (3306, 3307)),
+    ("sql server", "microsoft", "sql_server", (1433,)),
+    ("oracle database", "oracle", "database_server", (1521,)),
+    ("redis", "redis", "redis", (6379,)),
+    ("mongodb", "mongodb", "mongodb", (27017,)),
+    ("elasticsearch", "elastic", "elasticsearch", (9200,)),
+    ("nginx", "f5", "nginx", (80, 443, 8080)),
+    ("apache http", "apache", "http_server", (80, 443, 8080)),
+    ("tomcat", "apache", "tomcat", (8080, 8443)),
+    ("openssh", "openbsd", "openssh", (22,)),
+    ("filezilla server", "filezilla-project", "filezilla_server", (21,)),
+    ("odoo", "odoo", "odoo", (8069,)),
+    ("tenable nessus", "tenable", "nessus", (8834,)),
+)
+
+
+def product_info(name: str) -> Optional[tuple]:
+    n = (name or "").lower()
+    return next((p for p in PRODUCTS if p[0] in n), None)
+
+
+def cpe_for(name: str, version: Optional[str]) -> Optional[str]:
+    """CPE 2.3 for a known product (the table above); None for anything else (never guessed)."""
+    p = product_info(name)
+    if not p:
+        return None
+    ver = (version or "").split("-")[0].strip() or "*"
+    return f"cpe:2.3:a:{p[1]}:{p[2]}:{ver}:*:*:*:*:*:*:*"
+
+
+# ─────────────────────────── full asset ───────────────────────────
+
+TRACKING_KEYS = ("inherited_from", "software_setup", "software_scan", "agent_software_scan")
+
+
+def keep_tracking(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> Dict[str, Any]:
+    """A collector's fresh platform_properties for a tracked software asset, keeping what tracking put there
+    (its host link and scan state, and the host sections it inherited) unless the collector sent its own."""
+    old = old or {}
+    if not old.get("inherited_from"):
+        return new
+    kept = {k: old[k] for k in TRACKING_KEYS + HOST_SECTIONS if k in old and k not in new}
+    return {**new, **kept}
+
+
+def inherit_from_host(child, host) -> List[str]:
+    """Copy what the host knows onto the new software asset; returns the fields filled."""
+    filled = []
+    for col in INHERITED_COLUMNS:
+        if hasattr(child, col) and hasattr(host, col) and getattr(child, col, None) in (None, "", 0) \
+                and getattr(host, col, None) not in (None, "", 0):
+            setattr(child, col, getattr(host, col))
+            filled.append(col)
+    pp = dict(child.platform_properties or {})
+    hpp = host.platform_properties if isinstance(host.platform_properties, dict) else {}
+    for sec in HOST_SECTIONS:
+        if sec in hpp and sec not in pp:
+            pp[sec] = hpp[sec]
+            filled.append(sec)
+    pp["inherited_from"] = {"asset_id": host.id, "name": host.name, "at": datetime.utcnow().isoformat(),
+                            "note": "Hardware, network and security telemetry are the host's; this software runs on it."}
+    child.platform_properties = pp
+    return filled
+
+
+def record_tracking(db, child, host, way: str, user=None) -> None:
+    """"runs on" relationship child -> host, and a history entry on both records."""
+    from grc.models import AssetRelationship, AuditLog
+    if not db.query(AssetRelationship.id).filter(AssetRelationship.tenant_id == child.tenant_id,
+                                                 AssetRelationship.source_asset_id == child.id,
+                                                 AssetRelationship.target_asset_id == host.id).first():
+        db.add(AssetRelationship(tenant_id=child.tenant_id, source_asset_id=child.id, target_asset_id=host.id,
+                                 relationship_type="runs_on", notes=f"Tracked from host {host.name} ({way})",
+                                 created_by_id=getattr(user, "id", None),
+                                 created_by_name=getattr(user, "display_name", None) or getattr(user, "username", None)))
+    day = datetime.utcnow().strftime("%Y-%m-%d")
+    uid = getattr(user, "id", None)
+    db.add(AuditLog(tenant_id=child.tenant_id, user_id=uid, action="asset.created", resource_type="it_asset",
+                    resource_id=child.id, changes={"detail": f"Tracked from host {host.name} on {day}, via {way}",
+                                                   "source": "software-setup"}))
+    db.add(AuditLog(tenant_id=host.tenant_id, user_id=uid, action="asset.updated", resource_type="it_asset",
+                    resource_id=host.id, changes={"detail": f"{child.name} tracked as its own asset #{child.id} on {day}, via {way}",
+                                                  "source": "software-setup"}))
+
+
+def link_findings_in_software(db, child, host, package_name: str) -> int:
+    """Link the host's findings that are IN this software to the new asset (the Software register's basis)."""
+    from grc.models import Vulnerability, VulnerabilityAssetLink
+    from grc.modules.global_search.data import names_product, product_of
+    product = product_of(package_name)
+    rows = (db.query(Vulnerability.id, Vulnerability.title, Vulnerability.cpe)
+            .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+            .filter(VulnerabilityAssetLink.asset_id == host.id, Vulnerability.tenant_id == child.tenant_id,
+                    Vulnerability.template_type.is_(None)).all())
+    have = {v for (v,) in db.query(VulnerabilityAssetLink.vulnerability_id).filter(VulnerabilityAssetLink.asset_id == child.id)}
+    n = 0
+    for vid, title, cpe in rows:
+        f = {"title": title, "cpe": [c.strip().lower() for c in (cpe or "").splitlines() if c.strip()]}
+        if vid not in have and names_product(f, product, package_name):
+            db.add(VulnerabilityAssetLink(vulnerability_id=vid, asset_id=child.id, link_source="software",
+                                          notes=f"In {package_name}: found on host {host.name}"))
+            have.add(vid)
+            n += 1
+    return n
+
+
+# ─────────────────────────── credential-free scan ───────────────────────────
+
+def software_ports(name: str, entry: Dict[str, Any], open_ports: List[int]) -> List[int]:
+    """Ports to probe: the port the inventory recorded, else the product's ports (+ any of them the last
+    discovery sweep saw open). Desktop software has none."""
+    if entry.get("port"):
+        return [int(entry["port"])]
+    p = product_info(name)
+    if not p:
+        return []
+    return sorted(set(p[3]) | {x for x in open_ports if x in p[3]})
+
+
+def _pg_ssl(ip: str, port: int, timeout: float) -> Optional[str]:
+    """PostgreSQL answers an SSLRequest with one byte, 'S' (TLS) or 'N' (plain), before any login."""
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as s:
+            s.settimeout(timeout)
+            s.sendall(struct.pack("!ii", 8, 80877103))
+            b = s.recv(1)
+            return {b"S": "TLS offered", b"N": "no TLS"}.get(b)
+    except Exception:
+        return None
+
+
+def probe_service(ip: str, port: int, name: str, timeout: float = 2.0) -> Dict[str, Any]:
+    """What one port says without a login: open or not, and the banner / handshake / version it volunteers."""
+    from grc.modules.asset_discovery.services import surface_enrich as se
+    out: Dict[str, Any] = {"port": port}
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            out["open"] = True
+    except Exception:
+        out["open"] = False
+        return out
+    try:
+        from grc.modules.asset_discovery.services import fingerprint as fp
+        svc = se.service_versions(ip, [port], timeout, http_server=fp.http_server)
+        if svc:
+            out.update({k: v for k, v in svc[0].items() if k != "port"})
+    except Exception:
+        pass
+    if "postgres" in name.lower():
+        tls = _pg_ssl(ip, port, timeout)
+        if tls:
+            out.update({"service": "postgresql", "product": "PostgreSQL", "tls": tls})
+    if port in getattr(se, "_TLS_PORTS", ()):
+        try:
+            c = se.tls_cert(ip, port, timeout)
+            if c:
+                out["tls_cert"] = c
+        except Exception:
+            pass
+    return out
+
+
+def cves_for_cpe(db, tenant_id: int, host_id: int, cpe: str) -> Dict[str, Any]:
+    """The CVEs of the host's findings whose NVD entry lists this CPE as vulnerable (cpe_matcher + NVD, the
+    existing machinery). Bounded to the host's CVEs. Returns {checked, matched, note}."""
+    from grc.models import Vulnerability, VulnerabilityAssetLink
+    from grc.services.cpe_matcher import _process_node, parse_cpe
+    target = parse_cpe(cpe)
+    cves = sorted({(c or "").upper() for (c,) in db.query(Vulnerability.cve_id)
+                   .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
+                   .filter(VulnerabilityAssetLink.asset_id == host_id, Vulnerability.tenant_id == tenant_id,
+                           Vulnerability.cve_id.isnot(None)).all() if c})
+    if not target or not cves:
+        return {"checked": 0, "matched": [], "note": "No CVEs on the host to check against." if target else "No CPE for this software."}
+    try:
+        from grc.modules.vuln_management.enrichment.nvd_client import fetch_nvd
+    except Exception:
+        return {"checked": 0, "matched": [], "note": "The NVD client is not available."}
+    matched, reached = [], 0
+    for cve in cves[:60]:
+        try:
+            nvd = fetch_nvd(cve)
+        except Exception:
+            nvd = None
+        if nvd is None:
+            continue
+        reached += 1
+        # the matcher's own node logic, over a one-row inventory: this software's CPE
+        inventory = [(0, target, target.version)]
+        for node in nvd.configurations or []:
+            for n in (node.get("nodes") or [node]):
+                if isinstance(n, dict) and _process_node(n, inventory):
+                    matched.append(cve)
+    note = None if reached else "NVD could not be reached, so the CVE check is incomplete."
+    return {"checked": reached, "matched": sorted(set(matched)), "note": note}
+
+
+def scan_software(ip: Optional[str], name: str, version: Optional[str], entry: Dict[str, Any],
+                  open_ports: List[int]) -> Dict[str, Any]:
+    """The credential-free scan of one software on one host (no database writes)."""
+    ports = software_ports(name, entry, open_ports)
+    result: Dict[str, Any] = {"provenance": "surface", "scanned_at": datetime.utcnow().isoformat(), "target": ip,
+                              "ports_checked": ports, "services": []}
+    if not ports:
+        result["reason"] = (f"{name} has no network service of its own, so there is nothing to scan without a login. "
+                            "Its vulnerabilities come from the host's scans.")
+    elif not ip:
+        result["reason"] = "The host has no IP address to scan."
+    else:
+        for port in ports:
+            s = probe_service(ip, port, name)
+            if s.get("open"):
+                result["services"].append(s)
+        if not result["services"]:
+            result["reason"] = f"None of {', '.join(map(str, ports))} answered on {ip}; the service may be off or firewalled."
+    banner_version = next((s.get("version") for s in result["services"] if s.get("version")), None)
+    result["version"] = banner_version or version
+    result["version_source"] = "service banner" if banner_version else ("host's installed-software list" if version else None)
+    result["cpe"] = cpe_for(name, result["version"])
+    return result
+
+
+# ─────────────────────────── agent-managed host ───────────────────────────
+
+def queue_agent_scan(db, child, agent, entry: Dict[str, Any]) -> None:
+    """Queue the software scan for the host's agent: stored on the asset (what the agent is asked, and its state)
+    and the agent is nudged to pull its jobs."""
+    pp = dict(child.platform_properties or {})
+    pp["agent_software_scan"] = {"status": "waiting", "requested_at": datetime.utcnow().isoformat(),
+                                 "agent_id": agent.id if agent is not None else None,
+                                 "software_key": entry.get("software_key"),
+                                 "name": entry.get("name"), "version": entry.get("version")}
+    child.platform_properties = pp
+    if agent is not None:              # the host's agent pulls it now; otherwise it waits for a software agent
+        agent.pending_scan_at = datetime.utcnow()

@@ -14,6 +14,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MONO, CARD, TONE, Card, Row, Muted, Sub, SectionCards, ProvenanceCard, HardwareCards, SoftwareCards, SecurityCards, securityReview, claimedKeys } from './_telemetry-cards';
 import { isLinux } from './_overview-map';
@@ -92,6 +93,7 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
       : A.deep.length
         ? A.deep.map((g: any) => ({ key: 'g:' + g.key, label: g.pill || g.label, sub: g.sub }))
         : [{ key: 'telemetry', label: A.external ? 'Outside-in telemetry' : 'Telemetry' }];
+  if (A.thisSoftware) tabs.unshift({ key: 'this', label: 'This software' });
   if (A.manual?.length) tabs.push({ key: 'ownership', label: 'Ownership & context' });
   // the telemetry page lives in the URL (?a.ov=software), so a link, Back and the asset-wide search all land on it
   const a = useUrlFilters('a');
@@ -226,6 +228,11 @@ export default function AssetOverview({ A, surface, riskProfile }: { A: any; sur
 
       {/* pages */}
       <div data-telemetry-page={active}>
+      {active === 'this' && A.thisSoftware && (
+        <Card title={A.thisSoftware.title} meta={<span className="text-[11px] text-[#8a95a1]">{A.thisSoftware.note}</span>}>
+          <div data-this-software>{A.thisSoftware.fields.map((f: any, i: number) => <Row key={i} label={f.label} value={f.href ? <Link href={f.href} className="font-semibold text-[#005B96] hover:underline">{f.value}</Link> : f.value} tone={f.tone} />)}</div>
+        </Card>
+      )}
       {active === 'surface' && surface && <SurfacePage A={A} surface={surface} />}
       {active === 'hardware' && <><HardwareCards A={A} /><SectionCards secs={hostDoms.hardware} /></>}
       {active === 'software' && <><SoftwareCards A={A} /><SectionCards secs={hostDoms.software} /></>}

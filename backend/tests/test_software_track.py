@@ -1,0 +1,59 @@
+"""A tracked software becomes a full asset: inheritance from the host, and the credential-free scan's choices."""
+import socket
+from types import SimpleNamespace as NS
+
+from grc.services.software_track import cpe_for, inherit_from_host, scan_software, software_ports
+
+
+def test_cpe_only_for_known_products():
+    assert cpe_for("PostgreSQL 18", "18.0-2") == "cpe:2.3:a:postgresql:postgresql:18.0:*:*:*:*:*:*:*"
+    assert cpe_for("MariaDB 12.3 (x64)", "12.3.2.0").startswith("cpe:2.3:a:mariadb:mariadb:12.3.2.0")
+    assert cpe_for("Google Chrome", "153.0") is None             # never guessed
+
+
+def test_ports_come_from_the_inventory_then_the_product():
+    assert software_ports("PostgreSQL 18", {"port": 6543}, []) == [6543]
+    assert software_ports("PostgreSQL 18", {}, [5433, 3389]) == [5432, 5433]
+    assert software_ports("Google Chrome", {}, [443]) == []      # a desktop app has no service of its own
+
+
+def test_desktop_app_scan_says_why_nothing_is_scanned():
+    r = scan_software("10.0.0.5", "Google Chrome", "153.0", {}, [])
+    assert r["services"] == [] and "no network service of its own" in r["reason"]
+    assert r["version"] == "153.0" and r["version_source"] == "host's installed-software list" and r["cpe"] is None
+
+
+def test_closed_ports_say_so():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # a port nothing listens on
+    r = scan_software("127.0.0.1", "PostgreSQL 18", "18.0", {"port": port}, [])
+    assert r["services"] == [] and f"None of {port} answered" in r["reason"]
+
+
+def test_open_port_is_reported_without_a_login():
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1); port = srv.getsockname()[1]
+    try:
+        r = scan_software("127.0.0.1", "PostgreSQL 18", "18.0", {"port": port}, [])
+        assert [s["port"] for s in r["services"]] == [port] and r["services"][0]["open"] is True
+    finally:
+        srv.close()
+
+
+def test_inherits_what_the_host_has_and_says_so():
+    host = NS(id=7, name="pc-01", manufacturer="HP", model="EliteBook", cpu_cores=8, memory_gb=16.0, department="IT",
+              location=None, platform_properties={"cpu": {"data": {"model": "i7"}}, "defender": {"data": {}}, "services": {}})
+    child = NS(manufacturer=None, model=None, cpu_cores=None, memory_gb=None, department=None, location=None,
+               platform_properties={})
+    filled = inherit_from_host(child, host)
+    assert child.manufacturer == "HP" and child.memory_gb == 16.0 and child.department == "IT" and child.location is None
+    assert "cpu" in child.platform_properties and "defender" in child.platform_properties
+    assert "services" not in child.platform_properties                # the host's own services are not the software's
+    assert child.platform_properties["inherited_from"]["asset_id"] == 7 and "cpu" in filled
+
+
+def test_a_collector_refresh_keeps_the_tracking_link_and_inherited_hardware():
+    from grc.services.software_track import keep_tracking
+    old = {"inherited_from": {"asset_id": 7}, "cpu": {"x": 1}, "software_scan": {"status": "done"}, "version": "17"}
+    new = keep_tracking(old, {"version": "18", "databases": ["postgres"]})
+    assert new["version"] == "18" and new["databases"] == ["postgres"]
+    assert new["inherited_from"]["asset_id"] == 7 and new["cpu"] == {"x": 1} and new["software_scan"]["status"] == "done"
+    assert keep_tracking({"cpu": {"x": 1}}, {"version": "18"}) == {"version": "18"}   # not a tracked software: untouched

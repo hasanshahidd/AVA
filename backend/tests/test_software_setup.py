@@ -53,3 +53,19 @@ def test_find_entry_by_name_needs_an_unambiguous_match():
     assert find_entry(inv, None, "git", "2.55.0") is inv[1]
     assert find_entry(inv, None, "git", "9.9") is None           # two copies, neither this version
     assert find_entry(inv, "nope", None) is None
+
+
+
+def test_every_mode_is_allowed_on_every_host():
+    from grc.services.software_setup import mode_refusal
+    for mode in ("scan", "host_connection", "track", "agent", "surface", "awaiting_login"):
+        assert mode_refusal(mode, False, "pc-01") is None, mode
+        if mode != "surface":
+            assert mode_refusal(mode, True, "pc-01") is None, mode    # a login of the software itself is fine
+
+
+def test_network_scan_of_an_agent_managed_host_needs_confirmation():
+    from grc.services.software_setup import mode_refusal
+    why = mode_refusal("surface", True, "pc-01")
+    assert why and "already runs the CAIVA agent" in why and "probe it from outside" in why
+    assert mode_refusal("surface", True, "pc-01", confirmed=True) is None

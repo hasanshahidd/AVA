@@ -100,3 +100,17 @@ def setup_ways(*, name: str, host: str, kind: Optional[str], benchmark: bool, ag
     ways.append({"way": "track", "mode": "track", "title": "Track it as an asset" if not ways else "Track only (no CIS results)",
                  "why": track_why})
     return ways
+
+
+# How the HOST is connected never decides how its software is tracked: every mode is allowed on every host.
+# One guard keeps the old rule "never remote-scan an agent-managed host": a scan without a login (a network probe
+# from outside) of software on such a host needs the user's explicit confirmation, recorded in history.
+REMOTE_SCAN_CONFIRM = ("{host} already runs the CAIVA agent; a network scan will also probe it from outside. "
+                       "Continue?")
+
+
+def mode_refusal(mode: str, agent_managed: bool, host: str, confirmed: bool = False) -> Optional[str]:
+    """Why this setup mode cannot go ahead yet on this host, or None when it can."""
+    if mode == "surface" and agent_managed and not confirmed:
+        return REMOTE_SCAN_CONFIRM.format(host=host) + " (send confirm_remote_scan=true)"
+    return None

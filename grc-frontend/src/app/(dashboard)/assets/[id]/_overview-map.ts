@@ -825,6 +825,31 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
     if (sf.length) machine = [...machine, { title: 'Surface (credential-free)', note: 'observed without a login', fields: sf }];
   }
 
+  // A software asset tracked from a host ("Track as asset"): what its own scan found, or what it waits for.
+  // Hardware / network / security telemetry on this record are the host's (pp.inherited_from), said once here.
+  const sws = pp.software_scan, agentReq = pp.agent_software_scan, setupState = pp.software_setup, inh = pp.inherited_from;
+  let thisSoftware: any = null;
+  if (sws || agentReq || inh) {
+    const f: any[] = [];
+    if (inh?.name) f.push({ label: 'Runs on', value: `${inh.name} (asset #${inh.asset_id})`, href: `/assets/${inh.asset_id}` });
+    if (setupState?.state === 'awaiting_login') f.push({ label: 'Login', value: 'Waiting for its login (connection wizard)', tone: 'warn' });
+    if (agentReq) f.push({ label: 'Agent scan', value: agentReq.status === 'done' ? `Reported ${String(agentReq.completed_at || '').slice(0, 10)}` : 'Waiting for the agent', tone: agentReq.status === 'done' ? 'ok' : 'warn' });
+    if (sws?.status === 'running') f.push({ label: 'Scan without a login', value: 'Running…', tone: 'warn' });
+    if (sws?.status === 'failed') f.push({ label: 'Scan without a login', value: sws.reason || 'Failed', tone: 'bad' });
+    if (sws?.status === 'done') {
+      f.push({ label: 'Scanned', value: `${String(sws.scanned_at || '').slice(0, 16).replace('T', ' ')} UTC${sws.target ? ` · ${sws.target}` : ''}` });
+      for (const svc of (sws.services || []).slice(0, 6)) {
+        const what = [svc.product || svc.service, svc.version].filter(Boolean).join(' ') || svc.banner || 'answers';
+        f.push({ label: `Port ${svc.port}`, value: [what, svc.tls].filter(Boolean).join(' · ') });
+      }
+      if (sws.reason) f.push({ label: 'Note', value: sws.reason });
+      if (sws.version) f.push({ label: 'Version', value: `${sws.version}${sws.version_source ? ` (from ${sws.version_source})` : ''}` });
+      f.push({ label: 'CPE', value: sws.cpe || 'none: CAIVA has no CPE for this product, so no CVE lookup by version' });
+      if (sws.cves) f.push({ label: 'CVEs for this version', value: sws.cves.matched?.length ? sws.cves.matched.join(', ') : `none of the host's ${sws.cves.checked} CVEs list it${sws.cves.note ? ' · ' + sws.cves.note : ''}`, tone: sws.cves.matched?.length ? 'bad' : undefined });
+    }
+    if (f.length) thisSoftware = { title: 'This software', note: inh ? `tracked from its host; the hardware, network and security pages show ${inh.name}’s telemetry` : 'tracked software', fields: f };
+  }
+
   // Health-score breakdown — how the grade·score is composed, dimension by
   // dimension. Same signals as the Risk & Controls / posture breakdown, shown
   // here as HEALTH (higher = better). It is NOT rendered as an always-on card;
@@ -943,6 +968,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       { label: 'Open Findings', href: '?tab=vulnerabilities', value: String(K.openFindings ?? 0), sub: (K.openFindings ?? 0) ? 'Needs attention' : 'None open', tone: (K.openFindings ?? 0) ? 'bad' : 'ok' },
     ],
     machine,
+    thisSoftware,
     manual: [
       {
         title: 'Identity & Ownership', note: 'Manual entry', onEdit: o.onEdit && (() => o.onEdit!('identity')),

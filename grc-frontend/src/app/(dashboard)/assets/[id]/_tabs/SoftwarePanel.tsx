@@ -9,7 +9,7 @@
  * ['asset-detected-software', assetId] and ['asset-software-identifiers', assetId]
  * queries), same mutation (remove identifier), same capabilities (a visible
  * "Track as asset" button per row opens SoftwareSetupDrawer — components/assets/TrackSoftware;
- * a tracked row links "Asset #N"; a row that cannot be tracked says why; permission-gated
+ * a tracked row links "Asset #N"; every row can be tracked (only a missing permission is said); permission-gated
  * identifier removal, loading/empty states, every GuideMarker) as the prior
  * panel — only the render changed.
  *

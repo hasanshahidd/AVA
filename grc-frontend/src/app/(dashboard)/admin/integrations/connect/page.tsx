@@ -117,11 +117,21 @@ const DEFAULT_PORTS: Record<Platform, string> = {
 export default function ConnectWizardPage({
   embedded = false,
   initialPlatform = null,
+  assetIdFor,
+  prefill,
+  onConnected,
 }: {
   /** Compact mode for embedding inside Asset Discovery "Add connection" popup. */
   embedded?: boolean;
   /** Skip the platform picker and open directly on this platform. */
   initialPlatform?: Platform | null;
+  /** Embedded in "Track as asset": the asset the new login is bound to, per platform picked (a host login
+   *  binds to the host, a database login to the software asset). Overrides ?asset_id. */
+  assetIdFor?: (p: Platform) => number | null | undefined;
+  /** Embedded: hostname / label typed in for the user (overrides the URL prefill when set). */
+  prefill?: { hostname?: string; label?: string };
+  /** Embedded: called once when the connection is tested, saved and ready. */
+  onConnected?: (s: { connection_id?: number; asset_id?: number; platform: Platform | null }) => void;
 } = {}) {
   // Search the platform picker (name, protocol / what it audits). Its own URL namespace so it never
   // collides with a page that embeds the wizard.
@@ -160,6 +170,10 @@ export default function ConnectWizardPage({
   // list of asset rows we'll iterate handshake against after the
   // operator enters credentials once.
   const [bulkAssetIds, setBulkAssetIds] = useState<number[]>([]);
+  useEffect(() => {
+    if (prefill?.hostname) setPrefillHostname(prefill.hostname);
+    if (prefill?.label) setPrefillLabel(prefill.label);
+  }, [prefill?.hostname, prefill?.label]);
 
   // React to ?asset_id / ?hostname / ?platform / ?asset_ids URL params.
   // useSearchParams() is reactive — if Next.js client-routes to the wizard
@@ -271,6 +285,13 @@ export default function ConnectWizardPage({
       setTimeout(() => setCopied(false), 1500);
     } catch {/* clipboard blocked */}
   };
+
+  // Embedded: the asset this login binds to depends on the platform picked; tell the host page once it is ready.
+  const boundAssetId = (assetIdFor && picked ? assetIdFor(picked) : undefined) ?? prefillAssetId;
+  useEffect(() => {
+    if (status?.state === 'ready' && onConnected) onConnected({ connection_id: status.connection_id, asset_id: status.asset_id, platform: picked });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.state]);
 
   // Once ready, push the operator either back to the asset they came from
   // (so the Compliance tab can refresh AI Classification + matched benchmark
@@ -466,7 +487,7 @@ export default function ConnectWizardPage({
             token={tokenData.token}
             initialHostname={prefillHostname}
             initialLabel={prefillLabel}
-            assetId={prefillAssetId}
+            assetId={boundAssetId}
             onCancel={() => {
               setTokenData(null); setPicked(null); setStatus(null);
               if (initialPlatform) void startWizard(initialPlatform);
@@ -492,7 +513,7 @@ export default function ConnectWizardPage({
             token={tokenData.token}
             initialHostname={prefillHostname}
             initialLabel={prefillLabel}
-            assetId={prefillAssetId}
+            assetId={boundAssetId}
             onCancel={() => { setTokenData(null); setPicked(null); setStatus(null); }}
           />
         )}
@@ -508,7 +529,7 @@ export default function ConnectWizardPage({
             token={tokenData.token}
             initialHostname={prefillHostname}
             initialLabel={prefillLabel}
-            assetId={prefillAssetId}
+            assetId={boundAssetId}
             onCancel={() => { setTokenData(null); setPicked(null); setStatus(null); }}
           />
         )}
