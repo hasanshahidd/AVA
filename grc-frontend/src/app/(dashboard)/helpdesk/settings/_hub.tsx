@@ -14,7 +14,7 @@ export function SettingsTabsPage({ page }: { page: SettingsPage }) {
   return (
     <div className="flex flex-col gap-3">
       {page.tabs.length > 1 && (
-        <div role="tablist" aria-label={`${page.label} sections`} className="-mx-4 -mt-4 flex flex-wrap gap-x-1 border-b border-[#E2E5EC] px-3 pt-1.5">
+        <div role="tablist" aria-label={`${page.label} sections`} className="-mt-2 flex flex-wrap gap-x-1 border-b border-[#E2E5EC]">
           {page.tabs.map((x) => {
             const on = x.key === tab.key;
             return (

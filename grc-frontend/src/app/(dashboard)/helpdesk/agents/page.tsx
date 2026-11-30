@@ -142,10 +142,10 @@ function AgentsAndAccess() {
               <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-[#EEF3F8] text-left text-[11px] font-bold uppercase tracking-wider text-[#475569]">
                   <tr>
-                    <th className="px-3 py-2">Person</th>
+                    <th className="px-3 py-2">Person and teams</th>
                     {/* qa5 B3: the three levels share one column so the table fits its card at 1280 */}
                     <th className="px-2 py-2" title="Requester, Agent and Admin: switch a level on to grant it">Access</th>
-                    <th className="px-3 py-2">Teams</th><th className="px-3 py-2">Skills</th><th className="px-3 py-2">Availability</th>
+                    <th className="px-3 py-2">Availability and skills</th>
                     <th className="whitespace-nowrap px-3 py-2">Can take tickets?</th>
                   </tr>
                 </thead>
@@ -159,6 +159,23 @@ function AgentsAndAccess() {
                             <div className="font-medium text-[var(--color-text)]">{p.name}
                               {p.platform_admin && <span className="ml-1.5 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">Platform admin</span>}</div>
                             <div className="break-all text-xs text-slate-500">{p.email}</div>
+                            {/* qa5 B3: teams sit under the name so the table fits its card at 1280 */}
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {p.teams.map((t) => (
+                                <span key={t.id} className="inline-flex items-center rounded-full bg-[#EEF1F5] text-[11.5px] font-medium text-[#334155]">
+                                  <button type="button" onClick={() => setTeam(String(t.id))} title={`Show everyone in ${t.name}`}
+                                    className="rounded-full px-2 py-0.5 hover:bg-[#E2E5EC]">{t.name}</button>
+                                  {canManage && t.member_id != null && (
+                                    <button type="button" onClick={() => leaveTeam(p, t)} aria-label={`Remove ${p.name} from ${t.name}`} title={`Remove from ${t.name}`}
+                                      className="-ml-1 mr-0.5 rounded-full p-0.5 text-[#94A3B8] hover:bg-rose-50 hover:text-rose-600"><X size={11} /></button>
+                                  )}
+                                </span>
+                              ))}
+                              {canManage && p.user_id != null && (
+                                <button type="button" onClick={() => setAdding({ person: p })} aria-label={`Add ${p.name} to a team`}
+                                  className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11.5px] font-semibold text-[#005B96] hover:bg-[#005B96]/10"><Plus size={12} /> Team</button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -175,33 +192,15 @@ function AgentsAndAccess() {
                         )}
                       </td>
                       <td className="px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-1">
-                          {p.teams.map((t) => (
-                            <span key={t.id} className="inline-flex items-center rounded-full bg-[#EEF1F5] text-[11.5px] font-medium text-[#334155]">
-                              <button type="button" onClick={() => setTeam(String(t.id))} title={`Show everyone in ${t.name}`}
-                                className="rounded-full px-2 py-0.5 hover:bg-[#E2E5EC]">{t.name}</button>
-                              {canManage && t.member_id != null && (
-                                <button type="button" onClick={() => leaveTeam(p, t)} aria-label={`Remove ${p.name} from ${t.name}`} title={`Remove from ${t.name}`}
-                                  className="-ml-1 mr-0.5 rounded-full p-0.5 text-[#94A3B8] hover:bg-rose-50 hover:text-rose-600"><X size={11} /></button>
-                              )}
-                            </span>
-                          ))}
-                          {canManage && p.user_id != null && (
-                            <button type="button" onClick={() => setAdding({ person: p })} aria-label={`Add ${p.name} to a team`}
-                              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11.5px] font-semibold text-[#005B96] hover:bg-[#005B96]/10"><Plus size={12} /> Team</button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2">
                         {p.agent ? (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip value={p.agent.availability} map={AVAIL_CHIP} />
                             <SkillChips skills={skills.data?.agents?.[p.agent.name]} empty="No skills yet" />
                             {canManage && <button aria-label={`Edit skills for ${p.name}`} onClick={() => setEditing(p)} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[#64748B] hover:bg-[#F6F7FB]"><Pencil size={13} /></button>}
                           </div>
                         ) : <span className="text-xs text-slate-400">–</span>}
                       </td>
-                      <td className="px-3 py-2">{p.agent ? <Chip value={p.agent.availability} map={AVAIL_CHIP} /> : <span className="text-xs text-slate-400">–</span>}</td>
-                      <td className="min-w-[11.5rem] px-3 py-2">
+                      <td className="min-w-[10rem] px-3 py-2">
                         <Readiness p={p} canManage={canManage} busy={busy}
                           giveAgent={() => setRole(p, "agent", true)} activate={() => setActive(p, true)} deactivate={() => setActive(p, false)}
                           addTeam={() => setAdding({ person: p })} remove={() => removeOrphan(p)} />
@@ -232,7 +231,7 @@ function Readiness({ p, canManage, busy, giveAgent, activate, deactivate, addTea
 }) {
   const fix = (label: string, onClick: () => void, key: string, danger = false) => canManage && (
     <button type="button" onClick={onClick} disabled={busy === key}
-      className={`rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold disabled:opacity-50 ${danger ? "text-rose-700 hover:bg-rose-50" : "text-[#005B96] hover:bg-[#005B96]/10"}`}>{label}</button>
+      className={`whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold disabled:opacity-50 ${danger ? "text-rose-700 hover:bg-rose-50" : "text-[#005B96] hover:bg-[#005B96]/10"}`}>{label}</button>
   );
   if (!p.blockers.length) {
     return (
