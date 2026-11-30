@@ -18,6 +18,7 @@ import { AiTicketSuggestions } from "./_ai_suggest";
 import { AgentAssist } from "./_assist";
 import { ApplyMacro } from "./_macro";
 import { isFinished } from "./_view";
+import { LinkedIncidents } from "./_linked_incidents";
 import { useMyEmail } from "../../_me";
 import { useQueryParam } from "@/lib/useQueryParam";
 
@@ -74,7 +75,9 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   onAskDone: (which: "composer" | "assist") => void; // asks are one-shot: a later remount of this tab must not replay them
   onAskAi?: () => void; // the composer's "AI draft" (the same KB-first reply draft as the AI menu)
 }) {
-  const [mode, setMode] = useState<"reply" | "comment">("reply");
+  // owner G2: a problem has no requester to reply to: its conversation is internal notes (and its incidents)
+  const isProblem = t.process === "problem";
+  const [mode, setMode] = useState<"reply" | "comment">(isProblem ? "comment" : "reply");
   // owner #32: ONE timeline with filter chips (in the URL, so Back is exact)
   const [thread, setThreadParam] = useQueryParam<Chip>("thread", "all", CHIPS.map((c) => c[0]));
   const setThread = (c: Chip) => setThreadParam(c === "all" ? null : c);
@@ -106,6 +109,7 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
 
   const resetDraft = () => { setDraft(""); setCc(""); setBcc(""); setShowCc(false); setComposerKey((k) => k + 1); };
   const startComposer = (m: "reply" | "comment", html?: string) => {
+    if (isProblem) m = "comment";
     setMode(m); setDraft(html || ""); setCc(""); setBcc(""); setShowCc(false); setComposerKey((k) => k + 1); setOpen(true);
   };
   useEffect(() => {
@@ -155,6 +159,8 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
         <ClusterSuggestion name={name} block={data?.cluster_suggestion} onChanged={reload} />
       </section>
 
+      {isProblem && <LinkedIncidents related={data?.related} />}
+
       {t.description && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="mb-2 flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-[.07em] text-[#64748B]">
@@ -178,7 +184,9 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
         </div>
       )}
 
-      <AgentAssist name={name} trigger={assistAsk} onTriggered={() => onAskDone("assist")} onUseReply={(html) => startComposer("reply", html)} />
+      <AgentAssist name={name} trigger={assistAsk} onTriggered={() => onAskDone("assist")} onUseReply={(html) => startComposer("reply", html)}
+        basis={isProblem ? `this problem, ${groups.notes.length} internal note${groups.notes.length === 1 ? "" : "s"} and the linked incidents' threads`
+          : `description + ${groups.requester.length} repl${groups.requester.length === 1 ? "y" : "ies"} + ${groups.notes.length} internal note${groups.notes.length === 1 ? "" : "s"}`} />
 
       {attachments.length > 0 && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -193,26 +201,23 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
       <div ref={composerRef} className="rounded-xl border border-slate-200 bg-white">
         {!open ? (
           <div className="flex flex-wrap items-center gap-2 p-3">
-            <button onClick={() => startComposer("reply")}
-              className="flex items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"><MessageSquare size={14} /> Reply</button>
+            {!isProblem && <button onClick={() => startComposer("reply")}
+              className="flex items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"><MessageSquare size={14} /> Reply</button>}
             <button onClick={() => startComposer("comment")}
               className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-medium text-amber-800 hover:bg-amber-100"><StickyNote size={14} /> Add note</button>
-            <span className="ml-auto text-[11px] text-slate-400">A reply the requester sees, or an internal note they don&apos;t.</span>
+            <span className="ml-auto text-[11px] text-slate-400">{isProblem ? "Problem work is recorded as internal notes; the incidents' requesters are updated on their own tickets." : "A reply the requester sees, or an internal note they don't."}</span>
           </div>
         ) : (
           <div className="p-3">
             <div className="mb-2 flex flex-wrap items-center gap-1.5">
-              <button onClick={() => { if (mode !== "reply") { setMode("reply"); resetDraft(); } }} className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm ${mode === "reply" ? "bg-slate-100 text-slate-800" : "text-slate-500"}`}><MessageSquare size={14} /> Reply</button>
+              {!isProblem && <button onClick={() => { if (mode !== "reply") { setMode("reply"); resetDraft(); } }} className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm ${mode === "reply" ? "bg-slate-100 text-slate-800" : "text-slate-500"}`}><MessageSquare size={14} /> Reply</button>}
               <button onClick={() => { if (mode !== "comment") { setMode("comment"); resetDraft(); } }} className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm ${mode === "comment" ? "bg-amber-100 text-amber-800" : "text-slate-500"}`}><StickyNote size={14} /> Internal note</button>
-              {mode === "reply" && (
-                <button onClick={() => setShowCc((v) => !v)} title="Copy others on the reply email" className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm ${showCc ? "bg-slate-100 text-slate-800" : "text-slate-500"}`}><Mail size={14} /> Cc/Bcc</button>
-              )}
               {mode === "reply" && cannedList.length > 0 && (
-                <select value={savedReply} aria-label="Insert a canned reply" onChange={(e) => {
+                <select value={savedReply} aria-label="Insert a saved reply" onChange={(e) => {
                   const r = cannedList.find((c) => c.name === e.target.value);
                   if (r) { const add = r.message || r.title || ""; setDraft((d) => (d && !isEmptyHtml(d) ? d : "") + toEditorHtml(add)); setComposerKey((k) => k + 1); setSavedReply(""); }
                 }} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-500">
-                  <option value="">Insert canned reply…</option>
+                  <option value="">Insert saved reply…</option>
                   {cannedList.map((c) => <option key={c.name} value={c.name}>{c.title || c.name}</option>)}
                 </select>
               )}
@@ -224,13 +229,18 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
               {mode === "reply" && !finished && <ApplyMacro name={name} onDone={(m) => { onNote(m); reload(); setOpen(false); resetDraft(); }} />}
               <button onClick={() => { setOpen(false); resetDraft(); }} className="ml-auto rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600" title="Close the composer" aria-label="Close the composer"><XCircle size={16} /></button>
             </div>
-            <div className="mb-2 text-[11px] text-slate-400">
-              {/* owner #32: each mode in one plain line */}
-              {mode === "reply"
-                ? <>Reply: emailed to <span className="font-medium text-slate-600">{to}</span> and shown on their portal.{showCc ? " Cc/Bcc: copy others on the reply email." : ""}
-                  {selfRaised && <span className="ml-1 font-medium text-amber-700">You raised this ticket, so a reply goes to you.</span>}</>
-                : "Internal note: only agents see it; nothing is emailed."}
-            </div>
+            {mode === "reply" ? (
+              <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px]">
+                <Mail size={13} className="text-slate-400" />
+                <span className="text-slate-500">To:</span> <span className="font-medium text-slate-700">{to}</span>
+                <button onClick={() => setShowCc((v) => !v)} aria-expanded={showCc} title="Copy others on the reply email"
+                  className={`ml-auto rounded px-1.5 text-[12px] font-semibold ${showCc ? "bg-[var(--color-base)]/10 text-[var(--color-base)]" : "text-[var(--color-base)] hover:underline"}`}>Cc</button>
+                <button onClick={() => setShowCc((v) => !v)} aria-expanded={showCc} title="Blind-copy others on the reply email"
+                  className={`rounded px-1.5 text-[12px] font-semibold ${showCc ? "bg-[var(--color-base)]/10 text-[var(--color-base)]" : "text-[var(--color-base)] hover:underline"}`}>Bcc</button>
+                <span className="basis-full text-[11px] text-slate-400">Emailed to the requester and shown on their portal.
+                  {selfRaised && <span className="ml-1 font-medium text-amber-700">You raised this ticket, so a reply goes to you.</span>}</span>
+              </div>
+            ) : <div className="mb-2 text-[11px] text-slate-400">Internal note: only agents see it; nothing is emailed.</div>}
             {mode === "reply" && showCc && (
               <div className="mb-2 space-y-1.5">
                 <input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="Cc (comma-separated)" aria-label="Cc"

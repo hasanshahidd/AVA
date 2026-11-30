@@ -424,6 +424,6 @@ function Panel({ name, t, onChanged }: { name: string; t: any; onChanged?: () =>
 /** The RCA on a Problem or a declared major incident (other tickets have no RCA tab). */
 export function RcaPanel({ t, major, name, onChanged }: { t: any; major?: any; name: string; onChanged?: () => void }) {
   useRcaZone(); // r10: every time in the panel shows the workspace zone with UTC alongside
-  // is_major lives on the detail payload's `major` block, not on `ticket`
-  return t?.process === "problem" || major?.is_major ? <Panel name={name} t={t} onChanged={onChanged} /> : null;
+  // owner 30 Nov: problems and every incident (major or not) run the full RCA themselves
+  return ["problem", "incident"].includes(t?.process || "incident") || major?.is_major ? <Panel name={name} t={t} onChanged={onChanged} /> : null;
 }

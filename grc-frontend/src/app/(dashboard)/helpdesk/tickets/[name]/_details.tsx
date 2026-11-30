@@ -11,8 +11,8 @@ import { TicketCustomFields } from "./_customfields";
 import { ItsmSyncCard } from "./_itsmsync";
 import { Card, RailRow } from "./_kit";
 
-export function DetailsTab({ t, data, name, canEdit, act, reload, onNote }: {
-  t: any; data: any; name: string; canEdit: boolean;
+export function DetailsTab({ t, data, name, canEdit, act, reload, onNote, properties }: {
+  t: any; data: any; name: string; canEdit: boolean; properties?: React.ReactNode; // a change's properties (not in its rail)
   act: (path: string, body: any, ok: string) => Promise<boolean>; reload: () => void; onNote: (msg: string) => void;
 }) {
   const { data: custData } = useHd<any>("/helpdesk/customers");
@@ -21,6 +21,7 @@ export function DetailsTab({ t, data, name, canEdit, act, reload, onNote }: {
   const stars = Math.round((t.feedback_rating || 0) * 5);
   return (
     <div className="grid gap-3 xl:grid-cols-2">
+      {properties && <Card title="Properties" sub="Priority, department, team and owner of this change; its status follows the change steps.">{properties}</Card>}
       <Card title="Requester" sub="Who raised it and where they are.">
         <RailRow label="Customer">
           <ComboBoxInput ariaLabel="Customer" value={t.customer_id ? String(t.customer_id) : ""} allowCustom={false} displayLabelInsteadOfValue

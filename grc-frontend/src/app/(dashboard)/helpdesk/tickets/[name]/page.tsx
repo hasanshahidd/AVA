@@ -13,32 +13,25 @@ import { useQueryParam } from "@/lib/useQueryParam";
 import { withParams } from "@/lib/queryString";
 import { ErrorBanner, Loading, useHd } from "../../_ui";
 import { BackLink } from "../../_back";
-import { TicketLifecycle } from "./_lifecycle";
-import { NextStepBar } from "./_nextstep";
+import { FlowPanel } from "./_flow";
 import { RelatedTickets } from "./_related";
-import { ImpactedCis } from "./_impacted";
-import { ChangeActions, ApprovalBadge } from "../../changes/_actions";
-import { ChangePlan, ChangeReview } from "../../changes/_detail";
-import { AiRiskCard } from "../../changes/_ai_risk";
 import { ApprovalPanel } from "../../changes/_approval";
 import { ResolveDialog } from "./_resolve";
-import { ProblemRecord } from "./_problem";
 import { MajorIncident } from "./_major";
-import { RcaPanel } from "./_rca";
 import { rcaBase } from "./_rca_parts";
 import { ApprovalStages } from "./_stages";
-import { ChangeRelease } from "./_release";
+import { RootCauseTab } from "./_rootcause";
+import { ChangeSteps } from "./_change_steps";
 import { TicketHowTo } from "./_guide";
 import { TicketFamily } from "./_family";
 import { TicketHeader } from "./_header";
 import { TicketRail } from "./_rail";
 import { DetailsTab } from "./_details";
 import { Conversation, type AssistAsk, type ComposerAsk } from "./_conversation";
-import { Card, Empty, RailRow } from "./_kit";
-import { ALL_TABS, TAB_LABEL, pickTab, ticketTabs, type TabId } from "./_view";
+import { Card, Empty } from "./_kit";
+import { ALL_TABS, TAB_SUB, pickTab, tabLabel, ticketTabs, type TabId } from "./_view";
 import { rcaRules } from "./_rca_rules"; // rd-rca-kb: incidents / failed changes find their root cause via a Problem
 import { LinkedRootCause } from "./_rca_linked";
-import { FindRootCauseButton } from "./_find_root_cause";
 
 const TAB_ICON: Record<TabId, typeof MessageSquare> = {
   conversation: MessageSquare, problem: Bug, rca: Sparkles, report: FileText, change: GitPullRequest,
@@ -135,7 +128,7 @@ export default function TicketDetail() {
 
   return (
     <div className="flex h-full flex-col">
-      {(t.process === "problem" || major?.is_major) && <RcaApproved name={id} tick={tick} onState={setRcaApproved} />}
+      {["problem", "incident"].includes(t.process || "incident") && <RcaApproved name={id} tick={tick} onState={setRcaApproved} />}
       <TicketHeader t={t} data={data} name={name} base={base} canEdit={canEdit} canManage={canManage} canConvert={canConvert}
         rcaApproved={rcaApproved} onNote={setNote} reload={reload} act={act} goTab={goTab}
         onReply={() => { toConversation(); setComposerAsk({ mode: "reply", at: Date.now() }); }}
@@ -162,9 +155,9 @@ export default function TicketDetail() {
         <div className="min-w-0 flex-1 overflow-y-auto bg-[#F6F7FB]">
           <div className="space-y-3 px-6 pt-4">
             <TicketHowTo />
-            {/* Where the ticket is in its life: Raised → Assigned/Approved → In progress → Resolved → Closed. */}
-            <TicketLifecycle t={t} />
-            <NextStepBar t={t} data={data} canEdit={canEdit} act={act} assign={assign} onResolve={() => setResolving(true)} />
+            {/* owner 30 Nov: the process flow (who acts at each step) and what happens next, with the button */}
+            <FlowPanel t={t} data={data} base={base} canEdit={canEdit} rcaApproved={rcaApproved} act={act} assign={assign}
+              onResolve={() => setResolving(true)} onNote={setNote} reload={reload} goTab={goTab} />
             <MajorIncident t={t} major={major} name={id} onChanged={reload} declaring={declaring} onDeclaring={setDeclaring} />
           </div>
           <div role="tablist" aria-label="Ticket sections" className="sticky top-0 z-10 mt-3 flex gap-0.5 overflow-x-auto border-b border-slate-200 bg-[#F6F7FB] px-6">
@@ -172,48 +165,28 @@ export default function TicketDetail() {
               const Icon = TAB_ICON[k];
               const on = tab === k;
               return (
-                <button key={k} role="tab" aria-selected={on} onClick={() => goTab(k, { view: null, run: null })}
+                <button key={k} role="tab" aria-selected={on} title={TAB_SUB[k]} onClick={() => goTab(k, { view: null, run: null, step: null, fill: null })}
                   className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-[13px] font-medium ${on ? "border-[var(--color-base)] text-[var(--color-text)]" : "border-transparent text-slate-500 hover:text-slate-700"}`}>
-                  <Icon size={14} /> {TAB_LABEL[k]}
+                  <Icon size={14} /> {tabLabel(k, t)}
                   {counts[k] ? <span className="rounded-full bg-slate-200/70 px-1.5 text-[11px] text-slate-600">{counts[k]}</span> : null}
                 </button>
               );
             })}
           </div>
           <div className="px-6 py-4">
+            <p className="m-0 mb-3 text-[12px] text-[#64748B]">{TAB_SUB[tab]}</p>
             {tab === "conversation" && (
               <Conversation t={t} data={data} name={id} base={base} act={act} onNote={setNote} reload={reload}
                 composerAsk={composerAsk} assistAsk={assistAsk}
                 onAskDone={(w) => (w === "composer" ? setComposerAsk(null) : setAssistAsk(null))}
                 onAskAi={() => setAssistAsk({ kind: "reply", at: Date.now() })} />
             )}
-            {tab === "problem" && <ProblemRecord t={t} onChanged={reload} onRunRca={() => goTab("rca", { view: null, run: "1" })} />}
-            {tab === "rca" && rca.mode === "problem" ? <LinkedRootCause name={id} canManage={canManage} onChanged={(m) => { setNote(m); reload(); }} />
-              : (tab === "rca" || tab === "report") && <RcaPanel t={t} major={major} name={id} onChanged={reload} />}
+            {tab === "rca" && (rca.mode === "own"
+              ? <RootCauseTab t={t} major={major} name={id} canManage={canManage} onChanged={reload} onNote={setNote}
+                  goStep={(step) => goTab("rca", { step, run: null })} />
+              : <LinkedRootCause name={id} canManage={canManage} onChanged={(m) => { setNote(m); reload(); }} />)}
             {tab === "change" && (
-              <div className="space-y-3">
-                <Card title="Change" sub="Type, risk and where the change is in its approval and delivery.">
-                  {/* the actions carry wrap-able notes (SoD, CAB), so they get the full width */}
-                  <div className="mb-3"><ChangeActions change={t} onChanged={reload} /></div>
-                  <div className="grid gap-x-6 sm:grid-cols-3">
-                    <RailRow label="Change type"><span className="capitalize">{t.change_type || <span className="text-slate-400">Not set</span>}</span></RailRow>
-                    <RailRow label="Risk"><span className="capitalize">{t.change_risk || <span className="text-slate-400">Not assessed</span>}</span></RailRow>
-                    <RailRow label="Approval"><ApprovalBadge state={t.approval_state} /></RailRow>
-                  </div>
-                  <div className="mt-3 space-y-3">
-                    <ChangePlan t={t} onChanged={reload} />
-                    <ChangeReview pir={t.pir} closure={data?.closure_approval} />
-                    {rca.find && canManage && <FindRootCauseButton name={id} onDone={(m) => { setNote(m); reload(); goTab("rca"); }} />}
-                  </div>
-                </Card>
-                <div className="grid gap-3 xl:grid-cols-2">
-                  <AiRiskCard t={t} onChanged={reload} />
-                  <div className="space-y-3 rounded-xl border border-[#E2E5EC] bg-white p-4">
-                    <ImpactedCis name={id} impacted={data?.impacted_cis} onChanged={reload} />
-                    <ChangeRelease t={t} release={data?.release} />
-                  </div>
-                </div>
-              </div>
+              <ChangeSteps t={t} data={data} id={id} canFind={rca.find && canManage} onChanged={reload} onNote={setNote} goTab={(k) => goTab(k, { step: null })} />
             )}
             {tab === "approvals" && (
               data?.approval ? (
@@ -222,12 +195,14 @@ export default function TicketDetail() {
                 </Card>
               ) : (
                 <Empty title="No approval yet">
-                  {t.process === "change" ? "Submit the change for approval from the Change tab; the approvers and their votes show here." : "This request needs no approval."}
+                  This request needs no approval.
                 </Empty>
               )
             )}
             {tab === "related" && (
               <div className="grid gap-3 xl:grid-cols-2">
+                {/* owner G4: how suggestions are chosen (escalation_cluster.py: no AI) */}
+                <p className="m-0 text-[12px] text-slate-500 xl:col-span-2">Each item says why it is here. Similar incidents are suggested (on the Conversation tab) when several share the same category and the same CI, business service or location within an escalation rule&apos;s time window; no AI is involved.</p>
                 <Card title="Linked records" sub="The problem, incidents and changes this ticket is linked to.">
                   {hasRelated ? <RelatedTickets name={id} process={t.process} related={data?.related} onChanged={reload} />
                     : <Empty title="Nothing linked yet">Use Convert to problem or Raise change in the header to create a linked record.</Empty>}
@@ -238,7 +213,9 @@ export default function TicketDetail() {
                 </Card>
               </div>
             )}
-            {tab === "details" && <DetailsTab t={t} data={data} name={id} canEdit={canEdit} act={act} reload={reload} onNote={setNote} />}
+            {tab === "details" && <DetailsTab t={t} data={data} name={id} canEdit={canEdit} act={act} reload={reload} onNote={setNote}
+              properties={t.process === "change" ? <TicketRail propsOnly t={t} data={data} name={name} meta={meta} agents={agents} teams={teams} departments={departments}
+                canEdit={canEdit} act={act} assign={assign} onResolve={() => setResolving(true)} goTab={(k) => goTab(k)} reload={reload} /> : null} />}
           </div>
         </div>
         <TicketRail t={t} data={data} name={name} meta={meta} agents={agents} teams={teams} departments={departments}

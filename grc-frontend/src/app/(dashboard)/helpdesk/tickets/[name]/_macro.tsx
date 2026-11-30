@@ -2,7 +2,7 @@
 
 /**
  * "Apply macro" on the ticket header. A macro is a saved reply with actions
- * (built in Canned responses & macros). Pick one → the server renders its reply
+ * (built in Saved replies & macros). Pick one → the server renders its reply
  * against this ticket and lists the actions that still apply → Apply sends the
  * reply (optional) and then runs the actions.
  *   GET  /helpdesk/canned-responses
@@ -88,7 +88,7 @@ function MacroDialog({ name, onClose, onDone }: { name: string; onClose: () => v
         <p className="m-0 rounded-lg bg-slate-50 px-3 py-2 text-[12px] text-slate-600">
           A macro sends a saved reply and updates the ticket in one step (status, priority, team, assignee, tags, internal note).
           Check the preview below, then Apply. Build and edit macros under{" "}
-          <Link href="/helpdesk/canned" className="font-medium text-[#005B96] hover:underline">Canned responses &amp; macros</Link>.
+          <Link href="/helpdesk/canned" className="font-medium text-[#005B96] hover:underline">Saved replies &amp; macros</Link>.
         </p>
         <Field label="Macro">
           <Select value={pick} onChange={(e) => choose(e.target.value)} disabled={loading || busy} autoFocus>

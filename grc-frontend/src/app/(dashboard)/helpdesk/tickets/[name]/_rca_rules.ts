@@ -36,7 +36,11 @@ function pirOutcome(pir: RcaRuleTicket["pir"]): string | undefined {
 
 export function rcaRules(t: RcaRuleTicket, linked: boolean, isMajor = !!t.is_major): RcaRules {
   const p = (t.process || "incident").toLowerCase();
-  if (p === "problem" || (p === "incident" && isMajor)) return { mode: "own", tab: true, find: false, why: null };
+  if (p === "problem") return { mode: "own", tab: true, find: false, why: null };
+  if (p === "incident") { // owner 30 Nov: every incident runs its own RCA; find = "Track as a problem" may run now
+    const why = isEnded(t) ? WHY_ENDED : linked ? WHY_LINKED : null;
+    return { mode: "own", tab: true, find: why === null, why };
+  }
   if (p !== "incident" && p !== "change") return { mode: "none", tab: false, find: false, why: WHY_REQUEST };
   const eligible = p === "incident" || ["failed", "rolled_back"].includes(pirOutcome(t.pir) || "");
   const tab = linked || eligible; // every incident; a change only once failed or rolled back

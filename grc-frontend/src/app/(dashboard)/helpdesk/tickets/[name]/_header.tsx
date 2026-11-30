@@ -16,7 +16,7 @@ import { VipChip } from "./_vip";
 import { useCreateKbArticle } from "./_kbdraft";
 import { aiMenu, headerActions, incidentReportHref, processLabel, type AiItem } from "./_view";
 import { btn, btnPrimary } from "./_kit";
-import { rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
+import { isEnded, rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
 import { FindRootCauseDialog } from "./_find_root_cause";
 
 const MENU_W = 288;
@@ -97,8 +97,9 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   const pick = (id: AiItem["id"]) => {
     if (id === "reply" || id === "summary") onAssist(id);
     else if (id === "resolution") onResolve();
-    else if (id === "rca" && rca.mode === "own") goTab("rca", { view: null, run: "1" });
+    else if (id === "rca" && rca.mode === "own") goTab("rca", { view: null, run: isEnded(t) ? null : "1", step: "analyse" });
     else if (id === "rca") (rca.find ? setFinding(true) : goTab("rca", { view: null, run: null }));
+    else if (id === "fill_record") goTab("rca", { view: null, run: null, step: "record", fill: "1" });
     else if (id === "kb") kb.create();
   };
   const [list, listLabel] = processList(t.process);
@@ -153,7 +154,8 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
           )}
           {reopenTo && <button onClick={() => act("status", { status: reopenTo }, `Ticket reopened: it is back in ${reopenTo}.`)} title={`Reopen it: move it back to ${reopenTo}`} className={btn}><RotateCcw size={14} /> Reopen</button>}
           {actions.includes("find_root_cause") && (
-            <button onClick={() => setFinding(true)} title="Raise a problem from this ticket (or link an open one) and run the RCA on it"
+            <button onClick={() => (t.process === "change" ? setFinding(true) : goTab("rca", { view: null, run: "1", step: "analyse" }))}
+              title={t.process === "change" ? "Raise a problem from this failed change (or link an open one) and run the RCA on it" : "Open Root cause and run the AI analysis on this incident"}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#005B96]/25 bg-white px-3 text-[12.5px] font-medium text-[#005B96] hover:bg-[#F5F9FC]"><Search size={14} /> Find root cause</button>
           )}
           <MoreMenu name={t.name || name} data={data} items={more} />
