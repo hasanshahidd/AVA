@@ -218,3 +218,57 @@ func TestMariaUsersSQLIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func writeExt(t *testing.T, dir, manifest string, locales map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/manifest.json", []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for loc, body := range locales {
+		_ = os.MkdirAll(dir+"/_locales/"+loc, 0o755)
+		if err := os.WriteFile(dir+"/_locales/"+loc+"/messages.json", []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Store extensions name themselves "__MSG_key__"; the readable name is in their own _locales.
+func TestExtensionNameFromLocales(t *testing.T) {
+	d := t.TempDir()
+	writeExt(t, d+"/a", `{"name":"__MSG_appName__","default_locale":"fr"}`,
+		map[string]string{"fr": string(rune(0xFEFF)) + `{"APPNAME":{"message":"Traducteur"}}`, "en": `{"appName":{"message":"Translator"}}`})
+	writeExt(t, d+"/b", `{"name":"__MSG_extName__","default_locale":"de"}`, map[string]string{"en": `{"extName":{"message":"Google Docs Offline"}}`})
+	writeExt(t, d+"/c", `{"name":"__MSG_missing__"}`, nil)
+	for dir, want := range map[string]string{d + "/a": "Traducteur", d + "/b": "Google Docs Offline", d + "/c": "__MSG_missing__"} {
+		raw := map[string]string{d + "/a": "__MSG_appName__", d + "/b": "__MSG_extName__", d + "/c": "__MSG_missing__"}[dir]
+		if got := ExtensionName(dir, raw); got != want {
+			t.Fatalf("%s: got %q want %q", dir, got, want)
+		}
+	}
+	if got := ExtensionName(d+"/a", "Claude"); got != "Claude" {
+		t.Fatal(got)
+	}
+}
+
+// Non-extension folders (Chromium's "Temp") are dropped, the local path is never reported, .xpi entries stay.
+func TestCleanExtensions(t *testing.T) {
+	d := t.TempDir()
+	writeExt(t, d+"/x", `{"name":"__MSG_n__"}`, map[string]string{"en": `{"n":{"message":"Docs"}}`})
+	in := []map[string]any{
+		{"id": "ghbmnnjooekpmoecnnnilnnbdlolhkhi", "name": "__MSG_n__", "version": "1.0", "dir": d + "/x"},
+		{"id": "Temp", "name": "", "version": "", "dir": ""},
+		{"id": "addon@example.org", "name": "", "version": ""},
+	}
+	out := CleanExtensions(in)
+	if len(out) != 2 || out[0]["name"] != "Docs" || out[1]["id"] != "addon@example.org" {
+		t.Fatalf("%v", out)
+	}
+	for _, e := range out {
+		if _, ok := e["dir"]; ok {
+			t.Fatalf("dir leaked: %v", e)
+		}
+	}
+}
