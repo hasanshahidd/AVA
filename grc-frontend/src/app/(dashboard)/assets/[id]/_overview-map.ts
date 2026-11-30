@@ -867,7 +867,7 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       if (sws.cves) f.push({ label: 'CVEs for this version', value: sws.cves.matched?.length ? sws.cves.matched.join(', ') : `none of the host's ${sws.cves.checked} CVEs list it${sws.cves.note ? ' · ' + sws.cves.note : ''}`, tone: sws.cves.matched?.length ? 'bad' : undefined });
     }
     if (f.length) thisSoftware = {
-      title: 'This software', note: inh ? `tracked from its host; the hardware, network and security pages show ${inh.name}’s telemetry` : 'tracked software', fields: f,
+      title: 'This software', note: inh ? `tracked from ${inh.name}` : 'tracked software', fields: f,
       // what the card can do: scan again (with / without a login), finish a login the wizard was opened for
       hostId: inh?.asset_id ?? asset?.parent_asset_id ?? null, softwareKey: asset?.os_normalized ?? null,
       softwareName: String(asset?.name || '').split(' @ ')[0], awaiting: setupState?.state === 'awaiting_login',

@@ -4937,7 +4937,8 @@ def get_software_setup(
         logins.sort(key=lambda x: (not x["covers_host"], x["name"].lower()))
     host = asset.name or asset.host_name or f"asset #{asset.id}"
     has_rules = bool(bench and rules > 0)
-    from ..services.software_track import cpe_for, software_ports
+    from ..services.software_track import cpe_for, software_kind, software_ports
+    _kind = software_kind(str(entry.get("name") or key), key)
     ports = software_ports(str(entry.get("name") or key), entry, _host_open_ports(db, asset))
     nm = str(entry.get("name") or key)
     # the host's own connection is context only: both choices are always offered, the matching one preselected
@@ -4962,6 +4963,9 @@ def get_software_setup(
                   f"Add a login for {host} or for {nm} with the connection wizard below."))})
     return {
         "reach": reach, "agent_path": agent_path, "non_credential": non_credential, "credential": credential,
+        # step 1 of the drawer: does checking it need a login (pre-answered from its kind; the user can change it),
+        # and its kind / agent-library card (step 2, Agent: the library opens on that category, the card highlighted)
+        "software_kind": _kind,
         "asset_id": asset.id, "host": host, "software_key": key, "identified": identified,
         "name": entry.get("name"), "version": entry.get("version"), "publisher": entry.get("publisher"),
         "promoted_asset_id": entry.get("promoted_asset_id"),
@@ -4971,6 +4975,78 @@ def get_software_setup(
         "saved_logins": logins,
         "ways": setup_ways(name=str(entry.get("name") or key), host=host, kind=kind, benchmark=has_rules,
                            agent=agent is not None, host_login=host_login, saved_logins=len([x for x in logins if x["use"] == "software"])),
+    }
+
+
+@router.get("/{asset_id}/software-profile")
+def get_software_profile(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: GRCUser = Depends(require_auth),
+):
+    """What the pages of a software asset (tracked from a host) show: its kind, the host it runs on, the facts each
+    path collected (its CAIVA agent, its login's inventory, the scan without a login, the host's inventory) and how
+    to get what is missing. A non-software asset answers {"is_software": false}."""
+    from ..models import ComplianceAgent, IntegrationConnection
+    from ..modules.compliance_plugins.services.connection_matcher import pick_for_asset
+    from ..services.software_track import software_kind
+    child = _tenant_asset_or_404(db, current_user, asset_id)
+    host = db.query(ITAsset).get(child.parent_asset_id) if child.parent_asset_id else None
+    if host is None or (child.asset_type or "") != "application":
+        return {"is_software": False}
+    pp = child.platform_properties if isinstance(child.platform_properties, dict) else {}
+    entry = next((e for e in (host.detected_software_json or [])
+                  if isinstance(e, dict) and e.get("promoted_asset_id") == child.id), None) or {}
+    name = str(entry.get("name") or (child.name or "").split(" @ ")[0])
+    kind = software_kind(name, entry.get("software_key") or child.os_normalized)
+    swa = pp.get("software_agent") if isinstance(pp.get("software_agent"), dict) else None
+    summ = ((pp.get("summary") or {}).get("data") or {}) if isinstance(pp.get("summary"), dict) else {}
+    scan = pp.get("software_scan") if isinstance(pp.get("software_scan"), dict) else None
+    agent = (db.query(ComplianceAgent)
+             .filter(ComplianceAgent.tenant_id == child.tenant_id, ComplianceAgent.asset_id == child.id,
+                     ComplianceAgent.revoked_at.is_(None))
+             .order_by(ComplianceAgent.id.desc()).first())
+    conns = db.query(IntegrationConnection).filter(IntegrationConnection.tenant_id == child.tenant_id,
+                                                   IntegrationConnection.is_active.is_(True)).all()
+    # its login: a connection of its own, never an agent's collector connection (that is the agent path; a software
+    # agent of ANOTHER product on the same host registers one under the same host name)
+    # and of a type that logs in to THIS software: a database login of its engine, else the host's OS login. Database
+    # logins are bound to the host's name, so another database's login on the same host must not count as this one's.
+    from ..services.software_setup import sql_kind
+    sk = sql_kind(entry.get("software_key") or child.os_normalized or "") if kind["kind"] == "database" else None
+    wanted = {f"{sk}_sql"} if sk else {"windows_winrm", "linux_ssh"}
+    conn = pick_for_asset(child, [c for c in conns if not getattr(c, "assigned_collector_agent_id", None)
+                                  and c.integration_type in wanted])
+    via_host = conn is not None and conn.integration_type in ("windows_winrm", "linux_ssh")
+    setup = pp.get("software_setup") if isinstance(pp.get("software_setup"), dict) else {}
+    login_version = pp.get("version") if isinstance(pp.get("version"), str) and not swa else None  # its login's inventory
+    banner = (scan or {}).get("version") if (scan or {}).get("version_source") == "service banner" else None
+    version = (swa or {}).get("version") or login_version or banner or entry.get("version")
+    version_from = ("its CAIVA agent" if (swa or {}).get("version") else "its login's inventory" if login_version
+                    else "the scan without a login" if banner
+                    else f"{host.name}'s installed-software list" if entry.get("version") else None)
+    attrs = entry.get("attributes") if isinstance(entry.get("attributes"), dict) else {}
+    install_path = summ.get("install_path") or entry.get("install_location") or attrs.get("install_path") \
+        or next(iter((swa or {}).get("config_paths") or []), None)
+    return {
+        "is_software": True, "asset_id": child.id, "name": name, **kind,
+        "software_key": entry.get("software_key") or child.os_normalized,
+        "benchmark": entry.get("benchmark_name") if entry.get("benchmark_available") else None,
+        "runs_on": {"id": host.id, "name": host.name or host.host_name, "ip": host.ip_address,
+                    "os": host.os_version or host.os_family},
+        "version": version, "version_from": version_from,
+        "publisher": summ.get("publisher") or (swa or {}).get("edition") or entry.get("publisher"),
+        "install_path": install_path,
+        "agent": ({"id": agent.id, "status": agent.status, "mode": agent.mode, "reported_at": (swa or {}).get("reported_at"),
+                   "last_heartbeat_at": agent.last_heartbeat_at.isoformat() if agent.last_heartbeat_at else None}
+                  if agent is not None else None),
+        "login": ({"connection_id": conn.id, "name": conn.connection_name, "type": conn.integration_type, "via_host": via_host}
+                  if conn is not None else None),
+        "awaiting_login": setup.get("state") == "awaiting_login",
+        "scan": ({"status": scan.get("status"), "scanned_at": scan.get("scanned_at")} if scan else None),
+        "known_cves": (scan or {}).get("known_cves"),
+        # what the host's inventory knows about it (service name / state / account, listen port…)
+        "inventory": {k: v for k, v in attrs.items() if not str(k).startswith("_") and k != "install_path"},
     }
 
 

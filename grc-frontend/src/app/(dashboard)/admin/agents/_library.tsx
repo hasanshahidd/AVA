@@ -7,6 +7,10 @@
  * running / boot / ports; browsers add policies + extensions) and what is not
  * built yet. A built card opens the install panel; a "Not built yet" card never
  * shows a command. Installed counts drill into the agents behind them.
+ *
+ * Embedded (Track as asset -> Agent): `embed` opens the library on one software's
+ * category with its card highlighted; picking a card hands it to the drawer, which
+ * tracks the software and shows that agent's install command for the new asset.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -81,10 +85,12 @@ const CLOUD: (LibraryAgent & { hint: string })[] = [
   collects: ['The Linux agent on a cloud VM: inventory, ports, CIS (OpenSCAP)'], cis: null, mode: null, binaries: {} }));
 
 type Props = {
-  canManage: boolean;
-  toast: ReturnType<typeof useToast>;
+  canManage?: boolean;
+  toast?: ReturnType<typeof useToast>;
   /** installed agents for a library card, counted with the agents entity's own matcher */
-  installed: (key: string) => { n: number; lastSeen: string | null };
+  installed?: (key: string) => { n: number; lastSeen: string | null };
+  /** inside the Track-as-asset drawer: open on this category, highlight this card, a click picks it */
+  embed?: { category?: string | null; highlight?: string | null; picked?: string | null; onPick: (a: LibraryAgent) => void };
 };
 
 function ago(iso: string | null): string {
@@ -93,15 +99,23 @@ function ago(iso: string | null): string {
   return s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 }
 
-export default function AgentLibrary({ canManage, toast, installed }: Props) {
+export default function AgentLibrary({ canManage = false, toast, installed, embed }: Props) {
   const lib = useQuery({ queryKey: ['agent-library'], queryFn: softwareAgentsApi.library, staleTime: 60000 });
   const [q, setQ] = useState('');
   const [level, setLevel] = useState<AgentLevel | 'all'>('all');
   const [open, setOpen] = useState<(LibraryAgent & { hint?: string }) | null>(null);
-  const all = useMemo(() => [...(lib.data?.agents ?? []), ...(lib.data ? CLOUD : [])], [lib.data]);
+  const [onlyCat, setOnlyCat] = useState<string | null>(embed?.category ?? null);
+  const all = useMemo(() => (embed ? (lib.data?.agents ?? []).filter((a) => a.category !== 'os')
+    : [...(lib.data?.agents ?? []), ...(lib.data ? CLOUD : [])]), [lib.data, embed]);
   const lv = (a: LibraryAgent) => (a.level === 'os' ? 'full' : a.level);
-  const shown = all.filter((a) => (level === 'all' || lv(a) === level) &&
+  const shown = all.filter((a) => (level === 'all' || lv(a) === level) && (!onlyCat || a.category === onlyCat) &&
     (!q || `${a.name} ${a.key} ${CAT_LABEL[a.category] ?? ''} ${a.collects.join(' ')}`.toLowerCase().includes(q.toLowerCase())));
+  const hi = embed?.picked ?? embed?.highlight ?? null;
+  useEffect(() => {   // bring the highlighted card into view once the library has loaded
+    if (!embed?.highlight || !lib.data) return;
+    const t = window.setTimeout(() => document.querySelector(`[data-agent-card="${embed.highlight}"]`)?.scrollIntoView({ block: 'nearest' }), 150);
+    return () => window.clearTimeout(t);
+  }, [embed?.highlight, lib.data]);
   // counts are the library's products; the cloud cards are the Linux agent, not products of their own
   const libAll = lib.data?.agents ?? [];
   const countLevel = (l: AgentLevel) => libAll.filter((a) => lv(a) === l).length;
@@ -124,7 +138,14 @@ export default function AgentLibrary({ canManage, toast, installed }: Props) {
             title={k === 'all' ? 'Show every product in the library' : `Show only ${l}`}
             className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${level === k ? 'border-[#005B96] bg-[#E6F0F7]' : 'border-slate-200 hover:border-[#005B96]'} ${tone}`}>{l}</button>
         ))}
-        <span className="text-xs text-slate-500">in {CATEGORIES.filter((c) => libAll.some((a) => a.category === c.key)).length} categories</span>
+        {embed ? (
+          onlyCat ? (
+            <span className="text-xs text-slate-600" data-library-only={onlyCat}>Showing {CAT_LABEL[onlyCat] ?? onlyCat} ·{' '}
+              <button type="button" className="font-semibold text-[#005B96] hover:underline" onClick={() => setOnlyCat(null)}>Show all categories</button></span>
+          ) : embed.category ? (
+            <button type="button" className="text-xs font-semibold text-[#005B96] hover:underline" onClick={() => setOnlyCat(embed.category ?? null)}>Back to {CAT_LABEL[embed.category] ?? embed.category}</button>
+          ) : null
+        ) : <span className="text-xs text-slate-500">in {CATEGORIES.filter((c) => libAll.some((a) => a.category === c.key)).length} categories</span>}
         <div className="relative ml-auto w-72 max-w-full">
           <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an agent: PostgreSQL, Chrome, VPN…" aria-label="Find an agent"
@@ -144,13 +165,13 @@ export default function AgentLibrary({ canManage, toast, installed }: Props) {
               <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">{c.label}</h3>
               <span className="text-xs text-slate-400">{items.length}</span>
             </div>
-            <div className="grid grid-cols-1 items-stretch gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {items.map((a) => <Card key={a.key} a={a} installed={installed} onOpen={() => setOpen(a)} />)}
+            <div className={`grid grid-cols-1 items-stretch gap-2 sm:grid-cols-2 ${embed ? '' : 'lg:grid-cols-4'}`}>
+              {items.map((a) => <Card key={a.key} a={a} installed={installed} on={a.key === hi} onOpen={() => (embed ? embed.onPick(a) : setOpen(a))} />)}
             </div>
           </div>
         );
       })}
-      {open && (
+      {open && !embed && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-sm" onClick={() => setOpen(null)} data-agent-panel={open.key}>
           <aside className="flex h-full w-[540px] max-w-full flex-col overflow-y-auto bg-white shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`${open.name} agent`}>
             <div className="flex items-start gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
@@ -188,9 +209,9 @@ export default function AgentLibrary({ canManage, toast, installed }: Props) {
                 ) : open.category === 'os' ? (
                   <>
                     {open.hint && <p className="mb-2 text-xs text-slate-600">{open.hint}</p>}
-                    <InstallAgent os={open.os[0] as 'windows' | 'linux' | 'macos'} enrollName={CLOUD.some((c) => c.key === open.key) ? `${open.key} agent` : undefined} canManage={canManage} toast={toast} />
+                    <InstallAgent os={open.os[0] as 'windows' | 'linux' | 'macos'} enrollName={CLOUD.some((c) => c.key === open.key) ? `${open.key} agent` : undefined} canManage={canManage} toast={toast!} />
                   </>
-                ) : !canManage ? (
+                ) : !canManage || !toast ? (
                   <p className="text-xs text-amber-800">You need the compliance:agents:manage permission to install agents.</p>
                 ) : (
                   <SoftwareAgentInstall softwareKey={open.key} />
@@ -206,6 +227,7 @@ export default function AgentLibrary({ canManage, toast, installed }: Props) {
 
 function InstalledCount({ a, installed, big }: { a: LibraryAgent; installed: Props['installed']; big?: boolean }) {
   if (CLOUD.some((c) => c.key === a.key)) return <span className="text-[11px] text-slate-500">Counted under Linux</span>;
+  if (!installed) return null;
   const { n, lastSeen } = installed(a.key);
   return (
     <span className={`inline-flex items-center gap-1 ${big ? 'mt-1 text-xs' : 'text-[11px]'} text-slate-600`} onClick={(e) => e.stopPropagation()}>
@@ -216,11 +238,12 @@ function InstalledCount({ a, installed, big }: { a: LibraryAgent; installed: Pro
   );
 }
 
-function Card({ a, installed, onOpen }: { a: LibraryAgent; installed: Props['installed']; onOpen: () => void }) {
+function Card({ a, installed, onOpen, on }: { a: LibraryAgent; installed: Props['installed']; onOpen: () => void; on?: boolean }) {
   return (
     <div role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}
-      data-agent-card={a.key} data-agent-level={a.level} aria-label={`${a.name}: ${LEVEL_LABEL[a.level]}. Open details${a.built ? ' and install' : ''}.`}
-      className={`group flex cursor-pointer flex-col rounded-xl border bg-white p-3 transition hover:border-[#005B96] hover:shadow-sm focus:outline-none focus:ring-2 focus:ring-[#005B96]/40 ${a.built ? 'border-slate-200' : 'border-dashed border-slate-200 bg-slate-50/50'}`}>
+      data-agent-card={a.key} data-agent-level={a.level} data-agent-on={on || undefined} aria-pressed={on || undefined}
+      aria-label={`${a.name}: ${LEVEL_LABEL[a.level]}. Open details${a.built ? ' and install' : ''}.`}
+      className={`group flex cursor-pointer flex-col rounded-xl border bg-white p-3 transition hover:border-[#005B96] hover:shadow-sm focus:outline-none focus:ring-2 focus:ring-[#005B96]/40 ${on ? 'border-[#005B96] ring-2 ring-[#005B96]/30' : a.built ? 'border-slate-200' : 'border-dashed border-slate-200 bg-slate-50/50'}`}>
       <div className="flex items-start gap-2.5">
         <Logo a={a} />
         <div className="min-w-0 flex-1">
