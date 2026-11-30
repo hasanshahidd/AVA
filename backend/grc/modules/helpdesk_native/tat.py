@@ -38,11 +38,11 @@ FIELDS = [
 ]
 LABELS = {
     "dimension": "Breakdown", "group": "Group", "tickets": "Tickets",
-    "responded": "Responded", "avg_first_response_hours": "Avg first response (h)",
-    "median_first_response_hours": "Median first response (h)",
+    "responded": "Responded", "avg_first_response_hours": "Avg first response",
+    "median_first_response_hours": "Median first response",
     "first_response_sla_pct": "First response within SLA %",
-    "resolved": "Resolved", "avg_resolution_hours": "Avg resolution (h)",
-    "median_resolution_hours": "Median resolution (h)", "resolution_sla_pct": "Resolution within SLA %",
+    "resolved": "Resolved", "avg_resolution_hours": "Avg resolution",
+    "median_resolution_hours": "Median resolution", "resolution_sla_pct": "Resolution within SLA %",
     "utilisation_pct": "Utilisation %", "fcr_pct": "First-contact resolution %",
 }
 
@@ -186,24 +186,27 @@ def dashboard_tat_export(format: str = Query("xlsx", pattern="^(csv|xlsx)$"),
     for r in data["by_agent"]:
         p = perf.get(r["agent"], {})
         r["utilisation_pct"], r["fcr_pct"] = p.get("utilisation_pct"), p.get("fcr_pct")
+    from ..report_scheduler import house_dates, tenant_tz  # the standard reports' format + zone
     cols = FIELDS + ["utilisation_pct", "fcr_pct"]
-    rows = [[_safe(r.get(c)) for c in cols]
+    # times in the dashboard's own unit ("12m", "3.7h", "2.3d"), in the CSV and the workbook alike
+    cell = lambda c, v: house_dates.fmt_hours(v) if c.endswith("_hours") else _safe(v)  # noqa: E731
+    rows = [[cell(c, r.get(c)) for c in cols]
             for r in flat_rows({"team": data["by_team"], "priority": data["by_priority"],
                                 "agent": data["by_agent"]})]
     k = dashboard.analytics(db, tid, data["from_date"], data["to_date"])
-    from ..report_scheduler import house_dates, tenant_tz  # the standard reports' format + zone
     tz_name = tenant_tz.tenant_tz_name(db, tid)
     day = lambda s: house_dates.cell(s, None)  # noqa: E731 - a calendar date is never shifted
     info = [("Report", "Help Desk dashboard: MIS / TAT"),
             ("Window", f"{day(data['from_date'])} to {day(data['to_date'])} (tickets created)"),
             ("Generated", f"{house_dates.fmt_datetime(datetime.utcnow(), tenant_tz.zone(tz_name))} ({tz_name})"),
             ("Tickets", k["total"]), ("SLA fulfilled %", k["sla_fulfilled_pct"]),
-            ("Avg first response (h)", _r(k["avg_first_response_hours"])),
-            # hours to 2 places, like the table below (a 3-minute average is 0.05 h, not 0.0 days)
-            ("Avg resolution (h)", _r(None if k["avg_resolution_days"] is None else k["avg_resolution_days"] * 24)),
+            ("Avg first response", house_dates.fmt_hours(k["avg_first_response_hours"]) or "—"),
+            ("Avg resolution", house_dates.fmt_hours(None if k["avg_resolution_days"] is None
+                                                     else k["avg_resolution_days"] * 24) or "—"),
             ("Avg feedback (/5)", k["avg_feedback_rating"])]
     return _report_export(f"helpdesk-tat-{data['from_date']}-to-{data['to_date']}",
-                          [LABELS[c] for c in cols], rows, format, title="Help Desk TAT", info=info)
+                          [LABELS[c] for c in cols], rows, format, title="Help Desk TAT", info=info,
+                          csv_info=True)
 
 
 if __name__ == "__main__":

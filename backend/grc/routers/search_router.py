@@ -709,9 +709,13 @@ def vendor_risk(
 # ─── Phase 9: Compliance reports (CSV / Excel exports) ────────────────────
 
 
-def _csv_response(filename: str, headers: List[str], rows: List[List[Any]]) -> Response:
+def _csv_response(filename: str, headers: List[str], rows: List[List[Any]],
+                  info: Optional[List[Tuple[str, Any]]] = None) -> Response:
     buf = io.StringIO()
     writer = csv.writer(buf)
+    if info:  # the workbook's info sheet as "label,value" lines above the table, then a blank line
+        writer.writerows([k, "" if v is None else v] for k, v in info)
+        writer.writerow([])
     # A CSV holds no formatting; at least keep every header on one line (the SBP
     # template's headers carry line breaks that split the header row apart).
     writer.writerow([" ".join(str(h).split()) for h in headers])
@@ -749,6 +753,7 @@ def _xlsx_response(filename: str, headers: List[str], rows: List[List[Any]],
     style_table_sheet(ws, headers, safe_rows)
     if info:
         add_info_sheet(wb, title or "Report", info)
+    _clean_floats(wb)
     buf = io.BytesIO()
     wb.save(buf)
     # Non-streamed Response (see _csv_response): streaming + the audit middleware
@@ -758,6 +763,18 @@ def _xlsx_response(filename: str, headers: List[str], rows: List[List[Any]],
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def _clean_floats(wb: Any) -> None:
+    """openpyxl writes a float as "%.16g", so 94.1 lands in the file as 94.09999999999999 and
+    88.9 as 88.90000000000001. Give every float cell its shortest exact text (rounded to 12
+    significant digits, which drops arithmetic noise too); the cell stays a number."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                v = c.value
+                if isinstance(v, float) and v == v and v not in (float("inf"), float("-inf")):
+                    c._value = repr(float(f"{v:.12g}"))  # data_type stays "n": written verbatim
 
 
 # openpyxl rejects these control bytes with IllegalCharacterError (→ 500 on
@@ -784,13 +801,15 @@ def _xlsx_safe(value: Any) -> Any:
 def _report_export(
     filename_stem: str, headers: List[str], rows: List[List[Any]],
     fmt: Optional[str], title: Optional[str] = None,
-    info: Optional[List[Tuple[str, Any]]] = None,
+    info: Optional[List[Tuple[str, Any]]] = None, csv_info: bool = False,
 ) -> Response:
+    """csv_info: the CSV carries the info lines too (a dashboard export); report datasets keep a
+    plain one-table CSV that other tools can load."""
     fmt = (fmt or "csv").lower()
     if fmt == "xlsx":
         return _xlsx_response(f"{filename_stem}.xlsx", headers, rows,
                               title=title or filename_stem.replace("_", " ").title(), info=info)
-    return _csv_response(f"{filename_stem}.csv", headers, rows)
+    return _csv_response(f"{filename_stem}.csv", headers, rows, info=info if csv_info else None)
 
 
 @router.get("/reports/exceptions-active")
