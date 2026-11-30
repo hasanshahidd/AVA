@@ -97,7 +97,6 @@ def _version(dist: str) -> str:
 def _fallback_patterns(recognizers: List[dict]) -> Dict[str, List[re.Pattern]]:
     out: Dict[str, List[re.Pattern]] = {
         "EMAIL_ADDRESS": [re.compile(r"\b[\w.+-]+@[\w-]+(\.[\w-]+)+\b")],
-        "PHONE_NUMBER": [re.compile(r"(?<!\w)\+?\d[\d ()-]{8,}\d\b")],
         "CREDIT_CARD": [re.compile(r"\b(?:\d[ -]?){13,16}\b")],
         "IP_ADDRESS": [re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")],
     }
