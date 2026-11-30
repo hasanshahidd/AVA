@@ -10,6 +10,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from grc.models import HDTicketLinkStamp  # r14 G2: who-linked stamps
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -74,7 +75,7 @@ def db():
               HDCIRelationship, ITAsset, AuditLog, IntegrationConnection, SyncHistory, ItsmAlertLink,
               HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDRcaAnalysis, HDRcaEpisode, HDRcaPlaybook,
               HDRcaFix, HDRcaIncidentReport, HDRcaHint, HDRcaPendingReanalysis, HDRcaRoute, HDRcaDelivery,
-              HDRcaAudit, HDRcaSettings):
+              HDRcaAudit, HDRcaSettings, HDTicketLinkStamp):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(Tenant(id=1, name="Bank A", slug="bank-a"))

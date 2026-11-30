@@ -7,6 +7,7 @@ import { useState } from "react";
 import { BarChart3, Check, Copy } from "lucide-react";
 import { Btn, Field, FormError, Input, Modal, Note, Section, Toggle, hdCall } from "../_admin";
 import { ErrorBanner, Loading, useHd } from "../_ui";
+import { HowThisWorks } from "../_how";
 
 type Feed = { tenant: string | null; entity_sets: string[]; page_max: number; fields: Record<string, string[]> };
 
@@ -74,12 +75,12 @@ export function PowerBiFeed({ onKeyCreated }: { onKeyCreated: () => void }) {
     <Section title="Power BI / OData" description="A read-only feed of tickets, time logged, SLA outcomes and CSAT for Power BI, Excel or any OData client."
       action={<Btn variant="primary" icon={<BarChart3 size={14} />} onClick={() => setOpen(true)}>Create read-only key</Btn>}>
       <div className="space-y-4 rounded-xl border border-[#EEF1F5] bg-white p-4 text-[12.5px] text-slate-700">
-        <div className="rounded-lg border border-[#DCE7F3] bg-[#F3F8FC] px-4 py-3 leading-relaxed">
-          <b className="text-[#0F172A]">How this works.</b> First create a read-only key with the button above. The key can only
+        <HowThisWorks>
+          First create a read-only key with the button above. The key can only
           read this feed: it cannot create tickets, send alerts or change anything. Then paste the feed URL into Power BI or
           Excel and sign in with Basic credentials (any user name, the key as the password). Each refresh reads the live
           Help Desk data. Revoke the key in the API keys table above to cut access.
-        </div>
+        </HowThisWorks>
 
         {feed.error ? <ErrorBanner msg={feed.error} /> : feed.loading ? <Loading what="feed details" /> : !url ? (
           <Note>The feed URL needs your tenant ID, which could not be read for this session. Sign in again through your organisation&apos;s address.</Note>

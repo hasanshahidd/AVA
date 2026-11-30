@@ -226,6 +226,30 @@ def contacts_search(txt: str | None = None, db: Session = Depends(get_db),
     return {"contacts": search_contacts(db, tenant_id(db), txt)}
 
 
+MAX_REQUESTERS = 20
+
+
+def search_requesters(db: Session, tid: int, txt: str | None = None) -> list[dict]:
+    """r14 (prod #82): who can be a ticket's requester: active sign-ins of this workspace and contacts with an
+    email, matched on name or email, one row per email (a sign-in wins), at most MAX_REQUESTERS."""
+    like = f"%{(txt or '').strip()}%"
+    users = (db.query(GRCUser).filter(GRCUser.is_active.is_(True), GRCUser.email.isnot(None),
+                                      or_(GRCUser.email.ilike(like), GRCUser.display_name.ilike(like),
+                                          GRCUser.username.ilike(like)))
+             .order_by(GRCUser.display_name.asc(), GRCUser.email.asc()).limit(MAX_REQUESTERS).all())
+    out = {u.email.lower(): {"email": u.email, "name": u.display_name or u.username or u.email, "kind": "user"}
+           for u in users}
+    for c in search_contacts(db, tid, (txt or "").strip() or None):
+        out.setdefault(c["email_id"].lower(), {"email": c["email_id"], "name": c["full_name"] or c["email_id"], "kind": "contact"})
+    return sorted(out.values(), key=lambda r: (r["name"] or "").lower())[:MAX_REQUESTERS]
+
+
+@router.get("/requesters")
+def requesters_search(q: str | None = None, db: Session = Depends(get_db),
+                      _: bool = Depends(require_view_or_admin)):
+    return {"people": search_requesters(db, tenant_id(db), q[:100] if q else None)}
+
+
 @router.get("/{name}/info")
 def contact_info(name: str, db: Session = Depends(get_db), _: bool = Depends(require_view_or_admin)):
     return get_contact_info(db, tenant_id(db), name)

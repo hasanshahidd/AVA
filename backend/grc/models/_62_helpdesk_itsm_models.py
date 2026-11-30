@@ -201,6 +201,7 @@ class HDRequestItem(Base):
     sla_hours = Column(Float, nullable=True)               # target fulfilment time
     cost = Column(Float, nullable=True)
     template_id = Column(Integer, ForeignKey("grc_hd_ticket_template.id"), nullable=True)  # intake form
+    task_template = Column(JSON, nullable=True)            # r14: ordered fulfilment task names
     enabled = Column(Boolean, server_default=text("true"))
 
     created_at = Column(DateTime, default=datetime.utcnow)

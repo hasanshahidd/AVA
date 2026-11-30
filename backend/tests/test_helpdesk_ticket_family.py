@@ -5,6 +5,7 @@ import os
 os.environ.setdefault("SESSION_SECRET", "test-hd-family")
 
 import pytest
+from grc.models import GRCUser, HDTicketLinkStamp  # r14 G2: who-linked stamps
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -18,7 +19,8 @@ from grc.modules.helpdesk_native import tickets
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (HDTicketStatus, HDTicket, HDTicketActivity, HDTicketParentLink, HDTicketFamilyOption):
+    for m in (HDTicketStatus, HDTicket, HDTicketActivity, HDTicketParentLink, HDTicketFamilyOption,
+              GRCUser, HDTicketLinkStamp):
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add(HDTicketStatus(tenant_id=1, label_agent="Resolved", category="Resolved", process="shared", enabled=True, order=5))

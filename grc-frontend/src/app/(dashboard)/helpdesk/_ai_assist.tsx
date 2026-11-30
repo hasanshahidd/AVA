@@ -25,7 +25,7 @@ import { BookOpen, Loader2, Sparkles } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { Btn, Textarea, hdCall } from "./_admin";
 import { confidenceWord, labelKey, useAiFillScope, type AiChip } from "./_ai_scope";
-import { autoFillable } from "./_ai_fill";
+import { autoFillable, fillBefore } from "./_ai_fill";
 
 export type AiValue = string | number | boolean | null;
 export type AiBinding = [AiValue | undefined, (v: any, label: string) => void];
@@ -144,7 +144,10 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, ticke
   };
   const fill = (list: Suggestion[]) => {
     if (!list.length) return;
-    setFilled((f) => ({ ...f, ...Object.fromEntries(list.map((s) => [s.field, { before: f[s.field]?.before ?? current.current[s.field] ?? "", s }])) }));
+    // deploy 4: read "before" now; inside the updater it ran after the next render, so it held the AI's value
+    // and Undo wrote that value back (the badge went, the value and the derived priority stayed)
+    const before = fillBefore(list.map((s) => s.field), current.current, filled, "" as AiValue);
+    setFilled((f) => ({ ...f, ...Object.fromEntries(list.map((s) => [s.field, { before: f[s.field]?.before ?? before[s.field], s }])) }));
     write(list);
   };
   /** Undo: the field gets back what it held before the fill, and this panel never fills it again. */

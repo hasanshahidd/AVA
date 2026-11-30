@@ -126,7 +126,8 @@ export function Question({ label, n, required, tag, hint, error, children }: {
   label: string; n?: number; required?: boolean; tag?: ReactNode; hint?: string; error?: string | null; children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div data-invalid={error ? "" : undefined}
+      className={`flex flex-col gap-1.5 rounded-lg ${error ? "ring-2 ring-rose-200 ring-offset-4" : ""}`}>
       <div className="flex flex-wrap items-center gap-2">
         {n != null && <span className="grid h-5 w-5 place-items-center rounded-full bg-[#005B96] text-[11px] font-bold text-white">{n}</span>}
         <span className="text-[13px] font-semibold text-[#0F172A]">{label}{required && <span className="text-rose-500"> *</span>}</span>
@@ -137,6 +138,22 @@ export function Question({ label, n, required, tag, hint, error, children }: {
         : hint ? <span className="text-[11.5px] text-[#94A3B8]">{hint}</span> : null}
     </div>
   );
+}
+
+/** The one-line key for the red asterisks. */
+export function RequiredLegend() {
+  return <p className="m-0 text-[11.5px] text-[#94A3B8]"><span className="text-rose-500">*</span> required</p>;
+}
+
+/** After Next / Send found a gap: bring the first highlighted question into view and put the cursor in it once
+ *  (deploy 4). Runs after the render that shows the messages; nothing is trapped. */
+export function showFirstInvalid() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const q = document.querySelector<HTMLElement>("[data-invalid]");
+    if (!q) return;
+    q.scrollIntoView({ behavior: "smooth", block: "center" });
+    q.querySelector<HTMLElement>("input, select, textarea, [contenteditable='true'], button[role='radio'], button")?.focus({ preventScroll: true });
+  }));
 }
 
 const DOT: Record<string, string> = { low: "bg-sky-400", medium: "bg-amber-400", high: "bg-red-500" };

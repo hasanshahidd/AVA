@@ -25,6 +25,7 @@ from ...models import GRCUser, HDApproval, HDApprovalVote, HDTicket, HDTicketSta
 from ...routers.auth_router import require_auth
 from . import tickets, approvals, sla  # write path + approvals/SLA engines; resolve at call time
 from . import change_calendar  # wave-e freeze periods
+from .relations import stamp  # r14 G2: who linked the origin
 from .audit import hd_audit
 from .html_sanitize import RICH_MAX, clean_rich, html_to_text  # rte
 from .common import require_processes_manage, require_processes_view, tenant_id
@@ -158,7 +159,7 @@ def _get_change(db: Session, tid: int, cid: int) -> Optional[HDTicket]:
     )
 
 
-def _sync_terminal_status(db: Session, tid: int, cid: int, label: str) -> None:
+def _sync_terminal_status(db: Session, tid: int, cid: int, label: str, cancelled: bool = False) -> None:
     """Move a change's TICKET status to its terminal label (Closed/Cancelled) and
     close the SLA clock. A change's authoritative lifecycle is `approval_state`; its
     ticket-status track is disjoint (it may sit at 'Approved', not in the change
@@ -166,12 +167,14 @@ def _sync_terminal_status(db: Session, tid: int, cid: int, label: str) -> None:
     directly and recompute the SLA here, which stamps the resolution. Idempotent."""
     ticket = _get_change(db, tid, cid)
     st = tickets._status_by_label(db, tid, label)
+    if st is None and cancelled:  # deploy 4: a workflow with no "Cancelled" status ends it as Closed
+        st = tickets._status_by_label(db, tid, tickets.CLOSED_LABEL)
     if not ticket or not st or ticket.status_id == st.id:
         return
     old_cat = ticket.status_category
     ticket.status_id = st.id
     ticket.status_category = st.category
-    if tickets.ends_unresolved(st):  # r10: a cancelled change was never resolved
+    if cancelled or tickets.ends_unresolved(st):  # r10: a cancelled change was never resolved
         tickets.cancelled_end.close_unresolved(ticket, datetime.utcnow())
     elif st.category == tickets.RESOLVED and ticket.resolution_date is None:
         ticket.resolution_date = datetime.utcnow()
@@ -179,6 +182,8 @@ def _sync_terminal_status(db: Session, tid: int, cid: int, label: str) -> None:
         sla.recompute(db, ticket, prev_status_category=old_cat)
     except Exception:  # noqa: BLE001 — SLA close must never block the state change
         pass
+    if cancelled:  # its SLA no longer applies (the cancelled-is-not-resolved rule)
+        ticket.agreement_status = tickets.cancelled_end.NOT_APPLICABLE
     db.commit()
 
 
@@ -306,6 +311,10 @@ class ScheduleBody(BaseModel):
     planned_end: Optional[datetime] = None
 
 
+class CancelBody(BaseModel):
+    reason: Optional[str] = Field(None, max_length=2000)
+
+
 class OriginBody(BaseModel):
     # the incident/problem this change was raised from (Batch 4 linkage A)
     origin_ticket_id: int
@@ -355,6 +364,8 @@ def set_origin(db: Session, tid: int, cid: int, origin_ticket_id: Optional[int],
     r = tickets.update_ticket(db, tid, cid, payload)
     if r.get("ok"):
         _log_origin(db, tid, change, before, payload["origin_ticket_id"])
+        if payload["origin_ticket_id"] != before:
+            stamp(db, tid, change.id, [payload["origin_ticket_id"]], actor_email)
         hd_audit(db, tenant_id=tid, actor_email=actor_email, action="change.set_origin",
                  entity="change", entity_id=cid, after=payload)
         db.commit()  # the request session rolls back after the endpoint: persist the audit row
@@ -368,6 +379,7 @@ class PlanBody(BaseModel):
     """Editable implementation details of a change (shown on the change detail)."""
     implementation_plan: Optional[str] = Field(None, max_length=RICH_MAX)  # rte: editor HTML
     backout_plan: Optional[str] = Field(None, max_length=RICH_MAX)
+    test_plan: Optional[str] = Field(None, max_length=RICH_MAX)
     planned_start: Optional[datetime] = None
     planned_end: Optional[datetime] = None
 
@@ -542,19 +554,29 @@ def record_pir(cid: int, body: PirBody, db: Session = Depends(get_db),
     return save_pir(db, tenant_id(db), cid, body, current_user.email)
 
 
-@router.post("/{cid}/cancel")
-def cancel_change(cid: int, db: Session = Depends(get_db),
-                  current_user: GRCUser = Depends(require_auth),
-                  _: bool = Depends(require_processes_manage)):
-    tid = tenant_id(db)
-    r = _apply(db, tid, cid, "cancel", actor_email=current_user.email)
+def cancel(db: Session, tid: int, cid: int, actor_email: Optional[str], reason: Optional[str] = None) -> dict:
+    """Cancel a change from any state: approval_state=cancelled, its pending CAB approval withdrawn, the ticket
+    ended Cancelled (Closed when the workflow has no Cancelled status) with cancelled_on and no resolution, so
+    the SLA stops and Resolve is gone. The reason is kept on the ticket and its activity."""
+    r = _apply(db, tid, cid, "cancel", actor_email=actor_email)
     if r.get("ok"):
         ticket = _get_change(db, tid, cid)
         if ticket is not None:  # r13: a cancelled change withdraws its pending CAB approval
-            approvals.withdraw_pending(db, tid, ticket, current_user.email)
+            approvals.withdraw_pending(db, tid, ticket, actor_email)
+            why = (reason or "").strip()
+            if why:
+                ticket.resolution_details = why
+            tickets._activity(db, tid, ticket, "cancelled the change" + (f": {why[:400]}" if why else ""))
             db.commit()
-        _sync_terminal_status(db, tid, cid, "Cancelled")
+        _sync_terminal_status(db, tid, cid, "Cancelled", cancelled=True)
     return r
+
+
+@router.post("/{cid}/cancel")
+def cancel_change(cid: int, body: Optional[CancelBody] = None, db: Session = Depends(get_db),
+                  current_user: GRCUser = Depends(require_auth),
+                  _: bool = Depends(require_processes_manage)):
+    return cancel(db, tenant_id(db), cid, current_user.email, body.reason if body else None)
 
 
 @router.post("/{cid}/link-origin")

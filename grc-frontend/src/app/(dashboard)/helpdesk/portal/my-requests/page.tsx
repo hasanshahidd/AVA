@@ -29,7 +29,7 @@ type F = (typeof FILTERS)[number]["v"];
 const KEYS = FILTERS.map((f) => f.v) as readonly F[];
 
 const isOpen = (t: any) => !["resolved", "closed"].includes(bucketOf(t));
-const toRate = (t: any) => canRate(t) && t.feedback_rating == null;
+const toRate = (t: any) => !!t.to_rate; // the server's one rule, shared with the portal home
 const MATCH: Record<F, (t: any) => boolean> = {
   all: () => true, open: isOpen, awaiting: (t) => bucketOf(t) === "awaiting", approval: (t) => bucketOf(t) === "approval",
   resolved: (t) => bucketOf(t) === "resolved", torate: toRate, closed: (t) => bucketOf(t) === "closed",

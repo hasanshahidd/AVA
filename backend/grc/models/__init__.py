@@ -57,5 +57,7 @@ from ._79_helpdesk_ai_kb_models import *  # noqa: F401,F403 - HD knowledge captu
 from ._80_helpdesk_itsm_sync_models import *  # noqa: F401,F403 - HD two-way ITSM sync links, mappings, sync log (itsm-sync)
 from ._83_helpdesk_mail_ldap_models import *  # noqa: F401,F403 - HD mail Message-ID threading + LDAP first-sign-in attempts (mail-ldap)
 from ._86_helpdesk_ticket_family_models import *  # noqa: F401,F403 - HD parent/child tickets (ui-polish)
+from ._87_helpdesk_fulfilment_models import *  # noqa: F401,F403 - HD service request fulfilment tasks (r14)
+from ._88_helpdesk_link_models import *  # noqa: F401,F403 - HD who-linked stamps (r14 G2)
 from ._88_helpdesk_insight_models import *  # noqa: F401,F403 - HD script reports + AI change risk (r5-insight)
 from ..ai_gateway.models import AIGuardrailEvent  # noqa: F401 - AI gateway guardrail audit log

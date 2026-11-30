@@ -44,6 +44,7 @@ from . import kb_capture, kb_suggest, agent_assist  # ai-kb: knowledge capture, 
 from . import ticket_family  # ui-polish: parent / child tickets
 from . import status_flow  # r4: allowed next statuses
 from . import script_reports, change_risk_ai  # r5-insight: SQL script reports, AI change risk
+from . import fulfilment  # r14: service request fulfilment tasks
 from .common import tenant_id, require_view, require_view_or_admin, require_masterdata_view, require_edit, require_tickets_assign, require_kb_author
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk (native)"])
@@ -60,6 +61,7 @@ class ReplyBody(BaseModel):
     internal: bool = False
     cc: Optional[str] = None
     bcc: Optional[str] = None
+    attachments: list[int] = Field(default_factory=list, max_length=20)  # r14 G3: ids from POST .../attachments
 
 
 class TicketUpdate(BaseModel):
@@ -117,6 +119,7 @@ class TicketCreate(BaseModel):
     planned_end: Optional[str] = None
     implementation_plan: Optional[str] = None
     backout_plan: Optional[str] = None
+    test_plan: Optional[str] = None
     root_cause: Optional[str] = None
     workaround: Optional[str] = None
     symptom: Optional[str] = None
@@ -206,6 +209,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["assign"] = ticket_guide.assign_block(db, tid, t)
         detail["auto_close_days"] = ticket_guide.auto_close_days(db, tid)
         detail["from_alert"] = ticket_guide.from_alert(db, tid, t)
+        detail["fulfilment"] = fulfilment.summary(db, tid, t)  # r14: service request task progress
     return detail
 
 
@@ -444,6 +448,7 @@ helpdesk_native_router.include_router(kb_capture.router)                     # /
 helpdesk_native_router.include_router(kb_suggest.router)                     # /helpdesk/portal/kb/suggest + ai/kb-status (ai-kb)
 helpdesk_native_router.include_router(agent_assist.router)                   # /helpdesk/tickets/{id}/ai/summary|reply-draft (ai-kb)
 helpdesk_native_router.include_router(ticket_family.router)                  # /helpdesk/tickets/{id}/children|parent (ui-polish)
+helpdesk_native_router.include_router(fulfilment.router)                     # /helpdesk/tickets/{id}/tasks (r14)
 from . import portal_ai  # noqa: E402 — ai-rest: portal KB AI search + similar resolved tickets
 helpdesk_native_router.include_router(portal_ai.router)                      # /helpdesk/portal/kb/search + similar-resolved (ai-rest)
 helpdesk_native_router.include_router(team_weights.router)                   # /helpdesk/teams/{id}/weights (r3-assign)

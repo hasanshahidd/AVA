@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from ...models import GRCUser, HDTicket, get_db
 from ...routers.auth_router import require_auth
 from . import tickets  # Agent A's write path; attrs resolve at call time
+from .relations import stamp
 from .audit import hd_audit
 from .common import require_processes_manage, require_processes_view, tenant_id
 
@@ -86,11 +87,14 @@ def link_incident(pid: int, body: IncidentLink, db: Session = Depends(get_db),
     if not ticket:
         return {"ok": False, "error": "not found"}
     ids = _linked_ids(ticket)
-    if body.incident_id not in ids:          # idempotent
+    fresh = body.incident_id not in ids
+    if fresh:          # idempotent
         ids.append(body.incident_id)
     r = tickets.update_ticket(db, tid, pid, {"linked_incident_ids": ids})
     if r.get("ok"):
         _log_link(db, tid, ticket, body.incident_id, "linked")
+        if fresh:  # r14 G2: who linked it
+            stamp(db, tid, pid, [body.incident_id], current_user.email)
         hd_audit(db, tenant_id=tid, actor_email=current_user.email,
                  action="problem.link_incident", entity="problem", entity_id=pid,
                  after={"incident_id": body.incident_id, "linked_count": len(ids)})

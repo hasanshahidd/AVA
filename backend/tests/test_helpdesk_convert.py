@@ -7,6 +7,7 @@ os.environ.setdefault("SESSION_SECRET", "test-convert")
 from types import SimpleNamespace
 
 import pytest
+from grc.models import HDTicketLinkStamp  # r14 G2: who-linked stamps
 from fastapi import HTTPException
 
 from grc.modules.helpdesk_native.convert import convert_payload
@@ -66,7 +67,7 @@ TENANT = 1
 def db():
     engine = create_engine("sqlite://")
     for m in (HDTicket, HDTicketStatus, HDTicketPriority, HDPriorityMatrix, AuditLog, GRCUser,
-              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDTicketActivity):  # r13: convert logs activity
+              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDTicketActivity, HDTicketLinkStamp):  # r13: convert logs activity
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     yield s

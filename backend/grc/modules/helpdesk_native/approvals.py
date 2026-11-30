@@ -215,22 +215,28 @@ def _match_chain(db: Session, tid: int, ticket: HDTicket) -> Optional[HDApproval
     """The most specific enabled chain for the ticket's process: one pinned to its
     change_type and/or request category beats a process-wide one. None = no chain,
     so the classic single-stage approval opens exactly as before."""
+    return _chain_for(db, tid, ticket.process or "incident", ticket.change_type,
+                      ticket.request_category, ticket.request_item_id)
+
+
+def _chain_for(db: Session, tid: int, process: str, change_type: Optional[str],
+               request_category: Optional[str], request_item_id: Optional[int]) -> Optional[HDApprovalChain]:
     try:
         with db.begin_nested():  # a missing table must not abort the caller's txn
             rows = (db.query(HDApprovalChain)
                     .filter(HDApprovalChain.tenant_id == tid,
-                            HDApprovalChain.process == (ticket.process or "incident"),
+                            HDApprovalChain.process == process,
                             HDApprovalChain.enabled.isnot(False)).all())
-            cats = {(ticket.request_category or "").strip().lower()}
-            if rows and ticket.request_item_id:  # a catalogue request matches on its service category
+            cats = {(request_category or "").strip().lower()}
+            if rows and request_item_id:  # a catalogue request matches on its service category
                 name = (db.query(HDServiceCategory.name)
                         .join(HDRequestItem, HDRequestItem.category_id == HDServiceCategory.id)
-                        .filter(HDRequestItem.id == ticket.request_item_id,
+                        .filter(HDRequestItem.id == request_item_id,
                                 HDRequestItem.tenant_id == tid).scalar())
                 cats.add((name or "").strip().lower())
     except Exception:  # noqa: BLE001 — no chain table (e.g. unit-test DB) = no chains
         return None
-    ct = (ticket.change_type or "").strip().lower()
+    ct = (change_type or "").strip().lower()
     fits = [c for c in rows
             if (not c.change_type or c.change_type.strip().lower() == ct)
             and (not c.request_category or c.request_category.strip().lower() in cats)
@@ -238,6 +244,30 @@ def _match_chain(db: Session, tid: int, ticket: HDTicket) -> Optional[HDApproval
     if not fits:
         return None
     return max(fits, key=lambda c: (bool(c.change_type) + bool(c.request_category), -c.id))
+
+
+def request_item_chain(db: Session, tid: int, item: HDRequestItem) -> Optional[HDApprovalChain]:
+    """The chain a request for this catalogue item would open on submit (same match as open_approval)."""
+    return _chain_for(db, tid, "service_request", None, None, item.id)
+
+
+def request_item_needs_approval(db: Session, tid: int, item: HDRequestItem) -> bool:
+    """Deploy 4 (B2): a request needs sign-off when its item says so OR an enabled chain covers it, so
+    the portal's "Approval" line and what happens on submit come from this one rule."""
+    return bool(item.approval_required) or request_item_chain(db, tid, item) is not None
+
+
+def chain_approvers_label(db: Session, tid: int, chain: HDApprovalChain) -> Optional[str]:
+    """ "Tahir Ikram, then Admin": each stage's people and roles in words, in approval order."""
+    stages = chain.stages or []
+    emails = {u for st in stages for u in (st.get("users") or [])}
+    names = ({(e or "").lower(): (n or e) for e, n in db.query(GRCUser.email, GRCUser.display_name)
+              .filter(func.lower(GRCUser.email).in_(emails)).all()} if emails else {})
+    roles = {r.code: r.name for r in db.query(HDRoleMap).filter(HDRoleMap.tenant_id == tid).all()}
+    words = [" or ".join([names.get(u, u) for u in (st.get("users") or [])]
+                         + [roles.get(c, c) for c in (st.get("role_codes") or [])])
+             for st in stages]
+    return ", then ".join(w for w in words if w) or None
 
 
 def _enter_stage(ap: HDApproval) -> None:
@@ -350,9 +380,36 @@ def withdraw_pending(db: Session, tid: int, ticket: HDTicket, actor_email: Optio
                                         + ", so its approval request is withdrawn. Nothing to decide.",
                                 user_ids=ids, exclude=[actor_email], ticket_id=ticket.id)
     if (ticket.approval_state or "") in ("pending", "pending_approval"):
-        ticket.approval_state = "withdrawn"
+        ticket.approval_state = ended_state(ticket)
     db.flush()
     return len(aps)
+
+
+def ended_state(ticket) -> str:
+    """The final approval_state of a ticket that ended while its approval was pending. A change
+    shows its own end (Cancelled / Closed); any other ticket's approval is simply withdrawn."""
+    if (ticket.process or "") != "change":
+        return "withdrawn"
+    cancelled = ticket.cancelled_on is not None or "cancel" in (ticket.resolution_code or "").lower()
+    return "cancelled" if cancelled else "closed"
+
+
+def heal_ended_pending(db: Session, tid: int) -> int:
+    """Boot heal (deploy 4, prod #96): a ticket closed before the pending-approval gate still read
+    "Waiting for approval" and counted as awaiting approval. Give it its final state and withdraw
+    its pending approvals. Silent (no approver mail for old records), idempotent. Returns tickets."""
+    rows = (db.query(HDTicket)
+            .filter(HDTicket.tenant_id == tid, HDTicket.status_category == "Resolved",
+                    HDTicket.approval_state.in_(("pending", "pending_approval")))
+            .all())
+    for t in rows:
+        t.approval_state = ended_state(t)
+    ended = db.query(HDTicket.id).filter(HDTicket.tenant_id == tid, HDTicket.status_category == "Resolved")
+    (db.query(HDApproval)
+     .filter(HDApproval.tenant_id == tid, HDApproval.state == "pending", HDApproval.ticket_id.in_(ended))
+     .update({"state": "withdrawn", "decided_at": datetime.utcnow()}, synchronize_session=False))
+    db.commit()
+    return len(rows)
 
 
 def _decide(db: Session, ap: HDApproval, state: str) -> None:

@@ -33,7 +33,7 @@ const ROLES: { key: string; label: string; hint: string }[] = [
   { key: "admin", label: "Admin", hint: "Everything an agent can do, plus Service Desk Admin" },
 ];
 const REASON: Record<string, string> = {
-  not_a_user: "Not a user in this workspace",
+  not_a_user: "Not a user here",
   deactivated: "Sign-in switched off",
   no_agent: "No agent access",
   inactive: "Agent switched off",
@@ -242,9 +242,12 @@ function Readiness({ p, canManage, busy, giveAgent, activate, deactivate, addTea
   return (
     <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
       {p.blockers.map((b) => (
-        <li key={b} className="flex flex-wrap items-center gap-1 text-xs">
-          <span className={`font-semibold ${b === "not_a_user" ? "text-rose-700" : "text-amber-700"}`}>{REASON[b] || "Can't take tickets"}</span>
-          {b === "not_a_user" && <>{canManage && <span className="text-slate-500">: remove?</span>}{fix("Remove…", remove, `${p.email}:rm`, true)}</>}
+        <li key={b} className={`flex items-center gap-1 text-xs ${b === "not_a_user" ? "flex-nowrap whitespace-nowrap" : "flex-wrap"}`}>
+          {b === "not_a_user"
+            ? <span title="This address has no user account in this workspace, so it can't sign in or take tickets"
+                className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">{REASON[b]}</span>
+            : <span className="font-semibold text-amber-700">{REASON[b] || "Can't take tickets"}</span>}
+          {b === "not_a_user" && fix("Remove", remove, `${p.email}:rm`, true)}
           {b === "deactivated" && <Link href="/admin/users" className="font-semibold text-[#005B96] hover:underline">Administration → Users</Link>}
           {(b === "no_agent" || b === "no_ticket_access") && fix("Give agent access", giveAgent, giveKey)}
           {b === "inactive" && fix("Activate", activate, `${p.email}:active`)}

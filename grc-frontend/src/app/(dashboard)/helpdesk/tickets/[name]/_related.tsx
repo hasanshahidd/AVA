@@ -13,12 +13,13 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { GitBranch, Link2, Unlink } from "lucide-react";
-import { useHd } from "../../_ui";
+import { timeAgo, useHd } from "../../_ui";
 import { hdCall } from "../../_admin";
 import { alertDialog, confirmDialog } from "../../_confirm";
 
-/** relation: r13 tag from the server ("Converted from #12", "Change raised from #12"). */
-type TicketRef = { name: string; subject?: string | null; process?: string | null; status?: string | null; relation?: string | null };
+/** relation: r13 tag from the server ("Converted from #12", "Change raised from #12"); linked_by_name/linked_at: r14 who linked it. */
+type Stamp = { linked_by_name?: string | null; linked_at?: string | null };
+type TicketRef = Stamp & { name: string; subject?: string | null; process?: string | null; status?: string | null; relation?: string | null };
 export type RelatedBlock = { incidents: TicketRef[]; problems: TicketRef[]; changes: TicketRef[]; origin: TicketRef | null };
 
 const PROCESS_CHIP: Record<string, string> = {
@@ -29,6 +30,11 @@ const PROCESS_CHIP: Record<string, string> = {
   question: "bg-slate-100 text-slate-600",
 };
 const titleize = (s?: string | null) => (s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** r14: "Linked by Admin User · 2h ago" under a related row; nothing for a link made before it was recorded. */
+export const LinkedBy = ({ r }: { r: Stamp }) => r.linked_by_name
+  ? <p className="m-0 mt-0.5 pl-2.5 text-[10.5px] text-slate-400">Linked by {r.linked_by_name}{r.linked_at ? ` · ${timeAgo(r.linked_at)}` : ""}</p>
+  : null;
 
 export const WhyTag = ({ why }: { why: string }) => (
   <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{why}</span>
@@ -45,14 +51,17 @@ function RefLink({ r, why, onUnlink }: { r: TicketRef; why?: string; onUnlink?: 
       {(r.relation || why) && <WhyTag why={r.relation || why!} />}
     </Link>
   );
-  if (!onUnlink) return link;
+  if (!onUnlink) return <div>{link}<LinkedBy r={r} /></div>;
   return (
-    <div className="flex items-center gap-1">
-      <div className="min-w-0 flex-1">{link}</div>
-      <button onClick={onUnlink} title={`Unlink #${r.name}`} aria-label={`Unlink #${r.name}`}
-        className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-rose-600">
-        <Unlink size={13} />
-      </button>
+    <div>
+      <div className="flex items-center gap-1">
+        <div className="min-w-0 flex-1">{link}</div>
+        <button onClick={onUnlink} title={`Unlink #${r.name}`} aria-label={`Unlink #${r.name}`}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-rose-600">
+          <Unlink size={13} />
+        </button>
+      </div>
+      <LinkedBy r={r} />
     </div>
   );
 }

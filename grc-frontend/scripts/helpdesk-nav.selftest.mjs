@@ -61,6 +61,9 @@ assert.deepEqual(readWizard(wizardSearch("", left)), left);
 // draft content: editor HTML with no text is empty; arrays/objects count when filled
 const keys = ["subject", "description", "linkedIncs", "cf", "ci"];
 assert.equal(draftHasContent(null, keys), false);
+// r14 G3: a reply draft whose only content is an attached file is still kept (and restored)
+assert.equal(draftHasContent({ draft: "<p></p>", files: [{ id: 7, filename: "log.txt" }] }, ["draft", "files"]), true);
+assert.equal(draftHasContent({ draft: "<p></p>", files: [] }, ["draft", "files"]), false);
 assert.equal(draftHasContent({ subject: "  ", description: "<p></p>", linkedIncs: [], cf: {}, ci: null }, keys), false);
 assert.equal(draftHasContent({ description: "<p>&nbsp;</p>" }, keys), false);
 assert.equal(draftHasContent({ description: "<p>VPN down</p>" }, keys), true);

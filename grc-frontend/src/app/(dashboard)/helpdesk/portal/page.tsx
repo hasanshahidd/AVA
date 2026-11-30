@@ -57,7 +57,7 @@ function PortalHome() {
   const items = useMemo(() => normalise(cat.data, tpl.data), [cat.data, tpl.data]);
   const tickets = mine.data?.tickets || [];
   const count = (b: string) => tickets.filter((t) => bucketOf(t) === b).length;
-  const toRate = tickets.filter((t) => bucketOf(t) === "resolved" && t.feedback_rating == null && !t.cancelled_on).length;
+  const toRate = tickets.filter((t) => t.to_rate).length; // the server's one "waiting for your rating" rule (same as My Requests)
   const waiting = approvals.data?.approvals?.length ?? 0;
   const top = (popular.data?.items || []).map((p) => ({ p, i: items.find((x) => x.requestItemId === p.id) })).filter((x) => x.i);
   const read = [...(kb.data?.articles || [])].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 5);
@@ -106,8 +106,8 @@ function PortalHome() {
                   <KpiTile label="Awaiting your reply" value={count("awaiting")} sub={count("awaiting") ? "the team asked you something" : "nothing to answer"} tone={count("awaiting") ? "warn" : "default"}
                     hint="Requests where the team is waiting for you" href="/helpdesk/portal/my-requests?status=awaiting" />
                   <KpiTile label="Waiting for approval" value={count("approval")} sub="before work starts" hint="Requests waiting for an approver" href="/helpdesk/portal/my-requests?status=approval" />
-                  <KpiTile label="Resolved" value={count("resolved")} sub={toRate ? `${toRate} to rate` : "all rated"} tone="good" hint="Resolved requests (rate them to tell the team how they did)"
-                    href={`/helpdesk/portal/my-requests?status=${toRate ? "torate" : "resolved"}`} />
+                  <KpiTile label="To rate" value={toRate} sub={toRate ? "resolved, not rated yet" : "all rated"} tone="good" hint="Resolved requests you haven't rated yet (rate them to tell the team how they did)"
+                    href="/helpdesk/portal/my-requests?status=torate" />
                 </KpiStrip>
               )}
               {waiting > 0 && (

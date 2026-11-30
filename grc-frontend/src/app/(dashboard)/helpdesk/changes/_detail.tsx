@@ -15,22 +15,19 @@ import { AiSuggest } from "../_ai_assist";
 import { PIR_OUTCOMES } from "./_actions";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
-import { isHtml } from "@/components/editor/content";
-import { planSteps, stepsAsHtml } from "./_steps";
+import { planHtml, stepsAsHtml } from "./_steps";
 import { fmtDateTime } from "../_dates";
 
 const FINISHED = new Set(["closed", "cancelled", "rejected"]);
 const fmt = (v?: string | null) => fmtDateTime(v);
 const dash = <span className="text-slate-300">—</span>;
 
-function TextBlock({ label, text }: { label: string; text?: string | null }) {
+export function TextBlock({ label, text }: { label: string; text?: string | null }) {
   return (
     <div>
       <div className="mb-1 text-[11px] font-medium text-slate-400">{label}</div>
       <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[12.5px] text-slate-700">
-        {!text?.trim() ? dash : !isHtml(text) && planSteps(text).length
-          ? <ol className="m-0 list-decimal space-y-0.5 pl-5">{planSteps(text).map((x, i) => <li key={i}>{x}</li>)}</ol>
-          : <RichView value={text} />}
+        {!text?.trim() ? dash : <RichView value={planHtml(text)} />}
       </div>
     </div>
   );
@@ -51,6 +48,7 @@ export function ChangePlan({ t, onChanged }: { t: any; onChanged: () => void }) 
       </div>
       <PropRow label="Planned window"><span className="text-[12px]">{t.planned_start || t.planned_end ? `${fmt(t.planned_start)} → ${fmt(t.planned_end)}` : dash}</span></PropRow>
       <TextBlock label="Implementation plan" text={t.implementation_plan} />
+      <TextBlock label="Test plan" text={t.test_plan} />
       <TextBlock label="Backout plan" text={t.backout_plan} />
       {editing && <PlanModal t={t} onClose={() => setEditing(false)} onDone={() => { setEditing(false); onChanged(); }} />}
     </>
@@ -60,6 +58,7 @@ export function ChangePlan({ t, onChanged }: { t: any; onChanged: () => void }) 
 function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone: () => void }) {
   const [impl, setImpl] = useState<string>(t.implementation_plan || "");
   const [backout, setBackout] = useState<string>(t.backout_plan || "");
+  const [test, setTest] = useState<string>(t.test_plan || "");
   const [start, setStart] = useState(toLocalInput(t.planned_start));
   const [end, setEnd] = useState(toLocalInput(t.planned_end));
   const [busy, setBusy] = useState(false);
@@ -70,7 +69,7 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
     if (bad) { setErr(bad); return; }
     setBusy(true); setErr(null);
     const r = await hdCall("put", `/helpdesk/changes/${encodeURIComponent(t.name)}`, {
-      implementation_plan: impl, backout_plan: backout, planned_start: fromLocalInput(start), planned_end: fromLocalInput(end),
+      implementation_plan: impl, test_plan: test, backout_plan: backout, planned_start: fromLocalInput(start), planned_end: fromLocalInput(end),
     });
     setBusy(false);
     if (!r.ok || r.data?.ok === false) { setErr(r.error || r.data?.error || "Could not save the plan."); return; }
@@ -97,8 +96,9 @@ function PlanModal({ t, onClose, onDone }: { t: any; onClose: () => void; onDone
       </div>
       <div className="mt-3.5 space-y-3.5">
         <Field label="Implementation plan"><RichEditor value={impl} onChange={setImpl} minHeight={120} placeholder="Steps to implement the change…" /></Field>
+        <Field label="Test plan"><RichEditor value={test} onChange={setTest} minHeight={100} placeholder="How you will prove it worked…" /></Field>
         <Field label="Backout plan"><RichEditor value={backout} onChange={setBackout} minHeight={120} placeholder="How to roll back if it goes wrong…" /></Field>
-        <AiSuggest form="change_plan" text={{ subject: t.subject, description: t.description, implementation_plan: impl, backout_plan: backout }} fields={{ implementation_plan: [impl, (v: string) => setImpl(stepsAsHtml(v))], backout_plan: [backout, (v: string) => setBackout(stepsAsHtml(v))] }} />
+        <AiSuggest form="change_plan" text={{ subject: t.subject, description: t.description, implementation_plan: impl, test_plan: test, backout_plan: backout }} fields={{ implementation_plan: [impl, (v: string) => setImpl(stepsAsHtml(v))], test_plan: [test, (v: string) => setTest(stepsAsHtml(v))], backout_plan: [backout, (v: string) => setBackout(stepsAsHtml(v))] }} />
       </div>
     </Modal>
   );

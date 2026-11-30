@@ -370,15 +370,23 @@ FORMS: dict[str, Form] = {
                            texts=("need",), fields=(
         Field("item", "Request", source=portal_items, match=True),
     )),
-    "portal_request_details": Form(REQUEST, "An employee adding details to a request.", plain=True,
-                                   texts=("request", "notes"), fields=(
+    "portal_request_details": Form(REQUEST, "An employee adding details to a request for the catalogue item named in "
+                                            "'request' (its 'category' and 'service' say what kind of request it is).",
+                                   plain=True, texts=("request", "category", "service", "notes"), fields=(
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
         Field("impact", "Who is it for?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
+        # owner (deploy 4): refine what they typed into a clear request for THIS item; missing details as
+        # "Label: ___" lines. The portal sends the typed notes as text only, so this is a rewrite, not a rival draft.
+        Field("notes", "Anything else we should know?", "text", max_chars=1500,
+              hint="rewrite the typed notes into a clear request for this item, one fact per line, keeping every fact "
+                   "they gave; then one line per detail the team will need that is still missing, written as "
+                   "'Label: ___' (e.g. for a password reset: which account or system, username, locked or forgotten, "
+                   "needed by). Never invent names, dates or account details."),
     )),
     "change_plan": Form(PROCESSES_MANAGE, "A change manager writing the plan of a change.",
-                        texts=("subject", "description", "implementation_plan", "backout_plan"), fields=(
-        Field("implementation_plan", "Implementation plan", "text", hint="numbered steps, including the test that proves it worked",
-              max_chars=2500),
+                        texts=("subject", "description", "implementation_plan", "test_plan", "backout_plan"), fields=(
+        Field("implementation_plan", "Implementation plan", "text", hint="numbered steps", max_chars=2500),
+        Field("test_plan", "Test plan", "text", hint="numbered steps: the checks that prove it worked", max_chars=1500),
         Field("backout_plan", "Backout plan", "text", hint="how to roll back and how to check the rollback", max_chars=1500),
     )),
     "problem": Form(PROCESSES_MANAGE, "A problem manager investigating the cause behind recurring incidents.", kb_first=True,
@@ -414,10 +422,14 @@ FORMS: dict[str, Form] = {
         Field("code", "Resolution code", source=resolution_codes,
               hint="how the ticket ended, from its replies and notes; leave out if they don't say or it is not "
                    "resolved yet"),
-        Field("notes", "Resolution notes", "text", hint="what was wrong and what fixed it, from the ticket's replies "
-                                                         "and notes; when they record no work, the most likely fix for "
-                                                         "this issue (it is shown as a draft), two or three sentences",
-              max_chars=1500),
+        # r14: structured rich notes from the WHOLE ticket (description and its remediation steps, every reply and
+        # note, the approved RCA, linked change outcome, CI), rendered as rich text in the Resolve editor
+        Field("notes", "Resolution notes", "text", hint="Markdown with exactly these four bold headings, each on its "
+              "own line: **What was wrong** (one or two sentences), **What was done** (a numbered list of the steps "
+              "actually taken, from the replies, internal notes, the description's remediation steps and the approved "
+              "root cause and fix), **How it was verified** (one sentence), **Follow-up** (one sentence, or 'None.'). "
+              "Only facts the ticket records; when it records no work, the most likely fix for this issue under What "
+              "was done (it is shown as a draft)", max_chars=3000),
     )),
     "contract": Form(SETTINGS, "A contract manager recording a supplier or customer contract.",
                      texts=("title", "reference", "notes"), fields=(

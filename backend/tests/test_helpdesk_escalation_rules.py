@@ -386,3 +386,73 @@ def test_auto_assign_runs_for_any_open_category_status_not_only_the_label_open(d
     t_hold = _ticket(db, agent_group_id=team.id, status_id=hold.id)
     assignment.auto_assign(db, t_hold)
     assert t_hold.assigned_agent is None
+
+
+# ─── r14 (prod #82): rules must not ping-pong a ticket between teams ─────────
+def _moves(db, tk):
+    return [a for (a,) in db.query(HDTicketActivity.action).filter(HDTicketActivity.ticket_id == tk.id)
+            .order_by(HDTicketActivity.id) if "moved to team" in a.lower() or a.startswith("Escalation rule")]
+
+
+def test_rules_do_not_ping_pong_a_ticket_between_teams(db):
+    desk, fin, rot = _team(db, "IT Helpdesk"), _team(db, "Finance Ops"), _team(db, "Support Rotation")
+    db.add_all([
+        HDEscalationRule(tenant_id=1, name="Unassigned 30m to IT Helpdesk", sort_order=1,
+                         condition_type="unassigned_for_minutes", condition_value=30, reassign_team_id=desk.id),
+        HDEscalationRule(tenant_id=1, name="Breached to Finance Ops", sort_order=2,
+                         condition_type="breached", condition_value=0, reassign_team_id=fin.id),
+        HDEscalationRule(tenant_id=1, name="Stale to Support Rotation", sort_order=3,
+                         condition_type="no_update_for_hours", condition_value=4, reassign_team_id=rot.id),
+    ])
+    tk = _ticket(db, agent_group_id=rot.id, resolution_by=NOW - H, agreement_status="Failed")
+    for minutes in (0, 5, 10, 60):  # many sweeps in the same hours
+        er.run(db, NOW + timedelta(minutes=minutes))
+    db.expire_all()
+    tk = db.get(HDTicket, tk.id)
+    acts = _moves(db, tk)
+    assert tk.agent_group_id == desk.id                     # the first rule routed it ...
+    assert sum("moved to team" in a for a in acts) == 1     # ... and nothing moved it again
+    assert any("team kept: it was moved less than 4 hours ago" in a for a in acts)
+    assert db.query(HDEscalationFiring).filter(HDEscalationFiring.ticket_id == tk.id).count() == 3  # each once
+
+
+def test_rule_does_not_undo_a_recent_tier_escalation(db):
+    l1, l2, other = _team(db, "Net L1"), _team(db, "Net L2"), _team(db, "Desk")
+    db.add(HDEscalationRule(tenant_id=1, name="Breach to Desk", condition_type="breached", condition_value=0,
+                            reassign_team_id=other.id))
+    tk = _ticket(db, agent_group_id=l2.id, resolution_by=NOW - H, agreement_status="Failed")
+    db.add(HDTicketActivity(tenant_id=1, ticket_id=tk.id, created_at=NOW - timedelta(minutes=20),
+                            action="SLA escalation L2: resolution SLA breached; moved to support group G-L2"))
+    db.commit()
+    assert er.run(db, NOW) == 1
+    db.expire_all()
+    assert db.get(HDTicket, tk.id).agent_group_id == l2.id
+    assert db.emitted == []  # nothing changed: no escalation event
+
+
+def test_rule_never_routes_a_ticket_back_to_a_team_a_rule_left(db):
+    a, b = _team(db, "A"), _team(db, "B")
+    r = HDEscalationRule(tenant_id=1, name="Back to A", condition_type="breached", condition_value=0,
+                         reassign_team_id=a.id)
+    db.add(r)
+    tk = _ticket(db, agent_group_id=b.id, resolution_by=NOW - H, agreement_status="Failed")
+    db.add(HDTicketActivity(tenant_id=1, ticket_id=tk.id, created_at=NOW - 10 * H,
+                            action="Escalation rule 'Old': moved to team A"))
+    db.commit()
+    assert er._fire(db, 1, r, tk, NOW) is True
+    db.expire_all()
+    assert db.get(HDTicket, tk.id).agent_group_id == b.id
+    assert "already routed it to A once" in _moves(db, tk)[-1]
+
+
+def test_rule_moves_once_the_cooldown_has_passed(db):
+    a, b = _team(db, "A"), _team(db, "B")
+    r = HDEscalationRule(tenant_id=1, name="To B", condition_type="breached", condition_value=0,
+                         reassign_team_id=b.id)
+    db.add(r)
+    tk = _ticket(db, agent_group_id=a.id, resolution_by=NOW - H, agreement_status="Failed")
+    db.add(HDTicketActivity(tenant_id=1, ticket_id=tk.id, created_at=NOW - 5 * H, action="moved to team A"))
+    db.commit()
+    assert er._fire(db, 1, r, tk, NOW) is True
+    db.expire_all()
+    assert db.get(HDTicket, tk.id).agent_group_id == b.id

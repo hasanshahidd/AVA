@@ -13,10 +13,11 @@ import { useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
-  ArrowLeft, CalendarClock, Check, Clock, Download, MessageSquareText, Paperclip, Send, Server, ShieldCheck,
+  ArrowLeft, CalendarClock, Check, CheckCircle2, Circle, Clock, Download, ListChecks, MessageSquareText, Paperclip, Send, Server, ShieldCheck,
   ThumbsDown, ThumbsUp, Users, X,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { Btn, hdCall } from "../../../_admin";
 import { ErrorBanner, Loading, TimelineItem, slaState, timeAgo, useHd } from "../../../_ui";
 import { HowThisWorks } from "../../../_how";
 import { BackLink } from "../../../_back";
@@ -102,7 +103,15 @@ export default function MyRequestDetail() {
   const bucket = bucketOf(t);
   const done = bucket === "resolved" || bucket === "closed";
   const ap = data?.approval;
+  const ful: Fulfilment | null = data?.fulfilment || null; // r14: service request stages + tasks
   const prio = t.priority ? String(t.priority) : null;
+  const confirm = async () => {
+    setBusy(true); setNote(null);
+    const r = await hdCall("post", `${base}/confirm`);
+    setBusy(false);
+    setNote(r.ok ? { ok: true, text: "Thanks! Your request is closed." } : { ok: false, text: r.error || "We couldn't confirm it. Try again." });
+    if (r.ok) reload();
+  };
 
   return (
     <div className="flex w-full flex-col gap-3 text-[#0F172A]">
@@ -124,7 +133,14 @@ export default function MyRequestDetail() {
         <RequestActions id={id} done={done} reopenUntil={data?.reopen_until} onDone={(m) => { setNote({ ok: true, text: m }); reload(); }} />
       </header>
 
-      <Stepper t={t} ap={ap} />
+      {ful ? <FulfilmentStepper f={ful} t={t} ap={ap} /> : <Stepper t={t} ap={ap} />}
+
+      {ful?.stage === "Confirm" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">
+          <span>The team has finished. Is everything done?</span>
+          <Btn variant="primary" busy={busy} icon={<Check size={14} />} onClick={confirm}>Confirm it&apos;s done</Btn>
+        </div>
+      )}
 
       <HowThisWorks>
         This is your request and your conversation with the support team. The steps at the top show where it is.
@@ -192,6 +208,7 @@ export default function MyRequestDetail() {
               {t.resolution_date && <Detail k="Resolved" v={fmtDateTime(t.resolution_date)} icon={Check} />}
             </dl>
           </SideCard>
+          {ful && ful.total > 0 && <TasksCard f={ful} />}
           {ap && <ApprovalCard ap={ap} />}
           <SideCard title={`Attachments${attachments.length ? ` (${attachments.length})` : ""}`} icon={Paperclip}>
             {attachments.length === 0 ? (
@@ -239,6 +256,58 @@ function Target({ t }: { t: any }) {
       <dt className="w-24 shrink-0 text-[11.5px] font-semibold text-[#94A3B8]">{what}</dt>
       <dd className={`m-0 font-medium ${s.cls}`} title={due ? fmtDateTime(due) : undefined}>{text}</dd>
     </div>
+  );
+}
+
+type Fulfilment = { stages: string[]; stage: string; tasks: { title: string; done: boolean }[]; done: number; total: number };
+
+/** A service request's steps (Submitted, Approval when needed, Fulfilment, Confirm, Closed), from the server. */
+function FulfilmentStepper({ f, t, ap }: { f: Fulfilment; t: any; ap: any }) {
+  const at = Math.max(0, f.stages.indexOf(f.stage));
+  const rejected = !!ap && ap.kind !== "closure" && ap.state === "rejected";
+  const cancelled = /cancel/i.test(t.status || "") || !!t.cancelled_on;
+  return (
+    <nav aria-label="Request progress" className="rounded-xl border border-[#E2E5EC] bg-white px-5 py-3">
+      <ol className="m-0 flex list-none items-center gap-2 p-0">
+        {f.stages.map((s, i) => {
+          const done = i < at || (i === at && s === "Closed");
+          const active = i === at;
+          const bad = active && ((rejected && s === "Approval") || (cancelled && s === "Closed"));
+          return (
+            <li key={s} aria-current={active ? "step" : undefined} className={`flex items-center gap-2 ${i < f.stages.length - 1 ? "flex-1" : ""}`}>
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-[12px] font-semibold ${
+                bad ? "bg-rose-500 text-white" : done ? "bg-emerald-500 text-white" : active ? "bg-[#005B96] text-white ring-4 ring-[#005B96]/15" : "bg-[#EEF1F5] text-[#94A3B8]"}`}>
+                {bad ? <X size={14} strokeWidth={3} /> : done ? <Check size={14} strokeWidth={3} /> : i + 1}
+              </span>
+              <span className={`whitespace-nowrap text-[12.5px] font-medium ${active ? "text-[#0F172A]" : done ? "text-emerald-700" : "text-[#94A3B8]"}`}>
+                {bad ? (rejected ? "Not approved" : "Cancelled") : s}
+              </span>
+              {i < f.stages.length - 1 && <span className={`h-0.5 min-w-3 flex-1 rounded-full ${i < at ? "bg-emerald-300" : "bg-[#E2E5EC]"}`} />}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+}
+
+/** "2 of 3 tasks done" and the task names with ticks (no owners). */
+function TasksCard({ f }: { f: Fulfilment }) {
+  return (
+    <SideCard title="Tasks" icon={ListChecks}>
+      <div className="text-[13px] font-semibold text-[#0F172A]">{f.done} of {f.total} tasks done</div>
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
+        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${f.total ? (f.done / f.total) * 100 : 0}%` }} />
+      </div>
+      <ul className="m-0 mt-3 flex list-none flex-col gap-1.5 p-0">
+        {f.tasks.map((k, i) => (
+          <li key={i} className="flex items-start gap-2 text-[12.5px]">
+            {k.done ? <CheckCircle2 size={15} className="mt-px shrink-0 text-emerald-600" aria-label="Done" /> : <Circle size={15} className="mt-px shrink-0 text-slate-300" aria-label="Not done yet" />}
+            <span className={k.done ? "text-[#64748B]" : "text-[#0F172A]"}>{k.title}</span>
+          </li>
+        ))}
+      </ul>
+    </SideCard>
   );
 }
 

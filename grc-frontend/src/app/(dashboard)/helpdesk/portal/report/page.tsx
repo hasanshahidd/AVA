@@ -19,20 +19,21 @@ import { useHd } from "../../_ui";
 import { Btn, FormError, Input, Select, hdCall } from "../../_admin";
 import { HowThisWorks } from "../../_how";
 import { EvidencePicker, evidenceFailureText, uploadTicketEvidence } from "../../_evidence";
-import { LocationSelect } from "../../_location";
+import { LocationSelect, useLocations } from "../../_location";
 import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { SimilarResolved } from "../_ai_search";
 import { FillSummary, FillTagChip, FillWithAiButton, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
 import { AFFECTED, URGENCY, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
-import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, SideCard } from "../_portal_ui";
+import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, RequiredLegend, SideCard, showFirstInvalid } from "../_portal_ui";
 
 const DRAFT_KEY = "portal-report";
 const textOf = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").trim();
 type Draft = { subject: string; description: string; affected: string; urgency: string; categoryId: string; asset: PickedAsset | null; locationId: string };
 
 export default function ReportIssue() {
+  const hasLocations = useLocations().locations.length > 0;
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
   const [affected, setAffected] = useState<Answer>(""); // required: the requester answers it
@@ -94,8 +95,7 @@ export default function ReportIssue() {
 
   const submit = async () => {
     setTried(true);
-    if (subjectError) { document.getElementById("q-subject")?.focus(); return; }
-    if (!affected) { document.getElementById("q-affected")?.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+    if (subjectError || !affected) { showFirstInvalid(); return; }
     setBusy(true); setErr(null);
     const picked = categoryId || (other ? String(other.id) : "");
     const r = await hdCall("post", "/helpdesk/portal/requests", {
@@ -160,6 +160,7 @@ export default function ReportIssue() {
         <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#E2E5EC] bg-white p-4">
           {draft.restored && <DraftBanner onDiscard={reset} />}
           <FillSummary fill={fill} />
+          <RequiredLegend />
           {err && <FormError msg={err} />}
 
           <Question n={1} label="What's wrong?" required tag={<FillTagChip fill={fill} field="subject" />}
@@ -194,9 +195,11 @@ export default function ReportIssue() {
                   {catList.filter((c) => c !== other).map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
                 </Select>
               </Question>
-              <Question label="Where are you?" hint="Site, building and floor, so someone can find you.">
-                <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
-              </Question>
+              {hasLocations && (  /* deploy 4: no locations set up = no question */
+                <Question label="Where are you?" hint="Site, building and floor, so someone can find you.">
+                  <LocationSelect value={locationId} onChange={setLocationId} ariaLabel="Where are you?" />
+                </Question>
+              )}
             </div>
             <Question label="Which device or system?" hint="Link it so the team has its details.">
               <AssetPicker value={asset} onChange={setAsset} />

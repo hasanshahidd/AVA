@@ -1,10 +1,11 @@
 "use client";
 
-/** The Conversation tab: the description, the resolution, AI help (classification, similar-ticket cluster, assist),
- *  attachments, the reply / internal-note composer and the thread (replies and notes; system activity has its own
- *  tab). Moved out of page.tsx by the rd-ticket redesign, behaviour unchanged. Private file: not a route. */
+/** The Conversation tab: the description (first lines, "Show more"), the resolution, AI help, attachments, the
+ *  reply / internal-note composer (files go with the reply; the draft survives a reload) and the thread. r14 (owner,
+ *  prod #82): messages and notes by default; system events fold into ONE line, repeated team moves into one group.
+ *  Private file: not a route. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Mail, MessageSquare, Paperclip, Send, Sparkles, StickyNote, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, Mail, MessageSquare, Paperclip, Send, Sparkles, StickyNote, X, XCircle } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { apiClient } from "@/lib/api";
@@ -21,6 +22,9 @@ import { isFinished } from "./_view";
 import { LinkedIncidents } from "./_linked_incidents";
 import { useMyEmail } from "../../_me";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { useSessionDraft } from "../../_use_draft";
+import { draftHasContent, loadDraft } from "../../_draft";
+import { foldSystem, systemSummary } from "./_timeline";
 
 // Markdown renderer for the ticket description. The default `prose` scale blew
 // the finding's `#` heading up to a page-title H1 and dropped list markers
@@ -47,22 +51,24 @@ const PLACEHOLDER_WORDS: Record<string, string> = { kb: "KB number", package: "p
 export const humanPlaceholders = (text: string) =>
   text.replace(/<([A-Za-z][A-Za-z0-9_-]{0,30})>/g, (_, w: string) => `[${PLACEHOLDER_WORDS[w.toLowerCase()] || w.replace(/[_-]+/g, " ")}]`);
 
-/** owner #32: the timeline's filter chips ("Comments" are Internal notes everywhere). */
+/** r14: the timeline's filters; system events are not a filter but ONE folded line (foldSystem, _timeline.ts). */
 type Chip = "all" | "requester" | "notes" | "activity";
 const CHIPS: [Chip, string, string][] = [
-  ["all", "All", "Everything on this ticket, oldest first"],
-  ["requester", "Messages with requester", "What the requester wrote and the replies emailed to them"],
+  ["all", "Messages & notes", "Replies and internal notes, oldest first"],
+  ["requester", "With requester", "What the requester wrote and the replies emailed to them"],
   ["notes", "Internal notes", "Notes only agents see"],
-  ["activity", "System activity", "Status changes, assignments, escalations and other system events"],
 ];
 const EMPTY: Record<Chip, [string, string]> = {
-  all: ["Nothing here yet", "Replies, internal notes and system events show here."],
+  all: ["No messages yet", "Replies and internal notes show here."],
   requester: ["No messages yet", "What the requester writes and the replies emailed to them show here."],
   notes: ["No internal notes", "Notes your team can see but the requester can't."],
   activity: ["No activity yet", "Status changes, assignments and escalations show here."],
 };
 const kindOf = (m: any): Exclude<Chip, "all"> =>
   /activity/i.test(m.type || "") ? "activity" : /comment|note/i.test(m.type || "") ? "notes" : "requester";
+
+type Upload = { id: number; filename: string };
+const DRAFT_KEYS = ["draft", "files"] as const;
 
 export type ComposerAsk = { mode: "reply" | "comment"; at: number; html?: string };
 export type AssistAsk = { kind: "summary" | "reply"; at: number };
@@ -80,6 +86,11 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   const [mode, setMode] = useState<"reply" | "comment">(isProblem ? "comment" : "reply");
   // owner #32: ONE timeline with filter chips (in the URL, so Back is exact)
   const [thread, setThreadParam] = useQueryParam<Chip>("thread", "all", CHIPS.map((c) => c[0]));
+  const [showSystem, setShowSystem] = useState(false);
+  const [descOpen, setDescOpen] = useState(false);
+  const [descLong, setDescLong] = useState(false);
+  const descRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { const el = descRef.current; if (el) setDescLong(el.scrollHeight > el.clientHeight + 4); }, [t.description]);
   const setThread = (c: Chip) => setThreadParam(c === "all" ? null : c);
   const [draft, setDraft] = useState("");
   const [composerKey, setComposerKey] = useState(0); // remount to re-seed RichComposer
@@ -87,7 +98,15 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   const [bcc, setBcc] = useState("");
   const [showCc, setShowCc] = useState(false);
   const [savedReply, setSavedReply] = useState("");
-  const [open, setOpen] = useState(false); // on-demand reply/note composer
+  const draftKey = `reply:${name}`;
+  // a saved draft (text or files) reopens the composer after a reload or Back
+  const [open, setOpen] = useState(() => typeof window !== "undefined" && draftHasContent(loadDraft(draftKey), DRAFT_KEYS));
+  const [files, setFiles] = useState<Upload[]>([]);
+  const saved = useSessionDraft(draftKey, open, { mode, draft, cc, bcc, files }, DRAFT_KEYS, (d) => {
+    setMode(isProblem ? "comment" : (d.mode === "comment" ? "comment" : "reply")); setDraft(String(d.draft || ""));
+    setCc(String(d.cc || "")); setBcc(String(d.bcc || "")); setFiles(Array.isArray(d.files) ? d.files as Upload[] : []);
+    setComposerKey((k) => k + 1);
+  });
   const composerRef = useRef<HTMLDivElement>(null);
   const { data: canned } = useHd<any>("/helpdesk/canned-responses");
   const { data: attachData, reload: reloadAttachments } = useHd<any>(`${base}/attachments`);
@@ -100,16 +119,18 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
     // The opening description is its own markdown card (below), not a raw-HTML "Customer" bubble.
     const g: Record<Chip, any[]> = { all: [], requester: [], notes: [], activity: [] };
     for (const m of data?.conversation || []) {
-      g.all.push(m);
-      g[kindOf(m)].push(m);
+      const k = kindOf(m);
+      if (k !== "activity") g.all.push(m);
+      g[k].push(m);
     }
     return g;
   }, [data?.conversation]);
   const shown = groups[thread];
 
-  const resetDraft = () => { setDraft(""); setCc(""); setBcc(""); setShowCc(false); setComposerKey((k) => k + 1); };
+  const resetDraft = () => { setDraft(""); setCc(""); setBcc(""); setShowCc(false); setFiles([]); saved.clear(); setComposerKey((k) => k + 1); };
   const startComposer = (m: "reply" | "comment", html?: string) => {
     if (isProblem) m = "comment";
+    if (open && !html && draftHasContent({ draft, files }, DRAFT_KEYS)) { setMode(m); setOpen(true); return; } // keep what is typed
     setMode(m); setDraft(html || ""); setCc(""); setBcc(""); setShowCc(false); setComposerKey((k) => k + 1); setOpen(true);
   };
   useEffect(() => {
@@ -127,8 +148,9 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
     form.append("file", file);
     setUploading(true);
     try {
-      await apiClient.post(`${base}/attachments`, form, { headers: { "Content-Type": "multipart/form-data" } });
-      onNote(`Attached ${file.name}.`);
+      const r = await apiClient.post(`${base}/attachments`, form, { headers: { "Content-Type": "multipart/form-data" } });
+      const a = r?.data?.attachment;
+      if (a?.id) setFiles((f) => [...f, { id: Number(a.id), filename: String(a.filename || file.name) }]); // goes with this reply
       reloadAttachments();
     } catch (err: any) {
       const msg = err?.response?.data?.detail;
@@ -139,8 +161,8 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   };
   const send = async () => {
     const isComment = mode === "comment";
-    if (isComment ? !draft.trim() : isEmptyHtml(draft)) return;
-    const body: any = { content: draft, body: draft, internal: isComment };
+    if ((isComment ? !draft.trim() : isEmptyHtml(draft)) && !files.length) return;
+    const body: any = { content: draft, body: draft, internal: isComment, attachments: files.map((f) => f.id) };
     if (!isComment) { if (cc.trim()) body.cc = cc.trim(); if (bcc.trim()) body.bcc = bcc.trim(); }
     if (await act("reply", body, isComment ? "Note added." : "Reply logged.")) { resetDraft(); if (thread !== "all") setThread(isComment ? "notes" : "requester"); }
   };
@@ -169,9 +191,14 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
               {t.source_kind === "vulnerability" ? "Raised from a vulnerability finding" : (t.contact || t.raised_by || t.customer || "Requester")}
             </span>
           </div>
-          <div className="break-words text-[13px] leading-relaxed text-slate-600">
+          <div ref={descRef} className={`relative break-words text-[13px] leading-relaxed text-slate-600 ${descOpen ? "" : "max-h-[6.6em] overflow-hidden"}`}>
             <RichView value={t.description}><ReactMarkdown remarkPlugins={[remarkGfm]} components={md}>{humanPlaceholders(t.description)}</ReactMarkdown></RichView>
+            {!descOpen && descLong && <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white" />}
           </div>
+          {(descLong || descOpen) && (
+            <button type="button" onClick={() => setDescOpen((v) => !v)} aria-expanded={descOpen}
+              className="mt-1 text-[12px] font-semibold text-[var(--color-base)] hover:underline">{descOpen ? "Show less" : "Show more"}</button>
+          )}
         </div>
       )}
 
@@ -254,14 +281,24 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
             ) : (
               <RichComposer key={`note-${composerKey}`} value={draft} onChange={setDraft} ticket={name} placeholder="Add an internal note…" />
             )}
-            {/* attach a file (type-allowlisted, 10MB max); the list shows in the Attachments card above */}
+            {files.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Files going with this message">
+                {files.map((f) => (
+                  <span key={f.id} className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11.5px] text-slate-700">
+                    <Paperclip size={11} /> {f.filename}
+                    <button type="button" onClick={() => setFiles((x) => x.filter((y) => y.id !== f.id))} aria-label={`Don't send ${f.filename}`} className="text-slate-400 hover:text-slate-600"><X size={11} /></button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {/* attach a file (type-allowlisted, 10MB max): it goes with this reply or note */}
             <div className="mt-2 flex items-center justify-between">
               <input ref={fileInputRef} type="file" className="hidden" accept=".pdf,.png,.jpg,.jpeg,.txt,.csv,.docx,.xlsx" onChange={onPickFile} />
               <button type="button" onClick={() => fileInputRef.current?.click()} disabled={uploading}
                 className="flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-50 disabled:opacity-40">
                 <Paperclip size={13} /> {uploading ? "Uploading…" : "Attach file"}
               </button>
-              <button onClick={send} disabled={mode === "comment" ? !draft.trim() : isEmptyHtml(draft)} className="flex items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-40"><Send size={14} /> {mode === "reply" ? "Send reply" : "Add note"}</button>
+              <button onClick={send} disabled={(mode === "comment" ? !draft.trim() : isEmptyHtml(draft)) && !files.length} className="flex items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-40"><Send size={14} /> {mode === "reply" ? "Send reply" : "Add note"}</button>
             </div>
           </div>
         )}
@@ -287,20 +324,35 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
           )}
         </div>
       ) : <div className="space-y-2">{shown.map((m, i) => <TimelineItem key={i} m={m} />)}</div>}
+      {thread === "all" && groups.activity.length > 0 && (
+        <SystemEvents items={groups.activity} open={showSystem} onToggle={() => setShowSystem((v) => !v)} />
+      )}
     </div>
   );
 }
 
-/** The Activity tab: every status change, assignment and system event, newest last (as the thread). */
-export function ActivityTab({ conversation }: { conversation: any[] }) {
-  const items = (conversation || []).filter((m) => /activity/i.test(m.type || ""));
-  if (!items.length) {
-    return (
-      <div className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed border-slate-200 bg-[#F9FAFC] py-6 text-center">
-        <p className="m-0 text-[13px] font-medium text-slate-500">No activity yet</p>
-        <p className="m-0 max-w-xs text-[12px] text-slate-400">Status changes, assignments and escalations show up here.</p>
-      </div>
-    );
-  }
-  return <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">{items.map((m, i) => <TimelineItem key={i} m={m} />)}</div>;
+/** ONE folded line for every system event; opened, repeated team moves are one group ("Team changed 9 times"). */
+function SystemEvents({ items, open, onToggle }: { items: any[]; open: boolean; onToggle: () => void }) {
+  const [openGroup, setOpenGroup] = useState<number | null>(null);
+  const rows = foldSystem(items.map((m) => String(m.content || "")));
+  return (
+    <div className="rounded-lg border border-dashed border-slate-200 bg-[#F9FAFC] px-3 py-2">
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-center gap-1.5 text-left text-[12px] text-slate-500 hover:text-slate-700">
+        <ChevronDown size={13} className={`transition-transform ${open ? "rotate-180" : ""}`} />
+        {systemSummary(items.map((m) => String(m.content || "")))} · <span className="font-semibold text-[var(--color-base)]">{open ? "hide" : "show"}</span>
+      </button>
+      {open && (
+        <div className="mt-2 space-y-1.5">
+          {rows.map((r, i) => r.kind === "one" ? <TimelineItem key={i} m={items[r.index]} /> : (
+            <div key={i} className="pl-11 text-xs text-slate-500">
+              <button type="button" onClick={() => setOpenGroup(openGroup === i ? null : i)} className="hover:text-slate-700">
+                Team changed {r.indexes.length} times · <span className="font-semibold text-[var(--color-base)]">{openGroup === i ? "hide" : "show"}</span>
+              </button>
+              {openGroup === i && <div className="mt-1 space-y-1">{r.indexes.map((k) => <TimelineItem key={k} m={items[k]} />)}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
