@@ -25,6 +25,7 @@ import { ScoreRing, scoreBand } from '@/components/dashboard/score-kit';
 import { reportingApi, type ReportFilter } from '@/lib/api';
 import { labelize } from './shared';
 import { fmtCell, fmtDateTimeIn } from './dates';
+import { fmtSeconds, humanize } from '@/lib/hdFormat';
 import { useWorkspaceTimeZone } from './TimeZoneSetting';
 import {
   breakdownColumns, buildKpis, columnBlurb, coverageScore, datasetNoun, sliceName, topSlices,
@@ -97,8 +98,18 @@ const sliceColor = (s: Slice, i: number) => NAMED_COLORS[s.name.toLowerCase()] ?
 const pct = (v: number, total: number) => (total > 0 ? Math.round((v / total) * 100) : 0);
 const sumOf = (slices: Slice[]) => slices.reduce((s, d) => s + d.value, 0);
 
-function cellText(v: unknown, timeZone?: string): string {
+// Seconds columns the files write as "1s" / "12m" (reporting_router._DURATION_COLUMNS).
+const DURATION_COLUMNS = new Set(['resolution_time', 'first_response_time', 'user_resolution_time']);
+
+// Help Desk datasets store code words ("incident", "supplier", "service_request"); the preview shows
+// them as the files do (backend reporting_router._hd_code_cell).
+export const isHdDataset = (dataset: string) => /^(helpdesk_|hd_std_)/.test(dataset);
+const CODE_WORD = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+
+function cellText(v: unknown, timeZone?: string, col?: string, codes?: boolean): string {
   if (v === null || v === undefined || v === '') return '—';
+  if (col && DURATION_COLUMNS.has(col)) return fmtSeconds(v) ?? String(v);
+  if (codes && typeof v === 'string' && CODE_WORD.test(v)) return humanize(v);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   if (typeof v === 'string') return fmtCell(v, timeZone);
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
@@ -374,7 +385,7 @@ function MixCard({ cols, breakdowns }: { cols: string[]; breakdowns: Breakdowns 
   );
 }
 
-function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Record<string, unknown>[]; labels?: Record<string, string> }) {
+function PreviewTable({ columns, rows, labels, codes }: { columns: string[]; rows: Record<string, unknown>[]; labels?: Record<string, string>; codes?: boolean }) {
   const timeZone = useWorkspaceTimeZone();
   return (
     <div className={`overflow-hidden ${CARD}`}>
@@ -398,7 +409,7 @@ function PreviewTable({ columns, rows, labels }: { columns: string[]; rows: Reco
             {rows.map((r, i) => (
               <tr key={i} className={i % 2 ? 'bg-slate-50/60' : 'bg-white'}>
                 {columns.map((c) => (
-                  <td key={c} className="max-w-[260px] truncate border-t border-slate-100 px-3 py-1.5 text-slate-700">{cellText(r[c], timeZone)}</td>
+                  <td key={c} className="max-w-[260px] truncate border-t border-slate-100 px-3 py-1.5 text-slate-700">{cellText(r[c], timeZone, c, codes)}</td>
                 ))}
               </tr>
             ))}
@@ -558,7 +569,7 @@ export default function ReportPreview({
               {rankCol && <TopNCard col={rankCol} slices={data.breakdowns[rankCol] ?? []} noun={noun} />}
             </div>
           )}
-          {view === 'records' && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} />}
+          {view === 'records' && <PreviewTable columns={req.columns} rows={data.rows} labels={req.labels} codes={isHdDataset(req.dataset)} />}
           {view === 'records' && data.total > data.rows.length && (
             <p className="text-[11px] text-[var(--color-muted)]">
               Showing the first {data.rows.length.toLocaleString('en-US')} of {data.total.toLocaleString('en-US')} rows — download Excel for the full set.

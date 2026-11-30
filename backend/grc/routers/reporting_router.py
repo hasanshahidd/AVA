@@ -1113,11 +1113,27 @@ def _fmt_duration(v: Any) -> Any:
     return f"{m}m" if m else f"{sec}s"
 
 
+_HD_CODE_WORD = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
+
+
+def _hd_code_cell(v: Any) -> Any:
+    """A Help Desk code word ("incident", "supplier", "service_request") as a person reads it;
+    the same rule as the Reports preview (ReportPreview.tsx cellText). Names, emails and
+    sentences never match (capitals, '@', '.', spaces)."""
+    if isinstance(v, str) and _HD_CODE_WORD.match(v):
+        s = v.replace("_", " ")
+        return s[:1].upper() + s[1:]
+    return v
+
+
 def _cell_text(v: Any, tz: Any = None) -> Any:
     """A file cell as a person reads it: Yes/No, not True/False; '24 Sep 2026, 22:39' in the
     workspace zone `tz`, not '2026-09-24T22:39:57.027399' (a midnight timestamp shows as the date)."""
     if isinstance(v, bool):
         return "Yes" if v else "No"
+    if isinstance(v, float):
+        # binary float noise (92.20999999999999) never reaches a file; real precision is kept
+        return float(f"{v:.10g}")
     if tz is not None:
         from ..modules.report_scheduler import house_dates
         return house_dates.cell(v, tz)
@@ -1818,6 +1834,8 @@ def export_dataset(body: ExportBody, db: Session = Depends(get_db), user=Depends
     tz = tenant_tz.zone(tz_name)
     out_rows = [[_cell_text(_fmt_duration(row.get(c)) if c in _DURATION_COLUMNS else row.get(c), tz) for c in chosen]
                 for row in serialized]
+    if body.dataset.startswith(("helpdesk_", "hd_std_")):
+        out_rows = [[_hd_code_cell(v) for v in r] for r in out_rows]
 
     fmt = (body.format or "csv").lower()
     label = _dataset_label(body.dataset)
