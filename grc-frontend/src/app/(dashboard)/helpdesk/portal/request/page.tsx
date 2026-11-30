@@ -30,8 +30,7 @@ import { EvidencePicker, evidenceFailureText, uploadTicketEvidence } from "../..
 import { LocationSelect, useLocations } from "../../_location";
 import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
-import { FillSummary, FillTagChip, FillWithAiButton, aiTextToHtml, useAutoFill } from "../_ai_fill";
-import { confirmDialog } from "../../_confirm";
+import { FillSummary, FillTagChip, FillWithAiButton, refineDetails, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
 import { FOR_WHOM, HOW_SOON, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import {
@@ -46,7 +45,6 @@ const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
 const STEPS = ["Category", "Service", "Request", "Details", "Who & when", "Review"];
 const [S_CAT, S_SVC, S_ITEM, S_DETAILS, S_WHEN, S_REVIEW] = [0, 1, 2, 3, 4, 5];
 const OTHER_KEY = "__other";
-const SHORT_NOTES = 40; // fewer typed characters: the AI's clearer version may replace them (after a confirm)
 const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} minutes` : h === 1 ? "1 hour" : h < 48 ? `${h} hours` : `${Math.round(h / 24)} days`);
 type Draft = { answers: Record<string, string>; notes: string; affected: string; urgency: string; asset: PickedAsset | null; locationId: string };
 
@@ -231,16 +229,8 @@ export default function RequestSomething() {
   }, [step]);
 
   // AI on the details: fills "How soon" and "Who is it for" from the notes, never over the requester's answers,
-  // and (deploy 4) rewrites the notes into a clear request for this item, asking for what is missing as "Label: ___"
+  // and (deploy 4) rewrites the notes into a clear request for this item, asking for what is missing as "Username: ___"
   const notesText = isEmptyHtml(notes) ? "" : htmlToText(notes);
-  const refineNotes = async (ai: string) => {
-    const html = aiTextToHtml(ai);
-    if (!html) return null;
-    if (!notesText) return html;
-    const replace = notesText.length < SHORT_NOTES && await confirmDialog({ title: "Use the clearer version?",
-      message: "Replace what you wrote with the request the AI drafted? You can undo it.", confirmLabel: "Replace", cancelLabel: "Add it below" });
-    return replace ? html : notes + html;
-  };
   const fill = useAutoFill({
     form: "portal_request_details",
     text: { notes: notesText, request: item?.name || "", category: item?.category || "", service: item?.service || "" },
@@ -248,7 +238,7 @@ export default function RequestSomething() {
     fields: {
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
       impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
-      notes: { value: notes, set: (v) => setNotes(v), refine: refineNotes },
+      notes: { value: notes, set: (v) => setNotes(v), refine: (ai) => refineDetails(ai, notes, notesText) },
     },
   });
 

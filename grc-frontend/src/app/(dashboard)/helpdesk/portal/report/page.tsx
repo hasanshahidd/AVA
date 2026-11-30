@@ -23,7 +23,7 @@ import { LocationSelect, useLocations } from "../../_location";
 import { useSessionDraft } from "../../_use_draft";
 import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { SimilarResolved } from "../_ai_search";
-import { FillSummary, FillTagChip, FillWithAiButton, useAutoFill } from "../_ai_fill";
+import { FillSummary, FillTagChip, FillWithAiButton, refineDetails, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
 import { AFFECTED, URGENCY, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, RequiredLegend, SideCard, showFirstInvalid } from "../_portal_ui";
@@ -65,7 +65,9 @@ export default function ReportIssue() {
     if (s && !draft.restored) setSubject((cur) => cur || s.slice(0, 140));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const text = { subject, description };
+  // qa5 B4: the AI reads the description as text and rewrites it like Request something (missing details as lines)
+  const descText = textOf(description);
+  const text = { subject, description: descText };
 
   const fill = useAutoFill({
     form: "portal_report", text, paused: draft.restored, // a restored draft is not new typing
@@ -74,6 +76,7 @@ export default function ReportIssue() {
       impact: { value: affected, set: (v) => setAffected(asLevel(v, "")) },
       urgency: { value: urgency, set: (v) => setUrgency(asLevel(v, "medium")) },
       category: { value: categoryId, set: setCategoryId },
+      description: { value: description, set: setDescription, refine: (ai) => refineDetails(ai, description, descText) },
     },
   });
 
@@ -169,7 +172,7 @@ export default function ReportIssue() {
               placeholder="Short summary" aria-invalid={tried && !!subjectError} autoFocus />
           </Question>
           <div>
-            <div className="mb-1 text-[12px] font-semibold text-[#475569]">Tell us more <span className="font-normal text-[#94A3B8]">(optional: what happened, when it started, what you tried)</span></div>
+            <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[12px] font-semibold text-[#475569]">Tell us more <span className="font-normal text-[#94A3B8]">(optional: what happened, when it started, what you tried)</span><FillTagChip fill={fill} field="description" /></div>
             <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue… You can paste a screenshot here too." compact minHeight={120} ariaLabel="Describe the issue" />
           </div>
 

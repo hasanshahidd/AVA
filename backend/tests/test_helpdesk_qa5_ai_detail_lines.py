@@ -30,7 +30,7 @@ def test_detail_lines(raw, want):
 
 
 def test_prompts_never_show_a_literal_label_and_both_portal_texts_get_the_lines():
-    for form, key in (("portal_request_details", "notes"),):
+    for form, key in (("portal_request_details", "notes"), ("portal_report", "description")):
         f = next(x for x in forms.FORMS[form].fields if x.key == key)
         assert f.kind == "text" and f.detail_lines, form
         assert "'Label:" not in f.hint and ": ___" in f.hint and "one fact per line" in f.hint, form
@@ -66,3 +66,23 @@ def test_request_notes_come_back_with_blanks_not_labels(ai_on):
     got = {s["field"]: s["value"] for s in out["suggestions"]}
     assert got["notes"] == "Request for SAP access.\nWhich account or system: ___\nUsername: ___"
     assert "'Label:" not in calls[0]["messages"][1]["content"]
+
+
+def test_report_description_is_rewritten_after_the_knowledge_base_settles_its_choices(ai_on, monkeypatch):
+    kb = {"kind": "ticket", "title": "Printer jams", "url": "/helpdesk/tickets/288", "name": "288"}
+    monkeypatch.setattr(ai_kb_first, "find", lambda *a, **k: {"conf": 0.8, **kb})
+    monkeypatch.setattr(ai_kb_first, "fill", lambda db, tid, offered, values, match, ctx: [
+        {"field": "impact", "field_label": "Who is affected?", "value": "medium", "label": "My team",
+         "confidence": 0.8, "reason": "From resolved ticket #288", "source": "knowledge base", "kb": kb}])
+    calls = []
+    conn = _fake({"suggestions": [{"field": "description", "confidence": 0.9, "reason": "clearer",
+                                   "value": "The floor 3 printer jams on every job.\nLabel: Printer name or location?"}]}, calls)
+    out = ai_assist.run(None, 1, forms.FORMS["portal_report"],
+                        {"subject": "Floor 3 printer jams on every job", "description": "printer jams"},
+                        {"description": "", "impact": "", "urgency": "medium"}, connection=conn,
+                        wanted=["description", "impact"])
+    got = {s["field"]: s for s in out["suggestions"]}
+    assert out["kb_match"]["name"] == "288" and got["impact"]["source"] == "knowledge base"  # KB first, kept
+    assert got["description"]["value"] == "The floor 3 printer jams on every job.\nPrinter name or location: ___"
+    asked = calls[0]["messages"][1]["content"]
+    assert "description" in asked and "impact" not in asked.split("Fields you may fill:")[1]  # the AI only gets what is open

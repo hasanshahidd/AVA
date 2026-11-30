@@ -20,6 +20,7 @@ import { BookOpen, Loader2, Sparkles, Undo2 } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { textToHtml } from "@/components/editor/content";
 import { hdCall } from "../_admin";
+import { confirmDialog } from "../_confirm";
 
 type Status = { configured: boolean; form_suggestions: boolean };
 export type FillSource = "ai" | "kb";
@@ -37,6 +38,18 @@ export function aiTextToHtml(text: string): string {
   const asks = lines.filter(missing);
   return lines.filter((l) => !missing(l)).map((l) => textToHtml(l)).join("")
     + (asks.length ? `<p><strong>Please add:</strong></p><ul>${asks.map((l) => `<li>${textToHtml(l)}</li>`).join("")}</ul>` : "");
+}
+const SHORT_TEXT = 40; // fewer typed characters: the AI's clearer version may replace them (after a confirm)
+
+/** deploy 4 / qa5 B4: the AI's clearer version of a details box (`html`, `text` = what is typed now): it fills an
+ *  empty box, replaces a few typed words after a confirm, else goes below them. The fill tag's Undo restores. */
+export async function refineDetails(ai: string, html: string, text: string): Promise<string | null> {
+  const out = aiTextToHtml(ai);
+  if (!out) return null;
+  if (!text) return out;
+  const replace = text.length < SHORT_TEXT && await confirmDialog({ title: "Use the clearer version?",
+    message: "Replace what you wrote with the version the AI drafted? You can undo it.", confirmLabel: "Replace", cancelLabel: "Add it below" });
+  return replace ? out : html + out;
 }
 export type FillTag = { source: FillSource; label: string; before: string; value: string; reason?: string };
 type Suggestion = { field: string; value: unknown; label: string; confidence: number; reason?: string };

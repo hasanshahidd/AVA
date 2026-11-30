@@ -390,6 +390,11 @@ FORMS: dict[str, Form] = {
     "portal_report": Form(REQUEST, "An employee reporting a problem in the self-service portal.", plain=True, kb_first=True,
                           texts=("subject", "description"), fields=(
         Field("subject", "What's the problem?", "text", hint="a short title in the employee's words", max_chars=120),
+        # qa5 B4: the same rewrite + missing-detail lines as Request something (the KB never fills it: not a
+        # SOLUTION_FIELD, so the knowledge base still settles the choices first)
+        Field("description", "Tell us more", "text", max_chars=1500, detail_lines=True, hint=_detail_hint(
+            "rewrite what they typed into a clear description of the problem",
+            "for a printer: 'Printer name or location: ___', 'Error message shown: ___', 'When it started: ___'")),
         Field("category", "What's it about?", source=incident_categories),
         Field("urgency", "How urgent is this?", source=_fixed(SR_URGENCY)),
         Field("impact", "Who is affected?", source=_fixed(AFFECTED)),  # rd-portal: feeds the priority matrix
