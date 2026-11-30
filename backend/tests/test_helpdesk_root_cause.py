@@ -204,3 +204,56 @@ def test_routes_are_gated():
     assert common.require_view in deps("/helpdesk/tickets/{name}/root-cause", "GET")
     find = deps("/helpdesk/tickets/{name}/find-root-cause", "POST")
     assert common.require_edit in find and common.require_processes_manage in find
+
+
+# ─── Reports → Incident reports (SBP) ────────────────────────────────────────
+import datetime  # noqa: E402
+
+from grc.modules.helpdesk_native import incident_reports  # noqa: E402
+
+
+def test_eligible_incidents_are_major_p1_p2_or_have_an_rca(db, client, ai):
+    p1 = HDTicketPriority(tenant_id=1, name="P1 – Critical", level="Urgent", code="P1")
+    p3 = HDTicketPriority(tenant_id=1, name="P3 – Medium", level="Medium", code="P3")
+    db.add_all([p1, p3])
+    db.commit()
+    major = _ticket(db, subject="Core banking down", is_major=True)
+    urgent = _ticket(db, subject="ATM network slow", priority_id=p1.id)
+    plain = _ticket(db, subject="Printer jam", priority_id=p3.id)
+    linked = _ticket(db, subject="Card payments failing")
+    client.post(f"/helpdesk/tickets/{linked.id}/find-root-cause", json={})  # its problem gets an RCA
+    _ticket(db, process="service_request", subject="New laptop", is_major=True)
+    got = {i["name"]: i["why"] for i in incident_reports.eligible(db, 1)["items"]}
+    assert set(got) == {str(major.id), str(urgent.id), str(linked.id)} and str(plain.id) not in got
+    assert got[str(major.id)] == "Major incident" and got[str(urgent.id)] == "P1 – Critical"
+    assert got[str(linked.id)].startswith("Root cause analysis on problem #")
+    assert [i["name"] for i in incident_reports.eligible(db, 1, "atm")["items"]] == [str(urgent.id)]
+    assert [i["name"] for i in incident_reports.eligible(db, 1, f"#{major.id}")["items"]] == [str(major.id)]
+
+
+def test_list_shows_each_tickets_latest_version(db):
+    from grc.models import HDRcaIncidentReport
+    a = _ticket(db, subject="Core banking down", is_major=True)
+    b = _ticket(db, subject="ATM network slow")
+    now = datetime.datetime.utcnow()
+    db.add_all([
+        HDRcaIncidentReport(tenant_id=1, incident_id=a.id, version=1, template="sbp", stage="initial",
+                            status="approved", created_by="a@x", updated_at=now - datetime.timedelta(days=2)),
+        HDRcaIncidentReport(tenant_id=1, incident_id=a.id, version=2, template="sbp", stage="final", status="draft",
+                            created_by="b@x", updated_at=now - datetime.timedelta(days=1)),
+        HDRcaIncidentReport(tenant_id=1, incident_id=b.id, version=1, template="pir", stage="initial",
+                            status="draft", created_by="c@x", updated_at=now),
+        HDRcaIncidentReport(tenant_id=2, incident_id=b.id, version=2, template="pir", stage="final",
+                            status="draft", created_by="other@x", updated_at=now),  # another tenant's: not listed
+    ])
+    db.commit()
+    items = incident_reports.list_reports(db, 1)["items"]
+    assert [(i["ticket"]["name"], i["version"], i["versions"], i["stage"], i["author"]) for i in items] == [
+        (str(b.id), 1, 1, "initial", "c@x"), (str(a.id), 2, 2, "final", "b@x")]
+
+
+def test_incident_report_routes_need_reports_and_ticket_view():
+    for path in ("/helpdesk/incident-reports", "/helpdesk/incident-reports/eligible"):
+        route = next(r for r in incident_reports.router.routes if r.path == path)
+        calls = {d.call for d in route.dependant.dependencies}
+        assert incident_reports.require_reports in calls and common.require_view in calls

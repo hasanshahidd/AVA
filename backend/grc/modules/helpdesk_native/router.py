@@ -440,5 +440,6 @@ helpdesk_native_router.include_router(change_risk_ai.router)                 # /
 from . import holidays, routing_setup  # noqa: E402 — r5-ops: named holidays + routing setup checklist
 helpdesk_native_router.include_router(holidays.router)                       # /helpdesk/holiday-lists/{id}/holidays (r5-ops)
 helpdesk_native_router.include_router(routing_setup.router)                  # /helpdesk/routing-setup (r5-ops)
-from . import root_cause  # noqa: E402 — rd-rca-kb: RCA per ITIL process (find root cause via a problem)
+from . import root_cause, incident_reports  # noqa: E402 — rd-rca-kb: RCA per ITIL process; Reports → Incident reports
 helpdesk_native_router.include_router(root_cause.router)                     # /helpdesk/tickets/{id}/root-cause + find-root-cause (rd-rca-kb)
+helpdesk_native_router.include_router(incident_reports.router)               # /helpdesk/incident-reports (+ /eligible) (rd-rca-kb)
