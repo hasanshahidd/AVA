@@ -31,6 +31,7 @@ from . import (  # noqa: F401 (assignment used by tickets)
 from . import locations, custom_fields, change_calendar  # wave-e
 from . import escalation_rules  # SLA watch + escalation rules + manual Escalate
 from . import escalation_stats  # r13: escalation rules page KPI strip
+from . import people_directory  # r13: Agents & access as one list
 from .html_sanitize import RICH_MAX  # rte
 from . import channels  # wave-f: WhatsApp channel (public webhooks + admin config)
 from . import maintenance  # rfp-b: preventive maintenance schedules
@@ -382,6 +383,7 @@ helpdesk_native_router.include_router(masters.router, prefix="/helpdesk")   # st
 helpdesk_native_router.include_router(sla.config_router, prefix="/helpdesk")  # SLA + holiday-list config CRUD
 helpdesk_native_router.include_router(tickets.extra_router)                 # bulk-reply/delete
 helpdesk_native_router.include_router(people.people_write_router)           # agent/customer/membership write
+helpdesk_native_router.include_router(people_directory.router)                # /helpdesk/people
 helpdesk_native_router.include_router(agent_status.router)                  # /helpdesk/agent-statuses
 helpdesk_native_router.include_router(contacts.router)                      # /helpdesk/contacts (store)
 helpdesk_native_router.include_router(replies.actions_router)               # rendered + apply-saved-reply-actions
