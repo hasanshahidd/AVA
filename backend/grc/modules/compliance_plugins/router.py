@@ -957,7 +957,7 @@ def per_asset_coverage(
             except Exception:  # noqa: BLE001 - keep the automated rules if the manual lookup fails
                 logger.warning("manual rules lookup failed for asset %s", asset.id, exc_info=True)
                 db.rollback()
-    if not plugins:
+    if not plugins and not getattr(asset, "os_normalized", None):   # classified but no benchmark (e.g. MariaDB) = no rules
         plugins = (
             db.query(CompliancePlugin)
             .filter(
