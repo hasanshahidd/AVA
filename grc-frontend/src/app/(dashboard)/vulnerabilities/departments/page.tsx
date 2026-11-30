@@ -260,6 +260,7 @@ export default function DepartmentsManagementPage() {
           filteredDepartments.map((dept) => (
             <div
               key={dept.id}
+              data-dept-card
               className="cw-card p-4 hover:shadow-md transition-colors"
             >
               <div className="flex items-start justify-between mb-2">

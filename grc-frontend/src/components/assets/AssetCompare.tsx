@@ -24,7 +24,7 @@ type Row = { label: string; text: (a: AssetRec) => string; cell?: (a: AssetRec) 
 
 export default function AssetCompare({ assets, onClose }: { assets: AssetRec[]; onClose: () => void }) {
   const shown = assets.slice(0, COMPARE_MAX);
-  const risk = useQuery({ queryKey: ['compare', 'risk'], queryFn: loadRisk, staleTime: 30_000 });
+  const risk = useQuery({ queryKey: ['compare', 'risk'], queryFn: () => loadRisk(true), staleTime: 30_000 });
   const cis = useQuery({ queryKey: ['compare', 'cis'], queryFn: loadCisAssets, staleTime: 60_000 });
   const riskOf = (a: AssetRec): RiskRow | undefined => (risk.data ?? []).find((r) => r.id === a.id);
   const cisOf = (a: AssetRec): CisAssetRow | undefined => (cis.data ?? []).find((r) => r.id === a.id);

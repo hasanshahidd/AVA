@@ -9,6 +9,7 @@
  * Filter keys: asset (one asset id, required) · severity (list) · kev · has_cve (bools).
  */
 import apiClient from '@/lib/api';
+import { rememberName } from '../names';
 import { dec, type Filters } from '../filters';
 import { Mark, matches } from '../mark';
 import { SEV, SEV_ORDER, sevOf, utc } from '../tokens';
@@ -25,7 +26,11 @@ const cache = new Map<string, { at: number; data: Promise<Payload> }>();
 function load(asset: string): Promise<Payload> {
   const hit = cache.get(asset);
   if (hit && Date.now() - hit.at < 30_000) return hit.data;
-  const data = apiClient.get(`/assets/${encodeURIComponent(asset)}/open-findings`).then((r) => r.data as Payload);
+  const data = apiClient.get(`/assets/${encodeURIComponent(asset)}/open-findings`).then((r) => {
+    const d = r.data as Payload;
+    rememberName('asset', asset, d.asset?.name);   // the chip reads "Asset: DESKTOP-CE3EFJB", not the id
+    return d;
+  });
   data.catch(() => cache.delete(asset));
   cache.set(asset, { at: Date.now(), data });
   return data;

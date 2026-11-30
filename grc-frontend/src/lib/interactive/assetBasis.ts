@@ -24,6 +24,7 @@ import { dnsName, isExternalAsset, rollupAssets } from '@/lib/domains';
 import { startsFromAllRows } from './assetScope';
 import { dec, type Filters } from './filters';
 import { matches } from './mark';
+import { rememberName } from './names';
 import type { ITAsset } from '@/types';
 import type { Facet, FacetOption } from './entities/types';
 
@@ -244,7 +245,10 @@ export function loadAssets(fresh = false): Promise<AssetRec[]> {
     const rows = Promise.all([
       apiClient.get('/assets', { params: { limit: 100000 } }).then((r) => (r.data ?? []) as AssetRec[]),
       fetchEstateTags(), fetchAdvisoryCounts(),
-    ]).then(([a, t, adv]) => withTags(a, t, adv));
+    ]).then(([a, t, adv]) => {
+      for (const x of a) rememberName('asset', x.id, x.name);   // any "Asset: <id>" chip then reads the name
+      return withTags(a, t, adv);
+    });
     rows.catch(() => { cache = null; });
     cache = { at: Date.now(), rows };
   }

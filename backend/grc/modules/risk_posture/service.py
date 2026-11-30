@@ -43,7 +43,7 @@ from grc.modules.it_assets.asset_rollup import (
     is_external as _rollup_is_external,
     unit_key_for as _rollup_unit_key,
 )
-from grc.modules.vuln_management._adhoc_filter import not_uncredentialed
+from grc.modules.vuln_management._adhoc_filter import is_uncredentialed_sweep
 
 # ─── Tunables ───────────────────────────────────────────────────────────────
 
@@ -1400,9 +1400,9 @@ def compute_tenant_posture(
         # averages and band counts (and the per-day risk snapshots written from these rows).
         func.coalesce(ITAsset.status, "") != "adhoc",
         func.coalesce(ITAsset.last_seen_source, "") != "pentest-adhoc",
-        # Uncredentialed sweep hosts are not inventory either: keeps "N of N scored"
-        # and the band distribution on the same basis as the inventory dashboard.
-        *not_uncredentialed(),
+        # Uncredentialed sweep hosts are scored too, but returned apart (`sweep_hosts`) and kept out of
+        # "N of N scored" and the bands (owner rule: not managed inventory). Their findings ARE counted,
+        # so a host card / Compare must still show their score instead of "Not scored".
     )
     if owner_id is not None:
         # Owner-scoped callers (e.g. Banking User) see assets they own PLUS
@@ -1460,12 +1460,16 @@ def compute_tenant_posture(
             "control_coverage_pct": (r["components"].get("ctrl") or {}).get("coverage_pct"),
             "active_risks": (r["components"].get("risk") or {}).get("active_count"),
             "total_risks": (r["components"].get("risk") or {}).get("total_linked"),
+            "sweep_only": is_uncredentialed_sweep(a),   # found by a sweep, never logged into
         })
+    sweep_hosts = [r for r in rows if r["sweep_only"]]
+    rows = [r for r in rows if not r["sweep_only"]]
 
     # Sort: unknown scores last (None), then by score desc
     def sort_key(row: Dict[str, Any]):
         return (row["score"] is None, -(row["score"] or 0))
     rows.sort(key=sort_key)
+    sweep_hosts.sort(key=sort_key)
 
     # Persist today's per-asset risk snapshot (owner-requested; grc_asset_risk_snapshots).
     # Deduped to one row per asset per day, write-on-change, so routine dashboard
@@ -1529,6 +1533,7 @@ def compute_tenant_posture(
 
     return {
         "assets": rows,
+        "sweep_hosts": sweep_hosts,
         "summary": {
             # Rolled-up managed-asset counts (apex domain = one asset). The flat
             # per-host figures are kept under *_hosts so a host-level card can show both.

@@ -21,6 +21,7 @@ export type FindingCounts = {
   by_severity: Record<string, number>; age_by_severity: Record<string, Record<string, number>>;
   by_age?: Record<string, number>;
   internet_exposed: number; kev: number; public_exploit: number; with_cve: number; high_epss: number; intel_checked: number;
+  crit_high_asset_ids?: number[];   // the hosts carrying the critical/high findings (exec summary)
   by_source: { source: string; open: number }[];
   top_assets?: ({ asset_id: number; name: string; internet_facing: boolean; open: number } & Record<string, number | string | boolean>)[];
 };

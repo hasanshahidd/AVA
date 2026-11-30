@@ -189,7 +189,7 @@ export default function PerformancePage() {
         <div className="min-w-0 flex-1 basis-[260px]">
           <Eyebrow>Executive summary</Eyebrow>
           <p className="m-0 mt-0.5 text-[13.5px] leading-[1.5] text-[#0F172A]" aria-live="polite">
-            <SummarySentence loading={inv.isLoading || fc.loading || trends.isLoading} assetsN={assetsN} openN={openN} critHigh={critHigh} flow={flow} units={units} />
+            <SummarySentence loading={inv.isLoading || fc.loading || trends.isLoading} openN={openN} critHigh={critHigh} chIds={F?.crit_high_asset_ids ?? null} flow={flow} />
           </p>
         </div>
         <div className="flex items-center gap-3 text-[11.5px] text-[#64748B]">
@@ -241,7 +241,7 @@ export default function PerformancePage() {
           value={risk.data?.summary ? <BandNum units={units} bands={['severe', 'elevated']} n={(risk.data.summary.by_band.severe ?? 0) + (risk.data.summary.by_band.elevated ?? 0)} label="Assets at severe or elevated risk">{nfmt((risk.data.summary.by_band.severe ?? 0) + (risk.data.summary.by_band.elevated ?? 0))}</BandNum> : '—'}
           sub={risk.data?.summary ? <><BandNum units={units} bands={['severe']} n={risk.data.summary.by_band.severe ?? 0} label="Assets at severe risk" sub>{nfmt(risk.data.summary.by_band.severe ?? 0)} severe</BandNum> · <BandNum units={units} bands={['elevated']} n={risk.data.summary.by_band.elevated ?? 0} label="Assets at elevated risk" sub>{nfmt(risk.data.summary.by_band.elevated ?? 0)} elevated</BandNum> of {nfmt(risk.data.summary.asset_count)}</> : 'unavailable'} />
         <Kpi icon={<ClipboardCheck size={15} />} label="CIS benchmark coverage" href="/assets?tab=cis" loading={cis.isLoading} busy={busyOf(cis)} unfiltered
-          value={cis.data?.totals?.scanned ? `${Math.round(cis.data.totals.avg_pass_rate)}%` : '—'}
+          value={cis.data?.totals?.scanned && cis.data.totals.avg_pass_rate != null ? `${Math.round(cis.data.totals.avg_pass_rate)}%` : '—'}
           sub={cis.data?.totals
             ? (cis.data.totals.scanned ? `pass rate · ${nfmt(cis.data.totals.scanned)} of ${nfmt(cis.data.totals.assets)} assets scanned` : <Link href="/assets?tab=cis"><Cta>No CIS scan yet · Run a CIS scan</Cta></Link>)
             : 'unavailable'} />
@@ -277,14 +277,15 @@ export default function PerformancePage() {
 }
 
 /* ---------- executive sentence (plain template over live numbers; every number drills) ---------- */
-function SummarySentence({ loading, assetsN, openN, critHigh, flow, units }: {
-  loading: boolean; assetsN: number | null; openN: number | null; critHigh: number | null; flow: Flow | null; units: Unit[] | null;
+function SummarySentence({ loading, openN, critHigh, chIds, flow }: {
+  loading: boolean; openN: number | null; critHigh: number | null; chIds: number[] | null; flow: Flow | null;
 }) {
   if (loading) return <Skel h={16} w="80%" className="my-1" />;
   if (critHigh == null && openN == null) return <>Live posture data is unavailable right now — module cards below show what did load.</>;
-  const across = assetsN != null ? <> across <AssetNum ids={units && unitIds(units)} n={assetsN} label="Assets under management">{nfmt(assetsN)}</AssetNum> assets</> : null;
+  // "across N assets" = the hosts that carry those critical/high findings (not every managed asset)
+  const across = chIds ? <> on <AssetNum ids={chIds} n={chIds.length} label="Assets with critical or high findings">{nfmt(chIds.length)}</AssetNum> {chIds.length === 1 ? 'asset' : 'assets'}</> : null;
   const ch = <Num entity="findings" filters={{ severity: 'critical,high' }} count={critHigh ?? 0} label="Critical and high findings">{nfmt(critHigh)}</Num>;
-  const lead = critHigh ? <>{ch} critical or high {critHigh === 1 ? 'finding is' : 'findings are'} open{across}</> : <>No critical or high findings are open{across}</>;
+  const lead = critHigh ? <>{ch} critical or high {critHigh === 1 ? 'finding is' : 'findings are'} open{across}</> : <>No critical or high findings are open</>;
   let trend: ReactNode = null;
   if (flow) {
     const { added, resolved } = flow;
@@ -371,9 +372,11 @@ function PostureHero({ risk, assetsN, units }: { risk: Qs<RiskDash>; assetsN: nu
     }
     const extScores = Array.from(extUnits.values()).filter((v): v is number => v != null);
     const extAvg = extScores.length ? extScores.reduce((t, v) => t + v, 0) / extScores.length : null;
-    const top = d.assets.filter((a) => a.score != null).sort((a, b) => (b.score as number) - (a.score as number)).slice(0, 4);
+    // one row per rolled-up asset (its weakest host), the same units the band counts above count
+    const row = new Map(d.assets.map((a) => [a.id, a]));
+    const top = (units ?? []).map((u) => row.get(u.rep.id)!).filter((a) => a && a.score != null).sort((a, b) => (b.score as number) - (a.score as number)).slice(0, 4);
     return { ext: extUnits.size, extHosts, extAvg, int: int.length, intAvg: avg(int), top };
-  }, [d]);
+  }, [d, units]);
   const band: Band = toBand(null, s?.avg_score);
   const tone = BAND[band];
   const parts: Part[] = BAND_ORDER.map((k) => ({ key: k, label: BAND[k].label, n: s?.by_band?.[k] ?? 0, c: BAND[k].c }));

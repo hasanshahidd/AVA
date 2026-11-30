@@ -6,7 +6,7 @@ None when the named record is not in the caller's tenants - the caller turns tha
 unfiltered list. Nothing here builds SQL from input: ids are integers, bucket names are whitelisted.
 """
 from datetime import datetime
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -49,26 +49,47 @@ def report_ids(db: Session, tenant_ids: List[int], report_id: int) -> Optional[S
     return {r[0] for r in db.query(V.id).filter(V.tenant_id == rep.tenant_id, V.report_id == report_id).all()}
 
 
-def reach_ids(db: Session, tenant_ids: List[int], reach: str, scope_id: Optional[int] = None) -> Set[int]:
+def reach_ids(db: Session, tenant_ids: List[int], reach: str, scope_id: Optional[int] = None,
+              members: Optional[Dict[int, List[int]]] = None) -> Set[int]:
     """Findings in the named reachability buckets (csv of choke_points.REACH_BUCKETS). With a CTEM scope:
     that scope's open findings, bucketed exactly as its Prioritise counters; without: every finding of the
-    tenants. Unknown bucket -> ValueError (the router answers 400)."""
+    tenants. Unknown bucket -> ValueError (the router answers 400).
+
+    `members` (distinct row id -> the vuln ids it stands for): the buckets become a PARTITION of the distinct
+    findings - each finding sits in the first bucket (REACH_BUCKETS order) any of its records falls in. Raw
+    buckets overlap once folded (one finding, reachable on one host, severed on another), so the four KPIs
+    summed to 168 of 167."""
     from ...models import CtemScope
     from ...services.choke_points import REACH_BUCKETS, reach_bucket_ids
     from ...services.ctem_scopes import scope_vulnerability_ids
     wanted = [b.strip() for b in reach.split(",") if b.strip()]
     if not wanted or any(b not in REACH_BUCKETS for b in wanted):
         raise ValueError(f"reach must be a csv of {', '.join(REACH_BUCKETS)}")
-    out: Set[int] = set()
+    buckets: Dict[str, Set[int]] = {b: set() for b in REACH_BUCKETS}
     if scope_id:
         sc = db.query(CtemScope).filter(CtemScope.id == scope_id, CtemScope.tenant_id.in_(tenant_ids)).first()
         if sc is None:
-            return out
-        buckets = reach_bucket_ids(db, sc.tenant_id, scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule))
-        return out.union(*(buckets[b] for b in wanted))
-    for t in tenant_ids:
-        buckets = reach_bucket_ids(db, t)
-        out |= set().union(*(buckets[b] for b in wanted))
+            return set()
+        got = reach_bucket_ids(db, sc.tenant_id, scope_vulnerability_ids(db, sc.tenant_id, sc.membership_rule))
+        buckets = {b: set(got[b]) for b in REACH_BUCKETS}
+    else:
+        for t in tenant_ids:
+            got = reach_bucket_ids(db, t)
+            for b in REACH_BUCKETS:
+                buckets[b] |= set(got[b])
+    if members is None:
+        return set().union(*(buckets[b] for b in wanted))
+    return partition_reach(buckets, members, wanted)
+
+
+def partition_reach(buckets: Dict[str, Set[int]], members: Dict[int, List[int]], wanted: List[str]) -> Set[int]:
+    """The vuln ids of the distinct findings whose FIRST bucket (in `buckets` order) is one of `wanted`. Pure."""
+    out: Set[int] = set()
+    for rid, mem in members.items():
+        ms = set(mem) or {rid}
+        first = next((b for b, ids in buckets.items() if ids & ms), None)
+        if first in wanted:
+            out |= ms
     return out
 
 

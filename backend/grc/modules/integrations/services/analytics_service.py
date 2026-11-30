@@ -268,43 +268,31 @@ class AnalyticsService:
         tenant_id: int,
         connection_id: Optional[int] = None,
     ) -> Dict[str, Any]:
+        from grc.modules.vuln_management.sla_due import effective_due, sla_days
         now = datetime.utcnow()
         base_filter = [
             Vulnerability.tenant_id == tenant_id,
             Vulnerability.source.in_(SCANNER_SOURCES), Vulnerability.template_type.is_(None),
-            Vulnerability.due_date.isnot(None),
         ]
         if connection_id:
             base_filter.append(Vulnerability.connection_id == connection_id)
 
         open_statuses = ("open", "under_review", "in_remediation")
+        days = sla_days(db, [tenant_id])
+        # effective due date (stored, else first detection + SLA days): scan imports never stamp due_date
+        rows = [(st, closed, effective_due(due, disc, sev, days)) for st, closed, due, disc, sev in db.query(
+            Vulnerability.status, Vulnerability.closed_at, Vulnerability.due_date, Vulnerability.discovered_at,
+            Vulnerability.severity).filter(*base_filter).all()]
+        rows = [r for r in rows if r[2] is not None]
+        total_with_sla = len(rows)
+        on_time_closed = sum(1 for _, c, d in rows if c is not None and c <= d)
+        late_closed = sum(1 for _, c, d in rows if c is not None and c > d)
+        currently_overdue = sum(1 for st, _, d in rows if st in open_statuses and d < now)
+        within_sla = sum(1 for st, _, d in rows if st in open_statuses and d >= now)
 
-        total_with_sla = db.query(func.count(Vulnerability.id)).filter(*base_filter).scalar() or 0
-        on_time_closed = db.query(func.count(Vulnerability.id)).filter(
-            *base_filter,
-            Vulnerability.closed_at.isnot(None),
-            Vulnerability.closed_at <= Vulnerability.due_date,
-        ).scalar() or 0
-        late_closed = db.query(func.count(Vulnerability.id)).filter(
-            *base_filter,
-            Vulnerability.closed_at.isnot(None),
-            Vulnerability.closed_at > Vulnerability.due_date,
-        ).scalar() or 0
-        currently_overdue = db.query(func.count(Vulnerability.id)).filter(
-            *base_filter,
-            Vulnerability.status.in_(open_statuses),
-            Vulnerability.due_date < now,
-        ).scalar() or 0
-        within_sla = db.query(func.count(Vulnerability.id)).filter(
-            *base_filter,
-            Vulnerability.status.in_(open_statuses),
-            Vulnerability.due_date >= now,
-        ).scalar() or 0
-
-        compliance_rate = 0
-        closed_total = on_time_closed + late_closed
-        if closed_total > 0:
-            compliance_rate = round((on_time_closed / closed_total) * 100, 1)
+        # met / (met + breached): breached = closed late or still open past due. None = nothing judged yet ("—")
+        judged = on_time_closed + late_closed + currently_overdue
+        compliance_rate = round(on_time_closed / judged * 100, 1) if judged else None
 
         return {
             "total_with_sla": total_with_sla,

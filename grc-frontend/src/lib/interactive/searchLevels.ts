@@ -38,7 +38,7 @@ export const LEVELS: Level[] = [
   L('vuln-overview', 'Vulnerabilities', 'Overview', /^\/vulnerabilities$/, { mode: 'records', scope: 'vulnerabilities, CVEs and advisories behind this overview', types: VULN }),
   L('vuln-sla', 'Vulnerabilities', 'SLA', /^\/vulnerabilities\/sla$/, { scope: 'the SLA list on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-exceptions', 'Vulnerabilities', 'Exceptions', /^\/vulnerabilities\/exceptions$/, { scope: 'the exceptions on this page', noun: 'vulnerabilities', types: ['findings'] }),
-  L('vuln-departments', 'Vulnerabilities', 'Departments', /^\/vulnerabilities\/departments$/, { scope: 'departments and their vulnerabilities', noun: 'vulnerabilities', types: ['findings'] }),
+  L('vuln-departments', 'Vulnerabilities', 'Departments', /^\/vulnerabilities\/departments$/, { scope: 'departments and their vulnerabilities', noun: 'vulnerabilities', types: ['findings'], rows: '[data-dept-card]' }),   // cards, not a table
   L('vuln-choke', 'Vulnerabilities', 'Choke points', /^\/vulnerabilities\/choke-points$/, { scope: 'choke points: the assets and vulnerabilities behind them', types: ['findings', 'assets'] }),
   L('vuln-ctem-scopes', 'Vulnerabilities', 'CTEM scopes', /^\/vulnerabilities\/ctem-scopes$/, { scope: 'CTEM scopes on this page', noun: 'vulnerabilities', types: ['findings'] }),
   L('vuln-reports', 'Vulnerabilities', 'Reports', /^\/vulnerabilities\/reports$/, { scope: 'vulnerability reports on this page', noun: 'vulnerabilities', types: ['findings'] }),

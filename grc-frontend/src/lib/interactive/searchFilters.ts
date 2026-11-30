@@ -141,6 +141,7 @@ export function registerFilters(entity: string, picks: Record<string, string>, c
     if (!hit) { dropped.push(cat?.filters.find((d) => d.key === k)?.label ?? k); continue; }
     filters[hit[0]] = v === 'yes' ? '1' : v === 'no' ? '0' : entity === 'assets' && (k === 'dept' || k === 'owner') ? v.toLowerCase() : v;
   }
+  if (entity === 'assets') filters.scope = 'all';   // search counts every inventory row; the register hides sweep-only hosts unless asked
   return { filters, dropped };
 }
 

@@ -104,12 +104,14 @@ class Basis:
 
 
 def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
-    """Load the tenant's findings on the dashboard basis. Inventory only (exclude_adhoc; links to managed,
-    credentialed assets). distinct=True folds rows into DISTINCT findings by dedup_key over REAL findings
+    """Load the tenant's findings on the dashboard basis. Inventory only (exclude_adhoc; links to every non-ad-hoc asset,
+    sweep-only hosts included). distinct=True folds rows into DISTINCT findings by dedup_key over REAL findings
     (no false positives / retired-asset closures) — exactly what the exec headline counts."""
     from grc.models import ITAsset as A, Vulnerability as V, VulnerabilityAssetLink as L
     from grc.modules.exec_dashboard.service import distinct_rows
-    from ._adhoc_filter import exclude_adhoc, inventory_assets_only, not_uncredentialed
+    # A finding on an uncredentialed sweep host IS counted (exclude_adhoc keeps it), so its host link is kept
+    # too: dropping only the link left 7 of the 9 crit/high on "No linked asset" and out of every host roll-up.
+    from ._adhoc_filter import exclude_adhoc, inventory_assets_only
     from .dedup_count import NOT_A_FINDING_STATUSES, RESOLVED_STATUSES, RETIRED_STATUSES, fold_distinct_vulns
 
     if not tenant_ids:
@@ -119,13 +121,17 @@ def load_basis(db, tenant_ids: List[int], *, distinct: bool = True) -> Basis:
     # the Advisories module / NCA register, and counting it here made a click on "Critical findings" open advisories.
     vulns = [dict(zip(_V_KEYS, r)) for r in db.query(*(getattr(V, k) for k in _V_KEYS))
              .filter(V.tenant_id.in_(tenant_ids), V.template_type.is_(None), exclude_adhoc(db)).all()]
+    from .sla_due import effective_due, sla_days
+    _days = sla_days(db, tenant_ids)
+    for v in vulns:   # overdue = past the EFFECTIVE due date (stored, else first detection + SLA days)
+        v["due_date"] = effective_due(v["due_date"], v["discovered_at"], v["severity"], _days)
     links = [tuple(r) for r in db.query(L.vulnerability_id, L.asset_id).join(V, V.id == L.vulnerability_id)
              .join(A, A.id == L.asset_id)
-             .filter(V.tenant_id.in_(tenant_ids), V.template_type.is_(None), *inventory_assets_only(A), *not_uncredentialed(A)).all()]
+             .filter(V.tenant_id.in_(tenant_ids), V.template_type.is_(None), *inventory_assets_only(A)).all()]
     ids = {a for _, a in links}
     assets = {i: (n, bool(f1) or bool(f2)) for i, n, f1, f2 in
               db.query(A.id, A.name, A.internet_facing, A.is_internet_facing)
-              .filter(A.id.in_(ids), *inventory_assets_only(A), *not_uncredentialed(A)).all()} if ids else {}
+              .filter(A.id.in_(ids), *inventory_assets_only(A)).all()} if ids else {}
     from grc.models import GRCDepartment as D, GRCVulnerabilityDepartmentAssignment as DA
     routed = db.query(DA.vulnerability_id, DA.department_id, D.name).join(D, D.id == DA.department_id) \
         .join(V, V.id == DA.vulnerability_id).filter(V.tenant_id.in_(tenant_ids)).all()

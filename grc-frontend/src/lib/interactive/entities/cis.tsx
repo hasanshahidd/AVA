@@ -18,6 +18,7 @@
 import apiClient from '@/lib/api';
 import { dec, type Filters } from '../filters';
 import { Mark, matches } from '../mark';
+import { rememberName } from '../names';
 import { SEV, sevOf, utc } from '../tokens';
 import { registerUrl } from './describe';
 import type { EntityDef, Facet, GroupCount } from './types';
@@ -76,7 +77,11 @@ export const flattenCisAssets = (o?: Overview | null): CisAssetRow[] =>
   (o?.groups ?? []).flatMap((g) => (g.assets ?? []).map((a) => ({ ...a, _groupLabel: g.label, _family: g.os_family })));
 export function loadCisAssets(): Promise<CisAssetRow[]> {
   if (!assetCache || Date.now() - assetCache.at > TTL) {
-    const data = apiClient.get('/compliance-plugins/assets-overview').then((r) => { lastAssets = flattenCisAssets(r.data as Overview); return lastAssets; });
+    const data = apiClient.get('/compliance-plugins/assets-overview').then((r) => {
+      lastAssets = flattenCisAssets(r.data as Overview);
+      for (const a of lastAssets) rememberName('asset', a.id, a.name);   // "Asset: <name>" chips on CIS drills
+      return lastAssets;
+    });
     data.catch(() => { assetCache = null; });
     assetCache = { at: Date.now(), data };
   }

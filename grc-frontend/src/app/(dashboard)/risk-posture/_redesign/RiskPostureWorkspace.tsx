@@ -53,6 +53,7 @@ type AssetRow = RiskRow & {
 };
 type Dashboard = {
   assets: AssetRow[];
+  sweep_hosts?: AssetRow[];
   summary: { asset_count: number; scored_count: number; avg_score: number | null; by_band: Record<string, number>; highest_score: number | null; highest_name?: string | null };
   weights: Record<string, number>;
 };
@@ -131,6 +132,7 @@ export default function RiskPostureWorkspace() {
   const R: Filters = { rollup: '1' };
   const rolled = useMemo(() => applyRiskFilters(allAssets, merge(pf.filters, { rollup: '1' })), [allAssets, pf.filters]);
   const summary = q.data?.summary;
+  const sweep = q.data?.sweep_hosts ?? [];
   const weights = q.data?.weights ?? {};
 
   const D = useMemo(() => {
@@ -259,7 +261,8 @@ export default function RiskPostureWorkspace() {
               <>No asset has a risk score yet — connect telemetry or run a scan to measure posture across <N f={R} v={total} label="All managed assets" /> assets{hostNote}.</>
             ) : (
               <>Mean asset risk is <Drill entity="riskAssets" filters={{ ...R, scored: '1' }} label="Scored assets behind the mean risk" title="Scored assets, highest risk first" variant="text" as="span" className="font-semibold text-[#0F172A]">{avg}</Drill>/100 (<BandWord k={avgBand} />) across <N f={R} v={total} label="All managed assets" /> assets{hostNote} — <N f={{ ...R, band: 'severe' }} v={severe} label="Severe assets" /> severe, <N f={{ ...R, band: 'elevated' }} v={elevated} label="Elevated assets" /> elevated.
-                {' '}External <N f={{ ...R, side: 'external' }} v={extCount} label="External assets" /> avg <Hl>{D.extAvg ?? '—'}</Hl> · internal <N f={{ ...R, side: 'internal' }} v={intCount} label="Internal assets" /> avg <Hl>{D.intAvg ?? '—'}</Hl>.</>
+                {' '}External <N f={{ ...R, side: 'external' }} v={extCount} label="External assets" /> avg <Hl>{D.extAvg ?? '—'}</Hl> · internal <N f={{ ...R, side: 'internal' }} v={intCount} label="Internal assets" /> avg <Hl>{D.intAvg ?? '—'}</Hl>.
+                {sweep.length > 0 && <>{' '}<Drill entity="assets" scope="none" filters={{ id: sweep.map((a) => a.id).join(',') }} count={sweep.length} label="Sweep-only hosts (scored, outside this roll-up)" variant="text" as="span" className="font-semibold text-[#0F172A]">{nfmt(sweep.length)}</Drill> sweep-only {sweep.length === 1 ? 'host is' : 'hosts are'} scored on {sweep.length === 1 ? 'its' : 'their'} own page ({sweep.map((a) => `${a.name} ${a.score ?? '—'}`).join(', ')}) but not counted here: never logged into, so not managed inventory.</>}</>
             )}
           </p>
         </div>

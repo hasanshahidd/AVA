@@ -16,7 +16,7 @@ import { Card, Empty, Eyebrow, Loading, nfmt } from '../../dashboard/_components
 export default function TelemetryCard() {
   const pf = usePageFilters();
   const q = useQuery({ queryKey: ['risk-posture.telemetry'], queryFn: loadTelemetry, staleTime: 30_000 });
-  const risk = useQuery({ queryKey: ['risk-posture.telemetry.risk'], queryFn: loadRisk, enabled: pf.active, staleTime: 30_000 });
+  const risk = useQuery({ queryKey: ['risk-posture.telemetry.risk'], queryFn: () => loadRisk(), enabled: pf.active, staleTime: 30_000 });
   const s = q.data;
   const n = (datum: Filters) => (s ? applyTelemetryFilters(s.assets, merge(pf.filters, datum), risk.data ?? []).length : 0);
   const inScope = s ? new Set(applyTelemetryFilters(s.assets, pf.filters, risk.data ?? []).map((a) => a.id)) : new Set<number>();

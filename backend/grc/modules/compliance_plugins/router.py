@@ -770,7 +770,7 @@ def assets_overview(
     # KPI / pass-rate denominator, benchmark label so each asset card can
     # show "what benchmark is this scanning against" without a second
     # match-preview round-trip per asset.
-    from .services.strict_matcher import applicable_plugins_for_asset
+    from .services.strict_matcher import applicable_plugins_for_asset, manual_plugin_ids_for_asset
     applicable_count_by_asset: dict[int, int] = {}
     matched_benchmark_by_asset: dict[int, Optional[str]] = {}
     # Plugin ids that are CURRENTLY applicable, per asset. Results from a
@@ -787,9 +787,12 @@ def assets_overview(
             plugins_for_a, bench_for_a = applicable_plugins_for_asset(
                 db, tenant_id, a.os_normalized,
             )
-            applicable_count_by_asset[a.id] = len(plugins_for_a)
+            _ids = {p.id for p in plugins_for_a}
+            if _ids and a.id in per_asset_latest:   # manual attestations are verdicts too (one combined score)
+                _ids |= manual_plugin_ids_for_asset(db, tenant_id, a)
+            applicable_count_by_asset[a.id] = len(_ids)
             matched_benchmark_by_asset[a.id] = bench_for_a
-            applicable_ids_by_asset[a.id] = {p.id for p in plugins_for_a}
+            applicable_ids_by_asset[a.id] = _ids
         else:
             applicable_count_by_asset[a.id] = 0
             matched_benchmark_by_asset[a.id] = None
@@ -813,8 +816,9 @@ def assets_overview(
         # 63 / 4855 = 1.3% which was the historical mis-reporting.
         # Skipped / not_applicable / not_assessed results drop from the
         # denominator (same n/a scoring rule as inventory scoring).
-        applicable_for_this_asset = applicable_count_by_asset.get(a.id, 0) or total_rules
-        denom = max(int(applicable_for_this_asset) - int(skipped), 0)
+        # pass % = passed / (passed + failed), the ONE CIS rule (asset card, inventory scorecard, Performance
+        # "passed ÷ (passed + failed)"); unassessed rules are coverage, not failures. None = nothing assessed.
+        denom = passed + failed
         pass_rate = round(passed / denom * 100, 1) if denom else None
         last_scan = per_asset_last_scan.get(a.id)
 
@@ -893,7 +897,7 @@ def assets_overview(
 
     avg_pass = (
         round(total_pass_rate_sum / total_pass_rate_count, 1)
-        if total_pass_rate_count else 0.0
+        if total_pass_rate_count else None   # nothing assessed: "—", never a 0% that reads as failing
     )
 
     return {
@@ -942,6 +946,13 @@ def per_asset_coverage(
         plugins, matched_benchmark = applicable_plugins_for_asset(
             db, tenant_id, asset.os_normalized,
         )
+        if plugins:  # manual attestations are CIS results too (one combined score, as the asset card counts)
+            from .services.strict_matcher import applicable_manual_plugins_for_asset
+            try:
+                plugins = list({p.id: p for p in [*plugins, *applicable_manual_plugins_for_asset(db, tenant_id, asset)[0]]}.values())
+            except Exception:  # noqa: BLE001 - keep the automated rules if the manual lookup fails
+                logger.warning("manual rules lookup failed for asset %s", asset.id, exc_info=True)
+                db.rollback()
     if not plugins:
         plugins = (
             db.query(CompliancePlugin)
@@ -1001,11 +1012,9 @@ def per_asset_coverage(
         })
 
     total = len(plugins)
-    # Pass rate over the asset's applicable rules, with skipped/not-applicable
-    # dropped from the denominator — identical rule to the /compliance-overview
-    # card and inventory scoring (passed / (applicable - skipped)).
-    denom = max(total - counts["skipped"], 0)
-    pass_rate = round(counts["passed"] / denom * 100, 1) if denom else 0.0
+    # Pass rate = passed / (passed + failed) - the one CIS rule (asset card, assets-overview, inventory scoring).
+    denom = counts["passed"] + counts["failed"]   # the one CIS rule: passed / (passed + failed)
+    pass_rate = round(counts["passed"] / denom * 100, 1) if denom else None
 
     # Asset os classification (reuse the same helper)
     connections = (

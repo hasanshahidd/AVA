@@ -103,6 +103,16 @@ def generate_vuln_id(tenant_id: int, db: Session) -> str:
     return f"VULN-{count + 1:05d}"
 
 
+def _due_of(v: Vulnerability):
+    """The effective due date (sla_due): the stored one, else first detection + the tenant's SLA days."""
+    if v.due_date:
+        return v.due_date
+    from sqlalchemy.orm import object_session
+    from ..sla_due import effective_due, sla_days
+    _s = object_session(v)
+    return effective_due(None, v.discovered_at, v.severity, sla_days(_s, [v.tenant_id])) if _s is not None else None
+
+
 def _build_vulnerability_response(v: Vulnerability, solution_count=None, ctx=None) -> VulnerabilityResponse:
     if ctx is None:  # single-row callers: look the per-asset facts up for this one finding
         from sqlalchemy.orm import object_session
@@ -181,7 +191,7 @@ def _build_vulnerability_response(v: Vulnerability, solution_count=None, ctx=Non
         status=v.status,
         resolution_notes=v.resolution_notes,
         discovered_at=v.discovered_at,
-        due_date=v.due_date,
+        due_date=_due_of(v),
         resolved_at=v.resolved_at,
         assigned_to=v.assigned_to,
         verified_by=v.verified_by,
@@ -427,7 +437,8 @@ class FindingFacets:
             member_ids = narrow(got)
         if self.reach:
             try:   # inside a scope: the scope's own buckets (the CTEM Prioritise counters); else the tenant's
-                member_ids = narrow(reach_ids(db, tenant_ids, self.reach, scope_ids[0] if len(scope_ids) == 1 else None))
+                member_ids = narrow(reach_ids(db, tenant_ids, self.reach, scope_ids[0] if len(scope_ids) == 1 else None,
+                                              members=(basis.members or {r["id"]: [r["id"]] for r in basis.rows}) if self.distinct else None))
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
         changed = getattr(self, "changed", (None, None))

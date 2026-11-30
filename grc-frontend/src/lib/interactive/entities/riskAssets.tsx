@@ -86,16 +86,17 @@ export function applyRiskFilters(all: RiskRow[], f: Filters, q?: string, matchOn
   ).map((a) => (f.dim ? { ...a, _pts: a.contributions?.[f.dim] ?? 0 } : a));
 }
 
-type Dash = { assets: RiskRow[] };
+type Dash = { assets: RiskRow[]; sweep_hosts?: RiskRow[] };
 let cache: { at: number; data: Promise<Dash> } | null = null;
-export function loadRisk(): Promise<RiskRow[]> {
+/** `withSweep`: also the uncredentialed sweep hosts, scored outside the roll-up (Compare shows their own score). */
+export function loadRisk(withSweep = false): Promise<RiskRow[]> {
   if (!cache || Date.now() - cache.at > 30_000) {
     const data = apiClient.get('/risk-posture/dashboard').then((r) => r.data as Dash);
     data.catch(() => { cache = null; });
     cache = { at: Date.now(), data };
   }
   // a department is context, not the score: if the inventory list cannot be read the rows still load (department = not set)
-  return Promise.all([cache.data, loadAssets().catch(() => [])]).then(([d, inv]) => withDepartments(d.assets ?? [], inv));
+  return Promise.all([cache.data, loadAssets().catch(() => [])]).then(([d, inv]) => withDepartments([...(d.assets ?? []), ...(withSweep ? d.sweep_hosts ?? [] : [])], inv));
 }
 
 const top = (a: RiskRow): [string, number] => Object.entries(a.contributions || {}).reduce((m, e) => (e[1] > m[1] ? e : m), ['', 0] as [string, number]);

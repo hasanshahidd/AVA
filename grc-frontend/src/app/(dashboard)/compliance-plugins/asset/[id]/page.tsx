@@ -52,7 +52,7 @@ type Coverage = {
     skipped?: number;
     running?: number;
     never_run: number;
-    pass_rate: number;
+    pass_rate: number | null;
     last_scan_at?: string | null;
     matched_benchmark?: string | null;
     top_error?: string | null;
@@ -331,7 +331,7 @@ export default function ComplianceAssetDashboardPage() {
           <div className="text-xs uppercase tracking-wide text-gray-500">Pass Rate</div>
           <div className={`mt-1 text-2xl font-semibold ${cisCoverage(totals.passed + totals.failed, totals.total_rules).low ? 'text-gray-400' : 'text-blue-700'}`}
             title={cisCoverage(totals.passed + totals.failed, totals.total_rules).note || undefined} data-cis-low={cisCoverage(totals.passed + totals.failed, totals.total_rules).low ? '1' : '0'}>
-            {totals.pass_rate}%
+            {totals.pass_rate == null ? '—' : `${totals.pass_rate}%`}
           </div>
           <div className="text-xs text-gray-500 mt-0.5" data-cis-coverage>
             {cisCoverage(totals.passed + totals.failed, totals.total_rules).text}{cisCoverage(totals.passed + totals.failed, totals.total_rules).low ? ' · provisional' : ''}

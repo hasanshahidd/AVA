@@ -963,10 +963,10 @@ export default function VulnerabilityDashboardPage() {
   const slaPercent = useMemo(() => {
     const sla = dashboard?.sla_compliance;
     if (!sla) return 0;
-    const vals = Object.values(sla);
+    // compliance_rate is already 0-100 (null = nothing met or breached yet); average the judged buckets
+    const vals = Object.values(sla).map((v) => v.compliance_rate).filter((x): x is number => x != null);
     if (!vals.length) return 0;
-    // compliance_rate is already 0-100; just average across severity buckets
-    const avg = vals.reduce((s, v) => s + (v.compliance_rate ?? 0), 0) / vals.length;
+    const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
     return Math.min(100, Math.max(0, Math.round(avg)));
   }, [dashboard]);
 

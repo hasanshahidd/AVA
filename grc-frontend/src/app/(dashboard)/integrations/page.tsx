@@ -204,7 +204,7 @@ export default function IntegrationsDashboardPage() {
         <Link href="/vulnerabilities/sla" title="SLA compliance by severity - open the SLA breakdown" className="block no-underline">
           <StatCard
             label="SLA Rate"
-            value={`${slaData?.compliance_rate || 0}%`}
+            value={slaData?.compliance_rate == null ? '—' : `${slaData.compliance_rate}%`}
             icon={TrendingUp}
             color={slaData?.compliance_rate >= 80 ? 'emerald' : slaData?.compliance_rate >= 50 ? 'amber' : 'rose'}
           />
