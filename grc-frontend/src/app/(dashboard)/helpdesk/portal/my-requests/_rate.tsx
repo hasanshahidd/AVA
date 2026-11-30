@@ -19,8 +19,8 @@ const DEFAULT_OPTS: Opt[] = [
 ];
 
 /** A ticket the requester may rate: finished as resolved, never cancelled or rejected. */
-export const canRate = (t: any) => /resolved|closed/i.test(t?.status || "") && !t?.cancelled_on
-  && t?.resolution_code !== "Cancelled by requester";
+export const canRate = (t: any) => t?.can_rate ?? (/resolved|closed/i.test(t?.status || "") && !t?.cancelled_on
+  && t?.resolution_code !== "Cancelled by requester");
 
 export function useRatingScale(): Opt[] {
   const { data } = useHd<{ options: Opt[] }>("/helpdesk/portal/feedback-options");

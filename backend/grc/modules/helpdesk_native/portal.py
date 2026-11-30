@@ -38,7 +38,7 @@ from ...models import (
     HDTicketActivity,
     HDTicketFeedbackOption,
 )
-from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe
+from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe, portal_home
 from .approver_access import is_named, permission_or_named
 from .audit import hd_audit
 from .common import (
@@ -184,6 +184,7 @@ def my_requests(status: Optional[str] = None, q: Optional[str] = None,
         HDTicket.tenant_id == tid, HDTicket.id.in_(ids or [-1]), HDTicket.first_responded_on.isnot(None))}
     for r in out.get("tickets", []):
         r["first_responded"] = str(r.get("name") or "").isdigit() and int(r["name"]) in answered
+        r["can_rate"], r["to_rate"] = portal_home.can_rate(r), portal_home.to_rate(r)  # deploy 4: one rule
     return out
 
 

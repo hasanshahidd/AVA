@@ -98,3 +98,17 @@ def test_disabled_chain_does_not_count(cat_db):
     cat_db.query(HDApprovalChain).update({"enabled": False})
     cat_db.commit()
     assert approvals.request_item_needs_approval(cat_db, 1, cat_db.get(HDRequestItem, 10)) is False
+
+
+# ─── B4: one "waiting for your rating" rule for the portal home and My Requests ──
+@pytest.mark.parametrize("row,want", [
+    ({"status": "Closed", "status_category": "Resolved", "feedback_rating": None}, True),   # Closed counts too
+    ({"status": "Resolved", "status_category": "Resolved", "feedback_rating": None}, True),
+    ({"status": "Resolved", "status_category": "Resolved", "feedback_rating": 0.8}, False),  # already rated
+    ({"status": "Closed", "status_category": "Resolved", "resolution_code": "Cancelled by requester"}, False),
+    ({"status": "Cancelled", "status_category": "Resolved", "cancelled_on": "2026-11-30T10:00:00"}, False),
+    ({"status": "Open", "status_category": "Open"}, False),
+])
+def test_to_rate_rule(row, want):
+    from grc.modules.helpdesk_native import portal_home
+    assert portal_home.to_rate(row) is want
