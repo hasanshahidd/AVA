@@ -14,6 +14,7 @@ import { HowThisWorks } from "../../_how";
 import { AiSuggest } from "../../_ai_assist";
 import { confirmDialog } from "../../_confirm";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { humanize } from "@/lib/hdFormat";
 
 // Help Desk governance + org-mapping admin: the ITSM rules (priority matrix, SLA
 // targets, change types, risk matrix, CAB model, state transitions, incident
@@ -155,7 +156,7 @@ function MatrixGrid({ rows, cols, rowLabel, colLabel, cell }: {
           <tr>
             {cols.map((c) => (
               <th key={c} scope="col" className="min-w-[170px] border-b border-l border-slate-200 px-4 py-2 text-center font-medium normal-case tracking-normal text-slate-700 first:border-l-0">
-                {c}
+                {humanize(c)}
               </th>
             ))}
           </tr>
@@ -163,7 +164,7 @@ function MatrixGrid({ rows, cols, rowLabel, colLabel, cell }: {
         <tbody>
           {rows.map((r) => (
             <tr key={r} className="border-b border-slate-100 last:border-b-0">
-              <th scope="row" className="border-r border-slate-200 bg-slate-50/70 px-4 py-3 text-left font-medium text-[var(--color-text)]">{r}</th>
+              <th scope="row" className="border-r border-slate-200 bg-slate-50/70 px-4 py-3 text-left font-medium text-[var(--color-text)]">{humanize(r)}</th>
               {cols.map((c, ci) => (
                 <td key={c} className={`px-3 py-2.5 align-middle ${ci > 0 ? "border-l border-slate-100" : ""}`}>{cell(r, c)}</td>
               ))}

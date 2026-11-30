@@ -2,11 +2,19 @@
 // (assets/[id]/_components/change-history/ChangeHistory.tsx csvOf/download), which
 // isn't importable here without pulling that whole component + its stylesheet.
 
-/** Quote every cell; a leading = + - @ (or tab/CR) gets an apostrophe so a
- *  spreadsheet never runs it as a formula. */
+/** Text a spreadsheet could run as a formula: a leading = + - @ (or tab/CR). A plain number
+ *  ("-500", "+3.5") is a value, not a formula, and is left alone. */
+export const formulaLike = (s: string): boolean =>
+  /^\s*[=+\-@]|^[\t\r]/.test(s) && !/^\s*[+-]?\d+(\.\d+)?\s*$/.test(s);
+
+/** A number as a file carries it: arithmetic noise dropped (88.90000000000001 -> 88.9). */
+export const cleanNumber = (n: number): number =>
+  Number.isInteger(n) || !Number.isFinite(n) ? n : Number(n.toPrecision(12));
+
+/** Quote every cell; formula-like text gets an apostrophe so a spreadsheet never runs it. */
 export function csvCell(v: unknown): string {
-  const s = String(v ?? "");
-  return `"${(/^\s*[=+\-@]|^[\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
+  const s = typeof v === "number" ? String(cleanNumber(v)) : String(v ?? "");
+  return `"${(formulaLike(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
 }
 
 export function toCsv(head: string[], rows: unknown[][]): string {
@@ -31,9 +39,10 @@ export async function downloadXlsx(filename: string, head: string[], rows: unkno
   const XLSX = await import("xlsx");
   const safe = (v: unknown) => {
     if (v === null || v === undefined) return "";
-    if (typeof v === "number" || typeof v === "boolean") return v;
+    if (typeof v === "number") return cleanNumber(v);
+    if (typeof v === "boolean") return v;
     const s = String(v);
-    return /^\s*[=+\-@]|^[\t\r]/.test(s) ? `'${s}` : s;
+    return formulaLike(s) ? `'${s}` : s;
   };
   const ws = XLSX.utils.aoa_to_sheet([head, ...rows.map((r) => r.map(safe))]);
   const wb = XLSX.utils.book_new();

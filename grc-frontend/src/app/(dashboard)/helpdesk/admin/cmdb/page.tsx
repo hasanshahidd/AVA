@@ -15,6 +15,7 @@ import { CI_STATUS_CHIP, CRIT_CHIP, CATEGORY_CHIP, CATEGORY_LABEL, EXPOSURE_CHIP
 import { confirmDialog } from "../../_confirm";
 import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
 import { humanValue, humanize } from "@/lib/hdFormat";
+import { fmtDateTime } from "../../_dates";
 
 const BASE = "/helpdesk/admin/cmdb";
 const LOC_HINT = "Site › building › floor. Tickets on this CI with no location of their own get it.";
@@ -808,7 +809,8 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
   const posture = ava?.security_posture || {};
   const postureRows: [string, any][] = Object.entries(posture)
     .filter(([, v]) => v == null || typeof v !== "object" || Array.isArray(v))
-    .map(([k, v]) => [humanize(k), humanValue(yn(joinArr(v)))]);
+    // a timestamp ("computed_at") in the house date format, local time, not raw ISO
+    .map(([k, v]) => [humanize(k), typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? fmtDateTime(v) : humanValue(yn(joinArr(v)))]);
 
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
@@ -981,7 +983,9 @@ function CiModal({ init, types, onClose, onSaved }: { init: any; types: any[]; o
               <p className="text-sm text-slate-400">This type has no custom attributes.</p>
             ) : (
               <div className="grid gap-3 sm:grid-cols-2">
-                {defs.map((d: any) => <Field key={d.id ?? d.name} label={d.name} required={!managed && !!d.required}>{attrInput(d)}</Field>)}
+                {/* labels as people read them; an inventory CI's raw *_id links (owner_group_id, os_id) are
+                    shown by name above (Owner, Location, Operating system), so they are not repeated as numbers */}
+                {defs.filter((d: any) => !(managed && /_id$/.test(d.name))).map((d: any) => <Field key={d.id ?? d.name} label={d.label || humanize(d.name)} required={!managed && !!d.required}>{attrInput(d)}</Field>)}
               </div>
             )}
           </div>

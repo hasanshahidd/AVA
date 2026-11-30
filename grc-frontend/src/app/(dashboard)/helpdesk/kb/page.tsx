@@ -26,7 +26,7 @@ import { AiSuggest } from "../_ai_assist";
 import { KbTabs } from "./_tabs";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
-import { useOpenParam } from "@/lib/useQueryParam";
+import { useOpenParam, useQueryParam } from "@/lib/useQueryParam";
 
 const STATUSES = ["Draft", "Published", "Archived"];
 
@@ -225,7 +225,9 @@ function ComposeModal({ articleId, categories, onClose, onSaved }: {
 export default function KnowledgeBasePage() {
   const { data, loading, error, reload } = useHd<any>("/helpdesk/articles");
   const catsRes = useHd<any>("/helpdesk/kb/categories");
-  const [q, setQ] = useState("");
+  // the search is in the URL (?q=), like the other lists: Back from an article keeps it
+  const [q, setQParam] = useQueryParam<string>("q", "");
+  const setQ = (v: string) => setQParam(v || null, { replace: true });
   // the article being written is in the URL (?edit=<name> / ?edit=new; a ticket's
   // "Create KB article" lands on ?edit=<name>): Back closes the editor, reload reopens it
   const composeP = useOpenParam("edit");

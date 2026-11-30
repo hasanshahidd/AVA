@@ -220,8 +220,10 @@ export function NewTicketDialog({
   const slaPrev = useHd<{ policy?: string | null; response?: string | null; resolution?: string | null }>(
     `/helpdesk/sla-preview?process=${encodeURIComponent(process)}&priority=${encodeURIComponent(derived || "P3 – Medium")}`,
   );
-  const slaResp = slaPrev.data?.response;
-  const slaRes = slaPrev.data?.resolution;
+  // r11: where impact + urgency set the priority, no target is shown until they do (not a Medium guess)
+  const pickFirst = !derived && ["incident", "problem", "service_request"].includes(process);
+  const slaResp = pickFirst ? null : slaPrev.data?.response;
+  const slaRes = pickFirst ? null : slaPrev.data?.resolution;
 
   // Per-process category tree (incident/problem/change). Refetches when the process
   // changes; service_request uses the catalogue so its list comes back empty here.
@@ -479,11 +481,11 @@ export function NewTicketDialog({
             </>
           ) : (
             <span className="text-[12.5px] text-[#64748B]">
-              {slaPrev.loading ? "Loading target…" : "No SLA policy configured for this process."}
+              {pickFirst ? "Pick impact and urgency to see the SLA targets." : slaPrev.loading ? "Loading target…" : "No SLA policy configured for this process."}
             </span>
           )}
           <span className="ml-auto text-[11px] text-[#94A3B8]">
-            {activeBadge.label} · {derived || "P3 – Medium"}
+            {activeBadge.label} · {derived || (pickFirst ? "Priority not set yet" : "P3 – Medium")}
           </span>
         </div>
 
