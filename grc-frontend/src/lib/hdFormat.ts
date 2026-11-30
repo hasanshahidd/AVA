@@ -50,7 +50,8 @@ export function splitByActivity<R extends { assigned: number; resolved: number }
 /** Words that are acronyms however they were stored ("easm" -> "EASM", "has_edr" -> "Has EDR"). */
 const ACRONYMS: Record<string, string> = Object.fromEntries(
   ["easm", "edr", "xdr", "av", "os", "ip", "cpu", "sla", "ola", "ci", "cmdb", "kb", "vpn", "pci", "cde",
-    "fqdn", "dns", "api", "sso", "mfa", "ldap", "url", "ssl", "tls", "it", "hr", "id", "snmp", "ssh", "rdp", "smb"]
+    "fqdn", "dns", "api", "sso", "mfa", "ldap", "url", "ssl", "tls", "it", "hr", "id", "snmp", "ssh", "rdp", "smb",
+    "siem", "itsm", "nms", "cab"]
     .map((w) => [w, w.toUpperCase()]).concat([["ephi", "ePHI"]]));
 
 /** The ONE Help Desk helper for showing a stored code word to a person: "in_use" -> "In use",
