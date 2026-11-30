@@ -122,3 +122,27 @@ assert.equal(planHtml("<p>1. Back up</p><p>2. Patch <b>it</b></p>"), "<ol><li>Ba
 assert.equal(planHtml("<p>Restore the config.</p><p>Reboot.</p>"), "<p>Restore the config.</p><p>Reboot.</p>");
 assert.equal(planHtml("1. Back up 2. Patch"), "<ol><li>Back up</li><li>Patch</li></ol>");
 console.log("helpdesk-flows self-check: ok");
+
+// r14: ONE short Next sentence (<= 15 words) for every state; a service request shows its fulfilment tasks
+{
+  const { nextSentence } = await import(SRC + "app/(dashboard)/helpdesk/_flows.ts");
+  const words = (x) => x.split(/\s+/).length;
+  const sr = { ...open, process: "service_request", agent: "a@x", status: "In Progress", first_responded_on: "2026-11-30" };
+  const f = { done: 2, total: 3, next: "Hand over laptop" };
+  const p1 = pos(sr, { fulfilment: f, canResolve: true });
+  assert.equal(p1.next.cta, "fulfil");
+  assert.equal(p1.steps.find((s) => s.state === "current").label, "Fulfilment");
+  assert.equal(nextSentence(sr, p1, { fulfilment: f }), "Fulfil: 1 task left: Hand over laptop.");
+  const p2 = pos(sr, { fulfilment: { done: 3, total: 3 }, canResolve: true });
+  assert.equal(p2.next.cta, "resolve");
+  const pend = { ...open, process: "service_request", approval_state: "pending_approval" };
+  assert.equal(nextSentence(pend, pos(pend), { approvers: ["Sara Khan"] }), "Waiting for approval from Sara Khan.");
+  const doneReq = { process: "service_request", status: "Resolved", status_category: "Resolved", agent: "a@x" };
+  assert.equal(nextSentence(doneReq, pos(doneReq, { autoCloseDays: 3 })), "Ask the requester to confirm.");
+  for (const t of [{ ...open, process: "incident" }, { ...open, process: "incident", team: "IT Helpdesk" }, { ...open, process: "incident", agent: "a@x" },
+    { ...open, process: "problem" }, { process: "change", approval_state: "approved" }, { process: "change", approval_state: "review" }, sr]) {
+    const x = nextSentence(t, pos(t, { fulfilment: f, canResolve: true }));
+    assert.ok(x && words(x) <= 15, `${t.process} next line is short: ${x}`);
+  }
+  console.log("r14 next-line self-check: ok");
+}
