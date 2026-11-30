@@ -18,7 +18,9 @@ export interface WfNode {
   position?: { x: number; y: number };
 }
 export interface WfEdge { source: string; target: string; label?: string }
-export interface WfGraph { nodes: WfNode[]; edges: WfEdge[] }
+/** direction: how the builder draws the flow. TB = top to bottom (default), LR = left to right. */
+export type FlowDirection = 'TB' | 'LR';
+export interface WfGraph { nodes: WfNode[]; edges: WfEdge[]; direction?: FlowDirection }
 
 export interface Workflow {
   id: number;
@@ -67,11 +69,16 @@ export interface RunDetail extends Run { payload: Record<string, unknown>; vars:
 export interface Template {
   key: string; name: string; module: string; description: string; trigger_type: TriggerType;
   trigger_event: string | null; schedule_cron: string | null; setup: string[]; steps: number;
+  custom: boolean; id?: number; created_at?: string | null;  // custom = saved by a user in this workspace
 }
 
 export const workflowsApi = {
   templates: () => apiClient.get<Template[]>('/workflows/templates').then((r) => r.data),
   useTemplate: (key: string) => apiClient.post<Workflow>(`/workflows/templates/${encodeURIComponent(key)}/use`).then((r) => r.data),
+  saveAsTemplate: (id: number, body: { name: string; description?: string; category?: string }) =>
+    apiClient.post<{ key: string; id: number; name: string; category: string }>(`/workflows/${id}/save-as-template`, body).then((r) => r.data),
+  deleteTemplate: (templateId: number) => apiClient.delete(`/workflows/templates/custom/${templateId}`).then((r) => r.data),
+  duplicate: (id: number) => apiClient.post<Workflow>(`/workflows/${id}/duplicate`).then((r) => r.data),
   catalog: () => apiClient.get<Catalog>('/workflows/catalog').then((r) => r.data),
   users: () => apiClient.get<WfUser[]>('/workflows/users').then((r) => r.data),
   list: () => apiClient.get<Workflow[]>('/workflows').then((r) => r.data),

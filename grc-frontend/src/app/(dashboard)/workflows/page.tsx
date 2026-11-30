@@ -5,17 +5,18 @@
 //   Runs       execution history across workflows (click for the step trace)
 //   Approvals  decisions waiting on me
 // Backend: /workflows (grc/modules/workflows).
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, History, Inbox, Loader2, Play, Plus, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
+import { CheckCircle2, Copy, History, Inbox, Loader2, Play, Plus, Search, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { useQueryParam } from '@/lib/useQueryParam';
-import { workflowsApi, wfError, type Catalog, type Workflow } from '@/lib/workflowsApi';
-import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from '../reports/shared';
+import { workflowsApi, wfError, type Catalog, type TriggerType, type Workflow } from '@/lib/workflowsApi';
+import { ACCENT, ConfirmButton, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen, inputCls } from '../reports/shared';
+import { FilterChips } from './_components/FilterChips';
 import RunDetail, { StatusChip } from './_components/RunDetail';
 import { RunsTable, triggerSummary } from './_components/RunsTable';
-import TemplatesTab from './_components/TemplatesTab';
+import TemplatesTab, { TRIGGER_LABEL } from './_components/TemplatesTab';
 import { ListGuide, RunsGuide } from './_components/HowItWorks';
 
 const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals'] as const;
@@ -27,6 +28,10 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'approvals', label: 'My approvals', icon: Inbox },
 ];
 
+function categoryOf(w: Workflow, catalog?: Catalog): string {
+  return (w.trigger_type === 'event' && catalog?.triggers.find((t) => t.event === w.trigger_event)?.module) || 'General';
+}
+
 function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
   const router = useRouter();
   const qc = useQueryClient();
@@ -35,6 +40,33 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
   const { data: catalog } = useQuery({ queryKey: ['wf-catalog'], queryFn: workflowsApi.catalog, staleTime: 300000 });
   const { data, isLoading } = useQuery({ queryKey: ['wf-list'], queryFn: workflowsApi.list });
   const refresh = () => qc.invalidateQueries({ queryKey: ['wf-list'] });
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('');
+  const [trig, setTrig] = useState('');
+  const [state, setState] = useState('');
+
+  // each filter's counts reflect the other filters
+  const view = useMemo(() => {
+    const all = data ?? [];
+    const needle = q.trim().toLowerCase();
+    const match = (w: Workflow, skip?: 'cat' | 'trig' | 'state') =>
+      (!needle || `${w.name} ${w.description ?? ''}`.toLowerCase().includes(needle))
+      && (skip === 'cat' || !cat || categoryOf(w, catalog) === cat)
+      && (skip === 'trig' || !trig || w.trigger_type === trig)
+      && (skip === 'state' || !state || (state === 'on') === w.enabled);
+    const countBy = (skip: 'cat' | 'trig' | 'state', key: (w: Workflow) => string) => {
+      const m: Record<string, number> = {};
+      all.filter((w) => match(w, skip)).forEach((w) => { m[key(w)] = (m[key(w)] ?? 0) + 1; });
+      return m;
+    };
+    return {
+      rows: all.filter((w) => match(w)),
+      catCounts: countBy('cat', (w) => categoryOf(w, catalog)),
+      trigCounts: countBy('trig', (w) => w.trigger_type),
+      stateCounts: countBy('state', (w) => (w.enabled ? 'on' : 'off')),
+    };
+  }, [data, catalog, q, cat, trig, state]);
+  const filtered = !!(q || cat || trig || state);
 
   const create = async () => {
     setBusy('new');
@@ -76,6 +108,18 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
       setBusy(null);
     }
   };
+  const duplicate = async (w: Workflow) => {
+    setBusy(w.id);
+    try {
+      const copy = await workflowsApi.duplicate(w.id);
+      toast({ title: 'Copy created', message: `${copy.name} (switched off)`, type: 'success' });
+      refresh();
+    } catch (e) {
+      toast({ title: 'Could not duplicate', message: wfError(e), type: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
   const remove = async (w: Workflow) => {
     setBusy(w.id);
     try {
@@ -98,21 +142,44 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
       ) : !data?.length ? (
         <EmptyBlock icon={WorkflowIcon} title="Add your first workflow">Start from a ready flow in the Templates tab, or click New workflow to build your own.</EmptyBlock>
       ) : (
+        <>
+        <div className="mt-4 space-y-2">
+          <div className="relative w-72">
+            <Search size={14} className="absolute left-2.5 top-2.5 text-[var(--color-muted)]" />
+            <input className={`${inputCls} pl-8`} placeholder="Search workflows" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <FilterChips label="Status" value={state} onChange={setState}
+            options={[{ value: 'on', label: 'Enabled', count: view.stateCounts.on ?? 0 }, { value: 'off', label: 'Disabled', count: view.stateCounts.off ?? 0 }]} />
+          <FilterChips label="Starts" value={trig} onChange={setTrig}
+            options={(Object.keys(TRIGGER_LABEL) as TriggerType[]).map((k) => ({ value: k, label: TRIGGER_LABEL[k], count: view.trigCounts[k] ?? 0 }))} />
+          <FilterChips label="Category" value={cat} onChange={setCat}
+            options={Object.keys(view.catCounts).sort().map((c) => ({ value: c, label: c, count: view.catCounts[c] }))} />
+          {filtered && (
+            <div className="text-xs text-[var(--color-muted)]">
+              Showing {view.rows.length} of {data.length} ·{' '}
+              <button className="underline" onClick={() => { setQ(''); setCat(''); setTrig(''); setState(''); }}>Clear filters</button>
+            </div>
+          )}
+        </div>
+        {view.rows.length === 0 ? (
+          <EmptyBlock icon={Search} title="No workflows match" />
+        ) : (
         <div className="mt-5 overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-[var(--color-border)] text-left text-xs uppercase tracking-wide text-[var(--color-muted)]">
-                <th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Trigger</th><th className="py-2 pr-3">On</th>
+                <th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Category</th><th className="py-2 pr-3">Trigger</th><th className="py-2 pr-3">On</th>
                 <th className="py-2 pr-3">Last run</th><th className="py-2" />
               </tr>
             </thead>
             <tbody>
-              {data.map((w) => (
+              {view.rows.map((w) => (
                 <tr key={w.id} className="border-b border-[var(--color-border)] last:border-0">
                   <td className="py-2.5 pr-3">
                     <button className="font-medium text-[var(--color-text)] hover:underline" onClick={() => router.push(`/workflows/${w.id}`)}>{w.name}</button>
                     {w.system && <span className="ml-2 rounded bg-[var(--color-subtle)] px-1.5 text-[11px] text-[var(--color-muted)]">built-in</span>}
                   </td>
+                  <td className="py-2.5 pr-3 text-[var(--color-muted)]">{categoryOf(w, catalog)}</td>
                   <td className="py-2.5 pr-3 text-[var(--color-muted)]">{triggerSummary(w, catalog)}</td>
                   <td className="py-2.5 pr-3">
                     <button role="switch" aria-checked={w.enabled} onClick={() => toggle(w)} disabled={busy === w.id}
@@ -128,6 +195,7 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
                   <td className="py-2.5 text-right">
                     <span className="inline-flex gap-1">
                       {!w.system && <button className={btnRow} onClick={() => runNow(w)} disabled={busy === w.id}><Play size={12} /> Run</button>}
+                      <button className={btnRow} onClick={() => duplicate(w)} disabled={busy === w.id} title="Make an editable copy (switched off)"><Copy size={12} /> Duplicate</button>
                       {!w.system && <ConfirmButton label="Delete" confirmLabel="Delete" icon={<Trash2 size={12} />} onConfirm={() => remove(w)} busy={busy === w.id} />}
                     </span>
                   </td>
@@ -136,6 +204,8 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
             </tbody>
           </table>
         </div>
+        )}
+        </>
       )}
     </PanelShell>
   );

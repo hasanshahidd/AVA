@@ -29,7 +29,7 @@ from grc.routers.auth_router import get_user_primary_tenant, require_auth, requi
 
 from . import actions as A
 from . import engine, runtime
-from .models import WfApproval, WfRun, WfStep, WfWorkflow
+from .models import WfApproval, WfRun, WfStep, WfTemplate, WfWorkflow
 from .triggers import TRIGGERS
 
 router = APIRouter(prefix="/workflows", tags=["Workflows"])
@@ -342,30 +342,81 @@ async def webhook(tenant_slug: str, workflow_id: int, request: Request):
 
 # ── template library ───────────────────────────────────────────────────────
 
+CUSTOM = "custom-"  # key prefix of a user-saved template ("custom-12")
+
+
+def _steps(graph: dict) -> int:
+    return max(len((graph or {}).get("nodes", [])) - 1, 0)
+
+
 @router.get("/templates")
-def list_templates(_: bool = Depends(can_view)):
+def list_templates(db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                   _: bool = Depends(can_view)):
+    """Built-in library first, then this workspace's saved templates (custom=True)."""
     from .templates import TEMPLATES
-    return [{k: t[k] for k in ("key", "name", "module", "description", "trigger_type", "trigger_event",
-                               "schedule_cron", "setup")} | {"steps": len(t["graph"]["nodes"]) - 1}
-            for t in TEMPLATES]
+    out = [{k: t[k] for k in ("key", "name", "module", "description", "trigger_type", "trigger_event",
+                              "schedule_cron", "setup")} | {"steps": _steps(t["graph"]), "custom": False}
+           for t in TEMPLATES]
+    for t in db.query(WfTemplate).filter(WfTemplate.tenant_id == _tenant(user, db)).order_by(WfTemplate.name):
+        out.append({"key": f"{CUSTOM}{t.id}", "id": t.id, "name": t.name, "module": t.category,
+                    "description": t.description or "", "trigger_type": t.trigger_type,
+                    "trigger_event": t.trigger_event, "schedule_cron": t.schedule_cron, "setup": [],
+                    "steps": _steps(t.graph), "custom": True,
+                    "created_at": t.created_at.isoformat() if t.created_at else None})
+    return out
+
+
+def _from_spec(db: Session, tid: int, user_id: int, spec: dict) -> WfWorkflow:
+    """New disabled workflow from a template / another workflow (deep-copied, no webhook secret)."""
+    import copy
+    wf = WfWorkflow(tenant_id=tid, name=spec["name"], description=spec.get("description"), enabled=False,
+                    trigger_type=spec["trigger_type"], trigger_event=spec.get("trigger_event"),
+                    trigger_filter=copy.deepcopy(spec.get("trigger_filter") or {}),
+                    schedule_cron=spec.get("schedule_cron"), graph=copy.deepcopy(spec.get("graph") or {}),
+                    created_by_id=user_id, updated_by_id=user_id)
+    db.add(wf)
+    db.commit()
+    return wf
+
+
+def _spec(o) -> dict:
+    return {k: getattr(o, k) for k in ("name", "description", "trigger_type", "trigger_event", "trigger_filter",
+                                       "schedule_cron", "graph")}
 
 
 @router.post("/templates/{key}/use")
 def use_template(key: str, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
                  _: bool = Depends(can_edit)):
     """Create the caller's own (disabled) workflow from a template."""
-    import copy
     from .templates import get as get_template
-    t = get_template(key)
+    tid = _tenant(user, db)
+    if key.startswith(CUSTOM):
+        t = db.query(WfTemplate).filter(WfTemplate.tenant_id == tid,
+                                        WfTemplate.id == _int_or_404(key[len(CUSTOM):])).first()
+        spec = _spec(t) if t else None
+    else:
+        spec = get_template(key)
+    if not spec:
+        raise HTTPException(status_code=404, detail="Template not found")
+    return _ser_wf(_from_spec(db, tid, user.id, spec))
+
+
+def _int_or_404(v: str) -> int:
+    try:
+        return int(v)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+
+@router.delete("/templates/custom/{template_id}")
+def delete_custom_template(template_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                           _: bool = Depends(can_edit)):
+    t = db.query(WfTemplate).filter(WfTemplate.tenant_id == _tenant(user, db), WfTemplate.id == template_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Template not found")
-    wf = WfWorkflow(tenant_id=_tenant(user, db), name=t["name"], description=t["description"], enabled=False,
-                    trigger_type=t["trigger_type"], trigger_event=t["trigger_event"],
-                    trigger_filter=copy.deepcopy(t["trigger_filter"]), schedule_cron=t["schedule_cron"],
-                    graph=copy.deepcopy(t["graph"]), created_by_id=user.id, updated_by_id=user.id)
-    db.add(wf)
+    db.delete(t)
     db.commit()
-    return _ser_wf(wf)
+    return {"ok": True}
 
 
 # ── single workflow (keep these after the static paths above) ──────────────
@@ -423,6 +474,41 @@ def run_now(wf_id: int, body: RunBody, db: Session = Depends(get_db), user: GRCU
         raise HTTPException(status_code=400, detail={"message": "Fix these before running", "errors": errs})
     run = engine.start_run(db, wf, trigger_type="manual", payload=body.payload or {}, user_id=user.id)
     return _ser_run(run, wf.name)
+
+
+class SaveTemplateBody(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+
+
+@router.post("/{wf_id}/save-as-template")
+def save_as_template(wf_id: int, body: SaveTemplateBody, db: Session = Depends(get_db),
+                     user: GRCUser = Depends(require_auth), _: bool = Depends(can_edit)):
+    """Keep this workflow's trigger + steps as a reusable template for the workspace."""
+    import copy
+    tid = _tenant(user, db)
+    wf = _wf(db, tid, wf_id)
+    name = (body.name or "").strip() or (wf.name or "").strip()  # blank -> the workflow's own name
+    if not name:
+        raise HTTPException(status_code=400, detail="Name is required")
+    t = WfTemplate(tenant_id=tid, name=name[:200], description=(body.description or wf.description or "").strip(),
+                   category=((body.category or "").strip() or "My templates")[:100],
+                   trigger_type=wf.trigger_type, trigger_event=wf.trigger_event,
+                   trigger_filter=copy.deepcopy(wf.trigger_filter or {}), schedule_cron=wf.schedule_cron,
+                   graph=copy.deepcopy(wf.graph or {}), created_by_id=user.id)
+    db.add(t)
+    db.commit()
+    return {"key": f"{CUSTOM}{t.id}", "id": t.id, "name": t.name, "category": t.category}
+
+
+@router.post("/{wf_id}/duplicate")
+def duplicate_workflow(wf_id: int, db: Session = Depends(get_db), user: GRCUser = Depends(require_auth),
+                       _: bool = Depends(can_edit)):
+    tid = _tenant(user, db)
+    spec = _spec(_wf(db, tid, wf_id))
+    spec["name"] = f"{spec['name']} (copy)"[:200]
+    return _ser_wf(_from_spec(db, tid, user.id, spec))
 
 
 @router.post("/{wf_id}/webhook-secret")

@@ -5,22 +5,24 @@
 // approved/rejected, each/done, error, a switch case, or '' for the normal path).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState,
+  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState, useReactFlow, useUpdateNodeInternals,
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
-  ArrowLeft, CheckCircle2, Clock, Flag, GitBranch, GitFork, KeyRound, Loader2, Play, Repeat, Save, ShieldCheck, Split, Trash2, UserCheck, Zap,
+  ArrowDown, ArrowLeft, ArrowRight, BookmarkPlus, CheckCircle2, Clock, Copy, Flag, GitBranch, GitFork, KeyRound, LayoutGrid, Loader2, Play, Repeat, Save,
+  ShieldCheck, Split, Trash2, UserCheck, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import {
-  workflowsApi, wfError, type ActionDef, type Catalog, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
+  workflowsApi, wfError, type ActionDef, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
   type WfGraph, type WfNode, type WfUser, type Workflow,
 } from '@/lib/workflowsApi';
+import { NEXT, autoLayout, outputsOf } from '@/lib/workflowLayout';
 import { ACCENT, btnGhost, btnPrimary, btnRow, fieldLabel, inputCls } from '../../reports/shared';
 import RunDetail from '../_components/RunDetail';
 import { RunsTable } from '../_components/RunsTable';
@@ -40,30 +42,17 @@ const META: Record<NodeType, { icon: LucideIcon; color: string; title: string; h
 };
 const ADDABLE: NodeType[] = ['action', 'condition', 'switch', 'wait', 'approval', 'for_each', 'end'];
 
-const NEXT = 'next'; // handle id for the '' (normal) edge label
-
-function outputsOf(n: WfNode): string[] {
-  switch (n.type) {
-    case 'trigger': case 'wait': return [NEXT];
-    case 'action': return [NEXT, 'error'];
-    case 'condition': return ['true', 'false'];
-    case 'approval': return ['approved', 'rejected'];
-    case 'for_each': return ['each', 'done'];
-    case 'switch': return [...((n.config.cases as string[]) ?? []).filter(Boolean), 'default'];
-    default: return [];
-  }
-}
-
-type StepData = { node: WfNode; summary: string; invalid: boolean };
+type StepData = { node: WfNode; summary: string; invalid: boolean; dir: FlowDirection };
 
 function StepNode({ data, selected }: NodeProps<Node<StepData>>) {
   const n = data.node;
   const m = META[n.type];
   const outs = outputsOf(n);
+  const lr = data.dir === 'LR';
   return (
-    <div className="min-w-[190px] max-w-[240px] rounded-lg border bg-[var(--color-surface)] shadow-sm"
+    <div className="relative min-w-[190px] max-w-[240px] rounded-lg border bg-[var(--color-surface)] shadow-sm"
       style={{ borderColor: selected ? ACCENT : data.invalid ? 'var(--color-danger)' : 'var(--color-border)', borderWidth: selected ? 2 : 1 }}>
-      {n.type !== 'trigger' && <Handle type="target" position={Position.Top} style={{ background: m.color }} />}
+      {n.type !== 'trigger' && <Handle type="target" position={lr ? Position.Left : Position.Top} style={{ background: m.color }} />}
       <div className="flex items-center gap-2 rounded-t-lg px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-white" style={{ background: m.color }}>
         <m.icon size={12} /> {m.title}
       </div>
@@ -71,7 +60,21 @@ function StepNode({ data, selected }: NodeProps<Node<StepData>>) {
         <div className="text-[13px] font-medium text-[var(--color-text)]">{n.label || m.title}</div>
         {data.summary && <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--color-muted)]">{data.summary}</div>}
       </div>
-      {outs.length > 0 && (
+      {outs.length > 0 && lr && (
+        // left to right: outputs stacked on the right edge, each label just inside the card
+        <div className="absolute -right-[5px] top-0 flex h-full flex-col justify-center gap-2.5">
+          {outs.map((o) => (
+            <div key={o} className="relative flex items-center justify-end">
+              <span className="absolute right-3 whitespace-nowrap text-[10px] text-[var(--color-muted)]" style={o === 'error' ? { color: 'var(--color-danger)' } : undefined}>
+                {o === NEXT ? '' : o}
+              </span>
+              <Handle id={o} type="source" position={Position.Right}
+                style={{ position: 'relative', top: 'auto', transform: 'none', background: o === 'error' ? 'var(--color-danger)' : m.color }} />
+            </div>
+          ))}
+        </div>
+      )}
+      {outs.length > 0 && !lr && (
         <div className="flex justify-around border-t border-[var(--color-border)] px-1 pb-1.5 pt-1">
           {outs.map((o) => (
             <div key={o} className="relative flex flex-col items-center px-1">
@@ -102,8 +105,9 @@ function toFlowEdges(g: WfGraph): Edge[] {
   });
 }
 
-function fromFlow(nodes: Node<StepData>[], edges: Edge[]): WfGraph {
+function fromFlow(nodes: Node<StepData>[], edges: Edge[], direction: FlowDirection): WfGraph {
   return {
+    direction,
     nodes: nodes.map((n) => ({ ...n.data.node, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } })),
     edges: edges.map((e) => ({ source: e.source, target: e.target, label: !e.sourceHandle || e.sourceHandle === NEXT ? '' : e.sourceHandle })),
   };
@@ -229,6 +233,9 @@ type WfMeta = Pick<Workflow, 'name' | 'description' | 'trigger_type' | 'trigger_
 
 function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users: WfUser[] }) {
   const qc = useQueryClient();
+  const router = useRouter();
+  const { fitView } = useReactFlow();
+  const updateNodeInternals = useUpdateNodeInternals();
   const { toast } = useToast();
   const readOnly = wf.system;
   const [meta, setMeta] = useState<WfMeta>({
@@ -248,6 +255,8 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   const sampleRef = useRef<HTMLTextAreaElement>(null);
   const [askData, setAskData] = useState(false); // came from the list's Run button (?test=1)
   const [secret, setSecret] = useState<string | null>(null);
+  const [dir, setDir] = useState<FlowDirection>(graph.direction === 'LR' ? 'LR' : 'TB');
+  const [tplOpen, setTplOpen] = useState(false);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
 
@@ -255,7 +264,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   useEffect(() => {
     setNodes(graph.nodes.map((n, i) => ({
       id: n.id, type: 'step', position: n.position ?? { x: 0, y: i * 140 }, deletable: n.type !== 'trigger',
-      data: { node: { ...n, config: n.config ?? {} }, summary: '', invalid: false },
+      data: { node: { ...n, config: n.config ?? {} }, summary: '', invalid: false, dir },
     })));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wf.id]);
@@ -288,8 +297,10 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
       for_each: { items: '{{payload.ids}}' }, action: {}, end: {},
     };
     const node: WfNode = { id, type, label: META[type].title, config: defaults[type] ?? {} };
-    setNodes((ns) => [...ns, { id, type: 'step', position: { x: (base?.position.x ?? 0) + 40, y: (base?.position.y ?? 0) + 160 },
-      data: { node, summary: '', invalid: false } }]);
+    const bx = base?.position.x ?? 0;
+    const by = base?.position.y ?? 0;
+    setNodes((ns) => [...ns, { id, type: 'step', position: dir === 'LR' ? { x: bx + 320, y: by + 40 } : { x: bx + 40, y: by + 170 },
+      data: { node, summary: '', invalid: false, dir } }]);
     if (base && outputsOf(base.data.node).includes(NEXT) && !edges.some((e) => e.source === base.id && e.sourceHandle === NEXT)) {
       setEdges((es) => [...es, { id: edgeId(base.id, NEXT, id), source: base.id, target: id, sourceHandle: NEXT, markerEnd: { type: MarkerType.ArrowClosed } }]);
     }
@@ -306,7 +317,31 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
     setDirty(true);
   }, [setEdges]);
 
-  const body = (): Partial<Workflow> => ({ ...meta, graph: fromFlow(nodes, edges) });
+  const body = (): Partial<Workflow> => ({ ...meta, graph: fromFlow(nodes, edges, dir) });
+
+  // lay the whole flow out in a direction (also the "Auto-arrange" button)
+  const arrange = (d: FlowDirection) => {
+    setDir(d);
+    setNodes((ns) => autoLayout(ns, edges, d));
+    setDirty(true);
+    // handles moved (bottom <-> right): React Flow must re-measure them before edges redraw
+    setTimeout(() => { updateNodeInternals(nodes.map((n) => n.id)); fitView({ maxZoom: 1, padding: 0.3, duration: 300 }); }, 50);
+  };
+
+  const duplicate = async () => {
+    if (dirty && !(await save())) return;
+    setBusy('dup');
+    try {
+      const copy = await workflowsApi.duplicate(wf.id);
+      qc.invalidateQueries({ queryKey: ['wf-list'] });
+      toast({ title: 'Copy created', message: `${copy.name} (switched off)`, type: 'success' });
+      router.push(`/workflows/${copy.id}`);
+    } catch (e) {
+      toast({ title: 'Could not duplicate', message: wfError(e), type: 'error' });
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const save = async (): Promise<boolean> => {
     setBusy('save');
@@ -427,6 +462,13 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
           className={btnGhost} style={{ color: wf.enabled ? 'var(--color-success)' : undefined }}>
           {busy === 'enable' ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} {wf.enabled ? 'Enabled' : 'Disabled'}
         </button>
+        <button className={btnGhost} onClick={duplicate} disabled={busy !== null} title="Make an editable copy (switched off)">
+          {busy === 'dup' ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Duplicate
+        </button>
+        <button className={btnGhost} onClick={async () => { if (!dirty || (await save())) setTplOpen(true); }} disabled={busy !== null}
+          title="Keep this flow in the Templates tab so anyone in the workspace can start from it">
+          <BookmarkPlus size={14} /> Save as template
+        </button>
         {!readOnly && (
           <button className={btnPrimary} style={{ background: ACCENT }} onClick={save} disabled={busy !== null}>
             {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
@@ -466,7 +508,22 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
         </div>
 
         {/* canvas */}
-        <div className="h-[68vh] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
+        <div className="relative h-[68vh] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
+          <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-sm">
+            <span className="px-1 text-[11px] text-[var(--color-muted)]">Layout</span>
+            {([['TB', 'Vertical', ArrowDown], ['LR', 'Horizontal', ArrowRight]] as const).map(([d, label, Icon]) => (
+              <button key={d} type="button" disabled={readOnly} onClick={() => arrange(d)} aria-pressed={dir === d}
+                title={d === 'TB' ? 'Top to bottom' : 'Left to right'}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs disabled:opacity-50"
+                style={dir === d ? { background: ACCENT, color: '#fff' } : { color: 'var(--color-text)' }}>
+                <Icon size={12} /> {label}
+              </button>
+            ))}
+            <button type="button" disabled={readOnly} onClick={() => arrange(dir)} title="Tidy up: line the steps up neatly"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--color-text)] hover:bg-[var(--color-subtle)] disabled:opacity-50">
+              <LayoutGrid size={12} /> Auto-arrange
+            </button>
+          </div>
           <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }}
             onNodesChange={readOnly ? undefined : (c) => { onNodesChange(c); if (c.some((x) => x.type !== 'select' && x.type !== 'dimensions')) setDirty(true); }}
             onEdgesChange={readOnly ? undefined : (c) => { onEdgesChange(c); if (c.some((x) => x.type === 'remove')) setDirty(true); }}
@@ -667,6 +724,60 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
         </div>
       </div>
       {runId != null && <RunDetail runId={runId} onClose={() => setRunId(null)} />}
+      {tplOpen && <SaveTemplateDialog wf={wf} name={meta.name} description={meta.description ?? ''} onClose={() => setTplOpen(false)} />}
+    </div>
+  );
+}
+
+function SaveTemplateDialog({ wf, name, description, onClose }: { wf: Workflow; name: string; description: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { data: templates } = useQuery({ queryKey: ['wf-templates'], queryFn: workflowsApi.templates, staleTime: 300000 });
+  const categories = useMemo(() => Array.from(new Set(['My templates', ...(templates ?? []).map((t) => t.module)])).sort(), [templates]);
+  const [form, setForm] = useState({ name, description, category: 'My templates' });
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const t = await workflowsApi.saveAsTemplate(wf.id, form);
+      qc.invalidateQueries({ queryKey: ['wf-templates'] });
+      toast({ title: 'Saved as template', message: `"${t.name}" is in Templates under ${t.category}`, type: 'success' });
+      onClose();
+    } catch (err) {
+      toast({ title: 'Could not save the template', message: wfError(err), type: 'error' });
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+      <form role="dialog" aria-modal="true" aria-label="Save as template" onSubmit={submit} onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl">
+        <div className="mb-3 flex items-center gap-2">
+          <BookmarkPlus size={16} style={{ color: ACCENT }} />
+          <span className="font-semibold text-[var(--color-text)]">Save as template</span>
+          <button type="button" className="ml-auto" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <p className="mb-3 text-xs text-[var(--color-muted)]">
+          Saves the trigger and every step as they are now. Anyone in this workspace can start a new workflow from it in the Templates tab.
+        </p>
+        <Field label="Template name *">
+          <input className={inputCls} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        </Field>
+        <Field label="Category" help="Pick one or type a new name.">
+          <input className={inputCls} list="wf-tpl-cats" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
+          <datalist id="wf-tpl-cats">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+        </Field>
+        <Field label="Description">
+          <textarea className={`${inputCls} min-h-[70px]`} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <button type="button" className={btnGhost} onClick={onClose}>Cancel</button>
+          <button className={btnPrimary} style={{ background: ACCENT }} disabled={busy || !form.name.trim()}>
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <BookmarkPlus size={14} />} Save template
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

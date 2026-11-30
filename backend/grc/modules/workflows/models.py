@@ -5,6 +5,7 @@
   wf_steps           one executed node inside a run
   wf_events          outbox: something happened in CAIVA (written by hooks / emit())
   wf_approvals       a human decision a run is waiting on
+  wf_templates       templates users saved from their own workflows
   (bell notifications go to the shared grc_workflow_notifications table, see actions.bell)
 
 New tables -> Base.metadata.create_all creates them on every tenant DB (same as
@@ -128,4 +129,23 @@ class WfApproval(Base):
     decided_at = Column(DateTime, nullable=True)
     comment = Column(Text, nullable=True)
     meta = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class WfTemplate(Base):
+    """A template a user saved from one of their own workflows ("Save as template").
+    Shown next to the built-in library; using it creates a new, disabled workflow."""
+    __tablename__ = "wf_templates"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    category = Column(String(100), nullable=False, default="My templates")
+    trigger_type = Column(String(16), nullable=False, default="manual")
+    trigger_event = Column(String(100), nullable=True)
+    trigger_filter = Column(JSON, nullable=False, default=dict)
+    schedule_cron = Column(String(100), nullable=True)
+    graph = Column(JSON, nullable=False, default=dict)
+    created_by_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

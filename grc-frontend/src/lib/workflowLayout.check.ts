@@ -1,0 +1,49 @@
+// Unit check for the builder's auto-arrange. Run: node --experimental-strip-types src/lib/workflowLayout.check.ts
+import assert from 'node:assert/strict';
+import { GAP, NEXT, autoLayout, outputsOf, type LayoutEdge, type LayoutNode } from './workflowLayout.ts';
+import type { NodeType } from './workflowsApi';
+
+const N = (id: string, type: NodeType, config: Record<string, unknown> = {}): LayoutNode =>
+  ({ id, position: { x: 999, y: 999 }, data: { node: { id, type, label: id, config }, dir: 'TB' } });
+const E = (source: string, target: string, sourceHandle: string = NEXT): LayoutEdge => ({ source, target, sourceHandle });
+const at = (ns: LayoutNode[], id: string) => ns.find((n) => n.id === id)!.position;
+
+// a branching flow: trigger -> approval -> (approved: a1 -> end) / (rejected: a2 -> end)
+const nodes = [N('end', 'end'), N('a2', 'action'), N('a1', 'action'), N('ap', 'approval'), N('trigger', 'trigger')];
+const edges = [E('trigger', 'ap'), E('ap', 'a2', 'rejected'), E('ap', 'a1', 'approved'), E('a1', 'end'), E('a2', 'end')];
+
+// vertical: ranks go down, siblings across; approved (first output) sits left of rejected
+const tb = autoLayout(nodes, edges, 'TB');
+assert.deepEqual(at(tb, 'trigger'), { x: 0, y: 0 });
+assert.equal(at(tb, 'ap').y, GAP.rank.TB);
+assert.equal(at(tb, 'a1').y, at(tb, 'a2').y);
+assert.ok(at(tb, 'a1').x < at(tb, 'a2').x, 'approved branch is drawn before rejected');
+assert.equal(at(tb, 'end').y, 3 * GAP.rank.TB, 'join node sits below both branches (longest path)');
+assert.ok(tb.every((n) => n.data.dir === 'TB'));
+
+// horizontal: same ranks, but along x; siblings stacked on y
+const lr = autoLayout(nodes, edges, 'LR');
+assert.deepEqual(at(lr, 'trigger'), { x: 0, y: 0 });
+assert.equal(at(lr, 'end').x, 3 * GAP.rank.LR);
+assert.equal(at(lr, 'a1').x, at(lr, 'a2').x);
+assert.ok(at(lr, 'a1').y < at(lr, 'a2').y);
+assert.ok(lr.every((n) => n.data.dir === 'LR'));
+
+// a loop in the graph must not hang, and every node still gets a position
+const loop = autoLayout([N('trigger', 'trigger'), N('x', 'action'), N('y', 'action')],
+  [E('trigger', 'x'), E('x', 'y'), E('y', 'x')], 'TB');
+assert.ok(loop.every((n) => Number.isFinite(n.position.x) && Number.isFinite(n.position.y)));
+
+// an unconnected step goes after the last rank instead of overlapping the trigger
+const lone = autoLayout([N('trigger', 'trigger'), N('a', 'action'), N('orphan', 'end')], [E('trigger', 'a')], 'TB');
+assert.ok(at(lone, 'orphan').y > at(lone, 'a').y);
+
+// edges to missing nodes are ignored; empty graph is fine
+assert.equal(autoLayout([N('trigger', 'trigger')], [E('trigger', 'ghost')], 'LR').length, 1);
+assert.equal(autoLayout([], [], 'TB').length, 0);
+
+// outputs: switch cases plus default; blank cases dropped
+assert.deepEqual(outputsOf({ id: 's', type: 'switch', config: { cases: ['critical', '', 'high'] } }), ['critical', 'high', 'default']);
+assert.deepEqual(outputsOf({ id: 'e', type: 'end', config: {} }), []);
+
+console.log('workflowLayout: all checks passed');
