@@ -37,7 +37,8 @@ def window_ticket_rows(all_rows, resolved_ids, now: datetime, lo: datetime, hi: 
         fr = getattr(t, "first_responded_on", None)
         out.append({
             "id": t.id, "name": str(getattr(t, "name", None) or t.id), "subject": getattr(t, "subject", None) or "",
-            "status": getattr(t, "status", None) or "", "category": getattr(t, "status_category", None) or "Open",
+            # HDTicket.status is the status ROW (a relationship): its agent label, never the object (crashed the drawer)
+            "status": getattr(getattr(t, "status", None), "label_agent", getattr(t, "status", None)) or "", "category": getattr(t, "status_category", None) or "Open",
             "in_window": created_in,
             "sla": sla_verdict(t, resolved_ids, now) if created_in else None,
             "first_response_hours": round((fr - c).total_seconds() / 3600, 2) if created_in and c and fr and fr >= c else None,
