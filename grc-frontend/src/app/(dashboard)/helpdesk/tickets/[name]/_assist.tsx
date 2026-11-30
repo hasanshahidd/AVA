@@ -79,10 +79,9 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {
         <div className="mt-1 rounded-lg bg-white p-3 text-[12.5px] leading-relaxed text-slate-700 shadow-[0_0_0_1px_#E2E5EC]">
           <div className="mb-1 inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500"><FileText size={12} /> Summary</div>
           {basis && <p className="m-0 mb-1.5 text-[11.5px] text-slate-500">Based on: {basis} (knowledge base not used).</p>}
-          <p className="m-0">{summary.summary}</p>
-          <p className="m-0 mt-1.5"><span className="font-semibold">What they need:</span> {summary.needs}</p>
-          <p className="m-0"><span className="font-semibold">What&apos;s been done:</span> {summary.done}</p>
-          <p className="m-0"><span className="font-semibold">Suggested next step:</span> {summary.next_step}</p>
+          {/* r14: rich, never one long paragraph: each part is its own section and the AI's lists stay lists */}
+          <RichView value={toHtml([summary.summary, `**What they need:** ${summary.needs}`, `**What's been done:**\n\n${summary.done}`,
+            `**Suggested next step:** ${summary.next_step}`].join("\n\n"))} />
         </div>
       )}
       {draft && (
