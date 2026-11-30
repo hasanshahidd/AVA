@@ -147,6 +147,7 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
     if (!file) return;
     const form = new FormData();
     form.append("file", file);
+    form.append("draft", "true"); // qa5: kept off the ticket's Attachments until the reply / note is sent
     setUploading(true);
     try {
       const r = await apiClient.post(`${base}/attachments`, form, { headers: { "Content-Type": "multipart/form-data" } });

@@ -46,3 +46,27 @@ def test_internal_note_names_its_files(db):
 def test_reply_without_files_is_unchanged(db):
     tickets.reply(db, 1, "1", {"content": "plain"}, sender="a@x")
     assert db.query(HDCommunication).one().content == "plain"
+
+
+# ─── qa5: a composer upload stays off the ticket until the reply / note that carries it is sent ──
+def test_draft_upload_is_not_listed_until_sent_and_only_its_uploader_can_send_it(db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from grc.modules.helpdesk_native import attachments as att
+    t = db.get(HDTicket, 1)
+    monkeypatch.setattr(att, "tenant_id", lambda db: 1)
+    monkeypatch.setattr(att, "_gate_ticket", lambda db, tid, user, name, write: t)
+
+    async def fake_write(tid, file):
+        return "c" * 32, 5, file.filename
+    monkeypatch.setattr(att, "write_upload", fake_write)
+    me = SimpleNamespace(email="a@x")
+    up = asyncio.run(att.upload_attachment("1", file=SimpleNamespace(filename="draft.txt", content_type="text/plain"),
+                                           reply_id=None, draft=True, db=db, user=me))
+    fid = up["attachment"]["id"]
+    listed = lambda: [a["filename"] for a in att.list_attachments("1", db=db, user=me)["attachments"]]
+    assert "draft.txt" not in listed(), "a draft's file is not on the ticket yet"
+    assert tickets.reply(db, 1, "2", {"content": "<p>x</p>", "attachments": [fid]}, sender="b@x")["ok"]
+    assert db.get(HDAttachment, fid).ticket_id is None, "someone else's draft file is never claimed"
+    assert tickets.reply(db, 1, "1", {"content": "<p>Here</p>", "attachments": [fid]}, sender="A@x")["ok"]
+    assert db.get(HDAttachment, fid).ticket_id == 1 and "draft.txt" in listed(), "sent: now on the ticket"

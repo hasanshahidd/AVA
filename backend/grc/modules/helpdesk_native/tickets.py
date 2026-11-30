@@ -1033,7 +1033,7 @@ def reply(db: Session, tid: int, name: str, body: dict, sender: Optional[str] = 
         return {"ok": False, "error": "not found"}
     content = clean_rich(body.get("content") or body.get("body") or "")  # rte
     is_public = not body.get("internal")
-    files = _reply_files(db, tid, ticket, body.get("attachments"))  # r14 G3: files attached in the composer
+    files = _reply_files(db, tid, ticket, body.get("attachments"), sender)  # r14 G3: files attached in the composer
     if files:
         content += "<p><strong>Attached:</strong> " + ", ".join(_html_escape(f.filename) for f in files) + "</p>"
     if body.get("internal"):
@@ -1084,15 +1084,23 @@ def _public_reply(db: Session, tid: int, ticket: HDTicket, content: str,
     return comm
 
 
-def _reply_files(db: Session, tid: int, ticket: HDTicket, ids) -> list:
-    """r14 G3: the composer's uploaded files (this ticket's own attachments, by id) that go with a reply or note.
-    Ids of other tickets / tenants are ignored, never linked."""
+def _reply_files(db: Session, tid: int, ticket: HDTicket, ids, sender: Optional[str] = None) -> list:
+    """r14 G3: the composer's uploaded files that go with a reply or note: this ticket's own attachments, or
+    (qa5) the sender's own draft uploads, which join this ticket now. Ids of other tickets / tenants / people's
+    drafts are ignored, never linked."""
+    from sqlalchemy import and_  # func, or_ are module imports
     from ...models import HDAttachment  # lazy: keeps this module's import list unchanged
     wanted = [int(i) for i in (ids or []) if str(i).isdigit()][:20]
     if not wanted:
         return []
-    return (db.query(HDAttachment).filter(HDAttachment.tenant_id == tid, HDAttachment.ticket_id == ticket.id,
-                                          HDAttachment.id.in_(wanted)).order_by(HDAttachment.id).all())
+    mine = (and_(HDAttachment.ticket_id.is_(None), HDAttachment.article_id.is_(None),
+                 func.lower(HDAttachment.uploaded_by) == sender.lower()) if sender else None)
+    rows = (db.query(HDAttachment).filter(HDAttachment.tenant_id == tid, HDAttachment.id.in_(wanted),
+                                          or_(HDAttachment.ticket_id == ticket.id, *([mine] if mine is not None else [])))
+            .order_by(HDAttachment.id).all())
+    for f in rows:
+        f.ticket_id = ticket.id  # a draft upload is on the ticket from the moment it is sent
+    return rows
 
 
 def update(db: Session, tid: int, name: str, payload: dict,
