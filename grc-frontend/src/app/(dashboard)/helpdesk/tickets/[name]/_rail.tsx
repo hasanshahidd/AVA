@@ -49,8 +49,8 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
         <Head>Properties</Head>
         <RailRow label="Status">
           {statuses.length > 0 && canEdit ? (
-            <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="Select a status"
-              options={statuses.map((s) => ({ value: s.name, label: statusName(s.name) }))}
+            <ComboBoxInput ariaLabel="Status" value={t.status || ""} allowCustom={false} placeholder="Select a status" displayLabelInsteadOfValue
+              options={[...(t.status && !statuses.some((s) => s.name === t.status) ? [{ name: t.status }] : []), ...statuses].map((s) => ({ value: s.name, label: statusName(s.name) }))}
               onChange={(v) => {
                 if (!v || v === t.status) return;
                 // r9: resolving needs a code + notes, so a resolving pick opens Resolve (the server refuses it otherwise)
