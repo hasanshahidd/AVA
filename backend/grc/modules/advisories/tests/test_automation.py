@@ -1,6 +1,7 @@
 """Advisory automation: version ranges, bulk re-check (affected vs possibly affected),
 and the scheduler cycle (what is due, what runs, what the run log says), on sqlite."""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -8,12 +9,14 @@ from sqlalchemy.orm import sessionmaker
 
 from grc.models import ITAsset, Vulnerability, VulnerabilityAssetLink
 from grc.modules.advisories import automation
-from grc.modules.advisories.applicability import in_range, parse_range, recheck_all
+from grc.modules.advisories.applicability import _possible_assets, in_range, parse_range, recheck_all
 from grc.modules.advisories.models import (
     Advisory, AdvisoryAssetApplicability, AdvisoryAutomation, AdvisoryCve, AdvisoryEvent, AdvisoryRun,
     AdvisorySource,
 )
 from grc.modules.advisories.sources import SOURCE_REGISTRY, AdvisoryDraft
+from grc.modules.advisories.sync import sync_source
+from grc.modules.global_search.data import product_of
 
 T = 1
 
@@ -43,9 +46,68 @@ def db():
     ("< 121.0", "120.0.6099.130", True),
     (None, "1.0", None),          # nothing stated -> can't tell
     ("< 2.0", "", None),          # version unknown -> can't tell
+    ("22.x, 24.x, 26.x", "22.19.0", True),   # release lines: on any listed line
+    ("22.x, 24.x, 26.x", "20.11.1", False),
+    ("24.x, 26.x", "22.19.0", False),
 ])
 def test_version_range(text, installed, expected):
     assert in_range(installed, parse_range(text)) is expected
+
+
+# ── product name rules (possibly affected) ─────────────────────────────────
+
+NOW = datetime(2026, 12, 1)
+
+
+def _possible(product, installed, versions=None, published=NOW):
+    """Assets the product+version basis flags; installed = [(asset_id, package name, version)]."""
+    idx = {}
+    for aid, name, ver in installed:
+        idx.setdefault(product_of(name), []).append((aid, name, ver))
+    cve = SimpleNamespace(cve_id="CVE-2026-9", affected_product=product, affected_versions=versions)
+    return _possible_assets(cve, published, NOW, idx)
+
+
+def test_vendor_product_matches_same_install():
+    assert set(_possible("Google Chrome", [(1, "Google Chrome", "150.0")])) == {1}
+
+
+def test_vendor_product_does_not_match_other_product_of_vendor():
+    assert _possible("Google Chrome", [(1, "Chrome Remote Desktop Host", "150.0")]) == {}
+
+
+def test_vendor_word_dropped_to_match_bare_install():
+    hit = _possible("RARLAB WinRAR", [(1, "WinRAR 7.01 (64-bit)", "7.01.0")])
+    assert set(hit) == {1} and "WinRAR 7.01 (64-bit) 7.01.0 is installed" in hit[1]["reason"]
+
+
+def test_vendor_word_dropped_never_lands_on_a_generic_word():
+    assert _possible("Microsoft Windows", [(1, "Windows", "10.0.19045")]) == {}
+
+
+def test_generic_one_word_needs_a_version_range():
+    assert _possible("Windows", [(1, "Windows", "10.0.19045")]) == {}  # recent, but no range
+    assert set(_possible("Windows", [(1, "Windows", "10.0.19045")], "< 10.0.19046")) == {1}
+
+
+def test_release_lines_flag_only_installs_on_a_listed_line():
+    installed = [(1, "Node.js", "22.19.0"), (2, "Node.js", "20.11.1")]
+    hit = _possible("Node.js", installed, "22.x, 24.x, 26.x", published=datetime(2026, 1, 1))  # old: range decides
+    assert set(hit) == {1} and hit[1]["basis"] == "product+version"
+
+
+def _kev(product):
+    return lambda key, limit: [AdvisoryDraft(external_id="CVE-2026-7", title="t",
+                                             cves=[{"cve_id": "CVE-2026-7", "product": product}])]
+
+
+def test_resync_refreshes_cve_product_but_never_blanks_it(db):
+    sync_source(db, tenant_id=T, key="cisa_kev", fetch=_kev("Chrome"))
+    r = sync_source(db, tenant_id=T, key="cisa_kev", fetch=_kev("Google Chrome"))
+    assert r["updated"] == 1 and db.query(AdvisoryCve).one().affected_product == "Google Chrome"
+    assert r["key"] == "cisa_kev"  # the field loop must not shadow the source key
+    r = sync_source(db, tenant_id=T, key="cisa_kev", fetch=_kev(None))
+    assert r["updated"] == 0 and db.query(AdvisoryCve).one().affected_product == "Google Chrome"
 
 
 # ── bulk re-check ──────────────────────────────────────────────────────────
