@@ -47,8 +47,10 @@ export function useAiStatus(): Status | null {
 
 const norm = (v: unknown): string => (v === null || v === undefined ? "" : typeof v === "boolean" ? String(v) : String(v).trim());
 const isScalar = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
+const filled = (t: Record<string, string | null | undefined>) =>
+  Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === "string" && v.trim())) as Record<string, string>;
 
-export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps, ticket, plain, applyLabel }: {
+export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps, ticket, plain, applyLabel, restored }: {
   form: string;
   text: Record<string, string | null | undefined>;
   fields?: Record<string, AiBinding>;
@@ -60,6 +62,7 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   ticket?: string;           // the ticket this form is about: the server reads its subject
   plain?: boolean;           // requester wording
   applyLabel?: string;
+  restored?: boolean;        // the form holds a restored draft: its text is not new typing, so don't ask on it
 }) {
   const status = useAiStatus();
   const values: Record<string, AiValue> = {};
@@ -75,14 +78,25 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const cleanText = Object.fromEntries(Object.entries(text).filter(([, v]) => typeof v === "string" && v.trim())) as Record<string, string>;
+  const cleanText = filled(text);
+  const textKey = JSON.stringify(cleanText);
   const key = JSON.stringify([cleanText, deps ?? null, ticket ?? null]);
   const on = !!status?.configured && !!status.form_suggestions;
   // r11: an existing record opens with its text already filled; ask only once the user types
   // (a ticket form still reads its ticket straight away)
   const openedWith = useRef(key);
+  const sawRestore = useRef(false);
+  // r12: Apply changed the form, not the user: hold new asks (they replaced "applied" with a fresh
+  // Team suggestion ~2 s later) until the user edits a text field. The text as Apply left it.
+  const holdAt = useRef<string | null>(null);
   useEffect(() => {
     if (!on) return;
+    // r12: a restored draft opens filled, like an existing record: wait for an edit
+    if (restored && !sawRestore.current) { sawRestore.current = true; openedWith.current = key; }
+    if (holdAt.current !== null) {
+      if (holdAt.current === textKey) return;
+      holdAt.current = null;
+    }
     const typed = Object.values(cleanText).join(" ").trim().length;
     if ((typed < MIN_CHARS || key === openedWith.current) && !ticket) { setResult(null); return; }
     const ctl = new AbortController();
@@ -102,7 +116,7 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
     // a cancelled ask must not leave the spinner on (the next ask sets it again when it starts)
     return () => { clearTimeout(timer); ctl.abort(); setBusy(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, on]);
+  }, [key, on, restored]);
 
   if (!status) return null;
   if (!status.configured || result?.configured === false) {
@@ -118,6 +132,9 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
     if (!list.length) return;
     const p: Record<string, AiValue> = {};
     for (const s of list) { p[s.field] = s.value; applied.current[s.field] = norm(s.value); }
+    const after: Record<string, string | null | undefined> = { ...text };
+    for (const s of list) if (s.field in text) after[s.field] = s.value == null ? "" : String(s.value);
+    holdAt.current = JSON.stringify(filled(after));
     if (fields) for (const s of list) fields[s.field]?.[1](s.value, s.label);
     else patch?.(p);
     hdCall("post", "/helpdesk/ai/accepted", {
@@ -142,7 +159,7 @@ export function AiSuggest({ form, text, fields, obj, keys, patch, context, deps,
         <p className="m-0 mt-0.5 text-[11.5px] text-[#64748B]">
           {result?.error || (busy ? (ticket ? "Reading this ticket… (the first suggestion can take up to a minute)" : "Reading what you typed…")
             // r10: once suggestions were applied the form is filled: say so, not "add a little more detail"
-            : Object.keys(applied.current).length ? "Suggestions applied. Check the form and change anything that isn't right."
+            : Object.keys(applied.current).length ? `Form filled from ${plain ? "the" : "AI"} suggestions. Check it and change anything that isn't right.`
             : result?.note || (result ? (ticket
               ? "Nothing to suggest from this ticket yet. Add a reply or note to it, or type here, and the AI looks again."
               : "Nothing to suggest from this yet: add a little more detail.")
