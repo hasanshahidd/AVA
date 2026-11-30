@@ -48,6 +48,7 @@ class WfWorkflow(Base):
     max_concurrent_runs = Column(Integer, nullable=True)                # None = no limit; extra runs wait 'queued'
     timezone = Column(String(64), nullable=True)                         # IANA zone for the schedule + business hours; None = UTC
     business_hours = Column(JSON, nullable=True)                         # {days:[1-7], start, end, holidays:[], schedule_only:bool}
+    access = Column(JSON, nullable=True)                                 # {editors:[user ids], runners:[user ids]}; None = everyone
 
     last_run_at = Column(DateTime, nullable=True)
     created_by_id = Column(Integer, nullable=True)
@@ -175,3 +176,18 @@ class WfWorkflowVersion(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (Index("ix_wf_versions_wf_ver", "workflow_id", "version", unique=True),)
+
+
+class WfAudit(Base):
+    """Workflow activity: who created, changed, enabled, ran, approved or deleted what."""
+    __tablename__ = "wf_audit"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    workflow_id = Column(Integer, nullable=True, index=True)
+    workflow_name = Column(String(200), nullable=True)   # kept so deleted workflows still read well
+    run_id = Column(Integer, nullable=True)
+    user_id = Column(Integer, nullable=True)
+    action = Column(String(40), nullable=False)
+    detail = Column(JSON, nullable=False, default=dict)
+    at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)

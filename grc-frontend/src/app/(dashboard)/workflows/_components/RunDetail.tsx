@@ -5,7 +5,7 @@ import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, FlaskConical, Loader2, RotateCcw, SkipForward, Square, X, XCircle } from 'lucide-react';
 import { useToast } from '@/components/ui';
-import { STATUS_TONE, workflowsApi, wfError } from '@/lib/workflowsApi';
+import { STATUS_TONE, workflowsApi, wfError, type RunDetail as RunDetailT } from '@/lib/workflowsApi';
 import { btnRow, fmtWhen } from '../../reports/shared';
 
 export function StatusChip({ status }: { status: string }) {
@@ -14,6 +14,46 @@ export function StatusChip({ status }: { status: string }) {
       style={{ color: STATUS_TONE[status] ?? 'var(--color-muted)', background: 'var(--color-subtle)' }}>
       {status}
     </span>
+  );
+}
+
+const fmtDur = (ms: number) => (ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s`
+  : ms < 3600000 ? `${Math.round(ms / 60000)} min` : ms < 86400000 ? `${(ms / 3600000).toFixed(1)} h` : `${(ms / 86400000).toFixed(1)} d`);
+const ts = (iso: string | null) => (iso ? Date.parse(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`) : NaN);
+
+/** Each step as a bar on a shared time axis: where the run spent its time (a 2-day wait vs a 1 s action). */
+function Timeline({ steps }: { steps: RunDetailT['steps'] }) {
+  const now = Date.now();
+  const spans = steps.map((s) => {
+    const a = ts(s.started_at);
+    const b = s.finished_at ? ts(s.finished_at) : now;
+    return { s, a, b: Number.isFinite(b) ? Math.max(b, a) : a };
+  }).filter((x) => Number.isFinite(x.a));
+  if (!spans.length) return <p className="text-sm text-[var(--color-muted)]">No steps yet.</p>;
+  const t0 = Math.min(...spans.map((x) => x.a));
+  const total = Math.max(1, Math.max(...spans.map((x) => x.b)) - t0);
+  const COLOR: Record<string, string> = { completed: 'var(--color-success)', failed: 'var(--color-danger)', waiting: 'var(--color-warning)' };
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-[11px] text-[var(--color-muted)]"><span>start</span><span>{fmtDur(total)}</span></div>
+      <ol className="space-y-1.5">
+        {spans.map(({ s, a, b }) => {
+          const left = ((a - t0) / total) * 100;
+          const width = Math.max(0.8, ((b - a) / total) * 100);
+          return (
+            <li key={s.id} className="grid grid-cols-[140px_1fr_64px] items-center gap-2 text-xs" title={`${s.label || s.node_id}: ${s.status}, ${fmtDur(b - a)}`}>
+              <span className="truncate text-[var(--color-text)]">{s.label || s.node_id}</span>
+              <span className="relative h-3 rounded bg-[var(--color-subtle)]">
+                <span className="absolute top-0 h-3 rounded" style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`,
+                  background: COLOR[s.status] ?? 'var(--color-muted)', opacity: s.status === 'waiting' ? 0.6 : 1 }} />
+              </span>
+              <span className="text-right tabular-nums text-[var(--color-muted)]">{s.status === 'waiting' ? 'waiting' : fmtDur(b - a)}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="mt-2 text-[11px] text-[var(--color-muted)]">Green finished · red failed · amber still waiting. Hover a bar for details.</p>
+    </div>
   );
 }
 
@@ -33,6 +73,7 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
   });
 
   const [busy, setBusy] = React.useState<'retry' | 'skip' | null>(null);
+  const [view, setView] = React.useState<'steps' | 'timeline'>('steps');
   const resume = async (skip: boolean) => {
     setBusy(skip ? 'skip' : 'retry');
     try {
@@ -104,7 +145,18 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
             {['queued', 'running', 'waiting'].includes(run.status) && (
               <button className={`${btnRow} mb-4`} onClick={cancel}><Square size={12} /> Cancel run</button>
             )}
-            <h3 className="mb-2 text-sm font-semibold text-[var(--color-text)]">Steps</h3>
+            <div className="mb-2 flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-[var(--color-text)]">Steps</h3>
+              <div role="tablist" className="ml-auto flex rounded-lg border border-[var(--color-border)] p-0.5 text-xs">
+                {(['steps', 'timeline'] as const).map((v) => (
+                  <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}
+                    className="rounded-md px-2 py-0.5 capitalize" style={view === v ? { background: 'var(--color-subtle)', fontWeight: 600 } : undefined}>
+                    {v === 'steps' ? 'Details' : 'Timeline'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {view === 'timeline' ? <Timeline steps={run.steps} /> : (
             <ol className="space-y-2">
               {run.steps.map((s) => (
                 <li key={s.id} className="rounded-lg border border-[var(--color-border)] p-3">
@@ -132,6 +184,7 @@ export default function RunDetail({ runId, onClose }: { runId: number; onClose: 
               ))}
               {run.steps.length === 0 && <li className="text-sm text-[var(--color-muted)]">No steps yet.</li>}
             </ol>
+            )}
             <h3 className="mb-2 mt-5 text-sm font-semibold text-[var(--color-text)]">Trigger data</h3>
             <pre className="max-h-60 overflow-auto rounded bg-[var(--color-subtle)] p-2 text-[11px] text-[var(--color-text)]">
               {JSON.stringify(run.payload, null, 2)}

@@ -8,25 +8,31 @@
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Copy, History, Inbox, Loader2, Pencil, Play, Plus, Search, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
+import { BarChart3, CheckCircle2, Copy, Download, History, Inbox, Loader2, Pencil, Play, Plus, ScrollText, Search, Upload, Trash2, Workflow as WorkflowIcon, XCircle, Zap, LayoutTemplate, type LucideIcon } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import { useQueryParam } from '@/lib/useQueryParam';
-import { workflowsApi, wfError, type Catalog, type TriggerType, type Workflow } from '@/lib/workflowsApi';
+import { downloadJson, workflowsApi, wfError, type Catalog, type TriggerType, type Workflow } from '@/lib/workflowsApi';
 import { ACCENT, EmptyBlock, PanelShell, btnPrimary, btnRow, fmtWhen } from '../reports/shared';
 import RunDetail, { StatusChip } from './_components/RunDetail';
 import { RunsTable, triggerSummary } from './_components/RunsTable';
 import TemplatesTab, { TRIGGER_LABEL, ToolbarSearch, ToolbarSelect } from './_components/TemplatesTab';
+import InsightsTab from './_components/InsightsTab';
+import ActivityLog from './_components/ActivityLog';
 import { ListGuide, RunsGuide } from './_components/HowItWorks';
 import { RowActionsMenu } from '../vulnerabilities/_workspace/RowActionsMenu';
 
-const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals'] as const;
+const TAB_IDS = ['workflows', 'templates', 'runs', 'approvals', 'insights', 'activity'] as const;
 type TabId = (typeof TAB_IDS)[number];
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: 'workflows', label: 'Workflows', icon: WorkflowIcon },
   { id: 'templates', label: 'Templates', icon: LayoutTemplate },
   { id: 'runs', label: 'Runs', icon: History },
   { id: 'approvals', label: 'My approvals', icon: Inbox },
+  { id: 'insights', label: 'Insights', icon: BarChart3 },
+  { id: 'activity', label: 'Activity', icon: ScrollText },
 ];
+
+
 
 const lastRun = (w: Workflow) => (w.last_run_at ? Date.parse(w.last_run_at) : 0);
 const LIST_SORT: Record<string, (a: Workflow, b: Workflow) => number> = {
@@ -117,6 +123,32 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
       setBusy(null);
     }
   };
+  const fileRef = React.useRef<HTMLInputElement>(null);
+  const importFile = async (f: File | undefined) => {
+    if (!f) return;
+    setBusy('new');
+    try {
+      if (f.size > 1_000_000) throw new Error('File is too large (max 1 MB)');
+      let doc: unknown;
+      try { doc = JSON.parse(await f.text()); } catch { throw new Error('This is not a valid JSON file'); }
+      const wf = await workflowsApi.importWorkflow(doc);
+      toast({ title: `Imported "${wf.name}" (switched off)`, message: wf.warnings.length ? wf.warnings.join(' · ') : 'Review it, then turn it on.',
+        type: wf.warnings.length ? 'warning' : 'success', duration: 10000 });
+      router.push(`/workflows/${wf.id}`);
+    } catch (e) {
+      toast({ title: 'Could not import', message: e instanceof Error && !('response' in e) ? e.message : wfError(e), type: 'error', duration: 10000 });
+      setBusy(null);
+    } finally {
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+  const exportWf = async (w: Workflow) => {
+    try {
+      downloadJson(await workflowsApi.exportWorkflow(w.id), w.name);
+    } catch (e) {
+      toast({ title: 'Could not export', message: wfError(e), type: 'error' });
+    }
+  };
   const duplicate = async (w: Workflow) => {
     setBusy(w.id);
     try {
@@ -144,8 +176,16 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
   return (
     <PanelShell icon={Zap} title="Workflows"
       description="Automate CAIVA: when something happens (a vulnerability is found, a device appears, a ticket breaches SLA), on a schedule, from a webhook or on demand, run steps across Inventory, Vulnerabilities and Help Desk."
-      actions={<button className={btnPrimary} style={{ background: ACCENT }} onClick={create} disabled={busy === 'new'}>
-        {busy === 'new' ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />} New workflow</button>}>
+      actions={
+        <div className="flex gap-2">
+          <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => importFile(e.target.files?.[0])} />
+          <button className={btnRow + ' px-3 py-2 text-sm'} onClick={() => fileRef.current?.click()} disabled={busy === 'new'}
+            title="Create a workflow from an exported .json file (it arrives switched off)">
+            <Upload size={14} /> Import
+          </button>
+          <button className={btnPrimary} style={{ background: ACCENT }} onClick={create} disabled={busy === 'new'}>
+            {busy === 'new' ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />} New workflow</button>
+        </div>}>
       {isLoading ? (
         <div className="mt-5 flex items-center gap-2 text-sm text-[var(--color-muted)]"><Loader2 size={16} className="animate-spin" /> Loading…</div>
       ) : !data?.length ? (
@@ -207,11 +247,12 @@ function WorkflowsTab({ onOpenRun }: { onOpenRun: (id: number) => void }) {
                   </td>
                   <td className="py-2.5 text-right">
                     <span className="inline-flex items-center gap-1">
-                      {!w.system && <button className={btnRow} onClick={() => runNow(w)} disabled={busy === w.id}><Play size={12} /> Run</button>}
+                      {!w.system && w.can_run !== false && <button className={btnRow} onClick={() => runNow(w)} disabled={busy === w.id}><Play size={12} /> Run</button>}
                       <RowActionsMenu actions={[
                         { key: 'open', label: 'Open in builder', icon: Pencil, onClick: () => router.push(`/workflows/${w.id}`) },
                         { key: 'dup', label: 'Duplicate', icon: Copy, onClick: () => duplicate(w) },
-                        { key: 'del', label: 'Delete', icon: Trash2, variant: 'danger', hidden: w.system,
+                        { key: 'exp', label: 'Export (.json)', icon: Download, onClick: () => exportWf(w) },
+                        { key: 'del', label: 'Delete', icon: Trash2, variant: 'danger', hidden: w.system || w.can_edit === false,
                           onClick: () => { if (window.confirm(`Delete "${w.name}"? Any run in progress is cancelled. This can't be undone.`)) remove(w); } },
                       ]} />
                     </span>
@@ -309,6 +350,12 @@ export default function WorkflowsPage() {
         </PanelShell>
       )}
       {tab === 'approvals' && <ApprovalsTab onOpenRun={setRunId} />}
+      {tab === 'insights' && <InsightsTab />}
+      {tab === 'activity' && (
+        <PanelShell icon={ScrollText} title="Activity" description="Who created, changed, turned on, ran, approved or deleted which workflow, newest first.">
+          <ActivityLog />
+        </PanelShell>
+      )}
       {runId != null && <RunDetail runId={runId} onClose={() => setRunId(null)} />}
     </div>
   );

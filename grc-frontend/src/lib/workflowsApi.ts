@@ -40,6 +40,10 @@ export interface Workflow {
   max_concurrent_runs?: number | null;
   timezone?: string;
   business_hours?: BusinessHours | null;
+  access?: WfAccess;
+  created_by_id?: number | null;
+  can_edit?: boolean;
+  can_run?: boolean;
   last_run_at: string | null;
   last_run_status: string | null;
   updated_at: string | null;
@@ -59,6 +63,19 @@ export interface Run {
   id: number; workflow_id: number; workflow_name: string | null; status: string; trigger_type: string;
   event_name: string | null; error: string | null; current_node_id: string | null; parent_run_id: number | null;
   created_at: string | null; finished_at: string | null; resume_at: string | null; dry_run?: boolean;
+}
+export interface WfAccess { editors: number[]; runners: number[] }
+export interface AuditEntry {
+  id: number; at: string | null; action: string; workflow_id: number | null; workflow_name: string | null;
+  run_id: number | null; user_id: number | null; user_name: string; detail: Record<string, unknown>;
+}
+export interface WfStats {
+  days: number; total_runs: number; simulations: number; completed: number; failed: number; in_progress: number;
+  cancelled: number; success_rate: number | null; avg_duration_seconds: number | null; pending_approvals: number;
+  enabled_workflows: number; minutes_saved_estimate: number;
+  per_day: { date: string; completed: number; failed: number; other: number }[];
+  most_failing: { workflow_id: number; name: string; runs: number; failed: number; success_rate: number | null }[];
+  most_run: { workflow_id: number; name: string; runs: number; failed: number; success_rate: number | null }[];
 }
 export interface WfVersion {
   version: number; name: string; created_by_id: number | null; created_at: string | null; trigger_type: TriggerType;
@@ -100,6 +117,12 @@ export const workflowsApi = {
   run: (id: number, payload: Record<string, unknown>, dryRun = false) =>
     apiClient.post<Run>(`/workflows/${id}/run`, { payload, dry_run: dryRun }).then((r) => r.data),
   resumeRun: (runId: number, skip = false) => apiClient.post<Run>(`/workflows/runs/${runId}/resume`, { skip }).then((r) => r.data),
+  stats: (days = 30) => apiClient.get<WfStats>('/workflows/stats', { params: { days } }).then((r) => r.data),
+  audit: (workflowId?: number, limit = 100) =>
+    apiClient.get<AuditEntry[]>('/workflows/audit', { params: { workflow_id: workflowId, limit } }).then((r) => r.data),
+  exportWorkflow: (id: number) => apiClient.get<Record<string, unknown>>(`/workflows/${id}/export`).then((r) => r.data),
+  importWorkflow: (doc: unknown) =>
+    apiClient.post<Workflow & { warnings: string[]; errors: string[] }>('/workflows/import', doc).then((r) => r.data),
   versions: (id: number) => apiClient.get<WfVersion[]>(`/workflows/${id}/versions`).then((r) => r.data),
   version: (id: number, v: number) => apiClient.get<WfVersion>(`/workflows/${id}/versions/${v}`).then((r) => r.data),
   restoreVersion: (id: number, v: number) =>
@@ -133,3 +156,14 @@ export const STATUS_TONE: Record<string, string> = {
   pending: 'var(--color-warning)', approved: 'var(--color-success)', rejected: 'var(--color-danger)',
   expired: 'var(--color-muted)',
 };
+
+/** Save a workflow export as a .json file in the browser. */
+export function downloadJson(doc: unknown, name: string) {
+  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${name.replace(/[^\w.-]+/g, '_').slice(0, 80) || 'workflow'}.caiva-workflow.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}

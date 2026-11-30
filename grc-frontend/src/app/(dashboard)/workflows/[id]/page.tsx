@@ -14,13 +14,13 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   ArrowDown, ArrowLeft, ArrowRight, BookmarkPlus, CheckCircle2, Clock, Copy, Flag, FlaskConical, GitBranch, GitFork, History, KeyRound, LayoutGrid,
-  CalendarClock, Hourglass, Layers, Loader2, Play, Repeat, Save, Variable, Workflow as WorkflowIcon,
+  CalendarClock, Download, Hourglass, Layers, Loader2, Lock, Play, Repeat, Save, ScrollText, Variable, Workflow as WorkflowIcon,
   ShieldCheck, Split, Trash2, UserCheck, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { useToast } from '@/components/ui';
 import {
-  workflowsApi, wfError, type ActionDef, type BusinessHours, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
+  downloadJson, workflowsApi, wfError, type ActionDef, type BusinessHours, type Catalog, type FlowDirection, type NodeType, type ParamDef, type Rule, type RuleSet, type TriggerType,
   type WfGraph, type WfNode, type WfUser, type Workflow,
 } from '@/lib/workflowsApi';
 import { NEXT, autoLayout, outputsOf } from '@/lib/workflowLayout';
@@ -29,6 +29,9 @@ import RunDetail from '../_components/RunDetail';
 import { RunsTable } from '../_components/RunsTable';
 import { BuilderGuide } from '../_components/HowItWorks';
 import VersionHistory from '../_components/VersionHistory';
+import { RowActionsMenu } from '../../assets/_workspace/RowActionsMenu';
+import ActivityLog from '../_components/ActivityLog';
+
 
 // ── node look & outputs ────────────────────────────────────────────────────
 
@@ -165,7 +168,9 @@ function Field({ label, children, help }: { label: string; children: React.React
   );
 }
 
-function UsersPicker({ users, value, onChange, single }: { users: WfUser[]; value: unknown; onChange: (v: unknown) => void; single?: boolean }) {
+function UsersPicker({ users, value, onChange, single, plain }: {
+  users: WfUser[]; value: unknown; onChange: (v: unknown) => void; single?: boolean; plain?: boolean;  // plain: real users only, no {{field}}
+}) {
   const isTemplate = typeof value === 'string' && value.includes('{{');
   const ids = Array.isArray(value) ? (value as number[]) : typeof value === 'number' ? [value] : [];
   if (isTemplate) {
@@ -194,7 +199,7 @@ function UsersPicker({ users, value, onChange, single }: { users: WfUser[]; valu
           ))}
         </div>
       )}
-      <button type="button" className="mt-1 text-[11px] underline text-[var(--color-muted)]" onClick={() => onChange('{{payload.}}')}>Use a field from the data instead</button>
+      {!plain && <button type="button" className="mt-1 text-[11px] underline text-[var(--color-muted)]" onClick={() => onChange('{{payload.}}')}>Use a field from the data instead</button>}
     </div>
   );
 }
@@ -306,7 +311,8 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   const { fitView } = useReactFlow();
   const updateNodeInternals = useUpdateNodeInternals();
   const { toast } = useToast();
-  const readOnly = wf.system;
+  const readOnly = wf.system || wf.can_edit === false;
+  const canRun = wf.can_run !== false;
   const [meta, setMeta] = useState<WfMeta>({
     name: wf.name, description: wf.description, trigger_type: wf.trigger_type, trigger_event: wf.trigger_event,
     schedule_cron: wf.schedule_cron, max_concurrent_runs: wf.max_concurrent_runs ?? null,
@@ -328,6 +334,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   const [dir, setDir] = useState<FlowDirection>(graph.direction === 'LR' ? 'LR' : 'TB');
   const [tplOpen, setTplOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [panel, setPanel] = useState<'access' | 'activity' | null>(null);
   const [fitPending, setFitPending] = useState(false);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
@@ -467,7 +474,7 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
   };
 
   const testRun = async (dryRun = false) => {
-    if (dirty && !(await save())) return;
+    if (dirty && !readOnly && !(await save())) return;
     let payload: Record<string, unknown> = {};
     try {
       payload = sample.trim() ? JSON.parse(sample) : {};
@@ -561,13 +568,16 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
         <button className={btnGhost} onClick={() => setHistoryOpen(true)} title="Earlier versions of this workflow; restore one">
           <History size={14} /> History
         </button>
-        <button className={btnGhost} onClick={duplicate} disabled={busy !== null} title="Make an editable copy (switched off)">
-          {busy === 'dup' ? <Loader2 size={14} className="animate-spin" /> : <Copy size={14} />} Duplicate
-        </button>
-        <button className={btnGhost} onClick={async () => { if (!dirty || (await save())) setTplOpen(true); }} disabled={busy !== null}
-          title="Keep this flow in the Templates tab so anyone in the workspace can start from it">
-          <BookmarkPlus size={14} /> Save as template
-        </button>
+        <RowActionsMenu label="More" title="More actions for this workflow" actions={[
+          { key: 'access', label: 'Access (who can edit / run)', icon: Lock, onClick: () => setPanel('access') },
+          { key: 'activity', label: 'Activity', icon: ScrollText, onClick: () => setPanel('activity') },
+          { key: 'dup', label: 'Duplicate', icon: Copy, onClick: duplicate },
+          { key: 'tpl', label: 'Save as template', icon: BookmarkPlus,
+            onClick: async () => { if (readOnly || !dirty || (await save())) setTplOpen(true); } },
+          { key: 'exp', label: 'Export (.json)', icon: Download, onClick: async () => {
+            try { downloadJson(await workflowsApi.exportWorkflow(wf.id), meta.name); } catch (e) {
+              toast({ title: 'Could not export', message: wfError(e), type: 'error' }); } } },
+        ]} />
         {!readOnly && (
           <button className={btnPrimary} style={{ background: ACCENT }} onClick={save} disabled={busy !== null}>
             {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
@@ -577,7 +587,8 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
       <BuilderGuide />
       {readOnly && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-subtle)] p-3 text-sm text-[var(--color-muted)]">
-          Built-in workflow used by CAIVA (CTEM &ldquo;Assign fix&rdquo;). You can view it and turn it off, but not edit it.
+          {wf.system ? <>Built-in workflow used by CAIVA (CTEM &ldquo;Assign fix&rdquo;). You can view it and turn it off, but not edit it.</>
+            : <>You can view this workflow, but only its editors can change it. Ask the owner to add you under Access.</>}
         </div>
       )}
       {errors.length > 0 && (
@@ -958,10 +969,10 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
           <textarea ref={sampleRef} className={`${inputCls} min-h-[140px] font-mono text-xs`} value={sample}
             onChange={(e) => { setSample(e.target.value); setAskData(false); }} />
           <div className="mt-2 flex flex-wrap gap-2">
-            <button className={btnPrimary} style={{ background: ACCENT }} onClick={() => testRun(false)} disabled={busy !== null || readOnly}>
+            <button className={btnPrimary} style={{ background: ACCENT }} onClick={() => testRun(false)} disabled={busy !== null || !canRun || wf.system}>
               {busy === 'run' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} Run now
             </button>
-            <button className={btnGhost} onClick={() => testRun(true)} disabled={busy !== null || readOnly}
+            <button className={btnGhost} onClick={() => testRun(true)} disabled={busy !== null || !canRun || wf.system}
               title="Show what every step would do, without doing it: nothing is changed and nobody is notified">
               {busy === 'sim' ? <Loader2 size={14} className="animate-spin" /> : <FlaskConical size={14} />} Simulate
             </button>
@@ -973,11 +984,76 @@ function Builder({ wf, catalog, users, onReload }: { wf: Workflow; catalog: Cata
         </div>
       </div>
       {runId != null && <RunDetail runId={runId} onClose={() => setRunId(null)} />}
+      {panel === 'access' && <AccessDialog wf={wf} users={users} canEdit={!readOnly} onClose={() => setPanel(null)} />}
+      {panel === 'activity' && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-[var(--color-overlay)]" onClick={() => setPanel(null)}>
+          <aside role="dialog" aria-label="Activity" className="h-full w-full max-w-md overflow-y-auto bg-[var(--color-surface)] p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center gap-2">
+              <ScrollText size={17} style={{ color: ACCENT }} />
+              <h2 className="text-base font-semibold text-[var(--color-text)]">Activity</h2>
+              <button className={`${btnRow} ml-auto`} onClick={() => setPanel(null)} aria-label="Close"><X size={14} /></button>
+            </div>
+            <ActivityLog workflowId={wf.id} compact />
+          </aside>
+        </div>
+      )}
       {historyOpen && (
         <VersionHistory wf={wf} dirty={dirty} onClose={() => setHistoryOpen(false)}
           onRestored={async () => { setHistoryOpen(false); await qc.refetchQueries({ queryKey: ['wf', wf.id] }); onReload(); }} />
       )}
       {tplOpen && <SaveTemplateDialog wf={wf} name={meta.name} description={meta.description ?? ''} onClose={() => setTplOpen(false)} />}
+    </div>
+  );
+}
+
+function AccessDialog({ wf, users, canEdit, onClose }: { wf: Workflow; users: WfUser[]; canEdit: boolean; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [editors, setEditors] = useState<number[]>(wf.access?.editors ?? []);
+  const [runners, setRunners] = useState<number[]>(wf.access?.runners ?? []);
+  const [busy, setBusy] = useState(false);
+  const creator = users.find((u) => u.id === wf.created_by_id);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await workflowsApi.update(wf.id, { access: { editors, runners } });
+      qc.invalidateQueries({ queryKey: ['wf', wf.id] });
+      qc.invalidateQueries({ queryKey: ['wf-list'] });
+      toast({ title: 'Access saved', type: 'success' });
+      onClose();
+    } catch (e) {
+      toast({ title: 'Could not save access', message: wfError(e), type: 'error' });
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Access" onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl">
+        <div className="mb-2 flex items-center gap-2">
+          <Lock size={16} style={{ color: ACCENT }} />
+          <span className="font-semibold text-[var(--color-text)]">Who can change or run this workflow</span>
+          <button type="button" className="ml-auto" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <p className="mb-3 text-xs text-[var(--color-muted)]">
+          Leave both lists empty and everyone with Workflows permission can change and run it.
+          Once you pick people, only they, {creator ? `${creator.name} (creator)` : 'the creator'} and administrators can.
+          Anyone with Workflows access can still view it.
+        </p>
+        <fieldset disabled={!canEdit}>
+          <Field label="Editors (change, turn on/off, delete, run)"><UsersPicker plain users={users} value={editors} onChange={(v) => setEditors(v as number[])} /></Field>
+          <Field label="Runners (run and retry only)"><UsersPicker plain users={users} value={runners} onChange={(v) => setRunners(v as number[])} /></Field>
+        </fieldset>
+        <div className="flex justify-end gap-2">
+          <button type="button" className={btnGhost} onClick={onClose}>{canEdit ? 'Cancel' : 'Close'}</button>
+          {canEdit && (
+            <button className={btnPrimary} style={{ background: ACCENT }} onClick={save} disabled={busy}>
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />} Save access
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -21,10 +21,10 @@ from grc.modules.workflows import engine, runtime
 from grc.modules.workflows import formulas as F
 from grc.modules.workflows import router as R
 from grc.modules.workflows.models import (
-    WfApproval, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion,
+    WfApproval, WfAudit, WfEvent, WfRun, WfStep, WfTemplate, WfWorkflow, WfWorkflowVersion,
 )
 
-TABLES = (WfWorkflow, WfRun, WfStep, WfEvent, WfApproval, WfTemplate, WfWorkflowVersion, WorkflowNotification)
+TABLES = (WfWorkflow, WfRun, WfStep, WfEvent, WfApproval, WfTemplate, WfWorkflowVersion, WfAudit, WorkflowNotification)
 
 
 def N(i, t, cfg=None):
