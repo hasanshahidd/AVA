@@ -661,6 +661,16 @@ def refresh_token(
     return response
 
 
+def _idle_minutes(db: Session) -> Optional[int]:
+    """The tenant's idle sign-out window, or None when the policy can't be read (the UI keeps its default)."""
+    try:
+        from ..services.password_policy import get_active_password_policy
+        return get_active_password_policy(db).session_idle_timeout_minutes
+    except Exception:  # noqa: BLE001 — /auth/me must never fail over the policy
+        db.rollback()
+        return None
+
+
 @router.get("/me")
 def get_me(
     request: Request,
@@ -742,6 +752,8 @@ def get_me(
             "slug": tenant.slug if tenant else None,
             "subdomain": tenant.subdomain if tenant else None,
         },
+        # the dashboard's idle sign-out reads it here: /admin/password-policy 401s for some sessions (QA r10 #10)
+        "session_idle_timeout_minutes": _idle_minutes(db),
     }
 
     if should_refresh_token(payload):
