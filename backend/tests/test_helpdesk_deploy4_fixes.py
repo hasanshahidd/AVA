@@ -242,3 +242,27 @@ def test_risk_scale_merges_a_matrix_saved_twice_in_different_case():
     impact, like = R._pick("2", sc["matrix"]["impacts"]), R._pick("high", sc["matrix"]["likelihoods"])
     assert sc["matrix"]["grid"][(impact, like)] == "High"   # the newest row wins
     assert sc["matrix"]["grid"][("High", "Low")] == "medium"
+
+
+# ─── V7: archived / rejected articles leave To review; Reject archives (never deletes) ──
+def test_archived_and_rejected_captures_leave_the_review_queue(kb_db, ai):
+    kb_db.add(HDKBCaptureSettings(tenant_id=1, mode="draft"))
+    kb_db.commit()
+    row = kb_capture.capture(kb_db, 1, 1)
+    assert [i["status"] for i in kb_capture.list_captured(kb_db, 1, "review")["items"]] == ["review"]
+    kb_db.get(HDArticle, row.article_id).status = "Archived"  # archived from the article page
+    kb_db.commit()
+    out = kb_capture.list_captured(kb_db, 1, "review")
+    assert out["items"] == [] and out["counts"]["review"] == 0
+    assert [i["status"] for i in kb_capture.list_captured(kb_db, 1, "skipped")["items"]] == ["rejected"]
+
+
+def test_reject_archives_with_the_reason(kb_db, ai):
+    kb_db.add(HDKBCaptureSettings(tenant_id=1, mode="draft"))
+    kb_db.commit()
+    row = kb_capture.capture(kb_db, 1, 1)
+    kb_capture.reject(kb_db, 1, row, "author@x", "Duplicate of the VPN article")
+    art = kb_db.get(HDArticle, row.article_id)
+    assert art is not None and art.status == "Archived"          # kept, not deleted
+    assert row.state == "rejected" and row.reason == "Rejected: Duplicate of the VPN article"
+    assert kb_capture.list_captured(kb_db, 1, "review")["items"] == []

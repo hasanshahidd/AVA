@@ -326,9 +326,28 @@ def discard(db: Session, tid, row: HDKBCapture, actor: Optional[str]) -> None:
     db.commit()
 
 
+def reject(db: Session, tid, row: HDKBCapture, actor: Optional[str], reason: str) -> None:
+    """Deploy 4: a KB author turns the AI article down without deleting it: it is archived (kept, out of every
+    reader's view) and leaves To review, with the reason under Skipped."""
+    article = kb._get_article(db, tid, str(row.article_id)) if row.article_id else None
+    if article is None:
+        raise HTTPException(status_code=404, detail="The article no longer exists.")
+    if article.status == "Published" and is_public(article):
+        raise HTTPException(status_code=400, detail="This article is already on the portal; archive it from the article.")
+    kb.update_article(db, tid, str(article.id), actor, {"status": "Archived"})  # commits
+    row.state, row.reviewed_by, row.reason = "rejected", actor, (f"Rejected: {reason.strip()}" if reason.strip()
+                                                                 else "Rejected by a reviewer")[:255]
+    db.commit()
+    hd_audit(db, tenant_id=tid, actor_email=actor, action="kb.capture.reject", entity="article",
+             entity_id=article.id, after={"ticket_id": row.ticket_id, "reason": reason.strip()[:200]})
+    db.commit()
+
+
 def _status(row: HDKBCapture, article: Optional[HDArticle]) -> str:
     if row.state == "queued":
         return "writing"
+    if row.state == "rejected" or (article is not None and article.status == "Archived"):
+        return "rejected"  # deploy 4: archived or rejected articles are out of To review
     if row.state in ("drafted", "published"):
         if article is None:
             return "discarded"
@@ -339,7 +358,7 @@ def _status(row: HDKBCapture, article: Optional[HDArticle]) -> str:
 
 
 _VIEWS = {"review": ("writing", "review", "portal_review"), "published": ("published",),
-          "skipped": ("skipped", "failed", "discarded")}
+          "skipped": ("skipped", "failed", "discarded", "rejected")}
 
 
 EXCERPT_CHARS = 280
@@ -432,6 +451,18 @@ def r_discard(capture_id: int, db: Session = Depends(get_db),
               user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
     tid = tenant_id(db)
     discard(db, tid, _get_row(db, tid, capture_id), user.email)
+    return {"ok": True}
+
+
+class RejectBody(BaseModel):
+    reason: str = Field("", max_length=500)
+
+
+@router.post("/kb/captured/{capture_id}/reject")
+def r_reject(capture_id: int, body: RejectBody, db: Session = Depends(get_db),
+             user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_author)):
+    tid = tenant_id(db)
+    reject(db, tid, _get_row(db, tid, capture_id), user.email, body.reason)
     return {"ok": True}
 
 

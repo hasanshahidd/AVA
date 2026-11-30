@@ -15,11 +15,11 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, CheckCircle2, Loader2, Pencil, Settings2, Sparkles, Tag, Ticket, Trash2, RotateCcw } from "lucide-react";
+import { Archive, BookOpen, CheckCircle2, Loader2, Pencil, Settings2, Sparkles, Tag, Ticket, Trash2, RotateCcw } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { apiClient } from "@/lib/api";
 import { Chip, Empty, ErrorBanner, Loading, PageHeader, RefreshBtn, timeAgo, useHd } from "../_ui";
-import { Btn, Field, FormError, Input, Modal, Select, hdCall } from "../_admin";
+import { Btn, Field, FormError, Input, Modal, Select, Textarea, hdCall } from "../_admin";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { isEmptyHtml } from "@/components/editor/content";
@@ -53,6 +53,7 @@ const VIEWS: { key: View; label: string }[] = [
 ];
 const STATUS_LABEL: Record<string, string> = {
   writing: "AI is writing", review: "Draft", portal_review: "Agents only", published: "Published", skipped: "Skipped", failed: "Failed", discarded: "Discarded",
+  rejected: "Rejected",
 };
 
 function SettingsModal({ s, onClose, onSaved }: { s: Settings; onClose: () => void; onSaved: () => void }) {
@@ -101,6 +102,30 @@ function SettingsModal({ s, onClose, onSaved }: { s: Settings; onClose: () => vo
           </div>
         </Field>
       </div>
+    </Modal>
+  );
+}
+
+/** deploy 4: turn an AI article down without deleting it: it is archived and leaves To review, with the reason. */
+function RejectModal({ item, onClose, onDone }: { item: Item; onClose: () => void; onDone: (msg: string) => void }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true); setErr(null);
+    const r = await hdCall("post", `/helpdesk/kb/captured/${item.id}/reject`, { reason: reason.trim() });
+    setBusy(false);
+    if (!r.ok) return setErr(r.error || "Couldn't reject the article.");
+    onDone("Rejected: the article is archived and listed under Skipped.");
+  };
+  return (
+    <Modal open onClose={() => !busy && onClose()} title="Reject this article?"
+      subtitle="It is archived, not deleted: nobody sees it, and it moves to Skipped with your reason."
+      footer={<><Btn onClick={onClose} disabled={busy}>Cancel</Btn><Btn variant="primary" icon={<Archive size={14} />} busy={busy} onClick={go}>Reject</Btn></>}>
+      <FormError msg={err} />
+      <Field label="Reason" hint="Optional: e.g. already covered by another article, or the fix was specific to one user.">
+        <Textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} rows={3} autoFocus />
+      </Field>
     </Modal>
   );
 }
@@ -201,6 +226,7 @@ export function ReviewQueue() {
   const canAuthor = hasPermission("helpdesk:kb:author");
   const canManage = hasPermission("helpdesk:settings:manage");
   const [editing, setEditing] = useState<Item | null>(null);
+  const [rejecting, setRejecting] = useState<Item | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -321,6 +347,8 @@ export function ReviewQueue() {
                 <div className="flex justify-end gap-2 pt-1">
                   {["review", "portal_review"].includes(it.status) ? <>
                     <Btn variant="danger" icon={<Trash2 size={14} />} disabled={busyId === it.id} onClick={() => discard(it)}>Discard</Btn>
+                    <Btn icon={<Archive size={14} />} disabled={busyId === it.id} onClick={() => setRejecting(it)}
+                      title="Archive it with a reason (kept, not deleted)">Reject</Btn>
                     <Btn icon={<Pencil size={14} />} disabled={busyId === it.id} onClick={() => setEditing(it)}>Edit</Btn>
                     <Btn variant="primary" icon={<CheckCircle2 size={14} />} busy={busyId === it.id} onClick={() => approve(it)}>
                       {it.status === "portal_review" ? "Approve for portal" : "Approve"}
@@ -334,6 +362,8 @@ export function ReviewQueue() {
       )}
       {editing && <ReviewModal item={editing} onClose={() => setEditing(null)}
         onDone={(msg) => { setEditing(null); setNote(msg); reload(); }} />}
+      {rejecting && <RejectModal item={rejecting} onClose={() => setRejecting(null)}
+        onDone={(msg) => { setRejecting(null); setNote(msg); reload(); }} />}
       {settingsOpen && s && <SettingsModal s={s} onClose={() => setSettingsOpen(false)}
         onSaved={() => { setSettingsOpen(false); setNote("Settings saved."); reload(); }} />}
     </div>
