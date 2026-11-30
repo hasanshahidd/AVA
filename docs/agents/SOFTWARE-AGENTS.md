@@ -67,6 +67,22 @@ Query: `software_key` (a software_key **or** a product name: `postgresql-18`, `P
   host), creating that child if it does not exist yet. This works the same for hosts CAIVA knew only agentless.
 * 404 when an asset id is not in the tenant; 400 when `child_asset_id` is not on `host_asset_id`.
 
+Extra query params: `name` (product name, used when `software_key` maps to nothing) and `issue=false` (preview:
+the card only, `install: null`, no token minted; the drawer uses it before the software asset exists).
+
+### Through the host's OS agent (agent-managed hosts)
+
+Track as asset -> Agent on a host that runs the OS agent queues `agent_software_scan` on the new asset.
+`GET /agents/jobs` returns it under `software: [{asset_id, software_key, name, version, library_key, level, spec}]`;
+the OS agent (from the next agent release; the current 1.3.2 ignores it) runs the same collector and posts
+`POST /agents/software-results {asset_id, result: <software report>}`, which lands on the asset exactly like a
+software agent report. A software agent report also flips the asset's "Waiting for the agent".
+
+### Logs
+
+Agent tokens never reach a log line: `services/log_redact.py` masks `enr_…` / `aak_…` as `enr_***` / `aak_***` in
+every record (uvicorn access log included).
+
 ### `GET /agents/software-agents/status/{agent_id}`
 
 ```json
