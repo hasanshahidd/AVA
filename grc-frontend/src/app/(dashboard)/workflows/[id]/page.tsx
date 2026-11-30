@@ -8,7 +8,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState, useReactFlow, useUpdateNodeInternals,
+  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useUpdateNodeInternals,
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -91,6 +91,7 @@ function StepNode({ data, selected }: NodeProps<Node<StepData>>) {
   );
 }
 const nodeTypes = { step: StepNode };
+const MIN_ZOOM = 0.15; // long flows (10+ steps across) must still fit on screen
 
 // ── graph <-> React Flow ───────────────────────────────────────────────────
 
@@ -257,6 +258,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
   const [secret, setSecret] = useState<string | null>(null);
   const [dir, setDir] = useState<FlowDirection>(graph.direction === 'LR' ? 'LR' : 'TB');
   const [tplOpen, setTplOpen] = useState(false);
+  const [fitPending, setFitPending] = useState(false);
 
   const triggerDef = catalog.triggers.find((t) => t.event === meta.trigger_event);
 
@@ -324,9 +326,21 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
     setDir(d);
     setNodes((ns) => autoLayout(ns, edges, d));
     setDirty(true);
-    // handles moved (bottom <-> right): React Flow must re-measure them before edges redraw
-    setTimeout(() => { updateNodeInternals(nodes.map((n) => n.id)); fitView({ maxZoom: 1, padding: 0.3, duration: 300 }); }, 50);
+    setFitPending(true);
   };
+
+  // after a re-layout: once every step is measured, re-measure the moved handles
+  // (bottom <-> right) so arrows redraw, then zoom to show the whole flow
+  const nodesReady = useNodesInitialized();
+  useEffect(() => {
+    if (!fitPending || !nodesReady) return;
+    const raf = requestAnimationFrame(() => {
+      updateNodeInternals(nodes.map((n) => n.id));
+      fitView({ maxZoom: 1, minZoom: MIN_ZOOM, padding: 0.2, duration: 300 });
+      setFitPending(false);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [fitPending, nodesReady, nodes, fitView, updateNodeInternals]);
 
   const duplicate = async () => {
     if (dirty && !(await save())) return;
@@ -524,7 +538,7 @@ function Builder({ wf, catalog, users }: { wf: Workflow; catalog: Catalog; users
               <LayoutGrid size={12} /> Auto-arrange
             </button>
           </div>
-          <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }}
+          <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView minZoom={MIN_ZOOM} fitViewOptions={{ maxZoom: 1, minZoom: MIN_ZOOM, padding: 0.2 }}
             onNodesChange={readOnly ? undefined : (c) => { onNodesChange(c); if (c.some((x) => x.type !== 'select' && x.type !== 'dimensions')) setDirty(true); }}
             onEdgesChange={readOnly ? undefined : (c) => { onEdgesChange(c); if (c.some((x) => x.type === 'remove')) setDirty(true); }}
             onConnect={readOnly ? undefined : onConnect}
