@@ -92,3 +92,21 @@ def test_thin_notes_and_no_replies_are_skipped_with_the_reason(db):
 def test_skipped_code_says_so(db):
     t = _ticket(db, "<p>Requester withdrew the request before we started.</p>", code="Cancelled by requester")
     assert "set to be skipped" in kb_capture.skip_reason(db, 1, t, SETTINGS)
+
+
+# ─── #27: an approved RCA becomes the article, section by section ────────────
+def test_rca_article_has_every_section():
+    from grc.modules.helpdesk_native import kb_draft
+    t = SimpleNamespace(symptom="Redis refuses connections", description=None, subject="Redis down",
+                        workaround="Fail over to the replica")
+    report = {"probable_cause": {"statement": "maxclients reached after the pool leak"},
+              "fix_steps": [{"action": "Raise maxclients", "kind": "configuration", "command": "CONFIG SET maxclients 20000"},
+                            {"action": "Patch the pool leak", "kind": "command", "command": ""},
+                            {"action": "Check connected_clients stays under 5000", "kind": "verification", "command": ""}]}
+    body = kb_draft.rca_content(t, report, "Connection pool leak exhausted maxclients")
+    assert [l for l in body.splitlines() if l.startswith("## ")] == \
+        ["## Symptom", "## Root cause", "## Workaround", "## Fix steps", "## Verification"]
+    assert "Connection pool leak exhausted maxclients" in body          # the APPROVED cause wins
+    assert "1. Raise maxclients `CONFIG SET maxclients 20000`\n2. Patch the pool leak" in body
+    assert "1. Check connected_clients stays under 5000" in body
+    assert kb_draft.rca_content(t, {}, None) is None                     # nothing to say: no article from it
