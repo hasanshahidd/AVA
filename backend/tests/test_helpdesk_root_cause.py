@@ -1,0 +1,206 @@
+"""rd-rca-kb (owner decision A): where root cause analysis lives per ITIL process. Problems and major incidents
+keep their own RCA; any incident (and a failed / rolled-back change) finds its root cause through a Problem,
+whose RCA covers all its linked tickets and feeds the incident report; a service request never gets one; a
+closed or cancelled ticket can only view. The LLM is a fake client: no network."""
+import os
+
+os.environ.setdefault("SESSION_SECRET", "test-hd-root-cause")
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from grc.models import (
+    AuditLog, GRCUser, HDBusinessService, HDChangeCategory, HDCIRelationship, HDCommunication, HDConfigurationItem,
+    HDIncidentCategory, HDPriorityMatrix, HDProblemCategory, HDRcaAnalysis, HDRcaAudit, HDRcaDelivery, HDRcaEpisode,
+    HDRcaFix, HDRcaHint, HDRcaIncidentReport, HDRcaPendingReanalysis, HDRcaPlaybook, HDRcaRoute, HDRcaSettings,
+    HDTicket, HDTicketActivity, HDTicketCI, HDTicketComment, HDTicketPriority, HDTicketStatus, HDTicketWorklog,
+    IntegrationConnection, ITAsset, SyncHistory, Tenant, get_db,
+)
+from grc.modules.helpdesk_native import common, root_cause
+from grc.modules.helpdesk_native.root_cause import rules
+from grc.modules.itsm_integrations.models import ItsmAlertLink
+
+from test_helpdesk_rca import FakeClient, _answer  # noqa: F401 — the RCA tests' fake LLM
+
+AGENT = "analyst@bank.local"
+
+
+# ─── the rules, per process and state ────────────────────────────────────────
+def _t(process="incident", status="Open", priority=None, major=False, pir=None):
+    return SimpleNamespace(process=process, status=status, priority=priority, is_major=major,
+                           pir=json.dumps(pir) if pir else None)
+
+
+@pytest.mark.parametrize("ticket,linked,expect", [
+    (_t("problem"), False, ("own", True, False)),
+    (_t(major=True), False, ("own", True, False)),
+    (_t("problem", status="Closed"), False, ("own", True, False)),  # its RCA stays viewable
+    (_t(), False, ("problem", False, True)),                         # any incident, on request
+    (_t(priority="P1 – Critical"), False, ("problem", True, True)),  # P1/P2: the tab shows
+    (_t(priority="P2 – High"), False, ("problem", True, True)),
+    (_t(priority="P3 – Medium"), False, ("problem", False, True)),
+    (_t(), True, ("problem", True, False)),                          # linked: the problem's RCA covers it
+    (_t(status="Closed", priority="P1"), False, ("problem", True, False)),
+    (_t(status="Cancelled"), True, ("problem", True, False)),        # view only
+    (_t(status="Resolved"), False, ("problem", False, True)),        # resolved may still look for the cause
+    (_t("change", pir={"outcome": "failed"}), False, ("problem", True, True)),
+    (_t("change", pir={"outcome": "rolled_back"}), False, ("problem", True, True)),
+    (_t("change", pir={"outcome": "successful"}), False, ("problem", False, False)),
+    (_t("change"), False, ("problem", False, False)),
+    (_t("change", status="Closed", pir={"outcome": "failed"}), False, ("problem", True, False)),
+    (_t("service_request"), False, ("none", False, False)),
+    (_t("service_request"), True, ("none", False, False)),           # never, even when linked
+])
+def test_rules(ticket, linked, expect):
+    r = rules(ticket, linked)
+    assert (r["mode"], r["tab"], r["find"]) == expect
+    assert (r["why"] is None) == (r["find"] or r["mode"] == "own")
+
+
+# ─── the endpoint ────────────────────────────────────────────────────────────
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for m in (Tenant, GRCUser, HDTicketPriority, HDPriorityMatrix, HDTicketStatus, HDTicket, HDTicketActivity,
+              HDTicketComment, HDCommunication, HDTicketWorklog, HDTicketCI, HDBusinessService, HDConfigurationItem,
+              HDCIRelationship, ITAsset, AuditLog, IntegrationConnection, SyncHistory, ItsmAlertLink,
+              HDIncidentCategory, HDProblemCategory, HDChangeCategory, HDRcaAnalysis, HDRcaEpisode, HDRcaPlaybook,
+              HDRcaFix, HDRcaIncidentReport, HDRcaHint, HDRcaPendingReanalysis, HDRcaRoute, HDRcaDelivery,
+              HDRcaAudit, HDRcaSettings):
+        m.__table__.create(engine)
+    s = sessionmaker(bind=engine)()
+    s.add(Tenant(id=1, name="Bank A", slug="bank-a"))
+    s.add_all([HDTicketStatus(id=1, tenant_id=1, label_agent="Open", category="Open"),
+               HDTicketStatus(id=2, tenant_id=1, label_agent="Closed", category="Resolved"),
+               HDTicketStatus(id=3, tenant_id=1, label_agent="Cancelled", category="Resolved")])
+    s.commit()
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    from grc.modules.helpdesk_native.rca.ai import client as ai_client
+    from grc.modules.helpdesk_native.rca.rca import analysis
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-" + "x" * 24)
+    monkeypatch.setenv("AVACOM_RCA_DRILLDOWN", "false")
+    fake = FakeClient(_answer())
+    monkeypatch.setattr(ai_client, "for_tenant",
+                        lambda tenant_id, model=None, **options: ai_client.Connection(fake, "gpt-test", "server"))
+    monkeypatch.setattr(analysis, "_executor", SimpleNamespace(submit=lambda fn, *args: fn(*args)))
+    return fake
+
+
+@pytest.fixture
+def client(db, monkeypatch):
+    monkeypatch.setattr(root_cause, "tenant_id", lambda db: 1)
+    app = FastAPI()
+    app.include_router(root_cause.router)
+    app.dependency_overrides[get_db] = lambda: db
+    for gate in (common.require_view, common.require_edit, common.require_processes_manage):
+        app.dependency_overrides[gate] = lambda: True
+    app.dependency_overrides[common.current_user_email] = lambda: AGENT
+    return TestClient(app)
+
+
+def _ticket(db, **fields) -> HDTicket:
+    t = HDTicket(tenant_id=1, subject=fields.pop("subject", "Card payments failing"), status_id=fields.pop("status_id", 1),
+                 process=fields.pop("process", "incident"), raised_by="teller@bank.local", **fields)
+    db.add(t)
+    db.commit()
+    return t
+
+
+def test_find_root_cause_raises_a_problem_links_it_and_runs_the_rca(db, client, ai):
+    inc = _ticket(db, description="Gateway returns TLS errors")
+    r = client.post(f"/helpdesk/tickets/{inc.id}/find-root-cause", json={})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["created"] and out["rca_started"] and out["note"] is None
+    problem = db.get(HDTicket, int(out["problem"]))
+    assert problem.process == "problem" and json.loads(problem.linked_incident_ids) == [inc.id]
+    assert db.query(HDRcaAnalysis).filter_by(incident_id=problem.id).count() == 1
+    assert "rca.find_root_cause" in {a.action for a in db.query(AuditLog).all()}
+    # the incident's RCA tab now shows the problem's RCA; a second find is refused (one problem covers it)
+    view = client.get(f"/helpdesk/tickets/{inc.id}/root-cause").json()
+    assert view["rules"] == {"mode": "problem", "tab": True, "find": False, "why": root_cause.WHY_LINKED}
+    assert view["problem"]["name"] == str(problem.id)
+    assert view["problem"]["analysis"]["status"] == "done"
+    assert view["problem"]["analysis"]["cause"].startswith("The rotated certificate")
+    assert client.post(f"/helpdesk/tickets/{inc.id}/find-root-cause", json={}).status_code == 400
+
+
+def test_link_to_an_open_problem_the_agent_picks_and_the_suggestion(db, client, ai):
+    cat = HDIncidentCategory(tenant_id=1, key="pay", name="Payments", level="category")
+    db.add(cat)
+    db.commit()
+    first = _ticket(db, incident_category_id=cat.id, business_service_id=7)
+    problem = _ticket(db, process="problem", subject="Payments keep failing", linked_incident_ids=json.dumps([first.id]))
+    closed = _ticket(db, process="problem", subject="Old", status_id=2, status_category="Resolved")
+    second = _ticket(db, incident_category_id=cat.id, business_service_id=7)
+    picks = client.get(f"/helpdesk/tickets/{second.id}/root-cause").json()["candidates"]
+    assert [c["name"] for c in picks] == [str(problem.id)] and picks[0]["suggested"]  # closed one not offered
+    assert client.post(f"/helpdesk/tickets/{second.id}/find-root-cause",
+                       json={"problem": str(closed.id)}).status_code == 400
+    r = client.post(f"/helpdesk/tickets/{second.id}/find-root-cause", json={"problem": str(problem.id)}).json()
+    assert r["created"] is False and r["problem"] == str(problem.id)
+    db.refresh(problem)
+    assert json.loads(problem.linked_incident_ids) == [first.id, second.id]
+
+
+@pytest.mark.parametrize("fields,status", [
+    ({"process": "service_request"}, 400),
+    ({"status_id": 3}, 400),                                       # cancelled: view only
+    ({"status_id": 2}, 400),                                       # closed
+    ({"is_major": True}, 400),                                     # runs its own RCA
+    ({"process": "change", "pir": json.dumps({"outcome": "successful"})}, 400),
+])
+def test_refused(db, client, fields, status):
+    t = _ticket(db, **fields)
+    r = client.post(f"/helpdesk/tickets/{t.id}/find-root-cause", json={})
+    assert r.status_code == status and r.json()["detail"]
+    assert db.query(HDTicket).filter_by(process="problem").count() == 0
+
+
+def test_failed_change_raises_its_problem(db, client, ai):
+    change = _ticket(db, process="change", subject="Upgrade the gateway", pir=json.dumps({"outcome": "rolled_back"}))
+    out = client.post(f"/helpdesk/tickets/{change.id}/find-root-cause", json={}).json()
+    problem = db.get(HDTicket, int(out["problem"]))
+    assert problem.subject == "Failed change: Upgrade the gateway"
+    assert json.loads(problem.linked_incident_ids) == [change.id]
+
+
+def test_without_ai_the_link_still_happens_and_says_why(db, client, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("AI_INTEGRATIONS_OPENAI_API_KEY", raising=False)
+    from grc.modules.helpdesk_native.rca.rca import report
+    monkeypatch.setattr(report, "ai_configured", lambda tid: False)
+    inc = _ticket(db)
+    out = client.post(f"/helpdesk/tickets/{inc.id}/find-root-cause", json={}).json()
+    assert out["rca_started"] is False and "AI is not configured" in out["note"]
+
+
+def test_incident_report_facts_use_the_linked_problems_rca(db, client, ai):
+    from grc.modules.helpdesk_native.rca import service
+    from grc.modules.helpdesk_native.rca.incident_report import facts
+    inc = _ticket(db)
+    client.post(f"/helpdesk/tickets/{inc.id}/find-root-cause", json={})
+    with service.bound(db):
+        got = facts.build_facts(1, inc.id)
+    assert got["rca"]["title"] == "Certificate rotation broke the payment gateway"
+
+
+def test_routes_are_gated():
+    def deps(path, method):
+        route = next(r for r in root_cause.router.routes if r.path == path and method in r.methods)
+        return {d.call for d in route.dependant.dependencies}
+    assert common.require_view in deps("/helpdesk/tickets/{name}/root-cause", "GET")
+    find = deps("/helpdesk/tickets/{name}/find-root-cause", "POST")
+    assert common.require_edit in find and common.require_processes_manage in find
