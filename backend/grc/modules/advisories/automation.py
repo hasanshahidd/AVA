@@ -10,6 +10,9 @@ tenant, one cycle:
 Every fetch and re-check writes an ``AdvisoryRun`` row: the run log the UI shows.
 Pending (PDF) advisories are never matched here; a person confirms them first
 (guardrail #10), and confirming matches at once (router.confirm_advisory).
+
+PDF sources with a scraper (pkcert) run apart, in their own beat task (``run_pdf_scrapes``,
+kind "scrape"): a scrape plus a vision pass can take minutes, too long for the minute tick.
 """
 from __future__ import annotations
 
@@ -24,7 +27,9 @@ from sqlalchemy.orm import Session
 from ...models import ITAsset, Vulnerability, VulnerabilityAssetLink
 from .applicability import recheck_all
 from .events import record_event
+from .ingest import SharedPdfReader, scrape_source
 from .models import AdvisoryAutomation, AdvisoryRun
+from .scrapers import PDF_SOURCE_REGISTRY
 from .sources import DEFAULT_FETCH_MINUTES, DEFAULT_RSS_MINUTES, SOURCE_REGISTRY
 from .sync import sync_source
 
@@ -36,11 +41,17 @@ ESTATE_DEBOUNCE = timedelta(minutes=5)   # estate changes re-check at most this 
 STALE_RUN = timedelta(minutes=30)        # an unfinished run older than this is treated as dead
 KEEP_RUNS = timedelta(days=30)
 FETCH_LIMIT = 50
+PDF_DEFAULT_MINUTES = 60
+PDF_LIST_LIMIT = 25
+PDF_MAX_NEW = 3   # new PDFs read per source per run: each may run a paid AI/vision pass
+PDF_AUTO_SOURCES = {k: v for k, v in PDF_SOURCE_REGISTRY.items() if v["scrape"] is not None}
 
 Fetch = Callable[[str, int], List[Any]]
 
 
 def default_minutes(key: str) -> int:
+    if key in PDF_SOURCE_REGISTRY:
+        return PDF_DEFAULT_MINUTES
     return DEFAULT_FETCH_MINUTES.get(key, DEFAULT_RSS_MINUTES)
 
 
@@ -64,10 +75,10 @@ def source_minutes(cfg: AdvisoryAutomation, key: str) -> int:
     return max(int(v), MIN_MINUTES) if v else default_minutes(key)
 
 
-def last_runs(db: Session, tenant_id: int) -> Dict[str, AdvisoryRun]:
-    """Latest fetch run per source key."""
+def last_runs(db: Session, tenant_id: int, kind: str = "fetch") -> Dict[str, AdvisoryRun]:
+    """Latest run of this kind (fetch | scrape) per source key."""
     sub = (db.query(AdvisoryRun.source_key, func.max(AdvisoryRun.id).label("mid"))
-           .filter(AdvisoryRun.tenant_id == tenant_id, AdvisoryRun.kind == "fetch")
+           .filter(AdvisoryRun.tenant_id == tenant_id, AdvisoryRun.kind == kind)
            .group_by(AdvisoryRun.source_key).subquery())
     rows = db.query(AdvisoryRun).join(sub, AdvisoryRun.id == sub.c.mid).all()
     return {r.source_key: r for r in rows}
@@ -119,6 +130,10 @@ def estate_changed_since(db: Session, tenant_id: int, since: Optional[datetime])
     return any((q.scalar() or datetime.min) > since for q in checks)
 
 
+def _err(exc: Exception) -> str:
+    return ((str(exc).splitlines() or [""])[0] or exc.__class__.__name__)[:300]  # no SQL in the UI
+
+
 def _fetch_one(db: Session, tenant_id: int, key: str, trigger: str, fetch: Optional[Fetch],
                now: datetime) -> AdvisoryRun:
     # started_at = the tick's clock, so "due" compares like with like (and tests can set it)
@@ -134,7 +149,7 @@ def _fetch_one(db: Session, tenant_id: int, key: str, trigger: str, fetch: Optio
         db.rollback()
         logger.exception("advisory automation: fetch %s failed tenant=%s", key, tenant_id)
         run = db.merge(run)
-        run.ok, run.error = False, ((str(exc).splitlines() or [""])[0] or exc.__class__.__name__)[:300]  # no SQL in the UI
+        run.ok, run.error = False, _err(exc)
     run.finished_at = datetime.utcnow()
     db.commit()
     return run
@@ -157,7 +172,7 @@ def _recheck(db: Session, tenant_id: int, trigger: str, now: datetime) -> Adviso
         db.rollback()
         logger.exception("advisory automation: recheck failed tenant=%s", tenant_id)
         run = db.merge(run)
-        run.ok, run.error = False, ((str(exc).splitlines() or [""])[0] or exc.__class__.__name__)[:300]  # no SQL in the UI
+        run.ok, run.error = False, _err(exc)
     run.finished_at = datetime.utcnow()
     db.commit()
     return run
@@ -213,3 +228,48 @@ def run_cycle(db: Session, tenant_id: int, fetch: Optional[Fetch] = None,
     db.commit()
     return {"enabled": True, "fetched": [r.source_key for r in fetched], "new_items": new_items,
             "recheck": why, "newly_affected": (rc.newly_affected if rc else []) or []}
+
+
+def _scrape_one(db: Session, tenant_id: int, key: str, reader: SharedPdfReader, now: datetime) -> AdvisoryRun:
+    run = AdvisoryRun(tenant_id=tenant_id, kind="scrape", source_key=key, trigger="schedule",
+                      source_name=PDF_SOURCE_REGISTRY[key]["name"], started_at=now)
+    db.add(run)
+    db.commit()
+    try:
+        r = scrape_source(db, tenant_id=tenant_id, key=key, limit=PDF_LIST_LIMIT, reader=reader,
+                          max_new=PDF_MAX_NEW)
+        run.fetched, run.created, run.advisory_ids = r["read"], r["created"], r["advisory_ids"]
+        run.ok = bool(r["created"]) or not r["errors"]  # some PDFs filed = a run; the first error still shows
+        run.error = r["errors"][0][:300] if r["errors"] else None
+    except Exception as exc:  # noqa: BLE001 — listing down, etc.
+        db.rollback()
+        logger.exception("advisory automation: scrape %s failed tenant=%s", key, tenant_id)
+        run = db.merge(run)
+        run.ok, run.error = False, _err(exc)
+    run.finished_at = datetime.utcnow()
+    db.commit()
+    return run
+
+
+def run_pdf_scrapes(db: Session, tenant_id: int, reader: Optional[SharedPdfReader] = None,
+                    now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Scrape each due PDF source (scraper wired, on for this tenant) and file new PDFs as
+    PENDING advisories for a person to confirm. Pass one ``reader`` for all tenants of a run."""
+    now = now or datetime.utcnow()
+    cfg = get_settings(db, tenant_id)
+    db.commit()
+    if not cfg.enabled:
+        return {"enabled": False}
+    reader = reader or SharedPdfReader()
+    runs = last_runs(db, tenant_id, kind="scrape")
+    done: List[AdvisoryRun] = []
+    for key in PDF_AUTO_SOURCES:
+        last = runs.get(key)
+        if last is not None and last.finished_at is None and now - last.started_at < STALE_RUN:
+            continue
+        nxt = next_fetch_at(cfg, key, last)  # None = source switched off
+        if nxt is None or (last is not None and nxt > now):
+            continue
+        done.append(_scrape_one(db, tenant_id, key, reader, now))
+    return {"enabled": True, "scraped": [r.source_key for r in done],
+            "new_items": sum(r.created or 0 for r in done)}

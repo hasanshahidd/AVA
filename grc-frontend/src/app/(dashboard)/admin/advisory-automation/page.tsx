@@ -13,12 +13,12 @@ import { ago, until, type AutomationStatus } from '../../advisories/_components/
 
 type Form = { enabled: boolean; recheck: number; sources: Record<string, { enabled: boolean; minutes: number | null }> };
 
-const KIND: Record<string, string> = { api: 'API', rss: 'Advisory feed', news: 'Security news' };
+const KIND: Record<string, string> = { api: 'API', rss: 'Advisory feed', news: 'Security news', pdf: 'PDF (needs review)' };
 
 function toForm(d: AutomationStatus): Form {
   return {
     enabled: d.enabled, recheck: d.recheck_minutes,
-    sources: Object.fromEntries(d.sources.map((s) => [s.key, { enabled: s.enabled, minutes: s.minutes === s.default_minutes ? null : s.minutes }])),
+    sources: Object.fromEntries([...d.sources, ...(d.pdf_sources ?? [])].map((s) => [s.key, { enabled: s.enabled, minutes: s.minutes === s.default_minutes ? null : s.minutes }])),
   };
 }
 
@@ -105,7 +105,7 @@ export default function AdvisoryAutomationPage() {
                 </tr>
               </thead>
               <tbody>
-                {d.sources.map((s) => {
+                {[...d.sources, ...(d.pdf_sources ?? [])].map((s) => {
                   const f = form.sources[s.key];
                   const lr = s.last_run;
                   return (
@@ -134,7 +134,8 @@ export default function AdvisoryAutomationPage() {
           </div>
           <p className="text-[11.5px]" style={{ color: T.faint }}>
             Feeds need no keys. Security news sites are read from their public RSS only; an item becomes an advisory when it names a CVE.
-            Uploaded or scraped PDF advisories still wait for a person to confirm their CVEs, then they are matched at once.
+            PDF sources are scraped on their schedule (at most 3 new PDFs a run); uploaded or scraped PDF advisories still wait
+            for a person to confirm their CVEs, then they are matched at once.
           </p>
         </div>
       </OneWindow>

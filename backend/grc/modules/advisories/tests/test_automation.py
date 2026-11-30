@@ -190,3 +190,74 @@ def test_cycle_past_deadline_starts_no_feed_and_keeps_fetch_now(db):
     fetch.calls.clear()
     automation.run_cycle(db, T, fetch=fetch, now=datetime.utcnow() + timedelta(seconds=65))
     assert fetch.calls == []
+
+
+# ── scheduled PDF scrape ───────────────────────────────────────────────────
+
+@pytest.fixture()
+def fake_pkcert(monkeypatch):
+    from grc.modules.advisories import ingest
+    from grc.modules.advisories.scrapers import PDF_SOURCE_REGISTRY, PdfTarget
+
+    calls = {"list": 0, "download": 0, "extract": 0}
+    targets = [PdfTarget(url=f"https://pkcert.gov.pk/advisory/26/{n}.pdf", title=f"Advisory No {n}",
+                         external_id=f"pkcert/26/{n}", source_name="pk", region="Pakistan", source_hint="pk")
+               for n in (5, 4, 3, 2, 1)]
+
+    def scrape(limit):
+        calls["list"] += 1
+        return targets[:limit]
+
+    def download(url):
+        calls["download"] += 1
+        return b"%PDF " + url.encode()
+
+    def extract(content, filename="", source_hint=""):
+        calls["extract"] += 1
+        return {"title": filename, "severity": "high", "cves": [{"cve_id": "CVE-2026-0001"}],
+                "extraction": {"method": "text", "confidence": 0.9}}
+
+    monkeypatch.setitem(PDF_SOURCE_REGISTRY["pkcert"], "scrape", scrape)
+    monkeypatch.setattr(ingest, "download_pdf", download)
+    monkeypatch.setattr(ingest, "extract_from_pdf", extract)
+    monkeypatch.setattr(ingest, "store_pdf", lambda content: "/tmp/x.pdf")
+    return calls
+
+
+def test_pdf_scrape_extracts_once_and_files_pending_for_each_tenant(db, fake_pkcert):
+    from grc.modules.advisories.ingest import SharedPdfReader
+
+    reader = SharedPdfReader()
+    now = datetime.utcnow()
+    for tid in (1, 2):
+        out = automation.run_pdf_scrapes(db, tid, reader=reader, now=now)
+        assert out == {"enabled": True, "scraped": ["pkcert"], "new_items": automation.PDF_MAX_NEW}
+
+    # one listing and one download + extraction per PDF, shared by both tenants; capped per run
+    assert fake_pkcert == {"list": 1, "download": 3, "extract": 3}
+    for tid in (1, 2):
+        run = db.query(AdvisoryRun).filter_by(tenant_id=tid, kind="scrape").one()
+        assert (run.ok, run.fetched, run.created, run.source_name) == (True, 3, 3, "Pakistan NCERT (pkcert)")
+        advs = db.query(Advisory).filter_by(tenant_id=tid).all()
+        assert sorted(run.advisory_ids) == sorted(a.id for a in advs)
+        assert {a.status for a in advs} == {"pending"}  # a person still confirms them
+        assert {a.external_id for a in advs} == {"pkcert/26/5", "pkcert/26/4", "pkcert/26/3"}
+        assert db.query(AdvisoryEvent).filter_by(tenant_id=tid, event="ingested").count() == 3
+
+    # not due again within the hour; due after it, and then picks up the older PDFs
+    assert automation.run_pdf_scrapes(db, 1, reader=reader, now=now + timedelta(minutes=30))["scraped"] == []
+    later = automation.run_pdf_scrapes(db, 1, now=now + timedelta(minutes=61))
+    assert later["new_items"] == 2
+
+
+def test_pdf_scrape_skips_disabled_tenant_and_source(db, fake_pkcert):
+    off = automation.get_settings(db, 1)
+    off.enabled = False
+    src_off = automation.get_settings(db, 2)
+    src_off.disabled_sources = ["pkcert"]
+    db.commit()
+
+    assert automation.run_pdf_scrapes(db, 1) == {"enabled": False}
+    assert automation.run_pdf_scrapes(db, 2)["scraped"] == []
+    assert fake_pkcert == {"list": 0, "download": 0, "extract": 0}
+    assert db.query(AdvisoryRun).count() == 0 and db.query(Advisory).count() == 0
