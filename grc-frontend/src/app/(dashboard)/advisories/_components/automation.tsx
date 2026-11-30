@@ -15,7 +15,7 @@ import { Drill } from '@/components/interactive';
 
 export interface AutoRun {
   id: number;
-  kind: 'fetch' | 'recheck';
+  kind: 'fetch' | 'recheck' | 'scrape';
   source_key: string | null;
   source_name: string | null;
   trigger: string | null;
@@ -49,6 +49,7 @@ export interface AutomationStatus {
   min_minutes: number;
   run_requested_at: string | null;
   sources: AutoSource[];
+  pdf_sources: AutoSource[];
   recheck: { last: AutoRun | null; next_at: string | null };
   today: { new_ids: number[]; fetches: number; failed: number };
   affected_ids: number[];
@@ -102,7 +103,8 @@ export function AdvCount({ ids, label, tone = '' }: { ids: number[]; label: stri
 
 function lastStamp(d?: AutomationStatus): string {
   if (!d) return '';
-  return [d.recheck.last?.finished_at, ...d.sources.map((s) => s.last_run?.finished_at)].filter(Boolean).sort().pop() ?? '';
+  return [d.recheck.last?.finished_at, ...[...d.sources, ...(d.pdf_sources ?? [])].map((s) => s.last_run?.finished_at)]
+    .filter(Boolean).sort().pop() ?? '';
 }
 
 export function AutomationStrip() {
@@ -199,7 +201,7 @@ function RunLog({ onClose }: { onClose: () => void }) {
           <button onClick={onClose} className="rounded p-1 hover:bg-white/20" aria-label="Close"><X size={18} /></button>
         </div>
         <p className="border-b border-[var(--color-border)] px-5 py-2 text-[11px] cw-text-muted">
-          Each feed fetch and each re-check of the advisories against your assets, newest first (last 30 days).
+          Each feed fetch, each PDF scrape and each re-check of the advisories against your assets, newest first (last 30 days).
           {data ? ` Showing ${runs.length} of ${data.total}.` : ''}
         </p>
         <div className="flex-1 overflow-y-auto">
@@ -220,14 +222,15 @@ function RunLog({ onClose }: { onClose: () => void }) {
                 {runs.map((r) => (
                   <tr key={r.id} className="border-t border-[var(--color-border)]" data-run={r.kind}>
                     <td className="whitespace-nowrap px-3 py-1.5 cw-text-muted" title={r.started_at ?? ''}>{ago(r.started_at)}</td>
-                    <td className="px-3 py-1.5 font-medium">{r.kind === 'fetch' ? r.source_name : 'Re-check against assets'}</td>
+                    <td className="px-3 py-1.5 font-medium">{r.kind === 'recheck' ? 'Re-check against assets' : r.source_name}</td>
                     <td className="px-3 py-1.5 cw-text-muted">{triggerText(r.trigger)}</td>
-                    <td className="px-3 py-1.5">
+                    <td className="px-3 py-1.5" title={r.ok ? r.error ?? '' : ''}>
                       {r.ok === null ? <span className="cw-text-muted">running…</span>
-                        : r.ok ? (r.kind === 'fetch' ? `${r.fetched} read, ${r.updated} changed` : `${r.fetched} advisories checked, ${r.updated} changed`)
+                        : r.ok ? (r.kind === 'scrape' ? `${r.fetched} PDFs read, ${r.created} new (waiting for review)`
+                          : r.kind === 'fetch' ? `${r.fetched} read, ${r.updated} changed` : `${r.fetched} advisories checked, ${r.updated} changed`)
                           : <span className="text-amber-700" title={r.error ?? ''}>Failed: {r.error}</span>}
                     </td>
-                    <td className="px-3 py-1.5">{r.kind === 'fetch' ? <AdvCount ids={r.advisory_ids} label={`New from ${r.source_name}`} /> : ''}</td>
+                    <td className="px-3 py-1.5">{r.kind !== 'recheck' ? <AdvCount ids={r.advisory_ids} label={r.kind === 'scrape' ? `New PDFs from ${r.source_name}, waiting for review` : `New from ${r.source_name}`} /> : ''}</td>
                     <td className="px-3 py-1.5">
                       {r.kind === 'recheck' && r.ok ? (
                         <>{r.affected}{r.newly_affected.length > 0 && <> · newly <AdvCount ids={r.newly_affected} label="Advisories newly affecting our assets" tone="text-red-600" /></>}</>

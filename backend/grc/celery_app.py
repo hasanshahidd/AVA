@@ -321,6 +321,14 @@ celery_app.conf.update(
             "schedule": 60,
             "options": {"queue": "parsing", "expires": 55},
         },
+        # Advisory PDF scrape (pkcert): every 5 minutes, scrape each PDF source that is due (per-tenant
+        # interval, default 60 min). Up to 3 new PDFs per run, each read once for every tenant; filed
+        # as pending for a person to confirm. Apart from the minute tick: a vision pass takes minutes.
+        "advisory-pdf-scrape": {
+            "task": "grc.modules.advisories.tasks.advisory_pdf_scrape",
+            "schedule": 5 * 60,
+            "options": {"queue": "parsing", "expires": 4 * 60},
+        },
         # Contract renewal alerts (bell + email via helpdesk notify, to the owner, once per term). Daily.
         "contracts-renewal-alerts": {
             "task": "grc.tasks.contracts_renewal.renewal_alerts",

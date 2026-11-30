@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .models import Advisory, AdvisoryCve, AdvisorySource
 from .service import normalise_severity
@@ -67,7 +67,7 @@ def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
     created = 0
     updated = 0
     new_ids: List[int] = []
-    known = {a.external_id: a for a in db.query(Advisory).filter(
+    known = {a.external_id: a for a in db.query(Advisory).options(selectinload(Advisory.cves)).filter(
         Advisory.tenant_id == tenant_id, Advisory.source_id == source.id)}
     for d in drafts:
         existing = known.get(d.external_id)
@@ -91,6 +91,17 @@ def sync_source(db: Session, *, tenant_id: int, key: str, limit: int = 50,
             if d.published_at is not None and d.published_at != existing.published_at:
                 existing.published_at = d.published_at
                 changed.append("published_at")
+            # The matcher reads product/versions, so a better feed value (e.g. KEV now
+            # "Google Chrome", not "Chrome") must reach advisories stored earlier.
+            rows = {c.cve_id: c for c in existing.cves}
+            for item in d.cves:
+                row = rows.get((item.get("cve_id") or "").strip().upper())
+                for col, field in (("affected_product", "product"), ("affected_versions", "versions")):
+                    val = item.get(field)
+                    if row is not None and val and val != getattr(row, col):
+                        setattr(row, col, val)
+                        if col not in changed:
+                            changed.append(col)
             if changed:
                 record_event(db, tenant_id=tenant_id, advisory_id=existing.id, event="updated",
                              actor=actor, detail={"source": meta["name"], "fields": changed})

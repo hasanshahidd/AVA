@@ -1,4 +1,6 @@
 """Unit tests for advisory source normalisation (the pure, network-free half)."""
+from datetime import datetime
+
 from grc.modules.advisories.sources import (
     kev_entry_to_draft,
     github_entry_to_draft,
@@ -107,3 +109,37 @@ def test_list_sources_has_core_and_region():
     keys = {s["key"] for s in srcs}
     assert {"cisa_kev", "github", "redhat", "nvd_recent", "cisa_all", "cert_eu"} <= keys
     assert all("region" in s for s in srcs)
+
+
+def test_kev_names_vendor_and_product():
+    d = kev_entry_to_draft({"cveID": "CVE-2026-0001", "vendorProject": "Google", "product": "Chrome"})
+    assert d.cves[0]["product"] == "Google Chrome"  # installs are called "Google Chrome", not "Chrome"
+
+
+def test_kev_does_not_repeat_vendor():
+    d = kev_entry_to_draft({"cveID": "CVE-2026-0002", "vendorProject": "WordPress", "product": "WordPress Core"})
+    assert d.cves[0]["product"] == "WordPress Core"
+
+
+def test_rss_dates_cisco_and_palo_alto_formats():
+    # Real shapes: Cisco's psirtrss20 '2026-11-27 20:04:26.0' (padded), Palo Alto's ISO with millis + Z.
+    cisco = """<rss version="2.0"><channel><item>
+      <title>Vulnerabilities in nginx Affecting Cisco Products</title>
+      <link>https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-x</link>
+      <description>&lt;li&gt;CVE-2026-123007: NGINX ngx_http_v2_module&lt;/li&gt;</description>
+      <pubDate>2026-11-27 20:04:26.0</pubDate>
+      <guid>https://sec.cloudapps.cisco.com/x</guid></item></channel></rss>"""
+    pan = ('<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><item>'
+           '<title>CVE-2026-0331 PAN-OS: Sensitive Information Disclosure (Severity: MEDIUM)</title>'
+           '<pubDate>2026-11-11T17:00:00.000Z</pubDate>'
+           '<link>https://security.paloaltonetworks.com/CVE-2026-0331</link></item></channel></rss>')
+    assert rss_text_to_drafts(cisco, "c")[0].published_at == datetime(2026, 11, 27, 20, 4, 26)
+    assert rss_text_to_drafts(pan, "p")[0].published_at == datetime(2026, 11, 11, 17, 0)
+
+
+def test_rss_date_rfc822_still_parses_and_junk_is_none():
+    ok = ("<rss><channel><item><title>CVE-2026-0003</title>"
+          "<pubDate>Tue, 20 Oct 2026 12:00:00 +0200</pubDate></item></channel></rss>")
+    bad = "<rss><channel><item><title>CVE-2026-0004</title><pubDate>soon</pubDate></item></channel></rss>"
+    assert rss_text_to_drafts(ok, "x")[0].published_at == datetime(2026, 10, 20, 10, 0)  # naive UTC
+    assert rss_text_to_drafts(bad, "x")[0].published_at is None

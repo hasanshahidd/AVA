@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from sqlalchemy.orm import Session
@@ -20,7 +20,7 @@ from .models import Advisory, AdvisoryCve, AdvisorySource
 from .service import normalise_severity
 from .extraction import extract_from_pdf
 from .events import record_event
-from .scrapers import PDF_SOURCE_REGISTRY, get_scraper, source_hint_for
+from .scrapers import PDF_SOURCE_REGISTRY, PdfTarget, get_scraper, source_hint_for
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,36 @@ def download_pdf(url: str) -> bytes:
     if len(content) > _MAX_PDF_BYTES:
         raise ValueError(f"PDF too large ({len(content)} bytes)")
     return content
+
+
+class SharedPdfReader:
+    """Lists each source and downloads + extracts each PDF url at most once while it lives.
+    The scheduled scrape shares one across every tenant, so N tenants never mean N paid
+    AI/vision passes over the same document. A failure is kept too: not retried per tenant."""
+
+    def __init__(self) -> None:
+        self._lists: Dict[str, Any] = {}
+        self._docs: Dict[str, Any] = {}
+
+    @staticmethod
+    def _once(cache: Dict[str, Any], key: str, fn) -> Any:
+        if key not in cache:
+            try:
+                cache[key] = fn()
+            except Exception as exc:  # noqa: BLE001 — re-raised to every caller
+                cache[key] = exc
+        if isinstance(cache[key], Exception):
+            raise cache[key]
+        return cache[key]
+
+    def listing(self, key: str, limit: int) -> List[PdfTarget]:
+        return self._once(self._lists, key, lambda: get_scraper(key)(limit))
+
+    def read(self, target: PdfTarget, hint: str) -> Tuple[bytes, Dict[str, Any]]:
+        def fetch():
+            content = download_pdf(target.url)
+            return content, extract_from_pdf(content, filename=target.title, source_hint=hint)
+        return self._once(self._docs, target.url, fetch)
 
 
 def create_pending_advisory(
@@ -113,10 +143,13 @@ def _get_or_create_pdf_source(db: Session, tenant_id: int, key: str) -> Advisory
 
 
 def scrape_source(db: Session, *, tenant_id: int, key: str, limit: int = 15,
-                  actor: Any = None) -> Dict[str, Any]:
+                  actor: Any = None, reader: Optional[SharedPdfReader] = None,
+                  max_new: Optional[int] = None) -> Dict[str, Any]:
     """Scrape a CERT's PDF listing → download each new document → extract →
     file as a PENDING advisory. De-dups on (source, external_id) so re-scraping
-    skips documents already pulled (and avoids re-downloading/re-running AI)."""
+    skips documents already pulled (and avoids re-downloading/re-running AI).
+    ``reader`` shares the listing and extractions across tenants; ``max_new`` caps
+    how many new PDFs this call reads (the rest wait for the next run)."""
     meta = PDF_SOURCE_REGISTRY.get(key)
     if not meta:
         raise ValueError(f"unknown PDF source: {key}")
@@ -125,11 +158,14 @@ def scrape_source(db: Session, *, tenant_id: int, key: str, limit: int = 15,
         raise ValueError(f"{meta['name']} has no auto-scraper yet — upload its PDF instead")
 
     source = _get_or_create_pdf_source(db, tenant_id, key)
-    targets = scraper(limit)
+    reader = reader or SharedPdfReader()
+    targets = reader.listing(key, limit)
     hint = source_hint_for(key)
 
     created = 0
     skipped = 0
+    read = 0
+    advisory_ids: List[int] = []
     errors: List[str] = []
     for t in targets:
         exists = (
@@ -144,10 +180,12 @@ def scrape_source(db: Session, *, tenant_id: int, key: str, limit: int = 15,
         if exists:
             skipped += 1
             continue
+        if max_new is not None and read >= max_new:
+            break
+        read += 1
         try:
-            content = download_pdf(t.url)
-            extracted = extract_from_pdf(content, filename=t.title, source_hint=hint)
-            extracted["title"] = extracted.get("title") or t.title  # listing title as floor
+            content, extracted = reader.read(t, hint)
+            extracted = {**extracted, "title": extracted.get("title") or t.title}  # listing title as floor
             path = store_pdf(content)
             adv = create_pending_advisory(
                 db, tenant_id=tenant_id, extracted=extracted,
@@ -159,6 +197,7 @@ def scrape_source(db: Session, *, tenant_id: int, key: str, limit: int = 15,
                          detail={"origin": "scrape", "source": meta["name"],
                                  "method": meta_x.get("method"), "confidence": meta_x.get("confidence"),
                                  "cves": len(adv.cves)})
+            advisory_ids.append(adv.id)
             created += 1
         except Exception as exc:  # one bad document must not sink the batch
             logger.exception("advisory scrape %s: %s failed", key, t.url)
@@ -167,6 +206,6 @@ def scrape_source(db: Session, *, tenant_id: int, key: str, limit: int = 15,
     db.commit()
     return {
         "source": meta["name"], "key": key, "region": meta["region"],
-        "found": len(targets), "created": created, "skipped": skipped,
-        "errors": errors, "status": "pending_review",
+        "found": len(targets), "read": read, "created": created, "skipped": skipped,
+        "advisory_ids": advisory_ids, "errors": errors, "status": "pending_review",
     }

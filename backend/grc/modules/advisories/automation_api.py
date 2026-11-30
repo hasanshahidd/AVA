@@ -17,8 +17,8 @@ from ...models import GRCUser, get_db
 from ...routers.admin_router import require_permission
 from ...routers.auth_router import get_user_primary_tenant, require_auth, require_tenant_permission
 from .automation import (
-    DEFAULT_RECHECK_MINUTES, MIN_MINUTES, default_minutes, get_settings, last_recheck, last_runs,
-    next_fetch_at, source_minutes,
+    DEFAULT_RECHECK_MINUTES, MIN_MINUTES, PDF_AUTO_SOURCES, default_minutes, get_settings, last_recheck,
+    last_runs, next_fetch_at, source_minutes,
 )
 from .models import Advisory, AdvisoryRun
 from .sources import SOURCE_REGISTRY
@@ -27,6 +27,7 @@ router = APIRouter(prefix="/advisories/automation", tags=["Advisories"],
                    dependencies=[Depends(require_tenant_permission("assets:asset_inventory:view"))])
 
 MAX_MINUTES = 7 * 24 * 60
+SETTABLE = {**SOURCE_REGISTRY, **PDF_AUTO_SOURCES}  # feeds + PDF sources that have a scraper
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -50,17 +51,16 @@ def automation_status(db: Session = Depends(get_db), user: GRCUser = Depends(req
     tid = get_user_primary_tenant(user, db)
     cfg = get_settings(db, tid)
     db.commit()
-    runs = last_runs(db, tid)
     rc = last_recheck(db, tid)
-    sources = []
-    for key, meta in SOURCE_REGISTRY.items():
-        last = runs.get(key)
-        sources.append({
-            "key": key, "name": meta["name"], "kind": meta["kind"], "region": meta.get("region", "Global"),
+
+    def rows(registry, kind) -> List[dict]:
+        runs = last_runs(db, tid, kind)
+        return [{
+            "key": key, "name": meta["name"], "kind": meta.get("kind", "pdf"), "region": meta.get("region", "Global"),
             "enabled": key not in (cfg.disabled_sources or []), "minutes": source_minutes(cfg, key),
-            "default_minutes": default_minutes(key), "last_run": _run(last),
-            "next_at": _iso(next_fetch_at(cfg, key, last)),
-        })
+            "default_minutes": default_minutes(key), "last_run": _run(runs.get(key)),
+            "next_at": _iso(next_fetch_at(cfg, key, runs.get(key))),
+        } for key, meta in registry.items()]
     midnight = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     today = (db.query(AdvisoryRun).filter(AdvisoryRun.tenant_id == tid, AdvisoryRun.kind == "fetch",
                                           AdvisoryRun.started_at >= midnight).all())
@@ -78,7 +78,8 @@ def automation_status(db: Session = Depends(get_db), user: GRCUser = Depends(req
         "recheck_minutes": cfg.recheck_minutes or DEFAULT_RECHECK_MINUTES,
         "min_minutes": MIN_MINUTES,
         "run_requested_at": _iso(cfg.run_requested_at),
-        "sources": sources,
+        "sources": rows(SOURCE_REGISTRY, "fetch"),
+        "pdf_sources": rows(PDF_AUTO_SOURCES, "scrape"),  # scraped hourly by default, filed pending
         "recheck": {"last": _run(rc), "next_at": _iso(next_recheck)},
         "today": {"new_ids": new_ids, "fetches": len(today),
                   "failed": sum(1 for r in today if r.ok is False)},
@@ -112,7 +113,7 @@ def update_settings(body: AutomationSettings, db: Session = Depends(get_db),
     """Administration -> Advisory automation."""
     tid = get_user_primary_tenant(user, db)
     cfg = get_settings(db, tid)
-    unknown = set(body.sources) - set(SOURCE_REGISTRY)
+    unknown = set(body.sources) - set(SETTABLE)
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown source: {', '.join(sorted(unknown))}")
     if body.enabled is not None:
@@ -126,7 +127,7 @@ def update_settings(body: AutomationSettings, db: Session = Depends(get_db),
             (disabled.discard if s.enabled else disabled.add)(key)
         if s.minutes is not None:
             if s.minutes:
-                minutes[key] = _check_minutes(s.minutes, SOURCE_REGISTRY[key]["name"])
+                minutes[key] = _check_minutes(s.minutes, SETTABLE[key]["name"])
             else:
                 minutes.pop(key, None)
     cfg.source_minutes, cfg.disabled_sources = minutes, sorted(disabled)  # reassign: JSON change tracking
@@ -155,7 +156,7 @@ def run_now(body: RunNow, db: Session = Depends(get_db), user: GRCUser = Depends
 
 
 @router.get("/runs")
-def list_runs(kind: Optional[str] = Query(None, pattern="^(fetch|recheck)$"),
+def list_runs(kind: Optional[str] = Query(None, pattern="^(fetch|recheck|scrape)$"),
               source: Optional[str] = None, limit: int = Query(100, ge=1, le=500),
               db: Session = Depends(get_db), user: GRCUser = Depends(require_auth)):
     tid = get_user_primary_tenant(user, db)
