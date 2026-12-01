@@ -4,14 +4,14 @@
 // category with how many connectors it has (from the backend registry), then the intake tools.
 import { Suspense, type ReactNode } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ArrowLeftRight, BarChart3, KeyRound, LayoutGrid, Network, Plug, Users, Webhook, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, BarChart3, BookOpen, KeyRound, LayoutGrid, Network, Plug, Users, Webhook, type LucideIcon } from "lucide-react";
 import { AreaShell } from "../_kit";
 import { useHd } from "../_ui";
 import { CONNECTOR_CATEGORIES, INTEGRATIONS, INTEGRATIONS_TOOLS, type NavGroup } from "../_subpages";
 import { CATEGORY_ICON } from "./_catalog";
 
 const ICONS: Record<string, LucideIcon> = {
-  all: LayoutGrid, ...CATEGORY_ICON, "api-keys": KeyRound, webhooks: Webhook, "itsm-sync": ArrowLeftRight,
+  all: LayoutGrid, ...CATEGORY_ICON, "api-keys": KeyRound, "api-reference": BookOpen, webhooks: Webhook, "itsm-sync": ArrowLeftRight,
   powerbi: BarChart3, network: Network, "directory-sync": Users,
 };
 

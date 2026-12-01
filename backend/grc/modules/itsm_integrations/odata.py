@@ -460,7 +460,7 @@ def _unauthorized() -> HTTPException:
 def _auth(request: Request, db: Session):
     from .router import _rate   # lazy: router.py includes this router
 
-    key = service.authenticate(db, _raw_key(request), SCOPE)
+    key = service.authenticate(db, _raw_key(request), SCOPE, service.client_ip(request))
     if not key:
         raise _unauthorized()
     _rate(key.id)

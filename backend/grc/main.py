@@ -237,6 +237,9 @@ app.include_router(contracts_router)
 # Help Desk integrations: machine API keys, ticket/alert intake, outbound webhooks (P5) — grc/modules/itsm_integrations
 from grc.modules.itsm_integrations.router import router as itsm_integrations_router
 app.include_router(itsm_integrations_router)
+# Help Desk REST API v1 (r18-api): its own sub-app (OpenAPI document + JSON errors) at /helpdesk/v1
+from grc.modules.itsm_integrations.public_api import api as helpdesk_api_v1
+app.mount("/helpdesk/v1", helpdesk_api_v1)
 # Scheduled & emailed reports — isolated module: grc/modules/report_scheduler (timed send = Celery beat "scheduled-reports-fan-out" in celery_app.py)
 from grc.modules.report_scheduler.router import router as report_scheduler_router
 app.include_router(report_scheduler_router)

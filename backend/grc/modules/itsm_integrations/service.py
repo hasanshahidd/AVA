@@ -12,6 +12,9 @@ resolves the ticket when the key also has the alerts:auto_resolve scope.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import ipaddress
+import os
 import secrets
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,7 +31,34 @@ from .models import ItsmAlertLink, ItsmApiKey
 AUTO_RESOLVE = "alerts:auto_resolve"  # per-key: an up/recovery alert resolves its open ticket
 REPORTING = "reporting:read"         # the read-only Power BI / OData feed (odata.py); never combined
 REPORTING_TEXT = "reporting:free_text"  # with REPORTING only: the feed also carries worklog notes / CSAT comments
-SCOPES = ("tickets:create", "alerts:ingest", AUTO_RESOLVE, REPORTING, REPORTING_TEXT)
+
+# r18-api: REST API (public_api.py) scopes are "<object>:<read|write>". Each maps to the RBAC permission the
+# key's service user must ALSO hold, so a key never does more than its user may. Another module adds its
+# objects here (API_OBJECTS["risks"] = {...}) and gets key storage, scope checks and the admin UI for free.
+# KB reads need no scope: any live key reads published articles (kb:write adds drafts and editing).
+API_OBJECTS: Dict[str, Dict[str, str]] = {
+    "tickets": {"read": "helpdesk:tickets:view", "write": "helpdesk:tickets:edit"},
+    "comments": {"read": "helpdesk:tickets:view", "write": "helpdesk:tickets:edit"},
+    "changes": {"read": "helpdesk:processes:view", "write": "helpdesk:processes:manage"},
+    "problems": {"read": "helpdesk:processes:view", "write": "helpdesk:processes:manage"},
+    "kb": {"write": "helpdesk:kb:author"},
+    "cmdb": {"read": "helpdesk:settings:view", "write": "helpdesk:settings:manage"},
+    "catalogue": {"read": "helpdesk:tickets:view"},
+    "users": {"read": "helpdesk:tickets:view"},
+}
+
+
+def api_scopes() -> Tuple[str, ...]:
+    return tuple(f"{o}:{m}" for o, ms in API_OBJECTS.items() for m in ms)
+
+
+def scope_permission(scope: str) -> Optional[str]:
+    obj, _, method = scope.partition(":")
+    return API_OBJECTS.get(obj, {}).get(method)
+
+
+SCOPES = ("tickets:create", "alerts:ingest", AUTO_RESOLVE, REPORTING, REPORTING_TEXT, *api_scopes())
+IP_ALLOW_MAX = 50
 PROCESSES = ("incident", "service_request", "problem", "change", "question")
 KEY_PREFIX = "itsm_"
 
@@ -60,8 +90,57 @@ def check_routing(db: Session, tid: int, department_id: Optional[int], team_id: 
         raise ValueError("That team no longer exists. Pick another.")
 
 
+def active_user(db: Session, email: Optional[str]):
+    """The active CAIVA sign-in with this email, or None."""
+    from grc.models import GRCUser
+    if not email:
+        return None
+    return (db.query(GRCUser).filter(func.lower(GRCUser.email) == email.strip().lower(),
+                                     GRCUser.is_active.is_(True)).first())
+
+
+def user_may(db: Session, user, perm: str) -> bool:
+    from grc.modules.helpdesk_native.attachments import _has_perm  # admin / primary-contact bypass + roles
+    return user is not None and _has_perm(db, user, perm)
+
+
+def _check_api_access(db: Session, scopes: List[str], acting_as: Optional[str], creator: Optional[str]) -> Optional[str]:
+    """REST scopes need a service user who holds each scope's permission, and the admin creating the key
+    must hold them too (no one hands out more than they have). Returns the acting user's email."""
+    api = [s for s in scopes if scope_permission(s)]
+    if not api:
+        return None
+    acting = active_user(db, acting_as)
+    if acting is None:
+        raise ValueError("Pick the service user this key acts as (an active CAIVA sign-in).")
+    maker = active_user(db, creator)
+    for s in api:
+        perm = scope_permission(s)
+        if not user_may(db, acting, perm):
+            raise ValueError(f"{acting.email} can't {s.replace(':', ' ')} ({perm}). Give the user that "
+                             "permission or untick it.")
+        if creator and not user_may(db, maker, perm):
+            raise ValueError(f"You can't give a key {s} because you don't have {perm} yourself.")
+    return acting.email
+
+
+def _check_ip_allow(values: Any) -> Optional[List[str]]:
+    nets = [str(v).strip() for v in (values or []) if str(v).strip()]
+    if len(nets) > IP_ALLOW_MAX:
+        raise ValueError(f"At most {IP_ALLOW_MAX} addresses or ranges.")
+    out = []
+    for v in nets:
+        try:
+            out.append(str(ipaddress.ip_network(v, strict=False)))
+        except ValueError:
+            raise ValueError(f"“{v}” is not an IP address or range (e.g. 10.0.0.0/24).")
+    return out or None
+
+
 def create_key(db: Session, tid: int, name: str, scopes: List[str], user: Optional[str],
-               department_id: Optional[int] = None, team_id: Optional[int] = None) -> Tuple[ItsmApiKey, str]:
+               department_id: Optional[int] = None, team_id: Optional[int] = None,
+               acting_as: Optional[str] = None, ip_allow: Optional[List[str]] = None,
+               expires_at: Optional[datetime] = None) -> Tuple[ItsmApiKey, str]:
     name = (name or "").strip()
     if not name:
         raise ValueError("A key name is required.")
@@ -75,11 +154,15 @@ def create_key(db: Session, tid: int, name: str, scopes: List[str], user: Option
         raise ValueError("A reporting (read-only) key cannot also create tickets or alerts. Make two keys.")
     if REPORTING in scopes:
         department_id = team_id = None  # a read-only key never creates tickets
+    if expires_at is not None and expires_at <= _now():
+        raise ValueError("The expiry date must be in the future.")
     check_routing(db, tid, department_id, team_id)
+    acting = _check_api_access(db, scopes, acting_as, user)
     raw = KEY_PREFIX + secrets.token_urlsafe(32)
     row = ItsmApiKey(tenant_id=tid, name=name[:120], key_prefix=raw[:12], key_hash=_hash(raw),
                      scopes=scopes, created_by=user, default_department_id=department_id or None,
-                     default_team_id=team_id or None)
+                     default_team_id=team_id or None, acting_as=acting, ip_allow=_check_ip_allow(ip_allow),
+                     expires_at=expires_at)
     db.add(row)
     db.commit()
     return row, raw
@@ -96,7 +179,9 @@ def list_keys(db: Session, tid: int) -> List[dict]:
     iso = lambda d: d.isoformat() if d else None  # noqa: E731
     return [{"id": r.id, "name": r.name, "key_prefix": r.key_prefix, "scopes": r.scopes or [],
              "created_by": r.created_by, "created_at": iso(r.created_at), "last_used_at": iso(r.last_used_at),
-             "revoked": r.revoked_at is not None,
+             "revoked": r.revoked_at is not None, "last_used_ip": r.last_used_ip,
+             "acting_as": r.acting_as, "ip_allow": r.ip_allow or [], "expires_at": iso(r.expires_at),
+             "expired": bool(r.expires_at and r.expires_at <= _now()),
              "default_department_id": r.default_department_id, "default_department": depts.get(r.default_department_id),
              "default_team_id": r.default_team_id, "default_team": teams.get(r.default_team_id)} for r in rows]
 
@@ -136,16 +221,57 @@ def revoke_key(db: Session, tid: int, key_id: int) -> None:
         db.commit()
 
 
-def authenticate(db: Session, raw: Optional[str], scope: str) -> Optional[ItsmApiKey]:
-    """The live key with this scope, or None. Lookup is by hash, so the raw key is never compared."""
-    if not raw or not raw.startswith(KEY_PREFIX):
-        return None
-    r = db.query(ItsmApiKey).filter(ItsmApiKey.key_hash == _hash(raw.strip())).first()
-    if not r or r.revoked_at or scope not in (r.scopes or []):
-        return None
-    r.last_used_at = _now()
+def _ip_allowed(key: ItsmApiKey, ip: Optional[str]) -> bool:
+    if not key.ip_allow:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return False
+    return any(addr in ipaddress.ip_network(n, strict=False) for n in key.ip_allow)
+
+
+def lookup(db: Session, raw: Optional[str], ip: Optional[str] = None) -> Tuple[Optional[ItsmApiKey], str]:
+    """(key, "") for a live key used from an allowed address, else (None, reason): invalid_key | expired |
+    ip_not_allowed. Lookup is by hash; the stored hash is then compared in constant time."""
+    raw = (raw or "").strip()
+    if not raw.startswith(KEY_PREFIX):
+        return None, "invalid_key"
+    h = _hash(raw)
+    r = db.query(ItsmApiKey).filter(ItsmApiKey.key_hash == h).first()
+    if not r or not hmac.compare_digest(r.key_hash, h) or r.revoked_at:
+        return None, "invalid_key"
+    if r.expires_at and r.expires_at <= _now():
+        return None, "expired"
+    if not _ip_allowed(r, ip):
+        return None, "ip_not_allowed"
+    r.last_used_at, r.last_used_ip = _now(), (ip or None) and ip[:64]
     db.commit()
-    return r
+    return r, ""
+
+
+def authenticate(db: Session, raw: Optional[str], scope: str, ip: Optional[str] = None) -> Optional[ItsmApiKey]:
+    """The live key with this scope, used from an allowed address, or None."""
+    r, _ = lookup(db, raw, ip)
+    return r if r is not None and scope in (r.scopes or []) else None
+
+
+# Proxies whose X-Forwarded-For is believed (the Next.js /api proxy and a local reverse proxy by default).
+_TRUSTED_PROXIES = {"127.0.0.1", "::1"} | {
+    p.strip() for p in (os.environ.get("HELPDESK_API_TRUSTED_PROXIES") or "").split(",") if p.strip()}
+
+
+def client_ip(request) -> Optional[str]:
+    """The caller's address: the peer, or, when the peer is a trusted proxy, the right-most
+    X-Forwarded-For entry that isn't one (a caller can't spoof past our own proxies)."""
+    peer = getattr(getattr(request, "client", None), "host", None)
+    if peer not in _TRUSTED_PROXIES:
+        return peer
+    hops = [h.strip() for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+    for h in reversed(hops):
+        if h not in _TRUSTED_PROXIES:
+            return h
+    return peer
 
 
 # ── asset / CI resolution ───────────────────────────────────────────────────

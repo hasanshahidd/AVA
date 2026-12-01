@@ -655,6 +655,7 @@ def portal_vote(aid: int, body: PortalVote, db: Session = Depends(get_db),
     if t and (t.raised_by or "").lower() == (email or "").lower():
         raise HTTPException(status_code=400,
                             detail="You cannot vote on a request you raised (segregation of duties).")
+    was_state = t.approval_state if t is not None else None
     approvals.cast_vote(db, tid, aid, email, decision, role=body.role, comment=body.comment)
     db.refresh(ap)
     if t is not None and ap.state in ("approved", "rejected"):
@@ -663,4 +664,5 @@ def portal_vote(aid: int, body: PortalVote, db: Session = Depends(get_db),
         except Exception:  # noqa: BLE001 — SLA resume must never fail the vote
             pass
     db.commit()
+    tickets.emit_change_approved(db, tid, t, was_state)  # r18-api webhook
     return {"ok": True, "state": ap.state}

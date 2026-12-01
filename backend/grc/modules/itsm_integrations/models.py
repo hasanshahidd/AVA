@@ -3,6 +3,7 @@
   grc_itsm_api_keys      a hashed key a machine caller sends as X-API-Key
   grc_itsm_alert_links   one row per (source, fingerprint): the ticket an alert opened
   grc_itsm_webhooks      outbound subscriptions (generic JSON or a Microsoft Teams channel)
+  grc_itsm_api_idempotency  r18-api: Idempotency-Key replays for the REST API
 
 New tables only (create_all), in their own grc_itsm_* namespace so the Help Desk's
 grc_hd_* tables stay owned by the Help Desk module.
@@ -33,6 +34,27 @@ class ItsmApiKey(Base):
     # itsm_seed ALTERs them into existing tenant DBs.
     default_department_id = Column(Integer, nullable=True)
     default_team_id = Column(Integer, nullable=True)
+    # r18-api: REST API keys (public_api.py). itsm_seed ALTERs them into existing tenant DBs.
+    acting_as = Column(String(255), nullable=True)      # the service user the key acts as (audit, permissions)
+    ip_allow = Column(JSON, nullable=True)              # CIDR list; empty/null = any address
+    expires_at = Column(DateTime, nullable=True)        # null = never
+    last_used_ip = Column(String(64), nullable=True)
+
+
+class ItsmApiIdempotency(Base):
+    """r18-api: one row per (key, Idempotency-Key) for 24 hours: a retried POST replays the stored answer."""
+    __tablename__ = "grc_itsm_api_idempotency"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, nullable=False, index=True)
+    key_id = Column(Integer, nullable=False)
+    idem_key = Column(String(255), nullable=False)
+    request_hash = Column(String(64), nullable=False)   # sha256 of method + path + body: a reuse must match
+    status_code = Column(Integer, nullable=True)        # null while the first request is still running
+    response = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    __table_args__ = (UniqueConstraint("key_id", "idem_key", name="uq_itsm_api_idem"),)
 
 
 class ItsmAlertLink(Base):
