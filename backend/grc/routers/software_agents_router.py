@@ -40,7 +40,7 @@ from grc.services.asset_change_log import change_source
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agents/software-agents", tags=["Software Agents"])
 
-SW_AGENT_VERSION = "1.0.0"   # bump with swagent/main.go swVersion
+SW_AGENT_VERSION = "1.0.1"   # bump with swagent/main.go swVersion
 
 _OS_STEPS = {
     "linux": "On the server, open a terminal as root (sudo).",
@@ -574,6 +574,16 @@ class AgentLoginIn(BaseModel):
     mode: str
     credential_id: Optional[int] = None    # a Saved login (CredentialProfile) of the same engine
     connection_id: Optional[int] = None    # or the connection the embedded wizard just saved for this asset
+    # or a new login typed for the agent: saved WITHOUT a test from CAIVA (the database is usually behind NAT, reachable
+    # only from the server the agent runs on); the agent tests it when it fetches it and reports the result
+    user: Optional[str] = None
+    password: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
+    database: Optional[str] = None
+
+
+_SQL_ITYPE = {"postgres": "postgres_sql", "mysql": "mysql_sql", "mssql": "mssql_sql"}
 
 
 def _agent_key_of(child: ITAsset) -> Optional[str]:
@@ -613,8 +623,16 @@ def set_agent_login(asset_id: int, body: AgentLoginIn, request: Request,
             if cp is None or (cp.kind or "").lower() != engine:
                 raise HTTPException(404, f"No saved {engine} login with that id.")
             rec.update({"credential_id": cp.id, "label": cp.name})
+        elif body.user:
+            if not body.password or not (body.port is None or 0 < body.port < 65536):
+                raise HTTPException(400, "Enter the login's password (and a port between 1 and 65535).")
+            from grc.routers.assets_router import _save_software_login
+            cp = _save_software_login(db, child, engine, _SQL_ITYPE[engine], f"{child.name} · agent",
+                                      (body.host or "127.0.0.1").strip(), body.port or {"postgres": 5432, "mysql": 3306, "mssql": 1433}[engine],
+                                      (body.database or "").strip(), body.user.strip(), body.password)
+            rec.update({"credential_id": cp.id, "label": cp.name, "tested_by": "agent"})
         else:
-            raise HTTPException(400, "Pick a saved login (credential_id) or save a new one (connection_id).")
+            raise HTTPException(400, "Pick a saved login (credential_id), or enter one for the agent (user, password).")
     pp = dict(child.platform_properties or {})
     pp["agent_login"] = rec
     child.platform_properties = pp
@@ -683,6 +701,31 @@ def agent_fetch_login(authorization: Optional[str] = Header(default=None), db: S
     port = str(login.get("port") or "").strip()
     login["port"] = int(port) if port.isdigit() else None   # the agent's local.json port is a number
     return {k: v for k, v in login.items() if v not in (None, "")}
+
+
+class AgentLoginTestIn(BaseModel):
+    ok: bool
+    error: Optional[str] = None
+
+
+@router.post("/login/result")
+def agent_login_result(body: AgentLoginTestIn, authorization: Optional[str] = Header(default=None),
+                       db: Session = Depends(get_db)):
+    """AGENT-facing: the result of the agent's own test of the saved login it fetched (CAIVA cannot reach the
+    database itself). Shown on the asset as "tested by the agent at ... · OK / failed: <reason>"."""
+    from grc.models import AuditLog
+    agent = _agent_by_api_token(db, authorization)
+    saved_login_for_agent(db, agent)   # the same gate as the fetch: only the asset's current agent, only a saved login
+    child = db.query(ITAsset).filter(ITAsset.id == agent.asset_id, ITAsset.tenant_id == agent.tenant_id).first()
+    pp = dict(child.platform_properties or {})
+    test = {"at": datetime.utcnow().isoformat(), "ok": bool(body.ok),
+            "error": None if body.ok else (body.error or "the agent could not sign in")[:300], "agent_id": agent.id}
+    pp["agent_login"] = {**(pp.get("agent_login") or {}), "test": test}
+    child.platform_properties = pp
+    db.add(AuditLog(tenant_id=agent.tenant_id, action="agent_login.tested", resource_type="it_asset",
+                    resource_id=child.id, changes={"agent_id": agent.id, "ok": test["ok"], "error": test["error"]}))
+    db.commit()
+    return {"ok": True}
 
 
 # ── AGENT-facing: the report ──────────────────────────────────────────────────
@@ -842,7 +885,7 @@ def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> No
                                 started_at=datetime.utcnow())
             wdb.add(sj)
             wdb.commit()
-            _pt._software_cve_findings(wdb, tenant_id, asset_id, target)
+            sj.findings_count = _pt._software_cve_findings(wdb, tenant_id, asset_id, target)
             for fn in (_pt._enrich_cve_metadata, _pt._arm_cve_signals):
                 try:
                     fn(wdb, asset_id, tenant_id)
@@ -926,7 +969,7 @@ def software_report(body: SoftwareReportIn, authorization: Optional[str] = Heade
     db.commit()
     # Every report re-checks (fire-once is guarded inside: any prior run = skip), so a first report that
     # could not scan yet (no benchmark key, a lock, an error) heals on the next hourly report.
-    _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id)
+    _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id, agent.id)
     if first_report or changed:
         _auto_software_vuln_scan(db.get_bind(), agent.tenant_id, child.id)
     return {"ok": True, "asset_id": child.id}

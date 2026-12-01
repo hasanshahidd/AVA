@@ -105,3 +105,21 @@ def test_uvicorn_access_formatter_still_formats_a_redacted_record():
     lg.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:5", "GET", f"/agents/installer/windows/{tok}?tenant_slug=ava", "1.1", 200)
     text = out.getvalue()
     assert "GET /agents/installer/windows/enr_***?tenant_slug=ava HTTP/1.1" in text and tok not in text
+
+
+def test_a_new_agent_scans_once_even_after_an_earlier_agentless_scan_and_says_why_not(monkeypatch):
+    """Tracked agentless (runs exist), then given its agent: the agent's CIS still starts, once per agent, and the
+    outcome (or the reason it could not start) is kept on the asset."""
+    calls = _patch(monkeypatch, runs=[1, 2])
+    asset = SimpleNamespace(os_normalized="postgresql-18", platform_properties={})
+    db = _DB(asset, prior=SimpleNamespace(id=99))       # a run from the agentless path already exists
+    db.commit = lambda: None
+    db.n = 1                                           # the prior-run query is skipped for an agent: next query = actor
+    assert ar._first_cis_scan(db, 1, 7, agent_id=55) == "queued:2" and calls["scan"] == 7
+    assert asset.platform_properties["agent_first_scan"]["rules"] == 2
+    assert ar._first_cis_scan(db, 1, 7, agent_id=55) == "already_scanned"
+    nokey = SimpleNamespace(os_normalized=None, platform_properties={})
+    d2 = _DB(nokey)
+    d2.commit = lambda: None
+    assert ar._first_cis_scan(d2, 1, 8, agent_id=56) == "no_benchmark_key"
+    assert "does not know its version" in nokey.platform_properties["agent_first_scan"]["reason"]

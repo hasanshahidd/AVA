@@ -3511,9 +3511,12 @@ def _software_agent_connection(db: Session, tenant_id: int, asset: Optional[ITAs
     if asset is None:
         return None, ()
     from grc.models import ComplianceAgent
+    # the newest ENROLLED agent: a command issued later but never run (the login choice issues new ones) is a
+    # pending row with no collector connection, and picking it dropped the shell rules from the scan
     agent = (db.query(ComplianceAgent)
              .filter(ComplianceAgent.tenant_id == tenant_id, ComplianceAgent.asset_id == asset.id,
-                     ComplianceAgent.mode.like("sw:%"), ComplianceAgent.status.in_(("active", "pending")))
+                     ComplianceAgent.mode.like("sw:%"), ComplianceAgent.status.in_(("active", "pending")),
+                     ComplianceAgent.api_token_hash.isnot(None), ComplianceAgent.revoked_at.is_(None))
              .order_by(ComplianceAgent.id.desc()).first())
     if agent is None:
         return None, ()
@@ -4092,6 +4095,7 @@ def _do_scan_all(
     skipped_ai_refinement = 0
     skipped_no_connection = 0
     _work_queue: list[tuple] = []   # (plugin, effective_asset, connection) tuples for the parallel pool
+    _decided: list[tuple] = []      # (plugin, asset, connection): in the benchmark, not runnable through this connection
     # ── STRICT-FIRST, SOFT-FALLBACK BENCHMARK RESOLUTION ──
     # Pre-resolve the picked benchmark for each asset OS that this scan-all
     # may touch. Strict mapping table is the primary source; when no
@@ -4170,11 +4174,13 @@ def _do_scan_all(
             # a linux_ssh connection and the scan creates 0 runs.
             _accept = {"oscap": ("oscap", "linux_ssh", "netdev_ssh")}.get(
                 plugin.runner_type, (plugin.runner_type,))
-            if connection and plugin.runner_type and connection.integration_type not in _accept \
-                    and not (connection is _sw_conn and plugin.runner_type in _sw_extra):
-                continue
+            # this asset's connection cannot run the rule: decided below (Not applicable / not checkable) once the
+            # rule is known to be in the asset's benchmark, never silently dropped (the scan total counts it)
+            runner_mismatch = bool(connection and plugin.runner_type and connection.integration_type not in _accept
+                                   and not (connection is _sw_conn and plugin.runner_type in _sw_extra))
             effective_asset = asset
         else:
+            runner_mismatch = False
             connection = _resolve_connection_for_plugin(
                 db, tenant_id, plugin, explicit_connection, conn_cache,
             )
@@ -4246,7 +4252,29 @@ def _do_scan_all(
         # Tuple shape: (plugin, executing_asset, attributed_asset, connection).
         # executing_asset = the host whose connection is used; attributed_asset
         # = whose asset_id gets stamped on the run (= the peer in room-scan).
+        if runner_mismatch:
+            if plugin.runner_type != "manual":   # attestations are answered by a person, never by a scan
+                _decided.append((plugin, attributed_to, connection))
+            continue
         _work_queue.append((plugin, effective_asset, attributed_to, connection))
+
+    # Rules this asset's connection cannot run still get a result row, so the scan reaches its total and the
+    # newest result replaces an older one: Not applicable for another OS, otherwise "not checked" (an error).
+    if _decided:
+        from .services.run_service import agent_not_applicable, record_result, _resolve_host_family
+        from .runners.registry import RunnerResult
+        for _pl, _as, _cn in _decided:
+            _cd = _pl.check_definition if isinstance(_pl.check_definition, dict) else {}
+            _res = agent_not_applicable(_cd, _pl.runner_type, _resolve_host_family(_as)) or RunnerResult(
+                status="error", error_message="no_connection_for_runner",
+                summary=(f"Not checked: this rule needs a {_pl.runner_type} login, and this asset is scanned through "
+                         f"its {getattr(_cn, 'integration_type', None) or 'current'} connection."))
+            try:
+                _r = record_result(db, tenant_id=tenant_id, user_id=current_user.id, plugin=_pl, asset=_as, result=_res)
+                runs.append(_run_to_dict(_r, _pl, _as, _cn, triggered_by_user=current_user))
+            except Exception:  # noqa: BLE001 - one bad row must not stop the scan
+                logger.exception("scan_all: could not record the result of rule %s", _pl.id)
+                db.rollback()
 
     # ─── Parallel execution of queued work items ─────────────────────────
     # SQLAlchemy Session is NOT thread-safe, so each worker opens its own

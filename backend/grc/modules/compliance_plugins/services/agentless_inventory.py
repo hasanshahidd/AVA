@@ -594,7 +594,9 @@ $out.network = S {
 }
 
 $out.services = S {
-  @(Get-CimInstance Win32_Service -ErrorAction Stop | Select-Object -First 300 | ForEach-Object { @{
+  # role services first (IIS, databases, web servers, DC roles), then the rest: the cap never drops what the inventory reads
+  $role = '^(W3SVC|WAS|MSSQL|SQLAgent|SQLBrowser|MySQL|MariaDB|postgresql|OracleService|MongoDB|Redis|Apache|httpd|nginx|Tomcat|DNS|DHCPServer|NTDS|ADWS|Kdc|IISADMIN|MSExchange|CertSvc)'
+  @(Get-CimInstance Win32_Service -ErrorAction Stop | Sort-Object @{ e = { $_.Name -notmatch $role } }, Name | Select-Object -First 2000 | ForEach-Object { @{
     name         = "$($_.Name)"
     display_name = "$($_.DisplayName)"
     state        = "$($_.State)"

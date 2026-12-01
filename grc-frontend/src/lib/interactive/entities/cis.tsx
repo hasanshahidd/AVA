@@ -124,7 +124,7 @@ export async function loadCisResults(f: Filters = {}): Promise<CisResultRow[]> {
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const COVERAGE = [{ value: 'scanned', label: 'Scanned' }, { value: 'awaiting', label: 'Awaiting scan' }, { value: 'unmapped', label: 'No benchmark mapped' }];
 const BANDS = [{ value: 'strong', label: 'Strong · ≥85%' }, { value: 'moderate', label: 'Moderate · 55–84%' }, { value: 'weak', label: 'Weak · <55%' }, { value: 'unscored', label: 'Not scored' }];
-const STATUSES = [{ value: 'passed', label: 'Passed' }, { value: 'failed', label: 'Failed' }, { value: 'error', label: 'Errored' }, { value: 'skipped', label: 'Skipped' }, { value: 'running', label: 'Running' }];
+const STATUSES = [{ value: 'passed', label: 'Passed' }, { value: 'failed', label: 'Failed' }, { value: 'error', label: 'Errored' }, { value: 'skipped', label: 'Not applicable' }, { value: 'running', label: 'Running' }];
 const SEVS = ['critical', 'high', 'medium', 'low', 'info'].map((s) => ({ value: s, label: SEV[sevOf(s)].label, color: SEV[sevOf(s)].c }));
 const optLabel = (opts: { value: string; label: string }[], v: string) => opts.find((o) => o.value === v)?.label ?? (v === 'none' ? 'None' : v);
 const count = <T,>(rows: T[], key: (r: T) => string, lab: (k: string, r: T) => string): GroupCount[] => {

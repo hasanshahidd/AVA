@@ -585,10 +585,33 @@ def _ensure_agent_connection(db: Session, agent: ComplianceAgent, asset: ITAsset
     ))
 
 
-def _first_cis_scan(wdb, tenant_id: int, asset_id: int) -> str:
+_FIRST_SCAN_WHY = {
+    "no_benchmark_key": "Not started yet: CAIVA does not know its version, so no CIS benchmark is picked. It starts on the "
+                        "agent's next report once the version is known.",
+    "locked": "Not started: a scan of it is already running.",
+    "no_actor": "Not started: no active user to record the scan under.",
+    "error": "Not started: the scan stopped with an error (see the server log); it is retried on the next report.",
+}
+
+
+def _mark_first_scan(wdb, asset, agent_id, outcome: str, hint: Optional[str] = None) -> None:
+    """What the agent's first CIS scan did, on the asset (shown there): started with N rules, or why not."""
+    n = int(outcome.split(":")[1]) if outcome.startswith("queued:") else None
+    why = (None if n else ("No CIS rule could run: " + (hint or "none of its benchmark's rules is runnable here."))
+           if n == 0 else _FIRST_SCAN_WHY.get(outcome))
+    pp = dict(asset.platform_properties or {})
+    pp["agent_first_scan"] = {"agent_id": agent_id, "at": datetime.utcnow().isoformat(), "cis": outcome,
+                              "rules": n, "reason": why}
+    asset.platform_properties = pp
+    wdb.commit()
+
+
+def _first_cis_scan(wdb, tenant_id: int, asset_id: int, agent_id: Optional[int] = None) -> str:
     """One fire-once CIS sweep of a freshly reporting agent's asset. Returns the outcome
     and LOGS every outcome (queued N rules / why it was skipped / the error), so a first
-    report that scans nothing is never silent again. Never raises."""
+    report that scans nothing is never silent again. Never raises.
+    With `agent_id` (the agent the asset just became backed by) it runs once PER AGENT, even when the asset was
+    scanned before another way (tracked agentless, then given its agent), and the outcome is kept on the asset."""
     import logging
     from grc.modules.compliance_plugins.router import _do_scan_all, _scan_lock_acquire, _scan_lock_release
     from grc.models._37_artifact_catalog_tenant_artifacts import CompliancePluginRun
@@ -596,10 +619,18 @@ def _first_cis_scan(wdb, tenant_id: int, asset_id: int) -> str:
     acquired = False
     try:
         asset = wdb.get(ITAsset, asset_id)
-        if asset is None or not asset.os_normalized:
+        if asset is None:
+            return "no_asset"
+        mark = (lambda o, h=None: _mark_first_scan(wdb, asset, agent_id, o, h)) if agent_id else (lambda o, h=None: None)
+        _pp = getattr(asset, "platform_properties", None)
+        done = _pp.get("agent_first_scan") if isinstance(_pp, dict) else None
+        if agent_id and isinstance(done, dict) and done.get("agent_id") == agent_id and (done.get("rules") or 0) > 0:
+            return "already_scanned"
+        if not asset.os_normalized:
             log.warning("agent auto-CIS: asset %s has no benchmark key yet; no first scan", asset_id)
+            mark("no_benchmark_key")
             return "no_benchmark_key"
-        prior = (wdb.query(CompliancePluginRun.id)
+        prior = None if agent_id else (wdb.query(CompliancePluginRun.id)
                  .filter(CompliancePluginRun.tenant_id == tenant_id, CompliancePluginRun.asset_id == asset_id).first())
         if prior is not None:
             log.info("agent auto-CIS: asset %s already scanned; no first scan", asset_id)
@@ -607,27 +638,38 @@ def _first_cis_scan(wdb, tenant_id: int, asset_id: int) -> str:
         actor = wdb.query(GRCUser).filter(GRCUser.is_active.is_(True)).order_by(GRCUser.id).first()
         if actor is None:
             log.warning("agent auto-CIS: no active user to attribute the scan of asset %s to", asset_id)
+            mark("no_actor")
             return "no_actor"
         if not _scan_lock_acquire(tenant_id, asset_id):
             log.info("agent auto-CIS: a scan of asset %s is already running", asset_id)
+            mark("locked")
             return "locked"
         acquired = True
         res = _do_scan_all(wdb, tenant_id, asset_id, actor, benchmark=None, runner_type=None, connection_id=None) or {}
         n = len(res.get("runs") or [])
         if n:
             log.info("agent auto-CIS: asset %s first scan queued %s rule(s)", asset_id, n)
+            mark(f"queued:{n}")
             return f"queued:{n}"
         log.warning("agent auto-CIS: asset %s first scan queued nothing (%s)", asset_id, res.get("hint") or "no runnable rule")
+        mark("queued:0", res.get("hint"))
         return "queued:0"
     except Exception:
         log.exception("agent auto-CIS first scan of asset %s failed (non-fatal)", asset_id)
+        try:
+            wdb.rollback()
+            a2 = wdb.get(ITAsset, asset_id)
+            if a2 is not None and agent_id:
+                _mark_first_scan(wdb, a2, agent_id, "error")
+        except Exception:  # noqa: BLE001
+            pass
         return "error"
     finally:
         if acquired:
             _scan_lock_release(tenant_id, asset_id)
 
 
-def _auto_cis_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
+def _auto_cis_first_scan(tenant_engine, tenant_id: int, asset_id: int, agent_id: Optional[int] = None) -> None:
     """Enrolment IS the trigger — the agent host shouldn't have to click 'Scan'.
     On a fresh install's FIRST report we auto-run its CIS sweep in the background
     (the collector connection + os_normalized are already in place by now, so the
@@ -642,7 +684,7 @@ def _auto_cis_first_scan(tenant_engine, tenant_id: int, asset_id: int) -> None:
         from sqlalchemy.orm import sessionmaker
         wdb = sessionmaker(bind=tenant_engine, expire_on_commit=False)()
         try:
-            _first_cis_scan(wdb, tenant_id, asset_id)
+            _first_cis_scan(wdb, tenant_id, asset_id, agent_id)
         finally:
             wdb.close()
 
@@ -967,8 +1009,8 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
         # 'linux_ssh'). The macOS endpoint agent runs the command LOCALLY (as root,
         # no creds) and ships raw stdout — the server scores it with the SAME
         # evaluator the credentialed SSH path uses. Gate with the SSH read-only
-        # safety check so a mutating command never runs on the endpoint. Windows/
-        # Linux agents ignore this field (they run win/oscap respectively).
+        # safety check so a mutating command never runs on the endpoint. Linux OS
+        # agents run it from 1.3.3 (older ones get it closed below); Windows ignores it.
         sh = None
         if plugin.runner_type in ("linux_ssh", "netdev_ssh"):
             from grc.modules.compliance_plugins.runners.ssh_runner import (
@@ -1002,6 +1044,15 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
                               plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
                 continue
             sql = {"sql": q, "timeout": int(cd.get("timeout_seconds") or 30)}
+        if sh and not (win or sql or cd.get("oscap")):
+            # a Linux OS agent before 1.3.3 never runs shell jobs: close it with the reason instead of pending forever
+            from grc.modules.compliance_plugins.services.run_service import agent_shell_gap, _finalize_run
+            gap = agent_shell_gap(agent)
+            if gap:
+                from grc.modules.compliance_plugins.runners.registry import RunnerResult
+                _finalize_run(db, run, RunnerResult(status="error", summary=gap, error_message="agent_cannot_run_shell"),
+                              plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
+                continue
         if not (win or sh or sql or cd.get("oscap")):
             # nothing the agent may run (no command, or blocked by the read-only gate): finalize instead of
             # shipping an empty job, which the agent skips and this endpoint re-sent every poll, pending forever
@@ -1099,9 +1150,12 @@ def agent_software_results(body: SoftwareResultIn,
     if body.result.get("product") is not None and isinstance(body.result.get("properties"), dict):
         # a collector report (the same shape a software agent sends): version, facts, history on the asset
         from grc.routers.software_agents_router import land_host_agent_result, _auto_software_vuln_scan
+        first = req.get("status") != "done"
         changed = land_host_agent_result(db, agent, a, body.result)
         db.commit()
-        if changed:
+        # the software is now agent-backed: its CIS (once per agent) and its vulnerability pass start, as on enroll
+        _auto_cis_first_scan(db.get_bind(), agent.tenant_id, a.id, agent.id)
+        if first or changed:
             _auto_software_vuln_scan(db.get_bind(), agent.tenant_id, a.id)
         return {"ok": True, "landed": True}
     pp = dict(a.platform_properties)

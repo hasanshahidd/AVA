@@ -97,3 +97,41 @@ def test_installer_prompt_only_for_databases():
     lx = r._linux_script("https://x", "postgresql", "enr_" + "a" * 30, "ava", True)
     assert "stty -echo" in lx and "chmod 600" in lx
     assert r.login_needed("postgresql") == {"windows": True, "linux": False} and r.login_needed("nginx") == {}
+
+
+def test_a_login_entered_for_the_agent_is_saved_untested_and_the_agents_test_is_shown(db, monkeypatch):
+    """Behind NAT CAIVA cannot reach the database: the login is saved with no server-side test, bound to the asset,
+    fetched by its agent, and the agent's own test (OK / the exact failure) is what the asset shows."""
+    from types import SimpleNamespace
+    import grc.routers.assets_router as ar_mod
+    pg, _ = _setup(db)
+    pg.platform_properties = {"software_agent": {"key": "postgresql", "ports": [5433]}}
+    db.commit()
+    monkeypatch.setattr(r, "get_user_primary_tenant", lambda u, d: 1)
+    req = SimpleNamespace(state=SimpleNamespace())
+    out = r.set_agent_login(pg.id, r.AgentLoginIn(mode="saved", user="caiva_ro", password="n@t-pw", port=5433), req,
+                            current_user=SimpleNamespace(id=1), db=db)
+    assert out["mode"] == "saved" and req.state.audit_explicit
+    cp = db.query(CredentialProfile).filter(CredentialProfile.name == out["label"]).one()
+    assert cp.kind == "postgres" and cp.secret_encrypted != "n@t-pw" and cp.extra_json["postgres_host"] == "127.0.0.1"
+    assert "n@t-pw" not in str([a.changes for a in db.query(AuditLog).all()])
+    a = _agent(db, pg.id)
+    assert _fetch(db, monkeypatch, a) == {"user": "caiva_ro", "password": "n@t-pw", "port": 5433, "host": "127.0.0.1"}
+    r.agent_login_result(r.AgentLoginTestIn(ok=False, error='password authentication failed for user "caiva_ro"'),
+                         authorization="Bearer aak_x", db=db)
+    t = db.get(ITAsset, pg.id).platform_properties["agent_login"]["test"]
+    assert t["ok"] is False and "password authentication failed" in t["error"] and t["agent_id"] == a.id
+    r.agent_login_result(r.AgentLoginTestIn(ok=True), authorization="Bearer aak_x", db=db)
+    assert db.get(ITAsset, pg.id).platform_properties["agent_login"]["test"]["ok"] is True
+    with pytest.raises(HTTPException):
+        r.set_agent_login(pg.id, r.AgentLoginIn(mode="saved", user="u"), req, current_user=SimpleNamespace(id=1), db=db)
+
+
+def test_only_the_assets_agent_may_report_a_login_test(db, monkeypatch):
+    pg, other = _setup(db)
+    _agent(db, pg.id)
+    stranger = _agent(db, other.id, "sw:mysql")
+    monkeypatch.setattr(r, "_agent_by_api_token", lambda db_, auth: stranger)
+    with pytest.raises(HTTPException) as ex:
+        r.agent_login_result(r.AgentLoginTestIn(ok=True), authorization="Bearer aak_x", db=db)
+    assert ex.value.status_code == 403

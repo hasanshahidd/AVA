@@ -77,8 +77,8 @@ def setup_ways(*, name: str, host: str, kind: Optional[str], benchmark: bool, ag
                saved_logins: int) -> List[Dict[str, str]]:
     """The ways to offer, first = recommended. Each: {way, mode, title, why}."""
     if agent:
-        note = (f" The agent cannot run {SQL_LABEL[kind]} checks yet, so this gives inventory, not CIS results."
-                if kind else "")
+        note = (f" The host's agent reads its inventory; its {SQL_LABEL[kind]} CIS checks run through {name}'s own "
+                f"CAIVA agent (from the library) or a {SQL_LABEL[kind]} login." if kind else "")
         return [{"way": "agent", "mode": "agent", "title": "Track it through the host's agent",
                  "why": f"{host} runs the CAIVA agent, which already reports {name}. No login is needed.{note}"}]
     ways: List[Dict[str, str]] = []
@@ -102,19 +102,30 @@ def setup_ways(*, name: str, host: str, kind: Optional[str], benchmark: bool, ag
     return ways
 
 
-# How the HOST is connected never decides how its software is tracked: every mode is allowed on every host.
-# One guard keeps the old rule "never remote-scan an agent-managed host": a scan without a login (a network probe
-# from outside) of software on such a host needs the user's explicit confirmation, recorded in history.
-REMOTE_SCAN_CONFIRM = ("{host} already runs the CAIVA agent. A scan without a login will also probe it from outside "
-                       "over the network. Continue?")
-
-
-def mode_refusal(mode: str, agent_managed: bool, host: str, confirmed: bool = False, probes: bool = True) -> Optional[str]:
-    """Why this setup mode cannot go ahead yet on this host, or None when it can. Only a scan that really probes a
-    port needs the confirmation: software with no network service is only looked up in NVD, nothing touches the host."""
-    if mode == "surface" and agent_managed and probes and not confirmed:
-        return REMOTE_SCAN_CONFIRM.format(host=host)
-    return None
+def tracked_next(*, name: str, host: str, mode: str, kind: Optional[str], benchmark: bool, host_agent: bool,
+                 windows: bool, connectors: List[str]) -> str:
+    """What happens after tracking, naming only the lanes that really serve this software (tracking itself runs
+    nothing). `connectors`: the tenant's active vulnerability connectors (e.g. Nessus) that sync host findings."""
+    login = "WinRM" if windows else "SSH"
+    if not benchmark:
+        cis = f"CAIVA has no CIS benchmark for {name}, so no CIS checks run"
+    elif mode == "agent":
+        cis = f"CIS runs through its CAIVA agent once the agent reports"
+    elif mode == "scan":
+        cis = f"CIS runs through its {SQL_LABEL.get(kind or '', 'database')} login"
+    elif mode == "host_connection":
+        cis = f"CIS runs through {host}'s {login} login"
+    else:
+        cis = f"CIS needs a login or its agent, so none runs until one is added"
+    vuln = ["the installed-software CVE matcher (CPE + grype) on its version"]
+    if host_agent:
+        vuln.append(f"{host}'s CAIVA agent vulnerability pass")
+    else:
+        vuln.append(f"{host}'s scans in the Scan launcher (Host > {'Windows' if windows else 'Linux'}"
+                    + (" and the Database lane" if kind else "") + f", with {host}'s {login} login)")
+    vuln += [f"the {c} sync" for c in connectors]
+    lanes = ", ".join(vuln[:-1]) + " and " + vuln[-1] if len(vuln) > 1 else vuln[0]
+    return f"Tracked. {cis}. Vulnerabilities come from {lanes}."
 
 
 # ---- tracked software: the child assets are the truth, not the entry marker ----

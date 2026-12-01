@@ -20,7 +20,7 @@ class _Q:
 
 
 def test_unrunnable_rule_is_finalized_not_shipped(monkeypatch):
-    agent = SimpleNamespace(id=7, tenant_id=1, pending_scan_at=None, asset_id=None, os_family="linux")
+    agent = SimpleNamespace(id=7, tenant_id=1, pending_scan_at=None, asset_id=None, os_family="linux", agent_version="1.3.3")
     ok = SimpleNamespace(id=1, rule_id="1.1", plugin_key="k1", benchmark="B", runner_type="linux_ssh",
                          check_definition={"command": "nginx -V 2>&1"})
     blocked = SimpleNamespace(id=2, rule_id="2.3.1", plugin_key="k2", benchmark="B", runner_type="linux_ssh",
@@ -88,3 +88,12 @@ def test_windows_check_without_admin_rights_is_indeterminate_not_failed():
     assert r.status == "error" and "administrator" in r.summary
     assert evaluate_windows_result(cd, "", 1, "Get-Content : Cannot find path 'web.config' because it does not exist.").status == "failed"
     assert evaluate_windows_result(cd, "Enabled : True", 0, "").status == "passed"
+
+
+def test_deep_probe_lists_every_service_role_services_first():
+    """The services list was cut at the first 300 (alphabetical), so a host with more services lost W3SVC and IIS never showed."""
+    from grc.modules.compliance_plugins.services.agentless_inventory import _WIN_DEEP_PS, _win_deep_batches
+    block = _WIN_DEEP_PS[_WIN_DEEP_PS.index("$out.services"):_WIN_DEEP_PS.index("$out.defender")]
+    assert "-First 300" not in block and "-First 2000" in block
+    assert block.index("$role") < block.index("Sort-Object") and all(s in block for s in ("W3SVC", "MSSQL", "postgresql", "NTDS"))
+    assert max(len(b) for b in _win_deep_batches()) <= 2400   # still fits WinRM's command line on the agentless path

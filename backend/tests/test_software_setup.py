@@ -18,10 +18,10 @@ def test_database_offers_saved_login_only_when_one_exists_then_new_login_then_tr
     assert ways(kind="postgres", benchmark=True, saved_logins=0) == ["new_login", "track"]
 
 
-def test_agent_managed_host_asks_no_login_and_says_what_the_agent_cannot_do():
+def test_agent_managed_host_asks_no_login_and_says_where_its_cis_runs():
     out = setup_ways(name="PostgreSQL 18", host="pc-01", kind="postgres", benchmark=True, agent=True, host_login=True, saved_logins=3)
     assert [w["way"] for w in out] == ["agent"]
-    assert "No login is needed" in out[0]["why"] and "cannot run PostgreSQL checks" in out[0]["why"]
+    assert "No login is needed" in out[0]["why"] and "PostgreSQL CIS checks run through PostgreSQL 18's own CAIVA agent" in out[0]["why"]
 
 
 def test_benchmarked_app_scans_through_the_host_login_only_when_there_is_one():
@@ -56,21 +56,6 @@ def test_find_entry_by_name_needs_an_unambiguous_match():
 
 
 
-def test_every_mode_is_allowed_on_every_host():
-    from grc.services.software_setup import mode_refusal
-    for mode in ("scan", "host_connection", "track", "agent", "surface", "awaiting_login"):
-        assert mode_refusal(mode, False, "pc-01") is None, mode
-        if mode != "surface":
-            assert mode_refusal(mode, True, "pc-01") is None, mode    # a login of the software itself is fine
-
-
-def test_network_scan_of_an_agent_managed_host_needs_confirmation():
-    from grc.services.software_setup import mode_refusal
-    why = mode_refusal("surface", True, "pc-01")
-    assert why and "already runs the CAIVA agent" in why and "probe it from outside" in why
-    assert mode_refusal("surface", True, "pc-01", confirmed=True) is None
-
-
 def test_a_reinventory_keeps_the_pending_login_of_a_tracked_software():
     from grc.modules.compliance_plugins.services.software_normaliser import preserve_promotions
     prev = [{"software_key": "mariadb-12", "promoted_asset_id": 9, "login_pending": True},
@@ -80,9 +65,17 @@ def test_a_reinventory_keeps_the_pending_login_of_a_tracked_software():
     assert out[1] == {"software_key": "git", "promoted_asset_id": 4} and "promoted_asset_id" not in out[2]
 
 
-def test_no_confirmation_when_nothing_is_probed():
-    """Software with no network service is only looked up in NVD: an agent-managed host needs no confirmation."""
-    from grc.services.software_setup import mode_refusal
-    assert mode_refusal("surface", True, "pc-01", probes=False) is None
-    why = mode_refusal("surface", True, "pc-01", probes=True)
-    assert why and "confirm_remote_scan" not in why          # plain words, never a parameter name
+def test_what_happens_next_names_only_the_real_lanes():
+    from grc.services.software_setup import tracked_next
+    t = tracked_next(name="WinRAR", host="pc-01", mode="track", kind=None, benchmark=False, host_agent=False,
+                     windows=True, connectors=["Nessus"])
+    assert t == ("Tracked. CAIVA has no CIS benchmark for WinRAR, so no CIS checks run. Vulnerabilities come from the "
+                 "installed-software CVE matcher (CPE + grype) on its version, pc-01's scans in the Scan launcher "
+                 "(Host > Windows, with pc-01's WinRM login) and the Nessus sync.")
+    pg = tracked_next(name="PostgreSQL 18", host="srv", mode="scan", kind="postgres", benchmark=True, host_agent=False,
+                      windows=False, connectors=[])
+    assert "CIS runs through its PostgreSQL login" in pg and "Host > Linux and the Database lane, with srv's SSH login" in pg
+    ag = tracked_next(name="nginx", host="web", mode="agent", kind=None, benchmark=True, host_agent=True, windows=False, connectors=[])
+    assert "CIS runs through its CAIVA agent" in ag and "web's CAIVA agent vulnerability pass" in ag and "Scan launcher" not in ag
+    for t in (t, pg, ag):
+        assert "NVD" not in t and "without a login" not in t

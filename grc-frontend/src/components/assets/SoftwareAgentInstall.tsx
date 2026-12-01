@@ -13,13 +13,18 @@ import AgentInstall from '@/components/agents/SoftwareAgentInstall';
 import { softwareAgentsApi, LEVEL_LABEL, type AgentLoginMode } from '@/lib/interactive/softwareAgents';
 import { AgentLoginChoice } from './AgentLoginChoice';
 
-export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, softwareName, hostIp, initialLogin, onReported, onConnected }: {
+export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, softwareName, hostIp, initialLogin, dbPort, changeLogin, onReported, onConnected }: {
   softwareKey: string; hostAssetId: number; childAssetId?: number | null; softwareName?: string; onReported?: () => void; onConnected?: () => void;
   /** the host's address: saved logins that fit it are offered first */
   hostIp?: string | null;
   /** the asset's current agent login choice (asset page: "Change the agent's login") */
   initialLogin?: AgentLoginMode | null;
+  /** the port the agent reported for its database (a new saved login's default) */
+  dbPort?: number | null;
+  /** asset page, the agent already runs: no install command until "Enter it on the server" -> New command */
+  changeLogin?: boolean;
 }) {
+  const [wantCommand, setWantCommand] = useState(false);
   const name = softwareName || softwareKey;
   const [login, setLogin] = useState<AgentLoginMode>(initialLogin === 'saved' ? 'saved' : 'prompt');
   const q = useQuery({
@@ -35,11 +40,23 @@ export function SoftwareAgentInstall({ softwareKey, hostAssetId, childAssetId, s
       <div className="space-y-2.5 rounded-lg border border-[#C9DCEA] bg-[#EFF5FA] px-3 py-2.5" data-software-agent-install>
         {needs && q.data?.agent && (
           <AgentLoginChoice childAssetId={childAssetId} agentKey={q.data.agent.key} softwareName={name} hostIp={hostIp}
-            value={login} onChange={(m) => setLogin(m)} />
+            port={dbPort} value={login} onChange={(m) => setLogin(m)} />
         )}
-        <p className="m-0 text-sm font-semibold text-slate-900">Install its CAIVA agent on the server</p>
-        <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId}
-          login={needs ? login : null} onReported={onReported} onConnected={onConnected} />
+        {changeLogin && !(login === 'prompt' && wantCommand) ? (
+          login === 'prompt' && (
+            <p className="m-0 flex flex-wrap items-center gap-2 text-[12px] text-slate-600" data-agent-login-command="none">
+              The running agent keeps its login. To enter a new one on the server, re-run a new install command there.
+              <button type="button" className="inline-flex items-center gap-1 rounded-md border border-[#005B96] bg-white px-2 py-1 text-[12px] font-semibold text-[#005B96] hover:bg-[#EFF5FA]"
+                onClick={() => setWantCommand(true)} data-agent-login-new-command>New command</button>
+            </p>
+          )
+        ) : (
+          <>
+            <p className="m-0 text-sm font-semibold text-slate-900">Install its CAIVA agent on the server</p>
+            <AgentInstall softwareKey={softwareKey} softwareName={softwareName} hostAssetId={hostAssetId} childAssetId={childAssetId}
+              login={needs ? login : null} onReported={onReported} onConnected={onConnected} />
+          </>
+        )}
       </div>
     );
   }

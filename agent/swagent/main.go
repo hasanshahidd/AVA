@@ -50,7 +50,7 @@ func agentKey() string {
 	return profile
 }
 
-const swVersion = "1.0.0"
+const swVersion = "1.0.1"
 
 func stateDir() string {
 	if runtime.GOOS == "windows" {
@@ -118,7 +118,9 @@ const fetchedBy = "caiva"
 
 // fetchSavedLogin asks CAIVA for the saved login bound to this agent's software asset (its own api token; the
 // server refuses every other agent) and keeps it in dir/local.json. The values are never logged.
-func fetchSavedLogin(token, dir string) {
+// CAIVA cannot test it (the database is usually reachable only from this server), so the agent does: `test` signs in
+// with it, the result goes back to CAIVA, and a login that fails never replaces the current local.json.
+func fetchSavedLogin(token, dir string, test func(collectors.Config) error) {
 	rb, code, err := call("GET", "/api/agents/software-agents/login", token, nil)
 	if err != nil {
 		return
@@ -126,7 +128,37 @@ func fetchSavedLogin(token, dir string) {
 	p := filepath.Join(dir, "local.json")
 	switch code {
 	case 200:
-		changed, werr := writeFetchedLogin(p, rb)
+		var f collectors.Config
+		if json.Unmarshal(rb, &f) != nil || f.User == "" {
+			logf("saved login: unreadable reply")
+			return
+		}
+		var cfg collectors.Config // the operator's binary / config-path overrides stay; the fetched login replaces the rest
+		if b, e := os.ReadFile(p); e == nil {
+			_ = json.Unmarshal(stripBOM(b), &cfg)
+		}
+		cfg.User, cfg.Password = f.User, f.Password
+		if f.Host != "" {
+			cfg.Host = f.Host
+		}
+		if f.Port != 0 {
+			cfg.Port = f.Port
+		}
+		if f.Database != "" {
+			cfg.Database = f.Database
+		}
+		if terr := test(cfg); terr != nil {
+			msg := terr.Error()
+			if f.Password != "" {
+				msg = strings.ReplaceAll(msg, f.Password, "***")
+			}
+			logf("saved login: the agent's test failed, keeping the current local.json: %s", msg)
+			_, _, _ = call("POST", "/api/agents/software-agents/login/result", token, map[string]any{"ok": false, "error": msg})
+			return
+		}
+		_, _, _ = call("POST", "/api/agents/software-agents/login/result", token, map[string]any{"ok": true})
+		merged, _ := json.Marshal(cfg)
+		changed, werr := writeFetchedLogin(p, merged)
 		if werr != nil {
 			logf("saved login: could not store it: %v", werr)
 		} else if changed {
@@ -543,7 +575,7 @@ func runAgent(col *collectors.Collector, stop <-chan struct{}) {
 	}
 	doReport := func() {
 		if col.Query != nil { // databases: a saved login bound in CAIVA (option B) is fetched before each report
-			fetchSavedLogin(st.APIToken, stateDir())
+			fetchSavedLogin(st.APIToken, stateDir(), func(c collectors.Config) error { _, err := col.Query(c, "SELECT 1"); return err })
 		}
 		if err := report(col, st.APIToken); err != nil {
 			logf("report error: %v", err)
