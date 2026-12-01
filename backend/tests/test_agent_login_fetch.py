@@ -23,9 +23,10 @@ def db():
     s.close()
 
 
-def _agent(db, asset_id, mode="sw:postgresql"):
+def _agent(db, asset_id, mode="sw:postgresql", enrolled=True):
     a = ComplianceAgent(tenant_id=1, asset_id=asset_id, agent_name=f"a{asset_id}-{mode}-{datetime.utcnow().timestamp()}",
-                        mode=mode, status="active", enrollment_token_hash="x" * 64, created_at=datetime.utcnow())
+                        mode=mode, status="active" if enrolled else "pending", enrollment_token_hash="x" * 64,
+                        api_token_hash=("y" * 64 if enrolled else None), created_at=datetime.utcnow())
     db.add(a)
     db.commit()
     return a
@@ -68,6 +69,13 @@ def test_any_other_agent_gets_403(db, monkeypatch, who):
         _fetch(db, monkeypatch, agent)
     assert ex.value.status_code == 403
     assert db.query(AuditLog).filter(AuditLog.action == "agent_login.refused").count() == 1
+
+
+def test_a_newer_command_never_run_does_not_lock_out_the_running_agent(db, monkeypatch):
+    pg, _ = _setup(db)
+    running = _agent(db, pg.id)
+    _agent(db, pg.id, enrolled=False)   # "Change the agent's login" issued a new command; nobody ran it yet
+    assert _fetch(db, monkeypatch, running)["user"] == "caiva_ro"
 
 
 def test_a_login_typed_on_the_server_is_not_served(db, monkeypatch):

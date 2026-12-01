@@ -635,8 +635,10 @@ def saved_login_for_agent(db: Session, agent: ComplianceAgent) -> Dict[str, Any]
     if not (agent.mode or "").startswith("sw:") or not agent.asset_id:
         raise HTTPException(403, "Only a software agent bound to a software asset can fetch its login.")
     child = db.query(ITAsset).filter(ITAsset.id == agent.asset_id, ITAsset.tenant_id == agent.tenant_id).first()
+    # the asset's current agent = its newest ENROLLED one (a command shown but never run is not an agent yet)
     current = (db.query(ComplianceAgent).filter(ComplianceAgent.tenant_id == agent.tenant_id, ComplianceAgent.asset_id == agent.asset_id,
-                                                ComplianceAgent.mode.like("sw:%"), ComplianceAgent.revoked_at.is_(None))
+                                                ComplianceAgent.mode.like("sw:%"), ComplianceAgent.revoked_at.is_(None),
+                                                ComplianceAgent.api_token_hash.isnot(None))
                .order_by(ComplianceAgent.id.desc()).first())
     pp = child.platform_properties if child is not None and isinstance(child.platform_properties, dict) else {}
     rec = pp.get("agent_login") or {}
