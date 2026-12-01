@@ -212,7 +212,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
                 : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
                   {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}
             </div>
-            {done.agent && S && <SoftwareAgentInstall softwareKey={agentKey ?? S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name}
+            {done.agent && S && <SoftwareAgentInstall softwareKey={agentKey ?? S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name} hostIp={hostIp}
               onConnected={() => setAgentUp(true)}
               onReported={() => { refreshOnClose.current = true; }} />}
           </div>

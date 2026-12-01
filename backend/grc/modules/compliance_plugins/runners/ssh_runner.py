@@ -54,7 +54,8 @@ def _is_command_safe(cmd: str) -> tuple[bool, str]:
         if pat.search(cmd):
             return False, f"Command rejected by read-only safety filter: matches {pat.pattern!r}"
     for target in _REDIRECT_RE.findall(cmd):
-        if target not in ("/dev/null", "/dev/stderr", "/dev/stdout"):
+        # "&1"/"&2" are fd duplications (2>&1), not files; "&>file" still matches ">file" and is refused
+        if target not in ("/dev/null", "/dev/stderr", "/dev/stdout") and not re.fullmatch(r"&[0-9]", target):
             return False, f"Command rejected: write-redirect to '{target}' is not permitted"
     return True, ""
 

@@ -37,7 +37,6 @@ func TestNoConfigKeepsEnv(t *testing.T) {
 	}
 }
 
-
 // Windows PowerShell 5.1 `Set-Content -Encoding UTF8` writes a UTF-8 BOM. The agent must still read its own
 // config.json, or it falls back to the OS agent's spent Machine-level AVA_ENROLL and enroll returns 401.
 func TestConfigWithBOMStillWinsOverInheritedEnv(t *testing.T) {

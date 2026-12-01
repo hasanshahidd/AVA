@@ -13,6 +13,9 @@ import { Loader2 } from 'lucide-react';
 import apiClient, { compliancePluginsApi } from '@/lib/api';
 import { SoftwareSetupDrawer } from '@/components/assets/SoftwareSetupDrawer';
 import { SoftwareAgentPanel } from '@/components/assets/SoftwareAgentPanel';
+import { SoftwareAgentInstall } from '@/components/assets/SoftwareAgentInstall';
+import { LOGIN_ENGINE } from '@/components/assets/AgentLoginChoice';
+import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import { Card, Row } from './_telemetry-cards';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -28,6 +31,7 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
   const [finish, setFinish] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);   // switch to the agent path
   const [agentless, setAgentless] = useState(false);   // switch an agent-tracked asset to an agentless login scan
+  const [loginOpen, setLoginOpen] = useState(false);   // a database agent: change where its login comes from
   const refresh = () => [4000, 12000, 30000].forEach((t) => window.setTimeout(() => qc.invalidateQueries({ queryKey: ['asset-detail', assetId] }), t));
 
   async function again(kind: 'surface' | 'login', confirmed = false) {
@@ -87,6 +91,11 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
           {card.hostId && !card.agent && (
             <button type="button" className={BTN} onClick={() => setAgentOpen(true)} data-software-action="agent">Install its CAIVA agent</button>
           )}
+          {card.hostId && card.agent && card.agentKey && LOGIN_ENGINE[card.agentKey] && (
+            <button type="button" className={BTN} onClick={() => setLoginOpen(true)} data-software-action="agent-login">
+              Change the agent{'’'}s login{card.agentLogin === 'saved' ? ` (saved: ${card.agentLoginLabel || 'login'})` : card.agentLogin === 'prompt' ? ' (entered on the server)' : ''}
+            </button>
+          )}
           {card.hostId && card.agent && !card.hasLogin && (
             <button type="button" className={BTN} onClick={() => setAgentless(true)} data-software-action="agentless">Scan it agentless (with a login)</button>
           )}
@@ -114,6 +123,16 @@ export function ThisSoftwareCard({ card, assetId }: { card: any; assetId: number
       {agentOpen && card.hostId && (
         <SoftwareAgentPanel open onClose={() => setAgentOpen(false)} assetId={assetId} hostAssetId={card.hostId}
           softwareKey={card.softwareKey || card.softwareName} softwareName={card.softwareName} />
+      )}
+      {loginOpen && card.hostId && (
+        <RightSlidePanel isOpen onClose={() => { setLoginOpen(false); qc.invalidateQueries({ queryKey: ['asset-detail', assetId] }); }}
+          title={card.softwareName} subtitle={`Asset #${assetId} · the agent's login`} width="w-full max-w-2xl">
+          <div className="space-y-2" data-agent-login-panel={assetId}>
+            <p className="m-0 text-[12.5px] text-slate-600">Entering it on the server issues a new install command that asks for the login there (re-run it on the server). A saved login is fetched by the running agent before its next report.</p>
+            <SoftwareAgentInstall softwareKey={card.agentKey} softwareName={card.softwareName} hostAssetId={card.hostId} childAssetId={assetId}
+              hostIp={card.hostIp} initialLogin={card.agentLogin} />
+          </div>
+        </RightSlidePanel>
       )}
       {agentless && card.hostId && (
         <SoftwareSetupDrawer open onClose={() => setAgentless(false)} hostAssetId={card.hostId} resumeChild={assetId}

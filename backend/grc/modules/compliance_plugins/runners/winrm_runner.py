@@ -422,6 +422,10 @@ def is_command_safe(cmd: str) -> tuple[bool, str]:
     return _is_command_safe(cmd)
 
 
+_NO_RIGHTS = re.compile(r"should have elevated status|requires elevation|access is denied|access to the path .* is denied"
+                        r"|UnauthorizedAccess|permission denied", re.I)
+
+
 def evaluate_windows_result(check_definition: Dict[str, Any], out: str, rc: int,
                             err: str = "") -> RunnerResult:
     """Score a Windows check from its raw (stdout, exit_status, stderr), using
@@ -465,6 +469,16 @@ def evaluate_windows_result(check_definition: Dict[str, Any], out: str, rc: int,
     is_graceful_registry_read = (
         "get-itemproperty" in cmd_l and "silentlycontinue" in cmd_l
     )
+    # The check could not read what it checks (not elevated / access denied): no evidence either way, never a fail.
+    if no_evidence and _NO_RIGHTS.search(err or ""):
+        return RunnerResult(
+            status="error",
+            summary=("Indeterminate — the check needs administrator rights to read this setting "
+                     f"(exit_status={rc}). Run the agent as its Windows service (LocalSystem). This is NOT a fail."),
+            error_message=(err or "")[:2048],
+            raw_output={"shell": shell, "command": command, "exit_status": rc, "stdout": out[:8192],
+                        "stderr": err[:2048], "expectation_detail": detail, "suppressed_verdict": "passed" if ok else "failed"},
+        )
     if ok and no_evidence and not is_graceful_registry_read:
         return RunnerResult(
             status="error",

@@ -137,7 +137,7 @@ func listenPorts(vals []string) []int {
 	seen := map[int]bool{}
 	var ports []int
 	for _, v := range vals {
-		v = strings.TrimSpace(strings.TrimSuffix(strings.Fields(v + " ")[0], ";"))
+		v = strings.TrimSpace(strings.TrimSuffix(firstField(v), ";"))
 		m := portInListen.FindStringSubmatch(v)
 		if m == nil {
 			continue
@@ -151,6 +151,24 @@ func listenPorts(vals []string) []int {
 	return ports
 }
 
+// firstField is the first whitespace-separated word of s, or "" (strings.Fields(s)[0] panics on blank input).
+func firstField(s string) string {
+	if f := strings.Fields(s); len(f) > 0 {
+		return f[0]
+	}
+	return ""
+}
+
+var quotedExe = regexp.MustCompile(`^\s*"([^"]+)"`)
+
+// exePath is the executable of a service command line: the quoted path (which may hold spaces) or the first word.
+func exePath(cmdline string) string {
+	if m := quotedExe.FindStringSubmatch(cmdline); m != nil {
+		return m[1]
+	}
+	return firstField(cmdline)
+}
+
 var defineRe = regexp.MustCompile(`-D\s+(\w+)="?([^"\n]*)"?`)
 
 func apacheBinary(c Config) string {
@@ -160,7 +178,12 @@ func apacheBinary(c Config) string {
 	if runtime.GOOS == "windows" {
 		out, _ := PowerShell(20*time.Second, nil,
 			"Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'httpd.exe' } | Select-Object -First 1 -ExpandProperty PathName")
-		if p := strings.Trim(strings.Fields(out + " ")[0], `"`); strings.HasSuffix(strings.ToLower(p), "httpd.exe") {
+		if p := exePath(out); strings.HasSuffix(strings.ToLower(p), "httpd.exe") {
+			return p
+		}
+		// not a service (e.g. an Apache Lounge zip started by hand): the running process
+		out, _ = PowerShell(20*time.Second, nil, "Get-Process httpd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path")
+		if p := strings.TrimSpace(out); p != "" {
 			return p
 		}
 		return FirstExisting(`C:\Apache24\bin\httpd.exe`)
@@ -192,6 +215,11 @@ func apacheCollect(c Config) (*Report, error) {
 	}
 	if conf == "" {
 		conf = FirstExisting("/etc/apache2/apache2.conf", "/etc/httpd/conf/httpd.conf", "/usr/local/apache2/conf/httpd.conf", `C:\Apache24\conf\httpd.conf`)
+	}
+	// Windows builds report a compile-time root ("/apache"); a zip install lives next to its binary: <root>\bin\httpd.exe
+	if runtime.GOOS == "windows" && c.Conf == "" && FirstExisting(conf) == "" {
+		root = filepath.Dir(filepath.Dir(bin))
+		conf = filepath.Join(root, "conf", "httpd.conf")
 	}
 	ds, files := ParseApache(conf, root, ReadSmall)
 	last, listen, indexes := lastValues(ds)
@@ -361,6 +389,7 @@ func nginxCollect(c Config) (*Report, error) {
 	}
 	r.Props["instance"] = Section(map[string]any{"version": r.Version, "binary": bin, "built_with": openssl,
 		"config_files": len(files), "configure_arguments": configure}, nil)
+	r.Props["modules"] = Section(NginxModules(configure, ds), nil)
 	if derr != nil || len(files) == 0 {
 		if derr == nil {
 			derr = errNotFound("nginx -T config dump (" + firstLine(dump) + ")")
@@ -377,6 +406,22 @@ func nginxCollect(c Config) (*Report, error) {
 	r.Props["limits"] = Section(only(ds, "client_max_body_size", "client_body_timeout", "client_header_timeout", "keepalive_timeout",
 		"send_timeout", "large_client_header_buffers", "limit_req_zone", "limit_conn_zone", "limit_req", "limit_conn"), nil)
 	return r, nil
+}
+
+var nginxBuiltIn = regexp.MustCompile(`--with-([a-z0-9_]+_module|stream|mail)(?:\s|$)`)
+
+// NginxModules: modules compiled in (configure --with-*_module, stream, mail) plus load_module lines.
+func NginxModules(configure string, ds []Directive) []string {
+	mods := []string{}
+	for _, m := range nginxBuiltIn.FindAllStringSubmatch(configure, -1) {
+		mods = append(mods, m[1]+" (built in)")
+	}
+	for _, d := range ds {
+		if d.Name == "load_module" {
+			mods = append(mods, strings.Trim(d.Args, `"';`)+" (loaded)")
+		}
+	}
+	return mods
 }
 
 // ── small helpers ───────────────────────────────────────────────────────────────

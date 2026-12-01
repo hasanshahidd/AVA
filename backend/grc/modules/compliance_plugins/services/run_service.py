@@ -258,6 +258,36 @@ def _finalize_run(
     return run
 
 
+_POSIX_FAMILIES = {"linux", "macos", "unix"}
+
+
+def agent_not_applicable(check: dict, runner_type: str, host_family: Optional[str]) -> Optional[RunnerResult]:
+    """A 'skipped' (Not applicable) result when a rule cannot apply to the agent host's OS family, else None.
+
+    The rule's own applicable_host_families wins; without it a shell check (linux_ssh) is POSIX-only and a
+    PowerShell check (windows_winrm) Windows-only, unless the rule carries a nested windows_winrm payload.
+    """
+    fam = {"darwin": "macos"}.get((host_family or "").lower(), (host_family or "").lower())
+    if not fam:
+        return None
+    if fam == "windows" and isinstance(check.get("windows_winrm"), dict):
+        return None
+    explicit = check.get("applicable_host_families")
+    if explicit:
+        allowed = {str(f).lower() for f in explicit}
+    elif runner_type == "linux_ssh":
+        allowed = set(_POSIX_FAMILIES)
+    elif runner_type == "windows_winrm":
+        allowed = {"windows"}
+    else:
+        return None   # SQL, cloud, manual: not tied to the host OS
+    if fam in allowed:
+        return None
+    return RunnerResult(status="skipped",
+                        summary=f"Not applicable on a {fam} host (this check is for: {', '.join(sorted(allowed))}).",
+                        raw_output={"not_applicable": True, "host_family": fam})
+
+
 def execute_plugin(
     db: Session,
     *,

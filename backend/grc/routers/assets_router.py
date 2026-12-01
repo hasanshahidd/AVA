@@ -5026,6 +5026,19 @@ def get_software_setup(
     }
 
 
+def _scan_benchmark(db: Session, asset: ITAsset) -> Optional[str]:
+    """The benchmark a CIS scan of this asset uses (the same mapping table scan-all and the agent's first scan use).
+    The host's software entry only carries it after the detected-software page enriched it, so an asset created by
+    its agent (or tracked before that) said "none in the library" while its rules ran."""
+    from ..modules.compliance_plugins.services.strict_matcher import pick_benchmark_for_os
+    try:
+        m = pick_benchmark_for_os(db, asset.tenant_id, asset.os_normalized)
+    except Exception:  # noqa: BLE001 - the profile still renders without it
+        logger.warning("benchmark lookup failed for asset %s", asset.id, exc_info=True)
+        return None
+    return getattr(m, "benchmark_name", None) if m else None
+
+
 @router.get("/{asset_id}/software-profile")
 def get_software_profile(
     asset_id: int,
@@ -5081,7 +5094,7 @@ def get_software_profile(
     return {
         "is_software": True, "asset_id": child.id, "name": name, **kind,
         "software_key": entry.get("software_key") or child.os_normalized,
-        "benchmark": entry.get("benchmark_name") if entry.get("benchmark_available") else None,
+        "benchmark": (entry.get("benchmark_name") if entry.get("benchmark_available") else None) or _scan_benchmark(db, child),
         "runs_on": {"id": host.id, "name": host.name or host.host_name, "ip": host.ip_address,
                     "os": host.os_version or host.os_family},
         "version": version, "version_from": version_from,

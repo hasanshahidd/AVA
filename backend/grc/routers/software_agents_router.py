@@ -216,12 +216,16 @@ def _state_dir(key: str, os_name: str) -> str:
     return f"C:\\ProgramData\\AvaAgent-{key}" if os_name == "windows" else f"/etc/ava-agent-{key}"
 
 
-def _install(request: Request, key: str, token: str, tenant: str, reach: Optional[str]) -> Dict[str, Any]:
+def _install(request: Request, key: str, token: str, tenant: str, reach: Optional[str],
+             login: Optional[str] = None) -> Dict[str, Any]:
     e = LIB[key]
     base = _agent_base(request, reach)
     params = [f"tenant_slug={tenant}"] if tenant else []
     if (reach or "public").strip().lower() == "private":
         params.append("reach=private")
+    prompt = login == "prompt" and key in LOGIN_ENGINE
+    if prompt:
+        params.append("login=prompt")
     q = ("?" + "&".join(params)) if params else ""
     out: Dict[str, Any] = {}
     for os_name in ("linux", "windows"):
@@ -231,17 +235,29 @@ def _install(request: Request, key: str, token: str, tenant: str, reach: Optiona
         url = f"{base}/api/agents/software-agents/installer/{key}/{os_name}/{token}{q}"
         cmd = (f'iwr "{url}" -UseBasicParsing | iex' if os_name == "windows" else f'curl -fsSL "{url}" | sudo sh')
         svc = f"AvaAgent-{key}" if os_name == "windows" else f"ava-agent-{key}"
-        login = (e.get("login") or {}).get(os_name, "").format(dir=_state_dir(key, os_name), svc=svc) or (
+        how = (e.get("login") or {}).get(os_name, "").format(dir=_state_dir(key, os_name), svc=svc) or (
             f"No login needed: the agent reads {e['name']}'s install, services, processes and settings as "
             f"{'LocalSystem' if os_name == 'windows' else 'root'}, read-only.")
         out[os_name] = {"command": cmd, "service": svc, "state_dir": _state_dir(key, os_name), "steps": [
             f"{_OS_STEPS[os_name]} Use the server where {e['name']} runs.",
             f"Paste the command and press Enter. It installs the CAIVA {e['name']} agent as the "
             f"{'Windows service' if os_name == 'windows' else 'systemd service'} {svc}.",
-            login,
+            (_PROMPT_STEP[os_name] if prompt else _SAVED_STEP if login == "saved" and key in LOGIN_ENGINE else how),
             "Within a minute this panel shows Connected, and the asset gets the version, the settings and its CIS results.",
         ]}
     return out
+
+
+_PROMPT_STEP = {
+    "windows": "The command asks for the agent's read-only database login (user, password, optional host and port) and "
+               "writes it to local.json on this server only (SYSTEM and Administrators). It never reaches CAIVA. "
+               "For automation set CAIVA_DB_USER / CAIVA_DB_PASSWORD (optional CAIVA_DB_HOST, CAIVA_DB_PORT) first.",
+    "linux": "The command asks for the agent's read-only database login (Enter on an empty user keeps OS peer / socket "
+             "auth) and writes it to local.json on this server only (root, 0600). It never reaches CAIVA. For "
+             "automation export CAIVA_DB_USER / CAIVA_DB_PASSWORD (optional CAIVA_DB_HOST, CAIVA_DB_PORT) first.",
+}
+_SAVED_STEP = ("No login to type: the agent fetches the saved login bound to this asset once, over its own "
+               "authenticated channel, and keeps it on this server only.")
 
 
 def _cleanup_unused(db: Session, tenant_id: int, mode: str, asset_id: Optional[int], user_id: Optional[int]) -> None:
@@ -266,7 +282,8 @@ def _tenant_asset(db: Session, tenant_id: int, asset_id: Optional[int], what: st
 
 
 def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
-           host_asset_id: Optional[int], child_asset_id: Optional[int], reach: Optional[str]) -> Dict[str, Any]:
+           host_asset_id: Optional[int], child_asset_id: Optional[int], reach: Optional[str],
+           login: Optional[str] = None) -> Dict[str, Any]:
     e = LIB.get(key)
     if e is None or e["category"] == "os":
         raise HTTPException(404, "Unknown software agent")
@@ -293,7 +310,7 @@ def _issue(db: Session, request: Request, current_user: GRCUser, key: str, *,
     # the install panel opens on the server's own OS; unknown -> None (the panel falls back to Linux)
     host_os = "windows" if "windows" in fam else ("linux" if any(x in fam for x in ("linux", "ubuntu", "debian", "rhel", "centos", "red hat", "rocky", "alma", "suse", "amazon")) else None)
     return {"agent_id": agent.id, "expires_in": int(ENROLLMENT_TTL.total_seconds()),
-            "bound_asset_id": agent.asset_id, "host_os": host_os, "install": _install(request, key, enr, tenant, reach)}
+            "bound_asset_id": agent.asset_id, "host_os": host_os, "install": _install(request, key, enr, tenant, reach, login)}
 
 
 # ── USER-facing ───────────────────────────────────────────────────────────────
@@ -321,7 +338,7 @@ def enroll_software_agent(key: str, body: SwEnrollIn, request: Request,
 @router.get("/for-software")
 def for_software(request: Request, software_key: str, host_asset_id: Optional[int] = None,
                  child_asset_id: Optional[int] = None, reachability: Optional[str] = "public",
-                 name: Optional[str] = None, issue: bool = True,
+                 name: Optional[str] = None, issue: bool = True, login: Optional[str] = None,
                  current_user: GRCUser = Depends(require_auth), db: Session = Depends(get_db)):
     """Contract for the Track-as-asset drawer: is there an agent for this software,
     and if so the install commands, with an enrollment token bound to the child
@@ -334,14 +351,15 @@ def for_software(request: Request, software_key: str, host_asset_id: Optional[in
         return {"available": False, "agent": None, "install": None,
                 "reason": f"No CAIVA agent covers '{software_key}'."}
     agent_meta = {"key": e["key"], "name": e["name"], "versions": [SW_AGENT_VERSION] if e.get("built") else [],
-                  "os_supported": e["os"], "collects": e["collects"], "cis": e.get("cis"), "level": e.get("level")}
+                  "os_supported": e["os"], "collects": e["collects"], "cis": e.get("cis"), "level": e.get("level"),
+                  "login_needed": login_needed(e["key"])}
     if not e.get("built"):
         return {"available": False, "agent": agent_meta, "install": None,
                 "reason": f"The {e['name']} agent is not built yet."}
     if not issue:   # preview (before the software asset exists): what would be installed, no token minted
         return {"available": True, "agent": agent_meta, "install": None, "reason": None}
     out = _issue(db, request, current_user, e["key"], host_asset_id=host_asset_id,
-                 child_asset_id=child_asset_id, reach=reachability)
+                 child_asset_id=child_asset_id, reach=reachability, login=login if login in LOGIN_MODES else None)
     return {"available": True, "agent": agent_meta, "agent_id": out["agent_id"], "bound_asset_id": out["bound_asset_id"],
             "expires_in": out["expires_in"], "host_os": out.get("host_os"), "install": out["install"], "reason": None}
 
@@ -376,7 +394,7 @@ def download_binary(key: str, platform: str):
     return FileResponse(path, media_type="application/octet-stream", filename=_bin_name(key, platform))
 
 
-def _linux_script(url: str, key: str, token: str, tenant: str) -> str:
+def _linux_script(url: str, key: str, token: str, tenant: str, prompt: bool = False) -> str:
     bkey = _bin_key(key)
     args = f" --app {key}" if bkey == "app" else ""
     return f"""#!/bin/sh
@@ -402,7 +420,7 @@ echo "Downloading the CAIVA $KEY agent..."
 curl -fsSL "$AVA_URL/api/agents/software-agents/bin/$KEY/linux-$ARCH" -o "/opt/ava-agent/ava-swagent-$KEY"   # {bkey} agent
 chmod 755 "/opt/ava-agent/ava-swagent-$KEY"
 umask 077
-cat > "$DIR/config.json" <<CFG
+{_LINUX_PROMPT if prompt else ""}cat > "$DIR/config.json" <<CFG
 {{"URL": "$AVA_URL", "Tenant": "$AVA_TENANT", "Enroll": "$AVA_ENROLL", "Proxy": "${{HTTPS_PROXY:-}}"}}
 CFG
 cat > "/etc/systemd/system/ava-agent-$KEY.service" <<UNIT
@@ -423,7 +441,7 @@ echo "CAIVA $KEY agent installed and started (log: $DIR/agent.log, optional loca
 """
 
 
-def _windows_script(url: str, key: str, token: str, tenant: str) -> str:
+def _windows_script(url: str, key: str, token: str, tenant: str, prompt: bool = False) -> str:
     args = f" --app {key}" if _bin_key(key) == "app" else ""
     return f"""# CAIVA {LIB[key]['name']} agent installer (Windows). Run in an elevated PowerShell.
 $ErrorActionPreference = "Stop"
@@ -452,7 +470,7 @@ Write-Host "Downloading the CAIVA $Key agent..."
 Invoke-WebRequest "$AvaUrl/api/agents/software-agents/bin/$Key/windows-amd64" -OutFile $exe -UseBasicParsing
 $cfg = @{{ URL = $AvaUrl; Tenant = $AvaTenant; Enroll = $AvaEnroll; Proxy = $env:HTTPS_PROXY }} | ConvertTo-Json -Compress
 [IO.File]::WriteAllText("$dir\\config.json", $cfg, (New-Object Text.UTF8Encoding $false))   # no BOM: the agent JSON reader rejects one
-$bin = "`"$exe`"{args}"
+{_WINDOWS_PROMPT if prompt else ""}$bin = "`"$exe`"{args}"
 sc.exe create $Svc binPath= $bin start= auto obj= LocalSystem DisplayName= "CAIVA $Key agent" 2>$null | Out-Null
 sc.exe config $Svc binPath= $bin start= auto obj= LocalSystem | Out-Null
 sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
@@ -462,8 +480,57 @@ Write-Host "CAIVA $Key agent installed as the Windows service $Svc (log: $dir\\a
 """
 
 
+# Option A: the agent's database login is typed ON THE SERVER and written to local.json there (no BOM, locked down);
+# the password never reaches CAIVA. CAIVA_DB_USER / CAIVA_DB_PASSWORD (+ _HOST, _PORT) make it non-interactive.
+_WINDOWS_PROMPT = r"""$lj = "$dir\local.json"
+if ($env:CAIVA_DB_USER) {
+  $u = $env:CAIVA_DB_USER; $pw = $env:CAIVA_DB_PASSWORD; $h = $env:CAIVA_DB_HOST; $pt = $env:CAIVA_DB_PORT
+} else {
+  Write-Host "The agent needs a read-only database login. It is stored on this server only and never sent to CAIVA."
+  $u = Read-Host "Database user (Enter to keep the current one)"
+  if ($u) {
+    $sp = Read-Host "Password" -AsSecureString
+    $bs = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sp)
+    try { $pw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bs) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bs) }
+    $h = Read-Host "Host (Enter for 127.0.0.1)"; $pt = Read-Host "Port (Enter for the default)"
+  }
+}
+if ($u) {
+  $o = [ordered]@{ user = $u; password = $pw }
+  if ($h) { $o.host = $h }
+  if ($pt) { $o.port = [int]$pt }
+  [IO.File]::WriteAllText($lj, ($o | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+  icacls "$lj" /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" 2>$null | Out-Null
+  Remove-Variable pw, o -ErrorAction SilentlyContinue
+  Write-Host "Saved the agent's login to $lj (SYSTEM and Administrators only)."
+}
+"""
+_LINUX_PROMPT = r"""LJ="$DIR/local.json"
+jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+if [ -n "${CAIVA_DB_USER:-}" ]; then
+  U="$CAIVA_DB_USER"; P="${CAIVA_DB_PASSWORD:-}"; H="${CAIVA_DB_HOST:-}"; PT="${CAIVA_DB_PORT:-}"
+elif (: < /dev/tty) 2>/dev/null; then   # a terminal to ask on (automation without CAIVA_DB_USER: skipped)
+  echo "The agent may need a read-only database login (stored on this server only, never sent to CAIVA)."
+  printf "Database user (Enter to use OS peer / socket auth): " > /dev/tty; read -r U < /dev/tty || U=""
+  if [ -n "$U" ]; then
+    printf "Password: " > /dev/tty; stty -echo < /dev/tty; read -r P < /dev/tty || P=""; stty echo < /dev/tty; echo > /dev/tty
+    printf "Host (Enter for 127.0.0.1): " > /dev/tty; read -r H < /dev/tty || H=""
+    printf "Port (Enter for the default): " > /dev/tty; read -r PT < /dev/tty || PT=""
+  fi
+fi
+if [ -n "${U:-}" ]; then
+  J="{\"user\": \"$(jesc "$U")\", \"password\": \"$(jesc "$P")\""
+  [ -n "${H:-}" ] && J="$J, \"host\": \"$(jesc "$H")\""
+  case "${PT:-}" in ''|*[!0-9]*) ;; *) J="$J, \"port\": $PT" ;; esac
+  printf '%s}\n' "$J" > "$LJ"; chmod 600 "$LJ"; unset P J
+  echo "Saved the agent's login to $LJ (root only, 0600)."
+fi
+"""
+
+
 @router.get("/installer/{key}/{os_name}/{enrollment_token}", response_class=PlainTextResponse)
-def download_installer(key: str, os_name: str, enrollment_token: str, request: Request, reach: str = "public"):
+def download_installer(key: str, os_name: str, enrollment_token: str, request: Request, reach: str = "public",
+                       login: str = "none"):
     """Personalised installer with the enrollment token and tenant baked in. The token
     is the auth (as for the OS agent). Inputs are whitelisted: they end up in a script."""
     e = LIB.get(key)
@@ -473,7 +540,8 @@ def download_installer(key: str, os_name: str, enrollment_token: str, request: R
     if not _TOKEN_RE.match(enrollment_token) or not _SLUG_RE.match(tenant):
         raise HTTPException(400, "Malformed enrollment token")
     url = _agent_base(request, reach)
-    return (_linux_script if os_name == "linux" else _windows_script)(url, key, enrollment_token, tenant)
+    prompt = login == "prompt" and key in LOGIN_ENGINE
+    return (_linux_script if os_name == "linux" else _windows_script)(url, key, enrollment_token, tenant, prompt)
 
 
 @router.get("/app-spec")
@@ -484,6 +552,137 @@ def app_spec(authorization: Optional[str] = Header(default=None), db: Session = 
     if e is None or e.get("level") != "app":
         raise HTTPException(404, "No application spec for this agent")
     return e["spec"]
+
+
+# ── The agent's database login: entered on the server (A) or a saved login from CAIVA (B) ──
+# Only databases need one (Windows always; Linux when peer / socket auth is not available). A: the install command
+# prompts on the server and writes local.json there; the password never reaches CAIVA. B: a saved login is bound to
+# this software asset and the agent fetches it once over its own authenticated channel.
+LOGIN_ENGINE = {"postgresql": "postgres", "mysql": "mysql", "mariadb": "mysql", "mssql": "mssql"}
+LOGIN_MODES = ("prompt", "saved", "none")
+
+
+def login_needed(key: Optional[str]) -> Dict[str, bool]:
+    """Per OS: does this agent need a database login? Linux PostgreSQL uses peer auth and MySQL / MariaDB the root
+    socket; SQL Server on Linux has neither."""
+    if key not in LOGIN_ENGINE:
+        return {}
+    return {"windows": True, "linux": key == "mssql"}
+
+
+class AgentLoginIn(BaseModel):
+    mode: str
+    credential_id: Optional[int] = None    # a Saved login (CredentialProfile) of the same engine
+    connection_id: Optional[int] = None    # or the connection the embedded wizard just saved for this asset
+
+
+def _agent_key_of(child: ITAsset) -> Optional[str]:
+    pp = child.platform_properties if isinstance(child.platform_properties, dict) else {}
+    sw = pp.get("software_agent") or {}
+    return sw.get("key") or library_key_for(child.os_normalized or "") or library_key_for((child.name or "").split(" @ ")[0])
+
+
+@router.put("/login/{asset_id}")
+def set_agent_login(asset_id: int, body: AgentLoginIn, request: Request,
+                    current_user: GRCUser = Depends(require_auth), db: Session = Depends(get_db)):
+    """How this software asset's agent signs in to its database: 'prompt' (entered on the server), 'saved' (a saved
+    login bound to this asset, fetched by its agent) or 'none' (OS auth). Can be changed at any time."""
+    from grc.models import AuditLog, CredentialProfile, IntegrationConnection
+    tenant_id = get_user_primary_tenant(current_user, db)
+    child = db.query(ITAsset).filter(ITAsset.id == asset_id, ITAsset.tenant_id == tenant_id).first()
+    if child is None:
+        raise HTTPException(404, "Asset not found")
+    engine = LOGIN_ENGINE.get(_agent_key_of(child) or "")
+    if engine is None:
+        raise HTTPException(400, "This software's agent does not use a database login.")
+    if body.mode not in LOGIN_MODES:
+        raise HTTPException(400, f"mode must be one of {', '.join(LOGIN_MODES)}")
+    rec: Dict[str, Any] = {"mode": body.mode, "set_at": datetime.utcnow().isoformat(), "set_by": getattr(current_user, "id", None)}
+    if body.mode == "saved":
+        if body.connection_id:
+            c = db.query(IntegrationConnection).filter(IntegrationConnection.id == body.connection_id,
+                                                       IntegrationConnection.tenant_id == tenant_id).first()
+            if c is None or not str(c.integration_type or "").startswith(engine):
+                raise HTTPException(404, f"No {engine} login with that id.")
+            from grc.services.software_track import bind_login
+            bind_login(c, child)   # a bound login serves this asset only (connection_matcher)
+            rec.update({"connection_id": c.id, "label": c.connection_name})
+        elif body.credential_id:
+            cp = db.query(CredentialProfile).filter(CredentialProfile.id == body.credential_id, CredentialProfile.tenant_id == tenant_id,
+                                                    CredentialProfile.is_active.is_(True)).first()
+            if cp is None or (cp.kind or "").lower() != engine:
+                raise HTTPException(404, f"No saved {engine} login with that id.")
+            rec.update({"credential_id": cp.id, "label": cp.name})
+        else:
+            raise HTTPException(400, "Pick a saved login (credential_id) or save a new one (connection_id).")
+    pp = dict(child.platform_properties or {})
+    pp["agent_login"] = rec
+    child.platform_properties = pp
+    db.add(AuditLog(tenant_id=tenant_id, user_id=getattr(current_user, "id", None), action="agent_login.set",
+                    resource_type="it_asset", resource_id=child.id,
+                    changes={"mode": body.mode, "label": rec.get("label"), "credential_id": rec.get("credential_id"),
+                             "connection_id": rec.get("connection_id")}))
+    request.state.audit_explicit = True
+    db.commit()
+    return {"ok": True, "asset_id": child.id, "mode": body.mode, "label": rec.get("label")}
+
+
+def saved_login_for_agent(db: Session, agent: ComplianceAgent) -> Dict[str, Any]:
+    """The decrypted login bound to this agent's software asset. 403 for any agent that is not the current agent
+    of that asset, or when the asset's login is not a saved one."""
+    from grc.crypto import decrypt_secret
+    from grc.models import CredentialProfile, IntegrationConnection
+    if not (agent.mode or "").startswith("sw:") or not agent.asset_id:
+        raise HTTPException(403, "Only a software agent bound to a software asset can fetch its login.")
+    child = db.query(ITAsset).filter(ITAsset.id == agent.asset_id, ITAsset.tenant_id == agent.tenant_id).first()
+    # the asset's current agent = its newest ENROLLED one (a command shown but never run is not an agent yet)
+    current = (db.query(ComplianceAgent).filter(ComplianceAgent.tenant_id == agent.tenant_id, ComplianceAgent.asset_id == agent.asset_id,
+                                                ComplianceAgent.mode.like("sw:%"), ComplianceAgent.revoked_at.is_(None),
+                                                ComplianceAgent.api_token_hash.isnot(None))
+               .order_by(ComplianceAgent.id.desc()).first())
+    pp = child.platform_properties if child is not None and isinstance(child.platform_properties, dict) else {}
+    rec = pp.get("agent_login") or {}
+    if child is None or current is None or current.id != agent.id or rec.get("mode") != "saved":
+        raise HTTPException(403, "No saved login is bound to this agent.")
+    engine = LOGIN_ENGINE.get((agent.mode or "")[3:]) or "postgres"
+    if rec.get("connection_id"):
+        c = db.query(IntegrationConnection).filter(IntegrationConnection.id == rec["connection_id"],
+                                                   IntegrationConnection.tenant_id == agent.tenant_id).first()
+        ex = (c.credentials_extra_json if c is not None and isinstance(c.credentials_extra_json, dict) else None) or {}
+        if c is None or ex.get("asset_id") != child.id:
+            raise HTTPException(403, "The saved login is not bound to this asset.")
+        return {"user": ex.get(f"{engine}_username") or c.username,
+                "password": decrypt_secret(ex.get(f"{engine}_password") or c.password) or "",
+                "host": ex.get(f"{engine}_host"), "port": ex.get(f"{engine}_port") or c.console_port,
+                "database": ex.get(f"{engine}_database")}
+    cp = db.query(CredentialProfile).filter(CredentialProfile.id == rec.get("credential_id"), CredentialProfile.tenant_id == agent.tenant_id,
+                                            CredentialProfile.is_active.is_(True)).first()
+    if cp is None:
+        raise HTTPException(403, "The saved login no longer exists.")
+    ex = cp.extra_json if isinstance(cp.extra_json, dict) else {}
+    return {"user": cp.username, "password": decrypt_secret(cp.secret_encrypted) or "", "host": ex.get(f"{engine}_host"),
+            "port": cp.port or ex.get(f"{engine}_port"), "database": ex.get(f"{engine}_database")}
+
+
+@router.get("/login")
+def agent_fetch_login(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
+    """AGENT-facing (its aak_ token): the saved login bound to its software asset. Every fetch, and every refusal,
+    is audit-logged (never the secret); any other agent gets 403."""
+    from grc.models import AuditLog
+    agent = _agent_by_api_token(db, authorization)
+    try:
+        login = saved_login_for_agent(db, agent)
+    except HTTPException as ex:
+        db.add(AuditLog(tenant_id=agent.tenant_id, action="agent_login.refused", resource_type="it_asset",
+                        resource_id=agent.asset_id, changes={"agent_id": agent.id, "reason": ex.detail}))
+        db.commit()
+        raise
+    db.add(AuditLog(tenant_id=agent.tenant_id, action="agent_login.fetched", resource_type="it_asset",
+                    resource_id=agent.asset_id, changes={"agent_id": agent.id, "user": login.get("user")}))
+    db.commit()
+    port = str(login.get("port") or "").strip()
+    login["port"] = int(port) if port.isdigit() else None   # the agent's local.json port is a number
+    return {k: v for k, v in login.items() if v not in (None, "")}
 
 
 # ── AGENT-facing: the report ──────────────────────────────────────────────────

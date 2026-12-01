@@ -14,7 +14,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Copy, Loader2, RefreshCw, AlertTriangle } from 'lucide-react';
-import { softwareAgentsApi, type SwAgentStatus } from '@/lib/interactive/softwareAgents';
+import { softwareAgentsApi, type AgentLoginMode, type SwAgentStatus } from '@/lib/interactive/softwareAgents';
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -61,16 +61,19 @@ export function SoftwareAgentStatus({ st }: { st: SwAgentStatus | undefined }) {
   return <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" data-sw-status="waiting"><span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" />Waiting for the agent… run the command on the server.</div>;
 }
 
-export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAssetId, childAssetId, defaultOs, reachability = 'public', onReported, onConnected }: {
+export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAssetId, childAssetId, defaultOs, reachability = 'public', login, onReported, onConnected }: {
   softwareKey: string; softwareName?: string; hostAssetId?: number | null; childAssetId?: number | null; defaultOs?: 'linux' | 'windows';
-  reachability?: 'public' | 'private'; onReported?: () => void; onConnected?: () => void;
+  reachability?: 'public' | 'private';
+  /** a database agent's login: 'prompt' makes the command ask for it on the server; 'saved' = the agent fetches it */
+  login?: AgentLoginMode | null;
+  onReported?: () => void; onConnected?: () => void;
 }) {
   const [nonce, setNonce] = useState(0);
   const [os, setOs] = useState<'linux' | 'windows' | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const q = useQuery({
-    queryKey: ['sw-agent-install', softwareKey, softwareName ?? null, hostAssetId ?? null, childAssetId ?? null, reachability, nonce],
-    queryFn: () => softwareAgentsApi.forSoftware({ software_key: softwareKey, name: softwareName, host_asset_id: hostAssetId, child_asset_id: childAssetId, reachability }),
+    queryKey: ['sw-agent-install', softwareKey, softwareName ?? null, hostAssetId ?? null, childAssetId ?? null, reachability, login ?? null, nonce],
+    queryFn: () => softwareAgentsApi.forSoftware({ software_key: softwareKey, name: softwareName, host_asset_id: hostAssetId, child_asset_id: childAssetId, reachability, login }),
     staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, retry: false,
   });
   const agentId = q.data?.agent_id;
@@ -101,7 +104,7 @@ export default function SoftwareAgentInstall({ softwareKey, softwareName, hostAs
   const doCopy = async (text: string, what: string) => { if (await copyText(text)) { setCopied(what); setTimeout(() => setCopied(null), 1500); } };
 
   return (
-    <div className="space-y-2.5" data-sw-install="ready" data-sw-agent-id={agentId}>
+    <div className="space-y-2.5" data-sw-install="ready" data-sw-agent-id={agentId} data-sw-login={login ?? undefined}>
       <div className="flex items-center gap-1 rounded-lg border border-slate-200 p-0.5" role="tablist" aria-label="Server operating system">
         {oses.map((o) => (
           <button key={o} type="button" role="tab" aria-selected={o === cur} onClick={() => setOs(o)} data-sw-os={o}

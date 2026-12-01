@@ -22,6 +22,17 @@ $o=[ordered]@{}
 $s=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\InetStp'
 if(-not $s){ ConvertTo-Json -InputObject @{error='IIS is not installed (no InetStp registry key)'} -Compress; exit }
 $o.version="$($s.MajorVersion).$($s.MinorVersion)"; $o.version_string=[string]$s.VersionString; $o.install_path=[string]$s.InstallPath
+$o.schannel=[ordered]@{}
+foreach($p in 'SSL 2.0','SSL 3.0','TLS 1.0','TLS 1.1','TLS 1.2','TLS 1.3'){ $k=Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$p\Server"
+ $o.schannel[$p]= if($k){ "Enabled=$($k.Enabled); DisabledByDefault=$($k.DisabledByDefault)" } else { 'not set (Windows default)' } }
+$cfg=Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+try { [xml]$x=[IO.File]::ReadAllText($cfg) } catch { $o.config_error=[string]$_.Exception.Message }
+if(-not (Get-Module -ListAvailable WebAdministration)){
+ $ah=$x.configuration.'system.applicationHost'
+ $o.sites=@($ah.sites.site | Where-Object { $_ } | ForEach-Object { $a=@($_.application)[0]; [pscustomobject]@{name=[string]$_.name; state=''; physical_path=[string]@($a.virtualDirectory)[0].physicalPath; app_pool=[string]$a.applicationPool; bindings=((@($_.bindings.binding) | ForEach-Object { "$($_.protocol) $($_.bindingInformation)" }) -join ', ')} })
+ $o.app_pools=@($ah.applicationPools.add | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{name=[string]$_.name; identity=[string]$_.processModel.identityType; runtime=[string]$_.managedRuntimeVersion; pipeline=[string]$_.managedPipelineMode; state=''} })
+ $o.no_webadministration=$true
+ ConvertTo-Json -InputObject $o -Depth 5 -Compress; exit }
 Import-Module WebAdministration
 $o.sites=@(Get-Website | ForEach-Object { [pscustomobject]@{name=$_.Name; state=[string]$_.State; physical_path=[string]$_.PhysicalPath; app_pool=[string]$_.applicationPool; bindings=(($_.bindings.Collection | ForEach-Object { "$($_.protocol) $($_.bindingInformation)" }) -join ', ')} })
 $o.app_pools=@(Get-ChildItem IIS:\AppPools | ForEach-Object { [pscustomobject]@{name=$_.Name; identity=[string]$_.processModel.identityType; runtime=[string]$_.managedRuntimeVersion; pipeline=[string]$_.managedPipelineMode; state=[string]$_.State} })
@@ -52,9 +63,6 @@ $o.settings=[ordered]@{
 }
 $h=(Get-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/httpProtocol/customHeaders' -Name '.').Collection
 $o.custom_headers=@($h | ForEach-Object { "$($_.name): $($_.value)" })
-$o.schannel=[ordered]@{}
-foreach($p in 'SSL 2.0','SSL 3.0','TLS 1.0','TLS 1.1','TLS 1.2','TLS 1.3'){ $k=Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$p\Server"
- $o.schannel[$p]= if($k){ "Enabled=$($k.Enabled); DisabledByDefault=$($k.DisabledByDefault)" } else { 'not set (Windows default)' } }
 ConvertTo-Json -InputObject $o -Depth 5 -Compress`
 
 type iisFacts struct {
@@ -67,6 +75,8 @@ type iisFacts struct {
 	Settings      map[string]any    `json:"settings"`
 	CustomHeaders []string          `json:"custom_headers"`
 	Schannel      map[string]string `json:"schannel"`
+	ConfigError   string            `json:"config_error"`
+	NoWebAdmin    bool              `json:"no_webadministration"`
 }
 
 var bindingPort = regexp.MustCompile(`^(?:https?|net\.\w+)\s+[^:]*:(\d+):`)
@@ -113,10 +123,30 @@ func iisCollect(c Config) (*Report, error) {
 	}
 	r.Props["instance"] = Section(map[string]any{"version": r.Version, "version_string": f.VersionString, "install_path": f.InstallPath,
 		"sites": len(f.Sites), "app_pools": len(f.AppPools)}, nil)
-	r.Props["sites"] = Section(f.Sites, nil)
-	r.Props["app_pools"] = Section(f.AppPools, nil)
-	r.Props["settings"] = Section(f.Settings, nil)
-	r.Props["headers"] = Section(f.CustomHeaders, nil)
+	// applicationHost.config unreadable (an agent not running as LocalSystem): say so, never "0 sites"
+	var cfgErr error
+	if f.ConfigError != "" {
+		cfgErr = errors.New("cannot read applicationHost.config (run the agent as its Windows service, LocalSystem): " + f.ConfigError)
+	}
+	settingsErr := cfgErr
+	if settingsErr == nil && f.NoWebAdmin {
+		settingsErr = errors.New("server settings need the IIS Management Scripts and Tools feature (WebAdministration module)")
+	}
+	r.Props["sites"] = Section(nonNilList(f.Sites), cfgErr)
+	r.Props["app_pools"] = Section(nonNilList(f.AppPools), cfgErr)
+	r.Props["settings"] = Section(f.Settings, settingsErr)
+	r.Props["headers"] = Section(IISHeaders(f.CustomHeaders), settingsErr)
 	r.Props["tls"] = Section(f.Schannel, nil)
 	return r, nil
+}
+
+// IISHeaders drops the ": " placeholder an empty customHeaders collection yields.
+func IISHeaders(h []string) []string {
+	out := []string{}
+	for _, s := range h {
+		if strings.TrimSpace(strings.TrimSpace(s)) != ":" && strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }

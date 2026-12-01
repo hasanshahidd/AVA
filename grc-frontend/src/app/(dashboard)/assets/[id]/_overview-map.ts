@@ -881,6 +881,9 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       known: sws?.known_cves ?? null,
       // how it is tracked now: its CAIVA agent reported (agent path) or not (agentless / waiting)
       agent: !!swa,
+      // a database agent's login: where it comes from (prompt on the server / a saved login it fetches)
+      agentKey: swa?.key ?? null, agentLogin: pp?.agent_login?.mode ?? null, agentLoginLabel: pp?.agent_login?.label ?? null,
+      hostIp: asset?.ip_address ?? null,
     };
   }
 
