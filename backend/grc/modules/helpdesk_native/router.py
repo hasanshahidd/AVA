@@ -479,3 +479,5 @@ from . import same_cause  # noqa: E402 — r16: suggest + link open incidents wi
 helpdesk_native_router.include_router(same_cause.router)                     # /helpdesk/tickets/{id}/same-cause (+ /link) (r16)
 from . import announcements  # noqa: E402 — r15: portal announcements
 helpdesk_native_router.include_router(announcements.router)                 # /helpdesk/announcements + /helpdesk/portal/announcements (r15)
+from . import ola  # noqa: E402 — r18: OLA targets + OLA / underpinning-contract legs (also registers the leg listener)
+helpdesk_native_router.include_router(ola.router)                           # /helpdesk/ola-targets (r18)

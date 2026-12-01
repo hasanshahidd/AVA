@@ -1,6 +1,6 @@
 """Help Desk standard reports (RFP row 32 / sheet row 15, r5-ops).
 
-Eight ready-made reports, each a Report Builder dataset (reporting_router SERVER_DATASETS,
+Ten ready-made reports, each a Report Builder dataset (reporting_router SERVER_DATASETS,
 keys hd_std_*) built by a summary builder below. Being datasets, each one runs, previews,
 exports as CSV / XLSX / PDF and can be emailed on a schedule with no extra code, and the
 reporting engine has already applied the tenant filter, the caller's filters and "restrict
@@ -294,6 +294,56 @@ def csat_summary(db: Session, rows: list, now: Optional[datetime] = None) -> Lis
     return _rows(out)
 
 
+# ── 9. OLA / underpinning-contract legs (r18) ───────────────────────────────
+def ola_legs(db: Session, rows: list, now: Optional[datetime] = None) -> List[dict]:
+    """Every OLA / UC leg of these tickets: the drill list behind ola_by_team_month. "Caused SLA breach" =
+    the leg breached on a ticket whose SLA breached (the dashboard's one breach rule)."""
+    from . import ola
+    from ...models import HDOLALeg
+    now = now or datetime.utcnow()
+    by_id = {t.id: t for t in rows}
+    if not by_id:
+        return []
+    tid = rows[0].tenant_id
+    legs = []
+    ids = list(by_id)
+    for i in range(0, len(ids), 1000):  # keep the IN list bounded
+        legs += db.query(HDOLALeg).filter(HDOLALeg.tenant_id == tid, HDOLALeg.ticket_id.in_(ids[i:i + 1000])).all()
+    names, verdicts, out = ola.party_names(db, tid, legs), {}, []
+    for leg in sorted(legs, key=lambda x: (x.started_at, x.id), reverse=True):
+        t = by_id[leg.ticket_id]
+        if t.id not in verdicts:
+            verdicts[t.id] = _verdict(t, now)
+        st = ola.state(leg, now)
+        out.append({"ticket": t.id, "subject": t.subject, "month": leg.started_at.strftime("%Y-%m"),
+                    "kind": ola.KIND_LABEL[leg.kind], "party": ola.party(leg, names),
+                    "started": leg.started_at.isoformat(),
+                    "stopped": leg.stopped_at.isoformat() if leg.stopped_at else "Running",
+                    "stop_reason": ola.REASON_LABEL.get(leg.stop_reason or "", ""),
+                    "response_due": leg.response_due.isoformat() if leg.response_due else None,
+                    "resolve_due": leg.resolve_due.isoformat() if leg.resolve_due else None,
+                    "result": ola.STATE_LABEL[st],
+                    "ticket_sla": (verdicts[t.id] or "").capitalize() or "No verdict yet",
+                    "caused_sla_breach": st == "breached" and verdicts[t.id] == "breached"})
+    return _rows(out)
+
+
+def ola_by_team_month(db: Session, rows: list, now: Optional[datetime] = None) -> List[dict]:
+    """OLA / UC legs met and breached per team (or supplier) per month started, counted from ola_legs' own
+    rows so each figure equals its drill list (ola_legs filtered to that month, kind and party)."""
+    groups: Dict[tuple, list] = defaultdict(list)
+    for r in ola_legs(db, rows, now):
+        groups[(r["month"], r["kind"], r["party"])].append(r)
+    out = []
+    for (month, kind, party), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
+        n = {k: sum(1 for r in rs if r["result"] == k) for k in ("Met", "Breached", "Running", "Paused")}
+        out.append({"month": month, "kind": kind, "party": party, "legs": len(rs), "met": n["Met"],
+                    "breached": n["Breached"], "running": n["Running"] + n["Paused"],
+                    "met_pct": _pct(n["Met"], n["Met"] + n["Breached"]),
+                    "caused_sla_breach": sum(1 for r in rs if r["caused_sla_breach"])})
+    return out
+
+
 BUILDERS = {
     "hd_std_open_by_team": open_by_team_priority,
     "hd_std_sla_breaches": sla_breaches_month,
@@ -303,6 +353,8 @@ BUILDERS = {
     "hd_std_problem_register": problem_register,
     "hd_std_contract_expiry": contract_expiry,
     "hd_std_csat": csat_summary,
+    "hd_std_ola": ola_by_team_month,
+    "hd_std_ola_legs": ola_legs,
 }
 
 

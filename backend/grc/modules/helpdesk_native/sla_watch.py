@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...models import HDEscalationFiring, HDSettings, HDTicket
-from . import notify, sla
+from . import notify, ola, sla  # ola: r18 OLA / UC legs (importing it registers the leg listener in the worker too)
 from .common import tenant_id
 
 logger = logging.getLogger(__name__)
@@ -209,4 +209,11 @@ def run(db: Session, now: Optional[datetime] = None) -> dict:
         db.rollback()
         logger.exception("helpdesk sla_watch: status sync failed")
         synced = 0
-    return {"breached": breached, "synced": synced, "warned": send_warnings(db, tid, now)}
+    warned = send_warnings(db, tid, now)
+    try:  # r18: OLA / underpinning-contract legs warn their team the same way
+        ola_warned = ola.send_warnings(db, tid, now)
+    except Exception:  # noqa: BLE001 — e.g. a tenant DB not yet healed: the SLA watch still ran
+        db.rollback()
+        logger.exception("helpdesk sla_watch: OLA warnings failed")
+        ola_warned = 0
+    return {"breached": breached, "synced": synced, "warned": warned, "ola_warned": ola_warned}

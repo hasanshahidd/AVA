@@ -158,6 +158,15 @@ _HD_STD: Dict[str, tuple] = {   # key -> (label, [(column, header), ...])
     "hd_std_csat": ("Help Desk: CSAT summary", [
         ("breakdown", "Breakdown"), ("group", "Group"), ("responses", "Responses"), ("avg_rating", "Avg rating (/5)"),
         ("satisfied_pct", "Satisfied % (4-5 stars)"), ("dissatisfied", "Dissatisfied (1-2 stars)")]),
+    "hd_std_ola": ("Help Desk: OLA and underpinning contracts by team and month", [  # r18
+        ("month", "Month started"), ("kind", "Agreement"), ("party", "Team / supplier"), ("legs", "Legs"),
+        ("met", "Met"), ("breached", "Breached"), ("running", "Still running"),
+        ("met_pct", "Met % (met / met + breached)"), ("caused_sla_breach", "Breached on an SLA-breached ticket")]),
+    "hd_std_ola_legs": ("Help Desk: OLA and underpinning-contract legs", [  # r18: the drill list of hd_std_ola
+        ("ticket", "Ticket"), ("subject", "Subject"), ("month", "Month started"), ("kind", "Agreement"),
+        ("party", "Team / supplier"), ("started", "Started"), ("stopped", "Stopped"), ("stop_reason", "Why it stopped"),
+        ("response_due", "Respond by"), ("resolve_due", "Part done by"), ("result", "Result"),
+        ("ticket_sla", "Ticket SLA"), ("caused_sla_breach", "Caused SLA breach")]),
 }
 
 

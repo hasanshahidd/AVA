@@ -36,7 +36,8 @@ COVER_ORDER = {"asset": 0, "customer": 1, "department": 2}
 _TEXT = ("reference", "title", "supplier_name", "supplier_contact", "supplier_email",
          "supplier_phone", "support_reference", "supplier_terms", "currency", "notes", "po_number")
 _DATES = ("start_date", "end_date", "po_date")
-_INTS = ("customer_id", "department_id", "sla_id", "owner_user_id", "notice_days")
+_INTS = ("customer_id", "department_id", "sla_id", "owner_user_id", "notice_days",
+         "uc_response_minutes", "uc_resolve_minutes", "uc_calendar_sla_id")
 RELATIONS = ("addendum", "renewal")
 OWNER_TYPES = ("user", "team", "department")
 OWNER_ROLES = ("accountable", "responsible")
@@ -48,6 +49,8 @@ HOURS_PERIODS = ("one_off", "monthly", "yearly")
 _MAX_HOURS = 100000
 MAX_VALUE = 1_000_000_000_000   # a contract value above this is a typo, not a contract
 MAX_NOTICE_DAYS = 3650
+UC_FIELDS = ("uc_response_minutes", "uc_resolve_minutes", "uc_calendar_sla_id")
+MAX_UC_MINUTES = 525600   # a year: a longer vendor target is a typo
 
 
 def _now() -> datetime:
@@ -244,6 +247,7 @@ def _validate(db: Session, tid: int, row: Contract) -> None:
         if row.sla_id:
             raise ValueError("A supplier contract cannot carry a Help Desk SLA (it is the vendor's "
                              "commitment to you); record its terms in supplier_terms instead.")
+    _validate_uc(db, tid, row)
     if row.hours_total is not None:
         if row.kind == "supplier":
             raise ValueError("A supplier contract cannot carry a pre-paid hours bank (that is time "
@@ -278,6 +282,21 @@ def _validate(db: Session, tid: int, row: Contract) -> None:
            .first())
     if dup:
         raise ValueError(f"Contract reference {row.reference!r} already exists.")
+
+
+def _validate_uc(db: Session, tid: int, row: Contract) -> None:
+    """r18: underpinning-contract targets live on supplier contracts only (the vendor's clock)."""
+    if row.kind != "supplier":
+        if any(getattr(row, k) for k in UC_FIELDS):
+            raise ValueError("Only a supplier contract carries underpinning response / resolve targets.")
+        return
+    for k in ("uc_response_minutes", "uc_resolve_minutes"):
+        v = getattr(row, k)
+        if v is not None and not 0 < v <= MAX_UC_MINUTES:
+            raise ValueError(f"{k.replace('uc_', '').replace('_', ' ').capitalize()} must be 1 to "
+                             f"{MAX_UC_MINUTES} minutes.")
+    if not _owned(db, HDServiceLevelAgreement, tid, row.uc_calendar_sla_id):
+        raise ValueError("Unknown SLA policy for the supplier's working hours.")
 
 
 def _owner_exists(db: Session, tid: int, typ: str, oid: int) -> bool:
@@ -363,7 +382,8 @@ def _row(db: Session, c: Contract, now: datetime, assets: Optional[list] = None)
                                       "auto_renew", "notice_days", "value", "currency", "owner_user_id",
                                       "status", "notes", "parent_id", "relation", "primary_contact",
                                       "secondary_contact", "responsible_type", "responsible_id",
-                                      "hours_total", "hours_period", "hours_rollover", "po_number")}
+                                      "hours_total", "hours_period", "hours_rollover", "po_number",
+                                      *UC_FIELDS)}
     out["accountable_type"], out["accountable_id"] = _accountable(c)
     out["alert_days"] = ",".join(str(d) for d in _windows(c))
     for k in ("start_date", "end_date", "po_date", "created_at", "updated_at"):

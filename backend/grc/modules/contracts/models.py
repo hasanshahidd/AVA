@@ -87,6 +87,12 @@ class Contract(Base):
     po_number = Column(String(120), nullable=True)
     po_date = Column(DateTime, nullable=True)
 
+    # r18 (Halo row 42): underpinning-contract targets. A covered ticket runs a UC clock (helpdesk_native/ola.py)
+    # on uc_calendar_sla_id's working hours (NULL = round the clock). itsm_seed ALTERs them in.
+    uc_response_minutes = Column(Integer, nullable=True)
+    uc_resolve_minutes = Column(Integer, nullable=True)
+    uc_calendar_sla_id = Column(Integer, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by = Column(String(255), nullable=True)

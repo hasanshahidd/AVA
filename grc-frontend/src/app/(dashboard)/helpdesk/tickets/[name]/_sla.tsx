@@ -25,14 +25,34 @@ export function SlaVerdict({ t }: { t: any }) {
   );
 }
 
-function Due({ label, when, badge }: { label: string; when?: string | null; badge: React.ReactNode }) {
+function Due({ label, when, badge, title }: { label: string; when?: string | null; badge: React.ReactNode; title?: string }) {
   return (
-    <div className="flex items-start justify-between gap-2 py-1.5">
+    <div className="flex items-start justify-between gap-2 py-1.5" title={title}>
       <div className="min-w-0">
-        <div className="text-[11.5px] text-[#64748B]">{label}</div>
+        <div className="truncate text-[11.5px] text-[#64748B]">{label}</div>
         <div className="text-[13px] font-semibold tabular-nums text-[#0F172A]">{when ? fmtDateTime(when) : "No deadline"}</div>
       </div>
       <div className="shrink-0 pt-4">{badge}</div>
+    </div>
+  );
+}
+
+type Leg = { id: number; kind: "ola" | "uc"; kind_label: string; party: string; state: string; paused: boolean;
+  due: string | null; due_label: string; stopped_at: string | null; stop_reason: string | null };
+
+/** r18: the team (OLA) and supplier (underpinning contract) clocks under the SLA: the running legs, else the last. */
+function Legs({ legs }: { legs?: Leg[] }) {
+  if (!legs?.length) return null;
+  return (
+    <div className="mt-1 border-t border-[#EEF0F4] pt-0.5">
+      {legs.map((l) => {
+        const breached = l.state === "breached";
+        return (
+          <Due key={l.id} label={`${l.kind === "uc" ? "Supplier" : "Team"} ${l.party} · ${l.due_label.toLowerCase()}`} when={l.due}
+            title={`${l.kind_label}${l.stop_reason ? ` · stopped: ${l.stop_reason}` : ""}`}
+            badge={<SlaBadge due={l.due} done={!!l.stopped_at || breached} failed={breached} doneAt={l.stopped_at} paused={l.paused} />} />
+        );
+      })}
     </div>
   );
 }
@@ -62,6 +82,7 @@ export function SlaCard({ t, priorities, canEdit, onPriority }: {
       <Due label="Resolution by" when={t.resolution_by}
         badge={sla.cancelled ? <span className="text-xs font-medium text-slate-400">Not applicable</span>
           : <SlaBadge due={t.resolution_by} done={!!sla.resolution_date || /resolved|closed/i.test(t.status || "")} failed={sla.agreement_status === "Failed"} doneAt={sla.resolution_date} waiting={waiting} paused={paused} />} />
+      <Legs legs={sla.legs} />
       {waiting && <p className="m-0 mt-1 text-[11.5px] text-[#64748B]">The clock starts once the change is approved.</p>}
       {paused && <p className="m-0 mt-1 text-[11.5px] text-[#64748B]">The SLA clock is paused while this ticket waits (an approval or a waiting status). The deadlines move on by the paused time when work resumes.</p>}
       {edit && (
