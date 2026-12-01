@@ -25,6 +25,7 @@ import { RichComposer } from "../../../RichText";
 import { fmtDateTime } from "../../../_dates";
 import { EmptyCta } from "../../../_kit";
 import { RequestActions } from "./_actions";
+import { MissingAnswers, YourAnswers } from "./_form"; // r18: the request form's answers
 import { RateCard, canRate } from "../_rate";
 import { SideCard, StatusChip, bucketOf } from "../../_portal_ui";
 
@@ -159,6 +160,7 @@ export default function MyRequestDetail() {
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-w-0 flex-col gap-4">
+          <MissingAnswers base={base} block={data?.request_form} done={done} onDone={(m) => { setNote({ ok: true, text: m }); reload(); }} />
           {canRate(t) && <RateCard id={id} rating={t.feedback_rating ?? null} comment={t.feedback_comment} onDone={reload} />}
           <section className="rounded-xl border border-[#E2E5EC] bg-white">
             <div className="flex items-center justify-between border-b border-[#EEF1F5] px-4 py-2.5">
@@ -208,6 +210,7 @@ export default function MyRequestDetail() {
               {t.resolution_date && <Detail k="Resolved" v={fmtDateTime(t.resolution_date)} icon={Check} />}
             </dl>
           </SideCard>
+          <YourAnswers block={data?.request_form} />
           {ful && ful.total > 0 && <TasksCard f={ful} />}
           {ap && <ApprovalCard ap={ap} />}
           <SideCard title={`Attachments${attachments.length ? ` (${attachments.length})` : ""}`} icon={Paperclip}>

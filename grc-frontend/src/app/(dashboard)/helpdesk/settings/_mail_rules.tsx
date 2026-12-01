@@ -75,9 +75,11 @@ function useMasters() {
   const depts = useHd<{ departments: any[] }>("/helpdesk/departments");
   const teams = useHd<{ teams: any[] }>("/helpdesk/teams");
   const tags = useHd<{ tags: any[] }>("/helpdesk/tags");
+  const items = useHd<{ requests: any[] }>("/helpdesk/admin/catalogue/requests"); // r18: request item routing
   return {
     types: types.data?.ticket_types || [], prios: prios.data?.priorities || [], depts: depts.data?.departments || [],
     teams: teams.data?.teams || [], tags: tags.data?.tags || [],
+    items: (items.data?.requests || []).filter((r: any) => r.enabled !== false),
   };
 }
 
@@ -90,6 +92,7 @@ function actionText(r: any, m: ReturnType<typeof useMasters>) {
     r.set_priority_id && `priority ${name(m.prios, r.set_priority_id)}`,
     r.set_department_id && `department ${name(m.depts, r.set_department_id)}`,
     r.set_team_id && `team ${name(m.teams, r.set_team_id, "team_name")}`,
+    r.set_request_item_id && `request item ${name(m.items, r.set_request_item_id)}`,
     r.add_tag && `tag ${r.add_tag}`,
   ].filter(Boolean);
   return `Set ${parts.join(", ")}${r.continue_matching ? " · then keep checking" : ""}`;
@@ -187,7 +190,7 @@ const blankCond = () => ({ field: "from_domain", op: "equals", value: "", header
 function RuleForm({ row, masters, onClose, onSaved }: { row: any | null; masters: ReturnType<typeof useMasters>; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState<any>(() => row ? { ...row, conditions: row.conditions.map((c: any) => ({ header: "", ...c })) } : {
     name: "", enabled: true, match: "all", conditions: [blankCond()], action: "route", continue_matching: false,
-    set_process: "", set_ticket_type_id: "", set_priority_id: "", set_department_id: "", set_team_id: "", add_tag: "",
+    set_process: "", set_ticket_type_id: "", set_priority_id: "", set_department_id: "", set_team_id: "", set_request_item_id: "", add_tag: "",
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -202,7 +205,8 @@ function RuleForm({ row, masters, onClose, onSaved }: { row: any | null; masters
       name: f.name.trim(), enabled: f.enabled, match: f.match, action: f.action, continue_matching: f.continue_matching,
       conditions: f.conditions.map((c: any) => ({ field: c.field, op: c.op, value: c.op === "present" ? "" : c.value, header: c.field === "header" ? c.header : null })),
       set_process: f.set_process || null, set_ticket_type_id: num(f.set_ticket_type_id), set_priority_id: num(f.set_priority_id),
-      set_department_id: num(f.set_department_id), set_team_id: num(f.set_team_id), add_tag: f.add_tag || null,
+      set_department_id: num(f.set_department_id), set_team_id: num(f.set_team_id),
+      set_request_item_id: num(f.set_request_item_id), add_tag: f.add_tag || null,
     };
     const r = row ? await hdCall("put", `/helpdesk/mail-rules/${row.id}`, body) : await hdCall("post", "/helpdesk/mail-rules", body);
     setBusy(false);
@@ -289,6 +293,12 @@ function RuleForm({ row, masters, onClose, onSaved }: { row: any | null; masters
               <Select value={f.set_team_id ?? ""} onChange={(e) => set({ set_team_id: e.target.value })}>
                 <option value="">— Keep default —</option>
                 {masters.teams.map((t) => <option key={t.id} value={t.id}>{t.team_name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Request item" hint="The mail becomes a request for this catalogue item.">
+              <Select value={f.set_request_item_id ?? ""} onChange={(e) => set({ set_request_item_id: e.target.value })}>
+                <option value="">— None —</option>
+                {masters.items.map((r: any) => <option key={r.id} value={r.id}>{r.name}</option>)}
               </Select>
             </Field>
             <Field label="Add tag" hint="Pick an existing tag or type a new one.">

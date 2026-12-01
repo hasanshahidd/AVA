@@ -200,6 +200,7 @@ def ticket_detail(name: str, db: Session = Depends(get_db), _: bool = Depends(re
         detail["escalation"] = escalation_rules.detail_block(db, t)  # level/reason for the Escalate button
         detail["location"] = locations.detail_block(db, tid, t)  # wave-e
         detail["custom_fields"] = custom_fields.detail_block(db, tid, t)  # wave-e
+        detail["request_form"] = custom_fields.request_form_block(db, tid, t)  # r18: the item's form answers
         detail["cluster_suggestion"] = escalation_cluster.block(db, tid, t)  # night-e: suggested major incident
         detail["release"] = releases.for_change(db, tid, t)  # night-e: the change's release
         detail["tags"] = tags.serialize_ticket_tags(db, t.id)  # night-a

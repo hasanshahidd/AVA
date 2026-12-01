@@ -66,7 +66,7 @@ from ...models import (
     UserRole,
     get_db,
 )
-from . import agent_status, sla, sla_unify
+from . import agent_status, custom_fields, sla, sla_unify
 from .common import require_edit, tenant_id
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,9 @@ _DIRECTORY_SYNC_ALTER_COLUMNS = [
 ]
 _DIRECTORY_PERSON_ALTER_COLUMNS = [("department", "VARCHAR(255)"), ("manager_email", "VARCHAR(255)")]  # mail-ldap
 _CI_ALTER_COLUMNS = [("location_id", "INTEGER")]  # ui-polish: CMDB CI site › building › floor
+# r18: per-catalogue-item request forms reuse grc_hd_custom_field; a mail rule can name the item.
+_CUSTOM_FIELD_ALTER_COLUMNS = [("request_item_id", "INTEGER"), ("help_text", "VARCHAR(500)"), ("show_if", "JSON")]
+_MAIL_RULE_ALTER_COLUMNS = [("set_request_item_id", "INTEGER")]
 # The contract hours bank a billable worklog draws from (contracts/hours.py).
 _WORKLOG_ALTER_COLUMNS = [
     ("contract_id", "INTEGER REFERENCES grc_contracts(id) ON DELETE SET NULL"),  # night-f
@@ -739,6 +742,8 @@ def _add_columns(db: Session) -> int:
              + _alter_add_columns(db, "grc_itsm_directory_sync", _DIRECTORY_SYNC_ALTER_COLUMNS)  # mail-ldap
              + _alter_add_columns(db, "grc_itsm_directory_people", _DIRECTORY_PERSON_ALTER_COLUMNS)  # mail-ldap
              + _alter_add_columns(db, "grc_hd_ci", _CI_ALTER_COLUMNS)  # ui-polish
+             + _alter_add_columns(db, "grc_hd_custom_field", _CUSTOM_FIELD_ALTER_COLUMNS)  # r18
+             + _alter_add_columns(db, "grc_hd_mail_rule", _MAIL_RULE_ALTER_COLUMNS)  # r18
              + _alter_add_columns(db, "grc_contracts", _CONTRACT_ALTER_COLUMNS))  # rfp-b
     _ensure_itsm_indexes(db)
     ensure_attachment_table(db)  # boot path too: KB attachments need article_id on old tenants
@@ -1111,6 +1116,9 @@ def _slug(s: str, maxlen: int = 40) -> str:
     return out[:maxlen] or "X"
 
 
+EXAMPLE_FORM_ITEM = ("Hardware", "Laptop")  # r18: the catalogue item that ships with an example request form
+
+
 def _ensure_service_catalog(db: Session, tid: int) -> dict:
     """Seed the Service Catalogue (grc_hd_service_category + grc_hd_request_item)
     from SERVICE_CATALOG: one category per top-level key, one request item per
@@ -1139,10 +1147,14 @@ def _ensure_service_catalog(db: Session, tid: int) -> dict:
                       .first())
             if exists:
                 continue
-            db.add(HDRequestItem(tenant_id=tid, code=f"REQ-{ci:02d}-{si:02d}", name=sub,
-                                 category_id=cat.id, description=f"{sub} ({cat_name})",
-                                 approval_required=False, enabled=True))
+            ri = HDRequestItem(tenant_id=tid, code=f"REQ-{ci:02d}-{si:02d}", name=sub,
+                               category_id=cat.id, description=f"{sub} ({cat_name})",
+                               approval_required=False, enabled=True)
+            db.add(ri)
             items += 1
+            if (cat_name, sub) == EXAMPLE_FORM_ITEM:  # r18: only an item created just now gets the example form
+                db.flush()
+                custom_fields.seed_example_form(db, tid, ri.id)
     db.commit()
     return {"categories_created": cats, "request_items_created": items}
 

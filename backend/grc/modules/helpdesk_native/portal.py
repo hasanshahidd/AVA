@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import html
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -40,6 +40,7 @@ from ...models import (
 )
 from . import department, kb, itsm_seed, tickets, approvals, sla, approver_resolve, category_dedupe, portal_home
 from . import fulfilment  # r14: service request fulfilment tasks + stages
+from . import custom_fields  # r18: the catalogue item's request form
 from .approver_access import is_named, permission_or_named
 from .audit import hd_audit
 from .common import (
@@ -67,6 +68,11 @@ class RequestCreate(BaseModel):
     ci_id: Optional[int] = None            # the affected asset / CI this request is about (optional)
     location_id: Optional[int] = None      # wave-e where the requester is (validated in create_ticket)
     fields: Optional[Any] = None           # wizard field answers (already folded into description by the UI)
+    answers: Optional[Dict[str, Any]] = None  # r18: the item's request form {question id: value}, checked per type
+
+
+class AnswersIn(BaseModel):
+    answers: Dict[str, Any] = Field(default_factory=dict)
 
 
 class RequestReply(BaseModel):
@@ -158,9 +164,12 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
     req_item_id = data.pop("request_item_id", None)
     inc_cat_id = data.pop("incident_category_id", None)
     data.pop("fields", None)
+    answers = data.pop("answers", None)
     # Load the catalogue item up front so its OWN config drives routing + approval
     # (previously both were dropped, making the admin's catalogue setup cosmetic).
     ri = catalogue_item(db, tid, req_item_id)
+    # r18: the item's form, checked per type and for required answers BEFORE anything is created
+    form_answers = custom_fields.clean_form_answers(db, tid, ri.id, answers or {}) if ri is not None else {}
     # Routing: an explicit department pick wins; otherwise the catalogue item's
     # own fulfilment team (grc_teams) routes the request to the right queue.
     if data.get("department_id"):
@@ -174,6 +183,8 @@ def create_request(body: RequestCreate, db: Session = Depends(get_db),
         pt = tickets._get_ticket(db, tid, res["name"])
         if pt is not None:
             pt.via_customer_portal = True
+            if form_answers:
+                pt.custom_fields = custom_fields.dumps({**custom_fields.loads(pt.custom_fields), **form_answers})
             db.commit()
     # Tag the reported incident's category (validated to this tenant). Report-an-issue
     # sends incident_category_id; service requests never do, so the two paths don't overlap.
@@ -266,6 +277,7 @@ def request_detail(name: str, db: Session = Depends(get_db),
     until = reopen_deadline(ticket)
     detail["reopen_until"] = until.isoformat() if until else None
     detail["fulfilment"] = fulfilment.portal_block(db, tid, ticket)  # r14: stages + task names (no owners)
+    detail["request_form"] = custom_fields.request_form_block(db, tid, ticket)  # r18: answers + what's missing
     if detail.get("ticket"):
         detail["ticket"]["feedback_rating"] = ticket.feedback_rating
         detail["ticket"]["feedback_comment"] = ticket.feedback_extra  # rd-forms: their own comment, for "Change rating"
@@ -283,6 +295,29 @@ def reply_request(name: str, body: RequestReply, db: Session = Depends(get_db),
     if (ticket.status_category or "") == tickets.RESOLVED:
         _check_reopen_window(ticket)  # a reply reopens it, so the same window applies
     return tickets.receive_customer_reply(db, tid, name, body.content, sender=email)
+
+
+@router.post("/requests/{name}/answers")
+def answer_request_form(name: str, body: AnswersIn, db: Session = Depends(get_db),
+                        email: str = Depends(current_user_email),
+                        _: bool = Depends(require_request_create)):
+    """r18: the requester fills the request-form answers their OWN request is missing (an emailed
+    request for an item with a form). Every shown required answer must be there afterwards."""
+    tid = tenant_id(db)
+    ticket = _own_ticket(db, tid, name, email)  # ownership gate (raises 404)
+    defs = custom_fields._item_defs(db, tid, ticket.request_item_id)
+    if not defs:
+        raise HTTPException(status_code=400, detail="This request has no form to fill.")
+    sent = custom_fields.merge_answers(db, tid, ticket, body.answers, defs)
+    gaps = custom_fields.missing_answers(db, tid, ticket)
+    if gaps:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Required: " + ", ".join(gaps))
+    db.add(HDTicketActivity(tenant_id=tid, ticket_id=ticket.id, action="requester answered the request form"))
+    hd_audit(db, tenant_id=tid, actor_email=email, action="ticket.update", entity="ticket",
+             entity_id=ticket.id, after={"custom_fields_set": sent})
+    db.commit()
+    return {"ok": True, "request_form": custom_fields.request_form_block(db, tid, ticket)}
 
 
 # ─── reopen / cancel (requester, own request only) ─────────────────────────
@@ -567,6 +602,7 @@ def catalogue(db: Session, tid: int) -> dict:
             return True, approvals.chain_approvers_label(db, tid, chain)
         return bool(r.approval_required), approver_label(db, tid, r.approver_role) if r.approval_required else None
     signoff = {r.id: _approval(r) for r in reqs}
+    forms = custom_fields.forms_by_item(db, tid)  # r18: each item's request form
     return {
         "categories": [{"id": c.id, "name": c.name, "description": c.description,
                         "parent_id": c.parent_id} for c in cats],
@@ -578,7 +614,7 @@ def catalogue(db: Session, tid: int) -> dict:
                       "cost": r.cost,
                       # rd-portal: who signs it off, in words (never a ROLE-* code), and who fulfils it
                       "approver": signoff[r.id][1],
-                      "team": teams.get(r.fulfilment_team_id)} for r in reqs],
+                      "team": teams.get(r.fulfilment_team_id), "form": forms.get(r.id, [])} for r in reqs],
     }
 
 
@@ -614,8 +650,9 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
         # Enrich with the context an approver needs to decide WITHOUT opening the
         # requester-owned ticket (the detail page is own-ticket gated; an approver
         # is by SoD never the raiser). The My Approvals card already renders these.
-        ci = cost = risk = None
+        ci = cost = risk = rf = None
         if t is not None:
+            rf = custom_fields.request_form_block(db, tid, t)
             if t.ci_id:
                 c = db.query(HDConfigurationItem).filter_by(id=t.ci_id, tenant_id=tid).first()
                 ci = {"id": c.id, "name": c.name, "code": c.code} if c else None
@@ -630,6 +667,8 @@ def portal_my_approvals(db: Session = Depends(get_db), email: str = Depends(curr
             "process": t.process if t else None,
             "requested_by": name_of(names, t.raised_by) if t else None,  # rd-portal: a name, not an email
             "ci": ci, "cost": cost, "risk": risk,
+            # r18: the request-form answers, so the approver decides on what was actually asked for
+            "answers": [{"label": r["label"], "text": r["text"]} for r in (rf["rows"] if rf else []) if r["text"]],
             "opened_at": ap.opened_at.isoformat() if ap.opened_at else None,
             "required_quorum": ap.required_quorum, "approve_count": approve_count,
         })

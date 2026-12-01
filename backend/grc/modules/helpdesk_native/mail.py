@@ -54,7 +54,7 @@ from sqlalchemy.orm import Session
 
 from ...crypto import decrypt_secret, encrypt_secret
 from .html_sanitize import html_to_text, message_html  # rte
-from ...models import HDEmailAccount, HDSettings, HDTicket, get_db
+from ...models import HDEmailAccount, HDSettings, HDTicket, HDTicketActivity, get_db
 from . import mail_thread, tickets
 from .audit import hd_audit
 from .common import current_user_email, require_settings_manage, require_settings_view, tenant_id
@@ -542,9 +542,21 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
             return str(existing.id)
 
     # no match → a brand-new ticket (its acknowledgement hook fires on create)
-    res = tickets.create_ticket(db, tid, {"subject": subject, "description": body, **verdict.fields},
+    fields = dict(verdict.fields)
+    ri = None
+    if fields.get("request_item_id"):  # r18: a rule made it a request for a catalogue item
+        from .portal import catalogue_item
+        ri = catalogue_item(db, tid, fields.pop("request_item_id"))
+        if ri is not None:
+            fields["process"] = "service_request"
+            if ri.fulfilment_team_id and not fields.get("agent_group_id"):
+                fields["agent_group_id"] = ri.fulfilment_team_id
+    fields.pop("request_item_id", None)
+    res = tickets.create_ticket(db, tid, {"subject": subject, "description": body, **fields},
                                 raised_by=sender)
     t = tickets._get_ticket(db, tid, res["name"]) if res.get("name") else None
+    if t is not None and ri is not None:
+        _apply_request_item(db, tid, res, t, ri, sender)
     if t is not None:  # intake channel = Email (dashboard "By channel", list Source)
         t.email_account = account or "inbound"
         if verdict.tags:
@@ -558,6 +570,20 @@ def ingest(db: Session, tid: int, headers: Message, subject: str, sender: Option
         from .ai_assist import suggest_for_email_ticket  # ai-fill: AI category for the agent to apply (never raises)
         suggest_for_email_ticket(db, tid, t)
     return res.get("name")
+
+
+def _apply_request_item(db: Session, tid: int, res: dict, t: HDTicket, ri, sender: Optional[str]) -> None:
+    """r18: an emailed request for a catalogue item gets the item's sign-off and checklist, as on the
+    portal. The mail body is never parsed into form answers: the ticket notes which required answers
+    are missing, and the requester's portal view asks for them."""
+    from .custom_fields import missing_answers
+    from .portal import apply_catalogue_item
+    apply_catalogue_item(db, tid, res, ri, sender or "")
+    gaps = missing_answers(db, tid, t)
+    if gaps:
+        note = "request form: waiting on the requester for " + ", ".join(gaps)
+        db.add(HDTicketActivity(tenant_id=tid, ticket_id=t.id, action=note[:500]))
+        db.commit()
 
 
 def _poll_imap(db: Session, tid: int, acc: HDEmailAccount) -> int:

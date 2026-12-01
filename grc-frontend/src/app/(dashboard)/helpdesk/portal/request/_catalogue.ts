@@ -3,6 +3,7 @@
 // templates), builds an item's wizard link and picks a category's icon. Pure: checked by
 // scripts/helpdesk-nav.selftest.mjs. Private file: not a route.
 import { wizardSearch } from "./_wizard_url";
+import type { FormQuestion } from "../../_request_form";
 
 export type FieldDef = { key: string; label: string; type: string; required: boolean; hint?: string; options: string[] };
 export type Item = {
@@ -26,6 +27,7 @@ export type Item = {
   requestSubcategory: string;
   defaultDescription: string;
   fields: FieldDef[];
+  form: FormQuestion[]; // r18: the item's own request form (Service catalogue → Request items)
 };
 export type Group = { key: string; name: string; description: string; count: number };
 
@@ -77,6 +79,7 @@ export function normalise(cat: any, tpl: any): Item[] {
         requestSubcategory: String(svcName),
         defaultDescription: "",
         fields: toFields(r.fields),
+        form: Array.isArray(r.form) ? r.form : [],
       };
     });
   }
@@ -107,6 +110,7 @@ export function normalise(cat: any, tpl: any): Item[] {
       requestSubcategory: svcName,
       defaultDescription: String(t.default_description || ""),
       fields: [],
+      form: [],
     };
   });
 }

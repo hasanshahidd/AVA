@@ -26,6 +26,7 @@ import { useQueryParam } from "@/lib/useQueryParam";
 import { useSessionDraft } from "../../_use_draft";
 import { draftHasContent, loadDraft } from "../../_draft";
 import { foldSystem, systemSummary } from "./_timeline";
+import { RequestDetails } from "./_request_details"; // r18
 
 // Markdown renderer for the ticket description. The default `prose` scale blew
 // the finding's `#` heading up to a page-title H1 and dropped list markers
@@ -214,6 +215,8 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
           )}
         </div>
       )}
+
+      <RequestDetails name={name} block={data?.request_form} onChanged={reload} />
 
       {(t.resolution_code || t.resolution_details) && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
