@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import HDArticle, HDArticleCategory
+from grc.models import HDArticle, HDArticleCategory, HDArticleVersion
 from grc.modules.helpdesk_native import kb, kb_ai, kb_suggest, kb_visibility
 
 T = 1
@@ -21,7 +21,7 @@ HOWTO = "## Purpose\nOpen a Help Desk ticket for a specific vulnerability findin
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for m in (HDArticleCategory, HDArticle):
+    for m in (HDArticleCategory, HDArticle, HDArticleVersion):  # r18: every article save writes a version
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     howto = HDArticleCategory(tenant_id=T, category_name="CAIVA platform how-to")

@@ -214,6 +214,9 @@ class HDTicket(Base):
     user_resolution_time = Column(Float, nullable=True)
     resolution_failed_by = Column(Float, nullable=True)
     cancelled_on = Column(DateTime, nullable=True)         # r10: ended Cancelled/Rejected (no resolution_date)
+    # r18: a known-error problem a KB author published to the portal as a "Known issue" (known_issues.py)
+    known_issue_published_at = Column(DateTime, nullable=True)
+    known_issue_published_by = Column(String(255), nullable=True)
 
     # --- reference (framework links kept as String) ---
     contact = Column(String(255), nullable=True)           # -> Frappe Contact
@@ -631,6 +634,8 @@ class HDArticleCategory(Base):
     # Frappe nested-set (nsm_parent_field=parent_hd_article_category) -> self-FK:
     parent_category_id = Column(Integer, ForeignKey("grc_hd_article_category.id"), nullable=True)
     code = Column(String(40), nullable=True)                # ITSM workbook KBC-* code (itsm_seed ALTER on existing tenants)
+    # r18 KB governance: every article filed here is a controlled document (kb_governance; itsm_seed ALTERs it in)
+    controlled = Column(Boolean, nullable=True, server_default=text("false"))
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -656,6 +661,16 @@ class HDArticle(Base):
     # rd-rca-kb: who may read it once Published: public (requesters on the portal too) | internal (agents only).
     # NULL reads as public; itsm_seed ALTERs it in with DEFAULT 'public' so no existing article disappears.
     visibility = Column(String(10), nullable=True, default="public", server_default="public")
+    # r18 KB governance (kb_governance): a controlled article is published only by its named reviewer's approval.
+    # itsm_seed ALTERs these in; NULL/false = today's behaviour.
+    controlled = Column(Boolean, nullable=True, server_default=text("false"))
+    owner = Column(String(255), nullable=True)
+    reviewer = Column(String(255), nullable=True)
+    review_due = Column(Date, nullable=True)
+    review_state = Column(String(20), nullable=True)       # pending | approved | rejected (NULL = not submitted)
+    review_comment = Column(Text, nullable=True)
+    reviewed_by = Column(String(255), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
     # title_slug is a Frappe virtual (computed) field -> not stored.
 
     created_at = Column(DateTime, default=datetime.utcnow)

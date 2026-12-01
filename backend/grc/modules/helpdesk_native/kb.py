@@ -45,7 +45,7 @@ from ...routers.auth_router import require_auth
 from .attachments import article_attachments
 from .audit import hd_audit
 from .html_sanitize import clean_rich  # rte
-from . import kb_visibility
+from . import kb_governance, kb_visibility  # r18: version history + controlled documents
 from .kb_ai import summary as kb_summary
 from .kb_visibility import VISIBILITIES, is_public, public_only, requester_may_read  # rd-rca-kb
 from .common import iso, require_kb_author, require_kb_view, require_requester, tenant_id
@@ -74,6 +74,7 @@ def list_articles(db: Session, tid: int, published_only: bool = True, include_in
     cats: Counter = Counter()
     articles = []
     for a in rows:
+        controlled = bool(a.controlled or (a.category is not None and a.category.controlled))  # r18
         cat = (a.category.category_name if a.category and a.category.category_name
                else "Uncategorised")
         cats[cat] += 1
@@ -90,6 +91,9 @@ def list_articles(db: Session, tid: int, published_only: bool = True, include_in
             "helpful": 0,
             "not_helpful": 0,
         })
+        if not published_only or include_internal:  # r18: governance is staff detail, never on the portal
+            articles[-1].update(controlled=controlled, review_state=a.review_state if controlled else None,
+                                due_for_review=kb_governance.due_for_review(a, controlled))
     return {
         "articles": articles,
         "categories": [{"name": n, "count": c} for n, c in sorted(cats.items())],
@@ -223,6 +227,7 @@ def get_categories(db: Session, tid: int, include_empty: bool = False, include_i
                 "category_name": c.category_name,
                 "modified": iso(c.updated_at),
                 "article_count": count,
+                **({"controlled": bool(c.controlled)} if include_internal or include_empty else {}),  # r18: staff only
             })
     out.sort(key=lambda c: c["article_count"], reverse=True)
     return {"categories": out}
@@ -310,14 +315,16 @@ def create_article(db: Session, tid: int, email: Optional[str], payload: dict) -
         visibility=payload.get("visibility") if payload.get("visibility") in VISIBILITIES else "public",  # rd-rca-kb
     )
     kb_visibility.enforce(db, a)  # r13: platform how-to / agent guides stay agents-only
+    kb_governance.guard(db, a, None)  # r18: a controlled category's article is published by its reviewer only
     _apply_save_hooks(a)
     db.add(a)
+    kb_governance.record(db, tid, a, None, email)  # r18: version 1
     db.commit()
     return {"ok": True, "article": str(a.id)}
 
 
 def update_article(db: Session, tid: int, name: str, email: Optional[str],
-                   payload: dict) -> dict:
+                   payload: dict, *, approved: bool = False, note: Optional[str] = None) -> dict:
     """hd_article.validate + before_save on edit. validate_article_category: moving
     an article out of a category that holds only it is blocked (keep >=1 per
     category). Archive-nulls-category happens in the hooks WITHOUT that guard, same
@@ -325,6 +332,7 @@ def update_article(db: Session, tid: int, name: str, email: Optional[str],
     a = _get_article(db, tid, name)
     if not a:
         raise HTTPException(status_code=404, detail="not found")
+    before = kb_governance.snapshot(a)  # r18
 
     if "category_id" in payload and payload["category_id"] != a.category_id:
         if a.category_id is not None and _category_article_count(db, tid, a.category_id) == 1:
@@ -339,8 +347,10 @@ def update_article(db: Session, tid: int, name: str, email: Optional[str],
     if payload.get("visibility") in VISIBILITIES:  # rd-rca-kb
         a.visibility = payload["visibility"]
     kb_visibility.enforce(db, a)  # r13: platform how-to / agent guides stay agents-only
+    kb_governance.guard(db, a, before, approved)  # r18: controlled → only the reviewer's approval publishes
 
     _apply_save_hooks(a)
+    kb_governance.record(db, tid, a, before, email, note)  # r18: every change is a version
     db.commit()
     return {"ok": True}
 
@@ -506,7 +516,10 @@ class FeedbackBody(BaseModel):
 @kb_write_router.get("/articles/{name}")
 def r_get_article(name: str, db: Session = Depends(get_db),
                   user: GRCUser = Depends(require_auth), _: bool = Depends(require_kb_view)):
-    return get_article(db, tenant_id(db), name, user.email)
+    tid = tenant_id(db)
+    out = get_article(db, tid, name, user.email)
+    out["governance"] = kb_governance.state(db, _get_article(db, tid, name))  # r18: agent read only, never the portal
+    return out
 
 
 @kb_write_router.get("/portal/kb/{name}")

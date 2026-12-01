@@ -479,3 +479,6 @@ from . import same_cause  # noqa: E402 — r16: suggest + link open incidents wi
 helpdesk_native_router.include_router(same_cause.router)                     # /helpdesk/tickets/{id}/same-cause (+ /link) (r16)
 from . import announcements  # noqa: E402 — r15: portal announcements
 helpdesk_native_router.include_router(announcements.router)                 # /helpdesk/announcements + /helpdesk/portal/announcements (r15)
+from . import kb_governance, known_issues  # noqa: E402 — r18: KB versions + controlled documents; known errors on the portal
+helpdesk_native_router.include_router(kb_governance.router)                 # /helpdesk/articles/{name}/versions|governance|review/* (r18)
+helpdesk_native_router.include_router(known_issues.router)                  # /helpdesk/problems/{id}/known-issue + /helpdesk/portal/known-issues (r18)

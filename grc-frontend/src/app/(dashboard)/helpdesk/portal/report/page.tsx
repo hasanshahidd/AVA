@@ -25,6 +25,7 @@ import { AssetPicker, type PickedAsset } from "../_asset_picker";
 import { SimilarResolved } from "../_ai_search";
 import { FillSummary, FillTagChip, FillWithAiButton, refineDetails, useAutoFill } from "../_ai_fill";
 import { KbFirst, SolvedScreen, useKbMatches, type KbRef } from "../_kb_first";
+import { KnownIssueMatch } from "../_known_issues"; // r18
 import { AFFECTED, URGENCY, asLevel, choiceLabel, matrixInput, type Answer, type Level } from "../_priority";
 import { ChoiceCards, DraftBanner, NextSteps, PortalPage, PriorityLine, Question, RequiredLegend, SideCard, showFirstInvalid } from "../_portal_ui";
 
@@ -176,6 +177,7 @@ export default function ReportIssue() {
             <RichEditor value={description} onChange={setDescription} placeholder="Describe the issue… You can paste a screenshot here too." compact minHeight={120} ariaLabel="Describe the issue" />
           </div>
 
+          <KnownIssueMatch text={`${subject} ${textOf(description)}`} />
           <KbFirst matches={matches} onSolved={(a) => { draft.clear(); setSolved(a); }} />
           <SimilarResolved text={`${subject} ${textOf(description)}`} />
 

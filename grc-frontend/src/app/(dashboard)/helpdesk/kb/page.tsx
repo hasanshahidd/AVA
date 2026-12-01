@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useScrollRestore } from "../_scroll";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput, FolderCog } from "lucide-react";
+import { BookOpen, Search, FileText, Eye, ThumbsUp, ThumbsDown, Pencil, Paperclip, X, FolderInput, FolderCog, ShieldCheck, CalendarClock } from "lucide-react";
 import { Chip, PageHeader, RefreshBtn, Empty, ErrorBanner, Loading, timeAgo, useHd } from "../_ui";
 import { Modal, Field, Input, Textarea, Select, Btn, NewBtn, hdCall } from "../_admin";
 import { apiClient } from "@/lib/api";
@@ -237,6 +237,8 @@ function KnowledgeBasePage() {
   // the search is in the URL (?q=), like the other lists: Back from an article keeps it
   const [q, setQParam] = useQueryParam<string>("q", "");
   const setQ = (v: string) => setQParam(v || null, { replace: true });
+  // r18: ?filter=due — controlled documents waiting for their reviewer or past their review date
+  const [filter, setFilter] = useQueryParam<string>("filter", "all", ["all", "due"]);
   // the article being written is in the URL (?edit=<name> / ?edit=new; a ticket's
   // "Create KB article" lands on ?edit=<name>): Back closes the editor, reload reopens it
   const composeP = useOpenParam("edit");
@@ -246,7 +248,9 @@ function KnowledgeBasePage() {
   const rootRef = useRef<HTMLDivElement>(null);
   useScrollRestore(rootRef, !loading); // Back from an article lands where the list was scrolled
 
-  const articles: any[] = Array.isArray(data?.articles) ? data.articles : [];
+  const allArticles: any[] = Array.isArray(data?.articles) ? data.articles : [];
+  const dueCount = allArticles.filter((a) => a.due_for_review).length;
+  const articles = filter === "due" ? allArticles.filter((a) => a.due_for_review) : allArticles;
   const categories: Cat[] = useMemo(
     () => (Array.isArray(catsRes.data?.categories) ? catsRes.data.categories : [])
       .map((c: any) => ({ id: String(c.name), name: c.category_name })),
@@ -272,8 +276,16 @@ function KnowledgeBasePage() {
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search articles…"
               className="w-72 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm outline-none focus:border-[var(--color-base)]" />
           </div>
+          {(dueCount > 0 || filter === "due") && (
+            <button type="button" aria-pressed={filter === "due"} onClick={() => setFilter(filter === "due" ? null : "due", { replace: true })}
+              title="Controlled documents waiting for their reviewer or past their review date"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-[9px] border px-3 text-[12.5px] font-semibold ${filter === "due"
+                ? "border-amber-300 bg-amber-50 text-amber-800" : "border-[#E2E5EC] bg-white text-[#334155] hover:bg-[#F6F7FB]"}`}>
+              <CalendarClock size={14} /> Due for review <span className="rounded-full bg-amber-100 px-1.5 text-[11px] text-amber-800">{dueCount}</span>
+            </button>
+          )}
           <RefreshBtn onClick={reload} loading={loading} />
-          {articles.length > 1 && <Btn icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Move articles</Btn>}
+          {allArticles.length > 1 && <Btn icon={<FolderInput size={14} />} onClick={() => setMoving(true)}>Move articles</Btn>}
           <Btn icon={<FolderCog size={14} />} onClick={() => setManaging(true)}>Categories</Btn>
           <NewBtn label="New article" onClick={() => composeP.open("new")} />
         </>} />
@@ -287,6 +299,7 @@ function KnowledgeBasePage() {
       </HowThisWorks>
       {error && <ErrorBanner msg={error} />}
       {loading ? <Loading what="articles" /> : groups.length === 0 ? (
+        filter === "due" && !q ? <Empty icon={CalendarClock} title="Nothing is due for review" hint="Controlled documents show here while they wait for their reviewer or once their review date has passed." /> :
         <Empty icon={BookOpen} title={q ? "No articles match this search" : "No articles yet"}
           hint={q ? "Try other words, or clear the search box." : 'Write your first one with "New article" and set it to Published so requesters can find it.'} />
       ) : (
@@ -313,6 +326,9 @@ function KnowledgeBasePage() {
                               <span className="inline-flex items-center gap-1 text-slate-400"><ThumbsDown size={12} />{a.not_helpful}</span>
                             </>}
                             <Chip value={a.status || "Draft"} />
+                            {a.controlled && <span title={a.review_state === "pending" ? "Controlled document: waiting for its reviewer" : "Controlled document: published only with its reviewer's approval"}
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${a.due_for_review ? "bg-amber-50 text-amber-700" : "bg-[#005B96]/10 text-[#005B96]"}`}>
+                              <ShieldCheck size={11} />{a.review_state === "pending" ? "In review" : a.due_for_review ? "Review due" : "Controlled"}</span>}
                             {a.visibility === "internal" && <span title="Requesters don't see it on the portal until a KB author approves it" className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">Agents only</span>}
                           </div>
                         </div>
@@ -331,7 +347,7 @@ function KnowledgeBasePage() {
       )}
       {compose && <ComposeModal key={composeP.id} articleId={compose.id} categories={categories} onClose={composeP.close} onSaved={onSaved} />}
       {managing && <ManageCategoriesModal onClose={() => setManaging(false)} onChanged={() => { reload(); catsRes.reload(); }} />}
-      {moving && <MoveArticlesModal articles={articles} onClose={() => setMoving(false)} onMoved={() => { setMoving(false); reload(); catsRes.reload(); }} />}
+      {moving && <MoveArticlesModal articles={allArticles} onClose={() => setMoving(false)} onMoved={() => { setMoving(false); reload(); catsRes.reload(); }} />}
     </div>
   );
 }

@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from grc.models import (AuditLog, GRCUser, HDArticle, HDArticleCategory, HDCommunication, HDContact,
+from grc.models import (AuditLog, GRCUser, HDArticle, HDArticleCategory, HDArticleVersion, HDCommunication, HDContact,
                         HDKBCapture, HDKBCaptureSettings, HDRcaSettings, HDTicket, HDTicketComment, HDTicketKBLink)
 from grc.modules.helpdesk_native import agent_assist, kb_ai, kb_capture, kb_draft, kb_suggest
 from grc.modules.helpdesk_native import common, router as hd_router
@@ -22,7 +22,8 @@ PII = ("jane.doe@corp.com", "415 555 0199", "Jane", "Doe")
 def db():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for m in (HDTicket, HDArticle, HDArticleCategory, HDTicketKBLink, HDCommunication, HDTicketComment, HDContact,
-              GRCUser, AuditLog, HDKBCapture, HDKBCaptureSettings, HDRcaSettings):
+              GRCUser, AuditLog, HDKBCapture, HDKBCaptureSettings, HDRcaSettings,
+              HDArticleVersion):  # r18: every article save writes a version
         m.__table__.create(engine)
     s = sessionmaker(bind=engine)()
     s.add_all([

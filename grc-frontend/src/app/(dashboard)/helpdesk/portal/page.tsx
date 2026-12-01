@@ -23,6 +23,7 @@ import { HowThisWorks } from "../_how";
 import { useKbMatches } from "./_kb_first";
 import { BUCKET_LABEL, CategoryIcon, StatusChip, bucketOf } from "./_portal_ui";
 import { PortalAnnouncements } from "./_announcements"; // r15: portal announcements
+import { KnownIssuesPanel } from "./_known_issues"; // r18: published known errors
 import { itemHref, normalise, searchItems } from "./request/_catalogue";
 
 const plain = (v: string) => (isHtml(v) ? htmlToText(v) : v);
@@ -89,6 +90,7 @@ function PortalHome() {
 
       {q.trim() ? <SearchResults q={q} items={items} /> : (
         <>
+          <KnownIssuesPanel />
           <div className="grid gap-3 md:grid-cols-2">
             <BigCard href="/helpdesk/portal/report" icon={MessageSquareText} title="Report an issue"
               text="Something isn't working: your PC, an application, the network, a printer. We'll show a fix if we have one." />

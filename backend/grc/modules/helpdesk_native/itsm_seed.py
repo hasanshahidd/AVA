@@ -24,6 +24,7 @@ from ...models import (
     HDAgent,
     HDAnnouncement,  # r15
     HDAnnouncementDismissal,  # r15
+    HDArticleVersion,  # r18
     HDApproval,
     HDApprovalVote,
     HDBusinessService,
@@ -110,6 +111,8 @@ _ALTER_COLUMNS = [
     ("location_id", "INTEGER"),  # wave-e site/building/floor
     ("custom_fields", "TEXT"),  # wave-e typed custom-field values (JSON object)
     ("cancelled_on", "TIMESTAMP"),  # r10-a ended Cancelled/Rejected: no resolution_date
+    ("known_issue_published_at", "TIMESTAMP"),  # r18 known error on the portal
+    ("known_issue_published_by", "VARCHAR(255)"),  # r18
 ]
 
 # §A1 — same mechanism for grc_hd_ticket_template (create_all can't add the new
@@ -172,9 +175,14 @@ _SETTINGS_ALTER_COLUMNS = [
     ("csat_followup_threshold", "INTEGER DEFAULT 2"),  # night-a
     ("time_zone", "VARCHAR(64)"),  # r3-reports
 ]
-_ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)")]
+_ARTICLE_CATEGORY_ALTER_COLUMNS = [("code", "VARCHAR(40)"),
+                                   ("controlled", "BOOLEAN DEFAULT false")]  # r18 KB governance
 _ARTICLE_ALTER_COLUMNS = [("code", "VARCHAR(40)"),
-                          ("visibility", "VARCHAR(10) DEFAULT 'public'")]  # rd-rca-kb: agents-only KB articles
+                          ("visibility", "VARCHAR(10) DEFAULT 'public'"),  # rd-rca-kb: agents-only KB articles
+                          ("controlled", "BOOLEAN DEFAULT false"),  # r18 KB governance (kb_governance)
+                          ("owner", "VARCHAR(255)"), ("reviewer", "VARCHAR(255)"), ("review_due", "DATE"),  # r18
+                          ("review_state", "VARCHAR(20)"), ("review_comment", "TEXT"),  # r18
+                          ("reviewed_by", "VARCHAR(255)"), ("reviewed_at", "TIMESTAMP")]  # r18
 _APPROVAL_ALTER_COLUMNS = [("stages", "JSON"), ("current_stage", "INTEGER")]  # wave-b approval chains
 _APPROVAL_VOTE_ALTER_COLUMNS = [("stage", "INTEGER")]  # wave-b
 _ESCALATION_RULE_ALTER_COLUMNS = [("cluster_window_minutes", "INTEGER"), ("cluster_action", "VARCHAR(10)")]  # night-e
@@ -239,6 +247,7 @@ _ITSM_MODELS = (
     HDTicketCI,  # Batch 4 linkage B — impacted-CI bridge
     HDTicketKBLink,  # Batch 4 linkage C — ticket<->KB article bridge
     HDAnnouncement, HDAnnouncementDismissal,  # r15: portal announcements
+    HDArticleVersion,  # r18: KB version history
 )
 
 # §A2 (v2) — the departments the request library is organized by, each mapped to
