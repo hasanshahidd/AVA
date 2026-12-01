@@ -25,6 +25,8 @@ from ...models import (
     HDAnnouncement,  # r15
     HDAnnouncementDismissal,  # r15
     HDVAConversation,  # r18
+    HDOLALeg,  # r18
+    HDOLATarget,  # r18
     HDApproval,
     HDApprovalVote,
     HDBusinessService,
@@ -214,6 +216,9 @@ _CONTRACT_ALTER_COLUMNS = [
     ("hours_alerts_sent", "JSON"),  # night-f
     ("po_number", "VARCHAR(120)"),  # r3-reports
     ("po_date", "TIMESTAMP"),  # r3-reports
+    ("uc_response_minutes", "INTEGER"),  # r18: underpinning-contract targets
+    ("uc_resolve_minutes", "INTEGER"),  # r18
+    ("uc_calendar_sla_id", "INTEGER"),  # r18: whose working hours the UC clock runs on
 ]
 # Directory sync (itsm_integrations/directory_sync.py): Entra source + schedule, department/manager.
 _DIRECTORY_SYNC_ALTER_COLUMNS = [
@@ -246,6 +251,7 @@ _ITSM_MODELS = (
     HDTicketKBLink,  # Batch 4 linkage C — ticket<->KB article bridge
     HDAnnouncement, HDAnnouncementDismissal,  # r15: portal announcements
     HDVAConversation,  # r18: virtual agent conversations
+    HDOLATarget, HDOLALeg,  # r18: OLA targets + OLA / underpinning-contract legs
 )
 
 # §A2 (v2) — the departments the request library is organized by, each mapped to

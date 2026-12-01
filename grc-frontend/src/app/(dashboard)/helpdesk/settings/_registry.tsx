@@ -19,6 +19,7 @@ import { TagsSection } from "./_tags";
 import { EmailTabs } from "./_mail_rules";
 import { ChannelPostsSection } from "./_channel_posts";
 import { SlaTargetsSection } from "./_sla_targets";
+import { OlaTargetsSection } from "./_ola_targets";
 import { HolidayListsSection } from "./_holidays";
 import { SlaKpis } from "./_sla_kpis";
 import ApprovalChains from "../admin/approvals/_page";
@@ -51,6 +52,7 @@ export const SETTINGS_TABS_UI: Record<string, () => JSX.Element> = {
   "custom-fields": () => <CustomFieldsSection />,
   sla: () => <div className="flex flex-col gap-4"><SlaKpis /><SlaSection /></div>,
   "sla-targets": () => <SlaTargetsSection />,
+  ola: () => <OlaTargetsSection />, // r18: OLA targets per team and priority
   holidays: () => <HolidayListsSection />,
   feedback: () => <FeedbackSection />,
   features: () => <div className="flex flex-col gap-4"><AiProviderLine /><AiAssistSettingsSection /><RcaSettingsSection /></div>, // r15: was "rca"

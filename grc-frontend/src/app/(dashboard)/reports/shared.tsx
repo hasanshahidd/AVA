@@ -49,6 +49,8 @@ export const DATASET_LABELS: Record<string, string> = {
   hd_std_problem_register: 'Help Desk: Problem and known-error register',
   hd_std_contract_expiry: 'Help Desk: Contracts expiring in the next 90 days',
   hd_std_csat: 'Help Desk: CSAT summary',
+  hd_std_ola: 'Help Desk: OLA and underpinning contracts by team and month',
+  hd_std_ola_legs: 'Help Desk: OLA and underpinning-contract legs',
   licenses: 'Licenses',
   advisories: 'Security Advisories',
 };

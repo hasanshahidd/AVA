@@ -97,6 +97,9 @@ class ContractBody(BaseModel):
     hours_total: Optional[Any] = None
     hours_period: Optional[Any] = None
     hours_rollover: Optional[Any] = None
+    uc_response_minutes: Optional[Any] = None  # r18 underpinning-contract targets
+    uc_resolve_minutes: Optional[Any] = None
+    uc_calendar_sla_id: Optional[Any] = None
     status: Optional[Any] = None
     notes: Optional[Any] = None
     asset_ids: Optional[List[Any]] = None

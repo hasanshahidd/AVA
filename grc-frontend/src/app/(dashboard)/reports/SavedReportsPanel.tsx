@@ -51,6 +51,8 @@ const HD_STANDARD: [string, string, string][] = [
   ['hd_std_problem_register', 'Help Desk: problem and known-error register', 'Every problem with its status, known-error flag, root cause, workaround and number of linked incidents.'],
   ['hd_std_contract_expiry', 'Help Desk: contracts expiring in 90 days', 'Active contracts ending in the next 90 days: party, end date, days left, auto-renew, notice period, value and owner.'],
   ['hd_std_csat', 'Help Desk: CSAT summary', 'Customer satisfaction overall, per team and per agent: responses, average rating out of 5, % satisfied and dissatisfied.'],
+  ['hd_std_ola', 'Help Desk: OLA and underpinning contracts by team and month', 'Per month, each team (OLA) and supplier (underpinning contract): legs met, breached and still running, and how many breached on a ticket whose SLA also breached.'],
+  ['hd_std_ola_legs', 'Help Desk: OLA and underpinning-contract legs', 'Every team and supplier leg behind the monthly OLA figures: ticket, who, when it started and stopped, the result and whether it caused an SLA breach.'],
 ];
 
 const STANDARD: StandardReport[] = [

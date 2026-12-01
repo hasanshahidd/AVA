@@ -45,6 +45,7 @@ export const SETTINGS_HUB: SettingsPage[] = [
     t("priority-matrix", "Priority matrix", "Which priority a ticket gets from its impact and urgency."),
     t("sla-targets", "Priority targets", "Response and resolution time per priority."),
     t("sla", "SLA policies", "Which tickets an SLA covers, its working hours and its targets."),
+    t("ola", "OLA targets", "How fast each support team responds and finishes its part of a ticket."),
   ] },
   { key: "people", label: "People & routing", tabs: [
     t("agents", "Agents & access", "Who works tickets, their roles and what they may see."),

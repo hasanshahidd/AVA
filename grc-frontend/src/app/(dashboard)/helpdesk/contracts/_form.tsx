@@ -44,6 +44,7 @@ const EMPTY = {
   value: "", currency: "USD", notes: "", asset_ids: [] as number[],
   parent_id: "", relation: "addendum", alert_days: "90,60,30",
   hours_total: "", hours_period: "monthly", hours_rollover: false,
+  uc_response_minutes: "", uc_resolve_minutes: "", uc_calendar_sla_id: "",
   accountable_type: "", accountable_id: "", responsible_type: "", responsible_id: "",
   primary_contact: CONTACT as Contact, secondary_contact: CONTACT as Contact,
 };
@@ -96,7 +97,7 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
     setErr(null); setBusy(true);
     const body: Record<string, any> = { ...f, notice_days: f.notice_days || "30" };
     if (isSupplier) { body.customer_id = null; body.department_id = null; body.sla_id = null; body.hours_total = null; }
-    else { body.supplier_name = null; }
+    else { body.supplier_name = null; body.uc_response_minutes = null; body.uc_resolve_minutes = null; body.uc_calendar_sla_id = null; }
     if (f.kind !== "customer") body.customer_id = null;
     if (f.kind !== "internal") body.department_id = null;
     for (const k of Object.keys(body)) if (body[k] === "") body[k] = null;
@@ -154,6 +155,20 @@ export function ContractForm({ open, contract, options, contracts, canManage, on
           <Field label="Support phone"><Input value={f.supplier_phone} onChange={(e) => set("supplier_phone", e.target.value)} /></Field>
           <Field label="Support email"><Input type="email" value={f.supplier_email} onChange={(e) => set("supplier_email", e.target.value)} /></Field>
           <Field label="Vendor commitment" hint="Shown to agents on covered tickets, e.g. “4h on-site, 24x7”."><Input value={f.supplier_terms} onChange={(e) => set("supplier_terms", e.target.value)} /></Field>
+          <Field label="Supplier responds within (minutes)" hint="Underpinning contract: covered tickets run this supplier clock. Blank = not timed.">
+            <Input type="number" min={1} max={525600} value={f.uc_response_minutes} onChange={(e) => set("uc_response_minutes", e.target.value)} placeholder="e.g. 60" />
+          </Field>
+          <Field label="Supplier resolves within (minutes)">
+            <Input type="number" min={1} max={525600} value={f.uc_resolve_minutes} onChange={(e) => set("uc_resolve_minutes", e.target.value)} placeholder="e.g. 480" />
+          </Field>
+          {(f.uc_response_minutes || f.uc_resolve_minutes) ? (
+            <Field label="Supplier working hours" hint="The working days, hours and holidays of this SLA policy.">
+              <Select value={f.uc_calendar_sla_id} onChange={(e) => set("uc_calendar_sla_id", e.target.value)}>
+                <option value="">Round the clock (24×7)</option>
+                {(options?.slas || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </Select>
+            </Field>
+          ) : <div className="hidden sm:block" />}
         </>) : (<>
           {f.kind === "customer" ? (
             <Field label="Customer" required>
