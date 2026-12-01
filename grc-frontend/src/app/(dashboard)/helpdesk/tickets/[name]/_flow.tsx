@@ -16,6 +16,7 @@ import { flowPosition, nextSentence, type Cta, type FlowCtx } from "../../_flows
 import { rcaBase } from "./_rca_parts";
 import { FindRootCauseDialog } from "./_find_root_cause";
 import { CompleteModal, PirModal, ScheduleModal, post as changePost } from "../../changes/_actions";
+import { hdCall } from "../../_admin";
 import { ConvertDialog } from "./_convert";
 
 const BTN = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3 text-[12.5px] font-semibold text-white hover:opacity-90 disabled:opacity-50";
@@ -30,9 +31,11 @@ export type FlowProps = {
   goTab: (tab: string, extra?: Record<string, string | null>) => void;
 };
 
-const ctxOf = (p: FlowProps): FlowCtx => ({
+/** The flow context of the ticket page; the header's More menu reads the same one (one answer for the next step). */
+export const ctxOf = (p: FlowProps): FlowCtx => ({
   canResolve: !!p.data?.can_resolve, autoCloseDays: p.data?.auto_close_days, fromAlert: !!p.data?.from_alert,
   hasChange: !!p.data?.related?.changes?.length, rcaApproved: p.rcaApproved, fulfilment: p.data?.fulfilment ?? null,
+  rcaDraft: !p.rcaApproved && ["done", "running"].includes(p.rca?.status), changes: p.data?.related?.changes || [],
   approvers: Array.isArray(p.data?.approval?.waiting_on) ? p.data.approval.waiting_on.map((x: any) => x.name || x.email) : [],
 });
 
@@ -123,6 +126,14 @@ export function NextButton(p: FlowProps) {
     resolve: data?.can_resolve && B("Resolve", <CheckCircle2 size={13} />, p.onResolve, "Add a resolution code and notes; the requester is told"),
     close: closed && B("Close", <XCircle size={13} />, () => p.act("status", { status: "Closed" }, "Closed."), "Close it now"),
     rca: B("Run root-cause analysis", <Sparkles size={13} />, () => p.goTab("rca", { view: null, run: "1", step: "analyse" }), "Open Root cause and start the analysis"),
+    rca_review: B("Review the root cause", <Sparkles size={13} />, () => p.goTab("rca", { view: null, run: null, step: "analyse" }), "Open the AI's draft analysis and approve it"),
+    mark_known: B("Mark as known error", <ShieldCheck size={13} />, async () => {
+      setBusy(true);
+      const r = await hdCall("post", `/helpdesk/problems/${id}/known-error`, { known_error: true });
+      setBusy(false);
+      p.onNote(!r.ok || r.data?.ok === false ? r.error || "The known-error flag didn't change. Try again." : "Marked as a known error: agents and the portal AI now offer the workaround.");
+      if (r.ok && r.data?.ok !== false) p.reload();
+    }, "Publish the workaround to agents and the portal AI"),
     problem_record: B("Open the problem record", <Pencil size={13} />, () => p.goTab("rca", { view: null, run: null, step: "record" }), "Workaround and known error"),
     raise_change: B("Raise change", <GitPullRequest size={13} />, () => setModal("change"), "Create a linked draft change for the permanent fix"),
     edit_plan: B("Write the plan", <ClipboardList size={13} />, () => p.goTab("change", { step: "plan" }), "Open Work, 1. Plan"),

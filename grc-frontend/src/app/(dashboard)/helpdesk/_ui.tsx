@@ -201,6 +201,21 @@ export function useHd<T = any>(path: string) {
   return { data, loading: loading || stale, error, reload: load, stale, denied };
 }
 
+/** r16: Escape closes an open picker or menu and only it: preventDefault tells the dialog around it (Modal, Drawer,
+ *  confirm) to stay open; a second Escape then closes the dialog. */
+export function useEscapeClose(open: boolean, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      close();
+    };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [open, close]);
+}
+
 export const Loading = ({ what }: { what: string }) => <div className="py-20 text-center text-slate-400">Loading {what}…</div>;
 
 /** A change's SLA clock starts at implementation, so before `start` it is not due

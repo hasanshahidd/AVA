@@ -19,6 +19,7 @@ import { LinkedRootCause } from "./_rca_linked";
 import { FindRootCauseDialog } from "./_find_root_cause";
 import { isEnded } from "./_rca_rules";
 import { StepPages } from "./_steps";
+import { SameCause } from "./_same_cause";
 
 const box = (tone: "ok" | "now" | "later") => `rounded-lg border px-3 py-2.5 text-[12.5px] ${tone === "ok" ? "border-emerald-200 bg-emerald-50 text-emerald-800"
   : tone === "now" ? "border-amber-200 bg-amber-50 text-amber-900" : "border-dashed border-slate-300 bg-[#F9FAFC] text-slate-600"}`;
@@ -54,8 +55,9 @@ export function RootCauseTab({ t, major, name, canManage, onChanged, onNote, goS
       sub: "The AI's draft analysis: it reads the ticket, linked incidents, alerts and recent changes, and shows the evidence for each finding.",
       body: <RcaPanel t={t} major={major} name={name} onChanged={onChanged} /> },
     { key: "approve", label: "Approve", done: approved,
-      sub: problem ? "A problem manager checks the analysis and approves it; approving fills the problem record."
-        : "A manager checks the analysis and approves it; the approved cause feeds the incident report.",
+      // r16 (owner: "who approves?"): approve_rca needs tickets:edit only; say so truthfully
+      sub: problem ? "Any agent with edit rights can approve; the approver is recorded. Approving fills the problem record."
+        : "Any agent with edit rights can approve; the approver is recorded. The approved cause feeds the incident report.",
       body: approve },
     problem ? {
       key: "record", label: "Problem record", done: !!t.root_cause,
@@ -85,6 +87,7 @@ export function RootCauseTab({ t, major, name, canManage, onChanged, onNote, goS
   const initial = !ran ? "analyse" : !approved ? "approve" : steps[2].key;
   return (
     <>
+      {approved && !ended && <SameCause name={name} onDone={(m) => { onNote(m); onChanged(); }} />}
       <StepPages aria="Root cause steps" steps={steps} initial={initial} />
       {tracking && <FindRootCauseDialog name={name} onClose={() => setTracking(false)}
         onDone={(m) => { setTracking(false); onNote(m); onChanged(); }} />}

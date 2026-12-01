@@ -58,7 +58,7 @@ MAX_INFERRED = 0.9      # a value the text implies but never names is never show
 MAX_REASON = 160
 MAX_ANSWERS = 40
 SWITCHES = {"ai_form_suggestions": True, "ai_email_category": True}  # in the tenant's AI configuration
-OFF = "AI suggestions are off: an admin can connect an AI provider in Settings → AI."
+OFF = "AI suggestions are off: an admin can connect an AI provider in Administration → AI provider."
 NOTHING_TO_PICK = "Nothing to suggest yet: there are no options to choose from here."
 NO_CONFIDENT = "No confident suggestion: nothing here clearly fits yet."
 

@@ -26,6 +26,7 @@ import { DeliverySection } from "./_rca_delivery";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { splitFixSteps } from "../../_flows"; // r16: workaround vs permanent fix
 
 const POLL_MS = 4000;
 const AI_OFF = "AI is not configured on the server";
@@ -123,11 +124,13 @@ const plain = (html?: string | null) => (html || "").replace(/<[^>]*>/g, " ").re
 function ApproveDialog({ name, a, record, onClose, onApproved }: {
   name: string; a: IncidentAnalysis; record: Record_ | null; onClose: () => void; onApproved: (msg: string) => void;
 }) {
-  const steps = a.report?.fix_steps ?? [];
+  // r16 (prod #109): temporary measures among the fix steps fill Workaround, the rest Permanent fix
+  const { workaround, fix } = splitFixSteps(a.report?.fix_steps ?? []);
+  const list = (xs: typeof fix) => xs.length ? `<ol>${xs.map((s) => `<li>${esc(s.action)}${s.host ? ` (on ${esc(s.host)})` : ""}</li>`).join("")}</ol>` : "";
   const [text, setText] = useState<Record<FillKey, string>>({
     root_cause: esc(a.report?.probable_cause?.statement || ""),
-    workaround: "",
-    problem_resolution: steps.length ? `<ol>${steps.map((s) => `<li>${esc(s.action)}${s.host ? ` (on ${esc(s.host)})` : ""}</li>`).join("")}</ol>` : "",
+    workaround: list(workaround),
+    problem_resolution: list(fix),
   });
   const [replace, setReplace] = useState<FillKey[]>([]);
   const [busy, setBusy] = useState(false);

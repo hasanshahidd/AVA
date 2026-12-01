@@ -52,6 +52,7 @@ import { NewTicketReview } from "./_newticket_review";
 type Dept = { id: number; name: string; enabled: boolean; default_team?: string | null };
 type Agent = { email?: string | null; name?: string | null; agent_name?: string | null };
 type Team = { id: number; name: string; team_name?: string | null; disabled?: boolean };
+type CatItem = { id: number; name: string; approval_required?: boolean; approver?: string | null };
 
 type Tpl = {
   id: number;
@@ -136,6 +137,8 @@ export function NewTicketDialog({
   const depts = useHd<{ departments: Dept[] }>("/helpdesk/departments");
   // Shape: a map of category → [subcategories] (§3.5). Tolerate a {catalog:…} wrapper or absence.
   const sc = useHd<any>("/helpdesk/service-catalog");
+  // r16: the portal's catalogue items, so a service request raised here gets the item's team, sign-off and checklist
+  const items = useHd<{ requests: CatItem[] }>("/helpdesk/service-catalog/items");
   // Full template library — fetched ONCE, unfiltered. Grouping/filtering is client-side
   // so changing the department filter never refetches or reorders under the user (desync fix).
   const tpls = useHd<{ templates: Tpl[] }>("/helpdesk/request-templates");
@@ -173,6 +176,7 @@ export function NewTicketDialog({
   // service_request
   const [category, setCategory] = useState("");
   const [subcategory, setSubcategory] = useState("");
+  const [requestItemId, setRequestItemId] = useState("");
   // incident/problem/change — per-process category taxonomy (id of the chosen node)
   const [catId, setCatId] = useState("");
   const [subcatId, setSubcatId] = useState("");
@@ -203,6 +207,8 @@ export function NewTicketDialog({
   const [createdName, setCreatedName] = useState<string | null>(null);
 
   const deptList = (depts.data?.departments || []).filter((d) => d.enabled);
+  const itemList = [...(items.data?.requests || [])].sort((a, b) => a.name.localeCompare(b.name));
+  const pickedItem = itemList.find((i) => String(i.id) === requestItemId);
   const agentList = (agentsRes.data?.agents || []).filter((a: any) => a.is_active !== false && a.can_work !== false);
   const teamList = (teamsRes.data?.teams || []).filter((t) => !t.disabled);
 
@@ -280,7 +286,7 @@ export function NewTicketDialog({
     setDepartmentId(""); setSubject(""); setDescription(""); setContact(""); setCustomerId("");
     setAssignee(""); setTeam(""); setSupportGroup(""); setCi(null); setLocationId(""); setCf({});
     setImpact(""); setUrgency("");
-    setCategory(""); setSubcategory("");
+    setCategory(""); setSubcategory(""); setRequestItemId("");
     setCatId(""); setSubcatId("");
     setRootCause(""); setSymptom(""); setLinkedIncs([]);
     setChangeType("normal"); setChangeRisk("medium");
@@ -295,7 +301,7 @@ export function NewTicketDialog({
   // Attachments (File objects) cannot be stored, so they are not part of the draft.
   const draftValues = {
     process, departmentId, subject, description, contact, customerId, assignee, team, supportGroup, ci,
-    impact, urgency, category, subcategory, catId, subcatId, rootCause, symptom, linkedIncs,
+    impact, urgency, category, subcategory, requestItemId, catId, subcatId, rootCause, symptom, linkedIncs,
     changeType, changeRisk, plannedStart, plannedEnd, implPlan, backoutPlan, originProblem, locationId, cf,
   };
   const draft = useSessionDraft(`new-ticket:${lockProcess || "any"}`, open, draftValues, DRAFT_CONTENT_KEYS, (d) => {
@@ -304,7 +310,7 @@ export function NewTicketDialog({
     setProcess(p); setDepartmentId(d.departmentId || ""); setSubject(d.subject || ""); setDescription(d.description || "");
     setContact(d.contact || ""); setCustomerId(d.customerId || ""); setAssignee(d.assignee || ""); setTeam(d.team || "");
     setSupportGroup(d.supportGroup || ""); setCi(d.ci || null); setImpact(d.impact || ""); setUrgency(d.urgency || "");
-    setCategory(d.category || ""); setSubcategory(d.subcategory || ""); setCatId(d.catId || ""); setSubcatId(d.subcatId || "");
+    setCategory(d.category || ""); setSubcategory(d.subcategory || ""); setRequestItemId(d.requestItemId || ""); setCatId(d.catId || ""); setSubcatId(d.subcatId || "");
     setRootCause(d.rootCause || ""); setSymptom(d.symptom || ""); setLinkedIncs(Array.isArray(d.linkedIncs) ? d.linkedIncs : []);
     setChangeType(d.changeType || "normal"); setChangeRisk(d.changeRisk || "medium");
     setPlannedStart(d.plannedStart || ""); setPlannedEnd(d.plannedEnd || ""); setImplPlan(d.implPlan || "");
@@ -362,6 +368,7 @@ export function NewTicketDialog({
       if (urgency) payload.urgency = urgency;
     }
     if (process === "service_request") {
+      if (requestItemId) payload.request_item_id = Number(requestItemId);
       if (category) payload.request_category = category;
       if (subcategory) payload.request_subcategory = subcategory;
     }
@@ -468,7 +475,7 @@ export function NewTicketDialog({
         <NewTicketReview process={process} subject={subject} description={description}
           department={deptList.find((d) => String(d.id) === departmentId)?.name} priority={derived}
           team={team} assignee={assignee} ci={ci?.name || null} files={files.length}
-          extra={process === "change" ? [["Change type", changeType], ["Risk", changeRisk]] : process === "service_request" ? [["Catalogue item", [category, subcategory].filter(Boolean).join(" › ")]] : []} />
+          extra={process === "change" ? [["Change type", changeType], ["Risk", changeRisk]] : process === "service_request" ? [["Catalogue item", pickedItem?.name || null], ["Category", [category, subcategory].filter(Boolean).join(" › ")]] : []} />
       )}
       {/* Locked once the ticket exists: edits could no longer be saved. Hidden (kept) on the review step. */}
       <fieldset disabled={!!createdName} hidden={reviewing}
@@ -526,7 +533,7 @@ export function NewTicketDialog({
         </div>
 
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          <Field label="Department" hint={!deptList.length ? "No departments yet — create one in Settings → Departments." : process === "service_request" ? "Filters the templates below." : "Routes this to the right team."}>
+          <Field label="Department" hint={depts.loading ? undefined : !deptList.length ? "No departments yet: an admin adds them in Settings → People & routing → Service departments." : process === "service_request" ? "Filters the templates below." : "Routes this to the right team."}>
             <ComboBoxInput
               ariaLabel="Department"
               value={departmentId}
@@ -538,7 +545,7 @@ export function NewTicketDialog({
             />
             {departmentId && !team && !supportGroup && !deptList.find((d) => String(d.id) === departmentId)?.default_team && (
               <span className="mt-1.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11.5px] font-medium text-amber-800"
-                title="An admin can set it in Settings → Departments. Until then, pick a Team below.">
+                title="An admin can set it in Settings → People & routing → Service departments. Until then, pick a Team below.">
                 No team for this department yet: the ticket will wait unassigned unless you pick a Team below
               </span>
             )}
@@ -671,6 +678,14 @@ export function NewTicketDialog({
         {/* Service Request */}
         {process === "service_request" && (
           <>
+            {itemList.length > 0 && (
+              <Field label="Catalogue item" hint={pickedItem?.approval_required ? `Needs sign-off${pickedItem.approver ? ` by ${pickedItem.approver}` : ""} before it is fulfilled.` : undefined}>
+                <ComboBoxInput ariaLabel="Catalogue item" value={requestItemId} allowCustom={false} displayLabelInsteadOfValue
+                  onChange={(v) => { setRequestItemId(v); const it = itemList.find((i) => String(i.id) === v); if (it && !subject.trim()) setSubject(it.name); }}
+                  options={itemList.map((i) => ({ value: String(i.id), label: i.name }))}
+                  placeholder="— Optional: the item being requested —" />
+              </Field>
+            )}
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <Field label="Category">
                 <ComboBoxInput ariaLabel="Category" value={category}

@@ -151,7 +151,9 @@ export function TicketRail({ t, data, name, meta, agents, teams, departments, ca
       <button onClick={() => goTab("related")} title="Open the Related tab"
         className={`${box} flex w-full items-center gap-2 text-left hover:border-[var(--color-base)]/40`}>
         <GitBranch size={14} className="text-slate-400" />
-        <span className="flex-1 text-[12.5px] text-slate-700">{relCount ? n(relCount, "related record") : "No related records"}</span>
+        <span className="flex-1 text-[12.5px] text-slate-700">{t.process === "problem" /* r16: a problem's linked incidents, by name */
+          ? `Linked incidents (${rel.incidents?.length || 0})${relCount > (rel.incidents?.length || 0) ? ` · ${n(relCount - (rel.incidents?.length || 0), "other")}` : ""}`
+          : relCount ? n(relCount, "related record") : "No related records"}</span>
         <span className="text-[11.5px] font-semibold text-[var(--color-base)]">Open</span>
       </button>
     </aside>

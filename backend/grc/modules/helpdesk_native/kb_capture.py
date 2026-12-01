@@ -70,7 +70,7 @@ def settings_dict(db: Session, tid) -> dict:
 
 
 AI_OFF_NOTE = ("No AI is connected, so resolved tickets are not written up. "
-               "An admin can connect an AI provider in Settings → AI.")
+               "An admin can connect an AI provider in Administration → AI provider.")
 
 
 def ai_state(db: Session, tid) -> dict:

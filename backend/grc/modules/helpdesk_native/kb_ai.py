@@ -39,7 +39,7 @@ MAX_SNIPPET_CHARS = 300
 MAX_CANDIDATES = 20       # articles the AI re-ranks
 MAX_EMBEDDED = 200        # published articles compared by meaning
 MIN_SIMILARITY = 0.3
-OFF_NOTE = "AI suggestions are off: an admin can connect an AI provider in Settings → AI"
+OFF_NOTE = "AI suggestions are off: an admin can connect an AI provider in Administration → AI provider"
 KB_URL = "/helpdesk/kb"
 
 _TAG = re.compile(r"<[^>]+>")

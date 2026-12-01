@@ -49,7 +49,7 @@ export function AgentAssist({ name, onUseReply, trigger, onTriggered, basis }: {
   useEffect(() => {
     if (!trigger || ai === undefined) return;
     onTriggered?.();
-    if (ai) run(trigger.kind); else setErr(status.data?.note || "AI is not connected: an admin can connect a provider in Settings → AI.");
+    if (ai) run(trigger.kind); else setErr(status.data?.note || "AI is not connected: an admin can connect a provider in Administration → AI provider.");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trigger?.at, ai]);
 

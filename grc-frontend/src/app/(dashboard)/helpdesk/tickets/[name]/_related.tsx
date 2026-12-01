@@ -32,10 +32,13 @@ const PROCESS_CHIP: Record<string, string> = {
 const titleize = (s?: string | null) => (s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 /** r14: "Linked by Admin User · 2h ago" under a related row; qa5: an older link the server only knows the time of
- *  reads "Linked 3d ago"; nothing when neither is known. */
-export const LinkedBy = ({ r }: { r: Stamp }) => r.linked_by_name
-  ? <p className="m-0 mt-0.5 pl-2.5 text-[10.5px] text-slate-400">Linked by {r.linked_by_name}{r.linked_at ? ` · ${timeAgo(r.linked_at)}` : ""}</p>
-  : r.linked_at ? <p className="m-0 mt-0.5 pl-2.5 text-[10.5px] text-slate-400">Linked {timeAgo(r.linked_at)}</p> : null;
+ *  reads "Linked 3d ago"; r16: one it knows nothing about reads "Linked earlier", never blank. */
+export const LinkedBy = ({ r }: { r: Stamp }) => (
+  <p className="m-0 mt-0.5 pl-2.5 text-[10.5px] text-slate-400">
+    {r.linked_by_name ? `Linked by ${r.linked_by_name}${r.linked_at ? ` · ${timeAgo(r.linked_at)}` : ""}`
+      : r.linked_at ? `Linked ${timeAgo(r.linked_at)}` : "Linked earlier"}
+  </p>
+);
 
 export const WhyTag = ({ why }: { why: string }) => (
   <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{why}</span>
