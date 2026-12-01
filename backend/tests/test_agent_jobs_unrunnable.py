@@ -79,3 +79,12 @@ def test_iis_from_the_w3svc_service():
     assert ar.iis_software_entry(svc, "Windows 11", [{"name": "Internet Information Services"}]) is None   # already listed
     assert ar.iis_software_entry({"data": [{"name": "Spooler"}]}, "Windows 11", []) is None                # no IIS
     assert ar.iis_software_entry(svc, "Windows Server 2012 R2", [])["version"] is None                   # unknown version
+
+
+def test_windows_check_without_admin_rights_is_indeterminate_not_failed():
+    from grc.modules.compliance_plugins.runners.winrm_runner import evaluate_windows_result
+    cd = {"command": "Get-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter x", "expect": {"kind": "stdout_contains", "value": "Enabled"}}
+    r = evaluate_windows_result(cd, "", 1, "Process should have elevated status to access IIS configuration data.")
+    assert r.status == "error" and "administrator" in r.summary
+    assert evaluate_windows_result(cd, "", 1, "Get-Content : Cannot find path 'web.config' because it does not exist.").status == "failed"
+    assert evaluate_windows_result(cd, "Enabled : True", 0, "").status == "passed"
