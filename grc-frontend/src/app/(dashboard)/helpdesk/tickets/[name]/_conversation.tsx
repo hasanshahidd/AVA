@@ -112,6 +112,8 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   const { data: attachData, reload: reloadAttachments } = useHd<any>(`${base}/attachments`);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const sendingRef = useRef(false); // prod verify5: repeat clicks while the save was in flight posted the same note 3 times
+  const [sending, setSending] = useState(false);
   // qa5: a file waiting in the composer is not on the ticket yet; it joins the list when the reply / note is sent
   const attachments: any[] = (attachData?.attachments || []).filter((a: any) => !files.some((f) => f.id === Number(a.id)));
   const cannedList: any[] = canned?.responses || [];
@@ -164,9 +166,13 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
   const send = async () => {
     const isComment = mode === "comment";
     if ((isComment ? !draft.trim() : isEmptyHtml(draft)) && !files.length) return;
+    if (sendingRef.current) return;
+    sendingRef.current = true; setSending(true);
+    try {
     const body: any = { content: draft, body: draft, internal: isComment, attachments: files.map((f) => f.id) };
     if (!isComment) { if (cc.trim()) body.cc = cc.trim(); if (bcc.trim()) body.bcc = bcc.trim(); }
     if (await act("reply", body, isComment ? "Note added." : "Reply logged.")) { resetDraft(); if (thread !== "all") setThread(isComment ? "notes" : "requester"); }
+    } finally { sendingRef.current = false; setSending(false); }
   };
   const to = t.contact || t.raised_by || t.customer || "the requester";
   const finished = isFinished(t);
@@ -300,7 +306,7 @@ export function Conversation({ t, data, name, base, act, onNote, reload, compose
                 className="flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-50 disabled:opacity-40">
                 <Paperclip size={13} /> {uploading ? "Uploading…" : "Attach file"}
               </button>
-              <button onClick={send} disabled={(mode === "comment" ? !draft.trim() : isEmptyHtml(draft)) && !files.length} className="flex items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-40"><Send size={14} /> {mode === "reply" ? "Send reply" : "Add note"}</button>
+              <button onClick={send} disabled={sending || ((mode === "comment" ? !draft.trim() : isEmptyHtml(draft)) && !files.length)} className="flex items-center gap-1.5 rounded-lg bg-[var(--color-base)] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-40"><Send size={14} /> {sending ? "Saving…" : mode === "reply" ? "Send reply" : "Add note"}</button>
             </div>
           </div>
         )}
