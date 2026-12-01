@@ -291,6 +291,7 @@ def vote(db: Session, tid: int, cid: int, actor_email: Optional[str], decision: 
         extra = ({"approved_by": actor_email, "approved_at": datetime.utcnow()}
                  if decision == "approve" else None)
         return _apply(db, tid, cid, decision, extra, actor_email=actor_email)
+    was_state = change.approval_state
     approvals.cast_vote(db, tid, ap.id, actor_email, decision, role=role, comment=comment)
     db.refresh(change)
     if change.approval_state in ("approved", "rejected"):
@@ -304,6 +305,7 @@ def vote(db: Session, tid: int, cid: int, actor_email: Optional[str], decision: 
              entity="change", entity_id=cid,
              after={"approval_state": change.approval_state, "approval_id": ap.id})
     db.commit()  # the request session rolls back after the endpoint: persist the audit row
+    tickets.emit_change_approved(db, tid, change, was_state)  # r18-api webhook
     return {"ok": True, "approval_state": change.approval_state, "approval_id": ap.id}
 
 

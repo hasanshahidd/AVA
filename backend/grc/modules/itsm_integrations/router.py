@@ -6,7 +6,8 @@ Admin (helpdesk:settings:manage):
   GET/POST /itsm-integrations/webhooks          list / create (generic secret returned ONCE)
   PUT/DELETE /itsm-integrations/webhooks/{id}
   POST     /itsm-integrations/webhooks/{id}/test
-  GET      /itsm-integrations/meta              scopes, events, kinds
+  GET      /itsm-integrations/meta              scopes, events, kinds, REST API objects
+  GET      /itsm-integrations/service-users     r18-api: who a REST key can act as
 
 Machine callers (header X-API-Key, plus X-Tenant-Slug unless the tenant host is used):
   POST /itsm-integrations/intake/tickets        scope tickets:create
@@ -14,6 +15,7 @@ Machine callers (header X-API-Key, plus X-Tenant-Slug unless the tenant host is 
                                                 PRTG, Zabbix, Nagios/Icinga, OpManager); + alerts:auto_resolve
   GET  /itsm-integrations/odata/{tenant}/...    scope reporting:read: read-only OData feed (odata.py)
   GET  /itsm-integrations/reporting-feed        (admin) the tenant + entity sets for the Power BI card
+  /helpdesk/v1/...                              r18-api: the REST API (public_api.py, its own sub-app)
 """
 from __future__ import annotations
 
@@ -21,7 +23,9 @@ import time
 from collections import defaultdict, deque
 from typing import Any, Deque, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from datetime import datetime
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -56,12 +60,13 @@ def _rate(key_id: int) -> None:
     while q and now - q[0] > 60:
         q.popleft()
     if len(q) >= RATE_PER_MIN:
-        raise HTTPException(status_code=429, detail="Rate limit exceeded for this API key.")
+        raise HTTPException(status_code=429, detail="Rate limit exceeded for this API key.",
+                            headers={"Retry-After": str(max(1, int(61 - (now - q[0]))))})
     q.append(now)
 
 
-def _machine(db: Session, raw: Optional[str], scope: str):
-    key = service.authenticate(db, raw, scope)
+def _machine(db: Session, raw: Optional[str], scope: str, request: Optional[Request] = None):
+    key = service.authenticate(db, raw, scope, service.client_ip(request) if request else None)
     if not key:
         raise HTTPException(status_code=401, detail="Missing, invalid or revoked API key for this action.")
     _rate(key.id)
@@ -83,6 +88,9 @@ class KeyBody(BaseModel):
     scopes: Optional[List[str]] = None
     default_department_id: Optional[int] = Field(None, ge=1)  # r5-ops: where its tickets route
     default_team_id: Optional[int] = Field(None, ge=1)
+    acting_as: Optional[str] = Field(None, max_length=255)   # r18-api: the service user a REST key acts as
+    ip_allow: Optional[List[str]] = Field(None, max_length=service.IP_ALLOW_MAX)
+    expires_at: Optional[datetime] = None
 
 
 class KeyRoutingBody(BaseModel):
@@ -104,7 +112,17 @@ class HookBody(BaseModel):
 
 @router.get("/meta", dependencies=[Depends(_can_manage)])
 def meta(current_user: GRCUser = Depends(require_auth)):
-    return {"scopes": list(service.SCOPES), "events": list(dispatch.EVENTS), "kinds": list(dispatch.KINDS)}
+    return {"scopes": list(service.SCOPES), "events": list(dispatch.EVENTS), "kinds": list(dispatch.KINDS),
+            "api_objects": {o: sorted(m) for o, m in service.API_OBJECTS.items()}}
+
+
+@router.get("/service-users", dependencies=[Depends(_can_manage)])
+def service_users(db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
+    """r18-api: active sign-ins a REST key can act as (the picker in New API key)."""
+    _tenant(current_user, db)
+    rows = (db.query(GRCUser.email, GRCUser.display_name).filter(GRCUser.is_active.is_(True), GRCUser.email.isnot(None))
+            .order_by(GRCUser.email).limit(1000).all())
+    return [{"email": e, "name": n or e} for e, n in rows]
 
 
 @router.get("/api-keys", dependencies=[Depends(_can_manage)])
@@ -116,11 +134,13 @@ def list_keys(db: Session = Depends(get_db), current_user: GRCUser = Depends(req
 def create_key(body: KeyBody, db: Session = Depends(get_db), current_user: GRCUser = Depends(require_auth)):
     tid = _tenant(current_user, db)
     row, raw = _call(lambda: service.create_key(db, tid, body.name or "", body.scopes or [], _actor(current_user),
-                                                body.default_department_id, body.default_team_id))
+                                                body.default_department_id, body.default_team_id,
+                                                body.acting_as, body.ip_allow, body.expires_at))
     hd_audit(db, tenant_id=tid, actor_email=_actor(current_user), action="itsm.api_key_create",
              entity="itsm_api_key", entity_id=row.id,
-             after={"scopes": row.scopes, "default_department_id": row.default_department_id,
-                    "default_team_id": row.default_team_id})
+             after={"name": row.name, "scopes": row.scopes, "default_department_id": row.default_department_id,
+                    "default_team_id": row.default_team_id, "acting_as": row.acting_as,
+                    "ip_allow": ", ".join(row.ip_allow or []) or None, "expires_at": row.expires_at})
     db.commit()
     return {"id": row.id, "key": raw, "note": "Copy this key now. It is not shown again."}
 
@@ -190,16 +210,16 @@ def test_hook(wid: int, db: Session = Depends(get_db), current_user: GRCUser = D
 # ── machine intake ──────────────────────────────────────────────────────────
 
 @router.post("/intake/tickets")
-def intake_ticket(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db),
+def intake_ticket(request: Request, body: Dict[str, Any] = Body(...), db: Session = Depends(get_db),
                   x_api_key: Optional[str] = Header(None, alias="X-API-Key")):
-    key = _machine(db, x_api_key, "tickets:create")
+    key = _machine(db, x_api_key, "tickets:create", request)
     return _call(lambda: service.create_ticket(db, key.tenant_id, key, body))
 
 
 @router.post("/intake/alerts")
-def intake_alert(body: Dict[str, Any] = Body(...), db: Session = Depends(get_db),
+def intake_alert(request: Request, body: Dict[str, Any] = Body(...), db: Session = Depends(get_db),
                  x_api_key: Optional[str] = Header(None, alias="X-API-Key")):
-    key = _machine(db, x_api_key, "alerts:ingest")
+    key = _machine(db, x_api_key, "alerts:ingest", request)
     return _call(lambda: service.ingest_alert(db, key.tenant_id, key, body))
 
 

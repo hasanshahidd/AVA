@@ -139,6 +139,7 @@ export function movedTarget(path: string, search: string): string | null {
 /** Integrations: the connector catalogue (one item per category, counts filled in by the page) + intake tools. */
 export const INTEGRATIONS_TOOLS: NavItem[] = [
   { key: "api-keys", label: "API keys", href: `${INTEGRATIONS}/api-keys` },
+  { key: "api-reference", label: "API reference", href: `${INTEGRATIONS}/api-reference` },
   { key: "webhooks", label: "Webhooks", href: `${INTEGRATIONS}/webhooks` },
   { key: "itsm-sync", label: "Two-way ITSM sync", href: `${INTEGRATIONS}/itsm-sync` },
   { key: "powerbi", label: "Power BI / OData feed", href: `${INTEGRATIONS}/powerbi` },

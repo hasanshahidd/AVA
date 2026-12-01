@@ -1261,6 +1261,7 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
     ticket = _get_ticket(db, tid, str(id))
     if not ticket:
         return {"ok": False, "error": "not found"}
+    was_approval, was_known = ticket.approval_state, bool(ticket.known_error)  # r18-api webhooks
     for k, v in _extension_kwargs(payload).items():
         setattr(ticket, k, v)
     # flow #1: keep priority in step with an impact/urgency edit — recompute from
@@ -1272,7 +1273,17 @@ def update_ticket(db: Session, tid: int, id, payload: dict) -> dict:
         if pid:
             ticket.priority_id = pid
     db.commit()
+    emit_change_approved(db, tid, ticket, was_approval)
+    if ticket.process == "problem" and ticket.known_error and not was_known:
+        _emit("problem_known_error", db, tid, ticket)
     return {"ok": True, "name": str(ticket.id)}
+
+
+def emit_change_approved(db: Session, tid: int, ticket: Optional["HDTicket"], was_state: Optional[str]) -> None:
+    """r18-api: after commit, tell integrations (webhook change_approved) a change has just been approved:
+    by a single approver or auto-approval (update_ticket above) or by the last CAB vote (approvals._decide)."""
+    if ticket is not None and ticket.process == "change" and ticket.approval_state == "approved"             and was_state != "approved":
+        _emit("change_approved", db, tid, ticket)
 
 
 def _unassignable_reason(db: Session, tid: int, agent: str) -> Optional[str]:

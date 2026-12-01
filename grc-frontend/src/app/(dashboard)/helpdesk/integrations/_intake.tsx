@@ -12,12 +12,27 @@ import { HowThisWorks } from "../_how";
 import { fmtDateTime } from "../_dates";
 import { KeyRoutingDialog, KeyRoutingFields, routingLabel, type Routing } from "./_key_routing";
 
-type Meta = { scopes: string[]; events: string[]; kinds: string[] };
+type Meta = { scopes: string[]; events: string[]; kinds: string[]; api_objects: Record<string, string[]> };
 const SCOPE_LABEL: Record<string, string> = { "tickets:create": "Create tickets", "alerts:ingest": "Send alerts", "alerts:auto_resolve": "Resolve on recovery", "reporting:read": "Power BI / OData (read-only)", "reporting:free_text": "incl. free text" };
 const EVENT_LABEL: Record<string, string> = {
   ticket_created: "Ticket created", ticket_assigned: "Ticket assigned", status_changed: "Status changed",
   ticket_resolved: "Ticket resolved", reply_added: "Reply added", sla_breached: "SLA breached",
+  ticket_updated: "Ticket updated", change_approved: "Change approved", problem_known_error: "Known error recorded",
+  major_incident_declared: "Major incident declared", major_incident_updated: "Major incident update",
 };
+// r18-api: REST API objects (backend service.API_OBJECTS); each can be read and/or written
+const OBJECT_LABEL: Record<string, string> = {
+  tickets: "Tickets (all processes)", comments: "Comments and notes", changes: "Change actions", problems: "Problem actions",
+  kb: "Knowledge base", cmdb: "CMDB items", catalogue: "Service catalogue", users: "People lookup",
+};
+const isApiScope = (s: string) => /:(read|write)$/.test(s) && !s.startsWith("reporting:");
+/** "Tickets (all processes): read, write · CMDB items: read" for the keys table. */
+function apiAccess(scopes: string[]) {
+  const by: Record<string, string[]> = {};
+  scopes.filter(isApiScope).forEach((s) => { const [o, m] = s.split(":"); (by[o] ||= []).push(m); });
+  return Object.entries(by).map(([o, ms]) => `${OBJECT_LABEL[o] || o}: ${ms.sort().join(", ")}`).join(" · ");
+}
+const inAYear = () => new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10);
 const when = (iso?: string | null) => fmtDateTime(iso, "Never");
 
 function Secret({ label, value }: { label: string; value: string }) {
@@ -52,27 +67,71 @@ function KeyDialog({ meta, onClose, onDone }: { meta: Meta; onClose: () => void;
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["tickets:create"]);
   const [routing, setRouting] = useState<Routing>({ default_department_id: null, default_team_id: null });
+  const [actingAs, setActingAs] = useState("");
+  const [ips, setIps] = useState("");
+  const [expires, setExpires] = useState(inAYear());
+  const users = useHd<{ email: string; name: string }[]>("/itsm-integrations/service-users");
+  const rest = scopes.some(isApiScope);
+  const intake = meta.scopes.filter((s) => !s.startsWith("reporting:") && !isApiScope(s));
+  const toggle = (s: string) => setScopes(scopes.includes(s) ? scopes.filter((x) => x !== s) : [...scopes, s]);
   const [raw, setRaw] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     if (!name.trim()) return setErr("Give the key a name, for example the tool that will use it.");
     if (!scopes.length) return setErr("Tick at least one thing this key is allowed to do.");
+    if (rest && !actingAs) return setErr("Pick the service user the key acts as.");
     setBusy(true); setErr(null);
-    const r = await hdCall("post", "/itsm-integrations/api-keys", { name: name.trim(), scopes, ...routing });
+    const ip_allow = ips.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+    const r = await hdCall("post", "/itsm-integrations/api-keys", {
+      name: name.trim(), scopes, ...routing, acting_as: rest ? actingAs : null, ip_allow,
+      expires_at: expires ? `${expires}T23:59:59` : null,
+    });
     setBusy(false);
     if (r.ok) { setRaw(r.data.key); onDone(); } else setErr(r.error || "Could not create the key.");
   };
   return (
-    <Modal open onClose={onClose} title="New API key" subtitle="For a monitoring tool, SIEM or script that raises tickets."
+    <Modal open onClose={onClose} title="New API key" subtitle="For a monitoring tool, SIEM, script or another system that works with the Help Desk."
       footer={raw ? <Btn variant="primary" onClick={onClose}>Done</Btn> : <>
         <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
         <Btn variant="primary" busy={busy} onClick={save}>Create key</Btn></>}>
       {raw ? <Secret label="This is the API key." value={raw} /> : (
         <div className="space-y-4">
           <Field label="Name" required hint="Who uses it, e.g. “Wazuh manager” or “PRTG”."><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Allowed to"><Checks options={meta.scopes.filter((s) => !s.startsWith("reporting:"))} labels={SCOPE_LABEL} value={scopes} onChange={setScopes} /></Field>
-          <KeyRoutingFields value={routing} onChange={setRouting} />
+          <Field label="Ticket and alert intake"><Checks options={intake} labels={SCOPE_LABEL} value={scopes} onChange={setScopes} /></Field>
+          {scopes.some((s) => intake.includes(s)) && <KeyRoutingFields value={routing} onChange={setRouting} />}
+          <Field label="REST API access" hint="Any REST key can read published knowledge articles.">
+            <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-5 gap-y-1.5 text-[13px]">
+              <span className="text-[11.5px] font-semibold uppercase text-slate-500">Object</span>
+              <span className="text-[11.5px] font-semibold uppercase text-slate-500">Read</span>
+              <span className="text-[11.5px] font-semibold uppercase text-slate-500">Write</span>
+              {Object.entries(meta.api_objects || {}).map(([o, ms]) => (
+                <div key={o} className="contents">
+                  <span>{OBJECT_LABEL[o] || o}</span>
+                  {["read", "write"].map((m) => (
+                    <input key={m} type="checkbox" aria-label={`${OBJECT_LABEL[o] || o}: ${m}`} disabled={!ms.includes(m)}
+                      checked={scopes.includes(`${o}:${m}`)} onChange={() => toggle(`${o}:${m}`)} className="justify-self-center" />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </Field>
+          {rest && (
+            <Field label="Acts as" required hint="The service user the key works as. It never does more than this user may, and the audit log names the user and the key.">
+              <Select value={actingAs} onChange={(e) => setActingAs(e.target.value)}>
+                <option value="">Pick a user</option>
+                {(users.data || []).map((u) => <option key={u.email} value={u.email}>{u.name === u.email ? u.email : `${u.name} (${u.email})`}</option>)}
+              </Select>
+            </Field>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Allowed IP addresses" hint="Optional. Addresses or ranges such as 10.20.0.0/16, separated by commas.">
+              <Input value={ips} onChange={(e) => setIps(e.target.value)} placeholder="Any address" />
+            </Field>
+            <Field label="Expires" hint="Leave empty for a key that never expires.">
+              <Input type="date" value={expires} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setExpires(e.target.value)} />
+            </Field>
+          </div>
           <p className="m-0 text-[12px] text-slate-500">For Power BI or Excel reporting, use “Create read-only key” in the Power BI / OData section below instead.</p>
           <FormError msg={err} />
         </div>
@@ -332,11 +391,13 @@ export function ApiKeysPage() {
   return (
     <div className="space-y-4">
       {meta.error && <ErrorBanner msg={meta.error} />}
-      <Section title="API keys" description="A monitoring tool, SIEM or script sends its key in the X-API-Key header."
+      <Section title="API keys" description="A monitoring tool, SIEM, script or other system sends its key in the X-API-Key header."
         action={meta.data && <NewBtn label="New API key" onClick={() => setDialog(true)} />}>
         <HowThisWorks id="int-api-keys">
           <b>API keys</b> let a monitoring tool, SIEM or script raise tickets or alerts (a repeat of the same alert adds a
-          note to its open ticket). Give each key a <b>Routing</b> (a department or a team) so its tickets reach a team and
+          note to its open ticket), and let another system use the <b>REST API</b> (see API reference): a REST key acts
+          as a service user, never does more than that user may, and can be limited to IP addresses and given an expiry.
+          Give each intake key a <b>Routing</b> (a department or a team) so its tickets reach a team and
           are auto-assigned; with “Resolve on recovery”, the tool&apos;s up/recovery alert resolves the ticket and says so on
           its timeline. A key is shown once, right after it is created, so copy it when it appears.
         </HowThisWorks>
@@ -344,16 +405,19 @@ export function ApiKeysPage() {
           <EmptyCta icon={KeyRound} title="No API keys yet" hint="Create one, then give it to the tool that will raise tickets or send alerts."
             action={meta.data && <NewBtn label="New API key" onClick={() => setDialog(true)} />} />
         ) : (
-          <Table head={["Name", "Key", "Allowed to", "Routes to", "Last used", ""]}>
+          <Table head={["Name", "Key", "Allowed to", "Routes to", "Expires", "Last used", ""]}>
             {keyRows.map((k) => (
-              <tr key={k.id} className={k.revoked ? "opacity-50" : "hover:bg-slate-50"}>
-                <td className="px-4 py-2.5 font-medium">{k.name}{k.revoked && <span className="ml-2 text-xs text-rose-600">Revoked</span>}</td>
-                <td className="px-4 py-2.5"><code className="text-[12px]">{k.key_prefix}…</code></td>
-                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).map((s: string) => SCOPE_LABEL[s] || s).join(", ")}</td>
-                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).includes("reporting:read") ? "Not used for reporting keys" : routingLabel(k)}</td>
-                <td className="px-4 py-2.5 text-slate-600">{when(k.last_used_at)}</td>
+              <tr key={k.id} className={k.revoked || k.expired ? "opacity-50" : "hover:bg-slate-50"}>
+                <td className="px-4 py-2.5 font-medium">{k.name}{k.revoked ? <span className="ml-2 text-xs text-rose-600">Revoked</span> : k.expired && <span className="ml-2 text-xs text-rose-600">Expired</span>}
+                  {k.acting_as && <div className="text-[12px] font-normal text-slate-500">Acts as {k.acting_as}</div>}</td>
+                <td className="px-4 py-2.5"><code className="text-[12px]">{k.key_prefix}…</code>
+                  {(k.ip_allow || []).length > 0 && <div className="text-[12px] text-slate-500" title={k.ip_allow.join(", ")}>From {k.ip_allow.length === 1 ? k.ip_allow[0] : `${k.ip_allow.length} ranges`}</div>}</td>
+                <td className="px-4 py-2.5 text-slate-600">{[(k.scopes || []).filter((s: string) => !isApiScope(s)).map((s: string) => SCOPE_LABEL[s] || s).join(", "), apiAccess(k.scopes || [])].filter(Boolean).join(" · ")}</td>
+                <td className="px-4 py-2.5 text-slate-600">{(k.scopes || []).includes("reporting:read") ? "Not used for reporting keys" : (k.scopes || []).some((s: string) => !isApiScope(s)) ? routingLabel(k) : "—"}</td>
+                <td className="px-4 py-2.5 text-slate-600">{k.expires_at ? fmtDateTime(k.expires_at) : "Never"}</td>
+                <td className="px-4 py-2.5 text-slate-600">{when(k.last_used_at)}{k.last_used_ip && <div className="text-[12px] text-slate-500">from {k.last_used_ip}</div>}</td>
                 <td className="px-4 py-2.5 text-right">{!k.revoked && (<div className="flex justify-end gap-1.5">
-                  {!(k.scopes || []).includes("reporting:read") && <Btn onClick={() => setRouteKey(k)}>Routing</Btn>}
+                  {(k.scopes || []).some((s: string) => !isApiScope(s) && !s.startsWith("reporting:")) && <Btn onClick={() => setRouteKey(k)}>Routing</Btn>}
                   <Btn variant="danger" icon={<Trash2 size={14} />} busy={del.pending === `k${k.id}`}
                     onClick={() => del.run(`k${k.id}`, k.name, () => hdCall("delete", `/itsm-integrations/api-keys/${k.id}`), keys.reload)}>Revoke</Btn></div>)}</td>
               </tr>

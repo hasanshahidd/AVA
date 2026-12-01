@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...models import GRCUser, HDApprovalChain, HDTicket, get_db
 from ...routers.auth_router import require_auth
-from . import approval_chain_rules, approvals, sla
+from . import approval_chain_rules, approvals, sla, tickets
 from .audit import hd_audit
 from .common import current_user_email, iso, require_settings_manage, require_settings_view, tenant_id
 
@@ -172,4 +172,5 @@ def link_vote(body: LinkVoteBody, db: Session = Depends(get_db), user: GRCUser =
     hd_audit(db, tenant_id=tid, actor_email=user.email, action=f"approval.email_vote.{body.decision}",
              entity="approval", entity_id=ap.id, after={"state": ap.state, "stage": ap.current_stage})
     db.commit()
+    tickets.emit_change_approved(db, tid, t, "pending")  # r18-api webhook (a link only votes on an open approval)
     return {"ok": True, "state": ap.state}
