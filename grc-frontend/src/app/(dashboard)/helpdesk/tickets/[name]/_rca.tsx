@@ -266,6 +266,7 @@ function Analysis({ name, t, canEdit, canDecide, onChanged }: { name: string; t:
     setStarting(false);
     if (!r.ok) setErr(r.error || "Could not start the analysis.");
     reload();
+    if (r.ok) onChanged?.(); // r17: the stepper's Next moves to "Review" as the run starts, not after a reload
   };
   // rd-ticket: "Run RCA" in the header, the AI menu or the Problem panel lands here with ?run=1: start once, then
   // drop the flag in place so a reload or Back never starts another run.
