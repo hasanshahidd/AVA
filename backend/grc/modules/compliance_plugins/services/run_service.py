@@ -290,6 +290,59 @@ def agent_not_applicable(check: dict, runner_type: str, host_family: Optional[st
                         raw_output={"not_applicable": True, "host_family": fam, "rule_families": sorted(allowed)})
 
 
+_SHELL_AGENT_MIN = (1, 3, 3)   # the first Linux OS agent that runs shell checks (macOS and software agents always did)
+
+
+def agent_shell_gap(agent) -> Optional[str]:
+    """Why this OS agent cannot run a shell (linux_ssh) check, else None. Linux OS agents before 1.3.3 ran only oscap
+    jobs and left shell jobs pending forever; macOS and software agents run them."""
+    import re
+    if agent is None or str(getattr(agent, "mode", "") or "").startswith("sw:"):
+        return None
+    if (getattr(agent, "os_family", None) or "").lower() not in ("linux", "unix"):
+        return None
+    ver = getattr(agent, "agent_version", None) or ""
+    parts = tuple(int(m.group()) if m else 0 for m in (re.match(r"\d+", x) for x in ver.split(".")[:3]))
+    if parts and parts + (0,) * (3 - len(parts)) >= _SHELL_AGENT_MIN:
+        return None
+    return (f"Not checked: this host's CAIVA agent {ver or '(unknown version)'} can't run shell checks. "
+            "Update the agent to 1.3.3 or later, or add an SSH login for this host.")
+
+
+def ssh_fallback_connection(db: Session, tenant_id: int, connection, asset) -> Optional[IntegrationConnection]:
+    """An agentless SSH connection to the same host (no agent behind it), else one made from a saved SSH login meant
+    for exactly this host (applies to <ip>/32). None when neither exists: a fleet-wide login is never tried unasked."""
+    host = asset
+    if asset is not None and getattr(asset, "parent_asset_id", None):
+        host = db.get(ITAsset, asset.parent_asset_id) or asset
+    keys = {k for k in (getattr(connection, "console_url", None), getattr(asset, "host_name", None),
+                        getattr(asset, "ip_address", None), getattr(host, "host_name", None),
+                        getattr(host, "ip_address", None)) if k}
+
+    def _find():
+        return (db.query(IntegrationConnection)
+                .filter(IntegrationConnection.tenant_id == tenant_id, IntegrationConnection.is_active.is_(True),
+                        IntegrationConnection.integration_type == "linux_ssh",
+                        IntegrationConnection.assigned_collector_agent_id.is_(None),
+                        IntegrationConnection.console_url.in_(keys))
+                .order_by(IntegrationConnection.id.desc()).first()) if keys else None
+
+    conn = _find()
+    ip = getattr(host, "ip_address", None) or getattr(asset, "ip_address", None)
+    if conn is not None or not ip or host is None:
+        return conn
+    from grc.models import CredentialProfile
+    prof = next((p for p in db.query(CredentialProfile).filter(
+        CredentialProfile.tenant_id == tenant_id, CredentialProfile.is_active.is_(True),
+        CredentialProfile.kind == "ssh").order_by(CredentialProfile.id.desc()).all()
+        if f"{ip}/32" in (p.applies_to_cidrs or [])), None)
+    if prof is None:
+        return None
+    from grc.modules.asset_discovery.services.deep_collect import _ensure_integration_connection
+    _ensure_integration_connection(db, host, prof, "linux")
+    return _find()
+
+
 def record_result(db: Session, *, tenant_id: int, user_id: Optional[int], plugin: CompliancePlugin,
                   asset: Optional[ITAsset], result: RunnerResult, triggered_by: str = "scan_all") -> CompliancePluginRun:
     """A run row for a rule the scan decided WITHOUT executing it (Not applicable on this OS, or no login here can
@@ -342,6 +395,18 @@ def execute_plugin(
     # or fall back to the asset whose connection is executing. In legacy
     # single-asset scans these are the same.
     run_asset = attributed_to_asset or asset
+    # A shell rule routed to a Linux OS agent that cannot run shell checks (before 1.3.3) would wait forever: run it
+    # over an SSH login for the host instead, else record why it was not checked.
+    not_checked = None
+    _cd = plugin.check_definition if isinstance(plugin.check_definition, dict) else {}
+    if collector_agent_id and plugin.runner_type in ("linux_ssh", "netdev_ssh") and not _cd.get("oscap"):
+        from grc.models import ComplianceAgent
+        not_checked = agent_shell_gap(db.get(ComplianceAgent, collector_agent_id))
+        if not_checked:
+            alt = ssh_fallback_connection(db, tenant_id, connection, run_asset)
+            if alt is not None:
+                connection, not_checked = alt, None
+            collector_agent_id = None
     run = CompliancePluginRun(
         tenant_id=tenant_id,
         plugin_id=plugin.id,
@@ -358,6 +423,10 @@ def execute_plugin(
     db.flush()
     db.commit()  # commit running state so it's visible during execution
     db.refresh(run)
+    if not_checked:
+        return _finalize_run(db, run, RunnerResult(status="error", summary=not_checked,
+                                                   error_message="agent_cannot_run_shell"),
+                             plugin=plugin, tenant_id=tenant_id, user_id=user_id, triggered_by=triggered_by)
 
     # Collector path: don't execute here. Return the pending row, the
     # collector will pick it up via /agents/jobs and update it later.

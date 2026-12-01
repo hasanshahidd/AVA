@@ -42,7 +42,7 @@ import (
 	"avaagent/collectors"
 )
 
-const agentVersion = "1.3.2"
+const agentVersion = "1.3.3"
 
 type state struct {
 	APIToken string `json:"api_token"`
@@ -723,10 +723,30 @@ func heartbeat(apiToken string) {
 	// Self-update when the server advertises a different version — unless we ALREADY
 	// tried to reach exactly that version (a prior swap that didn't take, e.g. the
 	// server version was bumped without a rebuilt binary), which would otherwise loop.
-	if json.Unmarshal(rb, &r) == nil && r.AgentVersion != "" && r.AgentVersion != agentVersion &&
+	// Only ever UP: a build installed ahead of the fleet (a staged test) must not swap itself back to the older
+	// version the server still advertises.
+	if json.Unmarshal(rb, &r) == nil && r.AgentVersion != "" && versionNewer(r.AgentVersion, agentVersion) &&
 		lastUpdateTarget() != r.AgentVersion {
 		selfUpdate(r.AgentVersion)
 	}
+}
+
+// versionNewer reports whether dotted version a is newer than b ("1.10.0" > "1.9.9"; a missing part counts as 0).
+func versionNewer(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x > y
+		}
+	}
+	return false
 }
 
 func updateMarkerPath() string { return filepath.Join(filepath.Dir(statePath()), "update-target") }
@@ -934,6 +954,9 @@ func cisRun(apiToken string) {
 		runMacChecks(apiToken, jr.Jobs) // shell checks, batched (same as windows)
 	default:
 		postResults(apiToken, runLinuxOscap(apiToken, jr.Jobs)) // oscap is one shot
+		// 1.3.3: shell checks too (software CIS such as nginx routed through this host's agent), same contract
+		// as macOS: read-only-gated and sudo-stripped server-side, raw stdout back, the server scores it
+		runMacChecks(apiToken, jr.Jobs)
 	}
 }
 

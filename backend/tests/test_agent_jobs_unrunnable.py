@@ -20,7 +20,7 @@ class _Q:
 
 
 def test_unrunnable_rule_is_finalized_not_shipped(monkeypatch):
-    agent = SimpleNamespace(id=7, tenant_id=1, pending_scan_at=None, asset_id=None, os_family="linux")
+    agent = SimpleNamespace(id=7, tenant_id=1, pending_scan_at=None, asset_id=None, os_family="linux", agent_version="1.3.3")
     ok = SimpleNamespace(id=1, rule_id="1.1", plugin_key="k1", benchmark="B", runner_type="linux_ssh",
                          check_definition={"command": "nginx -V 2>&1"})
     blocked = SimpleNamespace(id=2, rule_id="2.3.1", plugin_key="k2", benchmark="B", runner_type="linux_ssh",

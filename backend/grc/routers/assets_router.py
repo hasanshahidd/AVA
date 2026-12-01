@@ -4583,7 +4583,21 @@ def setup_software(
         from ..models import IntegrationConnection as _IC
         host_key = (asset.host_name or asset.ip_address or "").strip()
         parent_conn = None
-        if host_key:
+        if body.credential_id:
+            # a host login from Saved logins: its own SSH / WinRM connection, beside (never replacing) the agent's;
+            # the host's inventory is not re-collected over it (the agent stays the inventory source)
+            prof = db.query(CredentialProfile).filter(
+                CredentialProfile.id == body.credential_id, CredentialProfile.tenant_id == asset.tenant_id,
+                CredentialProfile.is_active.is_(True), CredentialProfile.kind.in_(("ssh", "winrm"))).first()
+            if prof is None:
+                raise HTTPException(404, f"No saved host login with id {body.credential_id}.")
+            from ..modules.asset_discovery.services.deep_collect import _ensure_integration_connection
+            _ensure_integration_connection(db, asset, prof, "linux" if prof.kind == "ssh" else "windows")
+            parent_conn = (db.query(_IC).filter(
+                _IC.tenant_id == asset.tenant_id, _IC.is_active.is_(True), _IC.assigned_collector_agent_id.is_(None),
+                _IC.integration_type == ("linux_ssh" if prof.kind == "ssh" else "windows_winrm"),
+                _IC.console_url == host_key).first())
+        if parent_conn is None and host_key:
             parent_conn = (
                 db.query(_IC)
                 .filter(
@@ -4591,6 +4605,7 @@ def setup_software(
                     _IC.is_active.is_(True),
                     _IC.console_url == host_key,
                 )
+                .order_by(_IC.assigned_collector_agent_id.is_(None), _IC.id)   # the agent's own connection first
                 .first()
             )
         if parent_conn is None and asset.ip_address:
@@ -4601,6 +4616,7 @@ def setup_software(
                     _IC.is_active.is_(True),
                     _IC.console_url == asset.ip_address,
                 )
+                .order_by(_IC.assigned_collector_agent_id.is_(None), _IC.id)   # the agent's own connection first
                 .first()
             )
         if parent_conn is None:
@@ -4968,21 +4984,23 @@ def get_software_setup(
         IntegrationConnection.console_url.in_([v for v in (asset.host_name, asset.ip_address) if v]),
     ).first() is not None
     logins = []
-    if agent is None:
-        # the saved logins that fit: the software's own engine (a database), else the host's OS login
-        fam = (asset.os_family or "").lower()
-        want = kind or ("winrm" if fam.startswith("windows") else "ssh" if fam else None)
-        ip = asset.ip_address
-        for p in db.query(CredentialProfile).filter(CredentialProfile.tenant_id == asset.tenant_id,
-                                                    CredentialProfile.is_active.is_(True),
-                                                    CredentialProfile.kind == want).order_by(CredentialProfile.name).all() if want else []:
-            cidrs = p.applies_to_cidrs or []
-            covers = (not cidrs) or (bool(ip) and f"{ip}/32" in cidrs)
-            if not kind and not covers:
-                continue                     # a host login must be meant for this host
-            logins.append({"id": p.id, "name": p.name, "username": p.username, "port": p.port, "kind": p.kind,
-                           "use": "software" if kind else "host", "covers_host": covers})
-        logins.sort(key=lambda x: (not x["covers_host"], x["name"].lower()))
+    # the saved logins that fit: the software's own engine (a database), else the host's OS login. On an agent host
+    # the host login is offered too: picking it scans the software over SSH / WinRM instead of through the agent.
+    fam = (asset.os_family or "").lower()
+    want = kind or ("winrm" if fam.startswith("windows") else "ssh" if fam else None)
+    if agent is not None and kind:
+        want = None                          # an agent host never gets a remote database login (scan mode refuses it)
+    ip = asset.ip_address
+    for p in db.query(CredentialProfile).filter(CredentialProfile.tenant_id == asset.tenant_id,
+                                                CredentialProfile.is_active.is_(True),
+                                                CredentialProfile.kind == want).order_by(CredentialProfile.name).all() if want else []:
+        cidrs = p.applies_to_cidrs or []
+        covers = (not cidrs) or (bool(ip) and f"{ip}/32" in cidrs)
+        if not kind and not covers:
+            continue                     # a host login must be meant for this host
+        logins.append({"id": p.id, "name": p.name, "username": p.username, "port": p.port, "kind": p.kind,
+                       "use": "software" if kind else "host", "covers_host": covers})
+    logins.sort(key=lambda x: (not x["covers_host"], x["name"].lower()))
     host = asset.name or asset.host_name or f"asset #{asset.id}"
     has_rules = bool(bench and rules > 0)
     from ..services.software_track import cpe_for, software_kind, software_ports

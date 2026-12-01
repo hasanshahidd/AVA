@@ -586,6 +586,8 @@ def _ensure_integration_connection(db: Session, asset: ITAsset,
         IntegrationConnection.tenant_id == asset.tenant_id,
         IntegrationConnection.integration_type == itype,
         IntegrationConnection.console_url == host,
+        # never the CAIVA agent's own connection: a login put there would still route every check to the agent
+        IntegrationConnection.assigned_collector_agent_id.is_(None),
     ).first()
     if conn is None:
         db.add(IntegrationConnection(

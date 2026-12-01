@@ -109,14 +109,15 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
     setPath((p) => p ?? (S.software_kind?.needs_login ? 'login' : 'none'));
     setAgentKey((k) => k ?? S.software_kind?.library?.key ?? null);
     const saved = S.credential.saved_logins ?? [];
-    setPick((x) => x || (saved[0] ? `saved:${saved[0].id}` : S.credential.host_login && !S.kind ? 'host' : 'wizard'));
+    setPick((x) => x || (S.agent_path?.host_agent && S.credential.host_login && !S.kind ? 'host'   // an agent host: its agent first
+      : saved[0] ? `saved:${saved[0].id}` : S.credential.host_login && !S.kind ? 'host' : 'wizard'));
   }, [S]);
 
   const base = { software_key: S?.software_key ?? entry.software_key ?? undefined, name: entry.name, version: entry.version };
   const setup = async (mode: string, extra: Record<string, unknown> = {}) =>
-    (await assetsApi.setupSoftware(hostAssetId, { mode: mode as any, ...base, software_key: base.software_key as string, ...extra })).data as { asset_id: number; credential_id?: number };
-  const startScan = async (assetId: number) => {
-    try { await compliancePluginsApi.scanAll({ asset_id: assetId }); return 'started' as const; } catch { return 'failed' as const; }
+    (await assetsApi.setupSoftware(hostAssetId, { mode: mode as any, ...base, software_key: base.software_key as string, ...extra })).data as { asset_id: number; credential_id?: number; connection_id?: number | null };
+  const startScan = async (assetId: number, connectionId?: number | null) => {
+    try { await compliancePluginsApi.scanAll(connectionId ? { asset_id: assetId, connection_id: connectionId } : { asset_id: assetId }); return 'started' as const; } catch { return 'failed' as const; }
   };
   async function run(fn: () => Promise<Done>) {
     setBusy(true); setError(null);
@@ -141,6 +142,12 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
     if (l.use === 'software') {
       const r = await setup('scan', { credential_id: l.id });
       return { asset_id: r.asset_id, how: 'login', scan: await startScan(r.asset_id) };
+    }
+    if (S?.agent_path.host_agent) {
+      // the host runs the CAIVA agent: scan the software over this login (SSH / WinRM) instead of through the agent;
+      // the host is not re-collected over it, the agent stays its inventory source
+      const r = await setup('host_connection', { credential_id: l.id });
+      return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id, r.connection_id) };
     }
     // a host login from Saved logins: connect the host with it (Asset Discovery's reconnect), then scan through it
     await discoveryApi.reconnectAsset(hostAssetId, { credential_id: l.id });

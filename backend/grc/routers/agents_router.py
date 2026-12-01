@@ -967,8 +967,8 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
         # 'linux_ssh'). The macOS endpoint agent runs the command LOCALLY (as root,
         # no creds) and ships raw stdout — the server scores it with the SAME
         # evaluator the credentialed SSH path uses. Gate with the SSH read-only
-        # safety check so a mutating command never runs on the endpoint. Windows/
-        # Linux agents ignore this field (they run win/oscap respectively).
+        # safety check so a mutating command never runs on the endpoint. Linux OS
+        # agents run it from 1.3.3 (older ones get it closed below); Windows ignores it.
         sh = None
         if plugin.runner_type in ("linux_ssh", "netdev_ssh"):
             from grc.modules.compliance_plugins.runners.ssh_runner import (
@@ -1002,6 +1002,15 @@ def agent_jobs(authorization: Optional[str] = Header(default=None),
                               plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
                 continue
             sql = {"sql": q, "timeout": int(cd.get("timeout_seconds") or 30)}
+        if sh and not (win or sql or cd.get("oscap")):
+            # a Linux OS agent before 1.3.3 never runs shell jobs: close it with the reason instead of pending forever
+            from grc.modules.compliance_plugins.services.run_service import agent_shell_gap, _finalize_run
+            gap = agent_shell_gap(agent)
+            if gap:
+                from grc.modules.compliance_plugins.runners.registry import RunnerResult
+                _finalize_run(db, run, RunnerResult(status="error", summary=gap, error_message="agent_cannot_run_shell"),
+                              plugin=plugin, tenant_id=agent.tenant_id, user_id=None, triggered_by="agent")
+                continue
         if not (win or sh or sql or cd.get("oscap")):
             # nothing the agent may run (no command, or blocked by the read-only gate): finalize instead of
             # shipping an empty job, which the agent skips and this endpoint re-sent every poll, pending forever
