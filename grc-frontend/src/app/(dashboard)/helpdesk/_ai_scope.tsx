@@ -61,7 +61,7 @@ export function AiFieldChip({ label }: { label: string }) {
     <span className="mt-1 flex flex-wrap items-center gap-1.5 rounded-lg bg-[#F0F6FB] px-2 py-1 text-[11.5px] text-[#334155]" title={c.reason || undefined}>
       <Sparkles size={12} className="shrink-0 text-[#005B96]" />
       {c.filled ? (
-        <span className="rounded-full bg-[#005B96]/10 px-1.5 text-[10.5px] font-semibold text-[#005B96]">{kb ? "From knowledge base" : "AI"}</span>
+        <span className="rounded-full bg-[#005B96]/10 px-1.5 text-[10.5px] font-semibold text-[#005B96]">{c.source === "past ticket" ? "From a past ticket" : kb ? "From knowledge base" : "AI"}</span>
       ) : (
         <>
           <span className="text-[#64748B]">AI suggests</span>
