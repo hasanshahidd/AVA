@@ -513,7 +513,9 @@ def _upsert_asset_from_report(db: Session, agent: ComplianceAgent, body: ReportI
                 continue
             _seen.add(k)
             _sw.append(s)
-        asset.detected_software_json = _sw
+        # a new inventory replaces the list: keep the tracked-software links and keys we stored on its entries
+        from grc.modules.compliance_plugins.services.software_normaliser import preserve_promotions
+        asset.detected_software_json = preserve_promotions(asset.detected_software_json, _sw)
     asset.last_seen_at = now
     asset.last_seen_source = "agent"
     # Recompute the security posture from the fresh deep data + software, so the

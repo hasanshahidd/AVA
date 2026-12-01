@@ -479,17 +479,36 @@ def preserve_promotions(previous: Optional[list], enriched: list) -> list:
     Matched on `software_key`, which is stable across probes; `enriched` is
     mutated in place and returned for convenience.
     """
-    prev = {
-        e.get("software_key"): (e.get("promoted_asset_id"), bool(e.get("login_pending")))
-        for e in (previous or [])
-        if isinstance(e, dict) and e.get("promoted_asset_id")
-    }
+    # Matched by software_key, else by normalised name + version, else by a name that occurs once (a version upgrade
+    # keeps the link). Carried: promoted_asset_id, login_pending, and a software_key we derived (ensure_key).
+    def nm(v):
+        return " ".join(str(v or "").lower().split())
+    prev = [e for e in (previous or []) if isinstance(e, dict)
+            and (e.get("promoted_asset_id") or e.get("login_pending") or e.get("software_key"))]
     if not prev:
         return enriched
+    by_key = {e["software_key"]: e for e in prev if e.get("software_key")}
+    by_nv = {(nm(e.get("name")), nm(e.get("version"))): e for e in prev}
+    names = {}
+    for e in prev:
+        names.setdefault(nm(e.get("name")), []).append(e)
+    used = set()
     for e in enriched:
-        linked, pending = prev.get(e.get("software_key"), (None, False))
-        if linked:
-            e["promoted_asset_id"] = linked
-            if pending:          # its connection wizard was opened and not finished (Track as asset)
+        if not isinstance(e, dict):
+            continue
+        p = by_key.get(e.get("software_key")) if e.get("software_key") else None
+        if p is None:
+            p = by_nv.get((nm(e.get("name")), nm(e.get("version"))))
+        if p is None:
+            same = names.get(nm(e.get("name"))) or []
+            p = same[0] if len(same) == 1 else None
+        if p is None or id(p) in used:
+            continue
+        used.add(id(p))
+        if p.get("promoted_asset_id") and not e.get("promoted_asset_id"):
+            e["promoted_asset_id"] = p["promoted_asset_id"]
+            if p.get("login_pending"):   # its connection wizard was opened and not finished (Track as asset)
                 e["login_pending"] = True
+        if p.get("software_key") and not e.get("software_key"):
+            e["software_key"] = p["software_key"]
     return enriched
