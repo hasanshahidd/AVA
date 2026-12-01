@@ -1314,7 +1314,7 @@ Invoke-WebRequest "$AvaUrl/api/agents/installer/windows/bin" -OutFile "$dir\\ava
 # the dependable source; Machine env is kept only for an interactive/debug run.
 # Optional corporate proxy: set $env:HTTPS_PROXY before running this installer.
 $cfg = @{{ URL = $AvaUrl; Tenant = $AvaTenant; Enroll = $AvaEnroll; Proxy = $env:HTTPS_PROXY }} | ConvertTo-Json -Compress
-Set-Content -Path "$dir\\config.json" -Value $cfg -Encoding UTF8
+[IO.File]::WriteAllText("$dir\\config.json", $cfg, (New-Object Text.UTF8Encoding $false))   # no BOM: the agent JSON reader rejects one
 [Environment]::SetEnvironmentVariable('AVA_URL', $AvaUrl, 'Machine')
 [Environment]::SetEnvironmentVariable('AVA_ENROLL', $AvaEnroll, 'Machine')
 [Environment]::SetEnvironmentVariable('AVA_TENANT', $AvaTenant, 'Machine')
