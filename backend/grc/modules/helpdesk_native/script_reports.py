@@ -121,12 +121,16 @@ def _ensure_role(engine, views: list[str]) -> bool:
              f"THEN CREATE ROLE {ROLE} NOLOGIN; END IF; END'",
              f"GRANT {ROLE} TO CURRENT_USER"]
     steps += [f"GRANT SELECT ON {v} TO {ROLE}" for v in views]
-    for sql in steps:
+    for i, sql in enumerate(steps):
         try:
             with engine.begin() as conn:
                 conn.exec_driver_sql(sql)
-        except Exception:  # noqa: BLE001 — no CREATEROLE: fine, the other walls still hold
-            logger.info("script_reports: role step skipped: %s", sql.split(" ")[0], exc_info=True)
+        except Exception as exc:  # noqa: BLE001 — no CREATEROLE: fine, the other walls still hold
+            # r17: one line, no traceback; without the role (steps 0-1) the grants cannot work either, so stop
+            logger.warning("script_reports: read-only role %s step skipped (%s): %s", ROLE, sql.split(" ")[0],
+                           str(exc).splitlines()[0][:200])
+            if i < 2:
+                break
     try:
         with engine.connect() as conn:
             return bool(conn.exec_driver_sql(

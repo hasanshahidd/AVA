@@ -308,6 +308,19 @@ export function splitFixSteps<T extends { action?: string | null }>(steps: T[]):
   return { workaround: steps.filter(temp), fix: steps.filter((x) => !temp(x)) };
 }
 
+/** r17 (prod #112): when the AI's fix steps hold no workaround, the sentences in the ticket's own text (its
+ *  description, notes and replies, HTML) that name one. Stricter words than splitFixSteps: "until" alone is too common. */
+export function workaroundFromNotes(texts: (string | null | undefined)[]): string[] {
+  const named = /\b(workaround|temporar(y|ily)|interim|stop-?gap|for now)\b/i;
+  const out: string[] = [];
+  for (const raw of texts) {
+    const text = (raw || "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    for (const s of text.split(/(?<=[.!?])\s+/).map((x) => x.trim()))
+      if (s && named.test(s) && !out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
 // ── r14: the ONE short "Next:" sentence under the progress bar (owner: at most ~15 words) ──────────────
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const names = (xs?: string[]) => (xs && xs.length ? xs.slice(0, 2).join(", ") + (xs.length > 2 ? ` +${xs.length - 2}` : "") : "the approvers");

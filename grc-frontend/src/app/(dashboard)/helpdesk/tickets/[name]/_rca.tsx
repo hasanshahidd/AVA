@@ -26,7 +26,7 @@ import { DeliverySection } from "./_rca_delivery";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { RichView } from "@/components/editor/RichView";
 import { useQueryParam } from "@/lib/useQueryParam";
-import { splitFixSteps } from "../../_flows"; // r16: workaround vs permanent fix
+import { splitFixSteps, workaroundFromNotes } from "../../_flows"; // r16: workaround vs permanent fix
 
 const POLL_MS = 4000;
 const AI_OFF = "AI is not configured on the server";
@@ -132,6 +132,17 @@ function ApproveDialog({ name, a, record, onClose, onApproved }: {
     workaround: list(workaround),
     problem_resolution: list(fix),
   });
+  // r17 (prod #112): no workaround step, so offer the one an agent wrote in the ticket's description or notes
+  const { data: tk } = useHd<any>(`/helpdesk/tickets/${encodeURIComponent(name)}`);
+  const offered = useRef(false); // once: a field the analyst clears stays clear
+  const isProblem = !!record;
+  useEffect(() => {
+    if (offered.current || !isProblem || workaround.length || !tk?.ticket) return;
+    offered.current = true;
+    const found = workaroundFromNotes([tk.ticket.description, ...(tk.conversation || [])
+      .filter((m: any) => !/activity/i.test(m.type || "")).map((m: any) => m.content)]);
+    if (found.length) setText((t) => (plain(t.workaround) ? t : { ...t, workaround: `<p>${found.map(esc).join(" ")}</p>` }));
+  }, [tk, isProblem, workaround.length]);
   const [replace, setReplace] = useState<FillKey[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -242,6 +253,12 @@ function Analysis({ name, t, canEdit, canDecide, onChanged }: { name: string; t:
     const timer = setInterval(reload, POLL_MS);
     return () => clearInterval(timer);
   }, [running, reload]);
+  // r17: a run that just finished tells the page, so the stepper's "Next:" moves on without a reload
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) onChanged?.();
+    wasRunning.current = running;
+  }, [running, onChanged]);
 
   const start = async () => {
     setStarting(true); setErr(null); setNote(null);

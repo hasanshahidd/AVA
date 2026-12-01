@@ -407,3 +407,25 @@ def test_the_script_permission_is_grantable_and_given_to_admins_only():
     assert SR.PERM_SCRIPT in itsm_seed._HD_ROLES["Help Desk Admin"]["permissions"]
     for role in ("Help Desk Agent", "Help Desk Requester"):
         assert SR.PERM_SCRIPT not in itsm_seed._HD_ROLES[role]["permissions"]
+
+
+# --- r17: a DB user without CREATEROLE logs one line and stops (no traceback per grant, per tenant) ---------
+def test_ensure_role_without_createrole_logs_one_line_and_stops(caplog):
+    calls = []
+
+    class Conn:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def exec_driver_sql(self, sql):
+            calls.append(sql)
+            if sql.startswith("DO"):
+                raise RuntimeError("permission denied to create role\nDETAIL: more")
+            return SimpleNamespace(scalar=lambda: False)
+
+    engine = SimpleNamespace(begin=Conn, connect=Conn)
+    with caplog.at_level("INFO", logger=SR.logger.name):
+        assert SR._ensure_role(engine, ["rpt_hd_tickets", "rpt_hd_sla"]) is False
+    assert [c.split(" ")[0] for c in calls] == ["DO", "SELECT"]  # no GRANTs tried after the role failed
+    skipped = [r for r in caplog.records if "step skipped" in r.getMessage()]
+    assert len(skipped) == 1 and skipped[0].exc_info is None
+    assert "permission denied to create role" in skipped[0].getMessage() and "DETAIL" not in skipped[0].getMessage()
