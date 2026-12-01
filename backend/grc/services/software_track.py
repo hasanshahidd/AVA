@@ -1,5 +1,6 @@
-"""A tracked piece of software becomes a full asset: what it inherits from its host, how it is linked, and the
-credential-free ("non-credential") scan of its network service.
+"""A tracked piece of software becomes a full asset: what it inherits from its host and how it is linked. Tracking
+only makes it an asset: no scan and no lookup is run for it here; it is then scanned like every other asset, through
+its lanes (CIS by its agent or its login, vulnerabilities by the installed-software CVE matcher and the host's scans).
 
   inherit_from_host      ownership and business context from the host (editable afterwards). A software asset
                          is not hardware: the host's hardware / network / security telemetry stays on the host
@@ -10,9 +11,6 @@ credential-free ("non-credential") scan of its network service.
                          "Tracked from host X on <date>, via <way>"
   link_findings_in_software  the host's findings that are IN this software (same basis as the Software register:
                          on the host AND naming the product by title or CPE) are linked to the new asset
-  software_ports / probe_service / scan_software   the credential-free scan: which ports the software answers on,
-                         what each port says without a login (banner / handshake / TLS), the version, a CPE, and the
-                         CVEs on the host whose NVD entry lists that CPE
   queue_agent_scan       agent-managed host: the request is queued on the asset and the agent is nudged
                          (pending_scan_at); GET /agents/jobs hands it to the agent and POST /agents/software-results
                          stores what the agent found. The agent-side collectors are built separately.
@@ -21,8 +19,6 @@ from __future__ import annotations
 
 import logging
 import re
-import socket
-import struct
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -230,143 +226,6 @@ def link_findings_in_software(db, child, host, package_name: str) -> int:
     return n
 
 
-# ─────────────────────────── credential-free scan ───────────────────────────
-
-def software_ports(name: str, entry: Dict[str, Any], open_ports: List[int]) -> List[int]:
-    """Ports to probe: the port the inventory recorded, else the product's ports (+ any of them the last
-    discovery sweep saw open). Desktop software has none."""
-    if entry.get("port"):
-        return [int(entry["port"])]
-    p = product_info(name)
-    if not p:
-        return []
-    return sorted(set(p[3]) | {x for x in open_ports if x in p[3]})
-
-
-def _pg_ssl(ip: str, port: int, timeout: float) -> Optional[str]:
-    """PostgreSQL answers an SSLRequest with one byte, 'S' (TLS) or 'N' (plain), before any login."""
-    try:
-        with socket.create_connection((ip, port), timeout=timeout) as s:
-            s.settimeout(timeout)
-            s.sendall(struct.pack("!ii", 8, 80877103))
-            b = s.recv(1)
-            return {b"S": "TLS offered", b"N": "no TLS"}.get(b)
-    except Exception:
-        return None
-
-
-def probe_service(ip: str, port: int, name: str, timeout: float = 2.0) -> Dict[str, Any]:
-    """What one port says without a login: open or not, and the banner / handshake / version it volunteers."""
-    from grc.modules.asset_discovery.services import surface_enrich as se
-    out: Dict[str, Any] = {"port": port}
-    try:
-        with socket.create_connection((ip, port), timeout=timeout):
-            out["open"] = True
-    except Exception:
-        out["open"] = False
-        return out
-    try:
-        from grc.modules.asset_discovery.services import fingerprint as fp
-        svc = se.service_versions(ip, [port], timeout, http_server=fp.http_server)
-        if svc:
-            out.update({k: v for k, v in svc[0].items() if k != "port"})
-    except Exception:
-        pass
-    if "postgres" in name.lower():
-        tls = _pg_ssl(ip, port, timeout)
-        if tls:
-            out.update({"service": "postgresql", "product": "PostgreSQL", "tls": tls})
-    if port in getattr(se, "_TLS_PORTS", ()):
-        try:
-            c = se.tls_cert(ip, port, timeout)
-            if c:
-                out["tls_cert"] = c
-        except Exception:
-            pass
-    return out
-
-
-def cves_for_cpe(db, tenant_id: int, host_id: int, cpe: str) -> Dict[str, Any]:
-    """The CVEs of the host's findings whose NVD entry lists this CPE as vulnerable (cpe_matcher + NVD, the
-    existing machinery). Bounded to the host's CVEs. Returns {checked, matched, note}."""
-    from grc.models import Vulnerability, VulnerabilityAssetLink
-    from grc.services.cpe_matcher import _process_node, parse_cpe
-    target = parse_cpe(cpe)
-    cves = sorted({(c or "").upper() for (c,) in db.query(Vulnerability.cve_id)
-                   .join(VulnerabilityAssetLink, VulnerabilityAssetLink.vulnerability_id == Vulnerability.id)
-                   .filter(VulnerabilityAssetLink.asset_id == host_id, Vulnerability.tenant_id == tenant_id,
-                           Vulnerability.cve_id.isnot(None)).all() if c})
-    if not target or not cves:
-        return {"checked": 0, "matched": [], "note": "No CVEs on the host to check against." if target else "No CPE for this software."}
-    try:
-        from grc.modules.vuln_management.enrichment.nvd_client import fetch_nvd
-    except Exception:
-        return {"checked": 0, "matched": [], "note": "The NVD client is not available."}
-    matched, reached = [], 0
-    for cve in cves[:60]:
-        try:
-            nvd = fetch_nvd(cve)
-        except Exception:
-            nvd = None
-        if nvd is None:
-            continue
-        reached += 1
-        # the matcher's own node logic, over a one-row inventory: this software's CPE
-        inventory = [(0, target, target.version)]
-        for node in nvd.configurations or []:
-            for n in (node.get("nodes") or [node]):
-                if isinstance(n, dict) and _process_node(n, inventory):
-                    matched.append(cve)
-    note = None if reached else "NVD could not be reached, so the CVE check is incomplete."
-    return {"checked": reached, "matched": sorted(set(matched)), "note": note}
-
-
-KNOWN_CVES_KEPT = 50
-
-
-def known_cves_for(cpe: str, fetch=None) -> Dict[str, Any]:
-    """The CVEs NVD lists for this product + version (by CPE). Shown with their source on the software asset;
-    they are NOT scan findings (nothing on the host was observed vulnerable), so they never count as findings."""
-    if fetch is None:
-        from grc.modules.vuln_management.enrichment.nvd_client import fetch_cves_for_cpe as fetch
-    try:
-        got = fetch(cpe)
-    except Exception:  # noqa: BLE001
-        got = None
-    if got is None:
-        return {"source": "NVD (by CPE)", "cpe": cpe, "total": None, "items": [],
-                "note": "NVD could not be reached; run the scan again later."}
-    return {"source": "NVD (by CPE)", "cpe": cpe, "total": got.get("total_results", 0),
-            "items": (got.get("items") or [])[:KNOWN_CVES_KEPT], "fetched_at": got.get("fetched_at"), "note": None}
-
-
-def scan_software(ip: Optional[str], name: str, version: Optional[str], entry: Dict[str, Any],
-                  open_ports: List[int]) -> Dict[str, Any]:
-    """The credential-free scan of one software on one host (no database writes)."""
-    ports = software_ports(name, entry, open_ports)
-    result: Dict[str, Any] = {"provenance": "surface", "scanned_at": datetime.utcnow().isoformat(), "target": ip,
-                              "ports_checked": ports, "services": []}
-    if not ports:
-        result["reason"] = (f"{name} has no network service of its own, so no port is probed. "
-                            + ("CAIVA looks up the CVEs NVD lists for its version; its other vulnerabilities come from "
-                               "the host's scans." if cpe_for(name, version) else
-                               "Its vulnerabilities come from the host's scans."))
-    elif not ip:
-        result["reason"] = "The host has no IP address to scan."
-    else:
-        for port in ports:
-            s = probe_service(ip, port, name)
-            if s.get("open"):
-                result["services"].append(s)
-        if not result["services"]:
-            result["reason"] = f"None of {', '.join(map(str, ports))} answered on {ip}; the service may be off or firewalled."
-    banner_version = next((s.get("version") for s in result["services"] if s.get("version")), None)
-    result["version"] = banner_version or version
-    result["version_source"] = "service banner" if banner_version else ("host's installed-software list" if version else None)
-    result["cpe"] = cpe_for(name, result["version"])
-    return result
-
-
 # ─────────────────────────── agent-managed host ───────────────────────────
 
 def queue_agent_scan(db, child, agent, entry: Dict[str, Any]) -> None:
@@ -384,7 +243,7 @@ def queue_agent_scan(db, child, agent, entry: Dict[str, Any]) -> None:
 
 # ─────────────────────────── kind of software ───────────────────────────
 # library category -> page layout. Servers that hold data or users need a login to be checked (CIS, users, roles);
-# desktop apps are read from the machine (agent) or looked up by version (NVD) without one.
+# desktop apps are read from the machine (agent) or matched by their installed version without one.
 KIND_OF_CATEGORY = {
     "database": "database", "web": "web", "mail": "web", "directory": "web", "collaboration": "web",
     "messaging": "web", "virtualization": "web", "browser": "browser",

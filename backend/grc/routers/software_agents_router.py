@@ -885,7 +885,7 @@ def _auto_software_vuln_scan(tenant_engine, tenant_id: int, asset_id: int) -> No
                                 started_at=datetime.utcnow())
             wdb.add(sj)
             wdb.commit()
-            _pt._software_cve_findings(wdb, tenant_id, asset_id, target)
+            sj.findings_count = _pt._software_cve_findings(wdb, tenant_id, asset_id, target)
             for fn in (_pt._enrich_cve_metadata, _pt._arm_cve_signals):
                 try:
                     fn(wdb, asset_id, tenant_id)
@@ -969,7 +969,7 @@ def software_report(body: SoftwareReportIn, authorization: Optional[str] = Heade
     db.commit()
     # Every report re-checks (fire-once is guarded inside: any prior run = skip), so a first report that
     # could not scan yet (no benchmark key, a lock, an error) heals on the next hourly report.
-    _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id)
+    _auto_cis_first_scan(db.get_bind(), agent.tenant_id, child.id, agent.id)
     if first_report or changed:
         _auto_software_vuln_scan(db.get_bind(), agent.tenant_id, child.id)
     return {"ok": True, "asset_id": child.id}

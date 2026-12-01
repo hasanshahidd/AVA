@@ -833,10 +833,10 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
 
   // A software asset tracked from a host ("Track as asset"): what its own scan found, or what it waits for.
   // Hardware / network / security telemetry on this record are the host's (pp.inherited_from), said once here.
-  const sws = pp.software_scan, agentReq = pp.agent_software_scan, setupState = pp.software_setup, inh = pp.inherited_from;
+  const agentReq = pp.agent_software_scan, setupState = pp.software_setup, inh = pp.inherited_from;
   let thisSoftware: any = null;
   const swa = pp.software_agent, appSum = pp.summary?.data;
-  if (sws || agentReq || inh || swa) {
+  if (agentReq || inh || swa) {
     const f: any[] = [];
     if (inh?.name) f.push({ label: 'Runs on', value: `${inh.name} (asset #${inh.asset_id})`, href: `/assets/${inh.asset_id}` });
     if (setupState?.state === 'awaiting_login') f.push({ label: 'Login', value: 'Waiting for its login (connection wizard)', tone: 'warn' });
@@ -859,26 +859,12 @@ export function buildOverviewData(asset: any, o: OverviewOpts = {}): any {
       }
       if (appSum.managed_policies != null) f.push({ label: 'Managed policies', value: String(appSum.managed_policies) });
     }
-    if (sws?.status === 'running') f.push({ label: 'Scan without a login', value: 'Running…', tone: 'warn' });
-    if (sws?.status === 'failed') f.push({ label: 'Scan without a login', value: sws.reason || 'Failed', tone: 'bad' });
-    if (sws?.status === 'done') {
-      f.push({ label: 'Scanned', value: `${String(sws.scanned_at || '').slice(0, 16).replace('T', ' ')} UTC${sws.target ? ` · ${sws.target}` : ''}` });
-      for (const svc of (sws.services || []).slice(0, 6)) {
-        const what = [svc.product || svc.service, svc.version].filter(Boolean).join(' ') || svc.banner || 'answers';
-        f.push({ label: `Port ${svc.port}`, value: [what, svc.tls].filter(Boolean).join(' · ') });
-      }
-      if (sws.reason) f.push({ label: 'Note', value: sws.reason });
-      if (sws.version) f.push({ label: 'Version', value: `${sws.version}${sws.version_source ? ` (from ${sws.version_source})` : ''}` });
-      f.push({ label: 'CPE', value: sws.cpe || 'none: CAIVA has no CPE for this product, so no CVE lookup by version' });
-      if (sws.cves) f.push({ label: 'CVEs for this version', value: sws.cves.matched?.length ? sws.cves.matched.join(', ') : `none of the host's ${sws.cves.checked} CVEs list it${sws.cves.note ? ' · ' + sws.cves.note : ''}`, tone: sws.cves.matched?.length ? 'bad' : undefined });
-    }
     if (f.length) thisSoftware = {
       title: 'This software', note: inh ? `tracked from ${inh.name}` : 'tracked software', fields: f,
-      // what the card can do: scan again (with / without a login), finish a login the wizard was opened for
+      // what the card can do: scan again with its login, finish a login the wizard was opened for
       hostId: inh?.asset_id ?? asset?.parent_asset_id ?? null, softwareKey: asset?.os_normalized ?? null,
       softwareName: String(asset?.name || '').split(' @ ')[0], awaiting: setupState?.state === 'awaiting_login',
-      hasLogin: setupState?.state === 'connected' || !!asset?.credential_profile_id, scanning: sws?.status === 'running',
-      known: sws?.known_cves ?? null,
+      hasLogin: setupState?.state === 'connected' || !!asset?.credential_profile_id,
       // how it is tracked now: its CAIVA agent reported (agent path) or not (agentless / waiting)
       agent: !!swa,
       // a database agent's login: where it comes from (prompt on the server / a saved login it fetches)

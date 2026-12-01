@@ -13,18 +13,24 @@
  *      server / directory / mail: yes; desktop apps such as Chrome or 7-Zip: no); the user can change it.
  *     - needs a login: pick a saved login that fits (the software's engine, or the host's OS login) or the host's
  *       existing login, or save a new one with the FULL connection wizard inside the drawer; then connect and scan
- *     - no login: the credential-free scan of its service(s) and its version's NVD CVEs (mode=surface); on a host
- *       that runs the CAIVA agent this probes it from outside, so the user confirms first (in history)
+ *     - no login: it is only tracked (mode=track): nothing is scanned or looked up at this step
+ *
+ * Tracking ONLY makes the software an asset. Afterwards it is scanned like every other asset, through its lanes; the
+ * result says which ("Tracked. CIS runs through …; vulnerabilities come from …", from the backend).
+ * As a full page (/assets/<host>/track) the same flow reads top to bottom with no nested scroll; Back returns to
+ * the exact page it was opened from.
  *
  * Every path goes through POST /assets/{host}/setup-software, which keeps the backend's gates (login test, agent
  * rule, idempotency) and makes the software a full asset (inherits the host's record, "runs on" relationship,
  * history entry on both records, the host's findings in this software linked).
  */
 import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Cpu, KeyRound, Loader2, Radar, ShieldCheck } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
+import { BackLink } from '@/components/interactive/BackLink';
 import ConnectWizardPage, { type Platform } from '@/app/(dashboard)/admin/integrations/connect/page';
 import apiClient, { assetsApi, compliancePluginsApi, discoveryApi } from '@/lib/api';
 import { SoftwareAgentInstall } from './SoftwareAgentInstall';
@@ -48,7 +54,7 @@ type Setup = {
   kind: string | null; kind_label: string | null; benchmark_name: string | null; rule_count: number;
   reach: { mode: 'agent' | 'agentless'; label: string };
   agent_path: { host_agent: boolean; why: string };
-  non_credential: { mode: 'surface'; why: string; ports?: number[]; confirm?: string | null };
+  non_credential: { mode: 'track'; why: string };
   credential: { available: boolean; why: string; kind?: string | null; host_login?: boolean; saved_logins?: SavedLogin[] };
   software_kind?: { kind: string; label: string; needs_login: boolean; library: { key: string; name: string; category: string; level?: string; built: boolean } | null };
 };
@@ -64,6 +70,8 @@ export type SoftwareSetupDrawerProps = {
   onComplete?: () => void;
   /** open straight on the connection wizard for this already-tracked asset ("Finish adding its login") */
   resumeChild?: number | null;
+  /** 'page': the full Track page (no slide-over, no nested scroll); Back returns to the exact origin */
+  variant?: 'drawer' | 'page';
 };
 
 const SAVED_LOGINS_HREF = '/asset-discovery?tab=connections&r.view=logins';
@@ -77,20 +85,29 @@ const errText = (e: any) => {
   return e?.message || 'Setup failed';
 };
 
-type Done = { asset_id: number; how: string; scan?: 'started' | 'failed' | null; agent?: boolean };
+type Done = { asset_id: number; how: string; scan?: 'started' | 'failed' | null; agent?: boolean; next?: string | null };
 
-export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, hostIp, entry, onComplete, resumeChild }: SoftwareSetupDrawerProps) {
+export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, hostIp, entry, onComplete, resumeChild, variant = 'drawer' }: SoftwareSetupDrawerProps) {
+  const isPage = variant === 'page';
+  const router = useRouter();
+  // a new tracking is its own page (one decision per step, no nested scroll); the drawer stays for an asset that is
+  // already tracked (finish its login, add a login)
+  const toPage = !isPage && open && !resumeChild && !entry.promoted_asset_id;
+  useEffect(() => {
+    if (!toPage) return;
+    router.push(trackHref(hostAssetId, entry, { name: hostName, ip: hostIp }));
+    onClose();
+  }, [toPage]); // eslint-disable-line react-hooks/exhaustive-deps
   const q = useQuery({
     queryKey: ['software-setup', hostAssetId, entry.software_key, entry.name, entry.version],
     queryFn: async () => (await apiClient.get<Setup>(`/assets/${hostAssetId}/software-setup`, {
       params: entry.software_key ? { software_key: entry.software_key } : { name: entry.name, version: entry.version ?? '' },
     })).data,
-    enabled: open, retry: false,
+    enabled: open && !toPage, retry: false,
   });
   const S = q.data;
   const [route, setRoute] = useState<'agentless' | 'agent' | null>(null);
   const [path, setPath] = useState<'none' | 'login' | null>(null);
-  const [confirming, setConfirming] = useState<string | false>(false);   // a scan without a login of an agent-managed host: the question
   const [pick, setPick] = useState<string>('');                  // 'saved:<id>' | 'host' | 'wizard'
   const [busy, setBusy] = useState(false);
   const [agentUp, setAgentUp] = useState(false);   // its agent has reported: the 'waiting' line goes
@@ -115,7 +132,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
 
   const base = { software_key: S?.software_key ?? entry.software_key ?? undefined, name: entry.name, version: entry.version };
   const setup = async (mode: string, extra: Record<string, unknown> = {}) =>
-    (await assetsApi.setupSoftware(hostAssetId, { mode: mode as any, ...base, software_key: base.software_key as string, ...extra })).data as { asset_id: number; credential_id?: number; connection_id?: number | null };
+    (await assetsApi.setupSoftware(hostAssetId, { mode: mode as any, ...base, software_key: base.software_key as string, ...extra })).data as { asset_id: number; credential_id?: number; connection_id?: number | null; next?: string | null };
   const startScan = async (assetId: number, connectionId?: number | null) => {
     try { await compliancePluginsApi.scanAll(connectionId ? { asset_id: assetId, connection_id: connectionId } : { asset_id: assetId }); return 'started' as const; } catch { return 'failed' as const; }
   };
@@ -124,39 +141,28 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
     try { setDone(await fn()); refreshOnClose.current = true; } catch (e: any) { setError(errText(e)); } finally { setBusy(false); }
   }
 
-  // Only a scan that probes a port asks first (the host runs the CAIVA agent); the answer is Continue or Cancel.
-  const withoutLogin = async (confirmed = false) => {
-    if (S?.non_credential.confirm && !confirmed) { setConfirming(S.non_credential.confirm); return; }
-    setBusy(true); setError(null);
-    try {
-      const r = await setup('surface', confirmed ? { confirm_remote_scan: true } : {});
-      setConfirming(false); setDone({ asset_id: r.asset_id, how: 'surface' }); refreshOnClose.current = true;
-    } catch (e: any) {
-      const d = e?.response?.data?.detail;
-      if (e?.response?.status === 409 && d?.confirm_remote_scan) setConfirming(d.message);   // the server asks: same question
-      else setError(errText(e));
-    } finally { setBusy(false); }
-  };
-  const withAgent = () => run(async () => ({ asset_id: (await setup('agent')).asset_id, how: 'agent', agent: true }));
+  // No login: it is only tracked; it is scanned afterwards like every other asset
+  const withoutLogin = () => run(async () => { const r = await setup('track'); return { asset_id: r.asset_id, how: 'track', next: r.next }; });
+  const withAgent = () => run(async () => { const r = await setup('agent'); return { asset_id: r.asset_id, how: 'agent', agent: true, next: r.next }; });
   const withSaved = (l: SavedLogin) => run(async () => {
     if (l.use === 'software') {
       const r = await setup('scan', { credential_id: l.id });
-      return { asset_id: r.asset_id, how: 'login', scan: await startScan(r.asset_id) };
+      return { asset_id: r.asset_id, how: 'login', scan: await startScan(r.asset_id), next: r.next };
     }
     if (S?.agent_path.host_agent) {
       // the host runs the CAIVA agent: scan the software over this login (SSH / WinRM) instead of through the agent;
       // the host is not re-collected over it, the agent stays its inventory source
       const r = await setup('host_connection', { credential_id: l.id });
-      return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id, r.connection_id) };
+      return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id, r.connection_id), next: r.next };
     }
     // a host login from Saved logins: connect the host with it (Asset Discovery's reconnect), then scan through it
     await discoveryApi.reconnectAsset(hostAssetId, { credential_id: l.id });
     const r = await setup('host_connection');
-    return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id) };
+    return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id), next: r.next };
   });
   const withHost = () => run(async () => {
     const r = await setup('host_connection');
-    return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id) };
+    return { asset_id: r.asset_id, how: 'host', scan: await startScan(r.asset_id), next: r.next };
   });
   const openWizard = async () => {
     // the asset exists first, so the wizard can bind a software login to it (a host login binds to the host)
@@ -173,7 +179,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   };
 
   function handleClose() {
-    setError(null); setDone(null); setBusy(false); setWaitingChild(null); setConfirming(false); onClose();
+    setError(null); setDone(null); setBusy(false); setWaitingChild(null); onClose();
     if (refreshOnClose.current) { refreshOnClose.current = false; onComplete?.(); }
   }
 
@@ -185,10 +191,10 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   const wide = (!!waitingChild && !done) || (route === 'agent' && tracked == null && !done);
   const kindInfo = S?.software_kind;
 
-  return (
-    <RightSlidePanel isOpen={open} onClose={handleClose} title={entry.name || entry.software_key || 'Software'}
-      subtitle={[entry.version, entry.publisher].filter(Boolean).join(' · ') || undefined} width={wide ? 'w-full max-w-3xl' : 'w-full max-w-lg'}>
-      <div className="space-y-4" data-software-setup>
+  const title = entry.name || entry.software_key || 'Software';
+  const subtitle = [entry.version, entry.publisher].filter(Boolean).join(' · ') || undefined;
+  const body = (
+      <div className="space-y-4" data-software-setup={variant}>
         {q.isLoading && <p className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Checking how {host} is reached…</p>}
         {q.isError && <p className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{errText(q.error)}</p>}
 
@@ -214,11 +220,12 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           <div className="space-y-2.5" data-setup-done>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
               Now its own asset: <Link href={`/assets/${done.asset_id}`} className="font-semibold text-[#005B96] hover:underline" data-created-asset={done.asset_id}>Asset #{done.asset_id}</Link>, running on {host}.{' '}
-              {done.how === 'surface' ? (S?.non_credential.ports?.length ? 'The scan without a login has started; its results show on the asset’s Overview.' : `It has no network service, so no port is probed; the CVEs NVD lists for its version, if CAIVA knows the product, and ${host}’s findings in it show on the asset’s Overview.`)
+              {done.how === 'track' ? ''
                 : done.how === 'agent' ? (agentUp ? '' : S?.agent_path.host_agent ? `The host’s CAIVA agent has been asked to read it. Host agents from the next agent release read tracked software; the current one (1.3.2) does not, so install its own agent below to get results now.` : `It shows "Waiting for the agent" until the agent below reports.`)
                 : <>{done.how === 'host' ? 'It is scanned through the host’s login.' : <>Its login is in <Link href={SAVED_LOGINS_HREF} className="font-semibold text-[#005B96] hover:underline">Saved logins</Link>.</>}{' '}
                   {done.scan === 'started' ? 'Its CIS scan has started.' : done.scan === 'failed' ? 'Its CIS scan could not start; run it from the asset’s Compliance tab.' : ''}</>}
             </div>
+            {done.next && <p className="m-0 rounded-lg border border-slate-200 bg-white px-4 py-3 text-[13px] leading-snug text-slate-700" data-setup-next>{done.next}</p>}
             {done.agent && S && <SoftwareAgentInstall softwareKey={agentKey ?? S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name} hostIp={hostIp}
               onConnected={() => setAgentUp(true)}
               onReported={() => { refreshOnClose.current = true; }} />}
@@ -229,7 +236,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           <div className="space-y-2" data-setup-route>
             <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">1</span>How should CAIVA reach it?</p>
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" className={CARD(route === 'agent')} onClick={() => { setRoute('agent'); setError(null); setConfirming(false); }} data-setup-route-pick="agent">
+              <button type="button" className={CARD(route === 'agent')} onClick={() => { setRoute('agent'); setError(null); }} data-setup-route-pick="agent">
                 <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
                 <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agent</span>
                   <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Pick its CAIVA agent from the library and install it.</span></span>
@@ -237,7 +244,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
               <button type="button" className={CARD(route === 'agentless')} onClick={() => { setRoute('agentless'); setError(null); }} data-setup-route-pick="agentless">
                 <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
                 <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Agentless</span>
-                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Nothing installed: a saved login, or a scan without one.</span></span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Nothing installed: with a saved or new login, or without one.</span></span>
               </button>
             </div>
           </div>
@@ -247,7 +254,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           <div className="space-y-2" data-setup-step="login">
             <p className="m-0 text-sm font-semibold text-slate-900"><span className="mr-1.5 text-[#005B96]">2</span>Does {entry.name} need a login to be checked?</p>
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" className={CARD(path === 'login')} onClick={() => { setPath('login'); setError(null); setConfirming(false); }} data-setup-path="login">
+              <button type="button" className={CARD(path === 'login')} onClick={() => { setPath('login'); setError(null); }} data-setup-path="login">
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
                 <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">Yes, a login</span>
                   <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">It has its own users or settings to read (database, web server, directory, mail).</span></span>
@@ -255,7 +262,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
               <button type="button" className={CARD(path === 'none')} onClick={() => { setPath('none'); setError(null); }} data-setup-path="none">
                 <Radar className="mt-0.5 h-4 w-4 shrink-0 text-[#005B96]" />
                 <span className="min-w-0"><span className="block text-sm font-semibold text-slate-900">No login</span>
-                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">A desktop app: read from the machine or by its version.</span></span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-slate-600">Track it as an asset; nothing is scanned at this step.</span></span>
               </button>
             </div>
             {kindInfo && (
@@ -272,7 +279,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
               {kindInfo?.library ? <>The agent library is open on <b>{kindInfo.label}</b>; the {kindInfo.library.name} agent is highlighted. Pick the agent to install.</>
                 : <>No agent in the library names {entry.name}; pick one that covers it, or track it now: it is read from {host}’s inventory until an agent reports.</>}
             </p>
-            <div className="max-h-[46vh] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2" data-setup-library>
+            <div className={(isPage ? '' : 'max-h-[46vh] overflow-y-auto ') + 'rounded-lg border border-slate-200 bg-slate-50 p-2'} data-setup-library>
               <AgentLibrary embed={{ category: kindInfo?.library?.category ?? null, highlight: kindInfo?.library?.key ?? null, picked: agentKey, onPick: (a) => setAgentKey(a.key) }} />
             </div>
             {agentKey && <SoftwareAgentInstall softwareKey={agentKey} hostAssetId={hostAssetId} softwareName={agentKey === kindInfo?.library?.key ? entry.name : undefined} />}
@@ -295,22 +302,10 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
 
             {error && <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>{error}</div>}
 
-            {path === 'none' && confirming && (
-              <div className="space-y-2.5 rounded-md border border-amber-200 bg-amber-50 p-3 text-[12.5px] text-amber-900" role="alertdialog" aria-label="Confirm the scan" data-setup-confirm>
-                <p className="m-0">{confirming}</p>
-                <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setConfirming(false)} data-setup-confirm-cancel
-                    className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-                  <button type="button" disabled={busy} onClick={() => void withoutLogin(true)} data-setup-confirm-continue
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#005B96] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#014A81] disabled:opacity-60">
-                    {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Continue</button>
-                </div>
-              </div>
-            )}
-            {path === 'none' && !confirming && (
+            {path === 'none' && (
               <button type="button" disabled={busy} onClick={() => void withoutLogin()} data-setup-go="none" className={BTN}>
                 {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-                {S.non_credential.ports?.length ? 'Track it and start the scan' : 'Track it'}
+                Track it
               </button>
             )}
 
@@ -366,6 +361,39 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
           </div>
         )}
       </div>
+  );
+  if (toPage) return null;
+  if (isPage) {
+    return (
+      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-4" data-track-page>
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="min-w-0">
+            <p className="m-0 text-[11.5px] font-semibold uppercase tracking-[.05em] text-slate-500">Track as asset · on {host}</p>
+            <h1 className="m-0 truncate text-lg font-semibold text-slate-900">{title}</h1>
+            {subtitle && <p className="m-0 text-[12.5px] text-slate-500">{subtitle}</p>}
+          </div>
+          <BackLink fallback={`/assets/${hostAssetId}`} fallbackLabel={host} />
+        </div>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <RightSlidePanel isOpen={open} onClose={handleClose} title={title} subtitle={subtitle} width={wide ? 'w-full max-w-3xl' : 'w-full max-w-lg'}>
+      {body}
     </RightSlidePanel>
   );
 }
+
+/** The Track page's URL for one software entry on one host. */
+export const trackHref = (hostId: number, e: { software_key?: string | null; name: string; version?: string | null; publisher?: string | null },
+                          host?: { name?: string | null; ip?: string | null }) => {
+  const q = new URLSearchParams();
+  if (e.software_key) q.set('software_key', e.software_key);
+  q.set('name', e.name);
+  if (e.version) q.set('version', e.version);
+  if (e.publisher) q.set('publisher', e.publisher);
+  if (host?.name) q.set('host_name', host.name);
+  if (host?.ip) q.set('host_ip', host.ip);
+  return `/assets/${hostId}/track?${q.toString()}`;
+};

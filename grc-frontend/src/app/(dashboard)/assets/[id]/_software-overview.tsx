@@ -29,7 +29,10 @@ export type SoftwareProfile = {
   version?: string | null; version_from?: string | null; publisher?: string | null; install_path?: string | null;
   agent: { id: number; status: string; reported_at?: string | null; last_heartbeat_at?: string | null } | null;
   login: { connection_id: number; name: string; type: string; via_host?: boolean } | null;
-  awaiting_login: boolean; scan: { status?: string; scanned_at?: string } | null; known_cves?: any; inventory?: Record<string, any>;
+  awaiting_login: boolean; scan: { status?: string; scanned_at?: string } | null; inventory?: Record<string, any>;
+  /** once agent-backed: its CIS scan (started with N rules, or why not) and its vulnerability check */
+  checks?: { cis?: { at?: string; rules?: number | null; reason?: string | null } | null;
+            vuln?: { status: string; findings?: number | null; started_at?: string | null; finished_at?: string | null } | null };
 };
 
 type Section = { title: string; keys?: string[]; rows?: [string, any][]; empty: 'login' | 'agent' | 'none'; note?: string };
@@ -48,7 +51,6 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
   const summ = pp?.summary?.data || {};
   const swa = pp?.software_agent || {};
   const inv = p.inventory || {};
-  const scanPorts = (pp?.software_scan?.services || []).map((s: any) => `${s.port}${s.product ? ` ${s.product}` : ''}${s.tls ? ` · ${s.tls}` : ''}`);
   const verRows: [string, any][] = [
     ['Version', p.version ? `${p.version}${p.version_from ? ` (from ${p.version_from})` : ''}` : null],
     ['Publisher', p.publisher], ['Install path', p.install_path],
@@ -83,7 +85,7 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
   if (p.kind === 'web') {
     return [
       { key: 'server', label: 'Server', sections: [
-        { title: 'Server', empty: 'agent', rows: [...verRows, ['Ports', (swa.ports || []).join(', ') || scanPorts.join(', ') || inv.listen_port || null],
+        { title: 'Server', empty: 'agent', rows: [...verRows, ['Ports', (swa.ports || []).join(', ') || inv.listen_port || null],
           ['Service', [inv.service_name, inv.service_state].filter(Boolean).join(' · ') || null],
           ['CIS benchmark', p.benchmark ? `${p.benchmark} (results on the Compliance tab)` : 'none in the library for this product']] },
         { title: 'Instance', keys: ['instance', 'limits'], empty: 'agent' },
@@ -91,7 +93,7 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
       { key: 'sites', label: 'Sites & bindings', sections: [{ title: 'Sites, virtual hosts and bindings', keys: ['sites', 'listen', 'app_pools', 'vhosts'], empty: 'agent' }] },
       { key: 'modules', label: 'Modules', sections: [{ title: 'Modules', keys: ['modules'], empty: 'agent' }] },
       { key: 'tls', label: 'TLS & headers', sections: [
-        { title: 'TLS', keys: ['tls'], empty: 'agent', rows: scanPorts.length ? [['Seen without a login', scanPorts.join(' | ')]] : [] },
+        { title: 'TLS', keys: ['tls'], empty: 'agent' },
         { title: 'Headers and settings', keys: ['headers', 'settings', 'logging', 'directory_listing'], empty: 'agent' },
       ] },
     ];
@@ -115,7 +117,7 @@ export function softwarePages(p: SoftwareProfile, pp: any): Page[] {
         { title: 'Starts with', keys: ['autostart', 'update_tasks', 'services'], empty: 'agent' },
       ] },
       { key: 'ports', label: 'Listening ports', sections: [{ title: 'Listening ports', empty: 'agent', rows: [
-        ['Listening ports', Array.isArray(summ.listening_ports) ? (summ.listening_ports.join(', ') || 'none (it is not listening)') : (swa.ports || []).join(', ') || null], ...(scanPorts.length ? [['Seen without a login', scanPorts.join(' | ')] as [string, any]] : [])] }] },
+        ['Listening ports', Array.isArray(summ.listening_ports) ? (summ.listening_ports.join(', ') || 'none (it is not listening)') : (swa.ports || []).join(', ') || null]] }] },
     ];
   }
   return [{ key: 'app', label: p.kind === 'developer' ? 'Version & install path' : 'Version & publisher',
@@ -242,7 +244,7 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
   );
 }
 
-/** "How CAIVA checks it": its agent, its login, the scan without a login, the host's inventory */
+/** "How CAIVA checks it": its agent, its login, what the agent's first scans did, the host's inventory */
 export function HowChecked({ p }: { p: SoftwareProfile }) {
   const when = (s?: string | null) => (s ? String(s).slice(0, 16).replace('T', ' ') + ' UTC' : null);
   return (
@@ -251,7 +253,14 @@ export function HowChecked({ p }: { p: SoftwareProfile }) {
         <Row label="Runs on" value={<Link href={`/assets/${p.runs_on.id}`} className="font-semibold text-[#005B96] hover:underline">{p.runs_on.name}{p.runs_on.ip ? ` · ${p.runs_on.ip}` : ''}</Link>} />
         <Row label="Its CAIVA agent" value={p.agent ? `${p.agent.status}${p.agent.reported_at ? ` · reported ${when(p.agent.reported_at)}` : ' · waiting for its first report'}` : 'not installed'} tone={p.agent?.reported_at ? 'ok' : undefined} />
         <Row label="Its login" value={p.login ? `${p.login.name}${p.login.via_host ? ` (${p.runs_on.name}’s login)` : ''}` : p.awaiting_login ? 'waiting: the wizard was not finished' : p.needs_login ? 'none yet' : 'not needed for this kind'} tone={p.awaiting_login ? 'warn' : p.login ? 'ok' : undefined} />
-        <Row label="Scan without a login" value={p.scan?.scanned_at ? `${p.scan.status} · ${when(p.scan.scanned_at)}` : p.scan?.status || 'not run'} />
+        {p.agent && (() => {
+          const cis = p.checks?.cis, v = p.checks?.vuln;
+          const cisText = !cis ? 'starts on its first report' : cis.rules ? `CIS scan started · ${cis.rules} rules · ${when(cis.at)}` : cis.reason || 'not started';
+          const vText = !v ? 'starts on its first report' : v.status === 'done' ? `vulnerability check done · ${v.findings ?? 0} finding(s) · ${when(v.finished_at)}`
+            : v.status === 'failed' ? 'vulnerability check failed' : 'vulnerability check started';
+          return <Row label="Agent scans" value={<span data-agent-scans={`${cis?.rules ? 'cis-started' : cis ? 'cis-not-started' : 'cis-waiting'} ${v?.status ?? 'vuln-waiting'}`}>{cisText} · {vText}</span>}
+            tone={cis && !cis.rules ? 'warn' : cis?.rules ? 'ok' : undefined} />;
+        })()}
         <Row label="Host inventory" value={p.version_from ? `version from ${p.version_from}` : `listed on ${p.runs_on.name}`} />
         <p className="m-0 mt-1.5 text-[11px] text-[#8a95a1]">The host’s hardware, network and security telemetry stay on <Link href={`/assets/${p.runs_on.id}`} className="font-semibold text-[#005B96] hover:underline">{p.runs_on.name}</Link>; this record is the software.</p>
       </div>
