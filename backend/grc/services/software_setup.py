@@ -105,12 +105,13 @@ def setup_ways(*, name: str, host: str, kind: Optional[str], benchmark: bool, ag
 # How the HOST is connected never decides how its software is tracked: every mode is allowed on every host.
 # One guard keeps the old rule "never remote-scan an agent-managed host": a scan without a login (a network probe
 # from outside) of software on such a host needs the user's explicit confirmation, recorded in history.
-REMOTE_SCAN_CONFIRM = ("{host} already runs the CAIVA agent; a network scan will also probe it from outside. "
-                       "Continue?")
+REMOTE_SCAN_CONFIRM = ("{host} already runs the CAIVA agent. A scan without a login will also probe it from outside "
+                       "over the network. Continue?")
 
 
-def mode_refusal(mode: str, agent_managed: bool, host: str, confirmed: bool = False) -> Optional[str]:
-    """Why this setup mode cannot go ahead yet on this host, or None when it can."""
-    if mode == "surface" and agent_managed and not confirmed:
-        return REMOTE_SCAN_CONFIRM.format(host=host) + " (send confirm_remote_scan=true)"
+def mode_refusal(mode: str, agent_managed: bool, host: str, confirmed: bool = False, probes: bool = True) -> Optional[str]:
+    """Why this setup mode cannot go ahead yet on this host, or None when it can. Only a scan that really probes a
+    port needs the confirmation: software with no network service is only looked up in NVD, nothing touches the host."""
+    if mode == "surface" and agent_managed and probes and not confirmed:
+        return REMOTE_SCAN_CONFIRM.format(host=host)
     return None

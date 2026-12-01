@@ -20,9 +20,9 @@
  * rule, idempotency) and makes the software a full asset (inherits the host's record, "runs on" relationship,
  * history entry on both records, the host's findings in this software linked).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Cpu, KeyRound, Loader2, Radar, ShieldCheck } from 'lucide-react';
 import { RightSlidePanel } from '@/components/ui/RightSlidePanel';
 import ConnectWizardPage, { type Platform } from '@/app/(dashboard)/admin/integrations/connect/page';
@@ -90,16 +90,18 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   const S = q.data;
   const [route, setRoute] = useState<'agentless' | 'agent' | null>(null);
   const [path, setPath] = useState<'none' | 'login' | null>(null);
-  const [confirming, setConfirming] = useState(false);   // a scan without a login of an agent-managed host
+  const [confirming, setConfirming] = useState<string | false>(false);   // a scan without a login of an agent-managed host: the question
   const [pick, setPick] = useState<string>('');                  // 'saved:<id>' | 'host' | 'wizard'
   const [busy, setBusy] = useState(false);
-  const qc = useQueryClient();
   const [agentUp, setAgentUp] = useState(false);   // its agent has reported: the 'waiting' line goes
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [waitingChild, setWaitingChild] = useState<number | null>(null);   // created, waiting for its wizard login
   const [agentKey, setAgentKey] = useState<string | null>(null);   // the library card picked on the Agent path
   useEffect(() => { if (open && resumeChild) setWaitingChild(resumeChild); }, [open, resumeChild]);
+  // the parent's refresh flips this row to "Asset #N" (or re-sorts it) and unmounts the drawer with it, so it runs on
+  // close: the drawer stays open on its result (the agent's install command, the new asset's link)
+  const refreshOnClose = useRef(false);
 
   useEffect(() => {
     if (!S) return;
@@ -118,13 +120,21 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   };
   async function run(fn: () => Promise<Done>) {
     setBusy(true); setError(null);
-    try { setDone(await fn()); onComplete?.(); } catch (e: any) { setError(errText(e)); } finally { setBusy(false); }
+    try { setDone(await fn()); refreshOnClose.current = true; } catch (e: any) { setError(errText(e)); } finally { setBusy(false); }
   }
 
-  const withoutLogin = () => {
-    if (S?.non_credential.confirm && !confirming) { setConfirming(true); return; }
-    setConfirming(false);
-    void run(async () => ({ asset_id: (await setup('surface', S?.non_credential.confirm ? { confirm_remote_scan: true } : {})).asset_id, how: 'surface' }));
+  // Only a scan that probes a port asks first (the host runs the CAIVA agent); the answer is Continue or Cancel.
+  const withoutLogin = async (confirmed = false) => {
+    if (S?.non_credential.confirm && !confirmed) { setConfirming(S.non_credential.confirm); return; }
+    setBusy(true); setError(null);
+    try {
+      const r = await setup('surface', confirmed ? { confirm_remote_scan: true } : {});
+      setConfirming(false); setDone({ asset_id: r.asset_id, how: 'surface' }); refreshOnClose.current = true;
+    } catch (e: any) {
+      const d = e?.response?.data?.detail;
+      if (e?.response?.status === 409 && d?.confirm_remote_scan) setConfirming(d.message);   // the server asks: same question
+      else setError(errText(e));
+    } finally { setBusy(false); }
   };
   const withAgent = () => run(async () => ({ asset_id: (await setup('agent')).asset_id, how: 'agent', agent: true }));
   const withSaved = (l: SavedLogin) => run(async () => {
@@ -144,7 +154,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
   const openWizard = async () => {
     // the asset exists first, so the wizard can bind a software login to it (a host login binds to the host)
     setBusy(true); setError(null);
-    try { setWaitingChild((await setup('awaiting_login')).asset_id); onComplete?.(); }
+    try { setWaitingChild((await setup('awaiting_login')).asset_id); refreshOnClose.current = true; }
     catch (e: any) { setError(errText(e)); } finally { setBusy(false); }
   };
   const wizardConnected = (c: { connection_id?: number; platform: Platform | null }) => {
@@ -155,7 +165,10 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
     });
   };
 
-  function handleClose() { setError(null); setDone(null); setBusy(false); setWaitingChild(null); setConfirming(false); onClose(); }
+  function handleClose() {
+    setError(null); setDone(null); setBusy(false); setWaitingChild(null); setConfirming(false); onClose();
+    if (refreshOnClose.current) { refreshOnClose.current = false; onComplete?.(); }
+  }
 
   const host = S?.host || hostName || hostIp || 'the host';
   const tracked = S?.promoted_asset_id ?? entry.promoted_asset_id ?? null;
@@ -201,7 +214,7 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
             </div>
             {done.agent && S && <SoftwareAgentInstall softwareKey={agentKey ?? S.software_key} hostAssetId={hostAssetId} childAssetId={done.asset_id} softwareName={entry.name}
               onConnected={() => setAgentUp(true)}
-              onReported={() => { qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'asset-detail' }); onComplete?.(); }} />}
+              onReported={() => { refreshOnClose.current = true; }} />}
           </div>
         )}
 
@@ -275,16 +288,22 @@ export function SoftwareSetupDrawer({ open, onClose, hostAssetId, hostName, host
 
             {error && <div className="whitespace-pre-line rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-setup-error>{error}</div>}
 
-            {path === 'none' && confirming && S.non_credential.confirm && (
-              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[12.5px] text-amber-900" data-setup-confirm>
-                {S.non_credential.confirm}{' '}
-                <button type="button" onClick={() => setConfirming(false)} className="font-semibold text-[#005B96] hover:underline">Cancel</button>
+            {path === 'none' && confirming && (
+              <div className="space-y-2.5 rounded-md border border-amber-200 bg-amber-50 p-3 text-[12.5px] text-amber-900" role="alertdialog" aria-label="Confirm the scan" data-setup-confirm>
+                <p className="m-0">{confirming}</p>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setConfirming(false)} data-setup-confirm-cancel
+                    className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+                  <button type="button" disabled={busy} onClick={() => void withoutLogin(true)} data-setup-confirm-continue
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#005B96] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#014A81] disabled:opacity-60">
+                    {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Continue</button>
+                </div>
               </div>
             )}
-            {path === 'none' && (
-              <button type="button" disabled={busy} onClick={withoutLogin} data-setup-go="none" className={BTN}>
+            {path === 'none' && !confirming && (
+              <button type="button" disabled={busy} onClick={() => void withoutLogin()} data-setup-go="none" className={BTN}>
                 {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-                {confirming ? 'Continue: track it and scan it from outside' : S.non_credential.ports?.length ? 'Track it and start the scan' : 'Track it'}
+                {S.non_credential.ports?.length ? 'Track it and start the scan' : 'Track it'}
               </button>
             )}
 

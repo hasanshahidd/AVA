@@ -4155,6 +4155,17 @@ def get_detected_software(
         inventory = enriched
     except Exception:  # noqa: BLE001
         logger.exception("detected-software enrichment failed (non-fatal)")
+    # a tracked row whose own CAIVA agent is active says "Agent connected" instead of offering to install one
+    tracked = {e.get("promoted_asset_id") for e in inventory if isinstance(e, dict) and e.get("promoted_asset_id")}
+    if tracked:
+        from ..models._37_artifact_catalog_tenant_artifacts import ComplianceAgent
+        from .agents_router import _effective_status
+        _now = datetime.utcnow()
+        live = {a.asset_id for a in db.query(ComplianceAgent).filter(
+            ComplianceAgent.tenant_id == asset.tenant_id, ComplianceAgent.asset_id.in_(tracked)).all()
+            if _effective_status(a, _now) == "active"}
+        inventory = [{**e, "agent_connected": e.get("promoted_asset_id") in live} if isinstance(e, dict) and e.get("promoted_asset_id") else e
+                     for e in inventory]
     promotable = [e for e in inventory if e.get("benchmark_available") and not e.get("promoted_asset_id")]
     # Security posture: prefer the stored value (computed at collection time),
     # but recompute on the fly for assets last inventoried before the posture
@@ -4428,10 +4439,12 @@ def setup_software(
 
     saved_login = None
     host_agent = _host_agent(db, asset)
+    from ..services.software_track import software_ports
+    probes = bool(software_ports(str(entry.get("name") or body.software_key), entry, _host_open_ports(db, asset))) if mode == "surface" else False
     refusal = mode_refusal(mode, host_agent is not None, asset.name or asset.host_name or f"asset #{asset.id}",
-                           bool(body.confirm_remote_scan))
+                           bool(body.confirm_remote_scan), probes=probes)
     if refusal:
-        raise HTTPException(409, refusal)
+        raise HTTPException(409, detail={"confirm_remote_scan": True, "message": refusal})
     if mode == "scan":
         if not platform:
             raise HTTPException(
@@ -4770,14 +4783,16 @@ def software_scan_again(
     if kind not in ("surface", "login"):
         raise HTTPException(400, "kind must be 'surface' or 'login'.")
     if kind == "surface":
-        refusal = mode_refusal("surface", _host_agent(db, host) is not None, host.name or f"asset #{host.id}",
-                               bool(body.confirm_remote_scan))
-        if refusal:
-            raise HTTPException(409, refusal)
+        from ..services.software_track import software_ports
         entry = next((e for e in (host.detected_software_json or [])
                       if isinstance(e, dict) and e.get("promoted_asset_id") == child.id), None)
         if entry is None:
             raise HTTPException(404, f"{host.name} no longer lists this software, so there is nothing to scan.")
+        probes = bool(software_ports(str(entry.get("name") or ""), entry, _host_open_ports(db, host)))
+        refusal = mode_refusal("surface", _host_agent(db, host) is not None, host.name or f"asset #{host.id}",
+                               bool(body.confirm_remote_scan), probes=probes)
+        if refusal:
+            raise HTTPException(409, detail={"confirm_remote_scan": True, "message": refusal})
         detail = "Scanned again without a login" + (" (confirmed: the host runs the CAIVA agent)" if body.confirm_remote_scan else "")
     else:
         active = db.query(IntegrationConnection).filter(IntegrationConnection.tenant_id == child.tenant_id,

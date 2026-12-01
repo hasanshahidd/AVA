@@ -143,9 +143,31 @@ function Value({ v }: { v: any }) {
   );
 }
 
+/** What the database login must be allowed to do, per engine: why a connected agent's login still cannot read a part. */
+const engineOf = (p: SoftwareProfile) => `${p.software_key ?? ''} ${p.name}`.toLowerCase();
+function rightsNeeded(p: SoftwareProfile): string {
+  const e = engineOf(p);
+  if (/postgres/.test(e)) return 'a role with pg_read_all_settings (or pg_monitor) for settings, and superuser for the access rules (pg_hba.conf)';
+  if (/mysql|mariadb/.test(e)) return 'a user with PROCESS and SELECT on the mysql system schema';
+  if (/mssql|sql server/.test(e)) return 'a login with VIEW SERVER STATE and VIEW ANY DEFINITION';
+  if (/oracle/.test(e)) return 'a user with SELECT_CATALOG_ROLE';
+  return 'more rights than the login it has';
+}
+/** A collector error ("ERROR: permission denied for view pg_hba_file_rules") in plain words; other errors in full. */
+export function plainNote(note: string, p: SoftwareProfile): string {
+  if (/permission denied|must be superuser|insufficient privilege|access denied|not authori[sz]ed/i.test(note)) {
+    return `the agent's login is not allowed to read this. It needs ${rightsNeeded(p)} (set it in the agent's local.json on the server).`;
+  }
+  return note.replace(/^(ERROR|FATAL):\s*/i, '');
+}
+
 function HowToGet({ how, p, onLogin, onAgent }: { how: Section['empty']; p: SoftwareProfile; onLogin: () => void; onAgent: () => void }) {
   const btn = 'ml-1 font-semibold text-[#005B96] hover:underline';
   if (how === 'login') {
+    // its CAIVA agent is connected and reads the database with its own local login: that login is what lacks the rights
+    if (p.agent && (p.agent.status === 'active' || p.agent.reported_at)) {
+      return <span data-software-why="agent-login">Its CAIVA agent is connected, but the login it reads the database with cannot read this: it needs {rightsNeeded(p)}. Grant those rights to the login in the agent&apos;s local.json on the server; the next report fills it in.</span>;
+    }
     if (p.login) return <span>Collected by its login ({p.login.name}) on the next scan; <Link href="?tab=compliance" className={btn}>run it on Compliance</Link>.</span>;
     return <span>Collected with its own login. <button type="button" className={btn} onClick={onLogin} data-software-get="login">Add its login</button> or <button type="button" className={btn} onClick={onAgent} data-software-get="agent">install its agent</button>.</span>;
   }
@@ -166,8 +188,13 @@ export function SoftwarePage({ page, p, pp }: { page: Page; p: SoftwareProfile; 
       {page.sections.map((s) => {
         const found = (s.keys || []).map((k) => [k, sec(pp, k)] as const).filter(([, x]) => x);
         const rows = (s.rows || []).filter(([, v]) => has(v));
-        const withData = found.filter(([, x]) => has(x!.data));
-        const notes = found.filter(([, x]) => !has(x!.data) && x!.note).map(([k, x]) => `${k.replace(/_/g, ' ')}: ${x!.note}`);
+        const errOf = (d: any): string | null => {
+          const v = Array.isArray(d) && d.length ? Object.values(d[0] ?? {}).map(String).find((t) => /^(ERROR|FATAL):/i.test(t)) : null;
+          return v ?? null;
+        };
+        const withData = found.filter(([, x]) => has(x!.data) && !errOf(x!.data));
+        const notes = found.filter(([, x]) => (!has(x!.data) && x!.note) || errOf(x!.data))
+          .map(([k, x]) => `${k.replace(/_/g, ' ')}: ${plainNote(String(x!.note || errOf(x!.data)), p)}`);
         const empty = !rows.length && !withData.length;
         // reported, and there is nothing (no managed policies, no extensions): say so, not "not collected yet"
         const none = empty && found.some(([, x]) => x!.status === 'discovered' && !x!.note);
