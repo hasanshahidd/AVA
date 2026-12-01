@@ -96,7 +96,18 @@ def _changes_from(db: Session, tid: int, ticket: HDTicket) -> list:
         .order_by(HDTicket.id.asc())
         .all()
     )
-    return [_tagged(_ref(r), _converted(ticket, r)) for r in rows]
+    # r16: the problem stepper's Fix step is done only once a change closed successful (approval_state + PIR outcome)
+    return [_tagged({**_ref(r), "approval_state": r.approval_state, "outcome": _outcome(r)}, _converted(ticket, r))
+            for r in rows]
+
+
+def _outcome(change: HDTicket) -> Optional[str]:
+    """The change's post-implementation review outcome (successful / failed / rolled_back), else None."""
+    try:
+        pir = json.loads(change.pir) if isinstance(change.pir, str) else change.pir
+    except ValueError:
+        return None
+    return pir.get("outcome") if isinstance(pir, dict) else None
 
 
 def _problems_referencing(db: Session, tid: int, incident_id: int) -> list:

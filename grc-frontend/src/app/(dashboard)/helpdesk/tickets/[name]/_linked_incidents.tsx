@@ -7,15 +7,19 @@ import { AlertCircle } from "lucide-react";
 import { Chip, timeAgo } from "../../_ui";
 import { fmtDateTime } from "../../_dates";
 import { Card, Empty } from "./_kit";
+import { SameCause } from "./_same_cause";
 
 type Inc = { name: string; subject?: string | null; status?: string | null; requester?: string | null; created?: string | null; modified?: string | null };
 
-export function LinkedIncidents({ related }: { related?: { incidents?: Inc[] } | null }) {
+/** r16: `name` adds the same-cause suggestions ("Link more incidents") under the list. */
+export function LinkedIncidents({ related, name, onDone }: { related?: { incidents?: Inc[] } | null; name?: string; onDone?: (m: string) => void }) {
+  const more = name ? <div className="mt-3"><SameCause name={name} onDone={(m) => onDone?.(m)} /></div> : null;
   const rows = [...(related?.incidents || [])].sort((a, b) => String(b.modified || "").localeCompare(String(a.modified || "")));
   if (!rows.length) {
     return (
       <Card title="Linked incidents" icon={<AlertCircle size={14} className="text-slate-400" />}>
         <Empty title="No incidents linked yet">Link the incidents this problem explains (Root cause → Problem record → Edit all). Their summary and latest updates show here.</Empty>
+        {more}
       </Card>
     );
   }
@@ -35,6 +39,7 @@ export function LinkedIncidents({ related }: { related?: { incidents?: Inc[] } |
         ))}
       </ul>
       {rows.length > 8 && <p className="m-0 mt-2 text-[11.5px] text-slate-500">and {rows.length - 8} more in the Related tab.</p>}
+      {more}
     </Card>
   );
 }

@@ -22,7 +22,7 @@ import { aiMenu, assignLocked, headerActions, incidentReportHref, processLabel, 
 import { isEnded, rcaRules } from "./_rca_rules"; // rd-rca-kb: RCA per ITIL process
 import { FindRootCauseDialog } from "./_find_root_cause";
 import { CancelChangeDialog } from "../../changes/_cancel";
-import { NextButton, type FlowProps } from "./_flow";
+import { NextButton, ctxOf, type FlowProps } from "./_flow";
 import { SlaVerdict } from "./_sla";
 
 const MENU_W = 288;
@@ -187,7 +187,9 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
   const [dlg, setDlg] = useState<"escalate" | "problem" | "change" | "cancel_change" | null>(null);
   const esc = data?.escalation;
   const id = t.name || name;
-  const cta = flowPosition(t, { canResolve: !!data?.can_resolve, fulfilment: data?.fulfilment ?? null, rcaApproved }).next?.cta;
+  const cta = flowPosition(t, ctxOf(flow)).next?.cta;
+  // r16 (prod #108): already under an open problem = open it, never raise a second one
+  const underProblem = (data?.related?.problems || []).find((x: any) => !/closed|resolved|cancel/i.test(x.status || ""));
   // r14: every action but the next step lives in More (Resolve / Close / Reopen too, when they are not the next step)
   const more: MoreItem[] = [
     ...(canEdit && cta !== "resolve" && t.status_category !== "Resolved" && (data?.can_resolve || data?.resolve_hint) ? [{ key: "resolve", label: "Resolve",
@@ -202,7 +204,9 @@ export function TicketHeader({ t, data, name, base, canEdit, canManage, canConve
       icon: <Search size={14} />, onClick: () => (t.process === "change" ? setFinding(true) : goTab("rca", { view: null, run: "1", step: "analyse" })) }] : []),
     ...(actions.includes("escalate") && esc?.can_escalate && canEdit ? [{ key: "escalate", label: `Escalate to tier L${esc.level + 1}`,
       title: `Move it to the next support tier (now L${esc.level}) with a reason; the team lead is told`, icon: <ArrowUpCircle size={14} />, onClick: () => setDlg("escalate") }] : []),
-    ...(canConvert && actions.includes("convert_problem") ? [{ key: "problem", label: "Convert to problem",
+    ...(underProblem ? [{ key: "problem", label: `Open problem #${underProblem.name}`, title: "This incident is linked to that problem: its root cause and workaround are there",
+      icon: <Bug size={14} />, onClick: () => router.push(`/helpdesk/tickets/${encodeURIComponent(underProblem.name)}`) }] : []),
+    ...(canConvert && actions.includes("convert_problem") && !underProblem ? [{ key: "problem", label: "Convert to problem",
       title: "Create a linked problem record to find the cause behind this incident", icon: <Bug size={14} />, onClick: () => setDlg("problem") }] : []),
     ...(canConvert && actions.includes("raise_change") ? [{ key: "change", label: "Raise change request",
       title: "Create a linked draft change to deliver the fix", icon: <GitPullRequest size={14} />, onClick: () => setDlg("change") }] : []),
